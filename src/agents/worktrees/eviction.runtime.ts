@@ -1,5 +1,4 @@
 import fsSync from "node:fs";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { safeRealpathSync } from "@openclaw/fs-safe/path";
@@ -22,7 +21,10 @@ import { commandError, listGitWorktrees, requireGit, requireGitBuffer, runGit } 
 
 // Both object IDs are immutable; new branch/default commits invalidate their entry.
 const classifications = new Map<string, WorktreeEvictionReason>();
-const defaultPatches = new Map<string, Set<string>>();
+const upstreamPatchIds = new Map<string, string>();
+const oversizedRanges = new Map<string, Set<string>>();
+const UPSTREAM_PATCH_ID_LIMIT = 8192;
+const patchFlags = ["--binary", "--no-ext-diff", "--no-textconv"];
 function gitOptions(root: string, storage = readGitMetadataDirectories(root)) {
   if (!storage) {
     throw new Error(`Git metadata is unavailable for ${root}`);
@@ -171,17 +173,67 @@ async function defaultBranchHead(repoRoot: string): Promise<string | undefined> 
     : undefined;
 }
 
-async function patchIds(repoRoot: string, patch: Buffer): Promise<Set<string>> {
-  const ids = await requireGit(repoRoot, ["patch-id", "--stable"], {
-    ...gitOptions(repoRoot),
-    input: patch,
-  });
-  return new Set(
-    ids
-      .split("\n")
-      .map((line) => line.split(" ")[0]!)
-      .filter(Boolean),
+async function historyPatchIds(
+  repoRoot: string,
+  revisions: string[],
+  options: Parameters<typeof requireGitBuffer>[2],
+) {
+  const input = await requireGitBuffer(
+    repoRoot,
+    ["log", "--format=medium", "--no-abbrev-commit", "-p", ...patchFlags, ...revisions],
+    options,
   );
+  return requireGit(repoRoot, ["patch-id", "--stable"], { ...options, input });
+}
+
+async function hasUpstreamPatches(
+  repoRoot: string,
+  range: string,
+  patchIds: string[],
+  options: ReturnType<typeof gitOptions>,
+): Promise<boolean> {
+  const rangeKey = `${repoRoot}:${range}`;
+  const oversized = oversizedRanges.get(rangeKey);
+  if (oversized) {
+    return patchIds.every((id) => oversized.has(id));
+  }
+  const history = await requireGit(
+    repoRoot,
+    ["rev-list", "--reverse", "--no-merges", range],
+    options,
+  );
+  const commits = history ? history.split("\n") : [];
+  if (commits.length > UPSTREAM_PATCH_ID_LIMIT) {
+    // Keep the existing range reuse when a single range would churn the commit cache.
+    const output = await historyPatchIds(repoRoot, ["--no-merges", range], options);
+    const ids = new Set(output.match(/^\S+/gmu));
+    oversizedRanges.set(rangeKey, ids);
+    pruneMapToMaxSize(oversizedRanges, 64);
+    return patchIds.every((id) => ids.has(id));
+  }
+  const key = (commit: string) => `${repoRoot}:${commit}`;
+  const missing = commits.filter((commit) => !upstreamPatchIds.has(key(commit)));
+  if (missing.length > 0) {
+    const output = await historyPatchIds(repoRoot, ["--no-walk=unsorted", "--stdin"], {
+      ...options,
+      input: missing.join("\n") + "\n",
+    });
+    const ids = new Map(
+      output.split("\n").map((line) => {
+        const [id, commit] = line.split(" ");
+        return [commit, id] as const;
+      }),
+    );
+    // Cache empty commits too. Insert older misses first so pruning favors recent history.
+    for (const commit of missing) {
+      upstreamPatchIds.set(key(commit), ids.get(commit) ?? "");
+    }
+  }
+  const landed = patchIds.every((id) =>
+    commits.some((commit) => upstreamPatchIds.get(key(commit)) === id),
+  );
+  pruneMapToMaxSize(upstreamPatchIds, UPSTREAM_PATCH_ID_LIMIT);
+  return landed;
 }
 
 async function classifyBranch(
@@ -194,54 +246,27 @@ async function classifyBranch(
   if (cached) {
     return cached;
   }
-  const ancestor = await runGit(
-    repoRoot,
-    ["merge-base", "--is-ancestor", head, upstream],
-    gitOptions(repoRoot),
-  );
+  const options = gitOptions(repoRoot);
+  const ancestor = await runGit(repoRoot, ["merge-base", "--is-ancestor", head, upstream], options);
   let reason: WorktreeEvictionReason = "idle-age";
   if (ancestor.code === 0) {
     reason = "merged";
   } else if (ancestor.code === 1) {
-    const base = await requireGit(repoRoot, ["merge-base", head, upstream], gitOptions(repoRoot));
-    const cherry = await requireGit(repoRoot, ["cherry", upstream, head], gitOptions(repoRoot));
+    const base = await requireGit(repoRoot, ["merge-base", head, upstream], options);
+    const cherry = await requireGit(repoRoot, ["cherry", upstream, head], options);
     if (cherry.trim() && !cherry.split("\n").some((line) => line.startsWith("+"))) {
       reason = "squashed";
     } else {
       // git cherry compares individual commits; a multi-commit squash needs the
       // complete branch delta compared with each landed default-branch patch.
-      const branchIds = await patchIds(
-        repoRoot,
-        await requireGitBuffer(
-          repoRoot,
-          ["diff", "--binary", "--no-ext-diff", "--no-textconv", base, head],
-          gitOptions(repoRoot),
-        ),
-      );
-      const historyKey = `${repoRoot}:${base}:${upstream}`;
-      let landedIds = defaultPatches.get(historyKey);
-      if (!landedIds) {
-        landedIds = await patchIds(
-          repoRoot,
-          await requireGitBuffer(
-            repoRoot,
-            [
-              "log",
-              "--no-merges",
-              "--format=medium",
-              "--binary",
-              "--no-ext-diff",
-              "--no-textconv",
-              "-p",
-              `${base}..${upstream}`,
-            ],
-            gitOptions(repoRoot),
-          ),
-        );
-        defaultPatches.set(historyKey, landedIds);
-        pruneMapToMaxSize(defaultPatches, 64);
-      }
-      if (branchIds.size > 0 && [...branchIds].every((id) => landedIds.has(id))) {
+      const input = await requireGitBuffer(repoRoot, ["diff", ...patchFlags, base, head], options);
+      const patchIds = (
+        await requireGit(repoRoot, ["patch-id", "--stable"], { ...options, input })
+      ).match(/^\S+/gmu);
+      if (
+        patchIds &&
+        (await hasUpstreamPatches(repoRoot, `${base}..${upstream}`, patchIds, options))
+      ) {
         reason = "squashed";
       }
     }
@@ -511,6 +536,6 @@ export async function purgeWorktreeCheckout(
   } else if (stat) {
     // Git registration may already be missing. Delete only the host's claimed
     // checkout path; never prune shared metadata or delete a possibly moved branch.
-    await fs.rm(checkout, { recursive: true, force: true });
+    fsSync.rmSync(checkout, { recursive: true, force: true });
   }
 }

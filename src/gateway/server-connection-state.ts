@@ -5,8 +5,11 @@ import {
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 // This state is transport-fed but can be constructed without HTTP or WebSocket servers.
-import { createEventWebPushDelivery } from "./event-web-push.js";
+import { createChannelNotificationDestination } from "./channel-notification-destination.js";
+import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { createMentionInbox } from "./mention-inbox.js";
+import { createNotificationDelivery } from "./notification-delivery.js";
+import { createNotificationSummarizer } from "./notification-summary.js";
 import { createPresenceRecipientProjection } from "./presence-projection.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import {
@@ -70,9 +73,14 @@ export function createGatewayConnectionState(params: {
   };
   // RPCs survive ordinary disconnects, so connection-owned projections still
   // validate the live transport before publishing into a retired connection.
-  const isConnectionActive = (connId: string) => {
+  const isConnectionActive = (connId: string, expectedClient?: GatewayClient) => {
     const client = clients.getByConnectionId(connId);
-    return Boolean(client && !client.invalidated && !client.connectionSignal?.aborted);
+    return Boolean(
+      client &&
+      (!expectedClient || client === expectedClient) &&
+      !client.invalidated &&
+      !client.connectionSignal?.aborted,
+    );
   };
   const sessionEventSubscribers = createSessionEventSubscriberRegistry(
     isConnectionActive,
@@ -84,13 +92,25 @@ export function createGatewayConnectionState(params: {
   );
   // Lifecycle owns viewer declarations; agent-finished pushes fail open until it attaches them.
   let sessionViewers: SessionViewerPresenceDeclarations | undefined;
-  const eventWebPush = createEventWebPushDelivery(
-    loadRuntimeConfig,
-    {
-      isViewedOnDevice: (deviceId, sessionKey) =>
-        sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
-    },
-    () => sessionRowProjection,
+  const isSessionViewedByProfile = (profileId: string, sessionKey: string) =>
+    sessionViewers?.isViewedByProfile(profileId, sessionKey) === true;
+  const notifications = createNotificationDelivery(
+    [
+      createChannelNotificationDestination({
+        getRuntimeConfig: loadRuntimeConfig,
+        isViewedByProfile: isSessionViewedByProfile,
+        getSessionRowProjection: () => sessionRowProjection,
+      }),
+      createWebPushNotificationDestination(
+        loadRuntimeConfig,
+        {
+          isViewedOnDevice: (deviceId, sessionKey) =>
+            sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
+        },
+        () => sessionRowProjection,
+      ),
+    ],
+    createNotificationSummarizer({ getRuntimeConfig: loadRuntimeConfig }),
   );
   const gatewayBroadcaster = createGatewayBroadcaster({
     clients,
@@ -182,7 +202,7 @@ export function createGatewayConnectionState(params: {
       );
     },
     onBroadcast: (event, payload, opts) =>
-      eventWebPush.handleEvent(
+      notifications.handleEvent(
         event,
         payload,
         opts ? { agentId: opts.agentId, sessionKeys: opts.sessionKeys } : undefined,
@@ -206,7 +226,7 @@ export function createGatewayConnectionState(params: {
     },
     broadcastToConnIds: gatewayBroadcaster.broadcastToConnIds,
     // Targeted websocket invalidations do not enter the global Web Push event hook.
-    onMentionCreated: eventWebPush.deliverMention,
+    onMentionCreated: notifications.deliverMention,
   });
   const agentRunSeq = new Map<string, number>();
   const dedupe = new Map<string, import("./server-shared.js").DedupeEntry>();
@@ -243,6 +263,9 @@ export function createGatewayConnectionState(params: {
       sessionViewers = declarations;
     },
     clients,
+    /** Hands an intent produced outside the broadcast path to every notification destination. */
+    deliverNotification: notifications.deliver,
+    isSessionViewedByProfile,
     forgetConnectionAncestors,
     connectionWork: new GatewayConnectionWork(),
     mentionInbox,

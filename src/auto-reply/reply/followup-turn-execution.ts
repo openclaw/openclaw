@@ -2,10 +2,13 @@ import {
   isFreshChannelCronAuthorityTurn,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
+import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
+import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain-state.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { resolveTurnPersonalProfiles } from "../../sessions/session-participant-input.js";
@@ -15,6 +18,7 @@ import { isFastModeAutoProgressPayload } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
+import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { executeAgentTurn } from "./agent-runner-execution.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
 import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
@@ -26,10 +30,13 @@ import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
+import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import { recordReplyOperationAgentTurn } from "./reply-operation-run-state.js";
 import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
+import { drainFormattedSystemEvents } from "./session-system-events.js";
 import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import { resolveReplySourceTurnId, setChannelSourceTurnId } from "./source-turn-id.js";
+import { isAutomaticTranscriptFollowup } from "./transcript-followup-run.js";
 import { createTypingSignaler, type TypingSignaler } from "./typing-mode.js";
 
 export type FollowupExecutionResult = {
@@ -124,12 +131,10 @@ export async function executeFollowupTurn(params: {
       resolveVerboseProgressVisibility: () => progressAllowed() && shouldEmitVerboseToolResult(),
       resolveVerboseProgressVisibilityAsync: async () => {
         turn.operation.abortSignal.throwIfAborted();
-        turn.queued.operatorAuthority?.assertCurrent();
         return progressAllowed() && shouldEmitVerboseToolResult();
       },
     });
   turn.operation.abortSignal.throwIfAborted();
-  turn.queued.operatorAuthority?.assertCurrent();
   let progressChain: Promise<void> = Promise.resolve();
   let visibleReplyDelivered = false;
   const pendingTaskFailures: { progress?: unknown; tool?: unknown } = {};
@@ -185,10 +190,19 @@ export async function executeFollowupTurn(params: {
             return (await settleProgressVisibilityCallbackResult(callback(...args))).visible;
           })
       : undefined;
+  // An automatic turn may end silent, so it never starts typing before visible text.
+  const quietUntilText = isAutomaticTranscriptFollowup(turn.queued);
   const baseTypingSignals = createTypingSignaler({
     typing: defaults.typing,
-    mode: progressAllowed() ? defaults.typingMode : "never",
+    mode:
+      !progressAllowed() || defaults.typingMode === "never"
+        ? "never"
+        : quietUntilText
+          ? "message"
+          : defaults.typingMode,
   });
+  const signalExecutionActivity =
+    baseTypingSignals.signalExecutionActivity ?? baseTypingSignals.signalRunStart;
   const typingSignals: TypingSignaler = {
     ...baseTypingSignals,
     signalRunStart: () => enqueueProgress(baseTypingSignals.signalRunStart),
@@ -197,8 +211,10 @@ export async function executeFollowupTurn(params: {
     signalReasoningDelta: () => enqueueProgress(baseTypingSignals.signalReasoningDelta),
     signalToolStart: () => enqueueProgress(baseTypingSignals.signalToolStart),
     signalExecutionActivity: () =>
-      enqueueProgress(
-        baseTypingSignals.signalExecutionActivity ?? baseTypingSignals.signalRunStart,
+      enqueueProgress(() =>
+        // Each queued follow-up gets a fresh controller (followup-runner createFollowupTyping),
+        // so "active" here means this run's own visible text started typing.
+        quietUntilText && !defaults.typing.isActive() ? undefined : signalExecutionActivity(),
       ),
   };
   const progressOpts: InternalGetReplyOptions = {
@@ -318,7 +334,10 @@ export async function executeFollowupTurn(params: {
     return pendingWorkDrain;
   };
   const sessionCtx = buildFollowupTemplateContext(turn);
-  if (turn.preflightError && !turn.preflightFailurePayload) {
+  // Canonical execution settles this memoized failure through the existing refusal owner.
+  const channelAdmissionFailure =
+    turn.preflightError !== undefined && isChannelRunAuthorizationError(turn.preflightError);
+  if (turn.preflightError && !turn.preflightFailurePayload && !channelAdmissionFailure) {
     throw turn.preflightError instanceof Error
       ? turn.preflightError
       : new Error(formatErrorMessage(turn.preflightError));
@@ -357,13 +376,35 @@ export async function executeFollowupTurn(params: {
     await admitFollowupRunLifecycle(turn.queued);
     turn.operation.abortSignal.throwIfAborted();
     setChannelSourceTurnId(sessionCtx, sourceTurnId);
-    if (turn.preflightFailurePayload) {
+    if (turn.preflightFailurePayload && !channelAdmissionFailure) {
       turn.operation.fail("run_failed", turn.preflightError);
       execution = {
         runId: turn.runId,
         outcome: { kind: "rejected", payload: turn.preflightFailurePayload },
       };
     } else {
+      // A queued turn continues the session like an ordinary turn, so it adopts passive
+      // notices queued after its prompt was prepared (for example drop:old evictions).
+      // Producer-owned turns consume only their own occurrence, as in ordinary admission.
+      if (
+        turn.session.kind === "session" &&
+        !turn.preflightError &&
+        !turn.queued.run.internalEventExecution
+      ) {
+        const eventsBlock = await drainFormattedSystemEvents({
+          cfg: turn.config,
+          agentId: turn.queued.run.agentId,
+          sessionKey: turn.session.key,
+          isMainSession: false,
+          isNewSession: false,
+        });
+        if (eventsBlock) {
+          turn.queued.currentInboundContext = appendCurrentInboundContext(
+            turn.queued.currentInboundContext,
+            [{ kind: "conversation-data", text: eventsBlock }],
+          );
+        }
+      }
       Object.assign(
         turn.queued.run,
         resolveTurnPersonalProfiles(
@@ -467,7 +508,25 @@ export async function executeFollowupTurn(params: {
     if (!accepted || (turn.operation.abortSignal.aborted && !ingressTimedOut)) {
       throw error;
     }
-    turn.queued.operatorAuthority?.assertCurrent();
+    if (
+      turn.queued.controllerInput?.retirementRequested === true &&
+      (turn.queued.controllerClaim?.custody ?? turn.queued.controllerInput.custody).failure ===
+        error
+    ) {
+      createAgentLifecycleTerminalBackstop({
+        runId: turn.runId,
+        sessionKey: turn.session.kind === "session" ? turn.session.key : undefined,
+        startedAt: runStartedAt,
+        getLifecycleGeneration: () =>
+          turn.operation.lifecycleGeneration ?? getAgentEventLifecycleGeneration(),
+        resolveTerminationFields: (failure) =>
+          resolveReplyOperationTerminationFields(
+            failure,
+            turn.operation.abortSignal,
+            turn.operation,
+          ),
+      }).emit("error", error);
+    }
     // Input is already accepted. A setup failure must surface without replaying it.
     turn.operation.fail("run_failed", error);
     execution = {

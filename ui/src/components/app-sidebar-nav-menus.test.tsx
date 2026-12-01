@@ -67,7 +67,7 @@ it("updates retained agent creation menu labels when the locale changes", async 
   const view = renderAgentMenu();
   flush();
   const menu = view.getByRole("menu", { hidden: true });
-  const row = view.getByRole("menuitem", { name: "Create new agent", hidden: true });
+  const row = view.getByRole("menuitem", { name: "New agent", hidden: true });
   expect(row.getAttribute("data-value")).toBe("command:new-agent");
 
   await i18n.setLocale("de");
@@ -129,6 +129,48 @@ it("keeps menu controls with their agent as the roster changes", () => {
   expect(scout.isConnected).toBe(false);
   expect(menu.querySelector('[data-value="scope:all"]')).toBeNull();
   expect(view.queryByRole("button", { name: "Scout renamed settings", hidden: true })).toBeNull();
+});
+
+it("offers Share on each agent row only when sharing is available", () => {
+  const [share, setShare] = createSignal<((agentId: string) => void) | undefined>();
+  const [pending, setPending] = createSignal<{ id: string; name: string }>();
+  const onClose = vi.fn();
+  const onSwitchAgent = vi.fn();
+  const view = renderAgentMenu({
+    agents: [
+      { id: "main", name: "Main" },
+      { id: "scout", name: "Scout" },
+    ],
+    get onShareAgent() {
+      return share();
+    },
+    get pendingAgent() {
+      return pending();
+    },
+    onClose,
+    onSwitchAgent,
+  });
+  flush();
+  expect(view.queryByRole("button", { name: "Share Scout", hidden: true })).toBeNull();
+
+  const onShareAgent = vi.fn();
+  setShare(() => onShareAgent);
+  flush();
+  const scout = view.getByRole("menuitem", { name: "Scout", hidden: true });
+  const actions = [...scout.querySelectorAll(".sidebar-agent-menu__action")];
+  expect(actions.map((action) => action.getAttribute("aria-label"))).toEqual([
+    "Share Scout",
+    "Scout settings",
+  ]);
+  view.getByRole("button", { name: "Share Scout", hidden: true }).click();
+  expect(onShareAgent).toHaveBeenCalledExactlyOnceWith("scout");
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(false);
+  expect(onSwitchAgent).not.toHaveBeenCalled();
+
+  setPending({ id: "scout", name: "Scout" });
+  flush();
+  expect(view.queryByRole("button", { name: "Share Scout", hidden: true })).toBeNull();
+  expect(view.getByRole("button", { name: "Share Main", hidden: true })).not.toBeNull();
 });
 
 const position = { x: 12, y: 30 };
@@ -229,6 +271,7 @@ it("keeps personal pinning and navigation usable in an offline session menu", as
       sessionResultsByAgent: {},
       childSessionRowsByParent: {},
     },
+    gatewayTimeForSavedPin: () => undefined,
     findSidebarMenuSessionByKey: () => session,
     selectedVisibleSessions: () => [],
     readSessionMutationAccess: () => ({ allowed: false, reason: "Reconnect" }),
@@ -254,7 +297,7 @@ it("keeps personal pinning and navigation usable in an offline session menu", as
   expect(action("copy-session-link").disabled).toBe(false);
   expect(action("toggle-pin").disabled).toBe(false);
   action("toggle-pin").click();
-  await waitForSolid(() => expect(pin).toHaveBeenCalledExactlyOnceWith(session.key, true));
+  await waitForSolid(() => expect(pin).toHaveBeenCalledExactlyOnceWith(session.key));
 });
 
 it("retires sidebar hover callbacks with the mounted menu", async () => {

@@ -16,7 +16,6 @@ import {
   resolveUnmentionedGroupInboundPolicy,
   toInboundMediaFactsWithMetadata,
 } from "openclaw/plugin-sdk/channel-inbound";
-import { resolveChannelImplicitMentions } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { resolveChannelMessageSourceReplyDeliveryMode } from "openclaw/plugin-sdk/channel-outbound";
 import { hasControlCommand } from "openclaw/plugin-sdk/command-detection";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
@@ -649,26 +648,24 @@ export async function prepareSlackMessage(params: {
     cfg,
     surface: "slack",
   });
-  const { requireMention: shouldRequireMention, implicitMentionKinds } =
-    await resolveSlackThreadMentionPolicy({
-      ctx,
-      account,
-      message,
-      conversation: { isRoom, isDirectMessage, channelConfig },
-      thread: routing,
-      wasMentioned,
-      teamId: opts.eventScope?.teamId,
-      getThreadStarter,
-    });
+  const {
+    requireMention: shouldRequireMention,
+    implicitMentionKinds,
+    implicitMentions,
+  } = await resolveSlackThreadMentionPolicy({
+    ctx,
+    account,
+    message,
+    conversation: { isRoom, isDirectMessage, channelConfig },
+    thread: routing,
+    wasMentioned,
+    teamId: opts.eventScope?.teamId,
+    getThreadStarter,
+  });
   opts.abortSignal?.throwIfAborted();
   if (opts.isRuntimePolicyCurrent?.() === false) {
     return drop("final-route-denied");
   }
-  const implicitMentions = resolveChannelImplicitMentions({
-    cfg,
-    channel: "slack",
-    accountId: account.accountId,
-  });
   if (message["_ambiguousThreadReply"]) {
     return drop("ambiguous-thread", message.parent_user_id);
   }
@@ -854,16 +851,9 @@ export async function prepareSlackMessage(params: {
     preflightAudioTranscript = undefined;
     preflightAudioMedia = undefined;
   }
-  const {
-    route,
-    runtimeBinding,
-    replyToMode,
-    threadContext,
-    threadTs,
-    isThreadReply,
-    threadKeys,
-    sessionKey,
-  } = routing;
+  const { route, runtimeBinding, threadContext, threadTs, isThreadReply, threadKeys, sessionKey } =
+    routing;
+  const replyToMode = forcedReplyThreadTs ? "off" : routing.replyToMode;
   const directThreadRoutedToDmSession =
     !assistantThreadContext &&
     !agentViewThreadTs &&

@@ -1,6 +1,8 @@
 // CLI session binding lookup shared by session lifecycle and agent runtime code.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { SessionEntry as TranscriptEntry } from "../../agents/sessions/session-manager-types.js";
 import type { CliSessionBinding, CliSessionReseedReceipt, SessionEntry } from "./types.js";
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
@@ -13,6 +15,57 @@ export function normalizeCliTranscriptCursor(value: CliSessionBinding["transcrip
   return localSessionId && runId && entryId !== undefined
     ? { localSessionId, entryId, runId, userEntryId: normalizeOptionalString(value?.userEntryId) }
     : undefined;
+}
+
+/** First unseen entry in the copied branch, according to the binding's cursor or native checkpoint. */
+export function resolveCliTranscriptResumeStart(params: {
+  entries: readonly TranscriptEntry[];
+  binding?: CliSessionBinding;
+  localSessionId?: string;
+  lastOrdinaryReply?: number;
+  windowStart: number;
+}): number | undefined {
+  const { entries, binding, localSessionId, lastOrdinaryReply, windowStart } = params;
+  if (binding?.forkNextResume) {
+    if (!binding.resumeCheckpointId) {
+      return undefined;
+    }
+    const checkpoint = entries.findLastIndex((entry) => {
+      if (
+        entry.type !== "message" ||
+        entry.message.role !== "assistant" ||
+        entry.message.provider !== "claude-cli"
+      ) {
+        return false;
+      }
+      const meta = asOptionalRecord(asOptionalRecord(entry.message)?.["__openclaw"]);
+      return (
+        meta?.importedFrom === "claude-cli" &&
+        meta.cliSessionId === binding.sessionId &&
+        meta.externalId === binding.resumeCheckpointId
+      );
+    });
+    return checkpoint >= windowStart ? checkpoint + 1 : undefined;
+  }
+
+  const cursor = binding?.transcriptCursor;
+  if (cursor && cursor.localSessionId !== localSessionId) {
+    return undefined;
+  }
+  const since = cursor
+    ? cursor.entryId === null
+      ? -1
+      : entries.findIndex((entry) => entry.id === cursor.entryId)
+    : lastOrdinaryReply;
+  // A missing stored anchor is different from a cursor recorded before the first entry.
+  if (
+    since === undefined ||
+    since < windowStart - 1 ||
+    (cursor && cursor.entryId !== null && since < 0)
+  ) {
+    return undefined;
+  }
+  return since + 1;
 }
 
 export function normalizeCliSessionReseedReceipt(
@@ -140,4 +193,8 @@ export function clearAllCliSessions(
   entry.cliSessionBindings = undefined;
   entry.cliSessionIds = undefined;
   entry.claudeCliSessionId = undefined;
+}
+
+export function hasCliSessionReuseMetadata(binding: CliSessionBinding): boolean {
+  return Object.entries(binding).some(([key, value]) => key !== "sessionId" && value !== undefined);
 }

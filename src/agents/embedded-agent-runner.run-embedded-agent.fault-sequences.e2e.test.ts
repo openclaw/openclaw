@@ -29,7 +29,7 @@ type ProviderFault =
   | { status: 200; text: string }
   | { status: 401 }
   | { status: 402 }
-  | { status: 413 }
+  | { status: 413; history: EmbeddedRunAttemptResult["messagesSnapshot"] }
   | { status: 429; window: "short" | "long" }
   // Anthropic's header-only session-window shape (#148558/#143274).
   | { status: 429; window: "header-floor"; retryAfterSeconds: number; maxRetryDelayMs: number }
@@ -229,8 +229,16 @@ function makeAttemptForFault(
               ? "429 Too Many Requests: rate limit exceeded"
               : "429 Too Many Requests: subscription usage limit reached"
             : "Prompt is too long for this model's context window";
+  const lastAssistant = assistant({ stopReason: "error", errorMessage });
   return makeEmbeddedRunnerAttempt({
-    lastAssistant: assistant({ stopReason: "error", errorMessage }),
+    lastAssistant,
+    ...(fault.status === 413 && {
+      messagesSnapshot: [
+        ...fault.history,
+        { role: "user", content: "hello", timestamp: 3 },
+        lastAssistant,
+      ],
+    }),
   });
 }
 
@@ -394,14 +402,18 @@ async function expectPreparationInvalidationToDropRoutingWork(
     let replacementAdmission: ReturnType<typeof createModelRoutingTestAdmission> | undefined;
     const reachedPreparation = createDeferredCore();
     const releasePreparation = createDeferredCore();
-    const realMkdir = fs.mkdir.bind(fs);
-    const mkdirSpy = vi.spyOn(fs, "mkdir").mockImplementation(async (target, options) => {
-      if (String(target) === workspaceDir) {
+    const transcriptPreparation =
+      await import("./embedded-agent-runner/run/attempt-transcript-helpers.js");
+    const resolveTarget = transcriptPreparation.resolveAttemptDispatchSessionTarget;
+    // Hold real preparation before routing publication and backend dispatch.
+    const preparationSpy = vi
+      .spyOn(transcriptPreparation, "resolveAttemptDispatchSessionTarget")
+      .mockImplementationOnce(async (params) => {
+        const target = await resolveTarget(params);
         reachedPreparation.resolve();
         await releasePreparation.promise;
-      }
-      return await realMkdir(target, options);
-    });
+        return target;
+      });
     let run: ReturnType<ProductionRunEmbeddedAgent> | undefined;
     try {
       const { decisionWork } = await captureRoutingDecisionWork(async () => {
@@ -450,7 +462,7 @@ async function expectPreparationInvalidationToDropRoutingWork(
       preparedAdmission.close();
       // The rejection is observed above; join all run work before restoring its checkpoint.
       await Promise.allSettled(run ? [run] : []);
-      mkdirSpy.mockRestore();
+      preparationSpy.mockRestore();
     }
   });
 }
@@ -633,41 +645,61 @@ it.each([
   },
 );
 
-it.each([false, true])("surfaces blocked oversized input (request ceiling=%s)", async (ceiling) => {
-  const runId = ceiling ? "request-size-ceiling" : "context-overflow";
-  const fault: ProviderFault = ceiling ? { status: 413 } : { status: "context_overflow" };
-  await withFaults(
-    runId,
-    [fault],
-    { openai: 1, groq: ceiling },
-    ceiling ? ["groq/mock-2"] : [],
-    ({ outcome: raw, observations, usageStats }) => {
-      const outcome = expectResult(raw);
-      expect(observations).toHaveLength(1);
-      expect(outcome.result.meta.error).toMatchObject({ kind: "context_overflow" });
-      expect(outcome.result.payloads?.[0]).toMatchObject({
-        isError: true,
-        text: expect.stringContaining(
-          ceiling ? "Try /reset (or /new)" : "Context overflow: prompt too large for the model",
-        ),
-      });
-      if (ceiling) {
-        // Compaction cannot admit the request; the eligible fallback stays unspent.
-        expect(outcome.result.meta.livenessState).toBe("blocked");
-        expect(outcome.attempts).toEqual([]);
-      } else {
-        expect(outcome.attempts).toEqual([
-          expect.objectContaining({
-            provider: "openai",
-            model: "mock-1",
-            reason: "context_overflow",
-          }),
-        ]);
-      }
-      expect(usageStats["openai:p1"]?.cooldownUntil).toBeUndefined();
-    },
-  );
-});
+it.each(["context-overflow", "fresh-chat", "unanswered-chat", "established-chat"] as const)(
+  "surfaces blocked oversized input (%s)",
+  async (runId) => {
+    const ceiling = runId !== "context-overflow";
+    const history: EmbeddedRunAttemptResult["messagesSnapshot"] = [];
+    if (runId === "unanswered-chat" || runId === "established-chat") {
+      history.push({ role: "user", content: "What was decided?", timestamp: 1 });
+    }
+    if (runId === "established-chat") {
+      history.push(
+        buildEmbeddedRunnerAssistant({
+          content: [{ type: "text", text: "Keep the draft." }],
+          timestamp: 2,
+        }),
+      );
+    }
+    const fault: ProviderFault = ceiling
+      ? { status: 413, history }
+      : { status: "context_overflow" };
+    await withFaults(
+      runId,
+      [fault],
+      { openai: 1, groq: ceiling },
+      ceiling ? ["groq/mock-2"] : [],
+      ({ outcome: raw, observations, usageStats }) => {
+        const outcome = expectResult(raw);
+        expect(observations).toHaveLength(1);
+        expect(outcome.result.meta.error).toMatchObject({ kind: "context_overflow" });
+        expect(outcome.result.payloads?.[0]).toMatchObject({
+          isError: true,
+          text: ceiling
+            ? "This request needs 8,098 tokens. Your limit is 8,000. " +
+              (runId === "established-chat"
+                ? "Try /reset (or /new) to start a fresh session."
+                : "Try another model or provider.")
+            : expect.stringContaining("Context overflow: prompt too large for the model"),
+        });
+        if (ceiling) {
+          // Compaction cannot admit the request; the eligible fallback stays unspent.
+          expect(outcome.result.meta.livenessState).toBe("blocked");
+          expect(outcome.attempts).toEqual([]);
+        } else {
+          expect(outcome.attempts).toEqual([
+            expect.objectContaining({
+              provider: "openai",
+              model: "mock-1",
+              reason: "context_overflow",
+            }),
+          ]);
+        }
+        expect(usageStats["openai:p1"]?.cooldownUntil).toBeUndefined();
+      },
+    );
+  },
+);
 
 it("compacts a provider overflow after settled writes and continues their recorded results", async () => {
   await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
@@ -790,3 +822,110 @@ it("compacts a provider overflow after settled writes and continues their record
     });
   });
 });
+
+it.each([false, true])(
+  "continues settled tool work on the model fallback after an over-cap shared 429 (unsettled=%s)",
+  async (unsettled) => {
+    await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
+      const {
+        appendSessionTranscriptMessageByIdentity: appendMessage,
+        readVisibleSessionTranscriptMessageEntries: readMessages,
+      } = await import("../plugin-sdk/session-transcript-runtime.js");
+      const runId = `shared-429-after-exec-${unsettled ? "unsettled" : "settled"}`;
+      const target = {
+        agentId: "test",
+        sessionId: `session:${runId}`,
+        sessionKey: `agent:test:${runId}`,
+        storePath: path.join(agentDir, "openclaw-agent.sqlite"),
+      };
+      const user = { role: "user" as const, content: "hello", timestamp: 1 };
+      const exec = buildEmbeddedRunnerAssistant({
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "exec-once", name: "exec", arguments: {} }],
+      });
+      const executed = makeTextToolResult("exec-once", "exec", "Deployed.", false, 3);
+      // The shared provider gate rejects the next request before it streams anything.
+      const limited = buildEmbeddedRunnerAssistant({
+        stopReason: "error",
+        errorMessage:
+          "429 Shared model rate limit. Retry-After: 30467.4 seconds exceeds maxRetryDelayMs=60000.",
+      });
+      const messages = [user, exec, executed, limited];
+      writeProfiles(agentDir, { openai: 1, groq: true });
+      runEmbeddedAttemptMock
+        .mockImplementationOnce(async (params) => {
+          for (const message of messages) {
+            await appendMessage({ ...target, message });
+          }
+          params.onUserMessagePersisted?.(user);
+          return makeEmbeddedRunnerAttempt({
+            sessionIdUsed: params.sessionId,
+            messagesSnapshot: messages,
+            lastAssistant: limited,
+            currentAttemptAssistant: limited,
+            providerRetryMaxDelayMs: 60_000,
+            toolMetas: [{ toolName: "exec", toolCallId: "exec-once", replaySafe: false }],
+            itemLifecycle: { startedCount: 1, completedCount: unsettled ? 0 : 1, activeCount: 0 },
+          });
+        })
+        .mockImplementationOnce(async (params) => {
+          // The fallback continues the recorded transcript; it neither resubmits
+          // the user request nor runs the exec again.
+          expect(params.prompt).not.toBe(user.content);
+          expect(params.suppressNextUserMessagePersistence).toBe(true);
+          expect(params.initialReplayState).toMatchObject({
+            replayInvalid: true,
+            hadPotentialSideEffects: true,
+          });
+          expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
+          const assistant = buildEmbeddedRunnerAssistant({
+            provider: params.provider,
+            model: params.modelId,
+            content: [{ type: "text", text: "The deploy finished." }],
+          });
+          await appendMessage({ ...target, message: assistant });
+          return makeEmbeddedRunnerAttempt({
+            sessionIdUsed: params.sessionId,
+            lastAssistant: assistant,
+            currentAttemptCompletedAssistant: assistant,
+            assistantTexts: ["The deploy finished."],
+            assistantTranscriptOwned: true,
+          });
+        });
+
+      const outcome = expectResult(
+        await runScenario({
+          agentDir,
+          workspaceDir,
+          config: makeProviderConfig(["groq/mock-2"]),
+          runId,
+        }),
+      );
+
+      expect(retryDelays()).toEqual([]);
+      const transcript = await readMessages(target);
+      expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
+      expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(1);
+      if (unsettled) {
+        // Unproven tool settlement keeps the existing surfaced rate-limit error.
+        expect(runEmbeddedAttemptMock).toHaveBeenCalledOnce();
+        expect(outcome).toMatchObject({ provider: "openai", model: "mock-1", attempts: [] });
+        return;
+      }
+      expect(
+        runEmbeddedAttemptMock.mock.calls.map(([params]) => [params.provider, params.modelId]),
+      ).toEqual([
+        ["openai", "mock-1"],
+        ["groq", "mock-2"],
+      ]);
+      expect(outcome).toMatchObject({
+        provider: "groq",
+        model: "mock-2",
+        attempts: [{ provider: "openai", model: "mock-1", reason: "rate_limit" }],
+      });
+      expect(outcome.result.payloads).toEqual([
+        expect.objectContaining({ text: "The deploy finished." }),
+      ]);
+    });
+  },
+);

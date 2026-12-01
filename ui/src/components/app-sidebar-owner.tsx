@@ -10,6 +10,8 @@ import {
   catalogSessionKeyFromSearch,
 } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
+import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
+import { SidebarPluginSection } from "./app-sidebar-pages.tsx";
 import {
   SidebarAutomationsHeader,
   SidebarCustomizeHeader,
@@ -19,7 +21,6 @@ import {
 } from "./app-sidebar-panel-headers.tsx";
 import "./sidebar-attention.tsx";
 import "./tooltip.ts";
-import { hidePersonalSidebarCatalog } from "./app-sidebar-personal-navigation.ts";
 import { renderSidebarRail } from "./app-sidebar-rail.tsx";
 import type { SessionCatalogGroupsRenderer } from "./app-sidebar-session-catalog-render.tsx";
 import "../styles/sidebar-reorder.css";
@@ -72,9 +73,6 @@ const SidebarCustomize = lazy(() => import("./app-sidebar-customize.tsx"), {
   export: "SidebarCustomize",
 });
 
-const SidebarPluginSection = lazy(() => import("./app-sidebar-pages.tsx"), {
-  export: "SidebarPluginSection",
-});
 const SidebarOnline = lazy(() => import("./app-sidebar-online.tsx"), {
   export: "AppSidebarOnline",
 });
@@ -96,6 +94,17 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
   override get sidebarObserverDigests() {
     return this.narration?.read().observerDigests ?? this.emptyObserverDigests;
+  }
+
+  personalPinReturnsToOther(key: string): boolean {
+    // Use the roots before personal pins are lifted out. Home and catalog-only rows aren't in Other.
+    const row = this.selectedAgentSessionRows(this.getSessionNavigationState()).find(
+      (session) => session.key === key,
+    );
+    return (
+      row !== undefined &&
+      sidebarReturnSection(row, this.effectiveSessionsGrouping(), true) === "ungrouped"
+    );
   }
 
   override readonly sessionOrganizer = new SessionOrganizer(this, () => this.invalidate());
@@ -341,13 +350,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.catalogRenderer?.revealSidebarCatalogSelection(this, this.sidebarSessionCatalogs());
   }
 
-  toggleSessionPin(session: SidebarRecentSession): void {
-    this.sessionOrganizer.setPersonalSessionPin(
-      session.key,
-      !this.sessionOrganizer.isPersonalSessionPin(session.key),
-    );
-  }
-
   toggleSessionMenu(session: SidebarRecentSession, trigger: HTMLElement): void {
     if (this.sidebarMenus.sessionMenu?.session.key === session.key) {
       this.sidebarMenus.closeSessionMenu();
@@ -439,10 +441,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     storeSidebarCatalogGrouping(next);
     this.catalogProjectGrouping = next;
     this.invalidate();
-  }
-
-  hideSessionCatalog(catalogId: string): void {
-    hidePersonalSidebarCatalog(this, catalogId);
   }
 
   renderSessionsBody() {
@@ -585,51 +583,51 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                   class={["sidebar-shell__body", `sidebar-shell__body--scroll-${scroll.state()}`]}
                   onScroll={scroll.onScroll}
                 >
-                  <Switch
-                    fallback={
-                      <>
-                        <div
-                          ref={scroll.createContentRef()}
-                          class="sidebar-session-content"
-                          hidden={Boolean(this.contextualSidebar)}
-                        >
-                          <SidebarScrollContext value={scroll}>
+                  <SidebarScrollContext value={scroll}>
+                    <Switch
+                      fallback={
+                        <>
+                          <div
+                            ref={scroll.createContentRef()}
+                            class="sidebar-session-content"
+                            hidden={Boolean(this.contextualSidebar)}
+                          >
                             <Sessions />
-                          </SidebarScrollContext>
-                        </div>
-                        {this.contextualSidebar?.render(
-                          this.contextualSidebar.data,
-                          this.contextualSidebar.loaderPending,
-                          true,
-                        )}
-                      </>
-                    }
-                  >
-                    <Match when={this.navigationView === "automations"}>
-                      <SidebarViewBoundary>
-                        <SidebarReady />
-                        <SidebarAutomations host={this} />
-                      </SidebarViewBoundary>
-                    </Match>
-                    <Match when={this.navigationView === "customize"}>
-                      <SidebarViewBoundary>
-                        <SidebarReady />
-                        <SidebarCustomize host={this} />
-                      </SidebarViewBoundary>
-                    </Match>
-                    <Match when={this.navigationView === "online"}>
-                      <SidebarViewBoundary>
-                        <SidebarReady />
-                        <SidebarOnline host={this} />
-                      </SidebarViewBoundary>
-                    </Match>
-                    <Match when={this.navigationView === "plugin"}>
-                      <SidebarViewBoundary>
-                        <SidebarReady />
-                        <SidebarPluginSection host={this} />
-                      </SidebarViewBoundary>
-                    </Match>
-                  </Switch>
+                          </div>
+                          {this.contextualSidebar?.render(
+                            this.contextualSidebar.data,
+                            this.contextualSidebar.loaderPending,
+                            true,
+                          )}
+                        </>
+                      }
+                    >
+                      <Match when={this.navigationView === "automations"}>
+                        <SidebarViewBoundary>
+                          <SidebarReady />
+                          <SidebarAutomations host={this} />
+                        </SidebarViewBoundary>
+                      </Match>
+                      <Match when={this.navigationView === "customize"}>
+                        <SidebarViewBoundary>
+                          <SidebarReady />
+                          <SidebarCustomize host={this} />
+                        </SidebarViewBoundary>
+                      </Match>
+                      <Match when={this.navigationView === "online"}>
+                        <SidebarViewBoundary>
+                          <SidebarReady />
+                          <SidebarOnline host={this} />
+                        </SidebarViewBoundary>
+                      </Match>
+                      <Match when={this.navigationView === "plugin"}>
+                        <SidebarViewBoundary>
+                          <SidebarReady />
+                          <SidebarPluginSection host={this} />
+                        </SidebarViewBoundary>
+                      </Match>
+                    </Switch>
+                  </SidebarScrollContext>
                 </div>
                 <Show when={!this.contextualSidebar && this.sessionsStatusFilter !== "archived"}>
                   <PanelRefreshStatus
@@ -659,7 +657,8 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
             <Show
               when={
                 this.context.theme.branding.communityLinks &&
-                this.context.config.current.communityInvite
+                this.context.config.current.communityInvite &&
+                this.communityInviteAllowed
               }
             >
               <SidebarCommunityInvite

@@ -32,7 +32,11 @@ import { registerChatAbortController } from "../chat-abort.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { cancelGatewayWorkerSessionWork } from "../server-worker-placement-cancel.js";
-import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
+import {
+  roleClient,
+  rolePolicyConfig,
+  sharingPolicyClient,
+} from "../session-sharing.test-utils.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { createActiveRun } from "./chat.abort.test-helpers.js";
@@ -261,7 +265,12 @@ it.each(["chat.abort", "sessions.abort", "controller-backed"] as const)(
     try {
       await withExecRequestTurn({ identity: { runId, ...parentIdentity } }, async () => {
         const sendStop = () =>
-          requestStop(method, roleClient("write", "http-stop-operator"), context, respond);
+          requestStop(
+            method,
+            sharingPolicyClient({ scopes: ["operator.admin"] }),
+            context,
+            respond,
+          );
         await (registration?.entry
           ? withSessionControllerSource(registration.entry.input, sendStop)
           : sendStop());

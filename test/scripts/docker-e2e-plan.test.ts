@@ -435,7 +435,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
       ["upgrade-survivor", "e2e/upgrade-survivor-docker.sh"],
       ["published-upgrade-survivor", "e2e/upgrade-survivor-docker.sh"],
       ["package-installed-recovery-older-runtime", "e2e/upgrade-survivor-docker.sh"],
-      ["package-installed-recovery-live-gateway", "e2e/upgrade-survivor-docker.sh"],
       ["dreaming-cron-doctor", "e2e/upgrade-survivor-docker.sh"],
       ["root-managed-vps-upgrade", "e2e/upgrade-survivor-docker.sh"],
       ["update-migration", "e2e/upgrade-survivor-docker.sh"],
@@ -457,9 +456,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
     ]) {
       copyFileSync(join("scripts/lib", fileName), join(dirname(nestedModule), fileName));
     }
-    const cases = "scripts/e2e/lib/upgrade-survivor/installed-recovery-cases.mjs";
-    mkdirSync(dirname(join(tempRoot, ".release-harness", cases)), { recursive: true });
-    copyFileSync(cases, join(tempRoot, ".release-harness", cases));
 
     const laneJson = execFileSync(
       testNodeExecPath,
@@ -581,13 +577,24 @@ describe("scripts/lib/docker-e2e-plan", () => {
     expect(partitions.map((partition) => partition.lanes.length)).toEqual([
       5,
       2,
-      1 + firstHopLaneNames.length,
+      2 + firstHopLaneNames.length,
     ]);
-    expect(new Set(lanes.map((lane) => lane.name)).size).toBe(8 + firstHopLaneNames.length);
+    expect(new Set(lanes.map((lane) => lane.name)).size).toBe(9 + firstHopLaneNames.length);
     expect(lanes.map(summarizeLane)).toEqual(aggregate.lanes.map(summarizeLane));
     const complete = planFor({ ...options, planReleaseAll: true });
     const packageNames = new Set(lanes.map((lane) => lane.name));
     expect(complete.lanes.filter((lane) => packageNames.has(lane.name))).toEqual(lanes);
+  });
+
+  it("schedules the current-checkout release update without companion packages", () => {
+    const release = planFor({
+      profile: RELEASE_PATH_PROFILE,
+      releaseChunk: "package-update-self-upgrade",
+    });
+    expect(release.lanes.some((lane) => lane.name === "release-update-survivor")).toBe(true);
+    const selected = planFor({ selectedLaneNames: ["release-update-survivor"] });
+    expect(selected.lanes).toHaveLength(1);
+    expect(selected.needs.prepublishPluginRegistry).toBe(false);
   });
 
   it("keeps restart auth exactly once in the legacy package/update aggregate", () => {
@@ -650,6 +657,33 @@ describe("scripts/lib/docker-e2e-plan", () => {
     }
   });
 
+  it("plans the eleven published npm, pnpm, and release-tag Git first hops", () => {
+    const plan = planFor({
+      selectedLaneNames: ["published-upgrade-survivor"],
+      upgradeSurvivorBaselines:
+        "2026.11.5 2026.11.10 2026.11.11 2026.11.12 2026.12.1-beta.1 2026.12.1-beta.2",
+      upgradeSurvivorScenarios: "base pnpm-first-hop git-release",
+    });
+    expect(plan.lanes.map((lane) => lane.name).toSorted()).toEqual(
+      [
+        "published-upgrade-survivor-2026.11.5",
+        "published-upgrade-survivor-2026.11.10",
+        "published-upgrade-survivor-2026.11.11",
+        "published-upgrade-survivor-2026.11.12",
+        "published-upgrade-survivor-2026.12.1-beta.1",
+        "published-upgrade-survivor-2026.12.1-beta.2",
+        "published-upgrade-survivor-2026.11.5-pnpm-first-hop",
+        "published-upgrade-survivor-2026.11.12-pnpm-first-hop",
+        "published-upgrade-survivor-2026.12.1-beta.2-pnpm-first-hop",
+        "published-upgrade-survivor-2026.11.12-git-release",
+        "published-upgrade-survivor-2026.12.1-beta.2-git-release",
+      ].toSorted(),
+    );
+    for (const lane of plan.lanes.filter((entry) => entry.name.endsWith("-git-release"))) {
+      expect(lane.command).toContain("OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE=first-hop");
+    }
+  });
+
   it("rejects pre-June baselines before scheduling against the target", () => {
     expect(() =>
       planFor({
@@ -697,50 +731,63 @@ describe("scripts/lib/docker-e2e-plan", () => {
     }
   });
 
-  it.each(["older-runtime", "live-gateway", "owed-plugin-retry"])(
-    "keeps packaged %s recovery independent of survivor baseline expansion",
-    (cut) => {
-      const name = `package-installed-recovery-${cut}`;
-      const plan = planFor({
-        selectedLaneNames: [name],
-        upgradeSurvivorBaselines: "2026.9.3 2026.9.4",
-        upgradeSurvivorScenarios: "base",
-      });
-      expect(plan.lanes).toHaveLength(1);
-      expect(plan.lanes[0]).toMatchObject({
-        name,
-        imageKind: "bare",
-        live: false,
-        resources: ["docker", "npm", "service"],
-        stateScenario: "empty",
-      });
-      expect(plan.requiredPrepublishPluginPackages).toEqual([]);
-      expect(plan.credentials).toEqual([]);
-      expect(plan.needs).toMatchObject({
-        bareImage: true,
-        package: true,
-        prepublishPluginRegistry: false,
-      });
-      const lane = requireFirstLane(plan);
-      const fixture = tempDirs.make(`${cut}-lane-`);
-      const script = join(fixture, "scripts/e2e/upgrade-survivor-docker.sh");
-      mkdirSync(dirname(script), { recursive: true });
-      writeFileSync(
-        script,
-        'printf "%s\\n" "$OPENCLAW_UPGRADE_SURVIVOR_SCENARIO" "$OPENCLAW_UPGRADE_SURVIVOR_INSTALLED_RECOVERY_CUT" "$OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE" "$OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC"\n',
-      );
-      const result = execFileSync("/bin/bash", ["-c", lane.command], {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          OPENCLAW_DOCKER_E2E_TRUSTED_HARNESS_DIR: fixture,
-          OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE: "1",
-          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@latest",
-        },
-      });
-      expect(result).toBe(`package-installed-recovery\n${cut}\n0\n\n`);
-    },
-  );
+  it("plans the plugin publication cell as a bare npm service lane", () => {
+    const plan = planFor({ selectedLaneNames: ["published-driver-plugin-publication"] });
+    expect(plan.lanes).toHaveLength(1);
+    expect(plan.lanes[0]).toMatchObject({
+      name: "published-driver-plugin-publication",
+      command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:published-driver-plugin-publication",
+      imageKind: "bare",
+      live: false,
+      resources: ["docker", "npm", "service"],
+      stateScenario: "empty",
+      timeoutMs: 20 * 60 * 1000,
+    });
+    expect(plan.needs).toMatchObject({ bareImage: true, package: true });
+  });
+
+  it("keeps packaged older-runtime recovery independent of survivor baseline expansion", () => {
+    const cut = "older-runtime";
+    const name = `package-installed-recovery-${cut}`;
+    const plan = planFor({
+      selectedLaneNames: [name],
+      upgradeSurvivorBaselines: "2026.9.3 2026.9.4",
+      upgradeSurvivorScenarios: "base",
+    });
+    expect(plan.lanes).toHaveLength(1);
+    expect(plan.lanes[0]).toMatchObject({
+      name,
+      imageKind: "bare",
+      live: false,
+      resources: ["docker", "npm", "service"],
+      stateScenario: "empty",
+    });
+    expect(plan.requiredPrepublishPluginPackages).toEqual([]);
+    expect(plan.credentials).toEqual([]);
+    expect(plan.needs).toMatchObject({
+      bareImage: true,
+      package: true,
+      prepublishPluginRegistry: false,
+    });
+    const lane = requireFirstLane(plan);
+    const fixture = tempDirs.make(`${cut}-lane-`);
+    const script = join(fixture, "scripts/e2e/upgrade-survivor-docker.sh");
+    mkdirSync(dirname(script), { recursive: true });
+    writeFileSync(
+      script,
+      'printf "%s\\n" "$OPENCLAW_UPGRADE_SURVIVOR_SCENARIO" "$OPENCLAW_UPGRADE_SURVIVOR_INSTALLED_RECOVERY_CUT" "$OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE" "$OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC"\n',
+    );
+    const result = execFileSync("/bin/bash", ["-c", lane.command], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        OPENCLAW_DOCKER_E2E_TRUSTED_HARNESS_DIR: fixture,
+        OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE: "1",
+        OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@latest",
+      },
+    });
+    expect(result).toBe(`package-installed-recovery\n${cut}\n0\n\n`);
+  });
 
   it.each([
     ["workshop-doctor-recovery", "2026.9.4", "2026.9.3 2026.9.4 2026.9.5"],

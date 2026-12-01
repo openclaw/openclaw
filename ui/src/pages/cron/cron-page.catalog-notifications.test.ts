@@ -34,27 +34,29 @@ it("clears a failed catalog refresh during retry without holding the task draft"
   const page = createPage(createContext(createGateway(client, true)), { render: true });
   try {
     click(page, '[data-test-id="cron-new-task"]');
-    await waitForCronPage(() => expect(page.querySelector("#cron-name")).not.toBeNull());
+    await waitForCronPage(() => expect(page.querySelector("#cron-payload-text")).not.toBeNull());
     await waitForCronPage(() => expect(page.cronCatalogModels).toEqual(["fixture/initial-model"]));
-    const name = fillInput(page, "#cron-name", "Retained task draft");
+    const prompt = fillInput(page, "#cron-payload-text", "Retained task draft");
     invalidateChatMetadataStore(client);
     await waitForCronPage(() => expect(reads).toBe(2));
     failed.reject(new Error("Catalog refresh unavailable"));
     await waitForCronPage(() => expect(page.textContent).toContain("Catalog refresh unavailable"));
-    expect(name.value).toBe("Retained task draft");
+    expect(prompt.value).toBe("Retained task draft");
 
     invalidateChatMetadataStore(client);
     await waitForCronPage(() => expect(reads).toBe(3));
     await waitForCronPage(() =>
       expect(page.textContent).not.toContain("Catalog refresh unavailable"),
     );
-    expect(page.querySelector("#cron-name")).toBe(name);
-    fillInput(page, "#cron-name", "Draft edited during retry");
-    await waitForCronPage(() => expect(page.cron.cronForm.name).toBe("Draft edited during retry"));
+    expect(page.querySelector("#cron-payload-text")).toBe(prompt);
+    fillInput(page, "#cron-payload-text", "Draft edited during retry");
+    await waitForCronPage(() =>
+      expect(page.cron.cronForm.payloadText).toBe("Draft edited during retry"),
+    );
     expect(page.cronCatalogModels).toEqual(["fixture/initial-model"]);
     retry.resolve({ models: [catalogModel("updated-model")] });
     await waitForCronPage(() => expect(page.cronCatalogModels).toEqual(["fixture/updated-model"]));
-    expect(name.value).toBe("Draft edited during retry");
+    expect(prompt.value).toBe("Draft edited during retry");
   } finally {
     failed.resolve({ models: [] });
     retry.resolve({ models: [] });
@@ -62,12 +64,11 @@ it("clears a failed catalog refresh during retry without holding the task draft"
   }
 });
 
-it("refreshes catalog warnings when the shell invalidates after the page receives an event", async () => {
+it("keeps the editor free of page errors when one provider's background refresh fails", async () => {
+  let models = [catalogModel("current")];
   let refreshFailed = false;
   const client = createTestGatewayClient(
-    cronRpc({
-      "models.list": () => ({ models: [catalogModel("current")], refreshFailed }),
-    }),
+    cronRpc({ "models.list": () => ({ models, refreshFailed }) }),
   );
   const gateway = createGateway(client, true);
   const listeners = new Set<GatewayEventListener>();
@@ -79,14 +80,18 @@ it("refreshes catalog warnings when the shell invalidates after the page receive
   click(page, '[data-test-id="cron-new-task"]');
   await waitForCronPage(() => expect(page.cronCatalogModels).toEqual(["fixture/current"]));
 
+  models = [catalogModel("current"), catalogModel("retained")];
   refreshFailed = true;
   for (const listener of listeners) {
     listener({ type: "event", event: "chat.metadata.changed", payload: {} });
   }
   invalidateChatMetadataStore(client);
   await waitForCronPage(() =>
-    expect(page.textContent).toContain("Couldn’t refresh some models. Open Models to try again."),
+    expect(page.cronCatalogModels).toEqual(["fixture/current", "fixture/retained"]),
   );
+  await page.settle();
+  expect(page.querySelector(".callout")).toBeNull();
+  expect(page.textContent).not.toContain("Couldn’t refresh some models");
 });
 
 it("loads the catalogue only for an open editor and retires closed-editor invalidations", async () => {

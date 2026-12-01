@@ -8,6 +8,86 @@ title: "Updating"
 
 Keep OpenClaw up to date.
 
+For Git checkouts and npm, pnpm, or Bun global installs, run:
+
+```bash
+openclaw update
+openclaw update status
+```
+
+The next version is prepared beside the serving installation, not over it.
+Git installs build a detached worktree; package installs download and extract the
+package outside `node_modules`, then install its production dependencies.
+For a Git release, local-change checks apply to the selected release worktree.
+Changes in its shared repository's original checkout stay untouched.
+An updater running from another worktree keeps the selected release as the
+current version and rollback target.
+When OpenClaw runs under Bun, preparation uses Bun's production installer and
+keeps Bun for release checks and plugin maintenance. Bun is admitted through its
+WAL-reset-safe `node:sqlite` requirement, not the package's Node engine range.
+The new release checks its own configuration and plugin surfaces with
+`update check-release` and maintains plugins with `update plugins`.
+Targets that predate the release-update commands and launcher readiness contract
+are refused without changing the serving release. The error gives an exact manual
+install command. Targets supporting older database schemas are refused by the
+existing schema compatibility check before release preparation.
+
+A resident launcher selects the pending release when the Gateway next starts.
+Under the existing exclusive database custody, boot runs each store's canonical
+schema steps in place, then confirms readiness. It does not migrate a private
+state tree, run a Doctor chain, rebuild databases generically, or swap database
+files to publish the upgrade.
+
+Outside an update trial, startup's ACP metadata scan skips agents whose stores
+are already refused. The affected agent remains unavailable, with its name and
+repair command in the agent list and `openclaw status --all`; healthy agents
+keep serving. Trial startup retains its existing refusal and rollback behavior.
+
+A compatible schema step that preserves the derived minimum reader version
+needs no recovery image. Before a step raises that floor, boot records an
+independent preimage for the affected database. If the trial fails, the launcher
+restores the previous release and only the recorded raised-floor images;
+compatible databases stay in place. Writes made only to a raised-floor database
+during the failed trial are discarded when its image is restored.
+See [PostgreSQL update recovery](/gateway/postgresql#updates-and-schema-migrations)
+for server-backed storage requirements.
+
+`--no-restart` prepares the release but leaves the running Gateway alone; its next
+start still receives the same automatic trial and rollback protection.
+Running `openclaw --container <name> gateway run` targets the container, not the
+host Gateway, so it leaves the host release pending even if the lookup fails.
+The first conversion keeps existing PATH shims working through forwarding
+entries and stages an owned user service's launcher definition with a backup.
+System-owned service definitions keep their forwarding entries.
+
+Installing a newer package with `npm i -g openclaw@<version>` after conversion
+replaces the npm package, not a running Gateway. Run `openclaw update`, or use
+your next managed `openclaw gateway start` or `openclaw gateway restart`, to apply
+that installed package through the same release checks and trial. The old
+Gateway keeps serving during preparation. The npm entry then follows the
+resident launcher's selected release, including automatic rollback.
+If the Gateway is already running, `gateway start` leaves it running and reports
+the old serving version and the prepared new version. Run
+`openclaw gateway restart` to apply the prepared release.
+
+`openclaw update status` shows the invoking CLI, selected release, pending
+trial, and observed Gateway separately. An unavailable or remote Gateway is
+not treated as a verified local release. Saved update results are historical,
+not a current health check.
+
+An older npm package does not silently downgrade a newer managed Gateway.
+Managed start/restart keeps the selected release. Use
+`openclaw update --tag <version>` for an explicit downgrade. An explicit
+`--tag` or `--channel` remains your target selection instead of the npm package.
+
+Plugin maintenance failures are warnings, not failed core updates. The final
+summary names the failed step and its recovery command. An already-current
+installation still maintains plugins and restarts only when needed and requested.
+
+Older installed updaters still perform their first hop with their shipped update
+flow. The compatibility and recovery details below also cover those older
+updaters; they do not describe in-place replacement by the release updater.
+
 Failed-update recovery on Linux restarts an installed Gateway through systemd.
 If a foreground OpenClaw process owns that service's state directory, recovery
 checks native restart permission and live identity, requests graceful shutdown, and waits for it to exit
@@ -16,13 +96,22 @@ An inconclusive readiness check is reported separately from current serving heal
 This recovery repair is supplied by the candidate CLI; older updaters using
 `gateway restart --preserve-definition` can use it without an updater upgrade.
 
+For a Linux system service, run maintenance as the account in its `User=` setting
+with the service's existing `HOME`, `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`,
+`OPENCLAW_CONFIG_PATH`, and profile selectors. When that account differs from
+the one running `openclaw update`, the update is refused before anything changes;
+see [Linux system service run by another account](#linux-system-service-run-by-another-account).
+
 App-owned packages declare their update owner in `openclaw-install-owner.json`
 at the package root. For `owner: "macos-app"`, update OpenClaw.app through its
-app updater to update the bundled Gateway and runtime together. `openclaw update`,
-`openclaw update repair`, and Gateway update requests return the marker's update
-hint without changing the package or stopping the Gateway; background checks
-skip package-registry updates. Missing or invalid markers retain normal install
-behavior, with a warning for an invalid marker.
+app updater to update the bundled Gateway and runtime together. The official
+container image declares `owner: "container-image"`: pull the new image and
+recreate the container. `openclaw update`, `openclaw update repair`, and Gateway
+update requests return the marker's update hint without changing the package or
+stopping the Gateway; background checks skip package-registry updates. Missing
+or invalid markers retain normal install behavior, with a warning for an invalid
+marker. An npm, pnpm, Bun or Git install that you set up yourself inside a
+container, devcontainer or LXC host has no marker and updates normally.
 
 After a Mac app update, recovery checks the service selected by the connection
 mode: the local Gateway or, with a remote primary, the Mac node service. If a
@@ -38,8 +127,7 @@ step; mixing artifacts from different builds is unsupported.
 
 For Docker, Podman, and Kubernetes image replacements, see
 [Upgrading container images](/install/docker#upgrading-container-images). The
-image entrypoint runs Doctor before starting the Gateway and exits if mounted
-state cannot be repaired safely.
+entrypoint starts the Gateway directly; boot migrates supported state in place.
 
 For distro packages and image-based systems (bootc, rpm-ostree), see
 [System-package and image-based installs](/install/updating/update-methods#system-package-and-image-based-installs).
@@ -51,1038 +139,251 @@ Before a significant update, [create a verified backup](#before-updating-create-
 Automatic config copies and migration recovery originals are not a full-state
 backup.
 
+## Linux system service run by another account
+
+A common Linux layout has an administrator-managed global npm package owned by
+root and a systemd system unit whose `User=` is a service account, with the
+service's state in that account's `HOME` or in the unit's `OPENCLAW_STATE_DIR`.
+For this layout, run the update as root:
+
+```bash
+sudo openclaw update --yes
+```
+
+When the installed system unit can be identified as running this package under
+another account, root replaces only the package and restarts that unit. This
+package-only branch does not open OpenClaw databases, run Doctor, create a state
+snapshot, or record an update run. CLI bootstrap can still load the selected
+state directory's `.env` before this branch runs.
+The service's own boot, running as `User=`, migrates its state and converges plugins.
+The unit's environment, profile, state selectors, and file ownership stay unchanged.
+
+Before replacing the package, the CLI runs only the unit's recorded runtime's
+`--version` through `runuser` as the service account, without its loader environment.
+An incompatible runtime or failed probe refuses before replacement, with the
+cause and the runtime change needed. `runuser` from util-linux must be installed.
+
+The CLI checks that systemd reports the unit active and prints the commands to
+inspect the service. It does not assume HTTP when TLS is configured only in the
+service's state: active does not prove that startup migration has completed.
+
+```bash
+sudo systemctl status openclaw-gateway.service
+sudo journalctl -u openclaw-gateway.service
+```
+
+Use the installed unit's name if it differs. With `--no-restart`, only the
+package is replaced; the CLI tells you to restart and check the unit yourself.
+This package-only path does not change the service's saved update channel.
+Older installed updaters can still refuse this layout and print manual recovery
+guidance. Non-root cross-account updates remain refused.
+
+If a wrapper script replaces the unit's `ExecStart`, the updater may not be able
+to identify which installation it runs. A root update then refuses before
+package replacement or state maintenance and prints the stop, install,
+reset-failed, and start commands for that unit. Follow those commands and the
+backup steps below; the updater does not interpret the wrapper or change the unit.
+
+Before a significant update, create a verified backup as the service account
+with its existing selectors (see [Before updating](#before-updating-create-a-verified-backup)).
+
+### Older installed updaters
+
+If an older updater refuses this layout before installing the new package, do
+not repeat the same update command.
+Older installed updaters (2026.11.11 and earlier) can leave an empty `/root/.openclaw`
+folder that is safe to delete.
+
+Replace the package manually:
+
+1. If that run explicitly selected the service's state, its log or report may
+   now belong to root. Give those files back to the service account before
+   making the backup:
+
+   ```bash
+   sudo find /var/lib/openclaw/.openclaw -xdev -user 0 -exec chown openclaw {} +
+   ```
+
+2. Create a verified backup as the service account, preserving the unit's home,
+   state, config and profile selectors:
+
+   ```bash
+   sudo -u openclaw env HOME=/var/lib/openclaw OPENCLAW_STATE_DIR=/var/lib/openclaw/.openclaw \
+     openclaw backup create --verify --output /var/lib/openclaw
+   ```
+
+3. Stop the service, replace the package with its owning package manager, then
+   start and inspect the existing unit. For npm (omit `--allow-scripts=openclaw`
+   on npm 11.15 and earlier):
+
+   ```bash
+   sudo systemctl stop openclaw-gateway.service &&
+     sudo npm install -g --prefix /usr/local openclaw@latest --allow-scripts=openclaw &&
+     (sudo systemctl reset-failed openclaw-gateway.service || true) &&
+     sudo systemctl start openclaw-gateway.service
+   sudo systemctl status openclaw-gateway.service
+   sudo journalctl -u openclaw-gateway.service
+   ```
+
+   Under npm 12's default script policy, `--allow-scripts=openclaw` is required:
+   without it, npm exits 0 but leaves the install incomplete. Stop the service
+   before replacing its package so the running Gateway cannot lose its shutdown
+   code or restart into a partly written package. An earlier failed update can
+   leave the unit in systemd's `start-limit-hit` state, which refuses `start`;
+   `reset-failed` clears that state before starting the service. The service
+   starts only after the install succeeds, and start runs even if `reset-failed`
+   reports an error. Expect downtime for the install and startup migration;
+   the duration depends on the package installation and the service's state.
+   If the install is interrupted, run the same commands again.
+
+Substitute the actual account, paths, package manager, global prefix or project,
+requested target, and unit name. Retain the verified backup until the updated
+service is healthy.
+For pnpm and Bun, preserve both the global project and the configured launcher/bin
+directory; do not rely on `sudo`'s defaults.
+
+Gateway startup migrates configuration and database schemas in the selected state
+directory, so no separate state copy, Doctor run, or account adoption is needed.
+Do not run `openclaw doctor` or `openclaw update repair` as root against the
+service's state. Reinstalling the previous package alone does not undo a schema
+migration made by the new Gateway; to go back, restore the verified backup with
+it (see [Rollback and recovery](/install/updating/rollback-and-recovery)).
+
+## Local packaged-code overrides
+
+Prepared-release updates currently refuse `--reapply-local-overrides` instead of
+silently discarding trusted local `dist` edits or using a second activation path.
+Save your edits outside the installation, run `openclaw update` without the flag,
+then reapply the overrides by hand to the selected release. Keep the saved edits
+until you have verified the updated Gateway; automatic rollback restores the
+previous release, not manual edits made to the new one.
+
 ## Update implementation contract
 
-Service reconciliation recognizes a deleted pnpm store generation only when it
-belongs to the same global root as a verified active pnpm install. This repairs
-older service definitions without adopting another global installation. The
-candidate also retains the post-activation predicate imported by supported
-2026.9 extended-stable updaters.
+Update, Doctor, service lifecycle, migration, and plugin-loading changes must
+keep these invariants. Implementation details and rationale are
+[optional background](/install/updating/implementation-background), not required reading.
+
+- **One update owner.** `src/update/` owns Git and global npm, pnpm, and Bun
+  release updates; Gateway `update.run` and `openclaw update` use that owner.
+  Keep one owner per responsibility, and ask before new config options or
+  intentional schema, durability, retention, or permission changes, as required
+  by `AGENTS.md`. Owners: `AGENTS.md`, `src/update/AGENTS.md`,
+  `src/update/run.ts`, `src/update/store.ts`.
+- **Prepare while the old Gateway serves.** Prepare the candidate separately
+  and check it at its serving path with its own loader; candidate checks must
+  not write live state the running build still reads.
+  Do no update work in the stopped-Gateway window: work needing the new build
+  runs in that release. Owners: `src/update/run.ts`,
+  `src/update/check-release.ts`, `src/update/check-release.test.ts`.
+- **Keep service ownership.** Revalidate the selected installation and native
+  service before activation, keep a resident-launcher-owned service on that
+  owner, and leave node-only package installs on their existing update route.
+  Owners: `src/update/convert-service.ts`, `src/update/convert-service.test.ts`,
+  `src/update/cli.system-service.test.ts`.
+- **Preserve the launcher boundary.** The launcher's frozen fields and trial IPC
+  are pinned by `src/update/frozen-contract.test.ts`; launcher format or IPC
+  changes are protocol/version bumps and need explicit approval under `AGENTS.md`.
+  The IPC listener must not keep a stopped Gateway alive.
+  Owners: `src/update/launcher.ts`, `src/update/gateway-trial.ts`.
+- **Let the launcher settle trials.** Commit only when the selected target
+  reports ready with its recorded build identity; exit 78 during a trial,
+  two failed starts, or an exhausted trial budget triggers launcher rollback.
+  State preparation and startup share the twenty-minute ceiling, with at most
+  ten minutes after state preparation. Owners: `src/update/launcher.ts`,
+  `src/update/launcher.test.ts`.
+- **Migrate only after exclusive handoff.** The old Gateway must stop and close
+  its state readers, writers, and identity descriptors before the successor
+  mutates live state; ordinary starts and trials use canonical in-place migration
+  owners, not a new private-tree Doctor or file-swap flow.
+  Owners: `src/state/state-upgrade.ts`, `src/state/state-upgrade-databases.ts`,
+  `src/gateway/server-close.ts`.
+- **Publish recovery before mutation.** Before a reader-floor increase or
+  repaired config write, durably record independent original images and the
+  complete target-owned `.restore` manifest; retries reuse originals, and
+  compatible schema steps need no database image.
+  Refuse an uncovered raised-floor path before stopping the old Gateway and
+  retain recovery for published targets without a manifest.
+  Owners: `src/state/state-upgrade-restore.ts`,
+  `src/state/state-upgrade-restore.test.ts`,
+  `src/state/state-upgrade-databases.test.ts`, `src/update/rollback-source.ts`.
+- **Restore only recorded state.** Keep the restore manifest's existing
+  `{v:1,runId,files:[{live,preimage}]}` contract: absolute paths, null preimages
+  removed before image renames, and interrupted renames replayed from the same
+  record; malformed records fail visibly.
+  Never restore a stale backup over newer data.
+  Owners: `src/update/rollback-source.ts`,
+  `src/update/frozen-contract.test.ts`, `src/infra/update-doctor-result.ts`.
+- **Keep database admission honest.** Preserve exclusive custody, source-change
+  checks, scoped migration integrity and foreign-key checks, full recovery-image
+  verification, and each store's own schema admission.
+  A quick or schema-only check is not full verification, and held or
+  plugin-owned stores must not be checked as active agent databases.
+  Owners: `src/state/state-upgrade.ts`,
+  `src/state/openclaw-agent-db-schema.ts`,
+  `src/infra/sqlite-index-schema.ts`, `src/cli/update-cli/schema-preflight.ts`.
+- **Keep core and plugin results separate.** Settle the core run at core
+  readiness through the launcher's acknowledgment and the serving Gateway;
+  run normal plugin maintenance only after core readiness and trial settlement.
+  Plugin work uses its existing lifecycle and capability consent, reports its own
+  warnings, and must not delay or rewrite core success, send a second notice,
+  or trigger core rollback. Reload receipts hash the same JSON form as the
+  installed-index writer; a record changed by another operation is still refused.
+  Owners: `src/update/gateway-trial.ts`,
+  `src/gateway/stale-install.ts`, `src/update/plugins.test.ts`.
+- **Updates always work.** Treat operator state as input, record recoverable
+  failures as warnings, and refuse destructive work only for a named data risk
+  with a visible next step; add no prompts.
+  Every run must reach a recorded outcome naming the serving version, without
+  claiming that restored files, a run ID, or an unavailable health probe prove
+  a serving Gateway. Owners: `src/update/run.ts`,
+  `src/update/gateway-trial.ts`, `src/update/cli.ts`.
+- **Keep shipped-updater contracts.** The installed updater runs first and
+  cannot gain fixes from its candidate; preserve its candidate entry points,
+  serialized command contracts, and existing execution authority.
+  Fix a shared release-path defect in its current owner too.
+  Owners: `src/cli/update-cli/AGENTS.md`,
+  `scripts/lib/update-compat-inventory.json`,
+  `src/cli/update-cli/update-command-migrated-input.ts`.
+- **Prove the real upgrade.** Behavior changes need an upgrade from latest stable
+  through `update-restart-auth` or `published-upgrade-survivor`, plus one or two
+  regression tests red on the base and green with the fix.
+  The source-built `release-update-survivor` lane supplements, not replaces,
+  published-driver proof; schema changes also need real launcher rollback,
+  preserved seeded data, and the migration bulk-access gate.
+  Owners: `AGENTS.md`, `scripts/lib/docker-e2e-scenarios.mts`,
+  `scripts/e2e/upgrade-survivor-docker.sh`, `.github/workflows/ci.yml`.
+- **Keep proof attributable.** Record the tested commit, published baseline,
+  route, native service definition, serving build, trial outcome, schema,
+  and seeded data; installed-updater changes need `T → T+1 → T+2`.
+  Cover Linux systemd and container, macOS LaunchAgent, and Windows Scheduled
+  Task paths; missing proof is unproven and blocks stable release.
+  Owners: `scripts/e2e/lib/upgrade-survivor/release-update.mjs`,
+  `scripts/e2e/lib/upgrade-survivor/schema-downgrade-run.mjs`,
+  `.github/workflows/ci.yml`.
 
-The candidate CLI and Matrix plugin keep explicit `matrix doctor inspect` and
-`matrix doctor recover --account <id> --accept-snapshot-rollback` available through
-the separate Doctor contract when an unfinished migration withholds normal Matrix
-commands. Recovery retains snapshot validation and exclusive crypto custody. It
-never runs automatically or settles the deferred migration: after explicit
-recovery, rerun `openclaw update repair` or `openclaw doctor --fix`, then restart
-the Gateway. Older installed CLIs do not gain this route from a newer plugin alone.
+## Moved sections
 
-When a package baseline's final rescan detects stat drift, the update still
-refuses package replacement. Local failure output and `openclaw update status --json`
-diagnostics identify the first entry relative to the package root (`.` for the
-root), changed stat fields, and their before/after values. Public failure reports
-retain only the changed field names. An unavailable original inode still refuses
-inspection, identifying the entry and zero inode locally and only the closed
-unavailable-inode classification publicly. These observations do not identify the writer
-or establish why a Windows update failed. The installed updater must contain this
-diagnostic change; a newer candidate cannot change an older updater's scan.
+### Release updates
 
-Candidate Doctor compares pending plugin migration obligations independently of
-plugin order and repair guidance. A changed owner, protected path, or migration
-requirement still refuses input publication; diagnostics name added or removed
-owners even when the displayed ID summary is truncated. The candidate must contain
-this repair; the installed updater needs no schema or protocol change.
+See [Release updates](/install/updating/implementation-background#release-updates) in the optional background.
 
-Gateway update handoff preparation and its parent-side lease reads, identity checks,
-and cleanup run in the existing handoff worker. Slow coordinator filesystem work
-does not block the serving Gateway. Parking and terminal commit still await exact
-lease ownership; signal admission uses the already-owned local lifecycle. The
-installed Gateway must contain this repair. Detached helpers keep their existing
-lease format, synchronous store owner, and recovery behavior.
+### Uncovered database paths
 
-A newer Doctor recognizes retained update captures whose state directory used
-an older Windows short-path spelling. Scope comparison resolves the recorded
-state directory and configuration parent without changing sealed capture bytes
-or following the final configuration entry. A different selected state directory
-or configuration entry remains rejected.
+See [Uncovered database paths](/install/updating/implementation-background#uncovered-database-paths) in the optional background.
 
-On Gateway startup, an older supported SQLite schema is upgraded by copy and
-swap: Doctor runs on a private copy, then a durable plan publishes the changed
-files. Chain failure retains the generic rebuild and pins the previous files;
-invalid upgraded config still refuses publication. No live file is replaced or
-removed unless the upgrade copied it. If Doctor creates a template over an
-uncopied workspace file, startup leaves the original alone and reports a warning.
+### Proof for update changes
 
-The copy excludes managed worktrees, configured agent workspaces, nested mounts
-and btrfs subvolumes, Knowledge stores, browser profiles, backups, and caches.
-Completed agent deletions whose journal retains files are excluded from startup
-upgrade discovery and copying; their retained files remain unchanged. Pending
-deletions keep their existing deletion-owner behavior.
-Media payloads are excluded; legacy `media/outgoing/records` JSON remains a
-migration input. Legacy session JSON/JSONL, identity, devices, credentials, push,
-exec approvals, audit logs, config, and installed extensions remain available.
-SQLite files above 64 MiB are copied only when their schema needs upgrading or
-they are the shared state database; smaller ancillary stores remain available for
-legacy imports. SQLite and retained WAL/journal content use byte copies, with
-NOCOW directories on btrfs, so the new database does not share extents with its
-preserved original. Committed WAL is recovered in the private copy.
+See [Proof for update changes](/install/updating/implementation-background#proof-for-update-changes) in the optional background.
 
-Before copying, startup checks free space against the selected file bytes plus
-an equal-sized scratch margin (at least 256 MiB). Ordinary files are included in
-that budget because a filesystem can decline reflinking. Insufficient space
-reports the exact required, available, and missing bytes. Copies of at least
-256 MiB log their byte count, file count, elapsed time, and throughput.
+### Recorded contract notes
 
-Replaced files remain as `<file>.pre-<buildId>`, named after the build that replaced
-them, so two builds of one version each keep their own predecessor. Builds without a
-build ID, and earlier releases, wrote `<file>.pre-<version>`. Startup prunes older unpinned
-generations only for files it owns. It leaves retired startup-migration backups,
-SQLite `.bak` files, and media-persistence recovery images in place, reporting
-file counts and bytes within the inspected copy scope. These are operator or
-Doctor retention decisions: deleting large shared clones during startup can
-stall a copy-on-write filesystem. Skipped bulk trees are never walked to count
-or prune their contents.
-
-Offline Doctor prepares no extra inspection image when its existing maintenance
-owner proves custody and the database has no WAL frames or rollback journal.
-These drained SQLite families use immutable reads. Retained WAL, journals, and
-unowned sources keep private snapshots so inspections preserve recovery receipts.
-Stopped-update backup inventory verification reads registrations from
-the completed backup image while retaining filesystem inventory and source-change
-checks. The candidate must contain these changes; backup publication, integrity
-checks, migrations, and rollback rules are unchanged.
-
-Lazy SQLite schema catalogs load through the retained updater's module loader.
-An updater that first needs a catalog after Git activation therefore reads its
-own generation, not the candidate's replacement JSON. This fix must be present
-in the running updater; a newer candidate cannot repair an older updater's
-filesystem-based loader. If an older Git updater fails with a catalog `tables`
-TypeError after activation, preserve its recovery artifacts and use the
-[manual source update procedure](/install/updating/update-methods#source-checkout-servers-reference-script)
-to install a corrected updater before retrying.
-
-After candidate Doctor migrates runtime-pin metadata, activation reads that
-completed intent before rebinding the managed Gateway. Missing metadata at the
-start of an update no longer forces a restart of the old installation against
-newly migrated state. Existing native definition and runtime-intent checks still
-protect operator changes. This requires the installed updater to contain the fix.
-
-Private plugin projection materializes eligible external data-suffixed file links
-at their logical in-package filenames before recording the final code-link
-inventory. Both the alias and its inventoried canonical target must have one of
-the case-sensitive extensions `.txt`, `.json`, `.yaml`, `.yml`, `.toml`, `.ini`,
-`.cfg`, `.csv`, or `.xml`; the target must be a non-executable regular file
-outside the alias's nearest package root with a regular inventoried `package.json`
-(symlink manifests do not establish this boundary). The existing guarded copy
-checks source identity, bounds bytes, refuses occupied destinations, and creates
-an independent private file. Each alias is included in snapshot space accounting.
-
-This is not general symlink flattening or file-content classification. Package
-scope metadata (`package.json`), relocation-owned files (`.modules.yaml` and
-`.bin` launchers), executable targets, code/native/unknown extensions, internal
-links, directory/dependency/host links, and dangling links keep their existing
-handling. A data-looking alias to a target with a code/native/unknown suffix is
-not eligible. Non-executable binary bytes (including ELF) with allowed data
-suffixes are eligible: this is a path/mode contract, not native-content detection.
-Data that requires symlink identity, shared writes, canonical-parent sibling lookup,
-or a suffix outside this list is not supported by this normalization. Files
-mislabeled as ordinary data are not identified by inspecting their contents.
-
-Projection uses only already inventoried entries and edges; it does not discover
-new paths or grant Doctor additional filesystem authority. Ordinary generation
-capture already detaches file aliases, so resource bytes and logical filenames,
-not original `lstat`, `readlink`, inode, or shared-write identity, are the supported
-data contract. Fix representation at this producer boundary instead of carrying
-exceptions through Doctor and each runtime consumer. Recognized native files
-retain separate identity and admission rules. After binding validation, a late
-alias retarget cannot redirect the copy: it uses the inventoried canonical target
-path, with source identity rechecked by the guarded copier. The runtime performing
-plugin projection must contain this fix; an older projector does not gain it from a receipt or new
-environment variable. Existing update/Doctor admission and rollback checks are
-unchanged.
-
-Candidate Doctor recovers interrupted legacy heartbeat runs through cron's startup
-recovery owner before converting them to automations, while holding offline
-maintenance custody. Live or unproved runtime ownership leaves the conversion and
-configuration pending with an update warning. Runs needing startup notifications
-are converted with their original run marker, history, and receipt intact so the
-Gateway can recover them and deliver their notifications without quarantining the
-retired payload. Conversion preserves pending execution facts even when it disables
-the monitor; startup still restores the recorded result without re-enabling it.
-The candidate must contain this fix; published updaters need no
-new marker or schema change.
-
-Candidate Doctor repairs retained ISO-8601 session `endedAt` strings before
-canonical session admission, preserving the original database backup and updating
-indexed timing together. This repair must be present in the candidate Doctor;
-the installed updater needs no protocol or schema change.
-
-Engine identification reads the committed SQLite engine anchor in an isolated
-read-only transaction without copying a healthy live database. Hot rollback
-journals and incomplete WAL families retain private recovery, and unreadable or
-invalid anchors still refuse admission. Artifact-preserving inspection scopes and
-offline maintenance or exclusive source locks also retain private reads so engine identification cannot
-change retained SHM bytes or borrow another process's native custody.
-This applies to conditional update
-capture, engine admission, and version-zero candidate validation probes. The
-binary performing the probe must contain this fix; a candidate cannot repair an
-older installed updater's preflight. Strict recovery captures keep their separate
-artifact-preservation requirements. No schema or worker-version bump is required.
-
-Git-source and immutable updates probe support before passing `--no-lazy-fetch`.
-Older Git runs the same inspection commands without that option; partial clones
-may fetch promised objects. This fix must be present in the installed updater;
-a downloaded candidate cannot repair an older updater's preflight.
-
-Interactive failed-update triage preserves the invoking operator's `PATH`, home,
-and authentication environment before candidate admission enters the managed
-Gateway environment. Repair agents still receive the latest target installation's
-state, config, and workspace selectors and require launch confirmation. The
-installed updater must contain this fix; a downloaded candidate cannot repair
-the older updater's already-captured environment. No schema or config migration
-is required.
-
-SQLite header-probe timeouts report the discovery path count and link to the
-manual package-manager hop. A probe batch that misses its 10-second deadline now
-splits and retries, so slow or cold storage gets an answer; a path that cannot
-answer alone still refuses the backup. Backup refusal and rollback safety are
-unchanged. These changes require the updater performing discovery to contain the
-fix; a candidate cannot change an older installed updater's probe.
-
-Candidate Doctor prepares plugin setup sources asynchronously before resolving
-legacy session migrations. Configured external channels can then finish
-post-plugin Doctor without an unprepared-source refusal blocking later state
-repairs. Existing plugin selection, activation, and source checks still apply.
-The candidate must contain this fix; published updaters need no new marker or
-schema change.
-
-Plugin updates preserve authored environment references when a replacement
-plugin moves their settings, including single-file includes. The candidate
-plugin-update command must contain this repair; the installed updater needs no
-new marker or schema migration. Existing config and plugin-index records remain
-readable. Previously flattened literals are preserved, not guessed back into
-references. Config publication, backup, rollback, and deferred data-migration
-guidance keep their existing owners.
-
-Candidate Gateway rehearsal can prepare strictly valid config in its complete
-private update namespace even when a newer release wrote the config. It preserves
-the source writer stamp for installed-updater capture checks; the target's normal
-validated-downgrade writer records its version before live restart. Ordinary
-service startup, force/reset actions, invalid config, and paths outside that
-private namespace retain their future-config refusal. The candidate Gateway must
-contain this repair; the installed updater needs no change.
-
-Candidate state inventory includes normally discovered global plugins even when
-there is no install record or explicit load path. Their private copies retain
-`extensions/<name>` discovery, including linked plugin directories, so candidate
-Doctor validates configured slots against the same installed plugins. The
-candidate snapshot worker must contain this fix; validation remains strict and
-live plugin configuration is unchanged.
-
-During captured SQLite migrations, candidate Doctor reads current update authority
-through private snapshots. It does not retain an independent WAL reader that can
-block its own next migration's exclusive lock. Exec approvals policy, local socket
-credentials, and verified rollback attribution retain their existing checks. This
-repair requires the candidate Doctor; the installed updater needs no change.
-
-Gateway cleanup preserves retired managed npm plugin generations referenced by
-absolute or home-relative paths in startup or current configuration. This keeps
-explicit executable pins working after an update without rewriting their settings.
-Removing a startup reference allows reclamation after a Gateway restart; current
-references protect their files on each cleanup pass. The candidate Gateway must
-contain this fix. It does not restore generations already deleted or discover
-references supplied only through environment variables, relative paths, or external
-symlinks. An incidental path-valued setting can conservatively retain extra files.
-
-If a retained npm marker cannot be read or parsed, cleanup reports that candidate
-and leaves its files intact. Other eligible retired npm installs are still cleaned
-during the same pass, including legacy shared-root installs.
-
-The candidate macOS app's narrow credential Doctor also completes pending local
-service-runtime intent migration before native startup selects a Gateway. This
-prevents an absent migration receipt from preserving the old seed after credential
-cutover advances shared state. The daemon migration owner keeps explicit pins and
-conflict refusals; preparation does not seed a runtime or start a service. Retry
-also reconciles intent when credential cutover already completed. The candidate
-must contain this fix; older installed updaters are unchanged.
-
-After draining database readers and writers, candidate Doctor inspects SQLite
-reclamation mode without copying databases whose WAL is empty or absent and whose
-rollback journal is absent. Immutable reads preserve source artifacts; databases
-with recovery content retain the private snapshot path. Conversion still uses the
-existing maintenance, space, and integrity checks. This requires the candidate
-Doctor; the installed updater needs no new protocol.
-
-Synchronous integrity workers preserve the migration owner's selected schema-only
-check, matching the asynchronous worker path. Explicit full verification keeps
-its full coverage; the candidate must contain this transport fix.
-
-Candidate Doctor prepares its read-only SQLite inspection snapshots asynchronously,
-including lease and auth inspection and captured session repair planning. Cancellation
-joins the snapshot child and its cleanup. Snapshot allocation checks the destination's
-free space against the database, WAL, and rollback journal before copying; unknown
-capacity retains best-effort behavior. These fixes must be present in the candidate
-Doctor and snapshot worker; they do not change an older installed updater's inspection.
-New macOS and Windows agent leases record platform boot identity so a dead owner from
-the same boot can use existing quick recovery admission. Legacy or unknown provenance
-still requires the full integrity gate; existing leases are not backfilled.
-
-Pre-update config copies publish through a temporary file and same-directory
-rename. An interrupted write preserves the previous `.pre-update` copy, and a
-later snapshot attempt can retry. Post-update recovery refuses malformed copies
-and leaves the current config intact. This repair must be present in the updater
-taking the snapshot; it does not establish power-loss durability.
-
-On macOS, Doctor reports generated service environment values surrounded by
-literal double quotes. Interactive `openclaw doctor` can back up the private env
-file and remove one outer quote pair after confirmation; unrelated bytes stay
-unchanged. Quotes can be intentional, so unattended Doctor and `doctor --fix --yes`
-only report this finding. Restart the affected gateway or node service after
-repair, and correct inherited shell values before reinstalling. This recovery
-requires the candidate Doctor; the service writer continues to preserve input values.
-
-Managed systemd Gateway activation also covers packages replaced outside
-`openclaw update`. Before ordinary startup admission, the native service reader
-must identify this process as the running unit's MainPID. Only older database
-schemas trigger Doctor's exclusive maintenance, verified pre-migration backups,
-and forward migration owners. The activation adapter does not control services
-or run the full Doctor health-repair flow on normal restarts. Unverifiable,
-foreign-owned, and newer state retains its refusal and recovery guidance.
-
-Durable background exec adds an optional, first-use `durable_background_processes`
-table through the existing shared-state worker and schema owner. The candidate
-contains this addition; the installed updater needs no new protocol. Existing
-databases keep their schema version and records, and startup reads do not create
-the table. Candidate startup re-adopts retained user units without restarting
-their commands. Rollback binaries leave the additive table and systemd units
-alone; inspect and stop those units with the systemd user manager before returning
-to a binary without durable-process support.
-
-Linux managed updates run in a separate user service and slice, so an agent exec's
-descendant cleanup, Gateway restarts, and the Gateway unit's memory limit do not
-own the handoff. If its recorded helper and updater die, update status or startup
-reconciliation records `handoff-terminated` with the last phase. An owned npm stage
-that never reached activation is removed after checking for surviving work;
-uncertain cleanup leaves a warning and retains the stage. Activation recovery
-and backups remain with their existing recovery owners. These changes must be
-present in the installed updater; a newer candidate cannot repair an old launcher.
-
-Candidate Doctor inspects the managed service even after the previous Gateway
-releases its state lease. On macOS, it unloads a loaded, enabled LaunchAgent
-between KeepAlive respawns before entering maintenance and records that stop for
-finalization to restore. Unloaded or disabled services remain stopped. This fix
-must be present in the candidate; the installed updater does not need it.
-
-If an update driver disappears after the candidate was recorded as installed and
-serving, reconciliation records success with a driver-loss warning. It preserves
-plugin warnings and does not invent command exit codes or a current health check.
-Unverified candidates and recorded failures or recovery keep their failure path.
-The reconciling candidate must contain this change; it uses observations older
-updaters already record. A first update from an older release still uses that
-release's handoff launcher, and previously terminal history is not rewritten.
-
-Managed systemd stops bound the native command by the selected unit's effective
-stop timeout plus five seconds. Unavailable or infinite policy uses the finite
-Gateway stop budget with a warning; a command timeout retains its reason code
-through the existing recovery path. This requires the installed updater to
-contain the fix. A candidate cannot change an older updater's stop command.
-Requester notices distinguish restart preparation from update completion. Failed
-runs describe the failed phase in plain language, retain its reason code, and
-include the next action. Before activation, a recorded serving observation names
-the current version still running; after activation, the previous serving version
-is named only after recorded recovery verifies it. Maintenance refusals
-remove the known database path before public diagnostic projection so recorded
-holder details survive redaction and truncation. Claim formats are unchanged.
-
-If an agent database's state lock was removed or replaced, shutdown still releases
-its native worker and records the lost lock and current holder in a warning.
-It leaves the replacement lock and unowned lease records alone for recovery;
-shutdown never treats lost ownership as a clean checkpoint. Failed plugin cleanup
-keeps the Gateway's process-exit deadline active so a managed update can reach its
-existing stop-failure recovery instead of waiting indefinitely. These repairs must
-be present in the old Gateway being stopped, not only in the update candidate.
-
-On Linux, update workers verify their driver's ancestry through kernel procfs
-identities when the native process helper cannot load, including older-glibc
-hosts. The candidate worker must contain this fix. The inherited run ID alone
-never grants continuation: driver liveness, birth identity, and parent birth
-ordering remain required. If both native inspection and procfs are unavailable,
-Doctor records `ancestry-unverified`; restore readable `/proc/<pid>/stat` or a
-compatible process helper, wait for the recorded driver to exit, then run
-`openclaw update repair`. Doctor reports the native load failure and runtime
-glibc version when available.
-
-SQLite update backup admission measures database and journal families, reserves the
-retained backup and writable rollback images, and sizes history scratch from shared
-state rather than a large agent database. Actual rollback output space is checked
-again before current databases move. A disk-space refusal retains the required and
-available capacity and the backup or rollback volume role in the package-swap failure
-fact without exposing private paths. The candidate worker and installed updater
-must contain the diagnostic repair; an older updater cannot gain it from a newer
-candidate alone. If capture refuses before the package changes, final recovery
-restarts and verifies the previous owned Gateway unless recorded data is at risk.
-
-PostgreSQL update rollback uses a fresh prepared anchor on each attempt. After a
-prepublication refusal, correcting the reported obstruction allows the same native
-`update restore` request to retry without overwriting an earlier recovery preparation.
-The candidate restore implementation must contain this fix; the supervisor needs no change.
-
-When artifact-preserving SQLite inspection exhausts its stabilization attempts,
-update failures retain the final consistency reason code and attempt count in
-`openclaw update status` and the prepared failure report. The candidate worker
-must contain this diagnostic change. Snapshot checks and retry limits are unchanged;
-the reason identifies the failed check, not the writer or underlying cause.
-
-Candidate Doctor preserves same-conversation automation continuations when adopting
-a stored inference account. It carries forward the original authenticated source
-only when its old executable revision still matches, then binds that source and
-existing standing-grant references to the restricted definition. It also records
-a determinable host-managed account and its explicitly selected Codex runtime;
-native-owned and model-locked sessions remain unchanged. Stale captures
-stay stale; runtime authorization, conversation identity and revocation checks
-remain required. The candidate must contain this repair.
-
-An external supervisor's accepted native update (`update migrate`, then
-`update finish`) is recorded in update history as a succeeded run that started
-at migration. A later recorded update therefore lets `openclaw update cleanup`
-retire rollback originals that earlier migrations left, while the latest
-update's own originals stay protected. The candidate must contain this change;
-the supervisor needs none. A failed history write leaves a retry warning in the
-`update finish` result. Releases swapped without the native protocol are not
-recorded.
-
-Background discovery failures are logged and retried at the next scheduled check.
-Gateway shutdown cancellation stays quiet; unexpected scheduled task failures
-are reported by the scheduler without restarting the Gateway.
-
-**Updates always work** (`openclaw update` finishes best effort everywhere). Changes to update, Doctor, service lifecycle, migrations, plugin loading: state their update behavior. Installed updater runs first, can't be patched; candidate fixes key on markers shipped drivers set; existing operator state = input. Recoverable hiccups → recorded warnings; back up before mutating, let rollback restore it; refuse only for named data risk with previous Gateway kept running. Timeouts and budgets: generous, derived from measured state, sized for slow hardware. Proof: published-driver × candidate cell.
-
-Candidate Doctor imports historical image-project snapshots as non-repository
-runtime preparation while retaining the original serialized snapshot as evidence.
-Historical shared-schema-21 placements retain their existing preparation evidence
-and cleanup custody under current constraints; unsettled worker claims refuse
-the atomic cutover without advancing either marker. Missing predicate columns
-are derived from their original JSON before publication.
-Historical agent-schema-24 recovery envelopes remain archival columns; queued
-inputs become interrupted before the schema markers advance, never restart replay
-authority. Both repairs use the existing maintenance transaction and verified
-backup. Malformed or conflicting image preparation refuses the cutover without
-discarding its record. The candidate must contain these repairs; the installed
-updater needs no new protocol. Restore the verified pre-migration database with
-its matching binary for rollback rather than lowering version markers.
-
-PostgreSQL original-state captures acquire offline custody before using the exact
-database backup provider. The installed updater must contain this repair.
-
-The pre-migration database backup for PostgreSQL families needs exclusive state
-ownership, and it runs after activation replaces the install. When ownership is
-unavailable after the service stop, for example because a Gateway the updater does
-not manage is still serving, the update now refuses before activation, leaving
-the install unchanged and the Gateway running. Stop the Gateway through its service
-owner, then rerun the update. The installed updater must contain this repair.
-Update-history writes participate in PostgreSQL's generation handoff to Doctor;
-all other generation checks remain in force. Update status reads history and
-recovery outcomes through the configured database engine.
-
-The managed update helper owns recovery when its updater exits by signal or
-without a readable result after either the helper or the updater stopped the
-Gateway. Both recovery paths use the same update-history evidence of an
-unfinished stop: the helper's stop step, or a managed handoff followed by the
-updater's activation phase while the Gateway is currently stopped. The handoff
-record remains usable after target selection records a package-manager method.
-Its staged runtime keeps
-bookkeeping available while the installed package is missing. An untouched
-publication preparation is retired and the verified original Gateway restored;
-an interrupted publication completes the recorded candidate, runs post-core
-repair as the same update's continuation, then restarts and verifies the managed
-Gateway. A plugin cohort that the killed updater reserved for this update is
-settled by that continuation before Doctor runs; after a restored original,
-the original runtime settles it before the Gateway restarts. If that settlement
-fails, the original Gateway still restarts and update history names
-`openclaw update repair` before the next update. The helper never settles a cohort
-that belongs to another update. Update history records rollback, success with
-recovery, or an actionable failure. Lost ownership, named data risk, and
-unverifiable runtime identity still keep the Gateway stopped. The helper that starts the update must contain this
-change; staging a newer candidate cannot repair an older helper.
-
-During overlapping Gateway restarts, config recovery reads health facts through
-the same isolated read-only transaction used for startup plugin metadata while
-the previous database owner is verified alive. It avoids copying unrelated
-shared state. Offline recovery, retained snapshots, and schema maintenance keep
-their private snapshot path; config repair still completes before admission.
-
-Update inspection and snapshot workers bind plugin metadata discovery to the
-selected installation's state directory, including requests from older installed
-updaters. A different profile's database version must not block that inspection.
-The candidate worker must contain this repair; an older updater inspecting with
-its own worker still needs an updated runtime.
-
-For released updaters that still rehearse Doctor on private state, the candidate
-snapshot worker preserves file-backed cold transcript rows and projects their
-payloads into the private `sessions/cold/` directories. Immutable regular files
-use hard links, with a reflink or byte copy when linking is unavailable. Existing
-files are never rewritten or chmodded through those links. Windows always copies,
-because removing a hard link on a filesystem without POSIX delete semantics, such
-as an SMB share, clears the read-only attribute of the shared live file.
-Rehearsal reads keep the normal archive integrity checks; a corrupt payload
-remains corrupt in the copy, and a referenced file already missing from live
-state stays missing. Capture continues with a snapshot warning, so only a Doctor
-repair that reads that archive fails, as it would on live state. The candidate inventory
-adds cold-file bytes to the historical `pluginBytes` allowance so released
-parents budget the full copy fallback and its I/O time. Inventory reads archive
-names from a read-only database snapshot and measures the referenced files;
-unreferenced cold files are excluded, and payload bodies are not read for sizing.
-The candidate worker must contain this fix; no schema or updater protocol change
-is needed. Files created after inventory retain the existing live-growth limit
-of the rehearsal estimate.
-
-Private Doctor and post-core workers validate command fields before entering maintenance.
-The delegated executor admits its grant data separately and still checks live process and
-installation ownership before effects. Callbacks and live deadline objects stay in the
-initiating process; only serializable options cross the migrated-update handoff.
-
-Native `openclaw update migrate` reports progress while inspecting configuration
-and schemas, capturing its database backup, and verifying the migrated schemas.
-Before reporting migration complete, the candidate checks configured and discovered
-nonheld agent databases against its schema and ownership requirements using the
-post-Doctor configuration. This includes stores startup can reopen after their
-registry entries were lost. A refusal retains the recovery backup and prevents
-the supervisor from switching to the candidate. Held deleted-agent databases stay
-outside this check and remain untouched until explicit restoration.
-Update Doctor omits the standalone pre-shutdown transcript archive warmup because
-the updater already owns the stopped-Gateway window. Required archive migrations
-and their integrity and recovery checks still run under maintenance custody.
-The candidate must contain this change; older installed updater work is unchanged.
-
-Native migration records the advisory checks selected by candidate Doctor in its
-existing recovery receipt. After the supervisor accepts the serving Gateway,
-`openclaw update finish` runs those selected `doctor --lint` checks and records
-findings in update history. If readiness, inspection, or history recording fails,
-the update stays accepted and the pending checks remain retryable with
-`openclaw update finish`; the result reports the next action. Migration admission,
-repairs, backup verification, and recovery fences still complete before startup.
-
-Cold transcript navigation backfill uses about ten minutes of archive work per
-Doctor invocation, finishing the current archive transaction before stopping.
-Doctor and the native update receipt report migrated and pending archive counts;
-pending navigation is a recoverable warning, so it does not fail or roll back the
-update. `openclaw update finish` retains the warning in update history. Every
-later native update runs candidate Doctor again even when database schemas are
-already current, and resumes the remaining archives. Operators can also run
-`openclaw doctor --fix`; pending archives retain their existing cold-restore path.
-
-During a native update, when plugins are unchanged and only deferred model retirement
-remains, a supporting candidate completes the second Doctor pass with the required
-config, auth, session, and cron repairs and final validation. Startup, database admission, and config
-preparation still run in full. Other pending work or incomplete discovery selects
-the full Doctor flow; older candidates and standalone `openclaw update repair`
-continue using the full pass.
-
-When that second pass widens, its diagnostics name the first config eligibility
-check or retained contribution that required the full flow. These names contain
-no config values. Gateway verification timing ends at readiness; separate timing
-steps cover post-ready maintenance, plugin commit, and recovery-artifact cleanup.
-The candidate supplies Doctor diagnostics, while the installed updater must
-contain the timing changes.
-
-Stopped update and Doctor database snapshots tolerate concurrent read-only SQLite
-probes. The transient `-shm` WAL index is rebuilt privately, never copied or used
-to detect durable changes. Empty WAL files created by readers count as absent.
-Changes to the main database, WAL data, or rollback journal still refuse the
-stopped backup and identify the changed file. This repair must
-be present in the runtime performing the snapshot, including the candidate worker
-when the installed updater delegates capture to it.
-
-Under the native updater's stopped-writer handoff, backup checkpoints committed WAL
-frames once before recording source identities and taking the recovery image. The
-same integrity and foreign-key checks run on that image without another copy.
-For checkpointed databases under stopped-update custody, backup identifies the
-database engine from the retained backup image instead of acquiring a second
-whole-store image for classification. A reader-pinned WAL or rollback journal retains
-private recovery and pre-capture engine inspection. Backup digests, PostgreSQL exports, and
-source-change refusal still apply. The candidate backup worker must contain this change.
-
-Candidate Doctor separates its initial database admission from the updater's
-rollback baseline. If databases changed after the updater captured them, Doctor
-warns and continues from the current observed state rather than aborting an
-otherwise valid migration. The receipt permanently disables automatic database
-restoration for that update, so a later failure cannot overwrite newer data with
-the stale backup. Existing integrity, schema, and maintenance-ownership checks
-still apply, as do checks for writes after maintenance admission. The candidate must contain
-this repair; the installed updater's capture and backup checks are unchanged.
-Empty WAL-index transitions without write evidence remain rollback-eligible.
-An outside read-only SQLite open, such as a monitoring script using `mode=ro`, can
-rebuild the WAL index over retained frames after Doctor admits a database. The
-rebuild resets only the index change counter, so Doctor still accepts that
-database at migration publication when its file identity, committed content and
-last commit checksum are unchanged, and automatic restoration stays available.
-Any commit after admission, including one that restores identical content, still
-refuses. The Doctor of the version being installed owns this check, so updates
-from older releases benefit once the target contains it.
-
-The post-plugin Doctor runs for plugin changes, deferred model retirement, and
-pending deferred plugin migrations. Before each Doctor, the updater observes its
-own state database after ledger writes; Doctor then publishes the settled
-postimage of captured SQLite databases it opened. These receipts keep automatic
-rollback bound to the update's database generations. As with native Doctor close
-receipts, raw non-OpenClaw writes during the update window can be absorbed for
-those databases. Changes to untouched captured databases still block automatic
-restoration. Both the installed updater and candidate Doctor must contain this
-repair; a fixed candidate cannot repair an older updater's missing attribution.
-
-When only model retirement remains after plugin convergence, Doctor can use its
-existing narrow contribution pass. Settling a plugin migration, including a
-successful state migration, permits that pass when config inputs and the
-validated config are unchanged. Actual config or validated-setting changes,
-plugin changes, unresolved migrations, and new findings still require the full
-pass. An explicit `openclaw doctor` continues to run the full pass. This correction
-must be in the candidate Doctor; the installed updater must already support
-retirement-only requests. Older updaters keep their existing full-pass selection.
-
-Standing advice about a custom Codex executable, enabled Computer Use, or authored
-native Codex request parameters that Doctor cannot migrate remains
-visible in Doctor output and update warnings without preventing that narrow pass.
-Invalid inline command arguments, unfinished repairs, and access-policy warnings
-still require the full pass, as do redundant service-tier parameters that Doctor
-can remove. This distinction must be in the candidate Doctor;
-it does not require another updater change.
-
-When a retirement-only request needs the full pass, the candidate Doctor writes a
-fixed `Retirement-only Doctor widened:` reason to stderr for every config blocker,
-including the specific model-retirement condition and Codex warning source.
-Updated updaters retain these reasons in step diagnostics and compacted update
-history. The candidate and installed updater must both contain this diagnostic
-fix to retain every reason there;
-older updaters still run the same repairs.
-
-Direct updates from extended-stable 2026.9.33 and 2026.9.34 are supported when
-the candidate contains the legacy database-generation adapter. Under maintenance
-custody, candidate Doctor verifies the older updater's entire physical database
-inventory and derives committed-content generations from the same observation.
-Migration attribution and final settlement use those committed generations;
-receipts sent back to the older updater retain its physical fingerprint format.
-Each Doctor interval verifies its input again. Changed data, intervening commits,
-replaced files, and tampered backups still refuse automatic restoration. The
-installed extended-stable updater does not need to contain this repair.
-The private rehearsal also preserves the source's legacy cron partition identity
-before migrating the copied state. An unmatched historical partition still needs
-an explicit Doctor selection.
-
-Within one database-generation observation, update and Doctor workers reuse a
-verified digest while the file's device, inode, size, and nanosecond birth,
-modification, and change times remain identical. Each family observation still
-checks the database, WAL, and rollback journal; private-copy verification and
-WAL commit checks remain in place. Changed or unavailable identities require
-hashing again. Reuse ends with that observation and does not cross Doctor
-invocations. Reuse also requires nanosecond bigint stat fields and modification
-and change times more than two seconds older than the start of hashing. Recent
-writes can share a coarse filesystem timestamp even when nanosecond fields are
-available, so their digests are recomputed. Millisecond-only stats never enable
-reuse. The runtime performing the observation must contain this change;
-a newer candidate cannot change an older installed updater's own reads.
-
-Update snapshots and database backups accept a database whose only integrity
-findings are `malformed inverted index` reports on canonical, schema-validated
-agent FTS tables. A Node upgrade that changes SQLite tokenization (for example,
-SQLite 3.54) produces exactly these findings on an intact database, and the
-runtime that next admits the copy rebuilds the indexes. The copies keep the
-original index bytes, so rollback to the previous runtime restores its own
-index. Unknown FTS definitions and findings mixed with any other damage still
-refuse the update. The candidate performs the rehearsal snapshot, so this applies
-from the first update to a candidate with the fix; activation-time backups need
-the installed updater to contain it.
-
-Memory embedding migrations space maintenance renewals from the completion of
-each renewal, so slow renewals leave time for conversion work. The candidate must
-contain this fix; it does not change an older migration already running.
-
-On macOS, reinstall and uninstall reconcile the launchd registration by service
-label even if its plist was deleted. Reinstall warns when the previous definition
-is missing; an existing plist and its private environment files remain backed up
-for rollback if activation fails.
-
-Update-time service reconciliation also removes the historical macOS
-`NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem` setting when the candidate installer retires
-it. This requires the candidate to contain the repair and the installed updater
-to delegate service refresh to that candidate. Custom CA bundles at other paths
-remain preserved, and unknown operator edits still require manual repair.
-
-For existing managed Gateway and node-host services, migration makes a one-time,
-best-effort copy of eligible operator CA additions into
-`<state directory>/service-ca/<service label>-operator-ca.pem` (mode `0600`).
-It reads the installed service's effective CA setting, so its custom trust need
-not be present in the updater shell. A distinct CA bundle already selected by
-the service remains preserved when the installer does not explicitly select a
-different bundle. An explicitly selected distinct bundle takes precedence.
-
-Automatic eligibility is deliberately narrow: the legacy file must retain the
-complete, byte-identical historical OpenBSD `1.22.2.1` stock prefix (333483 bytes,
-SHA256 `9dae8d76e55cb08991f2b672d58999ea15560d910759c16b544f843bdffbb994`),
-as observed in Apple's sealed macOS 27.0.1 template, followed by appended PEM
-certificates. Only appended self-signed CA roots with recognized clean native
-trust results are eligible. Self-signature alone does not establish provenance.
-Stock keys, known compromised keys and any explicit macOS distrust are excluded,
-including alternate certificates with the same public key. Native checks include
-user, administrator and system trust settings and offline Basic X509 evaluation.
-Other stock revisions, replaced or reordered bundles, intermediate-only additions,
-unknown native results and unresolvable distrust require manual review.
-
-Migration never changes `/etc/ssl/cert.pem` or overwrites a conflicting operator
-file. The CLI reports successful, unnecessary, ambiguous or failed migration,
-including partial migration where some additions cannot be established as
-eligible. Ambiguity, unavailable provenance or a write failure does not block
-the update: the obsolete override remains retired, and dependent private HTTPS
-or WSS connections may stop working. Review the guidance before relying on
-automatic recovery. Previously working connections that require compromised
-keys intentionally remain rejected.
-
-After migration, rotate legitimate private CAs in the maintained bundle and
-restart the service. OpenClaw does not synchronize future changes from the
-retired file or continuously rescreen this operator-owned bundle against OS
-trust changes. For manual recovery, create a distinct maintained PEM bundle,
-select its absolute path with `NODE_EXTRA_CA_CERTS`, then run
-`openclaw gateway install --force` or `openclaw node install --force` from that
-environment. Never restore the entire obsolete stock bundle
-or disable certificate verification to recover connectivity.
-
-When reconciliation replaces the service's Node executable, its leading runtime
-directory in `PATH` can move to the selected Node directory. Every other existing
-`PATH` entry must remain in order; this does not discard custom directories.
-
-When an updater stops a macOS LaunchAgent, it waits for both launchd's process
-and the verified serving Gateway child to exit before continuing. An unloaded
-job or a closed listener does not prove that the child has released its agent
-databases. Pending process cleanup produces a warning and shares the existing
-bounded stop deadline; other processes using the state still receive Doctor's
-maintenance refusal. The updater performing the stop must contain this fix.
-
-Candidate state workers drop advisory progress when stderr is temporarily full.
-Dropped writes do not consume the legacy progress budget, so reporting resumes
-when the pipe becomes writable. The worker must contain this repair; it does not
-change an older worker that is already running.
-
-Package verification checks file hashes, sizes, and required executability. When
-a non-executable dist file gains execute bits, verification continues with one
-warning listing the affected file count, provided it has no group/world write or
-setuid/setgid/sticky bits. Other permission differences retain their existing
-behavior, including owner-only recovery modes. File permissions are left
-unchanged. Missing required executability, changed content, and unsafe file types
-still fail verification. The installed updater must contain this fix; a newer
-candidate cannot change an older updater's package verification.
-
-Content-inventory diagnostics distinguish malformed metadata, content mismatches,
-and executable-permission mismatches in local errors and prepared public reports.
-They identify the failed check, not the underlying cause or affected file. Public
-reports still omit private paths and hash values. The installed updater must
-contain this diagnostic change; older updaters and recorded generic errors keep
-their original diagnostics.
-
-Supervisor-managed migrations also validate Doctor's repairable projection before
-rejecting retired config fields such as `agents.defaults.heartbeat`. They preserve
-the original config and database backups before Doctor migrates the state and
-converts heartbeats to Automations. Unknown keys and invalid heartbeat settings
-still refuse admission. Repeating the migration preserves the converted jobs and
-does not repeat the heartbeat delivery notice.
-
-Before replacing a Git checkout's build or an installed package, the updater
-retains its running runtime. Late module imports and background workers keep
-using that generation through finalization, rollback, and CLI cleanup, even when
-the new build has different chunk filenames. The new Gateway starts from the
-activated build.
-
-This retention covers Node and Bun late imports, including CommonJS dependencies
-and JSON. Module state already loaded by the updater stays shared through cleanup;
-imports outside that retained generation continue using the active installation.
-
-Source updates qualify the installed pnpm launcher outside the checkout so even
-its version probe cannot rewrite the checkout's lockfile. If another version is
-needed, the updater uses a temporary Corepack shim or npm-installed pnpm matching
-the checkout's pin. This requires the installed updater to contain the fix;
-staging a newer candidate does not change an older updater's initial probe.
-
-Candidate pnpm installs use a project-local virtual dependency graph while
-reusing the configured package store. This also applies when pnpm uses hoisted
-links: pnpm 12 can otherwise materialize unpatched package bytes from a global
-graph despite recording a patch hash. After source exposure changes dependency
-topology, the updater refreshes bundled plugin links before final candidate
-validation. The refresh links the packages it finds in each plugin's
-`node_modules`. A link whose target is missing produces a warning and is skipped
-when the plugin declares that package optional; any other broken link or
-filesystem error stops preflight. The refresh does not check for dependencies
-that were never installed.
-These preparation changes require the installed updater to contain the fix;
-staging a newer candidate cannot change an older updater's initial install.
-
-Native pnpm package swaps preserve platform-filtered optional dependencies as
-absent. On Windows, a dangling link declared in its owner's
-`optionalDependencies` is removed from the staged copy instead of failing
-activation; missing required dependencies and other filesystem errors still
-fail. This requires the installed updater to contain the repair. A failed swap
-before any installation or service mutation records the previous Gateway
-observation without restart verification, including with `--no-restart`.
-
-Source candidates bound the native declaration compiler with the shared Go runtime
-policy used by local checks. Node's heap limit does not cover that compiler.
-Explicit `GOMEMLIMIT`, `GOGC`, and `GOMAXPROCS` tuning remains in effect.
-
-Managed update helpers route diagnostic logs to stderr so debug logging cannot
-interrupt their control handshake. This applies to the installed updater; a newer
-candidate cannot change an older updater's pre-activation handshake.
-
-If native service inspection becomes unavailable after admission, the updater
-refuses activation before stopping the Gateway or replacing its package. When
-inspection is unavailable initially, a live or unverified Gateway state owner
-also blocks package replacement, even if the process title no longer contains
-its installation path. The refusal leaves the installation unchanged and names
-the service inspection and stop commands to use before retrying.
-
-Before stopping a managed Gateway, the updater waits up to 30 seconds for foreign
-SQLite maintenance to finish. If it remains busy, activation is deferred and the
-Gateway stays running. Recovery checks after shutdown use the same bounded wait;
-if maintenance still does not finish, the existing rollback path restores the
-previous build. The refusal names the maintenance process and tells you to let
-it finish before retrying `openclaw update`. An explicit update timeout and
-cancellation still bound these waits; live ownership and recovery checks remain
-required before activation.
-
-The updater retains its admitted SQLite writer wait allowance through finalization,
-including candidate handoff and standalone repair. A writer that outlasts SQLite's
-ordinary wait can finish before required recovery evidence and the final outcome
-are recorded. Optional history bookkeeping still uses its short wait and warns
-without stopping the update. This applies to the installed updater; the candidate
-also preserves the step allowance passed by older installed updaters.
-
-`openclaw update status` reports confirmed driver loss without changing the
-recorded run, and names `openclaw update repair` as the next action. Repair or the
-next update's admission can record the failed outcome without waiting for the
-inactivity grace period. Live or unverifiable drivers and retained recovery
-continue to preserve their ownership.
-
-If an explicit update timeout expires during preparation, the original updater
-records a failed outcome after its child work settles, while it still owns
-bookkeeping. Expiration during activation, unresolved child work, or lost
-ownership retains recovery custody instead. A timeout does not authorize a new
-process to take over an unresolved update.
-
-When both the managed-update helper and updater are proven dead, explicit
-`openclaw update repair` can reclaim their handoff immediately; unknown custody
-keeps the 45-minute (or longer recorded) grace. The descendant census still
-refuses live or unverified work. After finalization succeeds, repair starts and
-verifies the managed Gateway only when update history records that the helper
-or updater stopped it without a subsequent start, running observation, completed
-managed restart, or settled run. Both recovery owners use this same decision. A Gateway
-stopped by its operator stays stopped. A recorded named data risk prevents
-automatic startup. The repairing CLI must contain this fix; older managed-service
-activation records can establish the stop without a new stop-time receipt.
-
-Explicit repair also settles version-2 triage/repair leases left in `closing`
-after their owners die, even without recovery metadata. Native triage still
-requires proof that its systemd scope is closed. Repair warns when reclaiming a
-lease; if an owner, descendant, or scope remains live or unverified, it fails with
-the retained lease's owner, version, phase, last activity, and recovery guidance.
-The repairing CLI must contain this fix; a downloaded update candidate cannot
-repair an older updater's blocked admission.
-
-Explicit repair uses the package journal's verified historical lease store when
-it still exists, so uncertain-handoff recovery and publication settlement share
-one repair claim even when the default per-user store is empty. Recovery checks
-and ordinary update admission remain unchanged. The repairing CLI must contain
-this fix; no lease schema or update protocol change is required.
-
-A successful foreground update hands completion to the replacement Gateway.
-Automatic history reconciliation preserves that handoff while startup verifies
-the running build. If the replacement never starts, `openclaw update repair`
-can recover the abandoned handoff explicitly.
-
-Handoff repair uses recorded boot sessions and process creation times to exclude
-prior-boot families and unrelated processes with reused parent PIDs. On Windows,
-a legacy handoff without a boot identity also qualifies as prior-boot when its
-durable write is more than five minutes before the current boot started. Unverified
-descendants and incomplete process censuses block settlement to prevent overlapping
-updaters. Positive handoff descendants, OpenClaw identities, and retained-runtime
-path holders also block repair. This does not relax Doctor's artifact-custody
-checks or remove retained recovery data.
-
-Authenticated readiness probes recheck the update's live ownership before opening
-their transport and sending RPC frames, including deferred authentication and
-startup retries. Losing ownership stops those probes.
-
-If the retained verifier cannot authenticate to the restarted Gateway, it stops
-retrying that rejection. Local HTTP readiness and runtime version/build identity
-can verify activation instead, with an RPC authentication warning recorded in
-the update result. This does not change Gateway authentication or pairing.
-The retained verifier runs the previous package, so an update that changes the
-Gateway protocol version, in either direction, gets the same HTTP identity check
-with an RPC protocol warning instead of waiting for an RPC handshake that cannot
-succeed. When readiness never settles, the recorded timeout names both the read
-the budget interrupted and the last health probe error, such as an RPC
-rejection.
-
-Channel outages are warnings once the expected Gateway build is running and its
-core readiness is verified. Detailed `/readyz` responses report `coreReady`
-separately while preserving HTTP 503, `ready: false`, and failing channel names.
-Update history retains those channel and HTTP facts. Startup, state and agent
-database admission, child-runtime, and plugin-replacement failures still prevent
-core readiness; an older HTTP 503 without explicit core proof remains unverified.
-Run `openclaw channels status --probe` to investigate channel warnings. This
-requires the repaired installed updater; a new candidate cannot change the
-checks of an updater already running.
-
-Before post-core plugin work, the updater releases its temporary Doctor database
-ownership before rechecking profile-backed requester authority. Service custody
-remains with the updater; the next Doctor acquires its own database ownership.
-This avoids refusing the updater's own policy reads during its maintenance window.
-
-Plugin lifecycle work in update finalization and repair renews its lease from a
-worker, so a blocked main thread cannot expire the lease. Native Doctor and plugin
-install/update operations share this renewal behavior. Ownership checks,
-cancellation, and release still apply. The runtime holding the lease must contain
-this fix; a newer candidate cannot change an already-running lease owner.
-
-When standalone Doctor stops its managed Gateway, it reserves Gateway restoration
-before releasing database maintenance. CLI schema preparation waits while Doctor
-restores and verifies the Gateway; Gateway bootstrap keeps its normal ownership
-checks. Doctor and competing CLI processes must contain this repair. Already-running
-older processes cannot observe the reservation.
-
-Candidate-side predecessor shutdown retains its durable recovery receipt inside
-Doctor's original database-write capture. When the receipt owner acquires exclusive
-maintenance custody, Doctor reconciles writes made while stopping the predecessor.
-Changed captured SQLite databases produce a warning and forward repair continues
-from current state; automatic restoration of the stale backup stays disabled.
-This also accepts foreign writes made before custody, preserving their data rather
-than restoring over them. Later changes still refuse receipt attribution or migration.
-The ledger writer includes its own native connection close before publishing that
-write; the following Doctor rechecks the database before reacquiring native custody.
-A completed stop keeps its recovery receipt even when a later refusal prevents
-Doctor from continuing. A loaded supervised service between crashed processes
-still goes through native service-ownership inspection, even without a live lease.
-The candidate must contain this repair; the installed updater needs no protocol change.
-
-After a Doctor child settles, the updater drains its retained handles for the
-affected shared-state database and revokes their schema admission, even when
-Doctor exits unsuccessfully. The next parent access admits the resulting schema
-again and refuses a version newer than the running updater supports.
-
-Before Doctor admits the installed updater's database capture, plugin rollback
-journal discovery preserves the original SQLite WAL/SHM family. Older updaters
-can then verify their physical fingerprints without a false source-change refusal.
-
-Plugin rollback reservation acquires its lease against the existing shared-state
-schema, then database capture records the settled reservation writes. Credential
-migration remains owned by candidate Doctor's backed-up maintenance.
-Starting or restarting an unchanged service does not require migrating runtime-pin
-metadata; definition rewrites still preserve existing runtime intent.
-Failed split-install activation also keeps recovery results valid when restoring
-the original service is unverified. These fixes must be in the installed updater;
-downloading a candidate cannot change the older driver's reservation or reporting.
-
-After Doctor backs up and admits shared-state maintenance reads, native Codex
-assignment detection reads one database transaction snapshot. Lease renewals and
-other maintenance writes can continue without requiring the database files to
-stop changing for a private copy. Inspection without that admission still uses
-an artifact-preserving copy and refuses an inconsistent source. This is
-candidate-side behavior; the installed updater runs first with its shipped checks.
-
-During update finalization, disposable plugin source copies and private SQLite
-inspection snapshots use the candidate helper's absolute `TMPDIR` (including
-when an older installed updater starts that helper). Normal Gateway cache
-placement is unchanged. Installed plugin projects, retained native admissions,
-and recovery or migration backups remain with their existing durable owners;
-`TMPDIR` does not relocate those writes or remove the need for free space on the
-installation and state filesystems.
-
-Plugin source capture repairs stale dependency links without changing real
-dependency directories. POSIX replacements are staged before publication;
-Windows removes only the junction or symlink before recreating and verifying it.
-A failed link leaves that plugin unprepared with a named error. Doctor retains
-its pending migration obligation while other plugins' migrations continue.
-This repair applies when the candidate loads plugin contracts during Doctor.
-
-Before judging an npm destination whose package path is empty, the updater
-restores a package link that a killed update left under
-`.openclaw.package-backup-<pid>-<time>`, but only when that link resolves to the
-checkout running the update. The destination is then inspected as usual and the
-update continues as an ordinary switch from a dev checkout to a package. Links to
-other checkouts and retained package directories are not moved. The installed
-updater must contain this fix; without it the retry is refused as an
-uninspectable destination until the link is moved back by hand. No journal,
-schema, or protocol change is involved.
+See [Recorded contract notes](/install/updating/implementation-background#recorded-contract-notes) in the optional background.
 
 ### Migration integrity checks
 
-SQLite upgrades default to a whole-database `quick_check`, a full
-`integrity_check` of the tables the migration rewrites or re-indexes, and the
-existing foreign-key checks. This avoids checking every unrelated index against
-its table during a routine upgrade. Structural corruption anywhere in the
-database and corruption in the migration's affected tables still refuse the
-migration; quarantine and rollback behavior are unchanged.
-Historical upgrades use the same default even when recovery requires a full-file
-backup. Automatic original-state captures and disposable update rehearsals also
-honor the requested check, including same-version Doctor repairs. Automatic rollback
-images, restore validation, explicit Doctor recovery, and legacy transformed recovery
-archives retain full integrity checks.
-
-To request full integrity checking across every table and index during migration:
-
-```bash
-openclaw update --full-integrity-check
-openclaw doctor --fix --full-integrity-check
-```
-
-The default can miss an index/table mismatch in an untouched table. Use the full
-check when you need that coverage; it can take considerably longer on large
-databases. A successful quick check is never recorded as a full verification.
-Ordinary post-migration Doctor/update opens with no seal use bounded admission
-when the agent schema is current and there is no corruption evidence. They retain
-that file-bound admission across same-process reopens, including an incomplete
-checkpoint, without claiming a full verification or publishing a seal. The next
-Gateway startup runs full integrity and foreign-key verification in the
-background; readiness does not wait for it. Proven corruption revokes admission.
-Required index repairs, rejected proof, crash recovery, revoked validation, and
-explicit FULL policy retain their required checks. Whole-file checks required by
-synchronous agent openers run in the integrity child. Pending migrations still
-require their scoped pre-mutation checks, and update canaries retain foreground
-verification.
-The flag selects migration checks; it does not turn an already-current database
-into a separate verification job. Explicit database verification, backup
-verification, Doctor recovery, and compaction retain their existing checks.
-
-The installed updater runs first. Its own captures and checks keep their shipped
-behavior; the more efficient default begins when the candidate runs its
-migrations. An older installed CLI does not recognize the new flag. For that
-first upgrade, update normally to receive the candidate's new default, or run
-the candidate's `doctor --fix --full-integrity-check` through your manual upgrade
-workflow.
-
-Post-activation schema verification preserves agent databases Doctor holds after
-deletion. These stores may keep an older schema without failing the update;
-Doctor's held-store warning remains visible. Configured agents required by the
-Gateway must still pass runtime admission: Doctor fails if a recovery hold
-leaves a required store unusable. Active databases and pending deletions require
-the candidate schema, and held stores remain part of rollback verification.
-Retained plugin databases, including plugin shared-state stores, are not checked
-against the agent schema. Their plugin owns migration; they remain in the
-snapshot and rollback inventory even when the plugin is disabled. The primary
-shared-state database is checked against the shared-state schema.
-
-The local client credential cutover preserves private identities and cached tokens
-in `client/credentials.sqlite`, separate from shared Gateway state. The preparatory
-release does not create that file. Earlier SQLite drivers capture the shared
-credential tables before the cutover and restore them on automatic rollback; the
-old version ignores the remaining local file. Credentials issued between upgrade
-and rollback are lost, and those clients must pair again. A later upgrade rebuilds
-that stale local file from restored shared state instead of merging it. PostgreSQL
-installations use an engine-aware driver with local-family capture support, so
-rollback restores the shared and local stores together. See
-[credential migration and recovery](/reference/database-schemas/versioning#local-client-credentials).
-
-Updates started by 2026.10.4 keep the client credential store's independent
-schema out of the older updater's agent-schema check. Credential-aware updaters
-verify that store against its own schema, and both paths retain its backup and
-recovery coverage.
-
-Independent native credential sources remain unchanged during import and remain
-readable by the previous app after rollback. Reusing the same source preserves
-local refreshes; a changed or restored source rebuilds its local copy while
-retaining consumed legacy-JSON claims.
-
-OpenClaw.app runs plugin convergence through the selected runtime's Doctor while
-the app owns Gateway activation. This aligns managed official npm plugins with the new
-core before plugin migrations, repairs host peer links, and refreshes the plugin
-registry. Unavailable replacements remain nonblocking: the app's recovery
-diagnostics include the remaining version or peer-link warning and the exact
-repair command. Retry Gateway setup in the app to repeat this owned repair.
+For migration integrity coverage and the installed-updater boundary, see
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 ## Retired tenant-container management
 
@@ -1102,6 +403,12 @@ See [container image updates](/install/docker#upgrading-container-images),
 [backups](/install/backups), and the
 [downgrade limitation](/install/updating/rollback-and-recovery#downgrade) before
 changing images or restoring an older OpenClaw version.
+
+## Upgrading after a legacy Linux Gateway crash
+
+A namespace-less Linux Gateway lock remains an explicit-recovery case. Candidate Doctor may report that it cannot verify Gateway ownership, even when the lock's matching SQLite lease is missing or expired, because lease expiry and host-local PID observations do not prove that a holder in another PID namespace stopped. Follow the [explicit recovery guidance](/gateway/gateway-lock#recovering-an-older-legacy-record) from a current OpenClaw CLI using the same state and profile, then retry the update.
+
+If the old updater rolls back before the fixed CLI is available, keep the restored installation healthy and use the candidate or next installed CLI only for the inspected `gateway recover-lock` command. Do not remove the record while any container or host process might still be using that state.
 
 ## Upgrading very old versions
 
@@ -1169,14 +476,12 @@ instead of the managed-service commands above.
 
 ## Recommended: `openclaw update`
 
-Detects your install type (npm, pnpm, Bun, or git), checks the new version while
-the old Gateway serves, then activates and verifies the update.
+Detects your install type (npm, pnpm, Bun, or Git), prepares and checks a separate
+release while the old Gateway serves, then starts a rollback-protected trial.
 
-Use `openclaw update` for a managed Gateway so the updater coordinates the package
-and the service definition. To update the service's existing installation in place,
-run the CLI from the install root shown by `openclaw gateway status`. Writable Node
-services can instead move to the invoking CLI's updated installation, as described
-below; externally managed installations retain their deployment owner.
+Use `openclaw update` for an OpenClaw-managed installation. A configured local
+Gateway updates its own installation; without one, the CLI prepares the release
+itself. Externally managed installations retain their deployment owner.
 
 A bare `npm install -g openclaw@<version>` uses the global prefix of the Node/npm
 selected by your shell. Switching Node versions can install a second OpenClaw
@@ -1192,23 +497,37 @@ openclaw update
 
 ### Host prerequisites
 
-Before it stages anything, `openclaw update` checks the host. On a failure it
-prints one `Update refused: ...` line that names what to install or free, and
-changes nothing. The saved report keeps the details.
+Before preparing a release, the updater checks that Node satisfies the target's
+requirements, required tools are available (Git for source builds, npm for
+packages), and the installation filesystem has at least 1.4 GB free.
+Refusals name what to install or free.
 
-- **Node:** the target's `engines.node` must accept the Node that the Gateway
-  service runs. The updater reads it from the launchd plist, systemd unit, or
-  Windows task, not from the shell's `PATH`. If the updater's own Node
-  qualifies, the update moves an owned service to it. Otherwise install the
-  named Node (for example `nvm install 24.22.1`) and run the update with it.
-- **Git (Git checkouts):** Git 2.31 or newer. Older Git misreads
-  `git rev-parse --path-format=absolute` instead of failing. The updater looks
-  for Git next to its Node first, then in system directories such as
-  `/usr/bin`, so the refusal names the Git it found.
-- **Disk (package installs):** the install volume must hold about 4.4 times the
-  target's registry `dist.unpackedSize` (the package, its dependencies and npm's
-  cache). Registries that omit `dist.unpackedSize` skip this check. The state
-  snapshot has its own measured check.
+On macOS, if the updater selects `/usr/bin/git` and there is no active
+developer directory, run `xcode-select --install` to install the Command Line
+Tools or select an installed Xcode, then retry `openclaw update`.
+
+The old Gateway keeps serving during preparation. State migration happens when
+the new Gateway starts, through the canonical in-place schema owners, not through
+a private rehearsal or an in-place package swap.
+
+Updates stop Gateways, not node services. The update Doctor needs exclusive
+access to `state/openclaw.sqlite`, and a running node host service using the
+same state directory keeps that database open. The update then refuses before
+it stops the Gateway or changes anything, naming the database and the node
+service PID. Run `openclaw node stop`, rerun `openclaw update`, then run
+`openclaw node start`. The installed updater must contain this check. Older
+updaters fail in Doctor with `database is locked` and refuse rollback; run
+`openclaw node stop`, then `openclaw update repair`, then `openclaw node start`.
+
+When the target Doctor contains the node-launcher repair, it also replaces a
+legacy direct `dist/index.js node run` service command with the node launcher
+during the update. The node must already be stopped, and the service must belong
+to the same installation and user service manager. Doctor preserves the stopped
+state; the final `openclaw node start` uses the launcher without a separate
+`doctor --fix` run. Running or unverified nodes, external supervisors, and custom
+native definitions remain unchanged with repair guidance. A unit that starts
+through a wrapper such as `/usr/bin/env` is not rewritten; preserve its settings
+before replacing it with `openclaw node install --force`.
 
 Every attempt ends with one update run record. Its `cause` is one of `none`,
 `node-unsupported`, `git-unsupported`, `disk-full`, `permission-denied`,
@@ -1399,6 +718,10 @@ Older running Gateways, including 2026.9.6, can still fail their first shutdown
 with `ERR_MODULE_NOT_FOUND` after package replacement; installing a fixed
 candidate cannot change code already running in that process. Start the updated
 Gateway with its installation owner if the old process exits without restarting.
+The retained shutdown code includes restart-marker persistence and subagent
+settlement. Running 2026.11.5 and 2026.11.6 Gateways load both only at shutdown,
+so after an in-place replacement such as `openclaw update --no-restart` they can
+fail that shutdown without recording which interrupted sessions to resume.
 
 When a writable managed Node Gateway service points at another global installation,
 the update keeps the active CLI's installation as its target and refreshes the
@@ -1482,14 +805,45 @@ Both pnpm 10's home-level shim and pnpm 11's `bin/` shim are supported, and the
 child PATH includes both locations. The installed updater must contain this fix;
 installing a newer candidate cannot repair an older updater's preflight.
 
-Native pnpm updates also relocate pnpm 12 launcher paths before publishing them.
-After activation, unresolved launcher targets produce a warning with repair
-guidance without rolling back the updated package. These protections require
-the installed updater to contain the fix. If an older updater left `openclaw`
-pointing into a missing `.openclaw-update-native-*` directory, reinstall the
-same version with `pnpm add -g --force openclaw@<installed-version>` using the
-same account and global directories to recreate the launcher. Back up first
-and follow the [manual package-manager procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun).
+Native pnpm updates also relocate pnpm launcher paths before publishing them.
+Each shell word is rewritten by value, so every quoting form pnpm writes is
+covered, including the quoted `"$basedir_abs"/'<target>'` form and paths that
+contain `'`, `"`, `$`, spaces or backslashes. A staged launcher that still points
+into the update stage stops the update before the Gateway is stopped; the
+message names the direct pnpm reinstall and `openclaw triage`. After
+activation, a published launcher whose target does not exist fails the update,
+and the package transaction restores the previous launchers. A launcher format
+the updater cannot read only produces a warning with repair guidance. A pnpm
+package update also restarts the Gateway on the new version even though pnpm
+moved the package to a new versioned store directory. The updater that is already
+installed runs these steps, so updates driven by 2026.11.4 through 2026.11.9
+do not get them.
+
+When 2026.11.4 through 2026.11.9 updates a pnpm install with a managed
+Gateway service to a release with this fix, it still publishes a launcher that points into its removed stage. The
+new package's Doctor, which runs during that update, repairs the launcher, so the
+`openclaw` command keeps working. These updaters hand the later update steps,
+including the Gateway restart, to the new package only when the update migrates
+the database schema. Otherwise they refuse the restart
+(`service-revalidation-failed`) and leave the Gateway stopped. When the service
+is this installation's own and still names the previous version's package, Doctor
+reports the recovery during that update, and `openclaw update status` and
+`openclaw gateway status --deep` name it afterwards: run
+`openclaw gateway install --force`, then `openclaw gateway restart`.
+`openclaw gateway restart` alone fails in that state, because the service still
+names the previous version's store directory.
+
+If `openclaw` still points into a missing `.openclaw-update-native-*` directory,
+the new package's Doctor and Gateway startup repair it. They rewrite a launcher
+whose `cmd-shim-target` names this installation and whose stage directory is
+gone. Only a launcher owned by the account running the repair is rewritten, and
+set-ID bits are not kept; another account's launcher is left unchanged and
+reported with the reinstall command. This automatic repair runs on macOS and Linux only; on Windows, use the
+reinstall steps below. If the Gateway is also down and no new code has run yet, reinstall the same version
+with `pnpm add -g --allow-build=openclaw openclaw@<installed-version>` using the same account and global
+directories, then run `openclaw gateway install --force` and
+`openclaw gateway restart`. Back up first and follow the
+[manual package-manager procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun).
 
 If a pnpm-owned install fails with `IO error: not a terminal`, the installed
 updater may be triggering an interactive pnpm build-approval prompt while
@@ -1802,8 +1156,127 @@ the retention phase already running in an older updater.
 
 Post-activation schema inspection preserves captured SQLite database, WAL, and shared-memory
 artifacts so the final Doctor can verify the same migration source.
+A Git checkout update that switches the release link runs no Doctor before activation.
+Its schema inspection reads each agent and local store's schema version directly, in
+milliseconds and without a copy, even while the serving Gateway writes. The shared
+state database keeps its consistent online-backup read.
 
-Database rehearsal also avoids a second full backup of each private snapshot.
+Release-managed Gateway startup applies supported SQLite and PostgreSQL state
+and agent migrations in place through the existing canonical owners. A step
+that preserves the derived minimum reader floor needs no image; one that raises
+it requires its recorded preimage before mutation. These same custody and
+migration owners apply outside a release trial.
+See [PostgreSQL updates and schema migrations](/gateway/postgresql#updates-and-schema-migrations).
+
+A Git checkout that runs from releases keeps each release at
+`<state dir>/git-install/releases/<release>/openclaw`, behind the link
+`<state dir>/git-install/openclaw` that the service's launcher starts. Each release is
+built and checked at that path, so the update proves the release loads from where it
+serves. Dev-channel installs on `main` builds from 2026-11-17 until this change (they report
+version 2026.11.5; no published release has the release layout) keep the link and releases under
+`git-install/lib/node_modules/openclaw`, where Node refuses to load a bundled plugin's
+TypeScript sources ([#201874](https://github.com/openclaw/openclaw/issues/201874)). When a
+web search provider is configured, their Gateway fails at startup.
+
+The updater in a checkout built from `main` between 2026-11-17 and 2026-11-19 (it builds
+releases under `git-install/releases/<release>/build`) never rebuilds the checkout, so after a
+database migration neither it nor the checkout's `openclaw` command can open the migrated data.
+That updater runs first and cannot be patched. When the new release would migrate state, its own
+check stops that updater before the release is switched and finishes the update itself, on
+Linux with a systemd user Gateway service and on macOS with a launchd Gateway LaunchAgent:
+
+1. The check keeps the release the updater just built (it moves to `git-install/recovery`) and
+   starts a recovery job that outlives the updater and the Gateway restarts: a transient systemd
+   user service (`openclaw-update-recovery`) or a separate launchd job in your login session
+   (`ai.openclaw.update-recovery`). The updater then reports this one update as failed; its
+   output says the new release is finishing the update and how to follow it.
+2. The recovery waits for the updater to exit, fast-forwards the checkout's branch to the
+   release's commit, and restarts the Gateway on the release the updater built, which migrates
+   state at startup.
+3. It rebuilds the checkout (`pnpm install --frozen-lockfile` and `pnpm build`) while that
+   release serves, then restarts the Gateway on the rebuilt checkout.
+4. It removes the older updater's link `git-install/lib/node_modules/openclaw`, its releases
+   and the kept release, and records the outcome for `openclaw update status`.
+
+The Gateway is down only for the two restarts: the first lasts as long as the boot migration, the
+second a few seconds. Until the rebuild finishes, the checkout's `openclaw` command may fail or
+refuse the migrated data. Follow the job with `systemctl --user status openclaw-update-recovery`
+and `journalctl --user -u openclaw-update-recovery` on Linux, or in
+`<state dir>/logs/update-recovery.log` on macOS. The definition of the Gateway service from
+before the recovery stays beside it with the suffix `.before-update-recovery`.
+
+If the release fails to start before it migrated anything, the recovery puts the previous build
+back and it serves. If something fails after the migration (for example `pnpm build` in the
+checkout), the Gateway keeps serving the release, and the recorded outcome and the job's log name
+the one command that finishes the update, run from the checkout:
+
+```sh
+pnpm install --frozen-lockfile && pnpm build && openclaw gateway install --force
+```
+
+Nothing in the checkout is reset, stashed or forced. The check prints the reason and the
+by-hand rebuild below instead, and changes nothing, when the recovery cannot run: another
+platform, no systemd user manager or no launchd login session, a Gateway service that is stopped
+or runs another installation, a dirty checkout or one that cannot fast-forward to the release,
+an `openclaw` command on `PATH` from another installation, less than 4 GiB free, no `pnpm`, or
+unreadable schema versions. Running `openclaw update` again stops at the same point with the same
+message until the checkout is rebuilt. Run the printed line once from the checkout. With the
+default state directory it reads:
+
+```sh
+oc_link= && git pull --ff-only && openclaw gateway stop --force && pnpm install --frozen-lockfile && pnpm build && oc_link=$(readlink "$HOME/.openclaw/git-install/lib/node_modules/openclaw" || true) && rm -f "$HOME/.openclaw/git-install/lib/node_modules/openclaw" && openclaw gateway install --force || { [ -z "$oc_link" ] || [ -L "$HOME/.openclaw/git-install/lib/node_modules/openclaw" ] || ln -s "$oc_link" "$HOME/.openclaw/git-install/lib/node_modules/openclaw"; openclaw gateway start; false; }
+```
+
+The printed line names your state directory relative to `$HOME`. For a state directory outside
+it, the line starts by requiring `OPENCLAW_STATE_DIR` in the shell and changes nothing without it.
+On Windows the update prints the same steps to run one at a time.
+
+With the printed line, the Gateway is down while the checkout builds. The older updater's release link
+(`git-install/lib/node_modules/openclaw`) is removed after the build, because while it exists
+`openclaw gateway install` binds the service to that updater's launcher, which keeps serving the
+old release. The reinstalled service then starts the rebuilt Gateway, which migrates state at
+boot. If a step fails, the command puts the link back if it had removed it, starts the previous
+service again and exits non-zero; a failed `pnpm build` can leave the checkout's build incomplete, so fix the reported
+error and run the line again. For this rebuild, PostgreSQL-backed stores still require the
+stopped-writer Doctor procedure in
+[PostgreSQL updates and schema migrations](/gateway/postgresql#updates-and-schema-migrations).
+Later `openclaw update` runs use the rebuilt checkout's updater. The release the removed link
+named stays on disk (about 4.4 GiB under `git-install/releases`) and is no longer used. To free
+that space, remove that release directory, then run `git worktree prune` in the checkout. Updates that change no schema still
+go through the older updater; when its Gateway fails at startup (the web search case above), run
+them from a terminal with the checkout's `openclaw`, not from the Control UI. The check and the
+automatic recovery stay until there is evidence that no installed updater from that range still
+needs them; a published release does not replace the updater these checkouts run.
+
+The inspection reports data at risk only on evidence: a schema that moved, or a store it
+cannot read after a new-version Doctor or boot check may have written it. When no
+new-version process has opened state yet, an unreadable store is a recorded warning
+(`state-schema-verification`), not data at risk, and the update continues or fails for its
+own recorded reason. A Git release trial switches back if the candidate fails to start.
+The Git release inspection does not require the new schema before that start.
+"Migration did not finish" applies only to installs whose updater runs Doctor
+before restarting. Installed updaters that run Git
+releases without this change (main builds since the release layout landed) fail
+every Git update that changes a schema in their own process, before the new release runs;
+rebuild the checkout once to get an updater with the fix.
+
+The updater releases its shared-state readers before restarting the Gateway so
+the successor can migrate `state/openclaw.sqlite` in place under exclusive
+custody. It retires admissions after restart settles, including on failure, and
+reopens by path for plugin convergence, owed steps, and the final run record.
+History written before restart remains in that canonical database.
+
+Earlier copy-and-swap targets could instead replace `state/openclaw.sqlite`,
+retaining `openclaw.sqlite.pre-<buildId>`. Installed updaters with the inspection
+fix above but without reader handoff reported `post-update-failed` ("SQLite
+database pathname changed while its worker owner is active") after such an
+upgrade even though the target was serving. If that historical first hop says
+the target is serving, the next plain `openclaw update` reports `already-current`
+and converges plugins. Updaters without the inspection fix still fail before the
+new release starts, as described above.
+
+For shipped updaters that still rehearse databases, rehearsal avoids a second
+full backup of each private snapshot.
 Candidate inventory reads database registrations and the installed plugin index
 in one read-only transaction instead of copying the whole shared database just
 for metadata. Sources requiring private recovery keep the snapshot path. The
@@ -2042,11 +1515,15 @@ Use the original anchor and operation ID with a supported external Node or Bun
 runtime. Keep other updaters and package managers stopped. Ordinary `status` and
 update admission remain strict for unfinished identity-mismatched journals.
 
-The helper can refuse when retained launcher evidence is missing. In one
-report, the 2026.10.5 helper refused a 2026.9.33 `publication-complete` journal
-whose anchor held only `previous`, with `ENOENT` on
-`<anchor>/launchers`. No supported procedure covers that layout yet. Preserve
-the journal, anchor, and retained generation, and report the exact output.
+On Homebrew Node installs, `brew cleanup` (which Homebrew also runs periodically
+after `brew install` and `brew upgrade`) removes dangling symlinks and empty
+directories below its prefix. That deletes the relative launcher copies retained
+in `<anchor>/launchers` and `<anchor>/previous-launchers`, leaving an anchor that
+holds only `previous`. Older updaters and helpers refuse that layout with
+`ENOENT` on `<anchor>/launchers` ([#197910](https://github.com/openclaw/openclaw/issues/197910)).
+Repair now settles it: settlement never republishes those copies, so an absent
+launcher root is accepted, while a present one must still match its recorded
+identity. The live launchers and all other checks below are still required.
 
 If publication never started and the previous package is still installed, repair
 verifies its full tree fingerprint and unchanged launchers under the same device
@@ -2127,8 +1604,8 @@ which is a separate check. The next `openclaw update` settles that as well when
 no operator is needed: on a package install, or a source checkout that still
 holds exactly the build the killed update installed, the killed update was a
 command-line `openclaw update` whose process has exited, and the update lease
-store still holds its lease. On Linux and macOS hosts a restart that cleared
-that store does not block it: the killed update recorded the boot it ran in,
+store still holds its lease. On Linux and macOS hosts, outside containers, a
+restart that cleared that store does not block it: the killed update recorded the boot it ran in,
 which shows its processes gone. It reports an `interrupted-update-recovery` warning.
 If the killed update had replaced the installed version without confirming it,
 had begun rolling back on it, or left the Gateway stopped, the update first
@@ -2136,8 +1613,9 @@ finishes that version as `openclaw update repair` does (Doctor, plugin
 convergence, Gateway restart). That work is recorded on its own repair run,
 named by an `interrupted-update-finalization` warning. Then the update
 continues. A stopped Gateway is restarted only when the update would restart it
-anyway. With `--no-restart`, or when finishing fails, the update stops and
-names `openclaw update repair`.
+anyway. When that Gateway is still stopped and the update runs with
+`--no-restart`, or when finishing fails, the update stops and names
+`openclaw update repair`.
 Otherwise it stops with `Update <id> has unfinished recovery` and, when repair
 can settle it, the reason and the command to run; see
 [how a killed update is settled](/cli/update/how-updates-run#replacing-the-package-directory).
@@ -2397,15 +1875,29 @@ progress report remains available through that Gateway's restart. The dialog sho
 "Starting update…" until the progress report arrives and "Reconnecting…" during
 a temporary disconnect.
 
-Ask the agent to update OpenClaw, or send `/update` from Discord or another
-connected chat. Natural-language requests use the existing `gateway` tool's
-`update.run` action. The same tool exposes `restart` for a runtime-coordinated safe
-restart and `update.cleanup` for explicit recovery cleanup without stopping the
-Gateway. The minimal, coding, and messaging profiles expose these maintenance
-actions without granting configuration reads. Explicit tool restrictions still apply.
+After reconnecting, Settings → Updates reads the saved result and releases checks
+started by the previous connection. Administrators can close the completed report
+and change update settings or start another update.
 
-On an explicit owner request, the agent performs the supported action itself; it
-does not send the owner to a slash command or terminal. Restart requests can be
+Ask the agent to update OpenClaw, or send `/update` from Discord or another
+connected chat. For natural-language owner requests on standard installations,
+the agent uses the built-in updater through the `gateway` tool’s `update.run`
+action. If the running Gateway is served directly from a Git checkout, the
+agent can use the host’s documented in-place procedure without an exact
+revision, but only if the host independently authorizes maintenance for that
+caller. Otherwise, Git on a source install still requires an explicitly
+requested exact revision and host maintenance authorization. If the agent
+can’t identify the serving installation or confirm an authorized procedure,
+it reports the blocker instead of guessing. A request to update does not by
+itself authorize switching installation methods.
+
+The `gateway` tool also exposes `restart` for a runtime-coordinated safe restart
+and `update.cleanup` for explicit recovery cleanup without stopping the Gateway.
+The minimal, coding, and messaging profiles expose these maintenance actions
+without granting configuration reads. Explicit tool restrictions still apply.
+
+On an explicit owner request, the agent performs the supported, authorized
+action itself when available. Restart requests can be
 deferred until active work settles; an accepted schedule is not a completed restart.
 Cleanup uses the serving Gateway's owner-bound worker and the existing manual
 verification, eligibility, and dependency checks. It permanently removes eligible
@@ -2419,8 +1911,9 @@ by external chat users and webhook turns do not gain this authority. External
 chat update requests still require current command-owner authority.
 
 `/update` is the model-independent fallback: it works without a functioning model
-or access to the `gateway` tool. The tool, slash command, and Control UI all use
-the same Gateway update handler and current authorization checks.
+or access to the `gateway` tool. The tool’s `update.run` action, the slash
+command, and the Control UI all use the same built-in update handler and
+current authorization checks; they don’t choose a host-specific procedure.
 
 The new version is checked while the old Gateway serves. An already-current
 update restarts a running Gateway when plugins change or its service points at a
@@ -2451,9 +1944,15 @@ Managed systemd or launchd updates can stop the Gateway before an intermediate
 notice is delivered. The complete four-message sequence is not guaranteed for
 those installations; the durable run report remains available after reconnect.
 
-Runs with an internal origin session, including Control UI and webchat, receive
-these notices directly in that session's transcript. Passing only `sessionKey`
-is enough; the caller does not need to supply `deliveryContext`.
+For updates requested from a Control UI or desktop conversation, the app shows
+progress and the result in a persistent top-right notification instead of
+appending update messages to the conversation. The notification reconnects to the
+existing run after a Gateway restart. Dismiss the result or open Settings → Updates
+for the full report. Native mobile and other chat clients keep their current delivery.
+
+Other runs with an internal origin session receive these notices in that session’s
+transcript. Passing only `sessionKey` is enough; the caller does not need to
+supply `deliveryContext`.
 Before stopping the managed service, the updater waits for the serving Gateway
 to finish its restart notice attempt. That wait is capped at 10 seconds so a
 stalled notice cannot block activation.
@@ -2470,10 +1969,7 @@ that outcome. A milestone with no eligible delivery target is recorded as skippe
 instead of retried on every recovery check.
 
 If the update cannot start, the bot records and explains why and provides the manual command when available.
-The agent relays the returned recovery instructions to the operator. Manual
-update commands run in a terminal outside the Gateway service; the agent must
-not execute them in the shell of the Gateway hosting its session. A missing
-owner permission requires owner setup, and an externally supervised installation
+A missing owner permission requires owner setup, and an externally supervised installation
 uses its deployment owner's update workflow.
 
 For installations updated by OpenClaw itself, chat, CLI, Control UI, and automatic updates share a durable run ID.
@@ -2500,8 +1996,7 @@ External-chat updates through `/update` or the tool require `commands.restart`
 (enabled by default), including managed installations. The slash command also
 follows command-access restrictions; tool calls follow tool policy. Chat updates use the hosting installation's
 configured update channel and install method.
-Agents use runtime-supervised maintenance rather than an unsupervised shell
-stop/update/start sequence or package swap. The runtime retains restart ownership
+The runtime retains restart ownership
 before stopping the Gateway. Non-owner requests remain refused, and chat restarts
 honor `commands.restart` just like chat updates. Cleanup does not depend on that
 flag because it does not restart the Gateway.
@@ -2625,7 +2120,8 @@ and protected or unknown artifacts remain. It is not a substitute for a
 [Update cleanup](/cli/update#update-cleanup) for eligibility, JSON output, and
 resuming interrupted deletion.
 Private package, command-shim, and Git runtime backups remain owned by the update
-transaction and are outside this migration cleanup. An interrupted entry in update
+transaction and are outside this migration cleanup. Their pre-migration database
+snapshot directories are retired once a later update is verified successful. An interrupted entry in update
 history does not block cleanup of otherwise eligible migration archives.
 
 ## After updating

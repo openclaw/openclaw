@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { formatDecisionSummary } from "../../packages/media-understanding-common/src/format.js";
+import {
+  formatDecisionSummary,
+  renderMediaAttachmentDisposition,
+} from "../../packages/media-understanding-common/src/format.js";
 import { ProviderAuthError } from "../agents/model-auth-runtime-shared.js";
 import { hasAvailableAuthForProvider, resolveApiKeyForProviderCore } from "../agents/model-auth.js";
 import { createProviderHttpError } from "../agents/provider-http-errors.js";
@@ -7,7 +10,6 @@ import type { OpenClawConfig } from "../config/types.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createWhisperExecutable } from "./local-audio.test-support.js";
-import { renderMediaAttachmentDisposition } from "./media-attachment-outcomes.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { runMediaFixture } from "./runner-case.test-support.js";
 import { buildProviderRegistry, runCapability } from "./runner.js";
@@ -256,7 +258,9 @@ describe("runCapability provider options", () => {
               headers: { "X-Config-Request": "cfg" },
               auth: { mode: "header", headerName: "x-config-auth", value: "cfg-secret" },
             },
-            providerOptions: { deepgram: { detect_language: true, punctuate: true } },
+            providerOptions: {
+              deepgram: { detectLanguage: false, smart_format: false, punctuate: true },
+            },
           },
           models: [
             {
@@ -272,9 +276,9 @@ describe("runCapability provider options", () => {
               providerOptions: {
                 deepgram: {
                   ["__proto__"]: "ignored",
-                  detectLanguage: false,
+                  detect_language: true,
                   punctuate: false,
-                  smart_format: true,
+                  smartFormat: true,
                 },
               },
             },
@@ -309,7 +313,7 @@ describe("runCapability provider options", () => {
     }).toStrictEqual({
       baseUrl: "https://entry.example",
       headers: { ...providerHeaders, ...configHeaders, ...entryHeaders },
-      query: { detect_language: false, punctuate: false, smart_format: true },
+      query: { detect_language: true, punctuate: false, smart_format: true },
       request: {
         headers: { "X-Config-Request": "cfg", "X-Entry-Request": "entry" },
         auth: { mode: "header", headerName: "x-config-auth", value: "cfg-secret" },
