@@ -67,18 +67,30 @@ const INVITED_ORDER = ["read", "suggest", "send", "uncapped"];
 
 /**
  * Session permissions narrow when role-wide reach drops along none < invited < view < suggest <
- * write, or, below write, when the invitation ceiling for member sessions drops. Invited tool and
- * permission limits apply to the next request.
+ * write, or, below write, when the invitation ceiling for member sessions drops. Between two
+ * "invited" roles an absent ceiling ranks above send; elsewhere adding or removing a ceiling
+ * changes what membership grants without either being wider, so it counts as a loss. Invited tool
+ * and permission limits apply to the next request.
  */
 function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
   if (before.others === "none" || after.others === "write") {
     return false;
   }
-  return (
-    OTHERS_ORDER.indexOf(after.others) < OTHERS_ORDER.indexOf(before.others) ||
-    INVITED_ORDER.indexOf(after.maxInvitedAccess ?? "uncapped") <
+  if (OTHERS_ORDER.indexOf(after.others) < OTHERS_ORDER.indexOf(before.others)) {
+    return true;
+  }
+  if (before.others === "invited" && after.others === "invited") {
+    return (
+      INVITED_ORDER.indexOf(after.maxInvitedAccess ?? "uncapped") <
       INVITED_ORDER.indexOf(before.maxInvitedAccess ?? "uncapped")
-  );
+    );
+  }
+  if (before.maxInvitedAccess && after.maxInvitedAccess) {
+    return (
+      INVITED_ORDER.indexOf(after.maxInvitedAccess) < INVITED_ORDER.indexOf(before.maxInvitedAccess)
+    );
+  }
+  return before.maxInvitedAccess !== after.maxInvitedAccess;
 }
 
 /**

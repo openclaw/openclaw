@@ -5,7 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
   authorizeGatewaySessionCreation,
-  operatorSessionCap,
+  resolveOperatorRolePolicy,
   resolveGatewayOperatorRoleActor,
 } from "../operator-role-policy.js";
 import {
@@ -114,7 +114,8 @@ export async function retainSessionScopedRead(
     }
   };
   try {
-    if (operatorSessionCap(options.client, cfg) === "invited") {
+    const sessions = resolveOperatorRolePolicy(options.client, cfg)?.sessions;
+    if (sessions?.others === "invited" || sessions?.maxInvitedAccess) {
       sharing = await prepareSessionSharingRead({ cfg, sessionKey, agentId });
     }
     const facts = sharing?.readCurrent(cfg);

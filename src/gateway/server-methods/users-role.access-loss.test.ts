@@ -54,12 +54,12 @@ it.each([
   ["viewer", "viewer", false],
   ["viewer", "none", true],
   ["invitedSend", "invitedRead", true],
-  // Viewing every session is wider than invited reach, and uncapped membership ranks above send.
-  ["invitedSend", "viewer", false],
+  // Outside two invited roles, gaining or losing a ceiling changes what membership grants.
+  ["invitedSend", "viewer", true],
   ["viewer", "reader", true],
   ["invitedSend", "viewerSend", false],
   ["viewerSend", "writer", false],
-  ["viewerSend", "viewer", false],
+  ["viewerSend", "viewer", true],
   ["viewerSend", "invitedSend", true],
   ["viewerSend", "viewerRead", true],
   ["viewer", "viewerSend", true],

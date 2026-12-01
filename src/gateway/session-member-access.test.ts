@@ -233,13 +233,11 @@ it("bounds view and suggest roles by the invitation ceiling only in member sessi
           expect(access.invitedAccessCeiling).toBe("send");
           expect(access.canRead).toBe(visible);
           expect(access.canMutate).toBe(visible && level === "send");
-          expect(access.access).toBe(visible ? (level ?? "read") : "none");
-          expect(access.canSuggest).toBe(
-            visible &&
-              (level === "suggest" ||
-                level === "send" ||
-                (others === "suggest" && visibility === "suggest")),
-          );
+          const suggestFloor = others === "suggest" && visibility === "suggest";
+          const effective =
+            level === "send" ? "send" : suggestFloor ? "suggest" : (level ?? "read");
+          expect(access.access).toBe(visible ? effective : "none");
+          expect(access.canSuggest).toBe(visible && effective !== "read");
         }
       }
     }

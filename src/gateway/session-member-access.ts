@@ -56,9 +56,16 @@ export function resolveSessionMemberAccess(facts: SessionMemberAccessFacts): {
   const hidden = !privileged && (cap === "none" || (cap === "invited" && !facts.member.present));
   const capped = cap === "invited" || cap === "view" || cap === "suggest";
   const levels = ["read", "suggest", "send"] as const;
+  // A suggest role keeps its role-wide suggestion level in member sessions that allow suggestions.
+  const floor = cap === "suggest" && facts.visibility === "suggest" ? 1 : 0;
   const invitedLevel =
     ceiling && facts.member.present
-      ? levels[Math.min(levels.indexOf(facts.member.access ?? "read"), levels.indexOf(ceiling))]!
+      ? levels[
+          Math.max(
+            Math.min(levels.indexOf(facts.member.access ?? "read"), levels.indexOf(ceiling)),
+            floor,
+          )
+        ]!
       : undefined;
   const canMutate = invited
     ? canRead && invitedLevel === "send"
@@ -67,10 +74,7 @@ export function resolveSessionMemberAccess(facts: SessionMemberAccessFacts): {
         ? privileged
         : role !== "viewer" || (facts.visibility === "shared" && !capped));
   const canSuggest = invited
-    ? canRead &&
-      (invitedLevel === "suggest" ||
-        invitedLevel === "send" ||
-        (cap === "suggest" && facts.visibility === "suggest"))
+    ? canRead && (invitedLevel === "suggest" || invitedLevel === "send")
     : !(role === "viewer" && cap === "view") && facts.visibility === "suggest";
   // Mirrors the existing permission projection; session-only writes cannot start foreign turns.
   const canStart =
