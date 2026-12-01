@@ -9,6 +9,9 @@ import {
 } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createCronTool } from "../../../../src/agents/tools/cron-tool.js";
+import * as cronGatewayModule from "../../../../src/agents/tools/gateway.js";
+import { captureRuntimeConfigAsyncReader } from "../../../../src/config/io.runtime.js";
 import {
   handleDynamicToolCallWithTimeout,
   resolveDynamicToolCallTimeoutMs,
@@ -540,6 +543,48 @@ describe("dynamic tool execution helpers", () => {
     await vi.advanceTimersByTimeAsync(310_000);
     await expect(response).resolves.toEqual(completed);
     expect(onTimeout).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("lets a forced automation run outlive the model's short wait through the real cron tool", async () => {
+    // Regression proof for the shipped watchdog kill: the model asked for a
+    // 10s run wait, the Gateway ack arrived at ~70s (10s wait + 60s enqueue
+    // transport), and the 40s dynamic-tool watchdog reported timed_out even
+    // though the run succeeded. The cron tool's getExecutionTimeoutMs now
+    // advertises wait + enqueue so the ack survives.
+    await captureRuntimeConfigAsyncReader()();
+    vi.useFakeTimers();
+    const ackAfterMs = 70_000;
+    const callGatewayTool = vi.fn(
+      () =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          setTimeout(
+            () => resolve({ ok: true, enqueued: true, runId: "manual:job:1" }),
+            ackAfterMs,
+          );
+        }),
+    );
+    using _ = vi.spyOn(cronGatewayModule, "callGatewayTool").mockImplementation(callGatewayTool);
+    const toolBridge = createBridge([createCronTool()]);
+    const call = toolCall("automations", {
+      action: "run",
+      jobId: "job",
+      runMode: "force",
+      timeoutMs: 10_000,
+    });
+    const onTimeout = vi.fn();
+    const timeoutMs = resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge });
+    // 10s requested wait + 60s enqueue transport + 30s watchdog grace.
+    expect(timeoutMs).toBe(100_000);
+    const response = executeTool({ call, toolBridge, timeoutMs, onTimeout });
+    await vi.advanceTimersByTimeAsync(ackAfterMs);
+    await expect(response).resolves.toMatchObject({ success: true });
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(callGatewayTool).toHaveBeenCalledExactlyOnceWith(
+      "cron.run",
+      expect.objectContaining({ timeoutMs: 70_000 }),
+      { id: "job", mode: "force", waitTimeoutMs: 10_000 },
+    );
     expect(vi.getTimerCount()).toBe(0);
   });
 
