@@ -479,3 +479,50 @@ it.each([true, false])(
     }
   },
 );
+
+it.each(["workspace diff bookkeeping", "user auth binding"] as const)(
+  "distinguishes %s changes during a catalog replacement",
+  async (change) => {
+    const sessionEntry = createSelectedEntry("anthropic", "claude-opus-4-6");
+    const shouldRetry = change === "workspace diff bookkeeping";
+    selectionMocks.prepareRuntime
+      .mockClear()
+      .mockImplementationOnce(async () => {
+        if (shouldRetry) {
+          sessionEntry.sessionDiffBaselineCapture = {
+            version: 1,
+            status: "unavailable",
+            captureId: "fixture-diff-capture",
+          };
+        } else {
+          sessionEntry.authProfileOverride = "openai:new";
+          sessionEntry.authProfileOverrideSource = "user";
+        }
+        return {
+          kind: "ready",
+          runtimeId: "codex",
+          validate: () => "The captured catalog retired.",
+          canRetryCatalogReplacement: () => true,
+        };
+      })
+      .mockResolvedValueOnce({ kind: "ready", runtimeId: "codex", validate: () => undefined });
+    const result = await select({
+      sessionEntry,
+      request: createRequest("openai", "gpt-4o", {
+        runtime: { kind: "set", runtime: "codex" },
+      }),
+    });
+    expect(selectionMocks.prepareRuntime).toHaveBeenCalledTimes(shouldRetry ? 2 : 1);
+    if (shouldRetry) {
+      expect(result).toMatchObject({ status: "applied", agentRuntime: "codex" });
+      expect(sessionEntry.sessionDiffBaselineCapture?.captureId).toBe("fixture-diff-capture");
+    } else {
+      expect(result).toMatchObject({
+        status: "rejected",
+        message: "The captured catalog retired.",
+      });
+      expect(sessionEntry.authProfileOverride).toBe("openai:new");
+      expectNoSelectionEffects();
+    }
+  },
+);

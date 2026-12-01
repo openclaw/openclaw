@@ -144,6 +144,12 @@ export async function applySessionModelSelectionInternal(
   return applySessionModelSelectionAttempt(params, true);
 }
 
+function selectionState(entry: SessionEntry) {
+  // Reply startup may publish workspace diff bookkeeping while selection is pending.
+  const { sessionDiffBaseline: _baseline, sessionDiffBaselineCapture: _capture, ...state } = entry;
+  return state;
+}
+
 async function applySessionModelSelectionAttempt(
   params: InternalApplySessionModelSelectionParams,
   allowCatalogRetry: boolean,
@@ -269,8 +275,8 @@ async function applySessionModelSelectionAttempt(
       catalogReplacementRejected &&
       params.request.runtime.kind === "set" &&
       params.sessionStore[params.sessionKey] === startingStoreEntry &&
-      isDeepStrictEqual(current, initialEntry) &&
-      isDeepStrictEqual(params.sessionEntry, initialEntry)
+      isDeepStrictEqual(selectionState(current), selectionState(initialEntry)) &&
+      isDeepStrictEqual(selectionState(params.sessionEntry), selectionState(initialEntry))
     ) {
       // Reprepare the exact selection once. Neither its account observation nor its
       // commit authority is transferable from the retired catalog snapshot.
