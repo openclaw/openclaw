@@ -5,35 +5,45 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderAuthProfile } from "../../plugins/types.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { WizardCancelledError, type WizardPrompter } from "../../wizard/prompts.js";
+import { refreshProviderAuthAfterLogin } from "./auth-refresh.js";
 
 /** Credentials are already saved; optional input or a failed rename cannot undo sign-in. */
 export async function offerSavedAuthProfileName(
-  { profileId, credential }: ProviderAuthProfile,
+  savedProfiles: ProviderAuthProfile[],
   { profiles }: Pick<AuthProfileStore, "profiles">,
   {
     provider,
     prompter,
     config,
     runtime,
+    agentId,
     agentDir,
     env,
+    refreshAfterLogin,
     signal,
   }: {
     provider: { label: string };
     prompter: WizardPrompter;
     config: OpenClawConfig;
     runtime: RuntimeEnv;
+    agentId: string;
     agentDir: string;
     env: NodeJS.ProcessEnv;
+    refreshAfterLogin?: (agentId: string) => Promise<void>;
     signal?: AbortSignal;
   },
 ) {
+  const [saved] = savedProfiles;
+  if (savedProfiles.length !== 1 || !saved) {
+    return;
+  }
+  const { profileId, credential } = saved;
   if (
     !prompter.optionalText ||
     signal?.aborted ||
     normalizeOptionalString(config.auth?.profiles?.[profileId]?.displayName) ||
     !Object.entries(profiles).some(
-      ([id, saved]) => id !== profileId && saved.provider === credential.provider,
+      ([id, existing]) => id !== profileId && existing.provider === credential.provider,
     )
   ) {
     return;
@@ -60,6 +70,10 @@ export async function offerSavedAuthProfileName(
       login: { credential, stateDir: env.OPENCLAW_STATE_DIR, signal },
     });
     if (outcome === "saved") {
+      // Sign-in already published successfully or reported its own refresh outcome.
+      await refreshProviderAuthAfterLogin({ agentId, refreshAfterLogin, runtime, signal }).catch(
+        () => undefined,
+      );
       return;
     }
   } catch (error) {

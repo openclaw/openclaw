@@ -76,7 +76,8 @@ export async function setAuthProfileDisplayName(params: {
     return "unwritable";
   }
   let writable = false;
-  const expected = login && normalizeRawCredentialEntry(normalizeAuthProfileCredential(login.credential));
+  const expected =
+    login && normalizeRawCredentialEntry(normalizeAuthProfileCredential(login.credential));
   const store = await updateAuthProfileStoreWithLock({
     agentDir: params.agentDir,
     ...(login && { sharedStoreWrite: true, stateDir: login.stateDir }),

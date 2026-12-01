@@ -51,7 +51,12 @@ import {
 import { repairModelSelectionRuntimePlugins } from "../runtime-plugin-install.js";
 import { offerSavedAuthProfileName } from "./auth-account-name.js";
 import { saveModelProviderApiKey } from "./auth-api-key.js";
-import { resolveModelsAuthContext, type ResolvedModelsAuthContext } from "./auth-context.js";
+import {
+  listProvidersWithTokenMethods,
+  resolveModelsAuthContext,
+  resolveRequestedLoginProviderOrThrow,
+  type ResolvedModelsAuthContext,
+} from "./auth-context.js";
 import { tryImportProviderCredential } from "./auth-credential-import.js";
 import { formatProviderAuthFailureForCli } from "./auth-login-gateway.js";
 import type {
@@ -108,32 +113,6 @@ const password = async (params: Parameters<typeof clackPassword>[0]) =>
   guardCancel(await clackPassword(params));
 const select = async <T>(params: Parameters<typeof clackSelect<T>>[0]) =>
   guardCancel(await clackSelect(params));
-
-function listProvidersWithTokenMethods(providers: ProviderPlugin[]): ProviderPlugin[] {
-  return providers.filter((provider) => provider.auth.some((method) => method.kind === "token"));
-}
-
-export function resolveRequestedLoginProviderOrThrow(
-  providers: ProviderPlugin[],
-  rawProvider?: string,
-): ProviderPlugin | null {
-  const requested = rawProvider?.trim();
-  if (!requested) {
-    return null;
-  }
-  const matched = resolveProviderMatch(providers, requested);
-  if (matched) {
-    return matched;
-  }
-  const available = providers
-    .map((provider) => provider.id)
-    .filter(Boolean)
-    .toSorted((a, b) => a.localeCompare(b));
-  const availableText = available.length > 0 ? available.join(", ") : "(none)";
-  throw new Error(
-    `Unknown provider "${requested}". Loaded providers: ${availableText}. Verify plugins via \`${formatCliCommand("openclaw plugins list --json")}\`.`,
-  );
-}
 
 async function runProviderAuthMethod(
   params: Omit<ModelsAuthLoginFlowOptions, "provider" | "method" | "config"> &
@@ -292,10 +271,6 @@ async function runProviderAuthMethod(
       logConfigUpdated(login.runtime);
     }
 
-    const [saved] = persistedProfiles;
-    if (params.offerAccountName && !resolvedIdentity.reconnect && persistedProfiles.length === 1 && saved) {
-      await offerSavedAuthProfileName(saved, store, login);
-    }
     authRefresh = await refreshProviderAuthAfterLogin(login);
 
     for (const profile of persistedProfiles) {
@@ -331,6 +306,9 @@ async function runProviderAuthMethod(
     persistedProfiles.length > 0 && !params.sharedCredentials
       ? await allowLoginProviderModels(params, params.agentId, params.provider.id)
       : undefined;
+  if (params.offerAccountName && !resolvedIdentity.reconnect) {
+    await offerSavedAuthProfileName(persistedProfiles, store, login);
+  }
   // The provider's own result: a credential-only sign-in applies none of its recommendations,
   // but `models.authLogin` still selects its recommended model for an agent without one.
   return { result, profiles: persistedProfiles, authRefresh, modelAccess };

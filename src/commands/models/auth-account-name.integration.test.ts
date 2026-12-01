@@ -49,7 +49,13 @@ it.each([
   },
   { scenario: "chat without optional text", offer: false, chat: true },
   { scenario: "reconnect", offer: false, reconnect: true, name: "Existing work name" },
-  { scenario: "same account without a custom name", offer: false, reconnect: true, useWorkSlot: true, unnamed: true },
+  {
+    scenario: "same account without a custom name",
+    offer: false,
+    reconnect: true,
+    useWorkSlot: true,
+    unnamed: true,
+  },
   {
     scenario: "forced reconnect",
     offer: false,
@@ -164,6 +170,7 @@ it.each([
               ? {}
               : { matchesPersonalAccount: matchAccount }),
           run: async () => ({
+            notes: ["Synthetic provider note"],
             profiles: [
               {
                 profileId: inputId,
@@ -179,7 +186,9 @@ it.each([
     };
     resolvePluginProvidersCore.mockReturnValue([plugin]);
     let credentialWasSavedDuringPrompt = false;
+    const note = vi.fn(async () => {});
     const text = vi.fn(async () => {
+      expect(note).toHaveBeenCalledWith("Synthetic provider note", "Provider notes");
       credentialWasSavedDuringPrompt = (await readStore()).profiles[savedId]?.type === "oauth";
       if (test.cancel || test.chat) {
         throw new WizardCancelledError();
@@ -201,7 +210,7 @@ it.each([
     const plain = vi.fn(async () => {});
     const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
     const prompter = {
-      ...createWizardPrompter({ text, plain }),
+      ...createWizardPrompter({ text, plain, note }),
       optionalText: text,
     };
     const runLogin = test.chat ? runModelsAuthLoginFlowCore : runModelsAuthLoginFlowForGateway;

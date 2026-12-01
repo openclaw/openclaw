@@ -44,27 +44,30 @@ function textSession(options: Parameters<WizardPrompter["text"]>[0] = { message:
 }
 
 describe("WizardSession", () => {
-  test.each(["cancel", "close"] as const)("%s dismisses optional text without cancelling a completed operation", async (action) => {
-    let skipped = false;
-    const session = new WizardSession(async (prompter, signal, runner) => {
-      runner.lockCancellationForPreparation();
-      const ask = expectDefined(prompter.optionalText, "optional wizard text input");
-      await expect(
-        ask({ message: "Name the account", initialValue: "Example" }),
-      ).rejects.toBeInstanceOf(WizardCancelledError);
-      expect(signal.aborted).toBe(false);
-      skipped = true;
-    });
-    cleanupSession(session);
-    await nextStep(session, { type: "text", initialValue: "Example" });
-    if (action === "cancel") {
-      session.cancel();
-    } else {
-      session.close(new Error("Terminal input unavailable"));
-    }
-    await expectTerminal(session);
-    expect(skipped).toBe(true);
-  });
+  test.each(["cancel", "close"] as const)(
+    "%s dismisses optional text without cancelling a completed operation",
+    async (action) => {
+      let skipped = false;
+      const session = new WizardSession(async (prompter, signal, runner) => {
+        runner.lockCancellationForPreparation();
+        const ask = expectDefined(prompter.optionalText, "optional wizard text input");
+        await expect(
+          ask({ message: "Name the account", initialValue: "Example" }),
+        ).rejects.toBeInstanceOf(WizardCancelledError);
+        expect(signal.aborted).toBe(false);
+        skipped = true;
+      });
+      cleanupSession(session);
+      await nextStep(session, { type: "text", initialValue: "Example" });
+      if (action === "cancel") {
+        session.cancel();
+      } else {
+        session.close(new Error("Terminal input unavailable"));
+      }
+      await expectTerminal(session);
+      expect(skipped).toBe(true);
+    },
+  );
 
   test("dismissing an optional plain note does not cancel a completed operation", async () => {
     const session = new WizardSession(async (prompter, signal) => {

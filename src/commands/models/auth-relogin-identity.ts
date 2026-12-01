@@ -75,12 +75,13 @@ export function resolveReloginProfileIdentity(params: {
         // Unknown identity means no carried name, not a failed explicit sign-in.
       }
     }
-    return { profiles: [profile] };
+    return { profiles: [profile], reconnect: false };
   }
 
   const canReplaceGeneratedProfile = params.method?.canReplaceGeneratedProfile;
   const generated = {
     profiles: params.profiles,
+    reconnect: false,
     ...(canReplaceGeneratedProfile && {
       validateCurrentCredential: (
         profileId: string,
