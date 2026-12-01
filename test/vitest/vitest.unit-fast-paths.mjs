@@ -84,6 +84,7 @@ export const forcedUnitFastTestFiles = [
   "src/acp/translator.prompt-prefix.test.ts",
   "src/acp/persistent-bindings.test.ts",
   "src/acp/server.startup.test.ts",
+  "src/agents/tools/web-search.clawrouter-perplexity.test.ts",
   "src/browser-lifecycle-cleanup.test.ts",
   "src/system-agent/assistant.configured.test.ts",
   "src/system-agent/system-agent.test.ts",
