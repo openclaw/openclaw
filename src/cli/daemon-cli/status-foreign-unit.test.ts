@@ -188,6 +188,14 @@ it.skipIf(process.platform !== "linux").each([
     setTestEnvValue("OPENCLAW_GATEWAY_PORT", String(CALLER_PORT));
     setTestEnvValue("OPENCLAW_GATEWAY_TOKEN", CALLER_TOKEN);
     mockSystemAccountHome();
+    // The reader exempts root, so pin a complete non-root account instead of the runner's own.
+    vi.spyOn(os, "userInfo").mockReturnValue({
+      username: "test-caller",
+      uid: 2001,
+      gid: 2001,
+      homedir: home,
+      shell: "/bin/sh",
+    });
     if (profile) {
       setTestEnvValue("OPENCLAW_PROFILE", profile);
     }
