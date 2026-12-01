@@ -1,5 +1,6 @@
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { getCommandPositionalsWithRootOptions, getFlagValue, hasFlag } from "./argv.js";
+import { formatCliCommand } from "./command-format.js";
 import { resolveCliDatabaseProcessRole } from "./database-process-role.js";
 
 const OWNED_DATABASE_SELECTION = new Set([
@@ -256,7 +257,13 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
   }
   // Keep malformed source classified so the root CLI prints its unreported diagnostics.
   if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
-    throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
+    let details = formatInvalidConfigDetails(snapshot.issues);
+    if (command === "backup create" && getFlagValue(argv, "--to") === undefined) {
+      details +=
+        "\nBefore editing, copy the active config file to a private location outside the state directory.\n" +
+        `Fix the reported error, run \`${formatCliCommand("openclaw config validate")}\`, and retry the backup.`;
+    }
+    throw createInvalidConfigError(snapshot.path, details);
   }
   const [{ resolveDatabaseEngineSelection }, { installDatabaseEngineSelection }] =
     await Promise.all([
