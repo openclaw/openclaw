@@ -10,6 +10,11 @@ import {
 } from "../../channels/plugins/message-action-dispatch.js";
 import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  collectActionMediaSourceHints,
+  resolveExtraActionMediaSourceParamKeysAsync,
+} from "../../infra/outbound/message-action-params.js";
+import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import {
   normalizeSessionKeyPreservingOpaquePeerIds,
@@ -221,4 +226,68 @@ export function resolveTrustedMessageActionToolContext(params: {
       ? readMessageActionInvocationConfig(messageActionContext.turnCapability)
       : undefined,
   };
+}
+
+/**
+ * Resolves policy-scoped outbound media roots for Gateway `message.action` sends, expanding for
+ * concrete local attachment sources when agent filesystem policy permits, without delegating a
+ * host `readFile` callback across the RPC boundary.
+ */
+export async function resolveGatewayMessageActionMediaAccess(params: {
+  cfg: OpenClawConfig;
+  action: MessageActionParams["action"];
+  actionParams: Record<string, unknown>;
+  channel: string;
+  accountId?: string | null;
+  sessionKey?: string;
+  sessionId?: string;
+  agentId?: string;
+  requesterAccountId?: string | null;
+  requesterSenderId?: string | null;
+  requesterSenderName?: string | null;
+  requesterSenderUsername?: string | null;
+  requesterSenderE164?: string | null;
+  senderIsOwner: boolean;
+}) {
+  const extraActionMediaSourceParamKeys = await resolveExtraActionMediaSourceParamKeysAsync({
+    cfg: params.cfg,
+    action: params.action as never,
+    args: params.actionParams,
+    channel: params.channel,
+    accountId: params.accountId,
+    sessionKey: params.sessionKey,
+    sessionId: params.sessionId,
+    agentId: params.agentId,
+    requesterSenderId: params.requesterSenderId,
+    senderIsOwner: params.senderIsOwner,
+  });
+  const mediaSources = collectActionMediaSourceHints(
+    params.actionParams,
+    extraActionMediaSourceParamKeys,
+    { structuredAttachments: params.action === "send" ? "all" : "selected" },
+  );
+  const resolvedMediaAccess = resolveAgentScopedOutboundMediaAccess({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    mediaSources,
+    sessionKey: params.sessionKey,
+    messageProvider: params.sessionKey ? undefined : params.channel,
+    accountId: params.sessionKey
+      ? (params.requesterAccountId ?? params.accountId)
+      : params.accountId,
+    requesterSenderId: params.requesterSenderId,
+    requesterSenderName: params.requesterSenderName,
+    requesterSenderUsername: params.requesterSenderUsername,
+    requesterSenderE164: params.requesterSenderE164,
+  });
+  // Gateway actions receive policy-scoped roots/workspace only; the originating
+  // agent turn never delegates its host reader over RPC.
+  const mediaAccess = {
+    localRoots: resolvedMediaAccess.localRoots,
+    ...(resolvedMediaAccess.workspaceDir ? { workspaceDir: resolvedMediaAccess.workspaceDir } : {}),
+    ...(resolvedMediaAccess.blockedHostnames
+      ? { blockedHostnames: resolvedMediaAccess.blockedHostnames }
+      : {}),
+  };
+  return { resolvedMediaAccess, mediaAccess };
 }

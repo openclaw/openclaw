@@ -34,7 +34,6 @@ import { buildOutboundSessionContext } from "../../infra/outbound/session-contex
 import { maybeResolvePluginMessagingTarget } from "../../infra/outbound/target-normalization.js";
 import { resolveOutboundTarget } from "../../infra/outbound/targets.js";
 import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
-import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
 import {
   isAgentHarnessSessionKey,
@@ -58,6 +57,7 @@ import {
   createMessageActionRuntimeAuthority,
   resolveAgentRuntimeMessageActionAuthorization,
   resolveAgentRuntimeMessageActionConfig,
+  resolveGatewayMessageActionMediaAccess,
   resolveTrustedMessageActionToolContext,
 } from "./message-action-context.js";
 import {
@@ -226,30 +226,26 @@ export const sendHandlers: GatewayRequestHandlers = {
                 }
                 request.params.to = target.to;
               }
-              const resolvedMediaAccess = resolveAgentScopedOutboundMediaAccess({
-                cfg,
-                agentId,
-                sessionKey,
-                messageProvider: sessionKey ? undefined : channel,
-                accountId: sessionKey
-                  ? (trustedContext.requesterAccountId ?? accountId)
-                  : accountId,
-                requesterSenderId: trustedContext.requesterSenderId,
-                requesterSenderName: trustedContext.requesterSenderName,
-                requesterSenderUsername: trustedContext.requesterSenderUsername,
-                requesterSenderE164: trustedContext.requesterSenderE164,
-              });
-              // Gateway actions receive policy-scoped roots/workspace only; the
-              // originating agent turn never delegates its host reader over RPC.
-              const mediaAccess = {
-                localRoots: resolvedMediaAccess.localRoots,
-                ...(resolvedMediaAccess.workspaceDir
-                  ? { workspaceDir: resolvedMediaAccess.workspaceDir }
-                  : {}),
-                ...(resolvedMediaAccess.blockedHostnames
-                  ? { blockedHostnames: resolvedMediaAccess.blockedHostnames }
-                  : {}),
-              };
+              const gatewayClientScopes = client?.connect?.scopes ?? [];
+              const { resolvedMediaAccess, mediaAccess } =
+                await resolveGatewayMessageActionMediaAccess({
+                  cfg,
+                  action: request.action,
+                  actionParams: request.params,
+                  channel,
+                  accountId,
+                  sessionKey,
+                  sessionId: normalizeOptionalString(request.sessionId),
+                  agentId,
+                  requesterAccountId: trustedContext.requesterAccountId,
+                  requesterSenderId: trustedContext.requesterSenderId,
+                  requesterSenderName: trustedContext.requesterSenderName,
+                  requesterSenderUsername: trustedContext.requesterSenderUsername,
+                  requesterSenderE164: trustedContext.requesterSenderE164,
+                  senderIsOwner: gatewayClientScopes.includes(ADMIN_SCOPE)
+                    ? request.senderIsOwner === true
+                    : false,
+                });
               if (request.action === "send") {
                 await hydrateAttachmentParamsForAction({
                   cfg,
@@ -284,7 +280,6 @@ export const sendHandlers: GatewayRequestHandlers = {
               if (!authorize()) {
                 return createGatewayInflightAuthorityFailure({ context, dedupeKey, channel });
               }
-              const gatewayClientScopes = client?.connect?.scopes ?? [];
               const inboundEventKind: "room_event" | "user_request" =
                 request.inboundTurnKind === "room_event" ? "room_event" : "user_request";
               const actionContext = {
