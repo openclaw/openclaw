@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { inlineControlUiStatusSidebar } from "../../config/control-ui-status-sidebar.ts";
 import { pauseVirtualClock, type ControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -21,7 +22,7 @@ const counter = (page: Page, key: string) =>
 let syntheticModuleRenders = false;
 
 async function startRegisteredElementFixture(): Promise<ControlUiE2eServer> {
-  const indexHtml = await readFile(indexHtmlPath, "utf8");
+  const indexHtml = inlineControlUiStatusSidebar(await readFile(indexHtmlPath, "utf8"));
   const server = createServer((request, response) => {
     const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
     const module = pathname === "/src/main.ts";
@@ -88,7 +89,7 @@ async function exhaustMountRecovery(page: Page): Promise<void> {
     expect(await counter(page, loadCountKey)).toBe(String(recovery + 1));
   }
   await page.clock.runFor(12_001);
-  await page.getByRole("heading", { name: "Control UI didn’t start" }).waitFor();
+  await page.getByRole("heading", { name: "OpenClaw didn’t start" }).waitFor();
   expect(await page.locator("#openclaw-mount-fallback-summary").textContent()).toContain(
     "The app didn’t load in this tab",
   );
@@ -103,6 +104,57 @@ const registeredElementSuite = createControlUiE2eSuite({
 });
 
 registeredElementSuite.define(() => {
+  it("keeps the desktop rail in place when the download stalls", async () => {
+    await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
+      await preparePage(page);
+      await page.addInitScript(() => {
+        localStorage.setItem(
+          "openclaw.control.settings.v1",
+          JSON.stringify({ theme: "absolutely", themeMode: "dark" }),
+        );
+      });
+      await page.route("**/themes/absolutely.css*", (route) =>
+        route.fulfill({
+          contentType: "text/css",
+          body: ':root[data-theme="absolutely"] { --bg-content: #1b1b1a; --text-strong: #e8e8e2; }',
+        }),
+      );
+      await page.route("**/src/main.ts", () => {
+        // The entry request stays pending until the browser closes the page.
+      });
+      await page.goto(registeredElementSuite.server.baseUrl, { waitUntil: "commit" });
+      const bootSidebar = page.locator("#openclaw-boot-shell .status-sidebar");
+      const fallbackSidebar = page.locator("#openclaw-mount-fallback .status-sidebar");
+      await bootSidebar.waitFor();
+      await expect
+        .poll(() =>
+          page
+            .locator("#openclaw-boot-shell .connect-splash__main")
+            .evaluate((canvas) => getComputedStyle(canvas).backgroundColor),
+        )
+        .toBe("rgb(27, 27, 26)");
+      const before = await bootSidebar.boundingBox();
+      await page.clock.runFor(12_001);
+      await page.getByRole("heading", { name: "OpenClaw is still loading", exact: true }).waitFor();
+      expect(await fallbackSidebar.boundingBox()).toEqual(before);
+      expect(
+        await page
+          .locator("#openclaw-mount-fallback")
+          .evaluate((fallback) => getComputedStyle(fallback).backgroundColor),
+      ).toBe("rgb(14, 16, 21)");
+      expect(
+        await fallbackSidebar
+          .locator("[data-status-rail-item]")
+          .evaluateAll((slots) => slots.map((slot) => slot.getAttribute("data-status-rail-item"))),
+      ).toEqual(["agent", "sessions", "people", "pages", "search", "home", "inbox", "profile"]);
+      expect(await fallbackSidebar.locator("a, button, [tabindex]").count()).toBe(0);
+
+      await page.setViewportSize({ width: 820, height: 900 });
+      expect(await fallbackSidebar.isHidden()).toBe(true);
+      expect(await page.getByRole("img", { name: "OpenClaw", exact: true }).isVisible()).toBe(true);
+    });
+  });
+
   it("shows the fallback when registration never produces an application render", async () => {
     syntheticModuleRenders = false;
     await registeredElementSuite.withPage(pageOptions, async ({ page }) => {

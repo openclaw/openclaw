@@ -34,6 +34,7 @@ import {
   type WorkboardProps,
 } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
+import { LabelChoices } from "./view-label-choices.tsx";
 
 const workboardCardModalTitleId = "workboard-card-modal-title";
 const workboardCardModalDescriptionId = "workboard-card-modal-description";
@@ -55,8 +56,6 @@ function syncDraftTextInput(
     state.draftTitle = input.value;
   } else if (input.classList.contains("workboard-draft__notes")) {
     state.draftNotes = input.value;
-  } else if (input.classList.contains("workboard-draft__labels")) {
-    state.draftLabels = input.value;
   } else if (input.classList.contains("workboard-comments__input")) {
     state.draftCommentBody = input.value;
   } else {
@@ -69,18 +68,18 @@ function syncDraftTextInput(
 function defineTemplate(
   id: WorkboardTemplateId,
   draftKey: string,
-  labels: string,
+  labels: string[],
   priority: WorkboardPriority,
 ) {
   return { id, draftKey, labels, priority };
 }
 
 const workboardTemplates = [
-  defineTemplate("bugfix", "bugfix", "fix, test", "high"),
-  defineTemplate("docs", "docs", "docs", "normal"),
-  defineTemplate("release", "release", "release", "urgent"),
-  defineTemplate("pr_review", "prReview", "review", "normal"),
-  defineTemplate("plugin", "plugin", "plugin", "normal"),
+  defineTemplate("bugfix", "bugfix", ["fix", "test"], "high"),
+  defineTemplate("docs", "docs", ["docs"], "normal"),
+  defineTemplate("release", "release", ["release"], "urgent"),
+  defineTemplate("pr_review", "prReview", ["review"], "normal"),
+  defineTemplate("plugin", "plugin", ["plugin"], "normal"),
 ];
 
 export function openCreateModal(
@@ -122,7 +121,7 @@ export function openEditModal(state: WorkboardUiState, card: WorkboardCard) {
   state.draftNotes = card.notes ?? "";
   state.draftStatus = card.status;
   state.draftPriority = card.priority;
-  state.draftLabels = card.labels.join(", ");
+  state.draftLabels = [...card.labels];
   state.draftAgentId = card.agentId ?? "";
   state.draftSessionKey = workboardCardSessionKey(card) ?? "";
   state.draftTemplateId = card.metadata?.templateId ?? "";
@@ -137,7 +136,7 @@ function applyTemplate(state: WorkboardUiState, templateId: WorkboardTemplateId)
   state.draftTemplateId = template.id;
   state.draftTitle = t(`workboard.templateDraft.${template.draftKey}Title`);
   state.draftNotes = t(`workboard.templateDraft.${template.draftKey}Notes`);
-  state.draftLabels = template.labels;
+  state.draftLabels = [...template.labels];
   state.draftPriority = template.priority;
 }
 
@@ -171,7 +170,6 @@ function CardModalContent(props: WorkboardProps) {
   };
   const titleValue = liveInputValue(draftTitle);
   const notesValue = liveInputValue(() => state().draftNotes);
-  const labelsValue = liveInputValue(() => state().draftLabels);
   const commentValue = liveInputValue(commentBody);
   const visibleError = () => workboardErrorMessage(state(), props.pageError);
   const sessions = () => props.sessions.filter(isWorkboardSessionChoice);
@@ -212,12 +210,13 @@ function CardModalContent(props: WorkboardProps) {
       : null;
   const comments = () => [...(editingCard()?.metadata?.comments ?? [])];
   const draftCommentBusy = () => editing() && state().busyCardIds.has(state().editingCardId ?? "");
-  const draftActionsBusy = () =>
+  const draftFieldsBusy = () =>
     !canMutate(props) ||
     state().loading ||
-    state().dispatching ||
+    (editing() && state().dispatching) ||
     state().draftSaving ||
     draftCommentBusy();
+  const draftWriteBusy = () => state().dispatching || draftFieldsBusy();
   // Save completion resets this shared draft. Lock every edit and dismissal path
   // only for that write so stale drafts can still use Cancel to recover readiness.
   const draftDismissalBusy = () => state().draftSaving;
@@ -254,7 +253,7 @@ function CardModalContent(props: WorkboardProps) {
         <form
           id={workboardCardModalId}
           class="workboard-draft workboard-card-draft"
-          aria-busy={draftActionsBusy() ? "true" : "false"}
+          aria-busy={draftFieldsBusy() ? "true" : "false"}
           onInput={(event: InputEvent) => {
             const input = event.target;
             if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
@@ -265,7 +264,7 @@ function CardModalContent(props: WorkboardProps) {
           }}
           onSubmit={(event: SubmitEvent) => {
             event.preventDefault();
-            if (draftActionsBusy()) {
+            if (draftWriteBusy()) {
               return;
             }
             void saveWorkboardCardDraft(workboardMutationContext(props));
@@ -300,7 +299,7 @@ function CardModalContent(props: WorkboardProps) {
                   class="settings-input workboard-draft__title"
                   autofocus
                   placeholder={t("workboard.titlePlaceholder")}
-                  disabled={draftActionsBusy()}
+                  disabled={draftFieldsBusy()}
                   ref={titleValue}
                 />
               </label>
@@ -314,7 +313,7 @@ function CardModalContent(props: WorkboardProps) {
                       <button
                         class="workboard-template-strip__suggestion"
                         type="button"
-                        disabled={draftActionsBusy()}
+                        disabled={draftFieldsBusy()}
                         onClick={() => {
                           applyTemplate(state(), template().id);
                           props.onRequestUpdate?.();
@@ -332,7 +331,7 @@ function CardModalContent(props: WorkboardProps) {
                   class="settings-input workboard-draft__notes"
                   rows="3"
                   placeholder={t("workboard.notesPlaceholder")}
-                  disabled={draftActionsBusy()}
+                  disabled={draftFieldsBusy()}
                   ref={notesValue}
                 />
               </label>
@@ -348,7 +347,7 @@ function CardModalContent(props: WorkboardProps) {
                     state().draftStatus = value;
                     props.onRequestUpdate?.();
                   },
-                  disabled: draftActionsBusy(),
+                  disabled: draftFieldsBusy(),
                 }}
               />
               <div class="workboard-field">
@@ -358,7 +357,7 @@ function CardModalContent(props: WorkboardProps) {
                     options: assignableAgentOptions(),
                     value: state().draftAgentId,
                     accessibleLabel: t("workboard.fieldAgent"),
-                    disabled: draftActionsBusy(),
+                    disabled: draftFieldsBusy(),
                     onSelect: (value: string) => {
                       state().draftAgentId = value;
                       props.onRequestUpdate?.();
@@ -379,7 +378,7 @@ function CardModalContent(props: WorkboardProps) {
                       state().draftSessionKey = value;
                       props.onRequestUpdate?.();
                     },
-                    disabled: draftActionsBusy(),
+                    disabled: draftFieldsBusy(),
                   }}
                   class="workboard-session-select"
                 />
@@ -395,19 +394,22 @@ function CardModalContent(props: WorkboardProps) {
                     state().draftPriority = value;
                     props.onRequestUpdate?.();
                   },
-                  disabled: draftActionsBusy(),
+                  disabled: draftFieldsBusy(),
                 }}
               />
-              <label class="workboard-field">
+              <div class="workboard-field">
                 <span>{t("workboard.fieldLabels")}</span>
-                <input
-                  class="settings-input workboard-draft__labels"
-                  spellcheck="false"
-                  placeholder={t("workboard.labelsPlaceholder")}
-                  disabled={draftActionsBusy()}
-                  ref={labelsValue}
+                <LabelChoices
+                  owner={props}
+                  value={state().draftLabels}
+                  limit={12}
+                  disabled={draftFieldsBusy()}
+                  onChange={(labels) => {
+                    state().draftLabels = labels;
+                    props.onRequestUpdate?.();
+                  }}
                 />
-              </label>
+              </div>
             </div>
             {editing() ? (
               <section
@@ -427,15 +429,14 @@ function CardModalContent(props: WorkboardProps) {
                 <textarea
                   class="settings-input workboard-comments__input"
                   aria-labelledby="workboard-card-comments-title"
-                  maxlength="2000"
-                  disabled={draftActionsBusy()}
+                  disabled={draftFieldsBusy()}
                   ref={commentValue}
                 />
                 <div class="workboard-modal__actions">
                   <button
                     class="btn workboard-comments__submit"
                     type="button"
-                    disabled={draftActionsBusy() || !commentBody().trim()}
+                    disabled={draftWriteBusy() || !commentBody().trim()}
                     onClick={() => {
                       void addWorkboardCardComment(workboardMutationContext(props));
                     }}
@@ -457,7 +458,7 @@ function CardModalContent(props: WorkboardProps) {
             </button>
             <button
               class="btn primary workboard-draft__submit"
-              disabled={draftActionsBusy() || !draftTitle().trim()}
+              disabled={draftWriteBusy() || !draftTitle().trim()}
             >
               {editing() ? t("common.save") : t("common.create")}
             </button>

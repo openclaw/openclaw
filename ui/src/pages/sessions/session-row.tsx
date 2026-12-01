@@ -205,7 +205,9 @@ function isRowControlTarget(target: EventTarget | null): boolean {
   );
 }
 
-export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; rowIndex: number }) {
+export function SessionRows(
+  props: SessionsProps & { row: GatewaySessionRow; rowIndex: number; categoryOptions: string[] },
+) {
   let menuTrigger: HTMLButtonElement | null = null;
   const row = createMemo(() => props.row);
   const updated = createMemo(() =>
@@ -217,8 +219,6 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
   const detailsId = () => `session-details-${encodeURIComponent(row().key)}`;
   const displayName = () => normalizeOptionalString(row().displayName) ?? null;
   const trimmedLabel = () => normalizeOptionalString(row().label) ?? "";
-  const showDisplayName = () =>
-    Boolean(displayName() && displayName() !== row().key && displayName() !== trimmedLabel());
   const keyParts = createMemo(() => parseSessionKeyParts(row().key));
   const agentIdentity = createMemo(() =>
     keyParts() ? getAgentIdentity(props.agentIdentityById, keyParts()!.agentId) : null,
@@ -229,7 +229,6 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
     identityName() && keyParts()
       ? `${identityEmoji() ? `${identityEmoji()} ` : ""}${identityName()} (${keyParts()!.channel})`
       : null;
-  const keyCellTitle = () => friendlyKeyLabel() ?? row().key;
   const canLink = createMemo(() => row().kind !== "global");
   const chatUrl = createMemo(() =>
     canLink()
@@ -245,6 +244,15 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
   );
   const displayKind = createMemo(() => resolveSessionDisplayKind(row()));
   const listTitle = createMemo(() => resolveSessionDisplayName(row().key, row()));
+  const primaryTitle = () =>
+    displayName() || trimmedLabel() || row().derivedTitle?.trim() || row().worktree
+      ? listTitle()
+      : (friendlyKeyLabel() ?? listTitle());
+  const rowTitle = () => (props.phoneLayout ? listTitle() : primaryTitle());
+  const secondaryTitle = () => {
+    const context = friendlyKeyLabel() ?? row().key;
+    return context !== rowTitle() ? context : null;
+  };
   const kindClass = () => ["session-kind", `session-kind--${displayKind()}`];
   const rowClass = () => [
     "session-data-row session-data-row--expandable",
@@ -257,8 +265,8 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
   // The {count} placeholder predates the drawer redesign; it carries the session title.
   const detailsToggleLabel = createMemo(() =>
     isExpanded()
-      ? t("sessionsView.hideSessionDetails", { count: keyCellTitle() })
-      : t("sessionsView.showSessionDetails", { count: keyCellTitle() }),
+      ? t("sessionsView.hideSessionDetails", { count: rowTitle() })
+      : t("sessionsView.showSessionDetails", { count: rowTitle() }),
   );
   const categoryMode = () => props.groupBy === "category";
   // Dropping on a row targets that row's group so the whole section area accepts drops.
@@ -338,7 +346,7 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
           <Checkbox
             checked={props.selectedKeys.has(row().key)}
             onChange={() => props.onToggleSelect(row().key)}
-            aria-label={`${selectLabel()}: ${row().key}`}
+            aria-label={`${selectLabel()}: ${rowTitle()}`}
           />
         </td>
         <td class="data-table-key-col">
@@ -346,7 +354,7 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
             <div class="session-list-cell">
               <span class="session-list-cell__title">
                 {unreadDot()}
-                <RowLink text={listTitle()} />
+                <RowLink text={rowTitle()} />
               </span>
               <span class="session-list-cell__meta">
                 <code class="session-list-cell__key">{row().key}</code>
@@ -356,21 +364,16 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
             </div>
           ) : (
             <div
-              class={["session-key-cell", { mono: !friendlyKeyLabel() }]}
-              data-tooltip={keyCellTitle()}
+              class={["session-key-cell", { mono: primaryTitle() === row().key }]}
+              data-tooltip={rowTitle()}
             >
               <div class="session-key-cell__text">
                 <span class="session-key-cell__primary">
                   {unreadDot()}
-                  <RowLink text={friendlyKeyLabel() ?? row().key} />
-                  {trimmedLabel() ? (
-                    <span class="session-label-chip" title={trimmedLabel()}>
-                      {trimmedLabel()}
-                    </span>
-                  ) : undefined}
+                  <RowLink text={rowTitle()} />
                 </span>
-                {showDisplayName() ? (
-                  <span class="muted session-key-display-name">{displayName()}</span>
+                {secondaryTitle() ? (
+                  <span class="muted session-key-display-name">{secondaryTitle()}</span>
                 ) : undefined}
               </div>
             </div>
@@ -412,7 +415,7 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
               size={28}
               glyph="row"
               class="session-row-menu-trigger"
-              label={`${menuLabel()}: ${row().key}`}
+              label={`${menuLabel()}: ${rowTitle()}`}
               tooltip={menuLabel()}
               icon={
                 <i
@@ -592,9 +595,9 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
             <div class="session-details-panel__hero">
               <div>
                 <div class="session-details-panel__eyebrow">{t("sessionsView.sessionDetails")}</div>
-                <div class="session-details-panel__title">{friendlyKeyLabel() ?? row().key}</div>
-                {showDisplayName() ? (
-                  <div class="muted session-details-panel__subtitle">{displayName()}</div>
+                <div class="session-details-panel__title">{rowTitle()}</div>
+                {secondaryTitle() ? (
+                  <div class="muted session-details-panel__subtitle">{secondaryTitle()}</div>
                 ) : undefined}
               </div>
               <div class="session-details-panel__badges">

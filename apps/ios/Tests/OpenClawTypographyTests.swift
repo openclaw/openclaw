@@ -5,6 +5,17 @@ import UIKit
 @testable import OpenClaw
 
 struct OpenClawTypographyTests {
+    @Test func `group header controls use branded typography`() throws {
+        let source = try String(contentsOf: Self.sourceURL("Design/CommandSessionGroupHeader.swift"), encoding: .utf8)
+        // The fold control is the shared section header, the same one as Needs you, Working, Pinned and Recent.
+        let header = try String(contentsOf: Self.sourceURL("Design/SessionSectionHeader.swift"), encoding: .utf8)
+        #expect(source.contains("SessionSectionHeader("))
+        #expect(header.contains(".font(OpenClawType.captionMedium)"))
+        #expect(source.contains(".font(OpenClawType.subhead)"))
+        #expect(source.contains(".font(OpenClawType.body)"))
+        #expect(!source.contains(".font(."))
+    }
+
     @Test func `bundled fonts load from app bundle`() {
         for name in OpenClawType.registeredPostScriptNames {
             #expect(UIFont(name: name, size: 12) != nil, "Missing bundled font: \(name)")
@@ -87,6 +98,24 @@ struct OpenClawTypographyTests {
         #expect(font.pointSize == 22)
     }
 
+    @Test func `Settings roles resolve to branded fonts`() throws {
+        // `SettingsType` is the only font alias the scanner trusts by name, so audit its producer:
+        // every role must return an `OpenClawType` font and nothing else.
+        let source = try String(
+            contentsOf: Self.iosRootURL().appendingPathComponent("Sources/Design/SettingsProTabSupport.swift"),
+            encoding: .utf8)
+        let body = try Self.extract(source, from: "enum SettingsType {", to: "\n}\n")
+        let roles = body.components(separatedBy: "static var ").dropFirst()
+        #expect(roles.count == 5)
+        for role in roles {
+            let returned = role
+                .components(separatedBy: "{").dropFirst().first?
+                .components(separatedBy: "}").first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            #expect(returned.hasPrefix("OpenClawType."), Comment(rawValue: "SettingsType role returns \(returned)"))
+        }
+    }
+
     @Test func `iOS app text and control calls keep branded font boundaries`() throws {
         let offenders = try Self.unbrandedTextCallOffenders()
         #expect(offenders.isEmpty, Comment(rawValue: offenders.joined(separator: "\n")))
@@ -138,53 +167,24 @@ struct OpenClawTypographyTests {
         #expect(offenders[6].contains(".font(.headline)"))
     }
 
-    @Test func `accessibility metadata text does not require visual typography`() throws {
-        let accessibilityTextSamples = [
-            ".accessibilityLabel(Text(title))",
-            "Image(systemName: \"circle\").accessibilityLabel(Text(title))",
-            ".accessibilityLabel(Text(title)).accessibilityIdentifier(\"status\")",
-            "Image(systemName: \"circle\").accessibilityLabel(Text(title)).accessibilityHint(Text(hint))",
-            ".accessibilityLabel(Text(self.statusLabel ?? LocalizedStringResource(\"Allowed\")))",
-            ".accessibilityLabel(Text(title))\n)",
-            ".accessibilityLabel(\n    Text(title)\n)",
-            "Image(systemName: \"circle\")\n    .accessibilityLabel(\n        Text(title)\n    )",
-            ".accessibilityValue(\n    Text(value))",
-            ".accessibilityHint(\n\n    Text(hint))",
-        ]
-        for source in accessibilityTextSamples {
-            let lines = source.components(separatedBy: .newlines)
-            let idx = try #require(lines.firstIndex { Self.isTextOrLabelCall($0) })
-            #expect(Self.isAccessibilityMetadataTextCall(at: idx, in: lines))
+    @Test func `font boundary scanner recognizes only the TipKit image parameter`() {
+        for (parameter, body, expected) in [
+            ("configuration", "configuration.image?.font(.title2)", 0),
+            ("value", "value.image?.font(.title2)", 0),
+            ("configuration", "configuration.title.font(.body)", 1),
+            ("configuration", "configuration.message?.font(.body)", 1),
+            ("configuration", "other.image?.font(.body)", 1),
+            ("configuration", "let configuration = other; configuration.image?.font(.body)", 1),
+        ] {
+            let source = """
+            struct Example: TipViewStyle {
+                func makeBody(\(parameter): Configuration) -> some View { \(body) }
+            }
+            """
+            #expect(Self.unbrandedTextCallOffenders(in: source, relativePath: "Sample.swift").count == expected)
         }
-
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 0, in: ["Text(title)"]))
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 0, in: [".accessibilityLabel(title)"]))
-
-        let nearbyVisualText = [
-            ".accessibilityLabel(Text(title))",
-            "Text(body)",
-        ]
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 1, in: nearbyVisualText))
-
-        let sameLineVisualLabel = [
-            "Label(\"Status\", systemImage: \"circle\").accessibilityLabel(Text(status))",
-        ]
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 0, in: sameLineVisualLabel))
-
-        let trailingVisualText = [".accessibilityLabel(Text(status)); Text(body)"]
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 0, in: trailingVisualText))
-
-        let modifierTextInString = [
-            "let sample = \".accessibilityLabel(\"",
-            "Text(body)",
-        ]
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 1, in: modifierTextInString))
-
-        let modifierTextInComment = [
-            "// Example: .accessibilityLabel(",
-            "Text(body)",
-        ]
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 1, in: modifierTextInComment))
+        let unrelated = "struct Example: View { var body: some View { configuration.image?.font(.body) } }"
+        #expect(Self.unbrandedTextCallOffenders(in: unrelated, relativePath: "Sample.swift").count == 1)
     }
 
     @Test func `secure fields do not use platform placeholder text`() throws {
@@ -264,16 +264,19 @@ struct OpenClawTypographyTests {
             "OpenClawActivityType",
             "OpenClawChatTypography",
             "WatchClawType",
+            // Settings roles; `Settings roles resolve to branded fonts` audits their producer.
+            "SettingsType.",
             "typography.",
         ]
         let sourceBytes = Array(source.utf8)
         let code = self.maskedSwiftCode(source)
         guard !self.isCompleteMacOSSourceEnvelope(code) else { return [] }
-        let imageFontRanges = Set(self.directImageFontModifierRanges(in: code))
+        let imageFontRanges = Set(
+            self.directImageFontModifierRanges(in: code) + self.tipImageFontModifierRanges(in: code))
         var offenders: [String] = []
 
         for fontRange in self.fontModifierRanges(in: code) {
-            let fontCall = String(decoding: sourceBytes[fontRange], as: UTF8.self)
+            guard let fontCall = String(bytes: sourceBytes[fontRange], encoding: .utf8) else { continue }
             let hasBrandedFont = fontTokens.contains { fontCall.contains($0) }
                 || self.hasAllowedBrandedFontParameter(fontCall, relativePath: relativePath, code: code)
             guard !hasBrandedFont, !imageFontRanges.contains(fontRange) else { continue }
@@ -283,63 +286,6 @@ struct OpenClawTypographyTests {
                 "\(relativePath):\(fontLine + 1): \(fontCall.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         return offenders
-    }
-
-    private static let textOrLabelCallPattern = try! NSRegularExpression(pattern: #"\b(Text|Label)\s*\("#)
-
-    private static func isTextOrLabelCall(_ line: String) -> Bool {
-        self.textOrLabelCallPattern.firstMatch(
-            in: line,
-            range: NSRange(line.startIndex..<line.endIndex, in: line)) != nil
-    }
-
-    private static func isAccessibilityMetadataTextCall(at idx: Int, in lines: [String]) -> Bool {
-        self.accessibilityMetadataTextLines(in: lines).contains(idx)
-    }
-
-    private static func accessibilityMetadataTextLines(in lines: [String]) -> Set<Int> {
-        let code = self.maskedSwiftCode(lines.joined(separator: "\n"))
-        let textToken = Array("Text".utf8)
-        let labelToken = Array("Label".utf8)
-        let modifiers = [
-            Array(".accessibilityLabel".utf8),
-            Array(".accessibilityValue".utf8),
-            Array(".accessibilityHint".utf8),
-        ]
-        var callCounts: [Int: Int] = [:]
-        var metadataCallCounts: [Int: Int] = [:]
-        var line = 0
-
-        for offset in code.indices {
-            if code[offset] == 10 {
-                line += 1
-                continue
-            }
-            if self.callOpeningParenthesis(after: textToken, at: offset, in: code) != nil ||
-                self.callOpeningParenthesis(after: labelToken, at: offset, in: code) != nil
-            {
-                callCounts[line, default: 0] += 1
-            }
-
-            for modifier in modifiers {
-                guard let modifierOpen = self.callOpeningParenthesis(after: modifier, at: offset, in: code)
-                else { continue }
-                let textOffset = self.skippingWhitespace(in: code, after: modifierOpen)
-                guard let textOpen = self.callOpeningParenthesis(after: textToken, at: textOffset, in: code),
-                      let textClose = self.matchingParenthesis(in: code, openingAt: textOpen)
-                else { continue }
-                let metadataClose = self.skippingWhitespace(in: code, after: textClose)
-                guard metadataClose < code.count, code[metadataClose] == 41 else { continue }
-
-                // Exempt only the direct Text argument; visible calls sharing its source line stay audited.
-                let textLine = line + code[offset..<textOffset].count(where: { $0 == 10 })
-                metadataCallCounts[textLine, default: 0] += 1
-            }
-        }
-
-        return Set(metadataCallCounts.compactMap { line, count in
-            callCounts[line] == count ? line : nil
-        })
     }
 
     private static func callOpeningParenthesis(
@@ -491,6 +437,67 @@ struct OpenClawTypographyTests {
             else { return nil }
             return fontStart..<(fontClosing + 1)
         }
+    }
+
+    private static func tipImageFontModifierRanges(in code: [UInt8]) -> [Range<Int>] {
+        // TipKit supplies a typed Image? even when its symbol is constructed outside the style.
+        guard let source = String(bytes: code, encoding: .utf8) else { return [] }
+        let declarationPattern = #"\b(?:struct|extension)\s+\w+\s*:\s*TipViewStyle\s*\{"#
+        let methodPattern = #"\bfunc\s+makeBody\s*\(\s*\w+\s*:\s*Configuration\s*\)\s*->\s*some\s+View\s*\{"#
+        let imageToken = Array(".image?".utf8)
+        let fontToken = Array(".font".utf8)
+        var searchStart = source.startIndex
+        var ranges: [Range<Int>] = []
+        while let declaration = source.range(
+            of: declarationPattern, options: .regularExpression, range: searchStart..<source.endIndex)
+        {
+            let ownerOpening = source.utf8.distance(from: source.startIndex, to: declaration.upperBound) - 1
+            guard let ownerClosing = self.matchingDelimiter(
+                in: code, openingAt: ownerOpening, opening: 123, closing: 125)
+            else { break }
+            searchStart = source.utf8.index(source.startIndex, offsetBy: ownerClosing + 1)
+            let ownerEnd = source.utf8.index(source.startIndex, offsetBy: ownerClosing)
+            guard let method = source.range(
+                of: methodPattern, options: .regularExpression, range: declaration.upperBound..<ownerEnd)
+            else { continue }
+            let parameter = source[method]
+                .drop(while: { $0 != "(" }).dropFirst().prefix(while: { $0 != ":" })
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let opening = source.utf8.distance(from: source.startIndex, to: method.upperBound) - 1
+            guard let closing = self.matchingDelimiter(in: code, openingAt: opening, opening: 123, closing: 125),
+                  closing < ownerClosing
+            else { continue }
+            let bodyEnd = source.utf8.index(source.startIndex, offsetBy: closing)
+            let bodyStart = method.upperBound
+            let parameterPattern = #"\b"# + NSRegularExpression.escapedPattern(for: parameter) + #"\b"#
+            var cursor = bodyStart
+            var candidates: [Range<Int>] = []
+            var ambiguous = false
+            while let use = source.range(
+                of: parameterPattern, options: .regularExpression, range: cursor..<bodyEnd)
+            {
+                cursor = use.upperBound
+                if source[bodyStart..<use.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(".") {
+                    continue
+                }
+                let offset = source.utf8.distance(from: source.startIndex, to: use.upperBound)
+                let member = self.skippingWhitespace(in: code, from: offset)
+                // Rebinding or other unqualified uses leave the parameter's identity ambiguous.
+                guard member < closing, code[member] == 46 else {
+                    ambiguous = true
+                    break
+                }
+                guard code[member..<closing].starts(with: imageToken) else { continue }
+                let fontStart = self.skippingWhitespace(in: code, from: member + imageToken.count)
+                guard let fontOpening = self.callOpeningParenthesis(after: fontToken, at: fontStart, in: code),
+                      let fontClosing = self.matchingParenthesis(in: code, openingAt: fontOpening),
+                      fontClosing < closing
+                else { continue }
+                candidates.append(fontStart..<(fontClosing + 1))
+            }
+            if !ambiguous { ranges.append(contentsOf: candidates) }
+        }
+        return ranges
     }
 
     private static func skippingWhitespace(in code: [UInt8], from offset: Int) -> Int {

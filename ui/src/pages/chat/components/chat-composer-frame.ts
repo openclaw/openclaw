@@ -15,15 +15,12 @@ import {
   parseSlashCommand,
 } from "../../../lib/chat/commands.ts";
 import { updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
+import * as composerInput from "../../../lib/composer-input.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
 import { isSessionRunVisuallyActive } from "../../../lib/session-run-state.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { chatGoalCreationObjective } from "../chat-goals.ts";
-import {
-  hasTerminalRunStatus,
-  isChatRunWorking,
-  isCurrentSessionSubmittedProgress,
-} from "../chat-run-working.ts";
+import { hasTerminalRunStatus, type readComposerRunProgress } from "../chat-run-working.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import { normalizeChatComposerDraft } from "../composer-draft.ts";
 import type {
@@ -39,7 +36,7 @@ import {
   scheduleTextareaHeightAdjustment,
 } from "./chat-composer-dom.ts";
 import type { GoalComposer } from "./chat-composer-goal-mode.tsx";
-import { createComposerKeyDownHandler } from "./chat-composer-keydown.ts";
+import { createComposerKeyDownHandler, stopRunFromEscape } from "./chat-composer-keydown.ts";
 import type { HumanMentionMenuHost } from "./chat-composer-mention-menu-state.ts";
 import { resolveChatSlashCommandArgOptions, resolveComposerMenus } from "./chat-composer-menus.ts";
 import type { ComposerPrediction } from "./chat-composer-prediction.ts";
@@ -67,14 +64,21 @@ type ComposerInteraction = {
   setError: (error: string | null) => void;
 };
 
+const NO_SCROLL = { preventScroll: true };
+
 export function createChatComposerContext(
   props: ChatComposerProps,
   interaction: ComposerInteraction,
   goalComposer: GoalComposer,
-  voice: { dictation: ComposerDictationOwner; picker: ComposerMicrophoneOwner },
+  voice: {
+    dictation: ComposerDictationOwner;
+    picker: ComposerMicrophoneOwner;
+    configureApiKey?: (modelProvider: string | undefined) => void;
+  },
   prediction: ComposerPrediction | undefined,
   questionPanelProps: QuestionPanelProps | null,
   streaming: boolean,
+  progress: ReturnType<typeof readComposerRunProgress>,
 ) {
   const state = getChatComposerState(props.paneId);
   state.slashCommandDispatchConnected = props.connected;
@@ -82,19 +86,7 @@ export function createChatComposerContext(
   const isBusy = props.sending || streaming;
   const canAbort = Boolean(props.canAbort);
   const showAbortableUi = canAbort && !hasTerminalRunStatus(props.runStatus);
-  const submittedProgress = props.queue.find((item) =>
-    isCurrentSessionSubmittedProgress(item, props.sessionKey, props.runStatus),
-  );
-  const hasSubmittedProgress = props.queue.some(
-    (item) =>
-      !item.pendingRunId &&
-      (item.sendState === "submitting" ||
-        item.sendState === "sending" ||
-        item.sendState === "waiting-model"),
-  );
-  const sendingForCurrentSession =
-    props.sending && (!hasSubmittedProgress || submittedProgress !== undefined);
-  const runWorking = isChatRunWorking(props);
+  const { submittedProgress, sendingForCurrentSession, runWorking } = progress;
   const composerRunStatus = isSessionRunVisuallyActive(
     sendingForCurrentSession || runWorking,
     props.startupStatus?.phase,
@@ -104,7 +96,7 @@ export function createChatComposerContext(
   const draftKey = composerDraftKey(props);
   if (state.composerDraftScope !== null && state.composerDraftScope.key !== draftKey) {
     // A new draft owns a new input; late IME events from the retired node cannot commit into it.
-    state.restoreComposerFocus ||= state.composerTextarea === document.activeElement;
+    state.restoreComposerFocus ||= composerInput.composerInputHasFocus(state.composerTextarea);
     state.textareaRef?.();
     state.composerComposing = false;
     state.dictationSelection = null;
@@ -137,7 +129,7 @@ export function createChatComposerContext(
       scheduleTextareaHeightAdjustment(nextTextarea);
       if (state.restoreComposerFocus) {
         state.restoreComposerFocus = false;
-        queueMicrotask(() => state.composerTextarea?.focus({ preventScroll: true }));
+        queueMicrotask(() => composerInput.focusComposerInput(state.composerTextarea, NO_SCROLL));
       }
     }
   };
@@ -241,7 +233,8 @@ export function createChatComposerContext(
         ? "queue"
         : "steer"
       : undefined;
-  const showComposer =
+  // Expanded questions keep routine progress quiet without replacing the writing surface.
+  const showComposerProgress =
     !questionPanelProps ||
     questionPanelProps.model.nonBlocking === true ||
     questionPanelProps.model.requestedBySession !== undefined ||
@@ -298,20 +291,21 @@ export function createChatComposerContext(
     draft: string,
     submissionAction?: Event,
     followUpModeOverride?: ChatFollowUpMode,
-  ) => {
+  ): boolean => {
     if (state.composerDraftScope !== draftScope || !canSubmitDraft(draft)) {
-      return;
+      return false;
     }
     state.composerComposing = false;
+    state.tasks()?.clearAccepted();
     interaction.setComposition(null);
     commitComposerDraft(props, draft);
     props.onTypingChange?.(false);
     if (goalComposer.activateDraft(draft, true)) {
-      return;
+      return true;
     }
     if (goalComposer.active) {
       void goalComposer.submit(submissionAction);
-      return;
+      return true;
     }
     const completion = props.onSend(followUpModeOverride, submissionAction);
     syncComposerDraftAfterSend(state.composerTextarea);
@@ -320,6 +314,7 @@ export function createChatComposerContext(
     } else {
       settleSubmittedCommandMenus();
     }
+    return true;
   };
 
   const queuedSubmit = createQueuedSubmit(props, state, visibleDraft, canSubmitDraft, submitDraft);
@@ -330,9 +325,16 @@ export function createChatComposerContext(
     }
     prediction?.acceptInto(state.composerTextarea);
   };
+  const acceptProposal = () => {
+    if (state.composerComposing || !canCompose) {
+      return false;
+    }
+    return state.tasks()?.accept(state.composerTextarea) ?? false;
+  };
   const handleKeyDown = createComposerKeyDownHandler({
     prediction,
     acceptPrediction,
+    acceptProposal,
     state,
     props,
     skillMenuHost,
@@ -357,20 +359,20 @@ export function createChatComposerContext(
     );
   const syncComposerValue = (target: HTMLTextAreaElement, typedAtSign = false) => {
     prediction?.dismiss();
+    state.tasks()?.clearAccepted();
     adjustTextareaHeight(target, { nativeInput: true });
     target.dir = detectTextDirection(target.value);
     const mentions = getMentions();
+    const nextMentions = updateHumanMentions(
+      props.getDraft?.() ?? props.draft,
+      target.value,
+      mentions,
+      state.mentionInput,
+    );
     commitComposerDraft(
       props,
       target.value,
-      mentions.length
-        ? updateHumanMentions(
-            props.getDraft?.() ?? props.draft,
-            target.value,
-            mentions,
-            state.mentionInput,
-          )
-        : undefined,
+      mentions.length || nextMentions.length ? nextMentions : undefined,
     );
     state.mentionInput = undefined;
     const activatedGoal = goalComposer.activateDraft(target.value);
@@ -435,7 +437,7 @@ export function createChatComposerContext(
     // SAFETY: Selection and keyup listeners are attached only to the composer textarea.
     const target = event.target as HTMLTextAreaElement;
     if (
-      target === document.activeElement &&
+      composerInput.composerInputHasFocus(target) &&
       target.value.trim() &&
       !state.composerComposing &&
       !target.readOnly
@@ -490,28 +492,16 @@ export function createChatComposerContext(
     props.onTypingChange?.(false);
   };
   const devicePicker = voice.picker;
-  const startRealtimeTalk = () => {
-    // Catalog help does not require history; only starting Talk does.
-    if (devicePicker.realtimeStatus !== "ready") {
-      devicePicker.handleOpen();
-      return;
-    }
-    if (props.submitDisabledReason) {
-      return;
-    }
-    props.onToggleRealtimeTalk?.();
-  };
-  const handleVoicePrimaryAction = () => {
+  const toggleRealtimeTalk = () => {
     if (props.realtimeTalkActive) {
       props.onToggleRealtimeTalk?.();
-      return;
+    } else if (
+      devicePicker.realtimeStatus === "ready" &&
+      !props.submitDisabledReason &&
+      !voice.dictation.locksComposer
+    ) {
+      props.onToggleRealtimeTalk?.();
     }
-    const liveDraft = state.composerTextarea?.value ?? visibleDraft;
-    if (liveDraft.trim() || props.attachments?.length) {
-      submitDraft(liveDraft);
-      return;
-    }
-    startRealtimeTalk();
   };
   const selectedMicrophoneId = props.realtimeTalkInputDeviceId?.trim() ?? "";
   const microphonePicker: MicrophonePickerProps | undefined = props.onToggleRealtimeTalk
@@ -522,8 +512,8 @@ export function createChatComposerContext(
         selectedDeviceId: selectedMicrophoneId,
         voiceActive: Boolean(props.realtimeTalkActive),
         issue: devicePicker.issue,
-        holdToDictate: props.composerHoldToRecord !== false,
         realtimeStatus: devicePicker.realtimeStatus,
+        splitTalkMissing: devicePicker.splitTalkMissing,
         dictationStatus: devicePicker.dictationStatus,
         onOpen: devicePicker.handleOpen,
         onClose: devicePicker.handleClose,
@@ -531,17 +521,12 @@ export function createChatComposerContext(
           patchSettings({ realtimeTalkInputDeviceId: deviceId.trim() || undefined });
           devicePicker.handleClose();
         },
-        onHoldToDictateChange: (enabled: boolean) => {
-          if (props.onComposerHoldToRecordChange) {
-            props.onComposerHoldToRecordChange(enabled);
-          } else {
-            patchSettings({ composerHoldToRecord: enabled });
-          }
-        },
         onOpenTalkSettings: devicePicker.canConfigure ? props.onOpenTalkSettings : undefined,
         onOpenDictationSettings: devicePicker.canConfigure
           ? props.onOpenDictationSettings
           : undefined,
+        apiKeyProviders: devicePicker.apiKeyProviders,
+        onConfigureApiKey: devicePicker.canConfigure ? voice.configureApiKey : undefined,
       }
     : undefined;
   const dictationOptions = createComposerDictationOptions(
@@ -549,29 +534,16 @@ export function createChatComposerContext(
     state,
     devicePicker,
     interaction.setError,
-    visibleDraft.trim() || props.attachments?.length ? startRealtimeTalk : handleVoicePrimaryAction,
   );
-  const dictation =
-    props.onToggleRealtimeTalk && props.composerHoldToRecord !== false
-      ? voice.dictation
-      : undefined;
-  const handleDictationStart = (event?: PointerEvent) => {
+  const dictation = props.gatewayClient || props.onToggleRealtimeTalk ? voice.dictation : undefined;
+  const handleDictationStart = () => {
     interaction.setError(null);
     const target = state.composerTextarea;
-    // Both hold and direct/mobile starts capture the draft before its preview
-    // replaces the textarea value; otherwise committing appends the speech twice.
-    const selection = {
+    state.dictationSelection = {
       start: target?.selectionStart ?? visibleDraft.length,
       end: target?.selectionEnd ?? visibleDraft.length,
       value: target?.value ?? visibleDraft,
     };
-    // Stop also emits pointerdown; only a new gesture owns a draft snapshot.
-    if (!event || dictation?.handlePointerDown(event)) {
-      state.dictationSelection = selection;
-      if (event && target) {
-        target.readOnly = true;
-      }
-    }
   };
   const replacingRunningGoal =
     isBusy &&
@@ -586,11 +558,13 @@ export function createChatComposerContext(
     connected: props.connected,
     draft: visibleDraft,
     hasAttachments: !props.suggestionComposer && Boolean(props.attachments?.length),
+    videoPreparationStatus: props.attachmentReads?.videoPreparationStatus,
     preparingAttachments:
       (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) > 0,
     isBusy,
     followUpMode: props.followUpMode,
     alternateFollowUpMode,
+    sendShortcut,
     suggestionComposer: props.suggestionComposer,
     submissionLabel: replacingRunningGoal ? t("chat.goals.replace") : goalComposer.submissionLabel,
     sending: props.sending && !replacingRunningGoal,
@@ -603,14 +577,14 @@ export function createChatComposerContext(
     voiceVideoPending: props.realtimeTalkVideoPending,
     onAbort: props.onAbort,
     onSend: (event?: Event) => submitDraft(state.composerTextarea?.value ?? props.draft, event),
-    onToggleVoice: props.onToggleRealtimeTalk ? handleVoicePrimaryAction : undefined,
+    onToggleVoice: props.onToggleRealtimeTalk ? toggleRealtimeTalk : undefined,
     onToggleCamera: props.onToggleRealtimeCamera,
     microphonePicker,
     readDictation: dictation ? () => dictation : undefined,
-    onDictationPointerDown: handleDictationStart,
+    talkReady: devicePicker.realtimeStatus === "ready",
     onDirectDictationStart: handleDictationStart,
     onPrimaryActionPointerDown: (event: PointerEvent) => {
-      if (state.composerTextarea?.matches(":focus")) {
+      if (composerInput.composerInputHasFocus(state.composerTextarea)) {
         event.preventDefault();
       }
     },
@@ -651,14 +625,14 @@ export function createChatComposerContext(
     queuedSubmitDue: queuedSubmit.queuedSubmitDue,
     flushQueuedSubmit: queuedSubmit.flushQueuedSubmit,
     predictionText: prediction?.text ?? null,
-    acceptPrediction,
     dismissPrediction: () => prediction?.dismiss(),
     runStatusAnnouncement,
     cancellationCaveat,
     sendShortcut,
     questionPanelProps,
-    showComposer,
+    showComposerProgress,
     handleKeyDown,
+    stopRunFromEscape: () => stopRunFromEscape({ state, props, showAbortableUi }),
     handleBeforeInput,
     handleInput,
     handleSelect,

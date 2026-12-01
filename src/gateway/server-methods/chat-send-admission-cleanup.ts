@@ -131,16 +131,21 @@ export function finishAbortedChatSend(params: {
   params.respond(true, payload, undefined, { runId: params.runId });
 }
 
-/** Release caller authority when admitted work settles. */
-export function releaseChatSendCallerAuthority(params: {
+/** Release caller and storage custody when admitted work settles. */
+export function releaseChatSendCaller(params: {
   operator: { release?: () => void };
   request: Pick<NormalizedChatSendRequest, "providerReviewAcknowledgment">;
+  session: Pick<PreparedChatSendSession, "releaseSessionStorage">;
 }): void {
   try {
-    params.operator.release?.();
-  } finally {
-    if (params.request.providerReviewAcknowledgment) {
-      retireProviderReviewAcknowledgment(params.request.providerReviewAcknowledgment);
+    try {
+      params.operator.release?.();
+    } finally {
+      if (params.request.providerReviewAcknowledgment) {
+        retireProviderReviewAcknowledgment(params.request.providerReviewAcknowledgment);
+      }
     }
+  } finally {
+    params.session.releaseSessionStorage?.();
   }
 }

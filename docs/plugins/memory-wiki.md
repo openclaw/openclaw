@@ -348,6 +348,12 @@ plugin supports corpus selection.
 
 ## Browsing the wiki in the Control UI
 
+With Knowledge selected as the memory engine, open **Memory → Dreams → Memory wiki**.
+Select **Browse Knowledge** or enter a keyword in **Search Knowledge records**.
+Both actions open the [Knowledge reader](/plugins/knowledge/control-ui) for
+the selected agent under your existing access. You do not need to import the
+records, compile the wiki, or change `search.corpus`.
+
 The [Control UI](/web/control-ui) can browse the compiled wiki directly: open
 the Memory page, then **Dreams → Diary → Memory Wiki**. The tab clusters
 synthesis, entity, and concept pages — plus source and report pages that
@@ -383,6 +389,12 @@ supplements.
 
 ## Configuration
 
+If your config still contains `ingest.maxConcurrentJobs`, `ingest.allowUrlIngest`,
+`render.preserveHumanBlocks`, or `obsidian.openAfterWrites`, run `openclaw doctor --fix`.
+Doctor backs up the config and removes those settings. Ingest still reads local
+files, writes to the same vault still wait for each other, regeneration keeps
+handwritten notes, and writing a page does not open Obsidian.
+
 Put config under `plugins.entries.memory-wiki.config`:
 
 ```json5
@@ -402,7 +414,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             enabled: true,
             useOfficialCli: true,
             vaultName: "OpenClaw Wiki",
-            openAfterWrites: false,
           },
           bridge: {
             enabled: false,
@@ -418,8 +429,6 @@ Put config under `plugins.entries.memory-wiki.config`:
           },
           ingest: {
             autoCompile: true,
-            maxConcurrentJobs: 1,
-            allowUrlIngest: true,
           },
           search: {
             backend: "shared",
@@ -429,7 +438,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             includeCompiledDigestPrompt: false,
           },
           render: {
-            preserveHumanBlocks: true,
             createBacklinks: true,
             createDashboards: true,
           },
@@ -644,6 +652,14 @@ Prefer these over `memory_search` when you want wiki-specific ranking or page-le
 </Step>
 <Step title="Use wiki_apply for narrow syntheses or metadata updates">
 Avoid hand-editing managed generated blocks.
+
+For `update_metadata`, supplied `claims`, `questions`, `contradictions`, and
+`sourceIds` replace the complete stored list; they do not append or merge. Read
+with `wiki_get` first and include every entry you want to retain. Omit a list to
+preserve it, or pass `[]` to clear it. Empty `sourceIds` remains `[]`; clearing the
+other three lists removes their frontmatter keys. Successful results include
+`metadataListChanges` with `before`/`after` counts for each supplied list and a
+visible replacement summary, including reductions.
 </Step>
 <Step title="Run wiki_lint after meaningful changes">
 Catches contradictions, open questions, and provenance gaps.

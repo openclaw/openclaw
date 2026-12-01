@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import * as toolSurfaceCore from "../agents/harness/tool-surface-bridge.js";
+import type { OpenClawToolsOptions as CoreTools } from "../agents/openclaw-tools.types.js";
 import type * as Harness from "./agent-harness-runtime.js";
 import {
   createAgentHarnessToolSurfaceRuntime as createSync,
@@ -35,8 +36,11 @@ async function surface(mode: "sync" | "async", config: SurfaceParams["config"]) 
 }
 
 it("keeps host-owned controls out of public attempt and tool inputs", () => {
+  type HookContext = NonNullable<Parameters<typeof Harness.runBeforeToolCallHook>[0]["ctx"]>;
+  expectTypeOf<HookContext>().not.toHaveProperty("operationalRunInstance");
+  type ToolFacts = "recordedInputProvenance" | "requesterThinkingExplicit" | "toolPolicyScope";
+  expectTypeOf<KeysIn<[Tools, AsyncTools, CoreTools], ToolFacts>>().toEqualTypeOf<never>();
   expectTypeOf<KeysIn<Attempts, "thinkingExplicit">>().toEqualTypeOf<never>();
-  expectTypeOf<KeysIn<[Tools, AsyncTools], "requesterThinkingExplicit">>().toEqualTypeOf<never>();
   expectTypeOf<KeysIn<Attempts, "blindPrompt">>().toEqualTypeOf<never>();
   expectTypeOf<Pick<SurfaceParams, "trigger">>().toEqualTypeOf<{
     trigger?: Harness.AgentHarnessAttemptParamsV2["trigger"];
@@ -49,7 +53,7 @@ it("keeps host-owned controls out of public attempt and tool inputs", () => {
   expectTypeOf<Surface>().not.toHaveProperty("plan");
   type CompactOptions = NonNullable<Parameters<Surface["compactTools"]>[1]>;
   expectTypeOf<CompactOptions>().not.toHaveProperty("prepared");
-  type Hooks = "onProgressCardPlanSaved" | "authProfileStoreSource" | "onWebSearchConfiguration";
+  type Hooks = "onProgressCardPlanSaved" | "onWebSearchConfiguration";
   expectTypeOf<KeysIn<[Tools], Hooks>>().toEqualTypeOf<never>();
   expectTypeOf<AsyncTools>().not.toHaveProperty("onWebSearchConfiguration");
 });

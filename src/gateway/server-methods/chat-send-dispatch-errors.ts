@@ -16,6 +16,7 @@ import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-termi
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { clearAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
+import { ProjectCloneError } from "../../projects/project-clone-runtime.js";
 import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
@@ -150,11 +151,13 @@ function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
   }
   const storageFailure = classifyGatewayStorageFailure(error);
   const notice =
-    storageFailure === "SQLITE_BUSY" || storageFailure === "SQLITE_LOCKED"
-      ? "The request was interrupted because OpenClaw storage is busy."
-      : (resolveChatSendStorageErrorMessage(error) ??
-        renderAgentHarnessPreflightUserMessage(error, { audience: "desktop" }) ??
-        renderFailoverCodeUserCopy(describeFailoverError(error).code));
+    error instanceof ProjectCloneError
+      ? error.message
+      : storageFailure === "SQLITE_BUSY" || storageFailure === "SQLITE_LOCKED"
+        ? "The request was interrupted because OpenClaw storage is busy."
+        : (resolveChatSendStorageErrorMessage(error) ??
+          renderAgentHarnessPreflightUserMessage(error, { audience: "desktop" }) ??
+          renderFailoverCodeUserCopy(describeFailoverError(error).code));
   // Desktop notices state the failure, without the following recovery advice.
   return notice?.split(/(?<=[.!?])\s+|\r?\n/u, 1)[0];
 }
@@ -461,6 +464,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
         endedAt: Date.now(),
         error: errorMessage,
         errorKind,
+        notice: err instanceof ProjectCloneError ? err.message : undefined,
         desktopNotice,
         sessionId: getRpcSourceIdentity(activeRunAbort.entry).sessionId,
         lifecycleRevision:
@@ -505,7 +509,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
         });
         broadcastError({ errorMessage, errorKind, stopReason: terminationFields.stopReason });
       };
-      if (pendingDispatchLifecycleError) {
+      if (pendingDispatchLifecycleError || params.isReplyDispatchRun?.()) {
         // agent.wait consumes the cached terminal immediately. Commit the lifecycle
         // first so registry completion cannot race it with a later start timestamp.
         publishDispatchError = publish;
@@ -517,6 +521,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
 
   const persistLifecycleError = async (dispatchError: PendingDispatchLifecycleError) => {
     try {
+      let failureNoticeRecorded = false;
       // A yielded source can still hold its own controller claim. The
       // exact writer gate permits its failure without ending a successor.
       await persistGatewaySessionLifecycleEvent({
@@ -532,6 +537,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
           if (!isSourceCurrent()) {
             throw new Error("Chat input was replaced before its failure could be persisted");
           }
+        },
+        onFailureNoticeRecorded: () => {
+          failureNoticeRecorded = true;
         },
         event: {
           runId: clientRunId,
@@ -552,7 +560,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
           },
         },
       });
-      if (!hidden && !dispatchError.terminationFields.aborted) {
+      if (!failureNoticeRecorded && !hidden && !dispatchError.terminationFields.aborted) {
         await admission.recordFailureNotice?.({
           runId: clientRunId,
           error: dispatchError.error,
@@ -577,9 +585,11 @@ export function createChatSendDispatchErrorLifecycle(params: {
    * failure before any runtime lifecycle exists. Record it as this run's durable
    * terminal so history and other clients show the outcome, not only the live broadcast.
    */
+  let unstartedNotice: string | undefined;
   let unstartedDesktopNotice: string | undefined;
   const captureUnstartedFailure = (error: unknown): never => {
     // Source completion flattens this error before delivering the unstarted terminal.
+    unstartedNotice = error instanceof ProjectCloneError ? error.message : undefined;
     unstartedDesktopNotice = resolveDesktopChatSendErrorNotice(error);
     throw error;
   };
@@ -594,7 +604,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
       endedAt: Date.now(),
       ...failure,
       errorKind: resolveStateContentionPresentation(failure.error)?.errorKind,
-      notice: failure.notice,
+      notice: failure.notice ?? unstartedNotice,
       desktopNotice: unstartedDesktopNotice,
       sessionId: getRpcSourceIdentity(activeRunAbort.entry).sessionId,
       lifecycleRevision:
@@ -603,7 +613,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
     });
   };
 
-  const finalize = async () => {
+  const settleTerminalPersistence = async () => {
     if (params.isReplyDispatchRun?.() && activeRunAbort.entry) {
       // Accepted lifecycle delivery still needs this exact registration and run context.
       await waitForChatAbortTerminalPersistence(activeRunAbort.entry).catch((error: unknown) => {
@@ -612,6 +622,10 @@ export function createChatSendDispatchErrorLifecycle(params: {
         );
       });
     }
+  };
+
+  const finalize = async () => {
+    await settleTerminalPersistence();
     const dispatchError = pendingDispatchLifecycleError;
     // Commands and reply-dispatch runtimes have already published their terminal.
     // Native agent events keep ownership until their own terminal delivery completes.
@@ -679,5 +693,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
     finalize,
     handleError,
     recordUnstartedFailure,
+    settleTerminalPersistence,
   };
 }
