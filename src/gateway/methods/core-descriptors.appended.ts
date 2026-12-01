@@ -1,5 +1,6 @@
 import {
   CONTROL_PLANE_WRITE,
+  OBSERVATION,
   OWN_SESSION_WRITE,
   PROFILE_DEPENDENT,
 } from "./core-descriptor-options.js";
@@ -41,4 +42,5 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.11",
     CONTROL_PLANE_WRITE,
   ],
+  ["templates.add.status", "templates-add", "operator.admin", "2026.11", OBSERVATION],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

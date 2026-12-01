@@ -20,6 +20,7 @@ export async function inspectUpdateReleaseStatus({
   root,
   config,
   update,
+  progressUnavailable,
   inspect,
   remainingMs,
   safeMessage,
@@ -27,6 +28,7 @@ export async function inspectUpdateReleaseStatus({
   root: string | null;
   config: OpenClawConfig;
   update: UpdateCheckResult;
+  progressUnavailable: boolean;
   inspect: <T>(section: string, operation: () => T | Promise<T>, fallback: T) => Promise<T>;
   remainingMs: () => number;
   safeMessage: (message: string) => string;
@@ -91,23 +93,24 @@ export async function inspectUpdateReleaseStatus({
             !cli.build ||
             !selectedRelease.build ||
             cli.build !== selectedRelease.build;
-          const command = formatCliCommand(
-            comparison !== null && comparison < 0
-              ? `openclaw update --tag ${cli.version}`
-              : "openclaw update",
-          );
+          const olderCli = comparison !== null && comparison < 0;
+          const action = progressUnavailable
+            ? ""
+            : olderCli
+              ? ` To use ${cli.version}, run: ${formatCliCommand(`openclaw update --tag ${cli.version}`)}`
+              : ` Run: ${formatCliCommand("openclaw update")}`;
           const notice = split
-            ? comparison !== null && comparison < 0
-              ? `The selected resident release is newer than this CLI. It was not downgraded. To use ${cli.version}, run: ${command}`
+            ? olderCli
+              ? `The selected resident release is newer than this CLI. It was not downgraded.${action}`
               : comparison !== null && comparison > 0
-                ? `${cli.version} is installed but is not selected by the resident launcher. Run: ${command}`
-                : `CLI and selected release builds differ or could not be verified. Run: ${command}`
+                ? `${cli.version} is installed but is not selected by the resident launcher.${action}`
+                : `CLI and selected release builds differ or could not be verified.${action}`
             : gateway.kind !== "responding"
               ? "Gateway version is not verified; registry freshness describes the CLI only."
               : gateway.version !== selectedRelease.version ||
                   !gateway.buildId ||
                   gateway.buildId !== selectedRelease.build
-                ? `Running Gateway and selected release differ or their builds could not be verified. Run: ${command}`
+                ? `Running Gateway and selected release differ or their builds could not be verified.${action}`
                 : undefined;
           return {
             cli,

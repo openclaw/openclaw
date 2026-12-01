@@ -32,7 +32,7 @@ export type ChatInputHistoryState = ChatDraftWithRecall & {
   chatLocalInputHistoryBySession: Record<string, ChatLocalInputHistoryEntry[]>;
 };
 
-function activeRecall(state: ChatDraftWithRecall) {
+export function activeChatInputRecall(state: ChatDraftWithRecall) {
   const recall = state.chatInputRecall;
   return recall?.sessionKey === state.sessionKey && recall.items[recall.index] === state.chatMessage
     ? recall
@@ -40,7 +40,7 @@ function activeRecall(state: ChatDraftWithRecall) {
 }
 
 export function chatDraftForPersistence(state: ChatDraftWithRecall): ChatInputDraft {
-  return activeRecall(state)?.draft ?? state;
+  return activeChatInputRecall(state)?.draft ?? state;
 }
 
 export type ChatInputHistoryKeyInput = {
@@ -126,7 +126,7 @@ export function handleChatInputHistoryKey(
 ): ChatInputHistoryKeyResult {
   // Programmatic draft updates can bypass handleChatDraftChange(); if the current
   // draft no longer matches the active recalled item, drop back to editing mode.
-  const recall = activeRecall(state);
+  const recall = activeChatInputRecall(state);
   state.chatInputRecall = recall;
   if (
     state.chatLoading ||

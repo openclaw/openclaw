@@ -136,7 +136,12 @@ function createFakeElement(tagName = "div") {
 }
 
 function createQuickChatHarness(
-  options: { initialize?: boolean; deferRegistration?: boolean; deferReady?: boolean } = {},
+  options: {
+    initialize?: boolean;
+    deferRegistration?: boolean;
+    deferReady?: boolean;
+    silentRunId?: string;
+  } = {},
 ): Record<string, any> {
   const browserBindingsEnd = quickchatSource.indexOf("elements.input.addEventListener");
   assert.notEqual(browserBindingsEnd, -1, "quickchat browser binding boundary");
@@ -193,6 +198,7 @@ function createQuickChatHarness(
             widgets?: unknown[];
             expanded?: boolean;
             gatewayGeneration?: number;
+            runId?: string;
           },
         ) {
           calls.push({ method, args: args ?? {} });
@@ -207,6 +213,11 @@ function createQuickChatHarness(
               nativeVisible = method === "quickchat_activate";
             }
             return Promise.resolve(nativeReady);
+          }
+          if (method === "quickchat_confirm_silent_reply") {
+            return Promise.resolve(
+              options.silentRunId !== undefined && args?.runId === options.silentRunId,
+            );
           }
           if (method === "quickchat_send") {
             return new Promise((resolve, reject) => {
@@ -463,8 +474,8 @@ function expectState(
   expect(actual).toMatchObject(expected);
 }
 
-function readyHarness(message: string) {
-  const harness = createQuickChatHarness();
+function readyHarness(message: string, options?: Parameters<typeof createQuickChatHarness>[0]) {
+  const harness = createQuickChatHarness(options);
   harness.setGatewayUp();
   harness.setMessage(message);
   return harness;
@@ -633,6 +644,18 @@ test("widget URLs stay inside the capability-scoped Canvas host", () => {
   }
 });
 
+test("a confirmed silent retry finishes the reply and unlocks the next draft", async () => {
+  const harness = readyHarness("Finish silently");
+  const retry = harness.send(false);
+  harness.event("silent-run", "delta", { message: { role: "assistant", content: "Working." } });
+  harness.resolveSend({ ...chatTarget("silent-run"), status: "ok", recoveredMessages: [] });
+  await retry;
+  await harness.advanceTime(450);
+  expectState(harness, { draft: "", replyText: "Working.", thinking: false });
+  harness.setMessage("Next draft");
+  expectState(harness, { sendDisabled: false });
+});
+
 test("a cached terminal retry presents the recovered reply and unlocks without another event", async () => {
   const harness = readyHarness("recover my reply");
   const first = harness.send(false);
@@ -783,6 +806,35 @@ test("a matching error after reconnect replaces the connection warning", async (
   });
 });
 
+test.each(["before", "after"])(
+  "a silent final received %s Gateway readiness clears the warning and keeps the draft",
+  async (timing) => {
+    const harness = readyHarness("Finish silently", { silentRunId: "reply" });
+    await acknowledge(harness, "reply");
+    harness.emitGatewayState({ state: "down" });
+    await harness.advanceTime(450);
+    harness.setMessage("Next question");
+    expectState(harness, { replyState: "Interrupted" });
+    if (timing === "after") {
+      harness.setGatewayUp();
+    }
+    harness.event("reply", "final");
+    if (timing === "before") {
+      expect(harness.callsFor("quickchat_confirm_silent_reply")).toHaveLength(0);
+      harness.setGatewayUp();
+    }
+    await harness.drain();
+    expect(harness.callsFor("quickchat_confirm_silent_reply")).toHaveLength(1);
+    expectState(harness, {
+      replyState: "",
+      replyError: "",
+      replyText: "",
+      draft: "Next question",
+      sendDisabled: false,
+    });
+  },
+);
+
 test("a reconnected reply accepts only its own complete final, once", async () => {
   const harness = readyHarness("answer");
   await acknowledge(harness, "reply");
@@ -798,6 +850,8 @@ test("a reconnected reply accepts only its own complete final, once", async () =
   harness.event("reply", "final", { ...snapshot, agentId: "another" });
   harness.event("reply", "final", { ...snapshot, gatewayGeneration: 0 });
   harness.event("reply", "final", { deltaText: " suffix" });
+  harness.event("reply", "final");
+  await harness.drain();
   expectState(harness, { replyState: "Interrupted", replyText: "Partial", sendDisabled: false });
 
   harness.event("reply", "final", snapshot);
@@ -1182,7 +1236,14 @@ test("prepared request keeps its pre-ack text and widgets across more than 64 fo
   assert.equal(harness.replyText(), `right${"x".repeat(64)}!`);
 });
 
-for (const outcome of ["retained", "evicted", "repaired", "recovered"] as const) {
+for (const outcome of [
+  "retained",
+  "evicted",
+  "repaired",
+  "recovered",
+  "blank-snapshot",
+  "silent-receipt",
+] as const) {
   test(`a retry prefix received before preparation is ${outcome} explicitly`, async () => {
     const harness = readyHarness("retry my reply");
     const sending = harness.send(false);
@@ -1211,19 +1272,36 @@ for (const outcome of ["retained", "evicted", "repaired", "recovered"] as const)
     );
     harness.resolveSend({
       ...target,
-      ...(outcome === "recovered"
+      ...(["recovered", "blank-snapshot", "silent-receipt"].includes(outcome)
         ? {
             status: "ok",
-            recoveredMessages: [{ role: "assistant", content: "prefix suffix more" }],
+            recoveredMessages:
+              outcome === "silent-receipt"
+                ? []
+                : [
+                    {
+                      role: "assistant",
+                      content:
+                        outcome === "blank-snapshot"
+                          ? [
+                              { type: "thinking", thinking: "Reasoning" },
+                              { type: "text", text: "" },
+                            ]
+                          : "prefix suffix more",
+                    },
+                  ],
           }
         : {}),
     });
     await sending;
     await harness.advanceTime(450);
     expectState(harness, {
-      replyText: outcome === "evicted" ? "" : "prefix suffix more",
-      replyError:
-        outcome === "evicted" ? "Reply text is incomplete. Open OpenClaw to recover it." : "",
+      replyText: ["evicted", "blank-snapshot", "silent-receipt"].includes(outcome)
+        ? ""
+        : "prefix suffix more",
+      replyError: ["evicted", "silent-receipt"].includes(outcome)
+        ? "Reply text is incomplete. Open OpenClaw to recover it."
+        : "",
       readOnly: false,
       pendingCount: 0,
     });

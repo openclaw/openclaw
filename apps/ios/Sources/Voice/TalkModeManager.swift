@@ -846,15 +846,7 @@ final class TalkModeManager {
                 afterNativeReply: afterNativeReply,
                 attemptID: attemptID)
             guard self.isCurrentStartAttempt(attemptID) else { return }
-            self.isListening = !self.isMicrophoneMuted
-            if let issue = pendingRealtimeIssue {
-                markNativeFallbackActive(after: issue)
-            } else {
-                markNativeTalkActive()
-            }
-            if !self.isMicrophoneMuted {
-                self.startSilenceMonitor()
-            }
+            self.markNativeRecognitionReady()
             self.logger.info("listening")
             if let (cue, gate) = chime {
                 gate.withLock { $0 = true }
@@ -873,6 +865,18 @@ final class TalkModeManager {
                 watchPresentation: .verbatim(status),
                 issue: .startFailed)
             self.logger.error("start failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func markNativeRecognitionReady() {
+        self.isListening = !self.isMicrophoneMuted
+        if let issue = pendingRealtimeIssue {
+            markNativeFallbackActive(after: issue)
+        } else {
+            markNativeTalkActive()
+        }
+        if !self.isMicrophoneMuted {
+            self.startSilenceMonitor()
         }
     }
 
@@ -2404,7 +2408,7 @@ final class TalkModeManager {
             if let owner = session.voiceSessionOwner {
                 _ = self.adoptRealtimeVoiceSession(owner)
             }
-            self.stopRealtimeSession(preserveRuns: voiceChange != nil)
+            self.stopRealtimeSession()
             let issue = Self.runtimeIssue(from: error)
             GatewayDiagnostics
                 .log("talk realtime: unavailable; falling back to speech pipeline error=\(error.localizedDescription)")
@@ -2797,7 +2801,7 @@ final class TalkModeManager {
         self.activeRealtimeVoiceSession = nil
         self.prefetchedRealtimeSession = nil
         self.realtimeVoiceSessionGeneration &+= 1
-        direct?.stop(preserveRuns: true)
+        direct?.stop()
         self.isListening = false
         self.isSpeaking = false
         self.isUserSpeechDetected = false
@@ -2920,7 +2924,7 @@ final class TalkModeManager {
         return session
     }
 
-    private func stopRealtimeSession(preserveRuns: Bool = false) {
+    private func stopRealtimeSession() {
         let realtimeSession = self.realtimeSession
         if self.activeRealtimeVoiceSession == nil {
             // A stopped create may have returned its ID before the manager adopted it.
@@ -2930,7 +2934,7 @@ final class TalkModeManager {
             self.realtimeRelaySession != nil ||
             self.realtimeRelayStartGeneration != nil
         self.realtimeSession = nil
-        realtimeSession?.stop(preserveRuns: preserveRuns)
+        realtimeSession?.stop()
         // Relay callbacks do not carry the session object. Advance their owner
         // token before stop so buffered status/audio cannot reclaim PTT state.
         self.realtimeRelayGeneration &+= 1
@@ -3029,7 +3033,8 @@ final class TalkModeManager {
     static func chatSendRequest(
         message: String,
         sessionKey: String,
-        idempotencyKey: String) -> OpenClawChatGatewayRequest
+        idempotencyKey: String,
+        useTalkSettings: Bool = false) -> OpenClawChatGatewayRequest
     {
         OpenClawChatGatewayRequests.sendMessage(
             sessionKey: sessionKey,
@@ -3038,7 +3043,8 @@ final class TalkModeManager {
             message: message,
             thinking: nil,
             idempotencyKey: idempotencyKey,
-            attachments: [])
+            attachments: [],
+            useTalkSettings: useTalkSettings)
     }
 
     private func sendChat(
@@ -3047,10 +3053,13 @@ final class TalkModeManager {
         transcriptProcessingGeneration generation: UInt64,
         idempotencyKey: String) async throws -> OpenClawChatSendResponse
     {
+        let useTalkSettings = await context.gateway.supportsServerCapability(
+            .talkChatSettings, ifCurrentRoute: context.route) == true
         let request = Self.chatSendRequest(
             message: message,
             sessionKey: context.sessionKey,
-            idempotencyKey: idempotencyKey)
+            idempotencyKey: idempotencyKey,
+            useTalkSettings: useTalkSettings)
         let res = try await withGatewayStartupAdmission(method: request.method) {
             guard self.isCurrentTranscriptProcessing(generation) else { throw CancellationError() }
             return try await context.gateway.request(request, ifCurrentRoute: context.route)
@@ -3135,32 +3144,45 @@ final class TalkModeManager {
         guard await context.gateway.currentRoute() == context.route else { throw CancellationError() }
         guard let json = try JSONSerialization.jsonObject(with: res) as? [String: Any] else { return nil }
         guard let messages = json["messages"] as? [[String: Any]] else { return nil }
-        return Self.latestAssistantText(messages: messages, runId: runId, since: since)
-    }
-
-    private static func latestAssistantText(
-        messages: [[String: Any]],
-        runId: String,
-        since: Double?) -> String?
-    {
         for msg in messages.reversed() {
             guard (msg["role"] as? String) == "assistant" else { continue }
-            let metadata = msg["__openclaw"] as? [String: Any]
-            let idempotencyKey = (msg["idempotencyKey"] as? String) ?? (metadata?["idempotencyKey"] as? String)
-            let messageRunId = (metadata?["runId"] as? String) ?? (msg["runId"] as? String) ?? idempotencyKey
-            guard messageRunId == runId else { continue }
+            let raw = AnyCodable(msg)
+            guard Self.historyRunID(raw) == runId else { continue }
             if let since, let timestamp = msg["timestamp"] as? Double,
                TalkHistoryTimestamp.isAfter(timestamp, sinceSeconds: since) == false
             {
                 continue
             }
-            guard let content = msg["content"] as? [[String: Any]] else { continue }
-            let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            guard var message = try? GatewayPayloadDecoding.decode(raw, as: OpenClawChatMessage.self),
+                  message.isCompletedReply
+            else { continue }
+            if message.isTruncated {
+                guard let messageID = message.transcriptMessageID, !messageID.isEmpty else { return nil }
+                let request = OpenClawChatGatewayRequests.fullMessage(
+                    sessionKey: context.sessionKey, agentID: nil, messageID: messageID)
+                let data = try await context.gateway.request(request, ifCurrentRoute: context.route)
+                let result = try JSONDecoder().decode(ChatMessageGetResult.self, from: data)
+                // An unavailable full reply must not fall through to an older answer from this run.
+                guard result.ok, let encoded = result.message,
+                      Self.historyRunID(encoded) == runId,
+                      let full = try? GatewayPayloadDecoding.decode(encoded, as: OpenClawChatMessage.self),
+                      full.transcriptMessageID == messageID, !full.isTruncated, full.isCompletedReply
+                else { return nil }
+                message = full
+            }
+            let text = ChatMessageVisibleText.visibleText(in: message)
             if let trimmed = text.trimmedNonEmpty {
                 return trimmed
             }
         }
         return nil
+    }
+
+    private static func historyRunID(_ raw: AnyCodable) -> String? {
+        guard let fields = raw.dictionaryValue else { return nil }
+        let metadata = fields["__openclaw"]?.dictionaryValue
+        let idempotencyKey = fields["idempotencyKey"]?.stringValue ?? metadata?["idempotencyKey"]?.stringValue
+        return metadata?["runId"]?.stringValue ?? fields["runId"]?.stringValue ?? idempotencyKey
     }
 
     @discardableResult
@@ -4602,14 +4624,6 @@ extension TalkModeManager {
         self.isPCMFormatRejectedByAPI(error)
     }
 
-    static func _test_latestAssistantText(
-        messages: [[String: Any]],
-        runId: String,
-        since: Double? = nil) -> String?
-    {
-        self.latestAssistantText(messages: messages, runId: runId, since: since)
-    }
-
     func _test_applyLoadedTalkConfig(_ parsed: TalkModeGatewayConfigState) {
         self.applyLoadedTalkConfig(parsed, redactedFallbackMissingScope: nil)
     }
@@ -4748,11 +4762,20 @@ extension TalkModeManager {
         self.handleRealtimeRelayTermination(termination)
     }
 
-    func _test_prepareEnabledRealtimeSessionForClose() {
+    func _test_prepareEnabledRealtimeSessionForClose(
+        direct: TalkRealtimeWebRTCSession? = nil,
+        relay: RealtimeTalkRelaySession? = nil)
+    {
         self.isEnabled = true
         self.gatewayConnected = true
         self.captureMode = .idle
         self.realtimeSessionReadyAt = nil
+        if let direct {
+            self.realtimeSession = direct
+        }
+        if let relay {
+            self.realtimeRelaySession = relay
+        }
     }
 
     func _test_rapidRealtimeRestartCount() -> Int {

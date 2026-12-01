@@ -374,7 +374,7 @@ it.each([false, true])(
       expect(retiredChild).toBeNull();
     } finally {
       publications.stop();
-      clearSessionQueues([parentKey, parentId], followup?.controllerInput?.target);
+      clearSessionQueues([parentKey, parentId], "reset", followup?.controllerInput?.target);
       if (followup?.controllerInput) {
         await followup.controllerInput.settlement.promise;
       }

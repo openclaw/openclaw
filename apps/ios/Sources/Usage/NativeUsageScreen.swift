@@ -82,8 +82,16 @@ struct NativeUsageScreen: View {
     }
 
     var body: some View {
-        List {
+        OpenClawPageList {
             if self.connected {
+                // The tabs are the list's first row, so they move with the large title: when it collapses,
+                // when the list is pulled to refresh, and when the list scrolls them away.
+                if self.agentID == nil {
+                    Section { self.tabs }
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listSectionSpacing(0)
+                }
                 if self.tab == .limits, self.agentID == nil {
                     NativeUsagePlanLimits(
                         plans: self.plans,
@@ -100,19 +108,8 @@ struct NativeUsageScreen: View {
                 } description: { Text("Connect to OpenClaw to see usage.").font(OpenClawType.body) }
             }
         }
-        .listStyle(.insetGrouped)
         .tint(Color.primary)
         .navigationTitle(self.agentID.map { self.names.agent($0) } ?? String(localized: "Usage"))
-        .safeAreaBar(edge: .top) {
-            if self.connected, self.agentID == nil {
-                Picker(selection: self.$tab) {
-                    Text("Usage").font(OpenClawType.subhead).tag(Tab.usage)
-                    Text("Plan limits").font(OpenClawType.subhead).tag(Tab.limits)
-                } label: { Text("Usage view").font(OpenClawType.subhead) }
-                    .pickerStyle(.segmented).padding(.horizontal, 16).padding(.bottom, 8)
-                    .accessibilityIdentifier("Usage.Tab")
-            }
-        }
         .toolbar {
             if let headerSidebarAction {
                 OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
@@ -170,6 +167,15 @@ struct NativeUsageScreen: View {
                 title: String(localized: "Usage"),
                 onClose: { self.showDashboard = false })
         }
+    }
+
+    private var tabs: some View {
+        Picker(selection: self.$tab) {
+            Text("Usage").font(OpenClawType.subhead).tag(Tab.usage)
+            Text("Plan limits").font(OpenClawType.subhead).tag(Tab.limits)
+        } label: { Text("Usage view").font(OpenClawType.subhead) }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("Usage.Tab")
     }
 
     @ViewBuilder private var usage: some View {

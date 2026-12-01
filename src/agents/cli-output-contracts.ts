@@ -30,13 +30,22 @@ export type CliTerminalInterruption = {
   reason: "aborted" | "timeout";
 };
 
+/** A completed visible Claude text record; canonical history mirrors it by native identity. */
+export type CliNativeReply = {
+  text: string;
+  cliSessionId: string;
+  externalId: string;
+  /** When Claude recorded it, so the canonical copy keeps its native position. */
+  timestamp: number;
+};
+
 /** Normalized result from a CLI-backed model provider turn. */
 export type CliOutput = {
   text: string;
   /** Completed result boundaries, retained for independent delivery and retry. */
   textParts?: string[];
-  /** Completed held answers, excluding narration, mirrored by native identity in canonical history. */
-  interimNativeReplies?: Array<{ text: string; cliSessionId: string; externalId: string }>;
+  /** Visible Claude text streamed after its last completed native text record; no native row holds it. */
+  pendingNativeText?: string;
   rawText?: string;
   /**
    * Raw text of the model's final message when it differs from the cumulative
@@ -162,6 +171,8 @@ export type CliJsonlStreamingParserOptions = {
   onNativeTools?: (tools: unknown) => void;
   onAssistantMessage?: (message: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
+  /** A completed visible Claude text record, keyed by its native identity. */
+  onNativeReply?: (reply: CliNativeReply) => void;
   onContextTokens?: (tokens: number) => void;
   /** Semantic subagent work for an active parent Agent call. Not a parent-lane event. */
   onAttributedSubagentProgress?: (parentToolUseId: string) => void;

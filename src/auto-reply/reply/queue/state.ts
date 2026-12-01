@@ -5,6 +5,7 @@ import {
   resolveConfiguredThinkingDefault,
   resolveThinkingSelection,
 } from "../../../agents/model-thinking-default.js";
+import type { ChatAbortDiagnosticReason } from "../../../agents/run-termination.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { normalizeAgentId } from "../../../routing/session-key.js";
 import {
@@ -98,9 +99,13 @@ export function getFollowupQueue(
 }
 
 /** @internal Exposed for unit tests only. */
-export function clearFollowupQueue(key: string, captured?: SessionControllerMailbox): number {
+export function clearFollowupQueue(
+  key: string,
+  cause: ChatAbortDiagnosticReason,
+  captured?: SessionControllerMailbox,
+): number {
   const queue = captured ?? getExistingSessionControllerMailbox(key.trim());
-  return queue ? clearSessionControllerMailbox(queue, completeFollowupRunLifecycle) : 0;
+  return queue ? clearSessionControllerMailbox(queue, completeFollowupRunLifecycle, cause) : 0;
 }
 
 export function clearRemovedQueuedAuthProfiles(params: {

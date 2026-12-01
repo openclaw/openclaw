@@ -6,6 +6,28 @@ function claudePartialSnapshot(id: string, content: unknown[]) {
 }
 
 describe("Claude CLI assistant snapshots", () => {
+  it("leaves only streamed text after the last native record as an interrupted tail", () => {
+    const replies: unknown[] = [];
+    const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "native" },
+        { ...claudePartialSnapshot("msg-1", [{ type: "text", text: "Hello" }]), uuid: "a-1" },
+        "",
+      ),
+    );
+    parser.finish();
+    // The snapshot's own text belongs to its native row, not to the cut-off tail.
+    expect(replies).toEqual([
+      { text: "Hello", cliSessionId: "native", externalId: "a-1", timestamp: expect.any(Number) },
+    ]);
+    expect(parser.getOutput()?.pendingNativeText).toBeUndefined();
+
+    parser.push(joinJsonlFrames(claudeTextDelta(" and then"), ""));
+    parser.finish();
+    expect(parser.getOutput()?.pendingNativeText).toBe("and then");
+  });
+
   it("streams cumulative snapshots as incremental deltas", () => {
     const deltas: Array<{ text: string; delta: string }> = [];
     const parser = createClaudeParser({

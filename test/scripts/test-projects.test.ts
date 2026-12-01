@@ -495,6 +495,18 @@ export const single = {
           }
           expectChangedTargets([dep], expected, { cwd, broad: true });
           expect(affectedTests([dep], cwd, { ...options, forceFull: true })).toEqual(expected);
+          for (const [reader, selected] of [
+            [readerA, true],
+            [readerAll, true],
+            [readerB, false],
+          ] as const) {
+            expect(
+              impactsTargets(["src/workers/fixtures/a.test-support.ts"], [reader], cwd, {
+                ...options,
+                direct: true,
+              }),
+            ).toBe(selected);
+          }
           for (const [dependency, reader] of [
             ["dep-b", readerB],
             ["dep-single", readerSingle],
@@ -625,10 +637,16 @@ export const single = {
         "src/direct.test.ts": 'import "./value.js";\n',
         "src/bridge.ts": 'export * from "./value.js";\n',
         "src/indirect.test.ts": 'import "./bridge.js";\n',
+        "src/deleted-reader.ts": 'import "./removed.js";\n',
         "src/shared.test.ts": "export const fixture = 1;\n",
         "src/shared-consumer.test.ts": 'import "./shared.test.js";\n',
+        "test/helpers/shared.test.ts": "export const fixture = 1;\n",
+        "test/helpers/consumer.test.ts": 'import "./shared.test.js";\n',
       },
       (cwd) => {
+        expect(affectedTests(["test/helpers/shared.test.ts"], cwd, { direct: true })).toEqual(
+          testFiles("test/helpers", "consumer shared"),
+        );
         for (const changed of ["src/value.ts", ["src/value.ts"]]) {
           expect(affectedTests(changed, cwd, { direct: true })).toEqual(["src/direct.test.ts"]);
         }
@@ -646,6 +664,13 @@ export const single = {
           }),
         ).toBe(false);
         expect(impactsTargets(["src/value.ts"], ["src/indirect.test.ts"], cwd)).toBe(true);
+        expect(
+          impactsTargets(["src/removed.ts"], ["src/deleted-reader.ts"], cwd, { direct: true }),
+        ).toBe(true);
+        fs.writeFileSync(path.join(cwd, "src/new-route.ts"), 'import "./value.js";\n');
+        expect(impactsTargets(["src/value.ts"], ["src/new-route.ts"], cwd, { direct: true })).toBe(
+          true,
+        );
       },
     );
   });
@@ -763,6 +788,25 @@ export const single = {
             runtimeOnly: true,
           }),
         ).toEqual(expected);
+        for (const [consumer, selected] of [
+          ["direct", true],
+          ["type-only", false],
+          ["shared", false],
+          ["downstream", false],
+        ] as const) {
+          expect(
+            impactsTargets(
+              ["src/plugin-sdk/public.ts"],
+              [`extensions/consumer/${consumer}.test.ts`],
+              cwd,
+              {
+                resolveAliases: true,
+                runtimeOnly: true,
+                direct: true,
+              },
+            ),
+          ).toBe(selected);
+        }
         expect(
           affectedTests(["extensions/consumer/shared.test.ts"], cwd, {
             resolveAliases: true,

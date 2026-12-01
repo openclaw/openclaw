@@ -1,5 +1,6 @@
 // These consumers need the host-owned SQLite broker, which runs in forked processes.
 export const databaseWorkerCoreTestFiles = [
+  "src/agents/tools/web-search.clawrouter.test.ts",
   "src/gateway/talk/client-agent-runtime-dispatch.test.ts",
   "src/gateway/talk/client-agent-runtime.scope.test.ts",
   "src/gateway/talk/client-gateway-control.mailbox.test.ts",
@@ -38,6 +39,8 @@ export const databaseWorkerCoreTestFiles = [
   // Real fork recap delivery uses the host-owned SQLite broker.
   "src/auto-reply/reply/commands-fork.test.ts",
   "src/auto-reply/reply/commands-fork.authorization.test.ts",
+  // Direct-message link codes write the canonical channel identity link.
+  "src/auto-reply/reply/channel-link-code.test.ts",
   "src/agents/openclaw-tools.workshop-contract.test.ts",
   "src/agents/harness/context-media-runtime.test.ts",
   "src/agents/subagents/registry/subagent-controller-inputs.test.ts",
@@ -92,6 +95,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/embedded-agent-runner/session-prompt-state.tool-usage.worker.test.ts",
   "src/agents/embedded-agent-runner.responses-cold-prefix.test.ts",
   "src/agents/embedded-agent-runner.settled-recovery-prefix.test.ts",
+  "src/agents/embedded-agent-subscribe.tool-lifecycle.committed.test.ts",
   "src/agents/workspace-sandbox.test.ts",
   "src/agents/workspace-sandbox.restore.test.ts",
   "src/agents/bash-tools.exec-approval-followup.incognito.test.ts",

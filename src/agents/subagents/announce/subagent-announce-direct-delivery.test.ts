@@ -179,7 +179,7 @@ function steering(
   onTestFinished(() => {
     operation.complete();
     retireSessionControllerInput(input);
-    clearSessionControllerMailbox(input.mailbox, () => {});
+    clearSessionControllerMailbox(input.mailbox, () => {}, "reset");
   });
   fixture.state.active = true;
   return { queueMessage, input, operation };
