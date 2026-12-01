@@ -62,6 +62,10 @@ const CHINESE_RECALL = {
     /(?:上(?:次|回|周|週|星期|(?:个|個)?月)|曾[经經]|昨(?:天|日))[\s,，、:：]{0,3}(?:我们|我們|我|你|您)?[\s,，、:：]{0,3}(?:聊|[说說]|[谈談]|[讨討][论論]|提|[决決]定|[记記][录錄])/u,
 };
 
+function chineseWords(text: string) {
+  return new Intl.Segmenter("zh", { granularity: "word" }).segment(text);
+}
+
 function chineseComparisonTopic(clause: string): string | undefined {
   const predicate =
     /^(?:[請请]\s*)?(?:比[較较]|[對对][比照])|(?:(?:相比|比[較较]|[對对][比照])(?:一下)?|(?:有(?:什[麼么]|哪些|何)|哪[裡里])(?:不同|差[異异別别]|[區区][別别]))$/u.exec(
@@ -79,7 +83,7 @@ function chineseComparisonTopic(clause: string): string | undefined {
   // 和 joins operands as a word, not inside a name such as 和平條約.
   const start = reference.index + reference[0].length;
   let end = operands.length;
-  for (const word of new Intl.Segmenter("zh", { granularity: "word" }).segment(operands)) {
+  for (const word of chineseWords(operands)) {
     if (/^[跟和與与]$/u.test(word.segment)) {
       if (word.index >= start) {
         end = word.index;
@@ -108,6 +112,58 @@ function originalTextEnd(text: string): number {
   return end ? end.index + end[0].length : text.length;
 }
 
+const sentenceEnd = /[。.!！?？;；\n]/u;
+
+// A signed count points to supplied sentences. Zero leaves named objects and
+// their sources in the request; undefined means this isn't a text command.
+function chineseTextOperand(
+  clause: { words: string; end: string; quoted: boolean },
+  next: string | undefined,
+): number | undefined {
+  const command =
+    /(?:^|[並并]|然[後后])(?:[請请](?:你|您)?\s*)?(?:[幫帮]我\s*)?再?(?<method>[用以][^並并]+?)?(?:(?<transform>翻[譯译]|引用|引述|改[寫写]|朗[讀读]|[轉转]述|[複复]述)|解[釋释]|(?<compare>比[較较]|[對对][比照]))(?:一下)?\s*(?<object>[^並并]*)/u.exec(
+      clause.words.trim(),
+    );
+  if (!command?.groups) {
+    return undefined;
+  }
+  const { method, transform, compare, object = "" } = command.groups;
+  if (method && chineseWords(method).containing(1)?.index !== 1) {
+    return undefined;
+  }
+  if (clause.quoted || compare) {
+    return 0;
+  }
+  const [prefix, following, previous, demonstrative, count = "一"] =
+    /^(?:(以下|下[面列述])[這这那]?|([上前])|([這这那]))([一二兩两三四五六七八九十]|[1-9]\d*)?/u.exec(
+      object,
+    ) ?? [];
+  const colon = /[:：]/u.test(clause.end);
+  const introduced = following || (colon && (!transform || demonstrative));
+  const source = !introduced && next && /^(?:[請请]\s*)?(?:[從从]|根[據据]|依[據据照])/u.test(next);
+  if (prefix) {
+    const words = chineseWords(object);
+    const first = words.containing(0)?.segment ?? "";
+    // Skip a demonstrative word (這個 | 句子), never a document name (前言 | 首 | 句).
+    const start =
+      demonstrative && !first.includes("句")
+        ? Math.max(prefix.length, first.length)
+        : prefix.length;
+    const noun = /^整?(?:句子|句[話话]?)/u.exec(object.slice(start));
+    const end = start + (noun?.[0].length ?? 0);
+    if (noun && (end === object.length || words.containing(end)?.index === end)) {
+      const n = "兩两".includes(count)
+        ? 2
+        : Number(count) || "一二三四五六七八九十".indexOf(count) + 1;
+      const trailing = next === undefined || (!colon && sentenceEnd.test(clause.end));
+      return previous || (!following && trailing) ? -n : source ? 0 : n;
+    }
+  }
+  const takesText =
+    following || (transform ? !object || colon : /(?:意思|含[義义])$/u.test(object));
+  return takesText && !source ? 1 : 0;
+}
+
 // A text command can name its source (evidence) and introduce a sentence to
 // work on (not evidence). Only the supplied sentence belongs to that command.
 function chineseRecallRequest(message: string) {
@@ -131,61 +187,28 @@ function chineseRecallRequest(message: string) {
       supplied: false,
     }),
   );
-  const sentenceEnd = /[。.!！?？;；\n]/u;
   let hasTextCommand = false;
   for (const [index, clause] of clauses.entries()) {
     if (clause.supplied) {
       continue;
     }
-    const command =
-      /(?:^|[並并]|然[後后]|再)(?:[請请](?:你|您)?\s*)?(?:[幫帮]我\s*)?(?:(?<transform>翻[譯译]|引用|引述|改[寫写]|朗[讀读]|[轉转]述|[複复]述)|(?<explain>解[釋释])|比[較较]|[對对][比照])(?:一下)?\s*(?<object>[^並并]*)/u.exec(
-        clause.words.trim(),
-      );
-    if (!command?.groups) {
+    const span = chineseTextOperand(clause, clauses[index + 1]?.words.trim());
+    if (span === undefined) {
       continue;
     }
     hasTextCommand = true;
-    const { transform, explain, object = "" } = command.groups;
-    if (clause.quoted || (!transform && !explain)) {
-      continue;
-    }
-    const previous = /^[上前]([一二兩两三四五六七八九十]|[1-9]\d*)?句[話话]?$/u.exec(object.trim());
-    const [, demonstrative, sentence] =
-      /^([這这那])([一二兩两三四五六七八九十\d]*整?句)?/u.exec(object) ?? [];
-    const following = /^(?:以下|下[面列述])/u.test(object);
-    const step = previous || (sentence && !clauses[index + 1]) ? -1 : 1;
-    const first = clauses[index + step];
-    if (!first) {
-      continue;
-    }
-    const colon = /[:：]/u.test(clause.end);
-    const source =
-      step > 0 && /^(?:[請请]\s*)?(?:[從从]|根[據据]|依[據据照])/u.test(first.words.trim());
-    if (source && !following && !colon) {
-      continue;
-    }
-    const literal =
-      previous ||
-      following ||
-      sentence ||
-      (transform ? colon && demonstrative : /(?:意思|含[義义])$/u.test(object));
-    if (!literal && !(transform && (!object || colon) && !source)) {
-      continue;
-    }
-    const count = previous?.[1]?.replace(/[兩两]/u, "二") ?? "一";
-    let remaining = Number(count) || "一二三四五六七八九十".indexOf(count) + 1;
-    let part = first;
-    for (let i = index + step; ; i += step) {
-      part.supplied = true;
-      const adjacent = clauses[i + step];
-      if (
-        !adjacent ||
-        (sentenceEnd.test(step > 0 ? part.end : adjacent.end) && --remaining === 0) ||
-        (part.quoted && !part.words.trim())
-      ) {
+    const step = Math.sign(span);
+    let remaining = Math.abs(span);
+    for (let i = index + step; remaining > 0; i += step) {
+      const part = clauses[i];
+      if (!part) {
         break;
       }
-      part = adjacent;
+      part.supplied = true;
+      const boundary = step > 0 ? part.end : (clauses[i - 1]?.end ?? "");
+      if (sentenceEnd.test(boundary) || (part.quoted && !part.words.trim())) {
+        remaining--;
+      }
     }
   }
   let evidence = "";
