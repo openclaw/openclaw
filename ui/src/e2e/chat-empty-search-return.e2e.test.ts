@@ -87,31 +87,120 @@ suite.define(() => {
     });
   });
 
-  it("keeps the selected rail message visible after dismissing search", async () => {
-    await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {
-      await installMockGateway(page, { historyMessages });
-      await page.goto(suite.server.baseUrl + "chat");
-      const pane = page.locator(".chat-pane-cache__pane--active");
-      const thread = pane.locator(".chat-thread");
-      await thread.locator('[data-entry-id="folio-78"]').waitFor();
-      await thread.hover();
-      await page.mouse.wheel(0, -2300);
-      await waitForTranscriptScrollIdle(thread);
-      const selected = thread.locator('.chat-bubble[data-entry-id="folio-24"]');
-      await browserExpect(selected).not.toBeInViewport();
-      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
-      const search = pane.getByRole("textbox", { name: "Search loaded messages" });
-      await search.fill("Folio");
-      await waitForTranscriptScrollIdle(thread);
-      await thread.locator('[data-position-marker-id="folio-24"]').click();
-      await browserExpect(selected).toBeInViewport();
-      await waitForTranscriptScrollIdle(thread);
-      await search.press("Escape");
-      await search.waitFor({ state: "hidden" });
-      await waitForTranscriptScrollIdle(thread);
-      await browserExpect(selected).toBeInViewport();
-    });
-  });
+  it.each(["message", "folded activity", "moving activity"] as const)(
+    "keeps the selected rail result visible after dismissing search (%s)",
+    async (kind) => {
+      await suite.withPage(
+        { viewport: { width: 1600, height: 900 }, reducedMotion: "no-preference" },
+        async ({ page }) => {
+          const moving = kind === "moving activity";
+          const activity = kind !== "message";
+          const messages = historyMessages.slice();
+          if (activity) {
+            const sourceSessionKey = "agent:main:activity-source";
+            // A multi-update disclosure centers its row before scrolling to the chosen bubble.
+            for (let seq = 24; seq <= (moving ? 29 : 24); seq++) {
+              messages[seq - 1] = chatMessage(
+                "assistant",
+                `Folio ${seq} · orchard` + "\n\nActivity receipt.".repeat(moving ? 12 : 100),
+                {
+                  timestamp: 1_800_000_000_000 + seq * 1000,
+                  provenance: {
+                    kind: "inter_session",
+                    sourceTool: "sessions_send",
+                    sourceSessionKey,
+                  },
+                  senderSession: {
+                    sessionKey: sourceSessionKey,
+                    agentId: "main",
+                    label: "Verification session",
+                  },
+                  __openclaw: {
+                    id: `folio-${seq}`,
+                    seq,
+                    turnBoundary: true,
+                    runId: `run-${seq}`,
+                  },
+                },
+              );
+            }
+          }
+          await installMockGateway(page, { historyMessages: messages });
+          await page.goto(suite.server.baseUrl + "chat");
+          const pane = page.locator(".chat-pane-cache__pane--active");
+          const thread = pane.locator(".chat-thread");
+          await thread.locator('[data-entry-id="folio-78"]').waitFor();
+          await thread.hover();
+          await page.mouse.wheel(0, -2300);
+          await waitForTranscriptScrollIdle(thread);
+          const selected = thread.locator('.chat-bubble[data-entry-id="folio-24"]');
+          await browserExpect(selected).not.toBeInViewport();
+          await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+          const search = pane.getByRole("textbox", { name: "Search loaded messages" });
+          await search.fill("orchard");
+          await waitForTranscriptScrollIdle(thread);
+          const close = pane.getByRole("button", { name: "Close search" });
+          // Dismiss on the first painted frame where the selected update is visible.
+          // Waiting for scroll idle here would miss a reveal still using the filtered rows.
+          const closing =
+            moving &&
+            close.evaluate(
+              (button) =>
+                new Promise<void>((resolve) => {
+                  const viewportThread = button
+                    .closest(".chat-pane-cache__pane--active")!
+                    .querySelector(".chat-thread")!;
+                  let previousOffset = viewportThread.scrollTop;
+                  function closeOnReveal() {
+                    const offset = viewportThread.scrollTop;
+                    const hasMoved = previousOffset !== offset;
+                    previousOffset = offset;
+                    const hit = viewportThread.querySelector(
+                      '.chat-bubble--reply-target[data-entry-id="folio-24"]',
+                    );
+                    const box = hit?.getBoundingClientRect();
+                    const viewport = viewportThread.getBoundingClientRect();
+                    if (
+                      box &&
+                      hasMoved &&
+                      box.bottom > viewport.top &&
+                      box.top < viewport.bottom &&
+                      Math.abs(box.top - (viewport.top + (viewport.height - box.height) / 2)) > 1
+                    ) {
+                      (button as HTMLButtonElement).click();
+                      resolve();
+                    } else {
+                      requestAnimationFrame(closeOnReveal);
+                    }
+                  }
+                  requestAnimationFrame(closeOnReveal);
+                }),
+            );
+          await thread
+            .locator('[data-position-marker-id="run:run-24"], [data-position-marker-id="folio-24"]')
+            .click();
+          if (closing) {
+            await closing;
+          } else {
+            await browserExpect(selected).toBeInViewport();
+            await waitForTranscriptScrollIdle(thread);
+            if (activity) {
+              expect(
+                await selected.evaluate((bubble) => bubble.getBoundingClientRect().height),
+              ).toBeGreaterThan(900);
+            }
+            await close.click();
+          }
+          await search.waitFor({ state: "hidden" });
+          await waitForTranscriptScrollIdle(thread);
+          const restored = activity
+            ? thread.locator(".chat-session-activity:not([open]) summary")
+            : selected;
+          await browserExpect(restored).toBeInViewport();
+        },
+      );
+    },
+  );
 
   it.each([
     "close",

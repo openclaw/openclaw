@@ -63,7 +63,14 @@ export async function revealOriginalMessage(
         pane.presented &&
         pane.routeMessageId === messageId &&
         window.location.href === route.href));
-  if (!current() || (route && route.searchParams.get("message") !== messageId)) {
+  const currentPassage = () => {
+    // An in-flight page belongs to the entry, not to a particular passage in it.
+    if (route && window.location.hash.startsWith("#hit=")) {
+      route.hash = window.location.hash;
+    }
+    return current();
+  };
+  if (!currentPassage() || (route && route.searchParams.get("message") !== messageId)) {
     return;
   }
   try {
@@ -87,7 +94,7 @@ export async function revealOriginalMessage(
         return;
       }
       const loaded = await loadOlder();
-      if (!current()) {
+      if (!currentPassage()) {
         return;
       }
       if (!loaded) {
@@ -117,8 +124,14 @@ export async function revealOriginalMessage(
         ? { sessionId: state.currentSessionId, keys: matchedKeys }
         : undefined;
     await pane.awaitDomCommit();
+    // If selection changed while rendering, project the new passage from the loaded entry.
+    if (!current()) {
+      if (route && currentPassage()) {
+        return pane.openReplyMessage(messageId, route);
+      }
+      return;
+    }
     if (
-      current() &&
       !pane.transcript.revealMessage(firstKey ? { messageKey: firstKey, matchedKeys } : messageId)
     ) {
       state.lastError = t("chat.messages.originalUnavailable");

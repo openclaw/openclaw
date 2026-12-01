@@ -73,7 +73,7 @@ it("only turns live restart refusals into recovery and preserves explicit stop o
     expectLifecycle(
       error,
       { aborted: true, stopReason: "aborted" },
-      abortedSignal(createAgentRunDirectAbortError()),
+      abortedSignal(createAgentRunDirectAbortError("rpc")),
     );
     expectLifecycle(
       error,
@@ -103,7 +103,7 @@ it("preserves an intentional TimeoutError through provider coercion", () => {
 });
 
 it.each([
-  ["aborted", createAgentRunDirectAbortError],
+  ["aborted", () => createAgentRunDirectAbortError("rpc")],
   ["restart", createAgentRunRestartAbortError],
 ] as const)("preserves %s cancellation before caller abort", (stopReason, createError) => {
   expectLifecycle(createError(), { aborted: true, stopReason }, new AbortController().signal);
@@ -123,14 +123,17 @@ it("preserves a recorded unphased timeout through a fallback summary without inf
 });
 
 it("matches a Stop by reason identity when a tool settles after cancellation", () => {
-  const reason = createAgentRunDirectAbortError(true);
+  const reason = createAgentRunDirectAbortError("user-stop");
   const signal = AbortSignal.abort(reason);
   const wrapped = Object.assign(new Error("The operation was aborted", { cause: reason }), {
     name: "AbortError",
   });
   expect(isErrorFromAgentRunStop(wrapped, signal)).toBe(true);
   expect(
-    isErrorFromAgentRunStop(wrapped, AbortSignal.abort(createAgentRunDirectAbortError(true))),
+    isErrorFromAgentRunStop(
+      wrapped,
+      AbortSignal.abort(createAgentRunDirectAbortError("user-stop")),
+    ),
   ).toBe(false);
   expect(isErrorFromAgentRunStop(namedError("AbortError"), signal)).toBe(false);
   expect(isErrorFromAgentRunStop(new Error("tool failed", { cause: reason }), signal)).toBe(false);
@@ -141,11 +144,14 @@ it("matches a Stop by reason identity when a tool settles after cancellation", (
     ),
   ).toBe(false);
   expect(isErrorFromAgentRunStop(reason, new AbortController().signal)).toBe(false);
-  const unreadable = hostileProperty(createAgentRunDirectAbortError(true), "gatewayStopReason");
+  const unreadable = hostileProperty(
+    createAgentRunDirectAbortError("user-stop"),
+    "gatewayStopReason",
+  );
   expect(isErrorFromAgentRunStop(new Error("tool failed"), AbortSignal.abort(unreadable))).toBe(
     false,
   );
-  const revoked = Object.assign(createAgentRunDirectAbortError(true), {
+  const revoked = Object.assign(createAgentRunDirectAbortError("user-stop"), {
     gatewayStopReason: "auth-revoked",
   });
   expect(isErrorFromAgentRunStop(revoked, AbortSignal.abort(revoked))).toBe(false);

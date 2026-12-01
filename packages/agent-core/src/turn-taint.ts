@@ -1,6 +1,7 @@
+import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { AgentMessage, ToolResultContentSource } from "./types.js";
+import type { AgentLoopConfig, AgentMessage, ToolResultContentSource } from "./types.js";
 
 type TurnTaintMetadata = {
   resultContentSource?: ToolResultContentSource;
@@ -48,6 +49,26 @@ export function withAssistantTurnTaint(
     __openclaw: { ...readTurnTaintMetadata(message), turnTainted: true },
   } satisfies AssistantMessage & { __openclaw: TurnTaintMetadata };
   return taintedMessage;
+}
+
+export function createLoopTurnTaint(messages: readonly AgentMessage[]) {
+  let tainted = isActiveTurnTainted(messages);
+  return {
+    reset() {
+      tainted = false;
+    },
+    observeTools(results: readonly ToolResultMessage[]) {
+      tainted ||= results.some(toolResultTaintsTurn);
+    },
+    markAssistant: (message: AssistantMessage) => withAssistantTurnTaint(message, tainted),
+    streamConfig(config: AgentLoopConfig): AgentLoopConfig {
+      const observe = providerToolResultObserver.get(config);
+      return providerToolResultObserver.set({ ...config }, (result) => {
+        tainted = true;
+        observe?.(result);
+      });
+    },
+  };
 }
 
 export function withToolResultContentSource(

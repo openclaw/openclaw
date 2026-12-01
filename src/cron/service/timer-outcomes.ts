@@ -1,4 +1,4 @@
-import { buildProviderReauthCommand } from "../../agents/failover-error.js";
+import { buildProviderReauthCommand } from "../../agents/provider-reauth-command.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";

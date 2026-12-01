@@ -238,7 +238,7 @@ function samplerDirectLog(seconds: number) {
 type SamplerFixture = {
   gitDirectory?: string;
   observedAt?: string;
-  failedEndpoint?: string;
+  failedRequest?: { endpoint: string; message: string; attempts?: number };
   runs: ReturnType<typeof samplerRun>[];
   jobs: ReturnType<typeof samplerJob>[];
   pushRuns?: ReturnType<typeof samplerRun>[];
@@ -255,6 +255,7 @@ function createSamplerFixture(fixture: SamplerFixture) {
   const directory = realpathSync(mkdtempSync(path.join(tmpdir(), "openclaw-ci-refit-")));
   const fakeGh = path.join(directory, "gh");
   const output = path.join(directory, "timings.json");
+  const capturePath = path.join(directory, "capture.json");
   const requests = path.join(directory, "requests.jsonl");
   const clock = path.join(directory, "clock.cjs");
   const original = `${JSON.stringify(fixture.baseline ?? baseline, null, 2)}\n`;
@@ -269,6 +270,8 @@ childProcess.execFileSync = (file, args, options) =>
   file === "git" && args[0] === "diff" && ${!fixture.gitDirectory}
     ? ""
     : execFileSync(file, args, options);
+// Retry counts stay real; only their delay is removed from this CLI fixture.
+require("node:timers/promises").setTimeout = async () => {};
 require("node:module").syncBuiltinESMExports();
 const OriginalDate = Date;
 global.Date = class extends OriginalDate {
@@ -281,15 +284,20 @@ global.Date = class extends OriginalDate {
     `#!/usr/bin/env node
 import fs from "node:fs";
 const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(requests)}, JSON.stringify(args) + "\\n");
+const requests = ${JSON.stringify(requests)};
+fs.appendFileSync(requests, JSON.stringify(args) + "\\n");
 const fixture = ${JSON.stringify(fixture)};
 const endpoint = new URL(args[1], "https://api.github.com/");
 const page = Number(endpoint.searchParams.get("page") || 1);
 const size = Number(endpoint.searchParams.get("per_page") || 100);
 const slice = rows => rows.slice((page - 1) * size, page * size);
-if (args[1] === fixture.failedEndpoint) {
-  console.error("upstream read failed");
-  process.exit(1);
+if (args[1] === fixture.failedRequest?.endpoint) {
+  const attempts = fs.readFileSync(requests, "utf8").trim().split("\\n")
+    .filter(line => JSON.parse(line)[1] === args[1]).length;
+  if (fixture.failedRequest.attempts === undefined || attempts <= fixture.failedRequest.attempts) {
+    console.error(fixture.failedRequest.message);
+    process.exit(1);
+  }
 }
 if (args[1] === "--help") {
   console.log("--allow-escape-sequences");
@@ -327,13 +335,22 @@ if (args[1] === "--help") {
   return {
     original,
     contents: () => readFileSync(output, "utf8"),
+    replaceBaseline: (contents: string) => writeFileSync(output, contents),
+    captureContents: () => readFileSync(capturePath, "utf8"),
+    replaceCapture: (contents: string) => writeFileSync(capturePath, contents),
+    hasCapture: () => fs.existsSync(capturePath),
     requestUrls: () =>
       readFileSync(requests, "utf8")
         .trim()
         .split("\n")
         .filter(Boolean)
         .map((line) => (JSON.parse(line) as string[])[1] ?? ""),
-    invoke: (dryRun = false, count = 2, toolingRunIds: number[] = []) =>
+    invoke: (
+      dryRun = false,
+      count = 2,
+      toolingRunIds: number[] = [],
+      mode: "default" | "capture" | "replay" = "default",
+    ) =>
       spawnSync(
         process.execPath,
         [
@@ -351,12 +368,17 @@ if (args[1] === "--help") {
           output,
           ...toolingRunIds.flatMap((id) => ["--tooling-run", String(id)]),
           ...(dryRun ? ["--dry-run"] : []),
+          ...(mode === "default" ? [] : [`--${mode}`, capturePath]),
         ],
         {
           cwd: fixture.gitDirectory ?? fileURLToPath(new URL("../../", import.meta.url)),
           encoding: "utf8",
           timeout: 30_000,
-          env: { ...process.env, OPENCLAW_GH_BIN: fakeGh, GH_TOKEN: "fixture-token" },
+          env: {
+            ...process.env,
+            OPENCLAW_GH_BIN: mode === "replay" ? path.join(directory, "missing-gh") : fakeGh,
+            GH_TOKEN: "fixture-token",
+          },
         },
       ),
   };
@@ -487,14 +509,87 @@ describe("CI timing sampler provenance", () => {
     expect(new URL(url, "https://api.github.com").searchParams.get("created")).toBe(
       `2026-08-21T12:00:00.000Z..${sampleNow}`,
     );
-  it("identifies failed GitHub reads without replacing saved timings", () => {
+  it("retries an upstream 502 and retains the complete timing inventory", () => {
+    const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
+    const fixture = makeFixture({
+      failedRequest: { endpoint, message: "error: github returned status 502", attempts: 1 },
+    });
+    invoke(fixture);
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(2);
+    expect(fixture.requestUrls().filter((url) => url.endsWith("/logs"))).toEqual([
+      "repos/fixture/repo/actions/jobs/11/logs",
+      "repos/fixture/repo/actions/jobs/21/logs",
+    ]);
+    expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
+      "core-unit-src-security-2": 20,
+    });
+  });
+  it("identifies upstream permission failures without retrying or replacing saved timings", () => {
     const endpoint = "repos/fixture/repo/actions/jobs/11/logs";
-    const fixture = makeFixture({ failedEndpoint: endpoint });
+    const fixture = makeFixture({
+      failedRequest: { endpoint, message: "error: github returned status 403" },
+    });
     const result = fixture.invoke();
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain(`GitHub read failed (api ${endpoint}`);
-    expect(result.stderr).toContain("upstream read failed");
+    expect(result.stderr).toContain("github returned status 403");
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(1);
     expect(fixture.contents()).toBe(fixture.original);
+  });
+  it("discards every attempt of an unavailable cohort and samples older runs", () => {
+    const endpoint = "repos/fixture/repo/actions/runs/3/attempts/2/jobs?per_page=100&page=1";
+    const fixture = makeFixture({
+      runs: [samplerRun(3, { run_attempt: 2 }), ...samplerRuns([1, 2])],
+      jobs: [samplerJob(31, 3), samplerJob(11, 1), samplerJob(21, 2)],
+      baseline: compactBaseline({ "keep-without-complete-inventory": 80 }),
+      failedRequest: { endpoint, message: "gh: Server Error (HTTP 502)" },
+    });
+    const result = invoke(fixture);
+    expect(result.stdout).toContain("Skipped unavailable main run 3:");
+    expect(result.stdout).toContain("Independent main compact contributors: 2 ");
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(4);
+    expect(fixture.requestUrls().filter((url) => url.endsWith("/logs"))).toEqual([
+      "repos/fixture/repo/actions/jobs/11/logs",
+      "repos/fixture/repo/actions/jobs/21/logs",
+    ]);
+    for (const requestUrl of fixture.requestUrls().filter((url) => url.includes("/workflows/"))) {
+      expectWindow(requestUrl);
+    }
+    expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
+      "keep-without-complete-inventory": 80,
+      "core-unit-src-security-2": 20,
+    });
+  });
+  it.each([
+    { message: "gh: Forbidden (HTTP 403)", attempts: 1 },
+    { message: "gh: Too Many Requests (HTTP 429)", attempts: 4 },
+    { message: "read ETIMEDOUT", attempts: 4 },
+    {
+      message: "error: github returned status 502\nerror: github returned status 403",
+      attempts: 4,
+    },
+  ])("does not skip metadata failures for $message", ({ message, attempts }) => {
+    const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
+    const fixture = makeFixture({ failedRequest: { endpoint, message } });
+    reject(fixture, "GitHub read failed");
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(attempts);
+  });
+  it("does not skip a cohort when its job log is unavailable", () => {
+    const endpoint = "repos/fixture/repo/actions/jobs/11/logs";
+    const fixture = makeFixture({
+      failedRequest: { endpoint, message: "error: github returned status 502" },
+    });
+    reject(fixture, "GitHub read failed", false);
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(4);
+  });
+  it("fails when an explicitly requested tooling run has unavailable metadata", () => {
+    const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
+    const fixture = makeFixture({
+      toolingRuns: samplerRuns([1], { event: "pull_request" }),
+      failedRequest: { endpoint, message: "gh: Server Error (HTTP 502)" },
+    });
+    reject(fixture, "GitHub read failed", true, false, 2, [1]);
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(4);
   });
   it("reports complete and incomplete parent generations without changing their contribution", () => {
     const parentShardName = "agentic-control-plane-agent-chat";
@@ -1035,6 +1130,50 @@ describe("CI timing sampler provenance", () => {
     },
   );
 
+  it("replays complete captures byte-for-byte without GitHub and rejects invalid cohorts", () => {
+    const fixture = makeFixture({});
+    invoke(fixture, false, 2, [], "capture");
+    expect(fixture.contents()).toBe(fixture.original);
+    const captured = fixture.captureContents();
+    const requests = fixture.requestUrls();
+    invoke(fixture);
+    const expected = fixture.contents();
+    const afterCollection = fixture.requestUrls();
+    expect(afterCollection.length).toBeGreaterThan(requests.length);
+    fixture.replaceBaseline(fixture.original);
+    invoke(fixture, false, 2, [], "replay");
+    expect(fixture.contents()).toBe(expected);
+    expect(fixture.requestUrls()).toEqual(afterCollection);
+    for (const patch of [
+      { complete: false },
+      { repository: "other/repo" },
+      { version: 2 },
+      { runs: JSON.parse(captured).runs.slice(0, 1) },
+      {
+        runs: JSON.parse(captured).runs.map((run: { logs: unknown[] }) =>
+          Object.assign(run, { logs: [] }),
+        ),
+      },
+    ]) {
+      fixture.replaceCapture(JSON.stringify({ ...JSON.parse(captured), ...patch }));
+      fixture.replaceBaseline(fixture.original);
+      const result = fixture.invoke(false, 2, [], "replay");
+      expect(result.status).toBe(1);
+      expect(result.stderr).not.toContain("GitHub read failed");
+      expect(fixture.contents()).toBe(fixture.original);
+      expect(fixture.requestUrls()).toEqual(afterCollection);
+    }
+  });
+
+  it("does not write a capture when collection lacks independent main evidence", () => {
+    const fixture = makeFixture({ runs: [samplerRun(1)] });
+    const result = fixture.invoke(false, 2, [], "capture");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Found 1 independent main compact contributors");
+    expect(fixture.hasCapture()).toBe(false);
+    expect(fixture.contents()).toBe(fixture.original);
+  });
+
   it("refits unchanged UI neighbors without fetching historical blobs for moved tests", () => {
     const directory = realpathSync(mkdtempSync(path.join(tmpdir(), "openclaw-refit-history-")));
     onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
@@ -1044,11 +1183,13 @@ describe("CI timing sampler provenance", () => {
     const newFile = "extensions/demo/new.e2e.test.ts";
     const changed = "ui/src/changed.e2e.test.ts";
     const deleted = "ui/src/deleted.e2e.test.ts";
+    const laterChanged = "ui/src/later.e2e.test.ts";
     const prices = {
       [oldFile]: 8,
       [newFile]: 9,
       [changed]: 10,
       [deleted]: 11,
+      [laterChanged]: 12,
       [measuredFile]: 100,
     };
     const git = (cwd: string, ...args: string[]) => {
@@ -1074,7 +1215,7 @@ describe("CI timing sampler provenance", () => {
     git(origin, "config", "user.email", "fixture@example.com");
     git(origin, "config", "uploadpack.allowFilter", "true");
     const content = Array.from({ length: 100 }, (_, index) => `line ${index}\n`).join("");
-    for (const file of [oldFile, changed, deleted, measuredFile]) {
+    for (const file of [oldFile, changed, deleted, laterChanged, measuredFile]) {
       write(file, file === oldFile ? content : `${file}\n${content}`);
     }
     const beforeMove = commit("measured source");
@@ -1127,14 +1268,46 @@ describe("CI timing sampler provenance", () => {
             [id < 3 ? oldFile : newFile]: 69,
             [changed]: 69,
             [deleted]: 69,
+            [laterChanged]: 69,
             [measuredFile]: 130,
           },
           { head_sha },
         ),
       ]),
     });
+    invoke(fixture, false, 4, [], "capture");
     invoke(fixture, false, 4);
-    expect(readTimings(fixture).uiE2e.fileSeconds).toEqual({ ...prices, [measuredFile]: 130 });
+    expect(readTimings(fixture).uiE2e.fileSeconds).toEqual({
+      ...prices,
+      [laterChanged]: 69,
+      [measuredFile]: 130,
+    });
+    writeFileSync(path.join(checkout, laterChanged), "new source after collection\n");
+    git(checkout, "add", laterChanged);
+    git(
+      checkout,
+      "-c",
+      "user.name=Timing Fixture",
+      "-c",
+      "user.email=fixture@example.com",
+      "commit",
+      "-qm",
+      "advance replay source",
+    );
+    fixture.replaceBaseline(
+      JSON.stringify({
+        ...baseline,
+        uiE2e: { ...baseline.uiE2e, fileSeconds: { ...prices, [laterChanged]: 77 } },
+      }),
+    );
+    const requests = fixture.requestUrls();
+    invoke(fixture, false, 4, [], "replay");
+    expect(readTimings(fixture).uiE2e.fileSeconds).toEqual({
+      ...prices,
+      [laterChanged]: 77,
+      [measuredFile]: 130,
+    });
+    expect(fixture.requestUrls()).toEqual(requests);
     expect(missing()).toEqual(absent);
   });
 
@@ -1216,6 +1389,32 @@ describe("CI timing sampler provenance", () => {
     expect(fixture.requestUrls().filter((url) => /\/jobs\/(?:12|22)\/logs$/u.test(url))).toEqual(
       [],
     );
+  });
+
+  it("samples a 193-job attempt with two metadata reads and keeps its last timing job", () => {
+    const fixture = makeFixture({
+      jobs: [1, 2].flatMap((runId) =>
+        Array.from({ length: 193 }, (_, index) =>
+          samplerJob(runId * 1000 + index, runId, index === 192 ? {} : { name: "check-lint" }),
+        ),
+      ),
+    });
+    invoke(fixture);
+    expect(readTimings(fixture).compactGroupSeconds.blacksmith["core-unit-src-security-2"]).toBe(
+      20,
+    );
+    const requests = fixture.requestUrls();
+    for (const runId of [1, 2]) {
+      const pages = requests
+        .filter((url) => url.includes(`/runs/${runId}/attempts/1/jobs?`))
+        .map((url) => new URL(url, "https://api.github.com").searchParams);
+      expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100"]);
+      expect(pages.map((params) => params.get("page"))).toEqual(["1", "2"]);
+    }
+    expect(requests.filter((url) => url.endsWith("/logs"))).toEqual([
+      "repos/fixture/repo/actions/jobs/1192/logs",
+      "repos/fixture/repo/actions/jobs/2192/logs",
+    ]);
   });
 
   it("deduplicates overlapping run and job pages without treating retries as extra runs", () => {

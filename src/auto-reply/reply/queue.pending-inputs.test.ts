@@ -82,7 +82,7 @@ describe("followup queue durable input consumption", () => {
   });
 
   afterEach(async () => {
-    clearFollowupQueue(sessionKey);
+    clearFollowupQueue(sessionKey, "reset");
     for (const recorder of recorders.splice(0)) {
       recorder.finishPendingInput?.("interrupted", "failed");
     }
