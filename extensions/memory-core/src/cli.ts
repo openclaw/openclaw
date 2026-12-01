@@ -193,7 +193,7 @@ export function registerMemoryCli(program: Command, hostOptions?: MemoryCoreRunt
     .option("--json", "Print JSON")
     .action(async (queryArg: string | undefined, opts: MemorySearchCommandOptions) => {
       const query = opts.query ?? queryArg;
-      if (!query) {
+      if (!query?.trim()) {
         throw new Error("Missing search query. Provide a positional query or use --query <text>.");
       }
       const { runMemorySearchWithOwner } = await import("./cli-search-owner.runtime.js");
