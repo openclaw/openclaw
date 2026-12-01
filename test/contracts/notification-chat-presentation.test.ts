@@ -20,7 +20,7 @@ const payload = buildNotificationChatPayload({
 async function deliverThroughSlack(input: typeof payload) {
   const outbound = slackPlugin.outbound!;
   const normalized = outbound.normalizePayload
-    ? await outbound.normalizePayload({ payload: input } as never)
+    ? outbound.normalizePayload({ payload: input } as never)
     : input;
   return await deliverThrough(outbound, normalized as typeof payload);
 }
@@ -101,7 +101,7 @@ describe("notification chat payload across channels", () => {
     const rendered = await deliverThrough(telegramPlugin.outbound);
     expect(rendered.text).toBe(
       [
-        `<b><a href="${URL}">Fix login redirect</a></b>`,
+        `**[Fix login redirect](<${URL}>)**`,
         "Fixed the redirect loop and pushed the branch. Nothing is needed from you.",
       ].join("\n\n"),
     );
