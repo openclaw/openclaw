@@ -67,7 +67,6 @@ async function startLongTurnProvider() {
   const failure = createDeferred<never>();
   void failure.promise.catch(() => {});
   let requests = 0;
-  let port: number;
   const reserved = await reserveTestPortListener({
     offsets: [0],
     createListener: () =>
@@ -104,7 +103,7 @@ async function startLongTurnProvider() {
         });
       }),
   });
-  port = reserved.claim.port;
+  const port: number = reserved.claim.port;
   return {
     port,
     firstRow,

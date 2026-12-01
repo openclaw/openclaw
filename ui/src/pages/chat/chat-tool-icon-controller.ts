@@ -95,7 +95,9 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
             artwork,
             () => setUrls((previous) => ({ ...previous })),
             (next) => {
-              if (!disposed) setUrls(next);
+              if (!disposed) {
+                setUrls(next);
+              }
             },
           );
           const keys = resolveToolArtwork(tools, plugins, artwork);

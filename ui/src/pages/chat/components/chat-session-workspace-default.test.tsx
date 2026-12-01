@@ -18,7 +18,7 @@ import {
   setupDesktopLayout,
 } from "./chat-session-workspace-rail.test-support.ts";
 import { clearWorkspaceTimer, sessionWorkspaceForHost } from "./chat-session-workspace-state.ts";
-import { type SessionWorkspaceHost } from "./chat-session-workspace.ts";
+import type { SessionWorkspaceHost } from "./chat-session-workspace.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 
 beforeEach(setupDesktopLayout);

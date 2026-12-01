@@ -28,12 +28,12 @@ export function WorkspacePanel(
     if (!props.workspace) {
       return undefined;
     }
-    const workspace = createSessionWorkspaceProps(props.state, props.workspace);
+    const panelProps = createSessionWorkspaceProps(props.state, props.workspace);
     const source = props.workspaceAttachmentSource?.();
     if (source) {
-      workspace.transcriptAttachments = catalog.read(source);
+      panelProps.transcriptAttachments = catalog.read(source);
     }
-    return workspace;
+    return panelProps;
   });
   const presented = usePanePresentation(() => props.panePresentation ?? true);
   const workspaceVisible = usePanePresentation(

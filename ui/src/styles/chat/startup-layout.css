@@ -1657,3 +1657,7 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     transparent var(--desktop-header-height)
   );
 }
+
+.shell--chat .chat {
+  flex: 1;
+}

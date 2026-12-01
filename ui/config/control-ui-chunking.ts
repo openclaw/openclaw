@@ -109,8 +109,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
     case "ui/src/pages/chat/chatgpt-usage-limit.tsx":
       return "chat-notices-runtime";
-    case "ui/src/pages/chat/components/chat-selection-annotation-rows.tsx":
-      return "chat-saved-annotations-runtime";
     case "ui/src/pages/chat/components/chat-transcript-search-content.tsx":
       return "chat-search-runtime";
     case "ui/src/pages/chat/components/chat-composer-plus-menu-content.tsx":
@@ -197,6 +195,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/app/native-editor-locality.runtime.ts":
     case "ui/src/app/native-gateways.runtime.ts":
     case "ui/src/pages/plugins/icon-loader.ts":
+    case "ui/src/pages/plugins/plugin-icon-owner.ts":
     case "ui/src/components/desktop/desktop-source.ts":
     case "ui/src/components/solid/panel-loading-skeleton.tsx":
     case "ui/src/components/solid/sanitized-html.tsx":
@@ -211,7 +210,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
       // Shared owners load together without retaining Chat's renderers on other routes.
       return "deferred-ui-support";
     case "src/agents/core-tool-facts.ts":
-    case "ui/src/pages/plugins/plugin-icon-owner.ts":
     case "ui/src/pages/chat/chat-tool-icon-artwork.ts":
       // Optional artwork loads alongside its metadata; the live row already has its semantic glyph.
       return "plugin-tool-artwork";
@@ -248,6 +246,14 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/new-session/draft-preference-state.ts":
     case "ui/src/pages/new-session/preferences.ts":
     case "ui/src/pages/new-session/model-location.ts":
+    // Agent selection and other route controls use the same picker view. Recovery
+    // imports this group too, without needing the New Session composer.
+    case "ui/src/components/select-picker-view.tsx":
+    case "ui/src/components/select-picker-presentation.tsx":
+    case "ui/src/components/select-picker-search.ts":
+    case "ui/src/components/select-picker-phone-sheet.tsx":
+    case "ui/src/components/solid/header-search.tsx":
+    case "ui/src/components/solid/phone-sheet-layout.ts":
     case "ui/src/components/agent-select.tsx":
     case "ui/src/components/agent-select-registration.ts":
     case "ui/src/lib/sessions/session-placement-recovery.ts":
@@ -335,10 +341,15 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return undefined;
     case "ui/src/pages/chat/components/chat-outputs.tsx":
       return "chat-outputs";
-    case "ui/src/pages/chat/components/chat-session-workspace-panel.ts":
-    case "ui/src/pages/chat/components/chat-session-workspace-reader.ts":
-      // Reader actions and catalog controls belong to the opened Files surface.
-      return "chat-files-workspace";
+    case "ui/src/pages/chat/components/chat-attachment-file.tsx":
+    case "ui/src/pages/chat/components/chat-attachment-preview-chip.tsx":
+    case "ui/src/pages/chat/components/chat-attachment-preview-strip.tsx":
+    case "ui/src/pages/chat/components/chat-comment-preview.tsx":
+    case "ui/src/pages/chat/components/chat-composer-pasted-text.tsx":
+    case "ui/src/pages/chat/components/chat-pasted-text.tsx":
+    case "ui/src/pages/chat/components/chat-selection-annotation-rows.tsx":
+      // Keep comment and pasted-text chips with their composer and saved-annotation rows.
+      return "chat-attachment-previews";
     case "ui/src/pages/chat/components/chat-details-people-list.tsx":
       return "chat-details-people-list";
     // Defer noble initialization inside this chunk without another cold-boot request.

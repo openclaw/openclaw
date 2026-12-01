@@ -73,29 +73,6 @@
   background: var(--mobile-list-surface);
 }
 
-.chat-mobile-people__list,
-.chat-outputs__group,
-.chat-pr-mobile__group,
-.chat-sharing-options,
-.chat-sharing-mobile__group,
-.session-automation-mobile__group {
-  border-radius: var(--radius-lg);
-  background: var(--mobile-list-surface, color-mix(in srgb, var(--popover) 95%, var(--text) 5%));
-}
-
-/* These collections clip rows at the group corners instead of rounding each row. */
-.chat-outputs__group,
-.chat-pr-mobile__group,
-.chat-sharing-mobile__group,
-.session-automation-mobile__group {
-  overflow: hidden;
-}
-
-.chat-pr-mobile__group,
-.session-automation-mobile__group {
-  min-width: 0;
-}
-
 .chat-details-mobile-root__group > *,
 .oc-mobile-panel__group > * {
   position: relative;
