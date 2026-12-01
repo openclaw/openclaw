@@ -61,6 +61,7 @@ import {
 import { backendReadyByOperation } from "./session-controller.storage.js";
 import { createTerminalProducerFenceRegistry } from "./session-controller.terminal-producer-fences.js";
 import { createReplyOperationToolAuthority } from "./session-controller.tool-authority.js";
+import { logReplyWatchdog } from "./session-controller.watchdog-step.js";
 import {
   createSessionControllerWatchdog,
   type SessionWatchdogWait,
@@ -299,10 +300,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     readBackend: () => getAttachedBackend(operation),
     requestStop: (effect) => expireOwner(effect, false),
     expireCleanup: (effect) => expireOwner(effect, true),
-    onBlocked: (decision) =>
-      diag.warn(
-        `reply watchdog: sessionKey=${currentSessionKey} action=${decision.action} reason=${decision.reason}`,
-      ),
+    onRecovery: (decision) => logReplyWatchdog(operation, decision),
   });
 
   const abortOperation = (

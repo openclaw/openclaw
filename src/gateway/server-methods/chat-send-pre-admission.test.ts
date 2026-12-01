@@ -436,7 +436,13 @@ it.each(["pending", "active", "accepted", "terminal", "metadata"] as const)(
     }
     expect(await retry(params)).toBe(state !== "metadata");
     if (state === "pending" || state === "active") {
-      expectFailure(params.respond, { code: "UNAVAILABLE", retryable: true });
+      // The refusal names its session for the Gateway log.
+      expect(params.respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+        { sessionKey },
+      );
     } else if (state === "metadata") {
       expect(params.respond).not.toHaveBeenCalled();
     } else {
