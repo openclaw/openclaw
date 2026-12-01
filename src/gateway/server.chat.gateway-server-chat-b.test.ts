@@ -2159,7 +2159,8 @@ describe("gateway server chat", () => {
               content: expect.arrayContaining([expect.objectContaining({ text: "direct reply" })]),
             }),
           }),
-          { sessionKeys: ["agent:main:main"] },
+          // The final carries the run's notification facts, read before cleanup.
+          { sessionKeys: ["agent:main:main"], notificationRun: { automation: false } },
         );
         const firstAssistantIndex = timingPayloads().findIndex(
           (payload) => payload.phase === "first-assistant-event",
