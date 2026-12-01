@@ -207,7 +207,7 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
           termination: "exit",
         }));
       try {
-        schedulePluginMaintenance();
+        await schedulePluginMaintenance();
         await Promise.all(backgroundWork);
         expect(run).toHaveBeenCalledOnce();
         const result = await run.mock.results[0]?.value;
