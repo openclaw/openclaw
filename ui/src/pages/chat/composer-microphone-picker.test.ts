@@ -224,9 +224,12 @@ it.each([undefined, "agent:roboclaw:guest-chat"])(
       },
     } as unknown as GatewayBrowserClient;
     picker = new ComposerMicrophoneOwner();
+    const observed = vi.fn(() => picker.realtimeStatus);
+    picker.subscribe(observed);
     picker.syncCatalog(client, true, sessionKey);
     expect(request).not.toHaveBeenCalled();
     expectStatus("unavailable");
+    expect(observed).toHaveLastReturnedWith("unavailable");
     expect(picker.canConfigure).toBe(false);
   },
 );

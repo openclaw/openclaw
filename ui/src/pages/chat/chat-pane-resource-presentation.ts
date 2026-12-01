@@ -8,7 +8,6 @@ import { resolveChatAgentId, resolveChatAvatarUrl } from "./chat-state-route.ts"
 import type { ChatProps } from "./chat-view.tsx";
 import { resolveChatLinkFaviconFetcher } from "./link-favicon-loader.ts";
 import {
-  cacheChatSessionSnapshot,
   createChatDisplayFacts,
   createChatWidgetLayout,
   projectChatAvatarSources,
@@ -49,7 +48,8 @@ export function createChatPaneResourceProps() {
       ...scopedAgentParamsForSession(state, state.sessionKey),
     };
     const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, target);
-    const sessionSnapshot = snapshot?.sessionId === state.currentSessionId ? snapshot : undefined;
+    const avatarSources =
+      snapshot?.sessionId === state.currentSessionId ? snapshot?.avatarSources : undefined;
     return {
       autoExpandToolCalls: state.chatVerboseLevel === "full",
       toolMessageSource: chatRunPresentation(state),
@@ -58,32 +58,15 @@ export function createChatPaneResourceProps() {
         : undefined,
       fullMessageAgentId: target.agentId,
       widgetLayout: widgetLayout(state.chatMessagesBySession, state, target),
-      talkButtonLayout: sessionSnapshot?.sessionId
-        ? {
-            visible: sessionSnapshot.talkButtonVisible === true,
-            record(visible: boolean) {
-              const current = readChatSessionSnapshot(state.chatMessagesBySession, state, target);
-              if (
-                current?.sessionId === sessionSnapshot.sessionId &&
-                (current.talkButtonVisible === true) !== visible
-              ) {
-                cacheChatSessionSnapshot(state.chatMessagesBySession, state, target, {
-                  ...current,
-                  talkButtonVisible: visible,
-                });
-              }
-            },
-          }
-        : undefined,
       displayFacts: createChatDisplayFacts(state.chatMessagesBySession, state, target),
       assistantName: state.assistantName,
       assistantAvatar: state.assistantAvatar,
       assistantAvatarUrl: resolveChatAvatarUrl(state),
       assistantAvatarSource:
-        state.chatAvatarUrl ?? sessionSnapshot?.avatarSources?.[resolveChatAgentId(state) ?? ""],
+        state.chatAvatarUrl ?? avatarSources?.[resolveChatAgentId(state) ?? ""],
       senderAgentAvatars: state.senderAgentAvatars?.size
         ? state.senderAgentAvatars
-        : projectChatAvatarSources(sessionSnapshot?.avatarSources),
+        : projectChatAvatarSources(avatarSources),
       mediaReadAllowed,
       mediaPolicyEpoch: state.mediaPolicyEpoch,
       connectionEpoch: state.connectionEpoch,

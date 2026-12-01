@@ -9,6 +9,7 @@ import * as json from "../../lib/snapshot-json.ts";
 
 export const chatSessionStateSnapshotSchema = json.object({
   runActive: json.optional(json.boolean),
+  talkButtonVisible: json.optionalBoolean,
   contextUsage: json.optional(
     json.object({
       used: json.refine(json.number, (value) => value >= 0),
@@ -45,6 +46,7 @@ export function projectChatSessionStateSnapshot(
   const { tokens: limit, fromLastPrompt } = resolveSessionContextLimit(session);
   return {
     runActive: isSessionRunStateActive(session) || session.hasActiveSubagentRun === true,
+    talkButtonVisible: previous?.talkButtonVisible,
     // Omitted enrichment retains display; an unavailable measurement clears it.
     contextUsage:
       used === undefined && session.totalTokensFresh === false

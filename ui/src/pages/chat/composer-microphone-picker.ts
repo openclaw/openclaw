@@ -111,7 +111,11 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.dictationStatus = canRead || canDictate ? "unknown" : "unavailable";
     this.apiKeyProviders = {};
     this.splitTalkMissing = undefined;
-    if (!client || !catalogConnected) {
+    if (!client) {
+      return;
+    }
+    if (!catalogConnected) {
+      this.dispatchEvent(new Event("change"));
       return;
     }
     this.stopFocus = listen(window, "focus", this.refreshOnFocus);

@@ -86,7 +86,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const childRoster = this.projectChildRoster(this.resolveChatReadTarget());
     const progressPresentation = this.progressCardPresentation;
     const cachedSessionStatePending = Boolean(this.cachedSessionStatePending());
-    const cachedSession = cachedSessionStatePending ? this.cachedSessionState() : undefined;
+    const savedSessionState = this.cachedSessionState();
+    const cachedSession = cachedSessionStatePending ? savedSessionState : undefined;
     const selectedSessionArchived = cachedSession?.archived ?? this.isCurrentSessionArchived(state);
     const mutationAccess = readChatPaneRouteMutationAccess(
       this.context.gateway.snapshot,
@@ -522,7 +523,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           : undefined,
       sessions: state.sessionsResult,
       ...this.transcriptSessionProps(selectedSession),
-      contextUsage: this.cachedSessionState()?.contextUsage,
+      contextUsage: savedSessionState?.contextUsage,
+      talkButtonLayout: savedSessionState && {
+        visible: savedSessionState.talkButtonVisible === true,
+        record: this.recordTalkButtonVisibility,
+      },
       toolOverrides: selectedSession?.toolOverrides,
       incognito: Boolean(selectedSession?.incognito) || isIncognitoSessionKey(state.sessionKey),
       capabilityMenu: catalogKey

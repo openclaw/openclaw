@@ -120,7 +120,6 @@ export type ChatSessionSnapshot = {
   rowDisplay?: Record<string, ChatRowDisplayFacts>;
   avatarSources?: Record<string, string | null>;
   composer?: ChatComposerSnapshot | null;
-  talkButtonVisible?: boolean;
   // The board provider validates cached payloads before they can reach a view.
   board?: { snapshot: unknown; receivedAtMs: number } | null;
   widgetHeights?: Record<string, number>;
@@ -537,7 +536,6 @@ export function cacheChatSessionSnapshot(
         progressCard:
           incoming.progressCard === undefined ? retained?.progressCard : incoming.progressCard,
         composer: incoming.composer === undefined ? retained?.composer : incoming.composer,
-        talkButtonVisible: incoming.talkButtonVisible ?? retained?.talkButtonVisible,
         board: incoming.board === undefined ? existing.snapshot.board : incoming.board,
       }
     : incoming;
@@ -555,9 +553,9 @@ export function cacheChatSessionSnapshot(
     existing.snapshot.widgetHeights === snapshot.widgetHeights &&
     existing.snapshot.board === snapshot.board &&
     existing.snapshot.composer === snapshot.composer &&
-    existing.snapshot.talkButtonVisible === snapshot.talkButtonVisible &&
     (previousState === sessionState ||
       (previousState?.chrome === sessionState?.chrome &&
+        previousState?.talkButtonVisible === sessionState?.talkButtonVisible &&
         JSON.stringify(previousState?.contextUsage) ===
           JSON.stringify(sessionState?.contextUsage) &&
         previousState?.archived === sessionState?.archived &&
