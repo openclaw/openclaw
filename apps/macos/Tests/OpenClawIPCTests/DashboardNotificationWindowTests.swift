@@ -660,7 +660,8 @@ extension DashboardWindowOwnershipTests {
     private func waitForSessionEntry(_ controller: DashboardWindowController, path: String) async throws {
         try await DashboardTestWait.document(controller, "session entry for \(path)") {
             let entry = controller.webView.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
-            return entry?.path == "/__openclaw__/session-entry" && entry?.queryItems == [.init(name: "path", value: path)]
+            return entry?.path == "/__openclaw__/session-entry" &&
+                entry?.queryItems == [.init(name: "path", value: path)]
         }
     }
 }
