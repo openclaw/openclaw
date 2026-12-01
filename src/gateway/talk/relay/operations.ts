@@ -453,6 +453,18 @@ export function cancelTalkRealtimeRelayProviderToolCall(
   ) {
     return undefined;
   }
+  if (
+    forcedConsult &&
+    session.harness.forcedConsults.releaseAdoptedNativeCall(forcedConsult, providerCallId)
+  ) {
+    // An adopted call only rides along. The person's transcript still owns the consult,
+    // which now answers without this call.
+    session.toolCalls.markAgentCompleted([mappedRelayCallId]);
+    session.toolCalls.markProviderCompleted([providerCallId]);
+    session.providerToolCallIds.delete(mappedRelayCallId);
+    session.relayToolCallIdsByProviderId.delete(providerCallId);
+    return undefined;
+  }
   if (forcedConsult) {
     session.harness.forcedConsults.markCancelled(forcedConsult);
     if (!session.toolCalls.markCancelled([relayCallId], ensureRelayTurn(session))) {

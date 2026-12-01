@@ -99,3 +99,73 @@ it("clears an existing timer when an explicit handle id is reused", () => {
   expect(stale.run).not.toHaveBeenCalled();
   expect(current.run).toHaveBeenCalledWith(current.handle);
 });
+
+it("leaves an unmatched native consult alone unless the session adopts them", () => {
+  const { run } = schedule();
+  expect(coordinator.recordNativeConsult({ question: "restart server" }, "native-call")).toEqual({
+    kind: "none",
+    question: "restart server",
+  });
+  vi.advanceTimersByTime(250);
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("adopts an unmatched native consult into the newest pending or running consult", () => {
+  const adopt = (text: string | undefined, id: string) =>
+    coordinator.recordNativeConsult({ question: text }, id, { adoptUnmatched: true });
+  const older = prepare("first question", "forced-1");
+  coordinator.markStarted(older);
+  const { handle: newer, run } = schedule("second question", "forced-2");
+
+  expect(adopt("restart server", "call-1")).toMatchObject({
+    kind: "pending",
+    handle: { id: "forced-2" },
+    adopted: true,
+  });
+  // The pending timer is the caller's to replace; the wording stays unknown to the session.
+  vi.advanceTimersByTime(250);
+  expect(run).not.toHaveBeenCalled();
+  expect(coordinator.hasRecentNativeConsult("restart server")).toBe(false);
+  expect(coordinator.hasRecent("restart server")).toBe(false);
+
+  coordinator.markStarted(newer);
+  expect(adopt(undefined, "call-2")).toMatchObject({
+    kind: "in_flight",
+    handle: { id: "forced-2" },
+  });
+  coordinator.markDelivered(newer);
+  expect(adopt("restart server", "call-3")).toMatchObject({
+    kind: "in_flight",
+    handle: { id: "forced-1" },
+  });
+  // A call that asks the consult's own question is matched, not adopted.
+  expect(adopt("first question", "call-4")).toEqual({
+    kind: "in_flight",
+    question: "first question",
+    handle: older,
+  });
+  coordinator.markCancelled(older);
+  expect(adopt("restart server", "call-5")).toEqual({ kind: "none", question: "restart server" });
+
+  expect(coordinator.nativeCallIds(older)).toEqual(["call-3", "call-4"]);
+  expect(coordinator.releaseAdoptedNativeCall(older, "call-4")).toBe(false);
+  expect(coordinator.releaseAdoptedNativeCall(older, "call-3")).toBe(true);
+  expect(coordinator.nativeCallIds(older)).toEqual(["call-4"]);
+});
+
+it("keeps a replayed adopted call with the consult it joined", () => {
+  const replay = () =>
+    coordinator.recordNativeConsult({ question: "restart server" }, "call-1", {
+      adoptUnmatched: true,
+    });
+  const older = prepare("first question", "forced-1");
+  coordinator.markStarted(older);
+  replay();
+  const newer = prepare("second question", "forced-2");
+  coordinator.markStarted(newer);
+
+  expect(replay()).toMatchObject({ kind: "in_flight", handle: { id: "forced-1" } });
+  expect(coordinator.nativeCallIds(newer)).toEqual([]);
+  coordinator.markDelivered(older);
+  expect(replay()).toMatchObject({ kind: "already_delivered", handle: { id: "forced-1" } });
+});

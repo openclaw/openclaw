@@ -37,13 +37,26 @@ export type RealtimeVoiceForcedConsultHandle<TContext = unknown> = {
 /** Classification of a native provider consult relative to forced consult state. */
 type RealtimeVoiceForcedConsultNativeMatch<TContext = unknown> =
   | { kind: "none"; question?: string }
-  | { kind: "pending"; question?: string; handle: RealtimeVoiceForcedConsultHandle<TContext> }
-  | { kind: "in_flight"; question?: string; handle: RealtimeVoiceForcedConsultHandle<TContext> }
+  | {
+      kind: "pending" | "in_flight";
+      question?: string;
+      handle: RealtimeVoiceForcedConsultHandle<TContext>;
+      /** The call joined this consult by session state; its wording did not match. */
+      adopted?: true;
+    }
   | {
       kind: "already_delivered";
       question?: string;
       handle: RealtimeVoiceForcedConsultHandle<TContext>;
     };
+
+type RealtimeVoiceForcedConsultNativeRecordOptions = {
+  /**
+   * For sessions that force a consult for every transcript: a call whose wording matches
+   * no consult joins the newest one still pending or running instead of starting another.
+   */
+  adoptUnmatched?: boolean;
+};
 
 type RealtimeVoiceForcedConsultNativeRecentOptions = {
   /** Treat native calls without readable questions as recent generic consults. */
@@ -58,6 +71,8 @@ export type RealtimeVoiceForcedConsultCoordinator<TContext = unknown> = ReturnTy
 type StoredForcedConsult<TContext> = {
   handle: RealtimeVoiceForcedConsultHandle<TContext>;
   nativeCallIds: Set<string>;
+  /** Native calls that joined without a wording match; they ride along and own nothing. */
+  adoptedCallIds: Set<string>;
   questions: string[];
   pending: boolean;
   started: boolean;
@@ -185,6 +200,7 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       state.set(handle.id, {
         handle,
         nativeCallIds: new Set(),
+        adoptedCallIds: new Set(),
         questions: [trimmed],
         pending: true,
         started: false,
@@ -247,8 +263,38 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
     recordNativeConsult(
       args: unknown,
       nativeCallId?: string,
+      recordOptions: RealtimeVoiceForcedConsultNativeRecordOptions = {},
     ): RealtimeVoiceForcedConsultNativeMatch<TContext> {
       const question = readRealtimeVoiceConsultQuestion(args);
+      const joined = nativeCallId
+        ? [...state.values()].find((candidate) => candidate.adoptedCallIds.has(nativeCallId))
+        : undefined;
+      if (joined) {
+        // A replayed call stays with the consult it joined, whatever was asked since.
+        return joined.cancelled || joined.delivered
+          ? { kind: "already_delivered", question, handle: joined.handle }
+          : { kind: "in_flight", question, handle: joined.handle, adopted: true };
+      }
+      const adopting =
+        recordOptions.adoptUnmatched && !findMatching(question)
+          ? [...state.values()].findLast(
+              (candidate) =>
+                (candidate.pending || candidate.started) &&
+                !candidate.delivered &&
+                !candidate.cancelled,
+            )
+          : undefined;
+      if (adopting) {
+        // The wording is not this consult's question and may belong to speech whose
+        // transcript is still to come, so it is neither remembered nor made recent.
+        const kind = adopting.pending ? "pending" : "in_flight";
+        stopPending(adopting);
+        if (nativeCallId) {
+          adopting.nativeCallIds.add(nativeCallId);
+          adopting.adoptedCallIds.add(nativeCallId);
+        }
+        return { kind, question, handle: adopting.handle, adopted: true };
+      }
       recordRecentNativeConsult(question);
       // Native calls win over scheduled forced calls when they match a pending
       // question; the pending timer is cleared and the handle remains for dedupe.
@@ -309,6 +355,18 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       stopPending(stored);
       stored.cancelled = true;
       scheduleCleanup(stored);
+    },
+    /** Detach an adopted native call; returns false for calls that matched by wording. */
+    releaseAdoptedNativeCall(
+      handle: RealtimeVoiceForcedConsultHandle<TContext>,
+      nativeCallId: string,
+    ) {
+      const stored = getStored(handle);
+      if (!stored?.adoptedCallIds.delete(nativeCallId)) {
+        return false;
+      }
+      stored.nativeCallIds.delete(nativeCallId);
+      return true;
     },
     isCancelled(handle: RealtimeVoiceForcedConsultHandle<TContext>) {
       return getStored(handle)?.cancelled === true;

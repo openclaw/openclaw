@@ -29,6 +29,9 @@ import {
 } from "./state.js";
 
 const FORCED_CONSULT_FALLBACK_DELAY_MS = 200;
+// Covers the fallback delay plus the client's working result and the provider's reaction to
+// the checking prompt, which is what interrupts an automatic reply.
+const FORCED_CONSULT_OUTPUT_HOLD_MS = 1_000;
 const FORCED_CONSULT_RESULT_MAX_CHARS = 1_800;
 
 const FORCED_CONSULT_CHECKING_PROMPT = [
@@ -159,46 +162,60 @@ export function scheduleForcedAgentConsult(session: RelaySession, question: stri
   if (!handle) {
     return;
   }
+  // A provider that answers audio by itself is already replying to this transcript.
+  session.heldOutput.hold(FORCED_CONSULT_OUTPUT_HOLD_MS);
   session.harness.forcedConsults.schedule(handle, FORCED_CONSULT_FALLBACK_DELAY_MS, () => {
-    if (!relaySessions.has(session.id)) {
-      return;
-    }
-    if (!session.toolCalls.tryAdmit([handle.id])) {
-      return;
-    }
-    const turnId = ensureRelayTurn(session);
-    const callId = handle.id;
-    const itemId = `forced-consult-item-${randomUUID()}`;
-    session.harness.forcedConsults.markStarted(handle);
+    startForcedAgentConsult(session, handle, { interruptProvider: true });
+  });
+}
+
+/**
+ * Start the consult for a final transcript. A provider call that joins a pending consult
+ * starts it without interrupting the provider turn that issued the call.
+ */
+export function startForcedAgentConsult(
+  session: RelaySession,
+  handle: RealtimeVoiceForcedConsultHandle,
+  options: { interruptProvider: boolean },
+): boolean {
+  if (!relaySessions.has(session.id) || !session.toolCalls.tryAdmit([handle.id])) {
+    return false;
+  }
+  const turnId = ensureRelayTurn(session);
+  const callId = handle.id;
+  const itemId = `forced-consult-item-${randomUUID()}`;
+  session.harness.forcedConsults.markStarted(handle);
+  if (options.interruptProvider) {
     session.harness.handleBargeIn(
       { audioPlaybackActive: true, force: true },
       noFallbackRelayOutputFlush,
     );
-    broadcastToOwner(session, {
-      type: "toolCall",
+  }
+  broadcastToOwner(session, {
+    type: "toolCall",
+    itemId,
+    callId,
+    name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+    forced: true,
+    args: {
+      question: handle.question,
+      context:
+        "The realtime provider produced a final user transcript without invoking openclaw_agent_consult, so OpenClaw is forcing the consult for realtime Talk.",
+      responseStyle: "Reply in a concise spoken tone.",
+    },
+    talkEvent: session.harness.talk.emit({
+      type: "tool.call",
       itemId,
       callId,
-      name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-      forced: true,
-      args: {
-        question: handle.question,
-        context:
-          "The realtime provider produced a final user transcript without invoking openclaw_agent_consult, so OpenClaw is forcing the consult for realtime Talk.",
-        responseStyle: "Reply in a concise spoken tone.",
+      turnId,
+      payload: {
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        args: { question: handle.question },
+        forced: true,
       },
-      talkEvent: session.harness.talk.emit({
-        type: "tool.call",
-        itemId,
-        callId,
-        turnId,
-        payload: {
-          name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-          args: { question: handle.question },
-          forced: true,
-        },
-      }),
-    });
+    }),
   });
+  return true;
 }
 
 function drainForcedTerminalProviderResults(
@@ -356,10 +373,21 @@ export function submitForcedTalkRealtimeRelayToolResult(
       });
     });
   }
+  // What the provider says from here on is requested by this consult.
+  session.heldOutput.settle();
   const suppressResponse = params.options?.suppressResponse === true;
   const final = params.options?.willContinue !== true;
   if (!final) {
-    if (!suppressResponse && asOptionalRecord(params.result)?.status === "working") {
+    // A provider call riding this consult took a working result, its cue to keep the
+    // person posted. A second cue would cut that off and add another filler.
+    const providerCallIsWorking =
+      session.bridge.bridge.supportsToolResultContinuation === true &&
+      session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
+    if (
+      !suppressResponse &&
+      !providerCallIsWorking &&
+      asOptionalRecord(params.result)?.status === "working"
+    ) {
       session.bridge.sendUserMessage(FORCED_CONSULT_CHECKING_PROMPT);
     }
     broadcastToolResultToOwner(session, {

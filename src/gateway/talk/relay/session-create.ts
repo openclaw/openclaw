@@ -25,8 +25,10 @@ import { bindTalkRealtimeRelayAgentConsult } from "./agent-consult.js";
 import {
   buildAlreadyDeliveredToolResult,
   scheduleForcedAgentConsult,
+  startForcedAgentConsult,
   submitRealtimeAgentConsultWorkingResponse,
 } from "./forced-consults.js";
+import { TalkRealtimeRelayHeldOutput } from "./held-output.js";
 import { resolveTalkRealtimeRelayPresentation } from "./issues.js";
 import {
   adoptTalkRealtimeRelaySession,
@@ -236,8 +238,9 @@ export function createTalkRealtimeRelaySession(
       }
     },
   });
+  const heldOutput = new TalkRealtimeRelayHeldOutput();
   const bridgeRequest: Parameters<typeof harness.createBridge>[0] = {
-    provider: outputOwnership.bind(params.provider, runAgentConsult),
+    provider: outputOwnership.bind(heldOutput.bind(params.provider), runAgentConsult),
     capabilities: params.capabilities,
     cfg: params.cfg,
     agentId: relayAgentId,
@@ -507,7 +510,16 @@ export function createTalkRealtimeRelaySession(
         const forcedConsult = relay.harness.forcedConsults.recordNativeConsult(
           toolCall.args,
           providerCallId,
+          { adoptUnmatched: params.forceAgentConsultOnFinalTranscript === true },
         );
+        if (forcedConsult.kind === "pending" && forcedConsult.adopted) {
+          // The call's wording is not the person's; their transcript runs the consult and
+          // the call only receives its result.
+          if (!startForcedAgentConsult(relay, forcedConsult.handle, { interruptProvider: false })) {
+            return;
+          }
+          return submitRealtimeAgentConsultWorkingResponse(relay, relayCallId);
+        }
         if (forcedConsult.kind === "in_flight" || forcedConsult.kind === "already_delivered") {
           if (forcedConsult.kind === "already_delivered") {
             const result = relay.harness.forcedConsults.isCancelled(forcedConsult.handle)
@@ -634,6 +646,7 @@ export function createTalkRealtimeRelaySession(
     harness,
     capabilities: params.capabilities,
     outputOwnership,
+    heldOutput,
     sessionTarget: params.sessionTarget,
     expiresAtMs,
     cleanupTimer: setTimeout(() => {

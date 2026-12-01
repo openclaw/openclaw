@@ -29,6 +29,7 @@ import type { GatewayRequestContext } from "../../server-methods/shared-types.js
 import type { TalkClientRunAuthority } from "../client-run-authority.js";
 import type { TalkAgentConsultAuthority } from "../client-tool-authority.js";
 import type { PreparedTalkSessionTarget } from "../session-target.types.js";
+import type { TalkRealtimeRelayHeldOutput } from "./held-output.js";
 import type { RelayToolCallLedger } from "./tool-call-ledger.js";
 
 export const RELAY_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -289,6 +290,7 @@ export type RelaySession = {
   harness: RealtimeVoiceSessionHarness;
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
   outputOwnership: TalkRealtimeRelayOutputOwnership;
+  heldOutput: TalkRealtimeRelayHeldOutput;
   sessionTarget: PreparedTalkSessionTarget;
   expiresAtMs: number;
   cleanupTimer: ReturnType<typeof setTimeout>;
