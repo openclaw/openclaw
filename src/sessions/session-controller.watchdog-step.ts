@@ -1,4 +1,5 @@
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
+import { isIncognitoDiagnosticSession } from "../logging/diagnostic-session-state.js";
 import type { ReplyOperation } from "./session-controller.contracts.js";
 import type { SessionWatchdogDecision } from "./session-controller.watchdog-state.js";
 
@@ -14,6 +15,10 @@ export function markReplyRunStep(operation: ReplyOperation | undefined, name: st
 
 /** Logs a watchdog stop, cleanup expiry or block with step names and ages only, never content. */
 export function logReplyWatchdog(operation: ReplyOperation, decision: SessionWatchdogDecision) {
+  // Incognito sessions write no diagnostic warnings.
+  if (isIncognitoDiagnosticSession({ sessionId: operation.sessionId, sessionKey: operation.key })) {
+    return;
+  }
   const at = Date.now();
   const step = steps.get(operation);
   const { lastProgressReason, semanticProgressAtMs } = operation.watchdog.snapshot(at);

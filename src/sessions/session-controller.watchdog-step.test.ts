@@ -50,3 +50,26 @@ it("names the after-answer step a stalled run is in at its stop and cleanup expi
     operation.complete();
   }
 });
+
+it("writes no watchdog warning for an Incognito session", async () => {
+  const operation = createReplyOperation({
+    sessionKey: "agent:main:dashboard:incognito-step",
+    sessionId: "private-step",
+    resetTriggered: false,
+  });
+  operation.setPhase("running");
+  operation.attachBackend({ kind: "embedded", runId: "run", cancel: vi.fn() });
+  const warn = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+  try {
+    markReplyRunStep(operation, "stream-settle");
+    vi.setSystemTime(abortMs);
+    await operation.watchdog.tick();
+    vi.setSystemTime(abortMs + SESSION_WATCHDOG_CLEANUP_MS);
+    await operation.watchdog.tick();
+    expect(operation.result).toMatchObject({ kind: "failed", code: "run_stalled" });
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+    operation.complete();
+  }
+});
