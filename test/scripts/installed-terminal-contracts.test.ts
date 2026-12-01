@@ -327,8 +327,15 @@ it("traverses the additional worker's real static closure under its verified pac
   await expect(collect()).rejects.toThrow();
   put("dist/logging/package.json", JSON.stringify({ type: "commonjs" }));
   const worker = "dist/logging/logger-file.worker.js";
-  put(worker, "module.exports = require('./writer.js');\n");
+  put(worker, "module.exports = require('../infra/entry.js');\n");
   contract.additionalRoots[worker] = files[worker]!.sha256;
+  // Both files in the CommonJS dependency graph are already contract roots.
+  const commonJsFiles = [contract.entry, worker].map((file) => [
+    file,
+    files[file]!.size,
+    files[file]!.sha256,
+  ]);
+  contract.sha256 = hash(Buffer.from(JSON.stringify(commonJsFiles)));
   await expect(collect()).rejects.toThrow("Package-local CommonJS requires are unsupported");
 });
 
