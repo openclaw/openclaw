@@ -83,6 +83,33 @@ it("preserves model-less reason diagnostics without returning a scoped reason fo
   expect(resolveProfilesUnavailableReason({ ...params, forModel: "sibling" })).toBeNull();
 });
 
+it("preserves omitted-model SDK checks without making the credential unavailable account-wide", () => {
+  const store = makeStore({ [anthropic]: { modelCooldowns: { primary: later } } });
+  expect(isProfileInCooldown(store, anthropic, now)).toBe(true);
+  expect(isProfileInCooldown(store, anthropic, now, null)).toBe(false);
+  expect(isProfileInCooldown(store, anthropic, now, "sibling")).toBe(false);
+  expect(isProfileInCooldown(store, anthropic, later)).toBe(false);
+});
+
+it.each(["primary", undefined])(
+  "carries provider timing for %s out of a retired timeout",
+  (model) => {
+    const reset = { at: until, model };
+    const stats = coerceProfileUsageStats({
+      cooldownUntil: later,
+      cooldownReason: "timeout",
+      rateLimitReset: reset,
+      errorCount: 1,
+      failureCounts: { timeout: 1 },
+    });
+    expect(stats).toEqual(
+      model
+        ? { modelCooldowns: { [model]: until } }
+        : { cooldownUntil: until, cooldownReason: "rate_limit", rateLimitReset: reset },
+    );
+  },
+);
+
 it("drops retired transient windows and counts without releasing a billing hold", () => {
   const billing = { disabledReason: "billing", disabledUntil: later };
   expect(

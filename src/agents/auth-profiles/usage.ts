@@ -25,6 +25,7 @@ import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
 import { persistInlineAuthFailure } from "./inline-usage.js";
+import { keepActiveModelCooldowns } from "./model-cooldowns.js";
 import { isSettledOAuthRefreshFailure } from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
@@ -606,6 +607,9 @@ export async function markAuthProfileBlockedUntil(params: {
         cooldownClassification: undefined,
         cooldownModel: undefined,
         rateLimitReset: undefined,
+        modelCooldowns: modelId
+          ? keepActiveModelCooldowns(previousStats?.modelCooldowns, now, modelId)
+          : previousStats?.modelCooldowns,
         lastFailureAt: now,
         lastRateLimitAt: now,
       };

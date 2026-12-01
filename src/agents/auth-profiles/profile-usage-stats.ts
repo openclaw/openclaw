@@ -120,12 +120,13 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       delete stats.errorCount;
     }
   }
-  let releaseScalar = isRetiredLocalCooldownReason(cooldownReason);
+  const retiredLocalCooldown = isRetiredLocalCooldownReason(cooldownReason);
+  const reset = stats.rateLimitReset;
+  let releaseScalar = retiredLocalCooldown;
   if (cooldownReason === "rate_limit") {
     releaseScalar = localRateLimitCount > 0 || stats.cooldownModel !== undefined;
     if (localRateLimitCount === 0 && stats.cooldownModel) {
       // Older writes can enforce a longer local backoff than the provider reported.
-      const reset = stats.rateLimitReset;
       addWindow(
         stats.cooldownModel,
         reset?.model === stats.cooldownModel ? reset.at : stats.cooldownUntil,
@@ -138,6 +139,16 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
     delete stats.cooldownClassification;
     delete stats.cooldownModel;
     delete stats.rateLimitReset;
+    // A later transient failure could relabel the scalar without clearing the provider reset.
+    if (retiredLocalCooldown && reset) {
+      if (reset.model) {
+        addWindow(reset.model, reset.at);
+      } else {
+        stats.cooldownUntil = reset.at;
+        stats.cooldownReason = "rate_limit";
+        stats.rateLimitReset = reset;
+      }
+    }
   }
   setStat("modelCooldowns", boundModelCooldowns([...windows]));
   return Object.keys(stats).length > 0 ? stats : undefined;

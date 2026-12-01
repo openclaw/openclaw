@@ -203,6 +203,25 @@ describe("provider-driven rate-limit cooldowns", () => {
     );
   });
 
+  it("reopens only the model covered by a shorter provider subscription reset", async () => {
+    const now = Date.now();
+    const resetAt = now + 60_000;
+    const auth = fixture({
+      [profileId]: { modelCooldowns: { [model]: now + 900_000, sibling: now + 600_000 } },
+    });
+    await blockUntil({
+      ...auth,
+      profileId,
+      blockedUntil: resetAt,
+      source: "codex_rate_limits",
+      modelId: model,
+    });
+    const persisted = reload(auth.agentDir);
+    expect(isProfileInCooldown(persisted, profileId, resetAt - 1, model)).toBe(true);
+    expect(isProfileInCooldown(persisted, profileId, resetAt, model)).toBe(false);
+    expect(getStoredRateLimitResetAt(persisted, [profileId], "sibling")).toBe(now + 600_000);
+  });
+
   it("releases a profile locked by the retired local rate-limit backoff on upgrade", async () => {
     const auth = fixture();
     const now = Date.now();

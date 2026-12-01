@@ -229,9 +229,17 @@ function shouldBypassModelScopedCooldown(
   );
 }
 
-/**
- * Check if a profile is currently in cooldown (due to rate limits, overload, or other transient failures).
- */
+function isModelRateLimitActive(
+  stats: ProfileUsageStats,
+  now: number,
+  forModel?: string | null,
+): boolean {
+  return forModel === undefined
+    ? Object.values(stats.modelCooldowns ?? {}).some((until) => isActiveUnusableWindow(until, now))
+    : isActiveUnusableWindow(readModelCooldown(stats, forModel), now);
+}
+
+/** Checks any cooldown when the model is omitted; pass null for account-wide holds only. */
 export function isProfileInCooldown(
   store: AuthProfileStore,
   profileId: string,
@@ -244,7 +252,10 @@ export function isProfileInCooldown(
   }
   const ts = now ?? Date.now();
   const unusableUntil = resolveProfileUnusableUntil(stats, forModel);
-  return unusableUntil ? ts < unusableUntil : false;
+  return (
+    (unusableUntil !== null && ts < unusableUntil) ||
+    (forModel === undefined && isModelRateLimitActive(stats, ts))
+  );
 }
 
 /**
@@ -429,13 +440,7 @@ export function resolveProfilesUnavailableReason(params: {
       isActiveUnusableWindow(stats.cooldownUntil, now);
     if (!cooldownActive) {
       // Like the legacy scalar, model-less diagnostics report a reason, not account availability.
-      const modelRateLimited =
-        params.forModel === undefined
-          ? Object.values(stats.modelCooldowns ?? {}).some((until) =>
-              isActiveUnusableWindow(until, now),
-            )
-          : isActiveUnusableWindow(readModelCooldown(stats, params.forModel), now);
-      if (modelRateLimited) {
+      if (isModelRateLimitActive(stats, now, params.forModel)) {
         addScore("rate_limit", 1_000);
       }
       continue;
