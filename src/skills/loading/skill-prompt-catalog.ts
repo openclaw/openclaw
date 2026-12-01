@@ -1,7 +1,9 @@
-import { decodeSkillXml } from "./skill-contract.js";
+import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
+import { decodeSkillXml, escapeSkillXml, type Skill } from "./skill-contract.js";
 
 const SKILL_NAME_PATTERN = /^[ ]{4}<name>(.*)<\/name>$/mu;
 const SKILL_LOCATION_PATTERN = /^[ ]{4}<location>(.*)<\/location>$/mu;
+const SKILL_BLOCK_PATTERN = /\n[ ]{2}<skill>\n[\s\S]*?\n[ ]{2}<\/skill>/g;
 
 function readSkillField(block: string, pattern: RegExp): string | undefined {
   const match = pattern.exec(block)?.[1];
@@ -10,18 +12,57 @@ function readSkillField(block: string, pattern: RegExp): string | undefined {
 
 /** Read identities from the canonical rendered catalog, excluding informational notes. */
 export function parseSkillsPromptCatalog(prompt: string): { name: string; location: string }[] {
-  const catalog = /<available_skills>\n([\s\S]*?)\n<\/available_skills>/u.exec(prompt)?.[1];
-  if (!catalog) {
-    return [];
-  }
   const result: { name: string; location: string }[] = [];
-  for (const match of catalog.matchAll(/^[ ]{2}<skill>\n([\s\S]*?)\n[ ]{2}<\/skill>$/gmu)) {
-    const block = match[1] ?? "";
-    const name = readSkillField(block, SKILL_NAME_PATTERN);
-    const location = readSkillField(block, SKILL_LOCATION_PATTERN);
-    if (name && location) {
-      result.push({ name, location });
-    }
-  }
+  mapSkillsPromptCatalog(
+    prompt,
+    (name, location) => void (location && result.push({ name, location })),
+  );
   return result;
+}
+
+/**
+ * Project the producer's bounded catalog onto one environment: drop a whole entry (`null`), keep
+ * it (`undefined`) or move its location. `undefined` result: not the canonical catalog.
+ */
+export function mapSkillsPromptCatalog(
+  prompt: string,
+  mapEntry: (name: string, location: string) => { location: string } | null | undefined,
+): string | undefined {
+  const [open, close] = ["<available_skills>", "</available_skills>"];
+  const start = prompt.indexOf(open) + open.length;
+  const end = prompt.indexOf(close);
+  const missing = start === open.length - 1;
+  if (missing || end < start || prompt.includes(open, start) || prompt.includes(close, end + 1)) {
+    return missing && end < 0 ? prompt : undefined;
+  }
+  let cursor = start;
+  let mapped = prompt.slice(0, start);
+  for (const { 0: block, index } of prompt.slice(start, end).matchAll(SKILL_BLOCK_PATTERN)) {
+    const name = readSkillField(block, SKILL_NAME_PATTERN);
+    if (prompt.slice(cursor, start + index).trim() || !name) {
+      return undefined;
+    }
+    const target = mapEntry(name, readSkillField(block, SKILL_LOCATION_PATTERN) ?? "");
+    const moved = target && `    <location>${escapeSkillXml(target.location)}</location>`;
+    const entry = moved ? block.replace(SKILL_LOCATION_PATTERN, () => moved) : block;
+    mapped += prompt.slice(cursor, start + index) + (target === null ? "" : entry);
+    cursor = start + index + block.length;
+  }
+  return prompt.slice(cursor, end).trim() ? undefined : mapped + prompt.slice(cursor);
+}
+
+/** A session's catalog where `skills` are delivered: their entries move, node skills stay. */
+export function projectSkillsPromptCatalog(prompt: string, skills: readonly Skill[]): string {
+  const projected = mapSkillsPromptCatalog(prompt, (name) => {
+    const skill = skills.find((candidate) => candidate.name === name);
+    return !skill
+      ? null
+      : skill.filePath.startsWith("node://")
+        ? undefined
+        : { location: resolveSkillReadPath(skill) };
+  });
+  if (projected === undefined) {
+    throw new Error("This session's skills catalog is unreadable. Start a new session.");
+  }
+  return projected;
 }
