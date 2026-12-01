@@ -3599,7 +3599,7 @@
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-call","surface":"apple","id":"native.apple.89e793f469e9c960","source":"Apple Watch"},
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-call","surface":"apple","id":"native.apple.3daa9d32e2ab1652","source":"Auto-connect on launch"},
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-call","surface":"apple","id":"native.apple.bbba2bd6d8979ea8","source":"Cancel sign-in"},
-    {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-call","surface":"apple","id":"native.apple.d7897d6ebe30f6c3","source":"Chat and the Dashboard act as your Tailscale user, not as the shared owner. The app stops sending this Gateway’s shared token or password."},
+    {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-call","surface":"apple","id":"native.apple.33e1d1174e646551","source":"Chat and the Dashboard act as your Tailscale user, not the shared owner. No shared token is sent."},
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-call","surface":"apple","id":"native.apple.dbad187590b90c1c","source":"Checks connection, discovery, Talk, and notifications without changing your settings."},
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-call","surface":"apple","id":"native.apple.a6262034d5c01fb2","source":"Connect Apple Watch"},
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-call","surface":"apple","id":"native.apple.4e46dbbbbaa9aca9","source":"Connection"},

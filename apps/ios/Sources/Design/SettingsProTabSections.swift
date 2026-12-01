@@ -614,7 +614,7 @@ extension SettingsProTab {
                     .disabled(self.connectingGateway != nil || self.isReconnectingGateway)
             } footer: {
                 SettingsFootnote(
-                    "Chat and the Dashboard act as your Tailscale user, not as the shared owner. The app stops sending this Gateway’s shared token or password.")
+                    "Chat and the Dashboard act as your Tailscale user, not the shared owner. No shared token is sent.")
             }
         }
     }
