@@ -51,6 +51,7 @@ export type FallbackAttemptRecord = {
   reason: FailoverReason;
   status?: number;
   code?: string;
+  authMode?: string;
   error?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;

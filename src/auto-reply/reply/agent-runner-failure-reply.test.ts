@@ -4,6 +4,8 @@ import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { throwFallbackFailureSummary } from "../../agents/model-fallback-attempt.js";
+import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
@@ -254,4 +256,63 @@ it("preserves local capacity guidance through provider-looking wrappers without 
   });
   expect(knownReply(provider)?.text).not.toContain("local workers");
   expect(knownReply(provider)).toBeDefined();
+});
+
+const notOffered = "ClawRouter catalog does not offer anthropic/claude-opus-5-5 to this key";
+const fallbackSummary = (
+  first: FallbackAttempt,
+  last: FallbackAttempt = {
+    provider: "clawrouter",
+    model: "anthropic/claude-opus-5-5",
+    reason: "model_not_found",
+    error: notOffered,
+  },
+) => {
+  try {
+    throwFallbackFailureSummary({
+      attempts: [first, last],
+      candidates: [first, last],
+      lastError: new FailoverError(last.error, { ...last, reason: last.reason ?? "unknown" }),
+      label: "models",
+      formatAttempt: ({ provider, model, error, reason }) =>
+        `${provider}/${model}: ${error} (${reason})`,
+    });
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected a fallback summary");
+};
+const modelNotFound = expect.stringContaining("This model was not found");
+
+it.each([
+  ["rate limit", { reason: "rate_limit", error: "429 Rate limit reached for gpt-5.4-mini" }],
+  [
+    "Daybreak refusal",
+    {
+      reason: "format",
+      code: "OPENAI_ACCESS_PROGRAM_UNAVAILABLE",
+      error:
+        "This Daybreak program is not advertised for the current account, model, and runtime. Turn Daybreak off for this chat or refresh account capabilities.",
+    },
+  ],
+  [
+    "transcript race",
+    { reason: "unknown", error: "SQLite transcript changed while preparing rewrite for s-1" },
+  ],
+] as const)("a fallback chain after a %s shows the requested route's card", (_name, leg) => {
+  const route = { provider: "openai", model: "gpt-5.4-mini", ...leg };
+  const alone = knownReply(new FailoverError(route.error, route))?.text;
+  expect(alone).not.toEqual(modelNotFound);
+  expect(knownReply(fallbackSummary(route))?.text).toBe(alone);
+});
+
+it("keeps the model-not-found card when the requested model is missing too", () => {
+  const err = fallbackSummary({
+    provider: "openai",
+    model: "gpt-retired",
+    reason: "model_not_found",
+    error: "The model `gpt-retired` does not exist",
+    status: 404,
+  });
+  expect(knownReply(err)?.text).toEqual(modelNotFound);
 });
