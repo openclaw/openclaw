@@ -143,6 +143,7 @@ function serviceAccountMismatch(account = "openclaw") {
       "gateway",
     ],
     workingDirectory: "/srv/openclaw",
+    withRuntimeFilesystem: (_options, probe) => probe(),
     readEnvironment: async () => ({
       NODE_OPTIONS: "--require=./loader.cjs",
       LD_LIBRARY_PATH: "/srv/lib",
@@ -432,6 +433,18 @@ it.each(["LD_LIBRARY_PATH", "LD_PRELOAD", "PAMName"])(
     expect(native.restart).not.toHaveBeenCalled();
   },
 );
+
+it("keeps the package and service when the running unit's filesystem cannot be established", async () => {
+  const refused = serviceAccountMismatch();
+  refused.mismatch.withRuntimeFilesystem = async () => {
+    throw new Error("Cannot verify the service's filesystem view.");
+  };
+  native.command.mockRejectedValue(refused);
+  await expect(updateCommand({ yes: true })).rejects.toThrow("filesystem view");
+  expect(native.probe).not.toHaveBeenCalled();
+  expect(native.install).not.toHaveBeenCalled();
+  expect(native.restart).not.toHaveBeenCalled();
+});
 
 it("refuses a future-major service runtime with affected SQLite before replacement or restart", async () => {
   const nightly = "27.0.0-nightly2026091922ab7d77f1";

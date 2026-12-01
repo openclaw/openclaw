@@ -14,16 +14,17 @@ import { readSystemdAccountHome } from "./systemd-state-identity.js";
 /** util-linux installs runuser in one of these root-owned locations; PATH is never consulted. */
 const RUNUSER_PATHS = ["/usr/sbin/runuser", "/sbin/runuser"] as const;
 
+export async function isRootOwnedSystemExecutable(candidate: string): Promise<boolean> {
+  const info = await fs.stat(candidate).catch(() => null);
+  return Boolean(
+    info?.isFile() && info.uid === 0 && (info.mode & 0o022) === 0 && (info.mode & 0o100) !== 0,
+  );
+}
+
 /** A runuser executable that only root can replace, or nothing when this host has none. */
 export async function findRootOwnedRunuser(): Promise<string | undefined> {
   for (const candidate of RUNUSER_PATHS) {
-    const info = await fs.stat(candidate).catch(() => null);
-    if (
-      info?.isFile() &&
-      info.uid === 0 &&
-      (info.mode & 0o022) === 0 &&
-      (info.mode & 0o100) !== 0
-    ) {
+    if (await isRootOwnedSystemExecutable(candidate)) {
       return candidate;
     }
   }
@@ -43,22 +44,13 @@ export const SYSTEMD_RUNTIME_ENV_KEYS = [
 
 export class UnverifiedSystemdRuntimeEnvironmentError extends Error {}
 
-/** Reconstruct the runtime's inputs without running the service or its PAM stack as root. */
-export async function readSystemdServiceRuntimeEnvironment(params: {
-  destination: string;
-  unitPath: string;
-  user: string;
-  passed: string[];
-  unset: string[];
-  inlineEnvironment: Record<string, string>;
-  fileSpecs: SystemdEnvironmentFileSpec[];
-  timeoutMs: number;
-}): Promise<Record<string, string>> {
+const unavailable = () => new Error("Could not inspect systemd's runtime environment.");
+
+export function createSystemdRuntimePropertyReader(destination: string, budgetMs: number) {
   // The reply may contain secrets. Read it only after package identification, through a
   // private bounded pipe, never the CLI/logging path. Decoder and transport errors stay here.
-  const unavailable = () => new Error("Could not inspect systemd's runtime environment.");
-  const deadline = performance.now() + params.timeoutMs;
-  const read = async (path: string, iface: string, properties: Record<string, string>) => {
+  const deadline = performance.now() + budgetMs;
+  return async (path: string, iface: string, properties: Record<string, string>) => {
     const timeoutMs = Math.floor(deadline - performance.now());
     if (timeoutMs <= 0) {
       throw unavailable();
@@ -69,7 +61,7 @@ export async function readSystemdServiceRuntimeEnvironment(params: {
         "--system",
         "--auto-start=no",
         "get-property",
-        params.destination,
+        destination,
         path,
         iface,
         ...Object.keys(properties),
@@ -91,6 +83,20 @@ export async function readSystemdServiceRuntimeEnvironment(params: {
       false,
     );
   };
+}
+
+/** Reconstruct the runtime's inputs without running the service or its PAM stack as root. */
+export async function readSystemdServiceRuntimeEnvironment(params: {
+  destination: string;
+  unitPath: string;
+  user: string;
+  passed: string[];
+  unset: string[];
+  inlineEnvironment: Record<string, string>;
+  fileSpecs: SystemdEnvironmentFileSpec[];
+  timeoutMs: number;
+}): Promise<Record<string, string>> {
+  const read = createSystemdRuntimePropertyReader(params.destination, params.timeoutMs);
   try {
     const service = "org.freedesktop.systemd1.Service";
     const manager = "org.freedesktop.systemd1.Manager";

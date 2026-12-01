@@ -136,6 +136,10 @@ export type SystemdServiceAccountMismatch = {
   serviceUser: string;
   programArguments: string[];
   workingDirectory: string;
+  withRuntimeFilesystem<T>(
+    options: { root: string; account: string; probePath: string; entry: string; timeoutMs: number },
+    probe: (prefix?: string[]) => Promise<T>,
+  ): Promise<T>;
   readEnvironment: (timeoutMs: number) => Promise<Record<string, string | undefined>>;
 };
 

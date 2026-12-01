@@ -37,6 +37,7 @@ import {
   parseSystemdEnvironmentFileSpec,
   type SystemdEnvironmentFileSpec,
 } from "./systemd-environment-files.js";
+import { withSystemdRuntimeFilesystem } from "./systemd-runtime-filesystem.js";
 import { readSystemdServiceRuntimeEnvironment } from "./systemd-service-account-command.js";
 import { assertSystemdServiceAccount } from "./systemd-service-identity.js";
 import {
@@ -290,6 +291,17 @@ async function readSystemdManagerCommand(
               unitPath: sourcePath,
               serviceUser: user,
               programArguments: [execution[0], ...programArguments.slice(1)],
+              withRuntimeFilesystem: (options, probe) =>
+                withSystemdRuntimeFilesystem(
+                  {
+                    ...options,
+                    destination,
+                    unitPath,
+                    launchPid: execution[7],
+                    executable: execution[0],
+                  },
+                  probe,
+                ),
               readEnvironment: (timeoutMs) =>
                 readSystemdServiceRuntimeEnvironment({
                   destination,

@@ -188,33 +188,45 @@ export async function updateSystemServicePackage(
     "",
   ].join("\n");
   const runtime = bun ? "bun" : "node";
-  const probe = await runCommandWithTimeout(
-    serviceAccountArgv({
-      runuser,
-      account,
-      argv: [
-        "/bin/sh",
-        "-s",
-        "--",
-        ...unit.programArguments.slice(0, script),
-        path.join(root, "dist", runtimeProcessEntrypoints.daemonRuntimeProbe.distWorkerPath),
-        runtime,
-      ],
-    }),
+  const probePath = path.join(
+    root,
+    "dist",
+    runtimeProcessEntrypoints.daemonRuntimeProbe.distWorkerPath,
+  );
+  const argv = [
+    "/bin/sh",
+    "-s",
+    "--",
+    ...unit.programArguments.slice(0, script),
+    probePath,
+    runtime,
+  ];
+  const probe = await unit.withRuntimeFilesystem(
     {
-      baseEnv: {},
-      env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
-      cwd: "/",
-      input,
+      root,
+      account,
+      probePath,
+      entry: unit.programArguments[script],
       timeoutMs: Math.min(remaining(), 10_000),
-      killProcessTree: true,
     },
-  ).catch((cause: unknown) => {
-    const code = extractErrorCode(cause);
-    throw new Error(
-      `Service runtime check could not start${code ? ` (${code})` : ""}. ${nextStep}`,
-    );
-  });
+    (prefix) =>
+      runCommandWithTimeout(
+        prefix ? [...prefix, ...argv] : serviceAccountArgv({ runuser, account, argv }),
+        {
+          baseEnv: {},
+          env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
+          cwd: "/",
+          input,
+          timeoutMs: Math.min(remaining(), 10_000),
+          killProcessTree: true,
+        },
+      ).catch((cause: unknown) => {
+        const code = extractErrorCode(cause);
+        throw new Error(
+          `Service runtime check could not start${code ? ` (${code})` : ""}. ${nextStep}`,
+        );
+      }),
+  );
   // Loader output can include unit credentials. Report only probe facts, not child output.
   if (probe.code !== 0) {
     const reason =
