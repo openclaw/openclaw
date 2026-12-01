@@ -227,13 +227,16 @@ function readAcceptedUserReplyExpectation(
 export function shouldDeliverMissingReplyNotice(
   params: Parameters<typeof resolveReplyExpectation>[0] & {
     currentInboundEventKind?: InboundEventKind;
+    oneShotCliRun?: boolean;
   },
 ): boolean {
   if (readAcceptedUserReplyExpectation(params)) {
     return true;
   }
+  const expectation = resolveReplyExpectation(params);
   return (
-    resolveReplyExpectation(params) === "required" &&
+    (expectation === "required" ||
+      (params.oneShotCliRun === true && expectation === "result-required")) &&
     !isSyntheticSourceReplyTurn(params) &&
     params.currentInboundEventKind !== "room_event" &&
     (params.trigger === undefined || params.trigger === "user" || params.trigger === "manual")

@@ -233,6 +233,17 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         return true
     }
 
+    /// The activity fixture's agent takes its time with a refresh, so the plan's working state stays on screen.
+    func refreshProgressCard(
+        sessionKey _: String,
+        agentID _: String?,
+        idempotencyKey _: String) async throws -> OpenClawChatProgressCardRefreshResult
+    {
+        guard ActivityPillsFixture.isEnabled else { throw CancellationError() }
+        try await Task.sleep(for: .seconds(60))
+        throw CancellationError()
+    }
+
     func fetchProgressCard(sessionKey: String, agentID _: String?) async throws -> ProgressCard? {
         if let card = ActivityPillsFixture.progressCard(sessionKey: sessionKey) { return card }
         guard ScreenshotFixtureMode.progressCardEnabled || ScreenshotFixtureMode.progressBarEnabled else { return nil }

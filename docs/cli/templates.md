@@ -393,7 +393,8 @@ Check their scratch and enabled state before retrying; Add does not overwrite
 concurrent edits to make the import succeed.
 
 Native settings under `agent` include `groupChat`, `sandbox`, `tools`,
-`memory`, `heartbeat`, and `humanDelay`. The native `tools.profile` field
+`memory`, `heartbeat`, and `humanDelay`. Omit `agent.tools` to inherit the
+host's tool settings. The native `tools.profile` field
 selects a built-in tool policy; its grants are bounded and frozen when Add
 creates the agent. Host policy still constrains every grant. A Template cannot
 configure a provider, credentials, or named delegate agents.
@@ -417,10 +418,6 @@ Template-managed model selection; users can change the agent's model normally.
 ```yaml
 agent:
   id: incident-triage
-  tools:
-    profile: coding
-    allow: [read, write]
-    fs: { workspaceOnly: true }
   sandbox: { mode: all, workspaceAccess: ro }
   memory: { search: { enabled: false } }
 ```

@@ -12,6 +12,7 @@ import { revealSidebarTarget } from "../test-helpers/control-ui-sidebar-window.t
 import { expectRequestCountStable } from "./chat-flow.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import { replaceGatewayClient } from "./new-session-page.test-support.ts";
+import { withSessionPage } from "./session-management.compact.test-support.ts";
 import {
   actionOpacity,
   actionPointerEvents,
@@ -759,6 +760,42 @@ suite.define(() => {
     }
   });
 
+  it("unpins a conversation moved from Pinned through the group menu", async () => {
+    const key = "agent:main:release-checklist";
+    await withSessionPage(
+      suite,
+      async (page) => {
+        await seedPersonalSessionPins(page, ["agent:main:notes", key]);
+        const gateway = await installMockGateway(page, {
+          sessionKey: key,
+          sessionGroups: ["Planning"],
+          sessions: [
+            sessionRow(key, "Release checklist", 3),
+            sessionRow("agent:main:notes", "Team notes", 2),
+            sessionRow("agent:main:review", "Design review", 1, { category: "Planning" }),
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        const pinned = page.locator('[data-session-section="pinned"]');
+        const planning = page.locator('[data-session-section="category:Planning"]');
+        const label = "Release checklist";
+        await pinned.getByText(label, { exact: true }).click({ button: "right" });
+        await openSessionMenuSubmenu(page, "Move to group");
+        await page.getByRole("menuitemradio", { name: "Planning", exact: true }).click();
+        await expect.poll(() => gateway.getSessionRow(key)).toMatchObject({ category: "Planning" });
+        await page
+          .getByRole("menuitemradio", { name: "Planning", exact: true })
+          .waitFor({ state: "hidden" });
+        await captureUiProof(suite, page, "group-menu-result.png");
+        await expect.poll(() => pinned.getByText(label, { exact: true }).count()).toBe(0);
+        await planning.getByText(label, { exact: true }).waitFor();
+        await pinned.getByText("Team notes", { exact: true }).waitFor();
+      },
+      { viewport: { width: 1280, height: 800 } },
+      "group-menu-move.webm",
+    );
+  });
+
   it("personally pins a session dropped on the Pinned section without changing its group", async () => {
     const context = await suite.browser.newContext({
       locale: "en-US",
@@ -909,12 +946,12 @@ suite.define(() => {
       const namesLocator = page.locator(".sidebar-recent-session__name");
       await expect
         .poll(() => trimmedTextContents(namesLocator))
-        .toContain("clawdbot ⎇ wt-1 · …0357");
+        .toContain("clawdbot · wt-1 · …0357");
 
       // Names and subtitles never show raw node ids or raw agent keys.
       const names = await trimmedTextContents(page.locator(".sidebar-recent-session__name"));
       expect(names).toContain("New session");
-      expect(names).toContain("clawdbot ⎇ wt-1 · …0357");
+      expect(names).toContain("clawdbot · wt-1 · …0357");
       expect(names).toContain("node-mcp-debug-…8b2e");
       const subtitles = await trimmedTextContents(
         page.locator(".sidebar-recent-session__subtitle"),
