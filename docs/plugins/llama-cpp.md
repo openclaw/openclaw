@@ -464,8 +464,8 @@ every level other than off behaves the same. A template that only keeps its own
 non-reasoning. Explicit configured reasoning and compatibility overrides
 remain authoritative, without model-name inference. A configured model row
 without `reasoning` counts as `reasoning: false`, so detection applies only to
-models without a row. Setup in OpenClaw 2026.11.13 saved such rows; set
-`reasoning: true` on the row or remove it.
+models without a row. Setup in OpenClaw 2026.11.13 saved rows with
+`reasoning: false`; set `reasoning: true` on the row or remove it.
 
 When both limits are reported, OpenClaw keeps the model's native capacity in
 `contextWindow` and the effective serving limit in `contextTokens`.
