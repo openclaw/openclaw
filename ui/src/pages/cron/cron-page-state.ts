@@ -359,10 +359,16 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     presentation.retire();
     routeSearch = search;
+    const routeData = cronRoute.resolveCronRouteData(search);
+    const job = cron.cronEditingJob;
+    if (job && routeData.jobId === job.id) {
+      // Changing the tab or linked run of the admitted job doesn't replace its definition or draft.
+      selectJob(job, routeData.settings ? cron.cronRunsRunId : routeData.runId, routeData.settings);
+      return;
+    }
     cron.cronError = null;
     cron.cronNotice = null;
-    const routeData = cronRoute.resolveCronRouteData(search);
-    if (routeData.jobId && routeData.jobId !== cron.cronEditingJob?.id) {
+    if (routeData.jobId) {
       // The previous automation's editor and actions don't belong to the new link.
       resetEditor(false);
       selectCronRunsForJob(cron, null);
@@ -666,7 +672,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
           connectionScope &&
           gateway.isCurrent(connectionScope)
         ) {
-          showDetailTab("history");
+          cronRoute.closeJobSettings(context(), cronState);
         }
         return;
       }
@@ -683,16 +689,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     void presentation.mutate(view, pending);
   }
 
-  function showDetailTab(tab: CronDetailTab) {
-    setDetailTab(tab);
-    onSettled(() => {
-      ensureEditorSources();
-      void presentation.runTask(loadCronRuns);
-    });
-  }
-
   const actions = {
-    onDetailTabChange: showDetailTab,
+    onOpenJobSettings: (job: CronJob) =>
+      context().navigate("cron", { search: `?job=${encodeURIComponent(job.id)}&tab=settings` }),
     /** Leaving the form discards its unsaved edits and returns to the prompt and history. */
     onCancelEdit: () => {
       if (cron.cronEditingJob && canManageJob(cron.cronEditingJob)) {
@@ -700,7 +699,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         deliveryDirectory.reconcileRoute(cron, gateway.capture(), deliveryDirectory.generation);
         publishCronState();
       }
-      showDetailTab("history");
+      cronRoute.closeJobSettings(context(), cron);
     },
     onFormChange: patchForm,
     onRefresh: () => {
@@ -708,7 +707,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return refreshCron({ refresh: true });
     },
     onSubmit: submitForm,
-    onSelectJob: selectJob,
     onOpenCreate: openCreate,
     onClosePanel: closePanel,
     onClone: cloneJob,
@@ -721,14 +719,19 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onLoadMoreRuns: () =>
       void presentation.runTask((cronState) => loadCronRuns(cronState, { append: true })),
     onRetryRuns: () => void presentation.runTask(retryCronRuns),
-    onRunsFiltersChange: (patch: Parameters<typeof updateCronRunsFilter>[1]) =>
+    onRunsFiltersChange: (patch: Parameters<typeof updateCronRunsFilter>[1]) => {
+      if (patch.cronRunsRunId !== undefined && cron.cronEditingJob) {
+        // Review run and Show all activity change which history entry Edit must return to.
+        context().replace("cron", {
+          search: cronRoute.cronJobHistorySearch(cron.cronEditingJob.id, patch.cronRunsRunId),
+        });
+        return;
+      }
       void presentation.runTask(async (cronState) => {
         updateCronRunsFilter(cronState, patch);
-        if (patch.cronRunsRunId !== undefined && cronState.cronEditingJob) {
-          routeSelection.select(cronState.cronEditingJob.id, patch.cronRunsRunId);
-        }
         await loadCronRuns(cronState);
-      }),
+      });
+    },
   };
   return {
     context,
@@ -752,6 +755,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     revision: projection.revision,
     publish,
     setRouteSearch,
+    selectJob,
     registerRun(this: void, element: HTMLElement, entry: () => CronRunLogEntry) {
       runRows.set(element, entry);
       afterRender();
