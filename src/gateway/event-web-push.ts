@@ -21,6 +21,7 @@ import { resolveControlUiWebPushUrl } from "./control-ui-shared.js";
 import {
   canNotificationRecipientReceive,
   currentNotificationRecipientProfileId,
+  readNotificationAgentName,
   resolveNotificationPath,
   type NotificationAuthoritySnapshot,
 } from "./notification-authority.js";
@@ -108,16 +109,13 @@ export function createWebPushNotificationDestination(
             // Only an unambiguous session can be matched against one device's viewer declarations.
             const viewedSessionKey = sessionKeys.length === 1 ? sessionKeys[0] : undefined;
             const agentIcon = currentWebPushAgentIcon(cfg, preparedIcon);
+            const agentName = readNotificationAgentName(intent, cfg);
             let sessionLabel: { value: string | undefined } | undefined;
-            const groups = new Map<
-              string,
-              {
-                title: string;
-                body: string;
-                icon?: string;
-                subscriptions: BoundWebPushSubscription[];
-              }
-            >();
+            const recipients: Array<{
+              preferences: (typeof targets)[number]["preferences"];
+              sessionLabel?: string;
+              subscription: BoundWebPushSubscription;
+            }> = [];
             for (const target of targets) {
               if (recipient && target.userProfileId !== recipientProfileId) {
                 continue;
@@ -152,30 +150,54 @@ export function createWebPushNotificationDestination(
                   ),
                 };
               }
-              const copy = renderNotificationCopy(
-                intent,
-                preferences.detailLevel,
-                sessionLabel?.value,
-              );
-              const prefix = preferences.label ? `${preferences.label} · ` : "";
-              const title = `${prefix}${copy.title}`;
-              const body = copy.body;
-              const icon = preferences.detailLevel === "private" ? undefined : agentIcon;
-              const key = JSON.stringify({ title, body, icon });
-              const group = groups.get(key) ?? { title, body, icon, subscriptions: [] };
-              group.subscriptions.push(target.subscription);
-              groups.set(key, group);
-            }
-            // The recipient owner fences dismissal, expiry, session replacement and Gateway
-            // teardown after preparation. No awaited work may separate it from the send.
-            if (recipient && !recipient.isCurrent()) {
-              return undefined;
+              recipients.push({
+                preferences,
+                sessionLabel: sessionLabel?.value,
+                subscription: target.subscription,
+              });
             }
             const topic = createHash("sha256").update(intent.tag).digest("base64url").slice(0, 32);
             return {
-              start: () => {
+              // Starts inside the authority leases and releases them at its first await.
+              start: async () => {
+                // The one bounded summary, only when a detailed recipient passed the recheck.
+                const summary = recipients.some(
+                  ({ preferences }) => preferences.detailLevel === "detailed",
+                )
+                  ? await intent.readSummary?.()
+                  : undefined;
+                // The recipient owner fences dismissal, expiry, session replacement and Gateway
+                // teardown after preparation. No awaited work may separate it from the send.
+                if (recipient && !recipient.isCurrent()) {
+                  return [];
+                }
+                const groups = new Map<
+                  string,
+                  {
+                    title: string;
+                    body: string;
+                    icon?: string;
+                    subscriptions: BoundWebPushSubscription[];
+                  }
+                >();
+                for (const { preferences, sessionLabel: label, subscription } of recipients) {
+                  const copy = renderNotificationCopy(
+                    intent,
+                    preferences.detailLevel,
+                    { sessionLabel: label, agentName },
+                    summary,
+                  );
+                  const prefix = preferences.label ? `${preferences.label} · ` : "";
+                  const title = `${prefix}${copy.title}`;
+                  const body = copy.body;
+                  const icon = preferences.detailLevel === "private" ? undefined : agentIcon;
+                  const key = JSON.stringify({ title, body, icon });
+                  const group = groups.get(key) ?? { title, body, icon, subscriptions: [] };
+                  group.subscriptions.push(subscription);
+                  groups.set(key, group);
+                }
                 stage = "delivery";
-                return Promise.all(
+                return await Promise.all(
                   [...groups.values()].map((group) =>
                     sender({
                       subscriptions: group.subscriptions,

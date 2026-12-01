@@ -39,6 +39,7 @@ import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import {
   canNotificationRecipientReceive,
   currentNotificationRecipientProfileId,
+  readNotificationAgentName,
   resolveNotificationPath,
   withNotificationSessionFacts,
   type NotificationAuthoritySnapshot,
@@ -46,9 +47,11 @@ import {
 import type { NotificationDestination } from "./notification-delivery.js";
 import {
   approvalNotificationIntent,
+  approvalRequestDetail,
   renderNotificationCopy,
   type NotificationIntent,
 } from "./notification-intent.js";
+import { buildNotificationChatPayload } from "./notification-presentation.js";
 import { ADMIN_SCOPE } from "./operator-scopes.js";
 import {
   canAccessApprovalSession,
@@ -157,11 +160,6 @@ function isApprovalAlreadyForwarded(params: {
   );
 }
 
-/** One chat message: title, body, and a Control UI link when the Gateway has a public origin. */
-function formatChannelNotificationText(copy: { title: string; body: string }, url?: string) {
-  return [copy.title, copy.body, url].filter(Boolean).join("\n");
-}
-
 export function createChannelNotificationDestination(params: {
   getRuntimeConfig: () => OpenClawConfig;
   /** Suppresses a person who is currently viewing the session in the Control UI. */
@@ -268,7 +266,7 @@ export function createChannelNotificationDestination(params: {
       return 0;
     }
     const { sendDurableMessageBatchCore } = await import("../channels/message/runtime.js");
-    const sends = await withNotificationSessionFacts(
+    const prepared = await withNotificationSessionFacts(
       { getRuntimeConfig, sessionKeys: intent.sessionKeys, agentId: intent.agentId },
       async (facts) => {
         const catalog = await prepareUserProfileCatalog();
@@ -278,18 +276,18 @@ export function createChannelNotificationDestination(params: {
           const snapshot = { cfg, sessions: facts.read(cfg) };
           const path = resolveNotificationPath(intent, cfg);
           if (path === undefined) {
-            return [];
+            return undefined;
           }
           const url = resolveControlUiAbsoluteUrl(cfg, path);
           const recipientProfileId = currentNotificationRecipientProfileId(intent, catalog);
           if (intent.recipient && !recipientProfileId) {
-            return [];
+            return undefined;
           }
           const origin = sessionOrigin(intent, snapshot);
           const viewedSessionKey =
             intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
           let sessionLabel: { value: string | undefined } | undefined;
-          const messages: Array<ChannelNotificationCandidate & { text: string }> = [];
+          const messages: Array<ChannelNotificationCandidate & { sessionLabel?: string }> = [];
           for (const candidate of candidates) {
             let profile: ReturnType<typeof catalog.readCurrentIdentity>;
             try {
@@ -332,36 +330,53 @@ export function createChannelNotificationDestination(params: {
                 ),
               };
             }
-            const copy = renderNotificationCopy(intent, candidate.detailLevel, sessionLabel?.value);
-            messages.push({ ...candidate, text: formatChannelNotificationText(copy, url) });
+            messages.push({ ...candidate, sessionLabel: sessionLabel?.value });
           }
-          // Dismissal, expiry and resolution fences: no awaited work separates them from the sends.
-          if (
-            (intent.recipient && !intent.recipient.isCurrent()) ||
-            (approval && !approval.isCurrent())
-          ) {
-            return [];
-          }
-          return messages.map((message) => ({
-            message,
-            result: sendDurableMessageBatchCore({
-              cfg,
-              channel: message.identity.channelId,
-              to: message.target.to,
-              accountId: message.identity.accountId,
-              ...(message.target.threadId !== undefined
-                ? { threadId: message.target.threadId }
-                : {}),
-              payloads: [{ text: message.text }],
-              // Live only: recovery would replay without this destination's link and access checks.
-              skipQueue: true,
-            }),
-          }));
+          return { cfg, url, messages };
         } finally {
           catalog.release();
         }
       },
     );
+    if (!prepared || prepared.messages.length === 0) {
+      return 0;
+    }
+    const { cfg, url, messages } = prepared;
+    const agentName = readNotificationAgentName(intent, cfg);
+    // Facts are released: the one bounded summary never holds session leases.
+    const summary = messages.some((message) => message.detailLevel === "detailed")
+      ? await intent.readSummary?.()
+      : undefined;
+    // Dismissal, expiry and resolution fences: no awaited work separates them from the sends.
+    if (
+      (intent.recipient && !intent.recipient.isCurrent()) ||
+      (approval && !approval.isCurrent())
+    ) {
+      return 0;
+    }
+    const sends = messages.map((message) => ({
+      message,
+      result: sendDurableMessageBatchCore({
+        cfg,
+        channel: message.identity.channelId,
+        to: message.target.to,
+        accountId: message.identity.accountId,
+        ...(message.target.threadId !== undefined ? { threadId: message.target.threadId } : {}),
+        payloads: [
+          buildNotificationChatPayload({
+            copy: renderNotificationCopy(
+              intent,
+              message.detailLevel,
+              { sessionLabel: message.sessionLabel, agentName },
+              summary,
+            ),
+            ...(url ? { url } : {}),
+          }),
+        ],
+        // Live only: recovery would replay without this destination's link and access checks.
+        skipQueue: true,
+      }),
+    }));
     let sent = 0;
     for (const { message, result } of sends) {
       // A resolved target can still refuse: a Telegram user who never started the bot, or a
@@ -402,9 +417,11 @@ export function createChannelNotificationDestination(params: {
       const agentId = normalizeOptionalString(source?.agentId);
       const sessionKey = normalizeOptionalString(source?.sessionKey);
       const originChannel = normalizeOptionalString(source?.turnSourceChannel);
+      const detail = approvalRequestDetail(record.request, { fenceCommand: true });
       const intent = approvalNotificationIntent({
         approvalId: record.id,
         terminal: false,
+        ...(detail ? { detail } : {}),
         ...(agentId ? { agentId } : {}),
         ...(sessionKey ? { sessionKey } : {}),
         // A person has no device or connection, so the device-bound requester rules cannot

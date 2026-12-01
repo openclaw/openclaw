@@ -9,6 +9,7 @@ import { createChannelNotificationDestination } from "./channel-notification-des
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
+import { createNotificationSummarizer } from "./notification-summary.js";
 import { createPresenceRecipientProjection } from "./presence-projection.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import {
@@ -93,21 +94,24 @@ export function createGatewayConnectionState(params: {
   let sessionViewers: SessionViewerPresenceDeclarations | undefined;
   const isSessionViewedByProfile = (profileId: string, sessionKey: string) =>
     sessionViewers?.isViewedByProfile(profileId, sessionKey) === true;
-  const notifications = createNotificationDelivery([
-    createChannelNotificationDestination({
-      getRuntimeConfig: loadRuntimeConfig,
-      isViewedByProfile: isSessionViewedByProfile,
-      getSessionRowProjection: () => sessionRowProjection,
-    }),
-    createWebPushNotificationDestination(
-      loadRuntimeConfig,
-      {
-        isViewedOnDevice: (deviceId, sessionKey) =>
-          sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
-      },
-      () => sessionRowProjection,
-    ),
-  ]);
+  const notifications = createNotificationDelivery(
+    [
+      createChannelNotificationDestination({
+        getRuntimeConfig: loadRuntimeConfig,
+        isViewedByProfile: isSessionViewedByProfile,
+        getSessionRowProjection: () => sessionRowProjection,
+      }),
+      createWebPushNotificationDestination(
+        loadRuntimeConfig,
+        {
+          isViewedOnDevice: (deviceId, sessionKey) =>
+            sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
+        },
+        () => sessionRowProjection,
+      ),
+    ],
+    createNotificationSummarizer({ getRuntimeConfig: loadRuntimeConfig }),
+  );
   const gatewayBroadcaster = createGatewayBroadcaster({
     clients,
     preparePresenceProjection: (presence) =>
