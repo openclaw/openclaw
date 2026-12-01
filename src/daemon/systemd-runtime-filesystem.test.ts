@@ -63,7 +63,7 @@ it.each([false, true])(
     const profile = await readSystemdNextLaunchProfile({ ...unit, verifyNoopPreStart }, read);
     expect(profile.kind).toBe(priv ? "private-tmp" : "shared");
     expect(verifyNoopPreStart).toHaveBeenCalledOnce();
-    expect(read.mock.calls.flatMap(([, , fields]) => Object.keys(fields))).not.toContain("MainPID");
+    expect(read.mock.calls.flatMap((call) => Object.keys(call[2]))).not.toContain("MainPID");
     await expect(
       readSystemdNextLaunchProfile({ ...unit, verifyNoopPreStart: async () => false }, read),
     ).rejects.toThrow("next-start");

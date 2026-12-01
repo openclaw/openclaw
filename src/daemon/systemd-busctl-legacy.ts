@@ -56,7 +56,9 @@ export function decodeLegacyBusctlOutput(
   return lines.map((line, index) => {
     const signature = signatures[index];
     if (!methodReply && signature?.startsWith("=")) {
-      if (line !== signature.slice(1)) return invalid();
+      if (line !== signature.slice(1)) {
+        return invalid();
+      }
       consume();
       return true;
     }

@@ -14,20 +14,31 @@ export function preStartLoader(
   const values: Record<string, string> = Object.create(null);
   for (const assignment of manager) {
     const eq = assignment.indexOf("=");
-    if (eq < 1) return null;
+    if (eq < 1) {
+      return null;
+    }
     const key = assignment.slice(0, eq);
-    if (control(key)) values[key] = assignment.slice(eq + 1);
+    if (control(key)) {
+      values[key] = assignment.slice(eq + 1);
+    }
   }
   // The executor's getenv is not Manager.Environment. A value-qualified unset
   // cannot prove removal when only PassEnvironment could have furnished the value.
-  if (passed.some((k) => control(k) && !Object.hasOwn(unitAndFiles, k) && !unset.includes(k)))
+  if (passed.some((k) => control(k) && !Object.hasOwn(unitAndFiles, k) && !unset.includes(k))) {
     throw new Error("Cannot establish inherited service loader controls.");
-  for (const [k, v] of Object.entries(unitAndFiles)) if (control(k)) values[k] = v;
+  }
+  for (const [k, v] of Object.entries(unitAndFiles)) {
+    if (control(k)) {
+      values[k] = v;
+    }
+  }
   applySystemdUnsetEnvironment(values, unset);
   if (Object.keys(values).some((k) => k !== "LD_LIBRARY_PATH" && k !== "LD_PRELOAD")) {
     throw new Error("Cannot reproduce the configured loader controls.");
   }
-  if (Object.hasOwn(values, "LD_PRELOAD")) return null;
+  if (Object.hasOwn(values, "LD_PRELOAD")) {
+    return null;
+  }
   const directory = values.LD_LIBRARY_PATH;
   return directory === undefined
     ? {}
@@ -123,14 +134,18 @@ export async function verifyNoopPreCommand(params: {
   droppedPrefix: string[];
   timeoutMs: number;
 }): Promise<boolean> {
-  if (!params.loader || !params.droppedPrefix.length) return false;
+  if (!params.loader || !params.droppedPrefix.length) {
+    return false;
+  }
   try {
     // Even a clean privileged setpriv executable consults the global preload file.
     try {
       await lstat("/etc/ld.so.preload");
       return false;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false;
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+        return false;
+      }
     }
     const result = await runCommandBuffered(
       [...params.droppedPrefix, "/usr/bin/python3", "-IBS", "-c", checkNoop],

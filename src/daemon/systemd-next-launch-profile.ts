@@ -66,7 +66,7 @@ type Identity = { uid: string; gid: string; name: string; groupName: string };
 type Profile = Identity &
   (
     | { kind: "shared" }
-    | { kind: "private-tmp"; unitName: string; bindLogSockets: boolean }
+    | { kind: "private-tmp"; unitName: string; bindLogSockets: boolean; version: number }
     | {
         kind: "verified-live";
         pid: number;
@@ -88,7 +88,9 @@ export async function readSystemdNextLaunchProfile(
   let requiresLive = false;
   try {
     const version = await readSystemdRuntimeManagerVersion(read);
-    if (version < 252 || version > 259) throw unavailable();
+    if (version < 252 || version > 259) {
+      throw unavailable();
+    }
     const [unitName] = await read(params.unitPath, "org.freedesktop.systemd1.Unit", {
       Id: "s",
       Transient: "=b false",
@@ -102,8 +104,9 @@ export async function readSystemdNextLaunchProfile(
       typeof unitName !== "string" ||
       unitName.length > 255 ||
       !/^[A-Za-z0-9][A-Za-z0-9_.@-]*[.]service$/u.test(unitName)
-    )
+    ) {
       throw unavailable();
+    }
     const [user, priv, binds, start, pre, propagation, input, output, error, bindLogs] = await read(
       params.unitPath,
       SERVICE,
@@ -138,8 +141,9 @@ export async function readSystemdNextLaunchProfile(
       start.length !== 1 ||
       !Array.isArray(pre) ||
       pre.length > 1
-    )
+    ) {
       throw unavailable();
+    }
     const direct = (
       row: unknown,
       executable: string,
@@ -150,8 +154,9 @@ export async function readSystemdNextLaunchProfile(
         row.length !== 10 ||
         row[0] !== executable ||
         !path.isAbsolute(executable)
-      )
+      ) {
         return false;
+      }
       const args: unknown = row[1];
       const flags: unknown = row[2];
       return (
@@ -171,15 +176,16 @@ export async function readSystemdNextLaunchProfile(
       !user ||
       !params.account ||
       params.account.startsWith("-")
-    )
+    ) {
       throw unavailable();
+    }
     const passwd = await execFileUtf8("/usr/bin/getent", ["--", "passwd", params.account], {
       timeout: 1000,
     });
     const fields = passwd.stdout.trimEnd().split(":");
     const [name, , uid, gid] = fields;
     const positiveId = (s: string | undefined): s is string =>
-      !!s && /^[1-9][0-9]{0,9}$/u.test(s) && Number(s) < 0xffffffff;
+      s !== undefined && /^[1-9][0-9]{0,9}$/u.test(s) && Number(s) < 0xffffffff;
     if (
       passwd.code !== 0 ||
       passwd.termination !== "exit" ||
@@ -189,8 +195,9 @@ export async function readSystemdNextLaunchProfile(
       !positiveId(uid) ||
       !positiveId(gid) ||
       (user !== name && user !== uid)
-    )
+    ) {
       throw unavailable();
+    }
     const groups = await execFileUtf8("/usr/bin/id", ["-G", "--", name], { timeout: 1000 });
     if (
       groups.code !== 0 ||
@@ -199,20 +206,33 @@ export async function readSystemdNextLaunchProfile(
         .trim()
         .split(/\s+/u)
         .every((id) => id === gid)
-    )
+    ) {
       throw unavailable();
+    }
     const group = await execFileUtf8("/usr/bin/id", ["-gn", "--", name], { timeout: 1000 });
     const groupName = group.stdout.trim();
-    if (group.code !== 0 || !/^[a-zA-Z_][a-zA-Z0-9_.-]*[$]?$/u.test(groupName)) throw unavailable();
-    const record = await execFileUtf8("/usr/bin/getent", ["group", groupName], { timeout: 1000 });
-    if (record.code !== 0 || record.stdout.split(":")[2] !== gid) throw unavailable();
-    const identity = { name, uid, gid, groupName };
-    if (pre.length && (!params.verifyNoopPreStart || !(await params.verifyNoopPreStart(identity))))
+    if (group.code !== 0 || !/^[a-zA-Z_][a-zA-Z0-9_.-]*[$]?$/u.test(groupName)) {
       throw unavailable();
+    }
+    const record = await execFileUtf8("/usr/bin/getent", ["group", groupName], { timeout: 1000 });
+    if (record.code !== 0 || record.stdout.split(":")[2] !== gid) {
+      throw unavailable();
+    }
+    const identity = { name, uid, gid, groupName };
+    if (
+      pre.length &&
+      (!params.verifyNoopPreStart || !(await params.verifyNoopPreStart(identity)))
+    ) {
+      throw unavailable();
+    }
     const bindLogSockets = version >= 257 && bindLogs === true;
     if (!binds.length) {
-      if (privateTmp) return { ...identity, kind: "private-tmp", unitName, bindLogSockets };
-      if (bindLogSockets) throw unavailable();
+      if (privateTmp) {
+        return { ...identity, kind: "private-tmp", unitName, bindLogSockets, version };
+      }
+      if (bindLogSockets) {
+        throw unavailable();
+      }
       return { ...identity, kind: "shared" };
     }
     requiresLive = true;
@@ -226,15 +246,17 @@ export async function readSystemdNextLaunchProfile(
       binding[1] !== params.executable ||
       binding[2] !== false ||
       (binding[3] !== 0 && binding[3] !== 16384)
-    )
+    ) {
       throw liveUnavailable();
+    }
     const actual = command[7];
     if (
       typeof actual !== "number" ||
       !Number.isSafeInteger(actual) ||
       (actual === 0 && version < 256)
-    )
+    ) {
       throw liveUnavailable();
+    }
     const [pid, cgroup, assigned, handoff] = await read(params.unitPath, SERVICE, {
       MainPID: "u",
       ControlGroup: "s",
@@ -249,8 +271,9 @@ export async function readSystemdNextLaunchProfile(
       (actual === 0
         ? assigned !== pid || typeof handoff !== "number" || !(handoff > 0)
         : actual !== pid)
-    )
+    ) {
       throw liveUnavailable();
+    }
     // The positive manager witness authorizes the existing pinned proc/root/mount/source/image checks, not the probe by itself.
     return { ...identity, kind: "verified-live", pid, cgroup, source: binding[0] };
   } catch {

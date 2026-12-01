@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { tempWorkspace } from "@openclaw/fs-safe/temp";
+import { extractErrorCode } from "../infra/errors.js";
+import { runCommandBuffered } from "../process/exec.js";
 import { isRootOwnedSystemExecutable } from "./systemd-service-account-command.js";
 
 // Only fixed host executables and manager-owned mountpoints are used before setpriv.
@@ -11,23 +13,25 @@ const setup = [
   'mount_at --bind "$1" /tmp',
   'mount_at --bind "$2" /var/tmp',
   "if [ -d /run/credentials ]; then readonly_at /run/systemd/inaccessible/dir /run/credentials ,nodev,nosuid,noexec; fi",
-  'readonly_at "$3" /run/systemd/incoming ""',
+  'if [ -n "$3" ]; then readonly_at "$3" /run/systemd/incoming ""; fi',
   'if [ "$4" = yes ]; then for p in /run/systemd/journal/socket /run/systemd/journal/stdout /run/systemd/journal/dev-log; do if [ -S "$p" ]; then readonly_at "$p" "$p" ,nodev,nosuid,noexec; fi; done; fi',
   'shift 4; exec "$@"',
 ].join("\n");
 
 export async function makeSystemdPrivateTmpPrefix(
   lifetime: AsyncDisposableStack,
-  unitName: string,
-  bindLogs: boolean,
+  profile: { unitName: string; bindLogSockets: boolean; version: number },
+  droppedPrefix: string[],
+  timeoutMs: number,
 ): Promise<string[]> {
   const unavailable = () =>
     new Error("Cannot reproduce the system manager's private temporary directories.");
-  const prop = path.join("/run/systemd/propagate", unitName);
+  const manager = await fs.readFile("/proc/1/status", "utf8");
+  let prop = path.join("/run/systemd/propagate", profile.unitName);
   // systemd creates the per-unit propagation source after unshare succeeds. Never use
   // a live service PID (even if the last start used different settings). This narrow
   // mode needs mount-capable PID 1, ordinary backing and no custom filesystem labels.
-  const caps = /^CapEff:\s+([a-f\d]+)$/imu.exec(await fs.readFile("/proc/1/status", "utf8"))?.[1];
+  const caps = /^CapEff:\s+([a-f\d]+)$/imu.exec(manager)?.[1];
   if (
     !caps ||
     !(BigInt("0x" + caps) & (1n << 21n)) ||
@@ -36,26 +40,58 @@ export async function makeSystemdPrivateTmpPrefix(
       .some((line) => line.split(" - ")[0]?.includes(" unbindable")) ||
     (await fs.access("/sys/fs/selinux/enforce").then(
       () => true,
-      (e: NodeJS.ErrnoException) => e.code !== "ENOENT",
+      (e: unknown) => extractErrorCode(e) !== "ENOENT",
     ))
-  )
+  ) {
     throw unavailable();
-  for (const file of ["/usr/bin/unshare", "/usr/bin/mount", "/bin/sh"])
-    if (!(await isRootOwnedSystemExecutable(file))) throw unavailable();
+  }
+  for (const file of ["/usr/bin/unshare", "/usr/bin/mount", "/bin/sh"]) {
+    if (!(await isRootOwnedSystemExecutable(file))) {
+      throw unavailable();
+    }
+  }
+  // v259 exec-invoke.c selects the fd-based mount API using mount_new_api_supported().
+  // On that path systemd neither creates a propagation source nor overlays incoming.
+  // Exercise its null-argument syscall as the service UID; don't infer support from
+  // absent directories or borrow a previous process's namespace.
+  if (profile.version >= 259) {
+    const status = await fs.readFile("/proc/self/status", "utf8");
+    if (
+      ![manager, status].every((text) => /^Seccomp:\s+0$/mu.test(text)) ||
+      (await fs.readFile("/proc/1/attr/current", "utf8")).trim() !== "unconfined"
+    ) {
+      throw unavailable();
+    }
+    const check =
+      "import ctypes, errno, sys; c=ctypes.CDLL(None,use_errno=True); r=c.mount_setattr(-9,None,0,None,0); e=ctypes.get_errno(); sys.exit(0 if r==-1 and e in (errno.EPERM,errno.EBADF,errno.EINVAL,errno.EFAULT) else 2 if r==-1 and e in (errno.ENOSYS,errno.EOPNOTSUPP) else 1)";
+    const result = await runCommandBuffered(
+      [...droppedPrefix, "/usr/bin/python3", "-IBS", "-c", check],
+      { baseEnv: {}, cwd: "/", timeoutMs, discardOutput: { stdout: true, stderr: true } },
+    );
+    if (result.termination !== "exit" || result.error || (result.code !== 0 && result.code !== 2)) {
+      throw unavailable();
+    }
+    if (result.code === 0) {
+      prop = "";
+    }
+  }
   for (const dir of [
     "/run",
     "/run/systemd",
-    "/run/systemd/propagate",
-    prop,
-    "/run/systemd/incoming",
+    ...(prop ? ["/run/systemd/propagate", prop, "/run/systemd/incoming"] : []),
   ]) {
     const s = await fs.lstat(dir);
-    if (!s.isDirectory() || s.uid !== 0 || s.mode & 0o022 || (await fs.realpath(dir)) !== dir)
+    if (!s.isDirectory() || s.uid !== 0 || s.mode & 0o022 || (await fs.realpath(dir)) !== dir) {
       throw unavailable();
+    }
   }
-  if ((await fs.stat(prop)).mode & 0o077 || (await fs.readdir(prop)).length) throw unavailable();
-  const creds = await fs.lstat("/run/credentials").catch((e: NodeJS.ErrnoException) => {
-    if (e.code !== "ENOENT") throw e;
+  if (prop && ((await fs.stat(prop)).mode & 0o077 || (await fs.readdir(prop)).length)) {
+    throw unavailable();
+  }
+  const creds = await fs.lstat("/run/credentials").catch((e: unknown) => {
+    if (extractErrorCode(e) !== "ENOENT") {
+      throw e;
+    }
     return null;
   });
   if (creds) {
@@ -66,8 +102,9 @@ export async function makeSystemdPrivateTmpPrefix(
       !mask.isDirectory() ||
       mask.uid !== 0 ||
       mask.mode & 0o777
-    )
+    ) {
       throw unavailable();
+    }
   }
   const dirs: string[] = [];
   for (const base of ["/tmp", "/var/tmp"]) {
@@ -77,8 +114,9 @@ export async function makeSystemdPrivateTmpPrefix(
       !s.isDirectory() ||
       s.uid !== 0 ||
       (s.mode & 0o1777) !== 0o1777
-    )
+    ) {
       throw unavailable();
+    }
     const outer = await fs.mkdtemp(path.join(base, ".openclaw-runtime-"));
     lifetime.defer(() => fs.rmdir(outer));
     const owned = await tempWorkspace({
@@ -88,7 +126,9 @@ export async function makeSystemdPrivateTmpPrefix(
     });
     lifetime.defer(async () => {
       const result = await owned.cleanup();
-      if (result !== "removed" && result !== "missing") throw unavailable();
+      if (result !== "removed" && result !== "missing") {
+        throw unavailable();
+      }
     });
     const inner = owned.path("tmp");
     await fs.mkdir(inner);
@@ -107,6 +147,6 @@ export async function makeSystemdPrivateTmpPrefix(
     "openclaw-runtime",
     ...dirs,
     prop,
-    bindLogs ? "yes" : "no",
+    profile.bindLogSockets ? "yes" : "no",
   ];
 }

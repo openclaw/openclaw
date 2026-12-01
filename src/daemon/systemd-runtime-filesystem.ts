@@ -63,8 +63,9 @@ export async function withSystemdRuntimeFilesystem<T>(
       !(await sameFile("/proc/1/root", "/")) ||
       (await rootMountId("/proc/1/root")) !== (await rootMountId("/")) ||
       !(await isRootOwnedSystemExecutable("/usr/bin/setpriv"))
-    )
+    ) {
       throw unavailable();
+    }
     const drop = (identity: { name: string; groupName: string }) => [
       "/usr/bin/setpriv",
       "--no-new-privs",
@@ -91,11 +92,12 @@ export async function withSystemdRuntimeFilesystem<T>(
       read,
     );
     if (profile.kind !== "verified-live") {
+      const credentialDrop = drop(profile);
       const view =
         profile.kind === "private-tmp"
-          ? await makeSystemdPrivateTmpPrefix(handles, profile.unitName, profile.bindLogSockets)
+          ? await makeSystemdPrivateTmpPrefix(handles, profile, credentialDrop, params.timeoutMs)
           : [];
-      prefix = [...view, ...drop(profile)];
+      prefix = [...view, ...credentialDrop];
     } else {
       const { pid, cgroup, uid, gid } = profile;
       const proc = await pin(`/proc/${pid}`);
@@ -147,8 +149,9 @@ export async function withSystemdRuntimeFilesystem<T>(
         !(await sameFile(profile.source, root + params.executable)) ||
         !(await sameFile(`${proc}/exe`, root + params.executable)) ||
         !(await isRootOwnedSystemExecutable("/usr/bin/nsenter"))
-      )
+      ) {
         throw unavailable();
+      }
       const status = await fs.readFile(`${proc}/status`, "utf8");
       const ids = (key: string) =>
         status
