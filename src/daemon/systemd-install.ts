@@ -518,7 +518,7 @@ async function prepareNodeSystemdEnvironmentCleanup(
   env: GatewayServiceEnv,
 ): Promise<(() => Promise<void>) | undefined> {
   if (!isNodeSystemdEnvironment(env)) {
-    return;
+    return undefined;
   }
   const stateDir = resolveStateDir(env);
   const envFilePath = resolveSystemdEnvironmentFilePath({
@@ -532,7 +532,7 @@ async function prepareNodeSystemdEnvironmentCleanup(
     if (!hasErrnoCode(error, "ENOENT")) {
       throw error;
     }
-    return;
+    return undefined;
   }
   const remaining = Object.fromEntries(
     Object.entries(existingFile.environment).filter(([key, value]) => {
