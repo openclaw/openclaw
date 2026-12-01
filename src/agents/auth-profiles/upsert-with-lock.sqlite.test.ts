@@ -166,15 +166,16 @@ it("reloads each provider deadline without cooling a third model on the same cre
   });
 });
 
-it("lifts a proven legacy model hold but preserves a scalar with only a tagged reset", async () => {
+it("lifts only a legacy model hold with attributable provider timing", async () => {
   await withAgentDir(async (agentDir) => {
     const scoped = "openai:scoped";
     const account = "openai:account";
-    const now = 1_700_000_000_000;
+    const preReset = "openai:pre-reset";
+    const now = Date.now();
     const deadline = now + 60_000;
     saveAuthProfileStore(
       keyStore(
-        { [scoped]: "synthetic-a", [account]: "synthetic-b" },
+        { [scoped]: "synthetic-a", [account]: "synthetic-b", [preReset]: "synthetic-c" },
         { lastGood: { openai: scoped } },
       ),
       agentDir,
@@ -195,6 +196,8 @@ it("lifts a proven legacy model hold but preserves a scalar with only a tagged r
           },
           // The old writer produced this shape for both model B → A and account-wide → A.
           [account]: { ...hold, rateLimitReset: { at: deadline, model: "model-a" } },
+          // The pre-reset writer could relabel a longer local timeout with a shorter timed 429.
+          [preReset]: { ...hold, cooldownModel: "model-a", failureCounts: { timeout: 1 } },
         },
       }),
     );
@@ -210,6 +213,9 @@ it("lifts a proven legacy model hold but preserves a scalar with only a tagged r
       rateLimitReset: { at: deadline, model: "model-a" },
     });
     expect(isProfileInCooldown(reloaded, account, deadline, "model-c")).toBe(false);
+    expect(isProfileInCooldown(reloaded, preReset, now, "model-a")).toBe(true);
+    expect(isProfileInCooldown(reloaded, preReset, now, "model-c")).toBe(false);
+    expect(getStoredRateLimitResetAt(reloaded, [preReset], "model-a")).toBeUndefined();
   });
 });
 

@@ -59,7 +59,8 @@ it("lifts a legacy model rate limit but keeps unscoped provider timing", () => {
   };
   expect(coerceProfileUsageStats(account)).toEqual(account);
   expect(coerceProfileUsageStats({ ...account, cooldownModel: "  primary  " })).toEqual({
-    modelCooldowns: { primary: later },
+    ...account,
+    cooldownModel: "primary",
   });
   expect(
     coerceProfileUsageStats({
@@ -87,8 +88,7 @@ it("preserves omitted-model SDK checks without making the credential unavailable
   expect(isProfileInCooldown(store, anthropic, now, "sibling")).toBe(false);
   expect(isProfileInCooldown(store, anthropic, later)).toBe(false);
   expect(getSoonestCooldownExpiry(store, [anthropic], { now })).toBe(later);
-  expect(resolveProfileUnusableUntilForDisplay(store, anthropic)).toBe(later);
-  expect(resolveProfileUnusableUntilForDisplay(store, anthropic, null)).toBeNull();
+  expect(resolveProfileUnusableUntilForDisplay(store, anthropic)).toBeNull();
   expect(readInlineProviderApiKeyUsage(store, "anthropic").unusableUntil).toBeNull();
 });
 
@@ -322,7 +322,6 @@ it("keeps model-scoped subscription blocks while ignoring managed transient cool
   expect(isProfileInCooldown(store, profileId, now, "sibling")).toBe(false);
   expect(isProfileInCooldown(store, profileId, now, null)).toBe(false);
   expect(resolveProfileUnusableUntilForDisplay(store, profileId)).toBe(until);
-  expect(resolveProfileUnusableUntilForDisplay(store, profileId, null)).toBeNull();
   const reason = (forModel: string | null) =>
     resolveProfilesUnavailableReason({ store, profileIds: [profileId], now, forModel });
   expect(reason("target")).toBe("rate_limit");

@@ -41,12 +41,9 @@ const autoPresence = (intervalMs: number, minUpdateIntervalMs: number) => ({
   minUpdateIntervalMs,
 });
 
-function createStore(params?: {
-  cooldownUntil?: number;
-  cooldownReason?: "rate_limit";
-  modelCooldowns?: Record<string, number>;
-  failureCounts?: Record<string, number>;
-}): AuthProfileStore {
+function createStore(
+  params?: NonNullable<AuthProfileStore["usageStats"]>[string],
+): AuthProfileStore {
   return {
     version: 1,
     profiles: { "openai:default": { type: "api_key", provider: "openai", key: "sk-test" } },
@@ -89,6 +86,33 @@ describe("discord auto presence", () => {
   it("reports degraded availability when no auth profiles exist", async () => {
     const controller = createController({
       loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+    await controller.start();
+    expect(controller.updatePresence).toHaveBeenCalledWith(
+      presenceUpdate("idle", [{ name: "Custom Status", type: 4, state: "runtime degraded" }]),
+    );
+  });
+
+  it("retains exhausted presence for an existing model-scoped subscription hold", async () => {
+    const controller = createController({
+      loadAuthStore: () =>
+        createStore({
+          blockedUntil: Date.now() + 60_000,
+          blockedReason: "subscription_limit",
+          blockedScope: "model",
+          blockedModel: "a",
+        }),
+    });
+    await controller.start();
+    expect(controller.updatePresence).toHaveBeenCalledWith(
+      presenceUpdate("dnd", [{ name: "Custom Status", type: 4, state: "token exhausted" }]),
+    );
+  });
+
+  it("does not use a model window to explain an unclassified credential hold", async () => {
+    const until = Date.now() + 60_000;
+    const controller = createController({
+      loadAuthStore: () => createStore({ disabledUntil: until, modelCooldowns: { a: until } }),
     });
     await controller.start();
     expect(controller.updatePresence).toHaveBeenCalledWith(

@@ -403,6 +403,7 @@ export function resolveProfilesUnavailableReason(params: {
   profileIds: string[];
   now?: number;
   forModel?: string | null;
+  includeModelCooldowns?: boolean;
 }): AuthProfileFailureReason | null {
   const now = params.now ?? Date.now();
   const scores = new Map<AuthProfileFailureReason, number>();
@@ -440,7 +441,10 @@ export function resolveProfilesUnavailableReason(params: {
       isActiveUnusableWindow(stats.cooldownUntil, now);
     if (!cooldownActive) {
       // Like the legacy scalar, model-less diagnostics report a reason, not account availability.
-      if (isModelRateLimitActive(stats, now, params.forModel)) {
+      if (
+        params.includeModelCooldowns !== false &&
+        isModelRateLimitActive(stats, now, params.forModel)
+      ) {
         addScore("rate_limit", 1_000);
       }
       continue;
@@ -481,15 +485,14 @@ export function resolveProfilesUnavailableReason(params: {
   return best;
 }
 
-/** Omit the model for any displayable hold; pass null for account-wide holds only. */
+/** Keeps legacy display holds without showing a timed model cooldown as credential-wide. */
 export function resolveProfileUnusableUntilForDisplay(
   store: AuthProfileStore,
   profileId: string,
-  forModel?: string | null,
 ): number | null {
   const stats = readAuthProfileUsageStats(store, profileId);
   if (!stats) {
     return null;
   }
-  return resolveProfileUnusableUntil(stats, forModel);
+  return resolveProfileUnusableUntil({ ...stats, modelCooldowns: undefined });
 }

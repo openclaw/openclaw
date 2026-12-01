@@ -136,11 +136,11 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       : undefined;
   let releaseScalar = retiredLocalCooldown && !survivingCooldownReason;
   if (cooldownReason === "rate_limit") {
-    // The reset can name the winning model even if an earlier 429 was account-wide.
-    releaseScalar = localRateLimitCount > 0 || scopedModel !== undefined;
-    if (localRateLimitCount === 0 && scopedModel) {
-      // Older writes can enforce a longer local backoff than the provider reported.
-      addWindow(scopedModel, reset?.model === scopedModel ? reset.at : scalarUntil);
+    // Scope and provider timing need separate evidence: either field can exist on its own.
+    const hasAttributedReset = scopedModel !== undefined && reset?.model === scopedModel;
+    releaseScalar = localRateLimitCount > 0 || hasAttributedReset;
+    if (localRateLimitCount === 0 && hasAttributedReset) {
+      addWindow(scopedModel, reset.at);
     }
   }
   if (releaseScalar || survivingCooldownReason) {
