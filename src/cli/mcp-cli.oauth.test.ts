@@ -177,11 +177,20 @@ it("sets and clears a pre-registered OAuth client id", async () => {
     "oauth",
     "--oauth-client-id",
     " registered-app ",
+    "--oauth-issuer",
+    "https://auth.example.com",
   );
-  expect((await readServer()).oauth).toEqual({ clientId: "registered-app" });
+  expect((await readServer()).oauth).toEqual({
+    clientId: "registered-app",
+    issuer: "https://auth.example.com",
+  });
 
   await mcp("configure", "docs", "--oauth-client-id", "other-app", "--oauth-scope", "docs.read");
-  expect((await readServer()).oauth).toEqual({ clientId: "other-app", scope: "docs.read" });
+  expect((await readServer()).oauth).toEqual({
+    clientId: "other-app",
+    issuer: "https://auth.example.com",
+    scope: "docs.read",
+  });
 
   await mcp("configure", "docs", "--clear-auth");
   expect(await readServer()).not.toHaveProperty("oauth");

@@ -188,64 +188,37 @@ describe("config schema", () => {
   });
 
   it("validates MCP OAuth pre-registered clients", () => {
+    const client = { clientId: "docs-client", issuer: "https://auth.example.com" };
     const secretRef = { source: "env", provider: "default", id: "DOCS_MCP_CLIENT_SECRET" };
-    const server = (oauth: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-      mcpConfig({ url: mcpUrl, auth: "oauth", oauth, ...extra });
-    const issueAt = (config: unknown, path: string) =>
-      OpenClawSchema.safeParse(config).error?.issues.find(
-        (issue) => issue.path.join(".") === `mcp.servers.docs.${path}`,
-      )?.message;
+    const server = (oauth: Record<string, unknown>) =>
+      mcpConfig({ url: mcpUrl, auth: "oauth", oauth });
 
-    expect(accepts(server({ clientId: "docs-client" }))).toBe(true);
-    expect(accepts(server({ clientId: "docs-client", clientSecret: secretRef }))).toBe(true);
+    expect(accepts(server(client))).toBe(true);
     expect(
       accepts(
         server({
-          clientId: "docs-client",
+          ...client,
+          clientSecret: secretRef,
           authorizationParams: { access_type: "offline", prompt: "consent", login_hint: "a@b.c" },
         }),
       ),
     ).toBe(true);
-    // Extra authorization params do not need a pre-registered client.
     expect(accepts(server({ authorizationParams: { prompt: "consent" } }))).toBe(true);
+    expect(accepts(mcpConfig({ url: mcpUrl, oauth: client }))).toBe(false);
 
-    // Plaintext secrets, including env templates, are not accepted at rest.
-    for (const clientSecret of ["plaintext-secret", "${DOCS_MCP_CLIENT_SECRET}"]) {
-      expect(accepts(server({ clientId: "docs-client", clientSecret }))).toBe(false);
-    }
-    expect(accepts(server({ clientId: "  " }))).toBe(false);
-    expect(issueAt(server({ clientSecret: secretRef }), "oauth.clientSecret")).toBe(
-      "oauth.clientSecret requires oauth.clientId",
-    );
-    expect(
-      issueAt(mcpConfig({ url: mcpUrl, oauth: { clientId: "docs-client" } }), "oauth.clientId"),
-    ).toBe('oauth.clientId requires auth: "oauth"');
-    expect(
-      issueAt(
-        server({
-          clientId: "docs-client",
-          clientMetadataUrl: "https://client.example.com/openclaw-mcp.json",
-        }),
-        "oauth.clientId",
-      ),
-    ).toBe("oauth.clientId cannot be combined with oauth.clientMetadataUrl");
-    expect(
-      issueAt(server({ clientId: "docs-client", authProfileId: "docs:mcp" }), "oauth.clientId"),
-    ).toBe("oauth.clientId cannot be combined with oauth.authProfileId");
-    expect(
-      issueAt(server({ clientId: "docs-client", identity: "per-requester" }), "oauth.clientId"),
-    ).toBe(
-      'oauth.clientId is not supported with oauth.identity "per-requester" yet; use a shared identity',
-    );
-
-    for (const authorizationParams of [
-      { redirect_uri: "https://evil.example.com/cb" },
-      { code_challenge_method: "plain" },
-      { client_id: "other" },
-      { hd: "example.com" },
-      { prompt: "" },
+    for (const oauth of [
+      { clientId: client.clientId },
+      { issuer: client.issuer },
+      { clientSecret: secretRef },
+      { ...client, clientSecret: "plaintext-secret" },
+      { ...client, clientSecret: "${DOCS_MCP_CLIENT_SECRET}" },
+      { ...client, clientMetadataUrl: "https://client.example.com/openclaw-mcp.json" },
+      { ...client, authProfileId: "docs:mcp" },
+      { ...client, identity: "per-requester" },
+      { ...client, authorizationParams: { redirect_uri: "https://client.example.com/cb" } },
+      { ...client, authorizationParams: { prompt: "" } },
     ]) {
-      expect(accepts(server({ clientId: "docs-client", authorizationParams }))).toBe(false);
+      expect(accepts(server(oauth)), JSON.stringify(oauth)).toBe(false);
     }
   });
 

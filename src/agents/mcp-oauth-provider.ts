@@ -16,7 +16,7 @@ import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lea
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
-import { isMcpOAuthStoreBoundToClient } from "./mcp-oauth-status.js";
+import { isMcpOAuthStoreBoundToClient, type McpOAuthClientBinding } from "./mcp-oauth-status.js";
 import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
 import { readMcpOAuthStore, mutateMcpOAuthStore, type McpOAuthStore } from "./mcp-oauth-store.js";
 import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
@@ -28,6 +28,7 @@ export type McpOAuthConfig = {
   clientMetadataUrl?: unknown;
   /** Pre-registered client; `clientSecret` must already be resolved to a string. */
   clientId?: unknown;
+  issuer?: unknown;
   clientSecret?: unknown;
   authorizationParams?: unknown;
 };
@@ -40,9 +41,19 @@ export class McpOAuthClientConfigError extends Error {
   }
 }
 
-/** The pre-registered client this config requires stored credentials to belong to, if any. */
-export function configuredMcpOAuthClientId(config: McpOAuthConfig | undefined): string | undefined {
-  return normalizeOptionalString(config?.clientId);
+/** The registration supplied by the operator, including its original issuer. */
+export function configuredMcpOAuthClient(
+  config: McpOAuthConfig | undefined,
+): McpOAuthClientBinding | undefined {
+  const clientId = normalizeOptionalString(config?.clientId);
+  if (!clientId) {
+    return undefined;
+  }
+  const issuer = normalizeOptionalString(config?.issuer);
+  if (!issuer) {
+    throw new McpOAuthClientConfigError("oauth.clientId requires oauth.issuer");
+  }
+  return { client_id: clientId, issuer };
 }
 
 /** Whether stored credentials belong to the configured pre-registered client, if any. */
@@ -50,23 +61,15 @@ export function isMcpOAuthStoreBoundToConfiguredClient(
   store: McpOAuthStore,
   config: McpOAuthConfig | undefined,
 ): boolean {
-  return isMcpOAuthStoreBoundToClient(store, configuredMcpOAuthClientId(config));
+  return isMcpOAuthStoreBoundToClient(store, configuredMcpOAuthClient(config));
 }
 
-function resolveConfiguredClient(
-  serverName: string,
-  config: McpOAuthConfig,
-): { client_id: string; client_secret?: string } | undefined {
-  const clientId = normalizeOptionalString(config.clientId);
-  if (!clientId) {
+function resolveConfiguredClientSecret(serverName: string, secret: unknown): string | undefined {
+  if (secret === undefined) {
     return undefined;
   }
-  const secret = config.clientSecret;
-  if (secret === undefined) {
-    return { client_id: clientId };
-  }
   if (typeof secret === "string" && secret.length > 0) {
-    return { client_id: clientId, client_secret: secret };
+    return secret;
   }
   const ref = coerceSecretRef(secret);
   const path = `${appendConfigPathSegment("mcp.servers", serverName)}.oauth.clientSecret`;
@@ -163,7 +166,10 @@ export async function createMcpOAuthClientProvider(params: {
   refreshBoundary?: McpOAuthRefreshBoundary;
 }): Promise<OAuthClientProvider> {
   const config = params.config ?? {};
-  const configuredClient = resolveConfiguredClient(params.identity.serverName, config);
+  const configuredClient = configuredMcpOAuthClient(config);
+  const clientSecret =
+    configuredClient &&
+    resolveConfiguredClientSecret(params.identity.serverName, config.clientSecret);
   const storeKey = params.identity.storeKey;
   const storeContext = params.storeContext;
   let preparedVerifier: string | undefined;
@@ -266,15 +272,21 @@ export async function createMcpOAuthClientProvider(params: {
         assertAuthorizationRedirectAllowed();
       }
       const clientInformation = store.clientInformation;
-      // A configured client is never registered. Its stored row only binds the issuer.
       if (configuredClient) {
-        // Only a matching stamp is returned; otherwise the SDK stamps the current issuer.
-        const issuer =
-          clientInformation?.client_id === configuredClient.client_id &&
-          clientInformation.issuer === ctx?.issuer
-            ? clientInformation.issuer
-            : undefined;
-        return issuer === undefined ? { ...configuredClient } : { ...configuredClient, issuer };
+        if (ctx?.issuer !== configuredClient.issuer) {
+          throw new McpOAuthClientConfigError(
+            `MCP server "${params.identity.serverName}": the discovered issuer does not match the configured OAuth issuer. Check oauth.issuer against the client registration.`,
+          );
+        }
+        if (!isMcpOAuthStoreBoundToClient(store, configuredClient)) {
+          if (store.tokens) {
+            await updateStore({ kind: "invalidate", scope: "tokens", suppressStoredTokens: false });
+          }
+          await updateStore({ kind: "clientInformation", clientInformation: configuredClient });
+        }
+        return clientSecret
+          ? { ...configuredClient, client_secret: clientSecret }
+          : configuredClient;
       }
       // Re-register an unused client when the callback changes. Saved tokens remain
       // bound to their original client; metadata-document clients have no redirect list.
@@ -293,19 +305,10 @@ export async function createMcpOAuthClientProvider(params: {
       return clientInformation;
     },
     async saveClientInformation(clientInformation) {
-      if (configuredClient) {
-        // The SDK writes back what clientInformation() returned; the secret stays in config.
-        const { client_secret: _secret, ...binding } = clientInformation;
-        const store = await readStore();
-        if (store.tokens && store.clientInformation?.client_id !== binding.client_id) {
-          // Tokens issued to another client must never become usable under this one.
-          await updateStore({ kind: "invalidate", scope: "tokens", suppressStoredTokens: false });
-        }
-        await updateStore({ kind: "clientInformation", clientInformation: binding });
-        params.login?.assertCurrent();
-        return;
-      }
-      await updateStore({ kind: "clientInformation", clientInformation });
+      await updateStore({
+        kind: "clientInformation",
+        clientInformation: configuredClient ?? clientInformation,
+      });
       params.login?.assertCurrent();
     },
     async tokens() {
@@ -321,9 +324,13 @@ export async function createMcpOAuthClientProvider(params: {
         if (params.allowAuthorizationRedirect) {
           return undefined;
         }
-        throw new Error("MCP OAuth refresh outcome is uncertain; sign in again.");
+        throw mcpOAuthAuthorizationRequiredError(
+          params.identity,
+          storeContext.admission,
+          "uncertainRefresh",
+        );
       }
-      return canReuseStoredTokens(store) && isMcpOAuthStoreBoundToConfiguredClient(store, config)
+      return canReuseStoredTokens(store) && isMcpOAuthStoreBoundToClient(store, configuredClient)
         ? store.tokens
         : undefined;
     },

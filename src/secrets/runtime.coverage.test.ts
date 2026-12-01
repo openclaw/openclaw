@@ -85,6 +85,7 @@ const cases: Array<[string, string[], Record<string, unknown>]> = [
       "mcp.servers.docs.url": "https://mcp.example.com/mcp",
       "mcp.servers.docs.auth": "oauth",
       "mcp.servers.docs.oauth.clientId": "docs-client",
+      "mcp.servers.docs.oauth.issuer": "https://auth.example.com",
     },
   ],
   [

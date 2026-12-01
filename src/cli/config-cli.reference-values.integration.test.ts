@@ -367,7 +367,7 @@ describe("config cli MCP OAuth client secret", () => {
     const server = {
       url: "https://mcp.example.com/mcp",
       auth: "oauth",
-      oauth: { clientId: "registered-app" },
+      oauth: { clientId: "registered-app", issuer: "https://auth.example.com" },
     };
     const raw = `${JSON.stringify({ gateway: { mode: "local" }, mcp: { servers: { docs: server } } })}\n`;
     await withFile("openclaw-config-cli-mcp-client-secret-", raw, async ({ configPath }) => {
@@ -382,6 +382,7 @@ describe("config cli MCP OAuth client secret", () => {
       );
       expect(readJson(configPath).mcp.servers.docs.oauth).toEqual({
         clientId: "registered-app",
+        issuer: "https://auth.example.com",
         clientSecret: { source: "env", provider: "default", id: "DOCS_MCP_CLIENT_SECRET" },
       });
       expect(errors).toEqual([]);

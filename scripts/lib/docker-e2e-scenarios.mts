@@ -419,6 +419,12 @@ export const mainLanes: DockerE2eLane[] = [
     timeoutMs: 10 * 60 * 1000,
   }),
   upgradeSurvivorLane("upgrade-survivor", upgradeSurvivorCommand, 20 * 60 * 1000),
+  upgradeSurvivorLane(
+    "release-update-survivor",
+    upgradeSurvivorScriptCommand("OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=release-update"),
+    55 * 60 * 1000,
+    "release-update",
+  ),
   upgradeSurvivorLane("published-upgrade-survivor", publishedUpgradeSurvivorCommand, 2580 * 1000),
   // The published 2026.10.9 updater still uses in-place activation and Doctor.
   npmLane("package-installed-recovery-older-runtime", {
@@ -612,13 +618,6 @@ export const tailLanes: DockerE2eLane[] = [
     stateScenario: "empty",
     timeoutMs: 20 * 60 * 1000,
   }),
-  liveLane("gbrain", {
-    command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:gbrain",
-    e2eImageKind: false,
-    provider: "openai",
-    resources: ["npm", "service"],
-    timeoutMs: 30 * 60 * 1000,
-  }),
   liveLane("live-plugin-tool", {
     command:
       "OPENCLAW_LIVE_PLUGIN_TOOL_TIMEOUT_SECONDS=300 OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:live-plugin-tool",
@@ -746,6 +745,7 @@ const releasePathPackageMigrationLanes = scheduledLaneList(
 );
 const releasePathPackageSelfUpgradeLanes = scheduledLaneList(
   "upgrade-survivor",
+  "release-update-survivor",
   ...updateFirstHopCompatLanes.map((entry) => entry.name),
 );
 const releasePathPackageUpdateCoreLanes = [

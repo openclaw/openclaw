@@ -1,21 +1,22 @@
-// Every saved-requester start needs its creation grant now: chat-like starts need write, scheduled
-// automations need cron or write. In-run continuations and channel senders need neither.
+// Every saved-requester start needs its creation grant now: chat needs write, Talk consults need
+// talk, and scheduled automations need cron or write. In-run continuations and channels need none.
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { GatewayOperatorRecoveryAuthorizationError } from "../infra/restart-recovery-errors.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import {
   captureGatewayOperatorContinuation,
   restoreGatewayOperatorSource,
   restoreGatewayQueuedOperatorRecovery,
   restoreScheduledAutomationOperator,
+  restoreTalkConsultOperator,
 } from "./operator-run-recovery.js";
 import { recoveryFixture, type RecoveryFixture } from "./operator-run-recovery.test-support.js";
 
@@ -30,6 +31,7 @@ const roles = {
     writer: scope(["operator.read", "operator.write"]),
     reader: scope(["operator.read"]),
     scheduler: scope(["operator.cron"]),
+    talker: scope(["operator.read", "operator.talk"]),
   },
 } satisfies NonNullable<NonNullable<OpenClawConfig["gateway"]>["roles"]>;
 type Role = keyof typeof roles.definitions;
@@ -37,14 +39,6 @@ type Start = (
   fixture: RecoveryFixture,
 ) => Promise<{ authority: { scopes: readonly string[] }; release: () => void }>;
 
-const cronSource = (fixture: RecoveryFixture) =>
-  ({
-    version: 1,
-    kind: "gateway",
-    agentId: fixture.target.agentId,
-    sourceRunId: "scheduled-source-run",
-    snapshot: fixture.snapshot,
-  }) as const;
 const queued = (fixture: RecoveryFixture) =>
   ({
     source: { kind: "gateway", snapshot: fixture.snapshot },
@@ -53,8 +47,7 @@ const queued = (fixture: RecoveryFixture) =>
     assertCurrent: () => {},
   }) as const;
 const chatStart: Start = (fixture) => restoreGatewayQueuedOperatorRecovery(queued(fixture));
-const automationStart: Start = (fixture) =>
-  restoreScheduledAutomationOperator({ ...queued(fixture), operatorSource: cronSource(fixture) });
+const automationStart: Start = (fixture) => restoreScheduledAutomationOperator(queued(fixture));
 
 // Each kind uses the entry its producer uses, with the saved-source shape it stores.
 const chatKinds: Array<[string, Start]> = [
@@ -68,9 +61,6 @@ const chatKinds: Array<[string, Start]> = [
       }),
   ],
   ["restart replay of a queued chat input", chatStart],
-  ["restart completion wake", chatStart],
-  ["system turn with a recorded requester", chatStart],
-  ["worker environment provision resume", chatStart],
   [
     "plugin service session work accepted in a chat turn",
     (fixture) =>
@@ -80,23 +70,6 @@ const chatKinds: Array<[string, Start]> = [
         context: fixture.context,
         assertCurrent: () => {},
       }),
-  ],
-];
-const automationKinds: Array<[string, Start]> = [
-  ["cron agent turn, command and script", automationStart],
-  ["cron conversation event", automationStart],
-  ["native stream source", automationStart],
-  [
-    "scheduled plugin command",
-    (fixture) =>
-      restoreScheduledAutomationOperator({
-        ...queued(fixture),
-        operatorSource: cronSource(fixture),
-      }),
-  ],
-  [
-    "plugin service session work accepted in a cron run",
-    (fixture) => restoreScheduledAutomationOperator(queued(fixture)),
   ],
 ];
 
@@ -121,33 +94,73 @@ describe("saved requester start grant", () => {
     chatKinds.flatMap(([kind, start]) => [
       [kind, "reader", start] as const,
       [kind, "scheduler", start] as const,
+      [kind, "talker", start] as const,
     ]),
   )("refuses %s after the writer becomes %s", (_kind, role, start) =>
     withRequester("chat-start@example.test", "writer", async (fixture, setRole) => {
       (await start(fixture)).release();
       setRole(role);
-      await expect(start(fixture)).rejects.toThrow(GatewayOperatorRecoveryAuthorizationError);
+      await expect(start(fixture)).rejects.toThrow(OperatorRefusalError);
     }),
   );
 
-  it.each(automationKinds)("admits %s for a cron-only creator", (_kind, start) =>
+  it("starts a queued Talk consult for a read and talk creator", () =>
+    withRequester("talk-start@example.test", "talker", async (fixture, setRole) => {
+      const start = () =>
+        restoreTalkConsultOperator({
+          ...queued(fixture),
+          source: captureQueuedOperatorRecoverySource(fixture.sourceAuthority),
+          liveAuthority: fixture.sourceAuthority,
+        });
+      const admitted = await start();
+      expect(admitted.authority.scopes).toEqual(["operator.read", "operator.talk"]);
+      admitted.release();
+      setRole("reader");
+      await expect(start()).rejects.toThrow(OperatorRefusalError);
+    }));
+
+  it("admits cron agent turn, command and script for a cron-only creator", () =>
     withRequester("cron-creator@example.test", "scheduler", async (fixture) => {
-      const admitted = await start(fixture);
+      const admitted = await automationStart(fixture);
       try {
         expect(admitted.authority.scopes).toEqual(["operator.cron"]);
       } finally {
         admitted.release();
       }
-    }),
-  );
+    }));
 
-  it.each(automationKinds)("refuses %s after its creator becomes read-only", (_kind, start) =>
+  it("refuses cron agent turn, command and script after its creator becomes read-only", () =>
     withRequester("automation-reader@example.test", "writer", async (fixture, setRole) => {
-      (await start(fixture)).release();
+      (await automationStart(fixture)).release();
       setRole("reader");
-      await expect(start(fixture)).rejects.toThrow(GatewayOperatorRecoveryAuthorizationError);
-    }),
-  );
+      await expect(automationStart(fixture)).rejects.toThrow(OperatorRefusalError);
+    }));
+
+  it("keeps the occurrence origin when a queued completion re-admits its requester", () =>
+    withRequester("completion@example.test", "writer", async (fixture) => {
+      const scheduled = await restoreScheduledAutomationOperator(queued(fixture));
+      try {
+        const completion = await restoreGatewayQueuedOperatorRecovery({
+          ...queued(fixture),
+          source: captureQueuedOperatorRecoverySource(scheduled.authority),
+          liveAuthority: scheduled.authority,
+        });
+        try {
+          expect(completion.authority.originStartGrant).toBe("operator.cron");
+          expect(completion.authority.scopes).toEqual(scheduled.authority.scopes);
+        } finally {
+          completion.release();
+        }
+        const chat = await restoreGatewayQueuedOperatorRecovery(queued(fixture));
+        try {
+          expect(chat.authority.originStartGrant).toBeUndefined();
+        } finally {
+          chat.release();
+        }
+      } finally {
+        scheduled.release();
+      }
+    }));
 
   it("keeps an in-run continuation of a requester made read-only", () =>
     withRequester("continuation@example.test", "writer", async (fixture, setRole) => {

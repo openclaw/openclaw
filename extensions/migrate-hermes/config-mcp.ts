@@ -83,14 +83,17 @@ function mapHermesMcpOauth(value: Record<string, unknown>): Record<string, unkno
     }
   }
   const clientId = readHermesOAuthClientId(oauth);
+  const issuer = normalizeOptionalString(oauth.issuer);
   // OpenClaw accepts a pre-registered client only with auth: "oauth" and one client source.
   if (
     clientId &&
+    issuer &&
     normalizeOptionalString(value.auth) === "oauth" &&
     mapped.authProfileId === undefined &&
     mapped.clientMetadataUrl === undefined
   ) {
     mapped.clientId = clientId;
+    mapped.issuer = issuer;
   }
   return Object.keys(mapped).length > 0 ? mapped : undefined;
 }
@@ -277,7 +280,10 @@ export function planHermesMcpServer(params: {
       (keyName) =>
         !HERMES_OAUTH_FIELDS.includes(keyName) &&
         !HERMES_OAUTH_CLIENT_SECRET_FIELDS.includes(keyName) &&
-        !(copiedClientId && HERMES_OAUTH_CLIENT_ID_FIELDS.includes(keyName)),
+        !(
+          copiedClientId &&
+          (keyName === "issuer" || HERMES_OAUTH_CLIENT_ID_FIELDS.includes(keyName))
+        ),
     )
   ) {
     add(

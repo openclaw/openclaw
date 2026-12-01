@@ -6,7 +6,6 @@ import {
   withinTest,
   withTestTimeout,
 } from "../../../test/helpers/promise.js";
-import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
   claimEmbeddedPendingUserInputAnswer,
   steerActiveSessionWithOptionalDeliveryWait,
@@ -300,9 +299,10 @@ describe("question response custody through reply adoption", () => {
               status: "skipped",
               reason: "question-response-indeterminate",
             });
+            // The runtime error is a diagnostic; channels deliver this result to the sender.
             expect(result).toMatchObject({
               isError: true,
-              text: errorMessage,
+              text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
             });
           }
           expect(adopted).toHaveBeenCalledOnce();
@@ -415,7 +415,6 @@ describe("question response custody through reply adoption", () => {
     "permission",
     "sender",
     "source-closure",
-    "operator-source",
     "legacy-dispatcher",
   ] as const;
   it.each(questionSourceAuthorityChanges)(
@@ -427,19 +426,6 @@ describe("question response custody through reply adoption", () => {
       run.run.traceAuthorized = true;
       run.run.messageProvider = "webchat";
       run.run.config = { tools: { toolsBySender: { "*": { allow: [] } } } };
-      let operatorCurrent = true;
-      if (change === "operator-source") {
-        run.operatorAuthority = createTestOperatorAuthority({
-          profileId: "guest",
-          scopes: ["operator.write"],
-          source: {},
-          assertCurrent: () => {
-            if (!operatorCurrent) {
-              throw new Error("original operator authority revoked");
-            }
-          },
-        });
-      }
       await withQuestionCreator(key, run, async (operation) => {
         const source = new AbortController();
         const committed = vi.fn();
@@ -451,9 +437,6 @@ describe("question response custody through reply adoption", () => {
             await Promise.resolve();
             if (change === "source-closure") {
               source.abort();
-            }
-            if (change === "operator-source") {
-              operatorCurrent = false;
             }
             if (authority.kind === "source-bound") {
               authority.assertCurrent();

@@ -56,6 +56,7 @@ export const McpServerSchema = z
         scope: z.string().trim().min(1).optional(),
         redirectUrl: HttpUrlSchema.optional(),
         clientMetadataUrl: McpOAuthClientMetadataUrlSchema.optional(),
+        issuer: HttpUrlSchema.optional(),
         clientId: z.string().trim().min(1).optional(),
         // SecretRef only: a pre-registered client secret never sits in config as plaintext.
         clientSecret: SecretRefSchema.register(sensitive).optional(),
@@ -160,12 +161,18 @@ export const McpServerSchema = z
       }
     }
     const oauth = data.oauth;
-    const clientIssue = (field: "clientId" | "clientSecret", message: string) =>
+    const clientIssue = (field: "clientId" | "clientSecret" | "issuer", message: string) =>
       ctx.addIssue({ code: z.ZodIssueCode.custom, message, path: ["oauth", field] });
     if (oauth?.clientSecret !== undefined && !oauth.clientId) {
       clientIssue("clientSecret", "oauth.clientSecret requires oauth.clientId");
     }
+    if (oauth?.issuer && !oauth.clientId) {
+      clientIssue("issuer", "oauth.issuer requires oauth.clientId");
+    }
     if (oauth?.clientId) {
+      if (!oauth.issuer) {
+        clientIssue("issuer", "oauth.clientId requires oauth.issuer");
+      }
       if (data.auth !== "oauth") {
         clientIssue("clientId", 'oauth.clientId requires auth: "oauth"');
       }

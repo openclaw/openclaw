@@ -154,9 +154,21 @@ The per-requester flow is sender-driven:
 2. OpenClaw returns a sign-in link for that sender instead of exposing another sender's credentials.
 3. The provider redirects through the Gateway callback. After the callback succeeds, the sender retries the tool call with their connected account.
 
+In authenticated Control UI chat, ask the agent to connect the server to get
+an OAuth link for your current verified profile. Verified people using Gateway
+chat through a trusted proxy or calling the OpenAI-compatible APIs use the same
+personal account as MCP Apps. This does not change transport sender IDs or turn
+attribution. If you previously connected through a shared Gateway backend identity,
+sign in once as yourself; the existing backend credential is not copied or deleted.
+
+Settings → MCP and the CLI still manage shared operator credentials, not personal
+connections. Scheduled work and subagents do not inherit a person's account. If
+several people steer the same ongoing browser turn, start a new turn before
+requesting personal access.
+
 For per-requester accounts, missing `gateway.publicOrigin` is reported by the sign-in result and `openclaw doctor`. Shared operator sign-in instead falls back to the Gateway's loopback address. `openclaw mcp login` and `openclaw mcp logout` manage only shared credentials, not per-requester accounts.
 
-Sign-in links are single-use bearer links: any chat participant who opens one connects their own account to the sender the link was issued for. Use per-requester OAuth in channels where every trusted sender is mutually trusted; a requester-private sign-in handoff is tracked as follow-up work.
+Sign-in links are single-use bearer links: any chat participant who opens one connects their own account to the sender the link was issued for. Use per-requester OAuth only on mutually trusted chat surfaces or in a private session; a requester-private sign-in handoff is tracked as follow-up work.
 
 The shared operator flow uses the following commands:
 
@@ -185,6 +197,8 @@ The shared operator flow uses the following commands:
     With the Gateway running, login asks that Gateway to create the sign-in link and prints it. The provider redirects to `<gateway.publicOrigin>/oauth/mcp/callback`, or to `http://127.0.0.1:<gateway-port>/oauth/mcp/callback` without a public origin. Approve the request until the page says **You're connected.** The Gateway saves credentials in shared SQLite and the next agent turn can use them.
 
     With the Gateway stopped, login keeps its local loopback flow: it starts a callback listener and waits for the browser to return. Offline login resolves configured `mcp.servers`; the running Gateway can also resolve plugin-declared servers.
+
+    If the OAuth server rejects dynamic client registration, offline login reports the HTTP status and any recognized OAuth error code instead of printing a sign-in URL. Check the provider's client registration settings before retrying.
 
     Providers may register an HTTP loopback callback without a port, as allowed by RFC 8252. OpenClaw retains that registration for the same `127.0.0.1`, `[::1]`, or `localhost` callback while sending the listener's port in authorization and token requests. Other callback components must match; non-loopback callbacks still require an exact match.
 
@@ -228,7 +242,7 @@ If the provider rotates tokens or the authorization state gets stuck, run `openc
 
 ### Pre-registered OAuth clients
 
-Some providers do not offer dynamic client registration and require an OAuth app that you register yourself. Others offer registration but you want a client with the least access. Set `oauth.clientId` to that app's client ID. OpenClaw then always signs in with it and never runs dynamic client registration or client ID metadata documents, even when the server advertises a registration endpoint.
+Some providers do not offer dynamic client registration and require an OAuth app that you register yourself. Others offer registration but you want a client with the least access. Set `oauth.clientId` to that app's client ID and `oauth.issuer` to the exact `issuer` in its authorization server metadata. OpenClaw checks the issuer before supplying the client credentials, starting with the first sign-in. OpenClaw then always signs in with it and never runs dynamic client registration or client ID metadata documents, even when the server advertises a registration endpoint.
 
 - `oauth.clientId` requires `auth: "oauth"`. It cannot be combined with `oauth.clientMetadataUrl` or `oauth.authProfileId`, and it is not yet supported with `oauth.identity: "per-requester"`.
 - `oauth.clientSecret` is optional and accepts only a SecretRef (`env`, `file`, `exec`, or `store`). Plaintext strings are rejected. There is no CLI flag for it, so the secret never appears in process arguments. Set it with:
@@ -241,7 +255,7 @@ Some providers do not offer dynamic client registration and require an OAuth app
   A running Gateway resolves the reference with its other secrets; after changing it, run `openclaw secrets reload`. With the Gateway stopped, `openclaw mcp login` and `openclaw mcp probe` resolve it in that terminal, so the variable must be set there. If the reference cannot be resolved, sign-in stops with an error that names the config path and the reference, never the value. `openclaw mcp probe` reports that error as the server's diagnostic, still checks the other servers, and exits nonzero.
 
 - OpenClaw sends the secret only to the provider's token endpoint, for both the code exchange and every refresh. It picks `client_secret_basic`, `client_secret_post`, or no client authentication from the provider's advertised `token_endpoint_auth_methods_supported`. The secret is not stored in the SQLite sign-in row, the sign-in URL, logs, or `openclaw mcp status --json`. PKCE (`S256`) stays on for every sign-in. For an app on your own machine, the client secret is a configuration value, not a security boundary.
-- Saved tokens belong to the client that obtained them. When `oauth.clientId` changes, existing tokens stop being used, `openclaw mcp status` reports `requires-authorization`, and an owner's direct chat offers the server's connect tool again. `openclaw mcp login <name>` signs in again with the new client.
+- Saved tokens belong to the client that obtained them. When `oauth.clientId` or `oauth.issuer` changes, existing tokens stop being used, `openclaw mcp status` reports `requires-authorization`, and an owner's direct chat offers the server's connect tool again. `openclaw mcp login <name>` signs in again with the new client.
 
 Register the exact callback URL that your sign-in uses. Providers often compare it byte for byte, so OpenClaw never retries with another loopback host for a pre-registered client:
 
@@ -267,6 +281,7 @@ For example, Google issues a refresh token only when the sign-in asks for offlin
         auth: "oauth",
         oauth: {
           clientId: "1234567890-example.apps.googleusercontent.com",
+          issuer: "https://accounts.google.com",
           clientSecret: { source: "env", provider: "default", id: "GOOGLE_MCP_CLIENT_SECRET" },
           scope: "openid email",
           authorizationParams: { access_type: "offline", prompt: "consent" },
@@ -282,6 +297,10 @@ Then add the matching callback from the table to the OAuth client's authorized r
 ## Streamable HTTP transport
 
 `streamable-http` is an additional transport option alongside `sse` and `stdio`. It uses HTTP streaming for bidirectional communication with remote MCP servers.
+
+On each `streamable-http` connection, OpenClaw first sends `server/discover`. A server that offers `2026-07-28` can use that protocol. A legacy-only counteroffer can select the `initialize` handshake. OpenClaw also tries that handshake when an older server rejects or leaves the discovery probe unanswered. A version error that lists modern revisions with no modern overlap ends the attempt, including when it also lists an older revision. OpenClaw waits up to 5 seconds (or half of `connectionTimeoutMs`, if shorter) for that answer. A sign-in or token refresh that fails is not tried a second time. Ordinary session tools use the `initialize` handshake over `stdio` and `sse`.
+
+Ordinary session tools return completed actions and server refusals on `2026-07-28`. A server can defer work using only its request state. An embedded request for client input ends the call. Operations that require form confirmation remain refused even with the [MCP Apps host](/cli/mcp/apps) enabled. Servers using the legacy handshake retain URL elicitation and can request forms when the Apps host is enabled.
 
 | Field                       | Description                                                                            |
 | --------------------------- | -------------------------------------------------------------------------------------- |

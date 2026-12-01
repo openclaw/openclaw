@@ -322,11 +322,6 @@
       "class": "default-runtime-initially",
       "risk": ["native", "database-extension"]
     },
-    "tar": {
-      "owner": "core:archive-handling",
-      "class": "core-runtime",
-      "risk": ["archive-parser", "untrusted-files"]
-    },
     "tslog": {
       "owner": "core:logging",
       "class": "core-runtime",

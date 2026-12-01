@@ -3,4 +3,4 @@
 # unresolved-secret login failure, the client-switch status and owner connect bootstrap
 # check, and the probe partial-success check for one unresolvable client secret.
 # Exact measured net test-line growth above the 400-line allowance at the head.
-91
+108

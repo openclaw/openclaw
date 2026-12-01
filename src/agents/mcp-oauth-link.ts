@@ -7,10 +7,11 @@ import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import {
-  configuredMcpOAuthClientId,
+  configuredMcpOAuthClient,
   hasRegisteredOAuthRedirect,
   McpOAuthClientConfigError,
 } from "./mcp-oauth-provider.js";
+import { isMcpOAuthStoreBoundToClient } from "./mcp-oauth-status.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import {
   completeOAuthCallback,
@@ -79,9 +80,11 @@ export async function startOperatorMcpOAuthLink(
     const stored = await readMcpOAuthStore(identity.storeKey);
     const state = URL.parse(stored.lastAuthorizationUrl ?? "")?.searchParams.get("state");
     params.assertCurrent?.();
+    const clientBinding = configuredMcpOAuthClient(config.oauth);
     const pending =
       state &&
       stored.redirectUrl === redirectUrl &&
+      isMcpOAuthStoreBoundToClient(stored, clientBinding) &&
       stored.codeVerifier &&
       (await readMcpOAuthPendingAuthorization(state)) === identity.storeKey;
     params.assertCurrent?.();
@@ -91,7 +94,7 @@ export async function startOperatorMcpOAuthLink(
     const client = stored.clientInformation;
     const pinnedToOtherCallback =
       !pending &&
-      configuredMcpOAuthClientId(config.oauth) === undefined &&
+      !clientBinding &&
       stored.tokens !== undefined &&
       (await readMcpOAuthCredentialsStatus(identity, config.oauth, stored)).state !==
         "authorized" &&

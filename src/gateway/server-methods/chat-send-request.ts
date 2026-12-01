@@ -26,6 +26,7 @@ import {
   type AttachedChatWorkContext,
 } from "../../chat/work-context.js";
 import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
+import { captureSessionWorkTarget } from "../../config/sessions/session-work-start.js";
 import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-async.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
@@ -44,6 +45,7 @@ import {
 } from "../../utils/message-channel.js";
 import type { ChatAttachment } from "../chat-attachments.js";
 import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
+import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
@@ -68,6 +70,7 @@ type ChatSendRequestParams = Omit<
 
 export type NormalizedChatSendRequest = {
   activeSteer?: { runId: string; profileId: string };
+  participating?: true;
   normalizeThinkingLevelOverride?: boolean;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
   goalOperation?: SessionGoalOperation & { action: "start" | "resume" };
@@ -75,6 +78,7 @@ export type NormalizedChatSendRequest = {
   clientInfo?: GatewayClientInfo;
   supportsTaskSuggestions: boolean;
   p: ChatSendRequestParams;
+  targetPrecondition?: ReturnType<typeof captureSessionWorkTarget>;
   explicitOrigin?: ChatSendExplicitOrigin;
   inboundMessage: string;
   systemInputProvenance?: InputProvenance;
@@ -109,6 +113,40 @@ function shouldNormalizeTalkThinking(
 type NormalizeChatSendRequestResult =
   | { ok: true; value: NormalizedChatSendRequest }
   | { ok: false; error: string; reason?: string };
+
+/** Attach host-admitted participation after wire normalization, before session preparation. */
+export function applyChatSendParticipation(
+  request: NormalizedChatSendRequest,
+): NormalizeChatSendRequestResult {
+  const { p } = request;
+  if (
+    request.goalOperation ||
+    p.intent ||
+    request.providerReviewAcknowledgment ||
+    p.deliver === true ||
+    request.explicitOrigin ||
+    p.originatingChannel !== undefined ||
+    p.originatingTo !== undefined ||
+    p.originatingAccountId !== undefined ||
+    p.originatingThreadId !== undefined ||
+    request.toolBindings ||
+    p.toolBindings ||
+    p.thinking !== undefined ||
+    p.fastMode !== undefined ||
+    p.fastAutoOnSeconds !== undefined
+  ) {
+    return {
+      ok: false,
+      error:
+        "Participating inputs cannot change goals, delivery routes, tool bindings, or runtime settings.",
+    };
+  }
+  request.participating = true;
+  request.suppressCommandInterpretation = true;
+  request.stopCommand = false;
+  request.turnKind = "main";
+  return { ok: true, value: request };
+}
 
 /** Validate and normalize the wire request before session or lifecycle work begins. */
 export function normalizeChatSendRequest(params: {
@@ -173,18 +211,22 @@ export function normalizeChatSendRequest(params: {
     return explicitOriginResult;
   }
   if (
-    (p.systemInputProvenance ||
-      p.systemProvenanceReceipt ||
-      suppressCommandInterpretation ||
-      explicitOriginResult.value) &&
-    !params.trustedSystemInput &&
-    !hasGatewayAdminScope(params.client)
+    p.systemInputProvenance ||
+    p.systemProvenanceReceipt ||
+    (suppressCommandInterpretation &&
+      recoveredInput?.target.message["__openclaw"]?.suppressCommandInterpretation !== true) ||
+    explicitOriginResult.value
   ) {
-    return reject(
+    const error = gatewayInputOriginScopeError(
+      params.client,
+      params.trustedSystemInput,
       p.systemInputProvenance || p.systemProvenanceReceipt || suppressCommandInterpretation
-        ? "system provenance fields require admin scope"
-        : "originating route fields require admin scope",
+        ? "system provenance"
+        : "originating route",
     );
+    if (error) {
+      return reject(error);
+    }
   }
 
   const sanitizedMessageResult = sanitizeChatSendMessageInput(p.message);
@@ -214,8 +256,7 @@ export function normalizeChatSendRequest(params: {
       p.thinking !== undefined ||
       p.fastMode !== undefined ||
       p.fastAutoOnSeconds !== undefined ||
-      p.timeoutMs !== undefined ||
-      controlUiReconnectResume.resumeRequested)
+      p.timeoutMs !== undefined)
   ) {
     // Recovery reads the persisted input and session settings, not transient run overrides.
     return reject(
@@ -316,6 +357,7 @@ export function normalizeChatSendRequest(params: {
   const modelMessage = workContext
     ? [rawMessage, formatChatWorkContext(workContext.snapshot)].filter(Boolean).join("\n\n")
     : rawMessage;
+  const targetPrecondition = captureSessionWorkTarget(p);
   const requestInput = JSON.stringify([
     p.message,
     ...(params.activeSteer
@@ -325,6 +367,7 @@ export function normalizeChatSendRequest(params: {
     ...(workContext ? [workContext.snapshot] : []),
     ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
     ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
+    ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
   ]);
 
   const value: NormalizedChatSendRequest = {
@@ -333,6 +376,7 @@ export function normalizeChatSendRequest(params: {
     clientInfo,
     supportsTaskSuggestions,
     p,
+    targetPrecondition,
     ...(params.providerReviewAcknowledgment
       ? { providerReviewAcknowledgment: params.providerReviewAcknowledgment }
       : {}),
@@ -353,7 +397,13 @@ export function normalizeChatSendRequest(params: {
     ...(mentions.value ? { mentions: mentions.value } : {}),
     reconnectResumeRequested: controlUiReconnectResume.resumeRequested,
   };
-  if (stopCommand) {
+  if (recoveredInput?.operatorAuthority?.participationCeiling) {
+    const attached = applyChatSendParticipation(value);
+    if (!attached.ok) {
+      return attached;
+    }
+  }
+  if (value.stopCommand) {
     return { ok: true, value };
   }
   if (recoveredInput) {

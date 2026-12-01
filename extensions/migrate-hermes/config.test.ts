@@ -137,7 +137,7 @@ mcp_servers:
     client_cert: [placeholder, placeholder]
     ssl_verify: /tls/ca.pem
     auth: oauth
-    oauth: {scope: read, client_id: placeholder, client_secret: placeholder}
+    oauth: {scope: read, issuer: "https://auth.example.com", client_id: placeholder, client_secret: placeholder}
     tools: {include: [search], exclude: [danger], resources: off, prompts: true}
     skip_preflight: true
     sampling: {enabled: true}
@@ -159,7 +159,7 @@ mcp_servers:
         url: "https://mcp.example/rpc",
         transport: "streamable-http",
         auth: "oauth",
-        oauth: { scope: "read", clientId: "placeholder" },
+        oauth: { scope: "read", clientId: "placeholder", issuer: "https://auth.example.com" },
         toolFilter: { include: ["search", "prompts_list", "prompts_get"] },
         [["client", "Cert"].join("")]: "placeholder",
         [["client", "Key"].join("")]: "placeholder",

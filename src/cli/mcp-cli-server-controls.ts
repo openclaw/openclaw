@@ -14,6 +14,7 @@ export type McpServerControlOptions = {
   oauthRedirectUrl?: string;
   oauthClientMetadataUrl?: string;
   oauthClientId?: string;
+  oauthIssuer?: string;
   include?: string;
   exclude?: string;
   timeout?: string;
@@ -117,6 +118,7 @@ export function applyMcpHttpControls(
     ["redirectUrl", opts.oauthRedirectUrl],
     ["clientMetadataUrl", opts.oauthClientMetadataUrl],
     ["clientId", opts.oauthClientId],
+    ["issuer", opts.oauthIssuer],
   ] as const) {
     const value = input?.trim();
     if (value) {

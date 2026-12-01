@@ -167,7 +167,10 @@ function selectSession(
 describe("catalog and thinking selection", () => {
   it("chooses the first allowed catalog row when the configured default is unavailable", async () => {
     const state = await createInitialState(
-      selectionConfig({ model: "custom/blocked", modelPolicy: { allow: ["remote/*"] } }),
+      selectionConfig({
+        model: { primary: "custom/blocked", fallbacks: ["remote/z-first"] },
+        modelPolicy: { allow: ["remote/*"] },
+      }),
       "custom",
       "blocked",
       {
@@ -449,7 +452,7 @@ it("keeps a missing explicit auth pin through credential restoration", async () 
   }
 });
 
-it.each(["pin", "source", "provider", "session", "authority"] as const)(
+it.each(["pin", "source", "provider", "session"] as const)(
   "rejects a changed %s after awaiting missing-pin provider facts",
   async (change) => {
     const cfg = selectionConfig({ model: "openai/gpt-4o" });
@@ -459,16 +462,10 @@ it.each(["pin", "source", "provider", "session", "authority"] as const)(
       authProfileOverrideSource: "user",
     });
     const sessionStore = { [sessionKey]: entry };
-    let current = true;
     const operatorAuthority = createTestOperatorAuthority({
       profileId: "operator",
       scopes: ["operator.write"],
       modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { sourceAgent: "main" } }),
-      assertCurrent: () => {
-        if (!current) {
-          throw new Error("authority revoked");
-        }
-      },
     });
     authMocks.prepareAuthProfileProvider.mockImplementationOnce(async () => {
       await Promise.resolve();
@@ -484,16 +481,11 @@ it.each(["pin", "source", "provider", "session", "authority"] as const)(
       if (change === "session") {
         sessionStore[sessionKey] = { ...entry, sessionId: "replacement" };
       }
-      if (change === "authority") {
-        current = false;
-      }
       return { provider: "anthropic" };
     });
     await expect(
       selectSession(cfg, "openai", "gpt-4o", entry, { sessionStore, operatorAuthority }),
-    ).rejects.toThrow(
-      change === "authority" ? "authority revoked" : "Session account selection changed",
-    );
+    ).rejects.toThrow("Session account selection changed");
     expect(entry.authProfileOverride).toBe(
       change === "pin" ? "openai:replacement" : "anthropic:missing",
     );

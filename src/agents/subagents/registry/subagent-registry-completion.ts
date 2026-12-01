@@ -12,10 +12,12 @@ import {
   SUBAGENT_ENDED_OUTCOME_TIMEOUT,
   SUBAGENT_ENDED_REASON_KILLED,
   SUBAGENT_TARGET_KIND_SUBAGENT,
+  subagentWorkerOutcomeStatus,
   type SubagentLifecycleEndedOutcome,
   type SubagentLifecycleEndedReason,
 } from "./subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 
 const log = createSubsystemLogger("agents/subagent-registry-completion");
@@ -42,7 +44,7 @@ export function resolveSubagentKillTargetState(
   const endedAt = entry.execution.endedAt;
   const outcome = entry.execution.outcome;
   const completion = entry.completion;
-  if (typeof endedAt !== "number" || entry.pauseReason === "sessions_yield") {
+  if (typeof endedAt !== "number" || isSubagentPausedByYield(entry)) {
     return undefined;
   }
   if (
@@ -98,8 +100,9 @@ export async function emitSubagentProgressEndedHook(entry: SubagentRunRecord): P
   if (!hookRunner?.hasHooks("subagent_progress")) {
     return;
   }
+  // The plugin hook contract keeps its own vocabulary; only a stop overrides the outcome.
   const outcome =
-    entry.endedReason === SUBAGENT_ENDED_REASON_KILLED
+    subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome) === "killed"
       ? "killed"
       : entry.execution.outcome
         ? resolveLifecycleOutcomeFromRunOutcome(entry.execution.outcome)

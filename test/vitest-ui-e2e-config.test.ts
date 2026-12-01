@@ -34,11 +34,12 @@ const qaLabFiles = [
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
 ] as const;
 const serialGatewayFiles =
-  `browser-pair-code chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-steer-deferred-custody chat-steer-send-now chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
+  `browser-pair-code browser-talk-end-detach chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-steer-deferred-custody chat-steer-send-now chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
     .split(/\s+/u)
     .concat(
       "required-human-action",
       "model-provider-remove-offline",
+      "model-setup-agent",
       "provider-browser-login-first-model",
       "provider-browser-login-leave",
     )
@@ -59,7 +60,7 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   chat-managed-media-order.real-gateway chat-session-diff-folding.real-gateway
   chat-tts-supplement.real-gateway
   chat-reconnect-continuity.real-gateway chat-stop-finished-run.real-gateway
-  chat-stop-long-turn.real-gateway
+  chat-stop-long-turn.real-gateway chat-stop-compaction.real-gateway
   chat-thinking-metadata.real-gateway chat-widget-sandbox.real-gateway
   chat-incognito-send.real-gateway chat-new-session-readers.real-gateway
   chat-stop-owned-exec.real-gateway chat-wait-clock.real-gateway
@@ -69,6 +70,7 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   model-catalog-partial-refresh.real-gateway model-connection-check.real-gateway
   model-add-provider-to-chat.real-gateway
   model-key-save-check.real-gateway
+  model-provider-disconnect.real-gateway
   model-provider-remove-in-use.real-gateway
   model-picker-search.real-gateway
   model-setup-provider-errors.real-gateway profile-page.real-gateway
@@ -544,7 +546,7 @@ describe("Control UI E2E resource ownership", () => {
         ].toSorted((left, right) => left.file.localeCompare(right.file)),
       );
       const parallel = result.files.filter((entry) => entry.phase === 2);
-      expect(parallel).toHaveLength(62);
+      expect(parallel).toHaveLength(64);
       expect(parallel.every((entry) => entry.fileParallelism)).toBe(true);
       expect(parallel.every((entry) => entry.workers === result.rootWorkers)).toBe(true);
       for (const entry of parallel) {

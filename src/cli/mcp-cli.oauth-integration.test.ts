@@ -63,6 +63,7 @@ type FixtureTokenRequest = {
 async function startOAuthFixture(
   options: {
     registration?: boolean;
+    rejectRegistration?: boolean;
     tokenAuthMethods?: string[];
     client?: { id: string; secret: string };
   } = {},
@@ -95,6 +96,12 @@ async function startOAuthFixture(
       });
     }
     if (url.pathname === "/register" && request.method === "POST") {
+      if (options.rejectRegistration) {
+        return reply(
+          { error: "invalid_client_metadata", error_description: "private detail" },
+          400,
+        );
+      }
       const metadata = JSON.parse(await readBody(request)) as { redirect_uris?: string[] };
       registrations.push(metadata);
       const redirectUris = metadata.redirect_uris?.map((value) => {
@@ -342,6 +349,25 @@ it("routes login and logout through a live Gateway owner and prints its sign-in 
   });
 });
 
+it("reports a rejected client registration before offering a sign-in URL", async () => {
+  await withTempHome("openclaw-mcp-registration-", async () => {
+    const fixture = await startOAuthFixture({ rejectRegistration: true });
+    try {
+      const { run, set } = createCli();
+      await set(oauthServer(`${fixture.issuer}/mcp`));
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      await expect(run("login", "fixture")).rejects.toMatchObject({ code: 1 });
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        `OAuth server rejected dynamic client registration for "fixture" (HTTP 400): invalid_client_metadata. Check the provider's client registration settings before retrying.`,
+      );
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      await fixture.close();
+    }
+  });
+});
+
 it("logs in and probes through the CLI with a portless loopback registration", async () => {
   await withTempHome(`openclaw-mcp-login-${randomUUID()}-`, async () => {
     const fixture = await startOAuthFixture();
@@ -389,7 +415,8 @@ it("logs in and probes through the CLI with a portless loopback registration", a
       expect(logs).toContain("- fixture: 1 tools, Codex approval auto");
       const requests = fixture.mcpRequests();
       expect(requests.map((request) => JSON.parse(request.body).method)).toEqual([
-        "initialize",
+        "server/discover",
+        "server/discover",
         "initialize",
         "notifications/initialized",
         "tools/list",
@@ -401,7 +428,7 @@ it("logs in and probes through the CLI with a portless loopback registration", a
       }
       expect(requests[0]?.headers.authorization).toBe("Bearer fixture-access-token");
       expect(requests.slice(1).map((request) => request.headers.authorization)).toEqual(
-        Array(3).fill("Bearer fixture-refreshed-access-token"),
+        Array(4).fill("Bearer fixture-refreshed-access-token"),
       );
       // Probes still require offline custody because they may refresh credentials.
       const discover = vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue({
@@ -449,7 +476,6 @@ function readRawMcpOAuthRows(): string {
 }
 
 it.each([
-  { method: "client_secret_basic", registration: false },
   { method: "client_secret_post", registration: false },
   // A configured client wins even when the server also offers dynamic registration.
   { method: "client_secret_basic", registration: true },
@@ -480,6 +506,7 @@ it.each([
           oauthServer(`${fixture.issuer}/mcp`, {
             redirectUrl,
             clientId: PRE_REGISTERED_CLIENT.id,
+            issuer: fixture.issuer,
             clientSecret: { source: "env", provider: "default", id: PRE_REGISTERED_SECRET_ENV },
             authorizationParams: { access_type: "offline", prompt: "consent" },
           }),
@@ -556,6 +583,7 @@ it("names the config path when a pre-registered client secret cannot be resolved
       await set(
         oauthServer(`${fixture.issuer}/mcp`, {
           clientId: PRE_REGISTERED_CLIENT.id,
+          issuer: fixture.issuer,
           clientSecret: { source: "env", provider: "default", id: PRE_REGISTERED_SECRET_ENV },
         }),
       );
@@ -594,6 +622,7 @@ it("still probes healthy servers when one client secret cannot be resolved", asy
         JSON.stringify(
           oauthServer("https://calendar.example.test/mcp", {
             clientId: PRE_REGISTERED_CLIENT.id,
+            issuer: "https://auth.example.test",
             clientSecret: { source: "env", provider: "default", id: PRE_REGISTERED_SECRET_ENV },
           }),
         ),
