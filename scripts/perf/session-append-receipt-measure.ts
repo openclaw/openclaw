@@ -182,7 +182,7 @@ const stateRoot = path.join(output, "state");
 const fixtureDb = values["fixture-agent-db"] && path.resolve(values["fixture-agent-db"]);
 const storePath = fixtureDb || path.join(stateRoot, "openclaw-agent.sqlite");
 const writers = new Set<Worker>();
-const postMessage = Worker.prototype.postMessage;
+const postMessage = Object.getOwnPropertyDescriptors(Worker.prototype).postMessage.value!;
 if (values["writer-profile"]) {
   Worker.prototype.postMessage = function (message, transferList) {
     if (
@@ -199,7 +199,7 @@ if (values["writer-profile"]) {
 let writerCpuUsPerAppend: number | undefined;
 let writerSampledBytesPerAppend: number | undefined;
 let writer: Worker | undefined;
-const hostLoadBefore = loadavg();
+const writerHostLoadBefore = loadavg();
 const state = await createOpenClawTestState({
   label: "append-receipt",
   scenario: "minimal",
@@ -710,7 +710,7 @@ const result = {
   sessions,
   writerCpuUsPerAppend,
   writerSampledBytesPerAppend,
-  hostLoadBefore,
+  hostLoadBefore: writerHostLoadBefore,
   hostLoadAfter: loadavg(),
   requestBytes,
   receiptBytes,
