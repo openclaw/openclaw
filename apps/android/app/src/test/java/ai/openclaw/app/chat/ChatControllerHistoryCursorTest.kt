@@ -576,6 +576,20 @@ class ChatControllerHistoryCursorTest {
       assertEquals("updated text", restoredMarker.content.single().text)
       assertTrue(controller.historyPaging.value.olderComplete)
 
+      // A reset can contain the entire loaded range without fetching a page.
+      val narrowTail = tail
+      tail = page(listOf(row("marker"), row("tail")).joinToString(","), """, "hasMore":false, "deltaCursor":"new-delta"""")
+      controller.invalidate()
+      runCurrent()
+      val coveredMarker = controller.messages.value.first()
+      assertEquals("marker", coveredMarker.content.single().text)
+      tail = narrowTail
+      controller.invalidate()
+      runCurrent()
+      assertEquals(listOf("marker", "tail"), controller.messages.value.map { it.entryId })
+      val reloadedMarker = controller.messages.value.first()
+      assertEquals("updated text", reloadedMarker.content.single().text)
+
       tail = pageWithOlder("unseen", row("disjoint"))
       controller.invalidate()
       runCurrent()
@@ -644,45 +658,58 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
-  fun replacementWindowPublishesNextAudioWithoutReloadingOlderPages() =
-    runTest {
-      val note240 = positioned("note-240", 240)
-      val note241 = row("note-241")
-      val audio = """{"type":"attachment","attachment":{"kind":"audio","label":"reply.wav","mimeType":"audio/wav"}}"""
-      val spoken241 = """{"role":"assistant","content":[{"type":"text","text":"note-241"},$audio],"__openclaw":{"id":"note-241"}}"""
-      val tails =
-        ArrayDeque(
-          listOf(
-            page(note240, """, "olderCursor":"older", "deltaCursor":"original-delta""""),
-            pageWithOlder("replaced-page", note240),
-            page(listOf(positioned("note-239", 239), note240, note241).joinToString(","), """, "olderCursor":"replacement-page", "deltaCursor":"replacement-delta""""),
-            pageWithOlder("unneeded-page", note240, spoken241),
-          ),
-        )
-      val held = CompletableDeferred<String>()
-      val reads = mutableListOf<String?>()
-      val controller =
-        openChatAndLoadOlder { cursor, _ ->
-          reads += cursor
-          when (cursor) {
-            null -> tails.removeFirst()
-            "older" -> page(positioned("marker", 1))
-            "original-delta", "replacement-delta" -> """{"kind":"reset"}"""
-            "replaced-page" -> """{"windowReset":true}"""
-            "unneeded-page" -> held.await()
-            else -> error("Unexpected cursor $cursor")
-          }
+  fun replacementWindowPublishesNextAudioWithoutReloadingOlderPages() = checkNextAudioAfterRangeDropped("note-240", "backfill", null) { """{"windowReset":true}""" }
+
+  @Test
+  fun timedOutBackfillPublishesNextAudioWithoutReloadingOlderPages() = checkNextAudioAfterRangeDropped("note-240", "backfill") { throw GatewayRequestOutcomeUnknown("request timeout") }
+
+  @Test
+  fun disjointTailPublishesNextAudioWithoutReloadingOlderPages() = checkNextAudioAfterRangeDropped("old-tail") { error("A disjoint tail must not backfill") }
+
+  @Test
+  fun trimmedCompleteTailPublishesNextAudioWithoutReloadingOlderPages() = checkNextAudioAfterRangeDropped("note-240", completeTail = true) { error("A complete tail must not backfill") }
+
+  private fun checkNextAudioAfterRangeDropped(
+    initialTailId: String,
+    vararg firstBackfillReads: String?,
+    completeTail: Boolean = false,
+    backfill: () -> String,
+  ) = runTest {
+    val note240 = positioned("note-240", 240)
+    val note241 = row("note-241")
+    val audio = """{"type":"attachment","attachment":{"kind":"audio","label":"reply.wav","mimeType":"audio/wav"}}"""
+    val spoken241 = """{"role":"assistant","content":[{"type":"text","text":"note-241"},$audio],"__openclaw":{"id":"note-241"}}"""
+    var tail = page(positioned(initialTailId, 240), """, "olderCursor":"older", "deltaCursor":"original-delta"""")
+    val held = CompletableDeferred<String>()
+    val reads = mutableListOf<String?>()
+    val controller =
+      openChatAndLoadOlder { cursor, _ ->
+        reads += cursor
+        when (cursor) {
+          null -> tail
+          "older" -> page(positioned("marker", 1))
+          "original-delta", "replacement-delta" -> """{"kind":"reset"}"""
+          "backfill" -> backfill()
+          "unneeded-page" -> held.await()
+          else -> error("Unexpected cursor $cursor")
         }
-      controller.invalidate()
-      runCurrent()
-      assertEquals(listOf("note-239", "note-240", "note-241"), controller.messages.value.map { it.entryId })
-      reads.clear()
-      controller.invalidate()
-      runCurrent()
-      val reply = controller.messages.value.single { it.entryId == "note-241" }
-      assertEquals("Second update: $reads", listOf("reply.wav"), reply.content.filter { it.type == "audio" }.map { it.fileName })
-      assertEquals(listOf("replacement-delta", null), reads)
-    }
+      }
+    assertEquals(listOf("marker", initialTailId), controller.messages.value.map { it.entryId })
+    reads.clear()
+    val boundary = if (completeTail) """, "hasMore":false""" else """, "olderCursor":"backfill""""
+    tail = page(listOf(positioned("note-239", 239), note240, note241).joinToString(","), """, "deltaCursor":"replacement-delta"$boundary""")
+    controller.invalidate()
+    runCurrent()
+    assertEquals(listOf("original-delta", null) + firstBackfillReads, reads)
+    assertEquals(listOf("note-239", "note-240", "note-241"), controller.messages.value.map { it.entryId })
+    reads.clear()
+    tail = pageWithOlder("unneeded-page", note240, spoken241)
+    controller.invalidate()
+    runCurrent()
+    val reply = controller.messages.value.single { it.entryId == "note-241" }
+    assertEquals("Second update: $reads", listOf("reply.wav"), reply.content.filter { it.type == "audio" }.map { it.fileName })
+    assertEquals(listOf("replacement-delta", null), reads)
+  }
 
   @Test
   fun resetMalformedAndWindowResetReopenWithoutPublishingPartialRows() =
