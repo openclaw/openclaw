@@ -115,7 +115,7 @@ function convertMessages<T extends GoogleApiType>(
   const transformed = transformProviderMessages(context.messages, model, undefined, {
     audio: true,
   });
-  // Canonical transcript types omit provider-native media. The transform keeps only admitted blocks.
+  // SAFETY: The transform preserves admitted native media omitted by the canonical type.
   const messages = transformed as ProviderContext["messages"];
 
   for (const message of messages) {
