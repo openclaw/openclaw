@@ -1563,22 +1563,30 @@
      on content width before shrinking, so the chips start from a zero basis and
      take the space the actions leave; a long model name truncates instead of
      pushing the actions under the chips. */
-  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live):has(
+  .agent-chat__input--mobile-toolbar
+    .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live):has(
       [data-chat-model-select]
-    ) {
+    )
     .agent-chat__composer-lead {
-      flex-basis: 100%;
-    }
+    flex-basis: 100%;
+  }
 
-    /* Keep the chips beside context; the grown group's free space trails them. */
+  /* Keep the chips beside context; the grown group's free space trails them. */
+  .agent-chat__input--mobile-toolbar
+    .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live):has(
+      [data-chat-model-select]
+    )
     .agent-chat__composer-controls {
-      flex: 1 1 0;
-      justify-content: flex-start;
-    }
+    flex: 1 1 0;
+    justify-content: flex-start;
+  }
 
+  .agent-chat__input--mobile-toolbar
+    .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live):has(
+      [data-chat-model-select]
+    )
     .chat-composer-model-control {
-      margin-left: 0;
-    }
+    margin-inline: 0;
   }
 }
 
