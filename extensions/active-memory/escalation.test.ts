@@ -54,6 +54,8 @@ describe("active-memory escalation", () => {
     "Revê a nossa conversa sobre o projeto",
     "O que combinámos sobre o projeto?",
     "O que combinámos para amanhã?",
+    "O que falámos para amanhã?",
+    "Ontem conversámos sobre o projeto",
     "O que combinamos sobre o projeto?",
     "Lembras-te do que decidimos ontem?",
     "Tu te rappelles ce que je t'ai dit sur mon genou ?",
