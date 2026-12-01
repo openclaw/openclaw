@@ -4,14 +4,35 @@ import type {
 } from "openclaw/plugin-sdk/control-ui";
 import { asNullableRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Translator } from "./i18n/index.ts";
-import {
-  createNostrProfileFormState,
-  linkedProfileFieldGroup,
-  type NostrProfileFormState,
-} from "./profile-form.tsx";
+import { createNostrProfileFormState, linkedProfileFieldGroup } from "./profile-form.tsx";
 import type { NostrProfile, NostrStatus } from "./types.ts";
 
 const NOSTR_PROFILE_REQUEST_TIMEOUT_MS = 30_000;
+const PROFILE_FIELDS = [
+  "name",
+  "displayName",
+  "about",
+  "picture",
+  "banner",
+  "website",
+  "nip05",
+  "lud16",
+] as const;
+
+type NostrProfilePhase =
+  | { kind: "idle" }
+  | { kind: "saving" | "importing"; abort: AbortController }
+  | { kind: "error" | "success"; message: string };
+
+export interface NostrProfileFormState {
+  values: NostrProfile;
+  original: NostrProfile;
+  phase: NostrProfilePhase;
+  fieldErrors: Record<string, string>;
+  showAdvanced: boolean;
+}
+
+type Editor = NostrProfileFormState & { accountId: string };
 
 function primaryProfile(snapshot: ControlUiChannelSettingsSnapshot) {
   const account = snapshot.accounts[0];
@@ -54,7 +75,7 @@ function parseValidationErrors(
 function isNostrProfile(value: unknown): value is NostrProfile {
   return (
     isRecord(value) &&
-    ["name", "displayName", "about", "picture", "banner", "website", "nip05", "lud16"].every(
+    PROFILE_FIELDS.every(
       (field) =>
         value[field] === undefined || value[field] === null || typeof value[field] === "string",
     )
@@ -69,18 +90,17 @@ export function createProfileController(
 ) {
   let snapshot = context.props;
   let primary = primaryProfile(snapshot);
-  let form: NostrProfileFormState | null = null;
-  let accountId: string | null = null;
-  let operation: AbortController | undefined;
+  let form: Editor | null = null;
   let disposed = false;
   function cancelOperation() {
-    operation?.abort();
-    operation = undefined;
+    if (form && (form.phase.kind === "saving" || form.phase.kind === "importing")) {
+      form.phase.abort.abort();
+      form = { ...form, phase: { kind: "idle" } };
+    }
   }
   function openEditor() {
     cancelOperation();
-    accountId = primary.accountId;
-    form = createNostrProfileFormState(primary.profile);
+    form = { ...createNostrProfileFormState(primary.profile), accountId: primary.accountId };
     return form;
   }
   // A route is intent to reveal once, not a persistent override of Cancel or Hide advanced.
@@ -96,14 +116,14 @@ export function createProfileController(
     }
     const group = linkedProfileFieldGroup(id);
     if (group) {
-      const draft = form && accountId === primary.accountId ? form : openEditor();
+      const draft = form?.accountId === primary.accountId ? form : openEditor();
       if (group === "advanced" && !draft.showAdvanced) {
         form = { ...draft, showAdvanced: true };
       }
       revealedSetting = id;
     }
   }
-  function editForm(update: (current: NostrProfileFormState) => NostrProfileFormState) {
+  function editForm(update: (current: Editor) => Editor) {
     if (!disposed && form) {
       form = update(form);
       notify();
@@ -116,138 +136,118 @@ export function createProfileController(
       !snapshot.connected ||
       !snapshot.canAdmin ||
       !form ||
-      form.saving ||
-      form.importing
+      form.phase.kind === "saving" ||
+      form.phase.kind === "importing"
     ) {
       return;
     }
-    cancelOperation();
-    const current = new AbortController();
-    operation = current;
+    const saving = action === "save";
     const submitted = form;
-    const isCurrent = () => !disposed && !context.signal.aborted && operation === current;
-    const busy = action === "save" ? "saving" : "importing";
+    const current: NostrProfilePhase = {
+      kind: saving ? "saving" : "importing",
+      abort: new AbortController(),
+    };
+    const isCurrent = () => !disposed && !context.signal.aborted && form?.phase === current;
     const failureMessage = () =>
-      t(
-        action === "save"
-          ? "channels.nostr.notices.updateFailed"
-          : "channels.nostr.notices.importFailed",
-      );
-    editForm((value) => ({
-      ...value,
-      [busy]: true,
-      error: null,
-      success: null,
-      ...(action === "save" ? { fieldErrors: {} } : {}),
-    }));
+      t(saving ? "channels.nostr.notices.updateFailed" : "channels.nostr.notices.importFailed");
+    form = { ...submitted, phase: current, fieldErrors: saving ? {} : submitted.fieldErrors };
+    notify();
+    const deadline = new AbortController();
+    const timeout = setTimeout(
+      () => deadline.abort(new DOMException("Nostr profile request timed out", "TimeoutError")),
+      NOSTR_PROFILE_REQUEST_TIMEOUT_MS,
+    );
     try {
-      const targetAccountId = accountId ?? snapshot.accounts[0]?.accountId ?? "default";
-      async function requestProfile(
-        method: "PUT" | "POST",
-        body: unknown,
-        suffix: readonly string[] = [],
-      ) {
-        const controller = new AbortController();
-        const timeout = setTimeout(
-          () =>
-            controller.abort(
-              new DOMException("Nostr profile request timed out after 30 seconds", "TimeoutError"),
-            ),
-          NOSTR_PROFILE_REQUEST_TIMEOUT_MS,
-        );
-        try {
-          return await context.request({
-            accountId: targetAccountId,
-            path: ["profile", ...suffix],
-            method,
-            body,
-            signal: AbortSignal.any([current.signal, controller.signal]),
-          });
-        } finally {
-          clearTimeout(timeout);
-        }
-      }
-      async function importProfile() {
-        const result = await requestProfile("POST", { autoMerge: true }, ["import"]);
-        return {
-          ...result,
-          data: result.data && {
-            ...result.data,
-            ok: result.data.ok,
-            saved: result.data.saved,
-            imported: isNostrProfile(result.data.imported) ? result.data.imported : undefined,
-            merged: isNostrProfile(result.data.merged) ? result.data.merged : undefined,
-          },
-        };
-      }
-      const result =
-        action === "save"
-          ? { action, ...(await requestProfile("PUT", submitted.values)) }
-          : { action, ...(await importProfile()) };
+      const { ok, status, data } = await context.request({
+        accountId: submitted.accountId,
+        path: saving ? ["profile"] : ["profile", "import"],
+        method: saving ? "PUT" : "POST",
+        body: saving ? submitted.values : { autoMerge: true },
+        signal: AbortSignal.any([current.abort.signal, deadline.signal]),
+      });
       if (!isCurrent() || !form) {
         return;
       }
-      const settled = { ...form, [busy]: false, error: null, success: null };
-      if (!result.ok || result.data?.ok === false || !result.data) {
-        const fieldErrors =
-          result.action === "save"
-            ? parseValidationErrors(result.data?.details, context.formatExternalText)
-            : settled.fieldErrors;
+      if (!ok || !data || data.ok === false) {
+        const fieldErrors = saving
+          ? parseValidationErrors(data?.details, context.formatExternalText)
+          : form.fieldErrors;
         form = {
-          ...settled,
+          ...form,
           fieldErrors,
-          error:
-            result.status === 429
-              ? t("channels.nostr.notices.rateLimited")
-              : result.action === "save" && Object.keys(fieldErrors).length > 0
-                ? t("channels.nostr.notices.validationFailed")
-                : failureMessage(),
+          phase: {
+            kind: "error",
+            message:
+              status === 429
+                ? t("channels.nostr.notices.rateLimited")
+                : saving && Object.keys(fieldErrors).length > 0
+                  ? t("channels.nostr.notices.validationFailed")
+                  : failureMessage(),
+          },
         };
-      } else if (result.action === "save") {
-        form = result.data.persisted
+      } else if (saving) {
+        form = data.persisted
           ? {
-              ...settled,
-              success: t("channels.nostr.notices.published"),
-              fieldErrors: {},
-              original: { ...submitted.values },
+              ...form,
+              phase: { kind: "success", message: t("channels.nostr.notices.published") },
+              original: submitted.values,
             }
-          : { ...settled, error: t("channels.nostr.notices.publishFailed") };
+          : {
+              ...form,
+              phase: { kind: "error", message: t("channels.nostr.notices.publishFailed") },
+            };
       } else {
-        const merged = result.data.merged ?? result.data.imported ?? null;
-        const values = merged ? { ...form.values, ...merged } : form.values;
+        const imported = isNostrProfile(data.merged)
+          ? data.merged
+          : isNostrProfile(data.imported)
+            ? data.imported
+            : undefined;
+        const values = { ...form.values, ...imported };
+        // An import can fill fields, but it must not replace edits made while it was pending.
+        for (const field of PROFILE_FIELDS) {
+          const edit = form.values[field];
+          if (edit !== undefined && edit !== submitted.values[field]) {
+            values[field] = edit;
+          }
+        }
         form = {
-          ...settled,
+          ...form,
           values,
-          success: t(
-            result.data.saved
-              ? "channels.nostr.notices.importedFromRelays"
-              : "channels.nostr.notices.imported",
-          ),
+          phase: {
+            kind: "success",
+            message: t(
+              data.saved
+                ? "channels.nostr.notices.importedFromRelays"
+                : "channels.nostr.notices.imported",
+            ),
+          },
           showAdvanced: Boolean(values.banner || values.website || values.nip05 || values.lud16),
         };
       }
       notify();
-      if (!form.error && (result.action === "save" || result.data?.saved)) {
+      if (form.phase.kind === "success" && (saving || data?.saved)) {
         await context.refresh(true);
       }
     } catch (error) {
-      // A retired request cannot replace the current form's notice.
       if (!isCurrent()) {
         return;
       }
       editForm((value) => ({
         ...value,
-        [busy]: false,
-        success: null,
-        error:
-          error instanceof DOMException && error.name === "TimeoutError"
-            ? t(
-                action === "save"
-                  ? "channels.nostr.notices.saveTimedOut"
-                  : "channels.nostr.notices.importTimedOut",
-              )
-            : failureMessage(),
+        phase: {
+          kind: "error",
+          message:
+            error instanceof DOMException && error.name === "TimeoutError"
+              ? t(
+                  saving
+                    ? "channels.nostr.notices.saveTimedOut"
+                    : "channels.nostr.notices.importTimedOut",
+                )
+              : failureMessage(),
+        },
       }));
+    } finally {
+      clearTimeout(timeout);
     }
   }
   function dispose() {
@@ -258,7 +258,7 @@ export function createProfileController(
   context.signal.addEventListener("abort", dispose, { once: true });
   revealLinkedField();
   return {
-    read: () => ({ snapshot, primary, form: accountId === primary.accountId ? form : null }),
+    read: () => ({ snapshot, primary, form: form?.accountId === primary.accountId ? form : null }),
     update(next: ControlUiChannelSettingsSnapshot) {
       if (disposed) {
         return;
@@ -268,9 +268,6 @@ export function createProfileController(
         snapshot.connected !== next.connected
       ) {
         cancelOperation();
-        if (form) {
-          form = { ...form, saving: false, importing: false };
-        }
       }
       snapshot = next;
       primary = primaryProfile(next);
@@ -288,7 +285,6 @@ export function createProfileController(
       if (!disposed) {
         cancelOperation();
         form = null;
-        accountId = null;
         notify();
       }
     },

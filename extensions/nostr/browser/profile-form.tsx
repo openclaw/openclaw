@@ -2,19 +2,9 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo } from "solid-js";
 import { SettingsRow } from "./components.tsx";
+import type { NostrProfileFormState } from "./controller.ts";
 import type { Translator } from "./i18n/index.ts";
 import type { NostrProfile as NostrProfileType } from "./types.ts";
-
-export interface NostrProfileFormState {
-  values: NostrProfileType;
-  original: NostrProfileType;
-  saving: boolean;
-  importing: boolean;
-  error: string | null;
-  success: string | null;
-  fieldErrors: Record<string, string>;
-  showAdvanced: boolean;
-}
 
 export interface NostrProfileFormCallbacks {
   onFieldChange: (field: keyof NostrProfileType, value: string) => void;
@@ -61,6 +51,12 @@ export function createNostrProfileForm(t: Translator) {
     accountId: string;
     connected: boolean;
   }): JSX.Element {
+    const saving = () => params.state.phase.kind === "saving";
+    const importing = () => params.state.phase.kind === "importing";
+    const notice = (kind: "error" | "success") => {
+      const phase = params.state.phase;
+      return phase.kind === kind ? phase.message : undefined;
+    };
     const isDirty = createMemo(() =>
       [...BASIC_FIELDS, ...ADVANCED_FIELDS].some(
         ([field]) => params.state.values[field] !== params.state.original[field],
@@ -90,7 +86,7 @@ export function createNostrProfileForm(t: Translator) {
           aria-describedby={descriptionIds() || undefined}
           aria-invalid={error() ? "true" : undefined}
           onInput={(event) => params.callbacks.onFieldChange(field, event.currentTarget.value)}
-          disabled={params.state.saving}
+          disabled={saving()}
         />
       ) : (
         <input
@@ -103,7 +99,7 @@ export function createNostrProfileForm(t: Translator) {
           aria-describedby={descriptionIds() || undefined}
           aria-invalid={error() ? "true" : undefined}
           onInput={(event) => params.callbacks.onFieldChange(field, event.currentTarget.value)}
-          disabled={params.state.saving}
+          disabled={saving()}
         />
       );
 
@@ -144,15 +140,15 @@ export function createNostrProfileForm(t: Translator) {
             </>
           }
         />
-        {params.state.error ? (
+        {notice("error") ? (
           <div class="callout danger" role="alert">
-            {params.state.error}
+            {notice("error")}
           </div>
         ) : undefined}
-        {params.state.success ? (
+        {notice("success") ? (
           <div class="settings-row" role="status" data-settings-info>
             <div class="settings-row__text">
-              <span class="settings-row__desc">{params.state.success}</span>
+              <span class="settings-row__desc">{notice("success")}</span>
             </div>
           </div>
         ) : undefined}
@@ -198,19 +194,17 @@ export function createNostrProfileForm(t: Translator) {
             <button
               class="btn primary"
               onClick={() => params.callbacks.onSave()}
-              disabled={!params.connected || params.state.saving || !isDirty()}
+              disabled={!params.connected || saving() || !isDirty()}
             >
-              {params.state.saving ? t("common.saving") : t("channels.nostr.saveAndPublish")}
+              {saving() ? t("common.saving") : t("channels.nostr.saveAndPublish")}
             </button>
 
             <button
               class="btn"
               onClick={() => params.callbacks.onImport()}
-              disabled={!params.connected || params.state.importing || params.state.saving}
+              disabled={!params.connected || importing() || saving()}
             >
-              {params.state.importing
-                ? t("common.importing")
-                : t("channels.nostr.importFromRelays")}
+              {importing() ? t("common.importing") : t("channels.nostr.importFromRelays")}
             </button>
 
             <button
@@ -223,11 +217,7 @@ export function createNostrProfileForm(t: Translator) {
                 : t("channels.nostr.showAdvanced")}
             </button>
 
-            <button
-              class="btn"
-              onClick={() => params.callbacks.onCancel()}
-              disabled={params.state.saving}
-            >
+            <button class="btn" onClick={() => params.callbacks.onCancel()} disabled={saving()}>
               {t("common.cancel")}
             </button>
           </div>
@@ -247,10 +237,7 @@ export function createNostrProfileFormState(
   return {
     values,
     original: { ...values },
-    saving: false,
-    importing: false,
-    error: null,
-    success: null,
+    phase: { kind: "idle" },
     fieldErrors: {},
     showAdvanced: Boolean(profile?.banner || profile?.website || profile?.nip05 || profile?.lud16),
   };

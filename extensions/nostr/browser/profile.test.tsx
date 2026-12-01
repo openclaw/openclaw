@@ -248,7 +248,7 @@ it.each([
   }
   const profile = saved
     ? { name: null, displayName: "Imported display", extra: { value: true } }
-    : { name: "Imported", website: "https://example.com" };
+    : { name: "Imported", displayName: "Relay display", website: "https://example.com" };
   pending.resolve(
     ok({ ok: true, saved, [mode === "live draft" ? "imported" : "merged"]: profile }),
   );
