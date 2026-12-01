@@ -30,6 +30,7 @@ export type CliHarnessCleanup = {
   registries: Set<PluginRegistry>;
   /** Captured before dispatch so source replacement cannot invalidate cleanup. */
   closeSkillsWatchers: () => Promise<void>;
+  closeRootPluginRegistry?: () => Promise<void>;
   pluginResources?: CliPluginInvocationResources;
   /** Executable routing stays available until admitted command work has settled. */
   releaseManagedProxy?: () => Promise<void>;
@@ -54,6 +55,14 @@ export function hasCliProcessScope(): boolean {
 export function getCliPluginInvocationResources(): CliPluginInvocationResources | undefined {
   const current = scope.getStore();
   return current && current !== "process" ? current.pluginResources : undefined;
+}
+
+export function retainCliRootPluginRegistry(close: () => Promise<void>): void {
+  const current = scope.getStore();
+  if (current && current !== "process") {
+    // Each publication replaces the previous root; registry shutdown joins its retirement too.
+    current.closeRootPluginRegistry = close;
+  }
 }
 
 /** Finalizers own their Windows descendants until executable process exit. */

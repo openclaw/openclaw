@@ -15,7 +15,7 @@ import { finalizeActiveDebugProxyCaptures } from "../proxy-capture/runtime-clean
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { hasOpenClawAgentDatabaseAsyncResources } from "../state/openclaw-agent-db-resources.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
-import { runCliDisposer } from "./runtime-cleanup.js";
+import { runCliDisposer, waitForPendingCliDisposers } from "./runtime-cleanup.js";
 
 export async function finalizeCliResources(cleanup?: CliHarnessCleanup): Promise<void> {
   const runCleanup = cleanup?.pluginResources?.runCleanup;
@@ -76,20 +76,26 @@ export async function finalizeCliResources(cleanup?: CliHarnessCleanup): Promise
       }
     },
     "proxy-capture": finalizeActiveDebugProxyCaptures,
-    "agent-databases": async () => {
-      if (!hasOpenClawAgentDatabaseAsyncResources()) {
-        return;
-      }
-      await closeOpenClawAgentDatabasesAsync();
-    },
-    "sqlite-snapshots": async () => {
-      // CLI-owned snapshot workers are asynchronous owners. Signal cleanup is too
-      // late for a successful one-shot command, and the synchronous process exit
-      // hook cannot retire a retained native owner safely.
-      await cleanupSnapshotOperations();
-    },
   };
   for (const [name, finalize] of Object.entries(finalizers)) {
     await runCliDisposer(name, finalize, runCleanup);
   }
+  if (cleanup?.closeRootPluginRegistry) {
+    // A published registry owns its instances and source captures, not the CLI cache.
+    // Join actual retirement after the harnesses and before releasing state or SDK custody.
+    await waitForPendingCliDisposers();
+    await runCliDisposer("plugin-runtime-registry", cleanup.closeRootPluginRegistry, runCleanup);
+    await waitForPendingCliDisposers();
+  }
+  await runCliDisposer(
+    "agent-databases",
+    async () => {
+      if (hasOpenClawAgentDatabaseAsyncResources()) {
+        await closeOpenClawAgentDatabasesAsync();
+      }
+    },
+    runCleanup,
+  );
+  // CLI-owned snapshot workers need asynchronous retirement; process exit is too late.
+  await runCliDisposer("sqlite-snapshots", cleanupSnapshotOperations, runCleanup);
 }
