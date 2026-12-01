@@ -114,6 +114,28 @@ struct ChatMediaImageBoxTests {
         #expect(abs(frame.minX - columnStart - (isUser ? oppositeInset : 0)) < 0.5)
     }
 
+    @Test func `inline user photo keeps its original and wire format`() throws {
+        let bytes = Data([1, 2, 3, 4])
+        let local = OpenClawChatMessageContent(
+            type: "image", mimeType: "image/jpeg", fileName: "phone.jpg", content: .init(bytes.base64EncodedString()))
+        let canonical = OpenClawChatMessageContent(
+            type: "image", fileName: "confirmed.jpg", url: "media://inbound/confirmed.jpg",
+            content: .init(bytes.base64EncodedString()))
+        let malformed = OpenClawChatMessageContent(type: "image", fileName: "invalid.jpg", content: .init("!"))
+        let user = OpenClawChatMessage(role: "user", content: [local, canonical, malformed], timestamp: nil)
+        let restored = try JSONDecoder().decode(
+            OpenClawChatMessage.self, from: JSONEncoder().encode(user))
+        for message in [user, restored] {
+            let photo = try #require(ChatUserImageSource(message.content[0]))
+            #expect(photo.local?.data == bytes)
+            #expect(photo.loadID == "sent:phone.jpg:-1")
+            #expect(message.content[0].content?.stringValue == bytes.base64EncodedString())
+            #expect(message.content[1].localImageData == nil)
+            #expect(ChatUserImageSource(message.content[1])?.loadID == "media://inbound/confirmed.jpg")
+            #expect(ChatUserImageSource(message.content[2]) == nil)
+        }
+    }
+
     @Test func `a sent photo reads from the Control UI's inbound media route`() throws {
         let source = "media://inbound/photo-63DF6636---5553a37d.jpg"
         #expect(OpenClawChatInboundMedia.canonicalSource(" \(source) ") == source)

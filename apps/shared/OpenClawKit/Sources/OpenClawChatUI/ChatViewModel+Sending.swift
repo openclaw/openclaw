@@ -407,17 +407,7 @@ extension OpenClawChatViewModel {
     }
 
     private func optimisticContent(_ draft: SendDraft) -> [OpenClawChatMessageContent] {
-        let encoded = draft.attachments.map { attachment in
-            OpenClawChatAttachmentPayload(
-                type: attachment.type,
-                mimeType: attachment.mimeType,
-                fileName: attachment.fileName,
-                content: attachment.data.base64EncodedString())
-        }
-        return Self.userContent(
-            messageText: draft.outgoingMessageText,
-            attachments: draft.attachments,
-            encodedAttachments: encoded)
+        Self.userContent(messageText: draft.outgoingMessageText, attachments: draft.attachments)
     }
 
     /// Waits for the tiles the send took to be staged, then shows their bytes in the message. A tile that
@@ -730,21 +720,20 @@ extension OpenClawChatViewModel {
     private static func userContent(
         messageText: String,
         attachments: [OpenClawPendingAttachment],
-        encodedAttachments: [OpenClawChatAttachmentPayload]) -> [OpenClawChatMessageContent]
+        encodedAttachments: [OpenClawChatAttachmentPayload]? = nil) -> [OpenClawChatMessageContent]
     {
         var content: [OpenClawChatMessageContent] = [
             OpenClawChatMessageContent(type: "text", text: messageText),
         ]
-        for (attachment, payload) in zip(attachments, encodedAttachments) {
-            content.append(
-                OpenClawChatMessageContent(
-                    type: payload.type,
-                    mimeType: payload.mimeType,
-                    fileName: payload.fileName,
-                    sizeBytes: attachment.data.count,
-                    durationSeconds: attachment.durationSeconds,
-                    content: AnyCodable(payload.content)))
-        }
+        content.append(contentsOf: attachments.enumerated().map { index, attachment in
+            .sentAttachment(
+                type: attachment.type,
+                mimeType: attachment.mimeType,
+                fileName: attachment.fileName,
+                data: attachment.data,
+                durationSeconds: attachment.durationSeconds,
+                encoded: encodedAttachments?[index].content)
+        })
         return content
     }
 
