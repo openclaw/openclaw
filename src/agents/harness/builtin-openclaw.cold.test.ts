@@ -20,6 +20,7 @@ vi.mock("../simple-completion-execution.js", () => ({ completeWithPreparedSimple
 import { createOpenClawAgentHarness } from "./builtin-openclaw.js";
 
 it("runs isolated completion without loading the embedded agent runner", async () => {
+  const outputSchema = { type: "object", properties: { answer: { type: "string" } } };
   const params = {
     authorization: {
       owner: "host",
@@ -36,6 +37,7 @@ it("runs isolated completion without loading the embedded agent runner", async (
     agentDir: "/tmp/agent",
     workspaceDir: "/tmp/workspace",
     outputTextPolicy: "strict-visible",
+    outputSchema,
   } as unknown as Parameters<
     NonNullable<ReturnType<typeof createOpenClawAgentHarness>["runIsolatedCompletionV2"]>
   >[0];
@@ -47,7 +49,7 @@ it("runs isolated completion without loading the embedded agent runner", async (
     expect.objectContaining({
       model: expect.objectContaining({ provider: "openai", id: "gpt-test" }),
       auth: expect.objectContaining({ apiKey: "secret", mode: "api-key" }),
-      options: expect.objectContaining({ strictReasoningTags: true }),
+      options: expect.objectContaining({ strictReasoningTags: true, responseFormat: outputSchema }),
       context: {
         systemPrompt: "system",
         messages: [expect.objectContaining({ role: "user", content: "user" })],

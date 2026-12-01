@@ -247,8 +247,8 @@ Backend adapters retain protocol validation and special-mode handling.
     `outputSchema` is an advisory native final-output constraint. The host
     forwards the schema by reference only when its JSON encoding fits within
     1 KiB; otherwise generation continues without the native constraint.
-    Callers must not mutate it after handoff. Harnesses such as Codex pass it
-    to transports that support structured
+    Callers must not mutate it after handoff. The built-in runtime and Codex
+    pass it to transports that support structured
     output. Codex retries with a prompt-level constraint when its transport
     explicitly rejects the schema dialect; other owners may ignore it. Callers
     must still parse and validate the returned value.

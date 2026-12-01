@@ -122,6 +122,12 @@ constraint. `llm-task` always validates the parsed result, and the
 retry remains a fresh zero-tool turn rather than a normal tool-capable agent
 turn.
 
+The built-in OpenClaw runtime sends the schema as the provider's structured-output
+request when the model supports one (for example llama.cpp, LM Studio, local Ollama,
+OpenAI, and OpenAI-compatible models with `compat.supportsJsonSchemaResponseFormat`).
+Other models on this runtime receive no schema, so describe the expected fields
+in `prompt` too.
+
 CLI runtimes must provide the equivalent isolated preparation guarantee. The
 bundled Claude and Gemini CLI runtimes do; a different CLI runtime that has not
 adopted this internal contract fails before its process starts.

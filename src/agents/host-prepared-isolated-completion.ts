@@ -31,6 +31,8 @@ export async function runHostPreparedIsolatedCompletion(
       options: {
         maxTokens: params.streamParams?.maxTokens,
         temperature: params.streamParams?.temperature,
+        // Transports map the schema to their provider's structured-output field, or omit it.
+        ...(params.outputSchema ? { responseFormat: params.outputSchema } : {}),
         reasoning: params.thinkLevel,
         // Title callers must select strict parsing before transport recovery loses tag provenance.
         strictReasoningTags: params.outputTextPolicy === "strict-visible",
