@@ -158,7 +158,7 @@ function handleCodeBlockDisclosure(
 function isProfileWrapButton(wrapper: HTMLElement, button: HTMLButtonElement): boolean {
   return (
     button.nextElementSibling?.classList.contains("code-block-copy") === true &&
-    !wrapper.querySelector(".code-block-viewport code.markdown-block-art")
+    !findViewportCode(wrapper)?.classList.contains("markdown-block-art")
   );
 }
 
@@ -189,9 +189,13 @@ function updateCodeBlockWidthOverflow(wrapper: HTMLElement): void {
   measureCodeBlockWidthOverflow(wrapper)?.();
 }
 
+function findViewportCode(wrapper: HTMLElement) {
+  return wrapper.querySelector<HTMLElement>(".code-block-viewport code");
+}
+
 /** Read geometry before applying overflow chrome. */
 export function measureCodeBlockWidthOverflow(wrapper: HTMLElement): (() => void) | undefined {
-  const code = wrapper.querySelector<HTMLElement>(".code-block-viewport code");
+  const code = findViewportCode(wrapper);
   const viewport = code?.closest<HTMLElement>(".code-block-viewport");
   if (!viewport || !code) {
     return undefined;

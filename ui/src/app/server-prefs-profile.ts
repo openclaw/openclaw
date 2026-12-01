@@ -1,4 +1,4 @@
-import { SYNCED_PREF_KEYS, type ServerUiPrefs } from "./server-prefs-state.ts";
+import type { ServerUiPrefs } from "./server-prefs-state.ts";
 import {
   clearBackgroundPreferenceIdentity,
   setBackgroundPreferenceIdentity,
@@ -79,27 +79,6 @@ export function invalidateProfileAppearanceReads(clearSnapshot = false): void {
   state.invalidationId += 1;
   if (clearSnapshot) {
     state.appearance = null;
-  }
-}
-
-export function recordProfileAppearanceCommit(
-  scope: string,
-  profileId: string,
-  batch: ServerUiPrefs,
-): void {
-  const prefs = resolveProfileAppearancePrefs(scope, profileId);
-  if (state.identity?.scope !== scope || state.identity.profileId !== profileId || !prefs) {
-    return;
-  }
-  for (const key of SYNCED_PREF_KEYS) {
-    if (!Object.hasOwn(batch, key)) {
-      continue;
-    }
-    if (batch[key] === null) {
-      delete prefs[key];
-    } else {
-      Object.assign(prefs, { [key]: batch[key] });
-    }
   }
 }
 

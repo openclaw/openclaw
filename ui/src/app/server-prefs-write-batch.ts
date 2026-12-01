@@ -1,5 +1,6 @@
 import { prefIntentMatches, pendingUiPrefKeys } from "./server-prefs-intent.ts";
 // Write-only algorithms load with the existing async preference drain, not the boot mirror.
+import { profilePreferencesState, resolveProfileAppearancePrefs } from "./server-prefs-profile.ts";
 import { extractServerUiPrefs } from "./server-prefs-reconcile.ts";
 import {
   isProfilePref,
@@ -8,6 +9,28 @@ import {
   SYNCED_PREF_KEYS,
   type ServerUiPrefs,
 } from "./server-prefs-state.ts";
+
+export function recordProfileAppearanceCommit(
+  scope: string,
+  profileId: string,
+  batch: ServerUiPrefs,
+): void {
+  const prefs = resolveProfileAppearancePrefs(scope, profileId);
+  const identity = profilePreferencesState.identity;
+  if (identity?.scope !== scope || identity.profileId !== profileId || !prefs) {
+    return;
+  }
+  for (const key of SYNCED_PREF_KEYS) {
+    if (!Object.hasOwn(batch, key)) {
+      continue;
+    }
+    if (batch[key] === null) {
+      delete prefs[key];
+    } else {
+      Object.assign(prefs, { [key]: batch[key] });
+    }
+  }
+}
 
 /** Rebase only authored membership/order changes, preserving unseen remote pins and removals. */
 export function rebaseSidebarEntries(

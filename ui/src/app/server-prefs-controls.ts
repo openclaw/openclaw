@@ -8,7 +8,6 @@ import { readConfirmedPrefs, publishConfirmedPrefs } from "./server-prefs-confir
 import { requestServerUiPrefIntent } from "./server-prefs-intent.ts";
 import {
   invalidateProfileAppearanceReads,
-  recordProfileAppearanceCommit,
   resolveProfileAppearanceProfileId,
   resolveProfilePreferenceScope,
 } from "./server-prefs-profile.ts";
@@ -27,6 +26,7 @@ import {
   readRetainedLocalPrefs,
   readStorage,
 } from "./server-prefs-storage.ts";
+import { recordProfileAppearanceCommit } from "./server-prefs-write-batch.ts";
 import { serverUiPrefsOutbox as outbox } from "./server-prefs.ts";
 import type { UiSettings } from "./settings-contract.ts";
 import { loadSettings, patchSettings } from "./settings.ts";

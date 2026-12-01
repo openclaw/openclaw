@@ -102,7 +102,6 @@ class ServerUiPrefsOutbox {
   publishPreferenceWrites = publishPreferenceWrites;
   mergePendingIntoStorage = mergePendingIntoStorage;
   startPendingDrain = startPendingDrain;
-  batchIsCurrent = batchIsCurrent;
   applyServerPrefsPatch = applyServerPrefsPatch;
 }
 // One owner survives lazy dispatch, resets, and connection changes.
@@ -261,17 +260,6 @@ function reconcilePersistedPendingPrefs(adoptKeys: readonly SyncedPrefKey[] = []
     clearSidebarEntriesMetadata(pending);
   }
   sync.pendingPrefs = Object.keys(pending).length ? pending : null;
-}
-function batchIsCurrent(batch: ServerUiPrefs): boolean {
-  const current = sync.pendingPrefs;
-  return Boolean(
-    current &&
-    pendingUiPrefKeys(batch).every(
-      (key) =>
-        !Object.hasOwn(batch, key) ||
-        (Object.hasOwn(current, key) && prefIntentMatches(current, batch, key)),
-    ),
-  );
 }
 export function resetServerUiPrefsSync() {
   sync.applyingServerPrefs = sync.pushDraining = sync.drainRequested = false;
