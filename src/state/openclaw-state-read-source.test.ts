@@ -254,6 +254,7 @@ it.each([true, false])(
 );
 
 it("keeps lazy reads with their captured generation when another generation dispatches them", async () => {
+  using _ = vi.spyOn(processRole, "getDatabaseProcessRole").mockReturnValue("gateway");
   const { location, authority } = readFixture();
   const firstUrl = new URL("file:///synthetic/first/state-reader.mjs");
   const secondUrl = new URL("file:///synthetic/second/state-reader.mjs");
