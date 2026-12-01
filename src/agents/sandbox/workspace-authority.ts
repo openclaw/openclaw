@@ -68,21 +68,18 @@ function policyToolNames(policies: Array<SandboxToolPolicy | undefined>): string
       raw: [glob],
       normalize: normalizeToolPolicyName,
     });
-    let matchedCoreTool = false;
     for (const tool of CORE_TOOL_DEFINITIONS) {
       const id = normalizeToolPolicyName(tool.id);
       if (!matchesAnyGlobPattern(id, patterns)) {
         continue;
       }
       names.add(id);
-      matchedCoreTool = true;
     }
-    // A glob that matches no core id can still admit a plugin tool. Keep the
-    // pattern so admission rejects it. A glob that matches a core id is judged
-    // as that id, so sessions_* still reports sessions_spawn.
-    if (!matchedCoreTool) {
-      names.add(glob);
-    }
+    // Core ids are not the whole surface. read* matches confined read and
+    // also a host MCP tool such as read__delete_file. Keep the pattern so
+    // admission still rejects it. Matched core ids stay, so sessions_* still
+    // reports sessions_spawn when that concrete tool is allowed.
+    names.add(glob);
   }
   return [...names];
 }
