@@ -1,4 +1,4 @@
-import type { ChannelDirectTargetResolution } from "openclaw/plugin-sdk/channel-contract";
+import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 
 export type TelegramTarget = {
@@ -37,7 +37,7 @@ export function isNumericTelegramChatId(raw: string): boolean {
  */
 export function resolveTelegramDirectTarget(params: {
   senderId: string;
-}): ChannelDirectTargetResolution | undefined {
+}): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
   const chatId = normalizeTelegramChatId(params.senderId);
   if (chatId) {
     return chatId.startsWith("-") ? undefined : { kind: "direct", to: chatId };

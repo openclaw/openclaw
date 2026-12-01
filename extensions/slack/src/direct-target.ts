@@ -1,4 +1,3 @@
-import type { ChannelDirectTargetResolution } from "openclaw/plugin-sdk/channel-contract";
 import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
 import { resolveSlackAccount } from "./accounts.js";
 import { getSlackInstallationTeamId } from "./installation-identity-state.js";
@@ -11,7 +10,7 @@ import { formatSlackTarget, parseSlackTarget } from "./target-parsing.js";
 export function resolveSlackDirectTarget(params: {
   senderId: string;
   teamId?: string;
-}): ChannelDirectTargetResolution | undefined {
+}): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
   const target = parseSlackTarget(params.senderId, { defaultKind: "user" });
   if (target?.kind !== "user") {
     return undefined;

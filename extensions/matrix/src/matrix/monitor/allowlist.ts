@@ -2,7 +2,7 @@ import {
   resolveAllowlistMatchByCandidates,
   type AllowlistMatch,
 } from "openclaw/plugin-sdk/allow-from";
-import type { ChannelDirectTargetResolution } from "openclaw/plugin-sdk/channel-contract";
+import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-normalization-runtime";
 
@@ -35,7 +35,7 @@ export function normalizeMatrixUserId(raw?: string | null): string {
 /** Matrix sends to `user:<mxid>` deliver to the existing DM room with that user. */
 export function resolveMatrixDirectTarget(params: {
   senderId: string;
-}): ChannelDirectTargetResolution | undefined {
+}): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
   const userId = normalizeMatrixUserId(params.senderId);
   return userId ? { kind: "direct", to: `user:${userId}` } : undefined;
 }

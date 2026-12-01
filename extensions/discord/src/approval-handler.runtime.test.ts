@@ -8,7 +8,8 @@ import { discordApprovalNativeRuntime } from "./approval-handler.runtime.js";
 import { createUserDmChannel } from "./internal/api.users.js";
 import { parseCustomId } from "./internal/components.base.js";
 
-vi.mock("./internal/api.users.js", () => ({
+vi.mock("./internal/api.users.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./internal/api.users.js")>()),
   createUserDmChannel: vi.fn(async () => ({ id: "dm-channel-1" })),
 }));
 

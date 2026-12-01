@@ -1,4 +1,3 @@
-import type { ChannelDirectTargetResolution } from "openclaw/plugin-sdk/channel-contract";
 import {
   buildMessagingTarget,
   parseMentionPrefixOrAtUserTarget,
@@ -7,6 +6,7 @@ import {
   type MessagingTargetKind,
   type MessagingTargetParseOptions,
 } from "openclaw/plugin-sdk/channel-targets";
+import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
   normalizeOptionalString,
@@ -101,7 +101,7 @@ export function parseDiscordTarget(
 /** Outbound sends to `user:<id>` open the Discord DM channel for that user. */
 export function resolveDiscordDirectTarget(params: {
   senderId: string;
-}): ChannelDirectTargetResolution | undefined {
+}): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
   let target: DiscordTarget | undefined;
   try {
     target = parseDiscordTarget(params.senderId, { defaultKind: "user" });

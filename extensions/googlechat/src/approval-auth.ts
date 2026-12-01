@@ -1,5 +1,5 @@
 import { createChannelApprovalAuth } from "openclaw/plugin-sdk/approval-auth-runtime";
-import type { ChannelDirectTargetResolution } from "openclaw/plugin-sdk/channel-contract";
+import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleChatAccount } from "./accounts.js";
 import { isGoogleChatUserTarget, normalizeGoogleChatTarget } from "./targets.js";
@@ -19,7 +19,7 @@ export function normalizeGoogleChatApproverId(value: string | number): string | 
 /** Google Chat sends to a numeric `users/<id>` deliver to the app's existing DM space with that user. */
 export function resolveGoogleChatDirectTarget(params: {
   senderId: string;
-}): ChannelDirectTargetResolution | undefined {
+}): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
   const to = normalizeGoogleChatApproverId(params.senderId);
   return to ? { kind: "direct", to } : undefined;
 }

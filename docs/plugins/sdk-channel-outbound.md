@@ -281,11 +281,11 @@ for approver DMs. Core cannot build these targets itself because every channel
 spells them differently.
 
 ```ts
-import type { ChannelDirectTargetResolution } from "openclaw/plugin-sdk/channel-contract";
+import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
 
 function resolveDemoDirectTarget(params: {
   senderId: string;
-}): ChannelDirectTargetResolution | undefined {
+}): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
   const id = params.senderId.trim();
   return /^U\d+$/.test(id) ? { kind: "direct", to: `user:${id}` } : undefined;
 }

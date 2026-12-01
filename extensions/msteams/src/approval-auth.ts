@@ -1,5 +1,5 @@
 import { createChannelApprovalAuth } from "openclaw/plugin-sdk/approval-auth-runtime";
-import type { ChannelDirectTargetResolution } from "openclaw/plugin-sdk/channel-contract";
+import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMSTeamsAccountConfig } from "./accounts.js";
 import { normalizeMSTeamsMessagingTarget, normalizeMSTeamsUserInput } from "./resolve-allowlist.js";
@@ -20,7 +20,7 @@ function normalizeMSTeamsApproverId(value: string | number): string | undefined 
  */
 export function resolveMSTeamsDirectTarget(params: {
   senderId: string;
-}): ChannelDirectTargetResolution | undefined {
+}): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
   const objectId = normalizeMSTeamsApproverId(params.senderId);
   if (objectId) {
     return { kind: "direct", to: `user:${objectId}` };
