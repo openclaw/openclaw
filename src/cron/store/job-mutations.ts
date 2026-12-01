@@ -139,7 +139,11 @@ export function planCronJobMutation(
         const candidate = createJob(
           { deps: { nowMs: () => existingCommandJob.createdAtMs, defaultAgentId, cronConfig } },
           mutation.input,
-          { ...validation, scheduledToolPolicy: options.scheduledToolPolicy ?? undefined },
+          {
+            ...validation,
+            createdActor: previousJob.createdActor ?? options.createdActor,
+            scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
+          },
         );
         applyCronStreamSandboxTarget(candidate, options.streamSandbox);
         if (
@@ -213,6 +217,7 @@ export function planCronJobMutation(
           {
             ...validation,
             createdAtMs: mutation.createdAtMs,
+            createdActor: options.createdActor,
             scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
           },
         );
