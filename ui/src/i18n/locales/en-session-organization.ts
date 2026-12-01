@@ -353,6 +353,7 @@ const enSessionOrganization = {
     typeCheckout: "Git checkout",
     typeClone: "Git checkout · cloned",
     empty: "No projects yet.",
+    waitingForGateway: "Projects will load when the Gateway reconnects.",
     noMatches: "No projects match your search.",
     adminRequired: "You can view projects, but only admins can register or change them.",
     register: "Register project",
