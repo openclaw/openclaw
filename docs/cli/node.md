@@ -311,7 +311,10 @@ an absent service remains a successful no-op.
 On Linux, status and cleanup use the selected systemd manager's comment rules
 when reading `EnvironmentFile=`. If a continued comment is ambiguous and the
 manager version cannot be verified, uninstall stops before disabling the service
-or removing its definition or backup. It leaves the environment file untouched.
+or removing its definition or backup. After a successful stop, uninstall filters
+the current file so it keeps operator settings changed or created by `ExecStop=`.
+If the new contents cannot be interpreted, it leaves the file and definitions
+in place rather than overwriting them with pre-stop values.
 
 Profile node commands leave conflicting Gateway service definitions unchanged.
 On Linux, a profile's node name can match another profile's legacy Gateway name

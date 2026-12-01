@@ -184,11 +184,44 @@ it.skipIf(process.platform === "win32").each([252, 259, undefined])(
   },
 );
 
+it.skipIf(process.platform === "win32").each(["PORT=19741\n", "", undefined])(
+  "cleans the current environment when disable --now replaces a file initially containing %s",
+  async (original) => {
+    const home = tempDirs.make("systemd-stop-hook-");
+    const stateDir = path.join(home, "state");
+    const env = {
+      HOME: home,
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_SYSTEMD_UNIT: "openclaw-node",
+      OPENCLAW_SERVICE_KIND: "node",
+    };
+    const unit = resolveSystemdUnitPath(env);
+    const file = resolveSystemdEnvironmentFilePath({ stateDir, environment: env });
+    await fs.mkdir(path.dirname(unit), { recursive: true });
+    await fs.mkdir(stateDir);
+    await fs.writeFile(unit, "[Service]\nExecStart=/usr/bin/node\n");
+    if (original !== undefined) {
+      await fs.writeFile(file, original + "OPENCLAW_GATEWAY_TOKEN=fixture\n");
+    }
+    mockSystemdManagerSnapshot(
+      { fragmentPath: unit, programArguments: ["/usr/bin/node"] },
+      252,
+      () => fs.writeFile(file, "PORT=19743\nOPENCLAW_GATEWAY_TOKEN=fixture\n"),
+    );
+    await uninstallSystemdService({ env, stdout: new PassThrough() });
+    expect(await fs.readFile(file, "utf8")).toBe("PORT=19743\n");
+  },
+);
+
 function mockSystemdManagerSnapshot(
   snapshot: SystemdManagerSnapshotFixture & { fragmentPath: string },
   version?: number,
+  stopHook?: () => Promise<void>,
 ) {
   vi.mocked(execFileUtf8).mockImplementation(async (command, args) => {
+    if (command === "systemctl" && args.includes("disable")) {
+      await stopHook?.();
+    }
     let stdout: string;
     if (command === "busctl" && (args.includes("LoadUnit") || args.includes("GetUnit"))) {
       stdout = JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/fixture"] });
