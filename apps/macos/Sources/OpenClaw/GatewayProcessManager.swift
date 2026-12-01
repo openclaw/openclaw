@@ -86,15 +86,7 @@ final class GatewayProcessManager {
 
     var gatewayHosting: GatewayHosting {
         _ = self.hostingRevision
-        if self.retainedServiceCLI != nil ||
-            AppDefaults.standard.object(forKey: GatewayLaunchAgentManager.resumeCommandKey) != nil
-        {
-            return .service
-        }
-        return GatewayHosting.resolve(
-            stored: AppDefaults.standard.string(forKey: GatewayHosting.defaultsKey),
-            bundled: BundledRuntime.isBundledApp,
-            serviceExists: GatewayLaunchAgentManager.launchdProgramArguments()?.isEmpty != true)
+        return GatewayHosting.configured(hasRetainedService: self.retainedServiceCLI != nil)
     }
 
     var hasAppHostedGateway: Bool {
@@ -671,7 +663,7 @@ final class GatewayProcessManager {
                     // A service can be installed while our child still runs. Pause owns both teardowns.
                     await self.childSupervisor.stop()
                     guard self.launchAgentDisableGeneration == stopGeneration else { return }
-                    if hosting == .service {
+                    if hosting == .service, !GatewayHosting.usesAlternateAppPaths {
                         try await mutationCheck?()
                         guard self.launchAgentDisableGeneration == stopGeneration else { return }
                         // A published paused installation has no plist or resume record. Keep

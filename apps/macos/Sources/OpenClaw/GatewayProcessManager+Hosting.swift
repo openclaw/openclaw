@@ -320,8 +320,7 @@ extension GatewayProcessManager {
     }
 
     func prepareGatewayStartup(_ generation: UInt64, appRuntime: BundledRuntime?) async -> Bool {
-        guard BundledRuntime.isBundledApp, !OpenClawPaths.current.usesServicePaths(for: .current),
-              self.installation == .managed
+        guard GatewayHosting.usesAlternateAppPaths, self.installation == .managed
         else {
             await self.attemptManagedNodeMigration(generation: generation)
             return true

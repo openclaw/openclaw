@@ -44,6 +44,22 @@ enum GatewayHosting: String, Sendable {
             appManaged: true, installedRuntimePath: executable, stateDirectory: stateDirectory) == nil
     }
 
+    static var usesAlternateAppPaths: Bool {
+        BundledRuntime.isBundledApp && !OpenClawPaths.current.usesServicePaths(for: .current)
+    }
+
+    static func configured(hasRetainedService: Bool = false) -> Self {
+        if hasRetainedService || AppDefaults.standard
+            .object(forKey: GatewayLaunchAgentManager.resumeCommandKey) != nil
+        {
+            return .service
+        }
+        return self.resolve(
+            stored: AppDefaults.standard.string(forKey: self.defaultsKey),
+            bundled: BundledRuntime.isBundledApp,
+            serviceExists: GatewayLaunchAgentManager.launchdProgramArguments()?.isEmpty != true)
+    }
+
     static func resolve(stored: String?, bundled: Bool, serviceExists: Bool) -> Self {
         guard bundled, !serviceExists else { return .service }
         if let stored, let hosting = Self(rawValue: stored) { return hosting }

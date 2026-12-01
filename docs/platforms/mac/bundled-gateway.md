@@ -394,7 +394,10 @@ credentials, and Gateway state.
 For app hosting, set `OPENCLAW_CONFIG_PATH` when launching the app to use a
 separate config file. Changing only the config keeps the same state directory,
 including its `.env` credentials. Use a separate state directory or named
-profile when you also need separate credentials. For background hosting, select
+profile when you also need separate credentials. Configure the native client’s
+token or password in `gateway.auth` or the app environment. A fresh native
+client cannot authenticate with a password supplied only by the Gateway's
+`.env` file. For background hosting, select
 PostgreSQL in the profile's standard `openclaw.json`. A named profile can keep
 its PostgreSQL Gateway separate from another profile's SQLite Gateway.
 

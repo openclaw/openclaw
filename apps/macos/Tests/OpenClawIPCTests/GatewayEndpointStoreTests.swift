@@ -280,6 +280,7 @@ struct GatewayEndpointStoreTests {
     func makeStore(
         sourceSnapshot: @escaping @Sendable () async throws -> GatewayEndpointStore.SourceSnapshot,
         token: @escaping @Sendable () -> String? = { nil },
+        localUnavailableReason: @escaping @Sendable () -> String? = { nil },
         remoteRouteIfRunning: @escaping @Sendable () async -> RemoteTunnelManager.Route? = { nil },
         remoteRouteIsCurrent: @escaping @Sendable (RemoteTunnelManager.Route) async -> Bool = { _ in true },
         canStartRemoteTunnel: @escaping @Sendable () -> Bool = { true },
@@ -293,7 +294,7 @@ struct GatewayEndpointStoreTests {
             token: token,
             password: { nil },
             localPort: { 18789 },
-            localUnavailableReason: { nil },
+            localUnavailableReason: localUnavailableReason,
             remoteRouteIfRunning: remoteRouteIfRunning,
             remoteRouteIsCurrent: remoteRouteIsCurrent,
             canStartRemoteTunnel: canStartRemoteTunnel,
@@ -318,6 +319,18 @@ struct GatewayEndpointStoreTests {
         }
         let root: [String: Any] = gateway.isEmpty ? [:] : ["gateway": gateway]
         return ConnectionModeResolver.resolve(root: root, defaults: defaults)
+    }
+
+    @Test func `native requests refuse a local service conflict discovered after startup`() async throws {
+        let source = self.source(mode: .local)
+        let blocked = LockIsolated(false)
+        let store = self.makeStore(
+            sourceSnapshot: { source },
+            localUnavailableReason: { blocked.value ? GatewayHosting.servicePathsRequired : nil })
+        _ = try await store.requireEndpoint()
+        blocked.setValue(true)
+        await store.setLocalUnavailableReason(nil)
+        await #expect(throws: Error.self) { _ = try await store.requireEndpoint() }
     }
 
     @Test func `local conflict remains unavailable across refresh until cleared`() async throws {

@@ -98,7 +98,7 @@ actor GatewayEndpointStore {
             token: { GatewayEndpointStore.resolveGatewayCredential(.token) },
             password: { GatewayEndpointStore.resolveGatewayCredential(.password) },
             localPort: { GatewayEnvironment.gatewayPort() },
-            localUnavailableReason: { GatewayEnvironment.profileGatewayPortConflict() },
+            localUnavailableReason: { GatewayEnvironment.localGatewayConflict() },
             remoteRouteIfRunning: { await RemoteTunnelManager.shared.controlTunnelRouteIfRunning() },
             remoteRouteIsCurrent: { await RemoteTunnelManager.shared.isCurrentRoute($0) },
             canStartRemoteTunnel: { GatewayEndpointStore.primaryAppLaunchAdmitted.withValue { $0 } },
@@ -492,7 +492,7 @@ actor GatewayEndpointStore {
         case .local:
             self.cancelRemoteEnsure()
             guard await self.sourceIsCurrent(source, generation: generation) else { return }
-            if let reason = self.localUnavailableReason {
+            if let reason = self.localUnavailableReason ?? self.deps.localUnavailableReason() {
                 self.setState(.unavailable(mode: .local, reason: reason))
                 return
             }
@@ -1109,7 +1109,7 @@ extension GatewayEndpointStore {
         root: [String: Any] = OpenClawConfigFile.loadDict()) throws -> GatewayConnection.EndpointSnapshot
     {
         let port = GatewayEnvironment.gatewayPort(root: root)
-        var conflict = GatewayEnvironment.profileGatewayPortConflict()
+        var conflict = GatewayEnvironment.localGatewayConflict()
         let remoteURL = GatewayRemoteConfig.resolveGatewayUrl(root: root)
         let primaryUsesLoopback = GatewayRemoteConfig.resolveTransport(root: root) == .ssh ||
             remoteURL?.host.map(LoopbackHost.isLoopbackHost) == true
