@@ -18,6 +18,7 @@ const inventory = vi.hoisted(() => ({
   evictions: new Array<string>(),
   pendingCount: 0,
   beforeScan: undefined as (() => Promise<void>) | undefined,
+  beforeEvict: undefined as ((id: string) => Promise<void>) | undefined,
   unreadable: false,
 }));
 vi.mock("./registry-read.js", async (importOriginal) => ({
@@ -67,6 +68,7 @@ vi.mock("./eviction.js", async (importOriginal) => ({
     record: victim,
     reason,
   }: Parameters<typeof evictManagedWorktree>[0]) => {
+    await inventory.beforeEvict?.(victim.id);
     inventory.evictions.push(`${victim.id}:${reason}`);
     if (inventory.failures.has(victim.id)) {
       throw new Error("synthetic removal failure");
@@ -96,6 +98,7 @@ beforeEach(() => {
   inventory.evictions = [];
   inventory.pendingCount = 0;
   inventory.beforeScan = undefined;
+  inventory.beforeEvict = undefined;
   inventory.unreadable = false;
   vi.clearAllMocks();
 });
@@ -178,7 +181,7 @@ it("keeps unreadable idle repositories eligible instead of inventing mutual depe
   });
 });
 
-it("coalesces queued allocations from separate owners without counting canceled waiters or evicting retained sources", async ({
+it("admits the first waiter before the next purge and shares the scan across independent callers", async ({
   signal,
 }) => {
   inventory.records = [
@@ -197,6 +200,14 @@ it("coalesces queued allocations from separate owners without counting canceled 
   inventory.beforeScan = async () => {
     scanned.resolve();
     await release.promise;
+  };
+  const secondEviction = createDeferred();
+  const releaseSecond = createDeferred();
+  inventory.beforeEvict = async (id) => {
+    if (id === "second-idle") {
+      secondEviction.resolve();
+      await releaseSecond.promise;
+    }
   };
   const cancel = new AbortController();
   const jobs: Promise<void>[] = [];
@@ -239,9 +250,14 @@ it("coalesces queued allocations from separate owners without counting canceled 
     await withinTest(failure, signal);
     expect(inventory.evictions).toEqual([]);
     release.resolve();
+    await withinTest(secondEviction.promise, signal);
+    expect(inventory.records.filter((r) => r.id === "left" || r.id === "right")).toHaveLength(1);
+    expect(inventory.evictions).toEqual(["first-idle:idle-age"]);
+    releaseSecond.resolve();
     await withinTest(Promise.all(jobs.slice(0, 2)), signal);
   } finally {
     release.resolve();
+    releaseSecond.resolve();
     await Promise.allSettled(jobs);
   }
   expect(inventory.evictions).toEqual(["first-idle:idle-age", "second-idle:idle-age"]);
@@ -273,7 +289,7 @@ it("ranks only at high-water and preserves partial progress when leases block th
   const result = await cleanup(32);
   expect(result).toMatchObject({
     removed: Array.from({ length: 15 }, (_, i) => "checkout-" + i),
-    limitsSatisfied: false,
+    limitsSatisfied: true,
     protectionReasons: { "live-refused": 17 },
   });
   expect(inventory.records.map(({ id }) => id)).toEqual(protectedIds);

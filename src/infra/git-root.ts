@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
 import { readFileDescriptorBoundedSync, readFileWindowFullySync } from "@openclaw/fs-safe/advanced";
-import { safeStatSync } from "@openclaw/fs-safe/path";
+import { safeRealpathSync, safeStatSync } from "@openclaw/fs-safe/path";
 import { escapeRegExp } from "../shared/regexp.js";
 import { visitDirectoryTreeStrictSync } from "./directory-walk.js";
 import { isMissingPathError } from "./errors.js";
@@ -229,7 +229,23 @@ export function readGitMetadataDirectories(
     } catch {
       return undefined;
     }
-    const resolved = resolveGitStoragePath(target, paths, assertBudget);
+    const administrationRoot = path.dirname(gitDir);
+    const expectedCommon = path.dirname(administrationRoot);
+    assertBudget();
+    // Git writes ../.. for a regular linked checkout. Its gitDir's ancestry was
+    // just resolved; verify the native target without walking that ancestry again.
+    const standardCommon =
+      path.basename(administrationRoot) === "worktrees" &&
+      target === `${gitDir}${path.sep}../..` &&
+      safeRealpathSync(target) === expectedCommon;
+    if (standardCommon) {
+      paths.add(target);
+      paths.add(administrationRoot);
+      paths.add(expectedCommon);
+    }
+    const resolved = standardCommon
+      ? expectedCommon
+      : resolveGitStoragePath(target, paths, assertBudget);
     if (!resolved || !safeStatSync(resolved)?.isDirectory()) {
       return undefined;
     }

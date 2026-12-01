@@ -24,7 +24,7 @@ import {
 import * as checkout from "./checkout-materialize.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { requireGit, runGitBuffered, runGitBytes } from "./git.js";
-import { readWorktreeSlotCount } from "./pending-slots.js";
+import { readPendingWorktrees, readWorktreeSlotCount } from "./pending-slots.js";
 import * as registryReads from "./registry-read.js";
 import { updateRegistryWorktree } from "./registry.js";
 import { getRegistryWorktree } from "./registry.test-support.js";
@@ -453,6 +453,73 @@ describe("managed worktree cap eviction", () => {
     await absent(records[0]!.path);
     for (const record of survivors) {
       expect(await read(record.path)).toBe("base\n");
+    }
+  });
+
+  it("provisions an unrelated reserved checkout while a native admission purge is held", async ({
+    signal,
+  }) => {
+    const [first, second] = await fixtures(["first-victim", "second-victim"]);
+    config.worktreeMaxCount = 2;
+    const otherRepo = await initializeRepository(path.join(root, "other"));
+    const provision = createDeferred();
+    const releaseProvision = createDeferred();
+    const purge = createDeferred();
+    const releasePurge = createDeferred();
+    const execute = gitWorker.runGitWorkerOperation;
+    vi.spyOn(gitWorker, "runGitWorkerOperation").mockImplementation(async (command, options) => {
+      if (
+        command.type === "worktree.provisioning-inspection" &&
+        command.input.sourceRoot === otherRepo
+      ) {
+        provision.resolve();
+        await releaseProvision.promise;
+      }
+      if (command.type === "worktree.eviction-purge" && command.input.record.id === second!.id) {
+        return execute(command, {
+          ...options,
+          git: {
+            buffered: runGitBuffered,
+            text: async (...args) => {
+              if (args[1][0] === "worktree" && args[1][1] === "remove") {
+                purge.resolve();
+                await releasePurge.promise;
+              }
+              return runGitBytes(...args);
+            },
+          },
+        });
+      }
+      return execute(command, options);
+    });
+    const reserved = service.create({
+      repoRoot: otherRepo,
+      name: "reserved",
+      baseRef: "HEAD",
+      signal,
+    });
+    let atCap: Promise<ManagedWorktreeRecord> | undefined;
+    try {
+      await withinTest(provision.promise, signal);
+      expect((await readPendingWorktrees(env)).map(({ record }) => record.name)).toEqual([
+        "reserved",
+      ]);
+      expect(registry(first!.id)?.removedAt).toEqual(expect.any(Number));
+      atCap = service.create({ repoRoot, name: "at-cap", baseRef: "HEAD", signal });
+      await withinTest(purge.promise, signal);
+      releaseProvision.resolve();
+      const created = await withinTest(reserved, signal);
+      expect(await read(created.path)).toBe("base\n");
+      expect(registry(created.id)?.removedAt).toBeUndefined();
+      expect(await read(second!.path)).toBe("base\n");
+      expect(await readWorktreeSlotCount(env)).toBe(2);
+      releasePurge.resolve();
+      expect(await read((await atCap).path)).toBe("base\n");
+      await absent(second!.path);
+    } finally {
+      releaseProvision.resolve();
+      releasePurge.resolve();
+      await Promise.allSettled([reserved, atCap]);
     }
   });
 

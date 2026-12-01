@@ -52,6 +52,7 @@ const POOL_OWNERS = [
   "workspace",
   "worktrees",
   "worktreeMaintenance",
+  "worktreeAdmissionEviction",
 ] as const;
 type GitWorkerRuntime = Partial<Record<(typeof POOL_OWNERS)[number], GitPool>> & {
   pending: Set<Promise<unknown>>;
@@ -150,22 +151,25 @@ function poolFor(
 ): GitPool {
   const owner = interactive
     ? "summary"
-    : (!foregroundWorktreeEviction &&
-          (command.type === "worktree.snapshot" || command.type === "worktree.eviction-purge")) ||
-        command.type === "worktree.cleanup-inspection" ||
-        command.type === "worktree.cleanup-fingerprint" ||
-        command.type === "worktree.eviction-classify" ||
-        (command.type === "worktree.eviction-repositories" && command.input.includeHeads !== false)
-      ? "worktreeMaintenance"
-      : command.type.startsWith("worktree.") ||
-          command.type === "github.profile-stage" ||
-          command.type === "github.profile-refresh"
-        ? "worktrees"
-        : command.type.startsWith("workspace.")
-          ? "workspace"
-          : contentRead
-            ? "content"
-            : "reads";
+    : foregroundWorktreeEviction ||
+        (command.type === "worktree.eviction-repositories" && command.input.includeHeads === false)
+      ? "worktreeAdmissionEviction"
+      : command.type === "worktree.snapshot" ||
+          command.type === "worktree.eviction-purge" ||
+          command.type === "worktree.cleanup-inspection" ||
+          command.type === "worktree.cleanup-fingerprint" ||
+          command.type === "worktree.eviction-classify" ||
+          command.type === "worktree.eviction-repositories"
+        ? "worktreeMaintenance"
+        : command.type.startsWith("worktree.") ||
+            command.type === "github.profile-stage" ||
+            command.type === "github.profile-refresh"
+          ? "worktrees"
+          : command.type.startsWith("workspace.")
+            ? "workspace"
+            : contentRead
+              ? "content"
+              : "reads";
   // Preparation can hold the allocation lease; unrelated maintenance must not block it.
   // Each worktree lane stays serial; host allocation and shared-ref guards still own writes.
   // Metadata likewise stays responsive while diffs or snapshots await slow Git work.
