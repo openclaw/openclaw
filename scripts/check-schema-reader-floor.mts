@@ -49,11 +49,11 @@ function gitShow(ref: string, file: string): string | undefined {
 
 function readVersion(source: string, family: SchemaFamily): number {
   const pattern = new RegExp(`^export const ${VERSION_NAMES[family]} = (\\d+);\\s*$`, "gmu");
-  const matches = [...source.matchAll(pattern)];
-  if (matches.length !== 1) {
+  const [match, ...rest] = source.matchAll(pattern);
+  if (!match || rest.length > 0) {
     throw new Error(`Expected one ${VERSION_NAMES[family]} declaration in ${VERSION_FILE}.`);
   }
-  return Number(matches[0][1]);
+  return Number(match[1]);
 }
 
 function pickCompatibilityExports(
