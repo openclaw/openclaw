@@ -21,19 +21,20 @@ export function parseSkillsPromptCatalog(prompt: string): { name: string; locati
 }
 
 /**
- * Project the producer's bounded catalog onto one environment: drop a whole entry (`null`), keep
- * it (`undefined`) or move its location. `undefined` result: not the canonical catalog.
+ * Project the producer's bounded catalog: drop a whole entry (`null`), keep it (`undefined`) or
+ * move its location. Blocks sit on their own lines (a full system prompt also names the tag
+ * inline); `undefined` result: not exactly one canonical catalog.
  */
 export function mapSkillsPromptCatalog(
   prompt: string,
   mapEntry: (name: string, location: string) => { location: string } | null | undefined,
 ): string | undefined {
-  const [open, close] = ["<available_skills>", "</available_skills>"];
-  const start = prompt.indexOf(open) + open.length;
-  const end = prompt.indexOf(close);
-  const missing = start === open.length - 1;
-  if (missing || end < start || prompt.includes(open, start) || prompt.includes(close, end + 1)) {
-    return missing && end < 0 ? prompt : undefined;
+  const [open, close] = ["<available_skills>\n", "\n</available_skills>"];
+  const opening = prompt.indexOf(open);
+  const start = opening + open.length - 1;
+  const end = prompt.indexOf(close, start);
+  if (opening < 0 || end < 0 || prompt.includes(open, start) || prompt.includes(close, end + 1)) {
+    return opening < 0 && !prompt.includes(close) ? prompt : undefined;
   }
   let cursor = start;
   let mapped = prompt.slice(0, start);

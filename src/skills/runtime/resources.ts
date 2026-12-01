@@ -505,19 +505,25 @@ export async function materializeSkillResources(
       directory,
       snapshot,
       // Catalog locations are XML and may be compact; other references retain raw path syntax.
-      rewriteReferences: (text: string) =>
-        (
-          mapSkillsPromptCatalog(text, (name, location) => {
-            const named = pathMappings.filter((mapping) => mapping[2] === name);
-            const exact = named.filter(([source]) => source === location);
-            const candidates = exact.length ? exact : location.startsWith("~/") ? named : [];
-            const targets = [...new Set(candidates.map(([, target]) => target))];
-            return targets.length === 1 ? { location: targets[0]! } : undefined;
-          }) ?? text
-        )
+      rewriteReferences: (text: string) => {
+        const mapped = mapSkillsPromptCatalog(text, (name, location) => {
+          const named = pathMappings.filter((mapping) => mapping[2] === name);
+          const exact = named.filter(([source]) => source === location);
+          const candidates = exact.length ? exact : location.startsWith("~/") ? named : [];
+          const targets = [...new Set(candidates.map(([, target]) => target))];
+          return targets.length === 1 ? { location: targets[0]! } : undefined;
+        });
+        // Never hand a turn catalog locations that still point at the Gateway host.
+        if (mapped === undefined && /^ {4}<location>/m.test(text)) {
+          throw new Error(
+            "This prompt's skills catalog is unreadable; its skill locations cannot be moved.",
+          );
+        }
+        return (mapped ?? text)
           .split("\n")
           .map((line) => (/^ {4}<location>/.test(line) ? line : rewritePaths(line)))
-          .join("\n"),
+          .join("\n");
+      },
       cleanup,
     };
   } catch (error) {

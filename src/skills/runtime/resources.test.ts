@@ -218,6 +218,27 @@ it("rewrites unambiguous XML catalog locations without choosing between same-nam
   );
 });
 
+it("rewrites catalog locations in a full system prompt that names the catalog tag inline", async () => {
+  await writeSkill("guide");
+  const snapshot = await loadSnapshot();
+  const materialized = await materialize((await prepare(snapshot))!);
+  const source = snapshot.resolvedSkills![0]!;
+  const target = materialized.snapshot.resolvedSkills[0]!;
+  // Worker and node-host turns pass the whole system prompt; its Skills section names the tag.
+  const catalog = formatSkillsCompactForPrompt([source]);
+  const hostLocation = /<location>(.*)<\/location>/.exec(catalog)?.[1];
+  const prompt = ["## Skills", "Scan `<available_skills>` for a matching workflow.", catalog].join(
+    "\n",
+  );
+  const moved = materialized.rewriteReferences(prompt);
+  expect(hostLocation).not.toBe(escapeSkillXml(target.filePath));
+  expect(moved).toContain(`<location>${escapeSkillXml(target.filePath)}</location>`);
+  expect(moved).not.toContain(`<location>${hostLocation}</location>`);
+  expect(() => materialized.rewriteReferences(`${prompt}\n${catalog}`)).toThrow(
+    "This prompt's skills catalog is unreadable; its skill locations cannot be moved.",
+  );
+});
+
 it("never replaces or cleans a live session's skill inputs and isolates other sessions", async () => {
   privateInputs("skill-locked-inputs-");
   await writeSkill("guide");
