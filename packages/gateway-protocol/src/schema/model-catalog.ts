@@ -96,6 +96,8 @@ const ModelRuntimeProperties = {
   /** Recent fulfillment per requested tier; never a capability restriction. */
   serviceTierObservations: Type.Optional(Type.Array(ModelServiceTierObservationSchema)),
   supportsTools: Type.Optional(Type.Boolean()),
+  /** The selected chat runtime and transport can receive original voice clips. */
+  supportsNativeAudioInput: Type.Optional(Type.Literal(true)),
   input: Type.Optional(
     Type.Array(
       Type.Union([

@@ -889,7 +889,7 @@ var External = [
     /(^page$|^title$|^sessionKey$|^sessionId$|^agentId$|^workspace$|^file$|^selection$|^detail$)/u,
     /^[\s\S]*$/u,
     /(^kind$|^version$|^issuedAtMs$)/u,
-    /(^type$|^mimeType$|^fileName$|^origin$|^content$|^sizeBytes$|^durationMs$|^width$|^height$)/u,
+    /(^type$|^mimeType$|^fileName$|^origin$|^inputMode$|^content$|^sizeBytes$|^durationMs$|^width$|^height$)/u,
     /^.*$/u,
     /(^mcpServers$|^mcpToolsDeny$|^skills$|^webSearch$)/u,
     /^.*$/u,
@@ -6564,6 +6564,7 @@ var External = [
     (value.mimeType === void 0 || !("mimeType" in value) || check_277(value.mimeType)) &&
     (value.fileName === void 0 || !("fileName" in value) || check_277(value.fileName)) &&
     (value.origin === void 0 || !("origin" in value) || check_893(value.origin)) &&
+    (value.inputMode === void 0 || !("inputMode" in value) || check_427(value.inputMode)) &&
     (value.content === void 0 || !("content" in value) || check_326(value.content)) &&
     (value.sizeBytes === void 0 || !("sizeBytes" in value) || check_278(value.sizeBytes)) &&
     (value.durationMs === void 0 || !("durationMs" in value) || check_278(value.durationMs)) &&

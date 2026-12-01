@@ -503,6 +503,18 @@ A Google Cloud Console API key restricted to the Gemini API is valid for this
 provider. This is not the separate Cloud Text-to-Speech API path.
 </Note>
 
+## Native voice clips in chat
+
+The Control UI composer can attach an original voice recording when the selected
+chat route is `google/gemini-3.1-flash-lite`. The clip is sent as audio, not
+converted to dictation or transcribed by the media-understanding pipeline. This
+is separate from Talk and the Gemini Live API.
+
+The supported route uses the OpenClaw runtime with an API key on the official
+Gemini Interactions endpoint. WebM, MP4, Ogg, and WAV audio are supported, with
+an 8 MiB combined clip limit per message. A switch to an unsupported route
+does not send a text-only replacement for a new voice clip.
+
 ## Realtime voice
 
 The bundled `google` plugin registers a realtime voice provider backed by the

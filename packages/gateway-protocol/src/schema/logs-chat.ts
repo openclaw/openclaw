@@ -370,6 +370,8 @@ export const ChatAttachmentSchema = Type.Object(
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),
     origin: Type.Optional(stringLiteralUnion(["paste", "file"])),
+    /** Deliver the original audio to a supporting chat model, not to speech-to-text. */
+    inputMode: Type.Optional(Type.Literal("native")),
     // Runtime normalization also accepts ArrayBuffer views from native/browser callers.
     content: Type.Optional(Type.Unknown()),
     sizeBytes: Type.Optional(Type.Number()),

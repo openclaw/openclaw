@@ -4,9 +4,11 @@ import { getAiTransportHost } from "../host.js";
 import { transformProviderMessages } from "../provider-transcript-transform.js";
 import {
   PROVIDER_MODEL_INPUT,
+  type AudioContent,
   type ProviderContext,
   type ProviderModel,
   type ProviderStreamOptions,
+  type VideoContent,
 } from "../provider-types.js";
 import type { Model, ModelRequestHeaders } from "../types.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
@@ -51,6 +53,7 @@ type GoogleInteractionsStep =
       content: Array<
         | { type: "text"; text: string }
         | { type: "image"; mime_type: string; data: string }
+        | { type: "audio"; mime_type: string; data: string }
         | { type: "video"; mime_type: string; data: string; processing?: Record<string, unknown> }
       >;
     }
@@ -106,7 +109,7 @@ export type GoogleInteractionsRequestBody = {
 function convertMessages<T extends GoogleApiType>(
   model: ProviderModel<T>,
   context: ProviderContext,
-  videoSlots?: GoogleVideoSlots,
+  mediaSlots?: GoogleVideoSlots<AudioContent | VideoContent>,
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
   const transformed = transformProviderMessages(context.messages, model);
@@ -126,10 +129,10 @@ function convertMessages<T extends GoogleApiType>(
           if (item.type === "text") {
             return { type: "text", text: sanitizeSurrogates(item.text) || " " };
           }
-          if (item.type === "video") {
-            return createGoogleVideoPlaceholder(item, videoSlots, {
+          if (item.type === "video" || item.type === "audio") {
+            return createGoogleVideoPlaceholder(item, mediaSlots, {
               type: "text" as const,
-              text: GOOGLE_VIDEO_SLOT_OMISSION,
+              text: item.type === "audio" ? "(native voice clip)" : GOOGLE_VIDEO_SLOT_OMISSION,
             });
           }
           return { type: "image", mime_type: item.mimeType, data: item.data };
@@ -255,7 +258,7 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
   model: Model<T>,
   context: ProviderContext,
   options: GoogleInteractionsOptions = {},
-  videoSlots?: GoogleVideoSlots,
+  mediaSlots?: GoogleVideoSlots<AudioContent | VideoContent>,
 ): GoogleInteractionsRequestBody {
   const generationConfig: NonNullable<GoogleInteractionsRequestBody["generation_config"]> = {};
   if (options.temperature !== undefined) {
@@ -301,7 +304,7 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
     input: convertMessages(
       { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
       context,
-      videoSlots,
+      mediaSlots,
     ),
     ...(context.systemPrompt
       ? {

@@ -11,7 +11,8 @@ export { PROVIDER_STATE_SCOPE };
 export const NATIVE_HISTORICAL_TOOL_CALL: unique symbol = Symbol("nativeHistoricalToolCall");
 
 export type VideoContent = Omit<Llm.ImageContent, "type"> & { type: "video" };
-export type MediaContent = Llm.ImageContent | VideoContent;
+export type AudioContent = Omit<Llm.ImageContent, "type"> & { type: "audio" };
+export type MediaContent = Llm.ImageContent | VideoContent | AudioContent;
 export type ModelInputContent = Llm.TextContent | MediaContent;
 export type ProviderUserMessage = Omit<Llm.UserMessage, "content"> & {
   content: string | ModelInputContent[];

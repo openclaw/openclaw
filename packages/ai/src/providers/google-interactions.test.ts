@@ -78,6 +78,55 @@ describe("google-interactions provider", () => {
     messages: [{ role: "user", content: "Hello", timestamp: 0 }],
   };
 
+  it("sends original composer audio only at the official Interactions wire boundary", async () => {
+    mockSse(completedSse());
+    const model = { ...makeInteractionsModel(), id: "gemini-3.1-flash-lite" };
+    const audio = { type: "audio" as const, mimeType: "audio/webm", data: "YWJj" };
+    const observedPayloads: string[] = [];
+    const output = await streamGoogleInteractions(model, basicContext, {
+      apiKey: "test-key",
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      onPayload: (body) => {
+        observedPayloads.push(JSON.stringify(body));
+      },
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          { role: "user", content: [{ type: "text", text: "Hello" }, audio], timestamp: 0 },
+        ],
+      }),
+    }).result();
+    expect(output.stopReason).toBe("stop");
+    expect(observedPayloads[0]).toContain("(native voice clip)");
+    expect(observedPayloads[0]).not.toContain(audio.data);
+    const [url, request] = vi.mocked(globalThis.fetch).mock.calls[0] ?? [];
+    expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse");
+    expect(requestJson(request?.body)).toMatchObject({
+      input: [
+        {
+          type: "user_input",
+          content: [
+            { type: "text", text: "Hello" },
+            { type: "audio", mime_type: "audio/webm", data: "YWJj" },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("never makes a text-only request when a required native voice clip has no audio", async () => {
+    mockSse(completedSse());
+    const model = { ...makeInteractionsModel(), id: "gemini-3.1-flash-lite" };
+    const output = await streamGoogleInteractions(model, basicContext, {
+      apiKey: "test-key",
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+    }).result();
+    expect(output).toMatchObject({
+      stopReason: "error",
+      errorMessage: expect.stringContaining("Could not load the native voice clip"),
+    });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
   it("sends plan requests without API billing or device headers and reports zero billed cost", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => sseResponse(completedSse()));
     vi.stubGlobal("fetch", fetchMock);

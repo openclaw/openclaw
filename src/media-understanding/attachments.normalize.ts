@@ -30,7 +30,11 @@ export function normalizeAttachments(
   media: Parameters<typeof normalizeMediaFacts>[0],
 ): MediaAttachment[] {
   return normalizeMediaFacts(media)
-    .map((fact, index) => {
+    .flatMap((fact, index) => {
+      // Native clips belong to the selected chat route, never the transcription pipeline.
+      if (fact.nativeAudio) {
+        return [];
+      }
       const attachment: MediaAttachment = {
         path: fact.path,
         url: fact.url,
@@ -48,7 +52,7 @@ export function normalizeAttachments(
       if (fact.workspaceDir) {
         attachment.workspaceDir = fact.workspaceDir;
       }
-      return attachment;
+      return [attachment];
     })
     .filter((entry) => Boolean(entry.path ?? entry.url));
 }
