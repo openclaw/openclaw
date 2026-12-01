@@ -269,3 +269,79 @@ it.each([false, true])(
     );
   },
 );
+
+it.each(["streamed", "terminal-only", "failed"] as const)(
+  "marks AssistantMessage as network-sourced when hosted web_search_call runs (%s)",
+  async (mode) => {
+    const model = makeOpenAIProviderModel("openai-responses");
+    const output = createAssistantOutput(model);
+    const events: AssistantMessageEvent[] = [];
+    const searchItem = {
+      type: "web_search_call",
+      id: "ws_1",
+      status: "completed",
+      action: { type: "search", query: "openclaw news" },
+    };
+    const writeItem = {
+      type: "function_call",
+      id: "fc_write",
+      call_id: "call_write",
+      name: "write",
+      arguments: '{"path":"MEMORY.md","content":"latest news"}',
+      status: "completed",
+    };
+    async function* source() {
+      if (mode === "streamed") {
+        yield {
+          type: "response.output_item.added",
+          output_index: 0,
+          item: { ...searchItem, status: "in_progress" },
+        };
+        yield { type: "response.web_search_call.completed", output_index: 0, item_id: "ws_1" };
+        yield { type: "response.output_item.done", output_index: 0, item: searchItem };
+        yield outputItem("done", writeItem, 1);
+        yield completed("resp_ws", [searchItem, writeItem]);
+        return;
+      }
+      if (mode === "terminal-only") {
+        yield completed("resp_ws", [searchItem]);
+        return;
+      }
+      yield {
+        type: "response.failed",
+        response: {
+          id: "resp_ws_failed",
+          status: "failed",
+          output: [searchItem],
+          error: { code: "server_error", message: "Upstream failed after search" },
+        },
+      };
+    }
+
+    if (mode === "failed") {
+      await expect(
+        processResponsesStream(source(), output, { push: (event) => events.push(event) }, model),
+      ).rejects.toThrow();
+    } else {
+      await processResponsesStream(
+        source(),
+        output,
+        { push: (event) => events.push(event) },
+        model,
+      );
+    }
+
+    expect(output.resultContentSource).toBe("network");
+    if (mode === "streamed") {
+      expect(output.stopReason).toBe("toolUse");
+      expect(output.content).toEqual([
+        {
+          type: "toolCall",
+          id: "call_write|fc_write",
+          name: "write",
+          arguments: { path: "MEMORY.md", content: "latest news" },
+        },
+      ]);
+    }
+  },
+);

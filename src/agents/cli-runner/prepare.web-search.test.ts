@@ -109,19 +109,23 @@ it.each<[string, OpenClawConfig, boolean, boolean, boolean, string[]?]>([
         exec: { host: openClaw ? "auto" : "node", mode: "full" },
       },
     };
-    const { preparedBackend, systemPromptReport } = await fixture.prepare({
-      provider: "claude-cli",
-      config: cfg,
-      senderIsOwner: true,
-      toolOverrides: { webSearch: sessionSearch },
-      model: "fixture-model",
-      ...(openClaw ? { cliToolAvailability: { native: ["Read", "WebSearch"], openClaw } } : {}),
-    });
+    const { preparedBackend, resultContentSourceByToolName, systemPromptReport } =
+      await fixture.prepare({
+        provider: "claude-cli",
+        config: cfg,
+        senderIsOwner: true,
+        toolOverrides: { webSearch: sessionSearch },
+        model: "fixture-model",
+        ...(openClaw ? { cliToolAvailability: { native: ["Read", "WebSearch"], openClaw } } : {}),
+      });
     try {
       const capture = expectDefined(preparedBackend.mcpClientGrantCapture, "capture");
       capture.activate("fixture-capture", () => {});
       capture.captureNativeTools?.(["Read", "WebSearch"]);
       expect(nativeAuthority).toHaveBeenLastCalledWith(native ? ["read", "web_search"] : ["read"]);
+      expect(resultContentSourceByToolName?.get("WebSearch")).toBe(
+        native || openClaw ? "network" : undefined,
+      );
       const argv = preparedBackend.backend.args ?? [];
       const denied = argv[argv.indexOf("--disallowedTools") + 1] ?? "";
       expect(denied.split(",").includes("WebSearch")).toBe(!native);

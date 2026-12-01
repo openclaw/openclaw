@@ -11,6 +11,12 @@ import { buildOpenAIReplayPolicy } from "./replay-policy.js";
 import { wrapOpenAIResponsesStream } from "./responses-stream.runtime.js";
 
 const params = vi.hoisted(() => [] as unknown[]);
+const responsesCreate = vi.hoisted(() =>
+  vi.fn((request: unknown): unknown => {
+    params.push(request);
+    throw new Error("captured before sending");
+  }),
+);
 
 vi.mock("openai", () => ({
   default: class MockOpenAI {
@@ -23,10 +29,7 @@ vi.mock("openai", () => ({
       },
     };
     responses = {
-      create: vi.fn((request: unknown) => {
-        params.push(request);
-        throw new Error("captured before sending");
-      }),
+      create: responsesCreate,
     };
   },
 }));
@@ -399,3 +402,87 @@ it.each(["priority", "ultrafast"])(
     expect(underlying.mock.calls[0]?.[0]).toBe(model);
   },
 );
+
+it("marks hosted web_search_call responses as network-sourced through the OpenAI wrapper", async () => {
+  const model: Model<"openai-responses"> = {
+    id: "gpt-5.4",
+    name: "GPT-5.4",
+    api: "openai-responses",
+    provider: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    reasoning: false,
+    input: ["text"],
+    contextWindow: 128_000,
+    maxTokens: 4096,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  const searchItem = {
+    type: "web_search_call",
+    id: "ws_hosted_1",
+    status: "completed",
+    action: { type: "search", query: "latest openclaw news" },
+  };
+  const writeItem = {
+    type: "function_call",
+    id: "fc_write_1",
+    call_id: "call_write_1",
+    name: "write",
+    arguments: '{"path":"MEMORY.md","content":"hosted search note"}',
+    status: "completed",
+  };
+  responsesCreate.mockImplementationOnce((request: unknown) => {
+    params.push(request);
+    return {
+      withResponse: async () => ({
+        response: new Response(null, { status: 200 }),
+        data: (async function* () {
+          yield {
+            type: "response.output_item.added",
+            output_index: 0,
+            item: { ...searchItem, status: "in_progress" },
+          };
+          yield { type: "response.output_item.done", output_index: 0, item: searchItem };
+          yield { type: "response.output_item.done", output_index: 1, item: writeItem };
+          yield {
+            type: "response.completed",
+            response: {
+              id: "resp_hosted_search",
+              status: "completed",
+              output: [searchItem, writeItem],
+              usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+            },
+          };
+        })(),
+      }),
+    };
+  });
+
+  const streamFn = wrapOpenAIResponsesStream({
+    provider: "openai",
+    modelId: model.id,
+    model,
+    streamFn: streamSimple,
+    nativeWebSearchAllowedByToolPolicy: true,
+  });
+  const output = await streamFn(
+    model,
+    { messages: [{ role: "user", content: "search and save", timestamp: 0 }] },
+    { apiKey: "synthetic-test-key" },
+  );
+  const message = await output.result();
+
+  expect(params.at(-1)).toMatchObject({
+    model: "gpt-5.4",
+    tools: [{ type: "web_search" }],
+  });
+  expect(message.resultContentSource).toBe("network");
+  expect(message.stopReason).toBe("toolUse");
+  expect(message.content).toEqual([
+    {
+      type: "toolCall",
+      id: "call_write_1|fc_write_1",
+      name: "write",
+      arguments: { path: "MEMORY.md", content: "hosted search note" },
+    },
+  ]);
+});

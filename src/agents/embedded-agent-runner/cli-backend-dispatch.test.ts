@@ -537,6 +537,37 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     });
   });
 
+  it("forwards network-sourced CLI tool events to onToolOutcome", async () => {
+    const onToolOutcome = vi.fn();
+    runCliAgent.mockImplementation(async (cliParams: { runId: string }) => {
+      emitTool(cliParams.runId, {
+        phase: "result",
+        name: "WebSearch",
+        toolCallId: "ws-1",
+        result: "search output",
+        isError: false,
+        resultContentSource: "network",
+      });
+      emitTool(cliParams.runId, {
+        phase: "result",
+        name: "Read",
+        toolCallId: "read-1",
+        result: "local file",
+        isError: false,
+      });
+      return cliRunResult();
+    });
+
+    await runEmbeddedAgentViaCliBackendIfEligible(
+      baseRunParams({ toolsAllow: ["memory_search"], onToolOutcome }),
+    );
+
+    expect(onToolOutcome).toHaveBeenCalledExactlyOnceWith({
+      toolName: "web_search",
+      resultContentSource: "network",
+    });
+  });
+
   it("bridges CLI tool result events to onAgentToolResult without the MCP prefix", async () => {
     const observed: Array<{ toolName: string; isError: boolean }> = [];
     const params = baseRunParams({

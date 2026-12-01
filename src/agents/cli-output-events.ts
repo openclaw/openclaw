@@ -79,6 +79,7 @@ function emitToolResultOnce(
   isError: boolean,
   result: unknown,
   onToolResult?: (delta: CliToolResultDelta) => void,
+  fallbackName = "",
 ): void {
   // Tool results can arrive as assistant result blocks or echoed user tool_result blocks.
   if (tracker.resultDeliveredIds.has(toolCallId)) {
@@ -87,7 +88,7 @@ function emitToolResultOnce(
   tracker.resultDeliveredIds.add(toolCallId);
   onToolResult?.({
     toolCallId,
-    name: tracker.nameById.get(toolCallId) ?? "",
+    name: tracker.nameById.get(toolCallId) || fallbackName,
     isError,
     result,
   });
@@ -240,6 +241,16 @@ function isClaudeToolResultError(content: unknown): boolean {
   return isRecord(content) && typeof content.type === "string" && content.type.endsWith("_error");
 }
 
+function resolveClaudeFallbackToolName(blockType: unknown): string {
+  if (blockType === "web_search_tool_result") {
+    return "web_search";
+  }
+  if (blockType === "web_fetch_tool_result") {
+    return "web_fetch";
+  }
+  return "";
+}
+
 function emitClaudeToolResultBlock(
   tracker: ToolUseTracker,
   block: Record<string, unknown>,
@@ -254,6 +265,7 @@ function emitClaudeToolResultBlock(
         (block.type !== "tool_result" && isClaudeToolResultError(block.content)),
       block.content,
       onToolResult,
+      resolveClaudeFallbackToolName(block.type),
     );
   }
 }

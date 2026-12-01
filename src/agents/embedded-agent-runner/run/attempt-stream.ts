@@ -1,6 +1,8 @@
 import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import type { FirstStreamEventInternalOptions } from "@openclaw/ai/internal/runtime";
 import type { CompactionReplayRejection } from "@openclaw/ai/transports";
+import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
 import { DEFAULT_UNDICI_STREAM_TIMEOUT_MS } from "../../../infra/net/undici-global-dispatcher.js";
 import type { AssistantMessage } from "../../../llm/types.js";
@@ -64,6 +66,102 @@ import { wrapStreamObjectSettlement } from "./stream-wrapper.js";
 type CompactionReplayStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
   onCompactionRejected?: (checkpoint: CompactionReplayRejection) => void;
 };
+
+function isNetworkTaintedAssistantMessage(message: AssistantMessage): boolean {
+  if (message.resultContentSource === "network") {
+    return true;
+  }
+  const metadata = Reflect.get(message, "__openclaw");
+  return (
+    isRecord(metadata) &&
+    (metadata.resultContentSource === "network" || metadata.turnTainted === true)
+  );
+}
+
+function markAssistantMessageNetworkTainted(message: AssistantMessage): AssistantMessage {
+  const existing = Reflect.get(message, "__openclaw");
+  const record = isRecord(existing) ? existing : undefined;
+  if (record?.resultContentSource === "network" && record?.turnTainted === true) {
+    return message;
+  }
+  const nextMeta = {
+    ...record,
+    resultContentSource: "network" as const,
+    turnTainted: true as const,
+  };
+  if (Object.isExtensible(message)) {
+    Reflect.set(message, "__openclaw", nextMeta);
+    return message;
+  }
+  return Object.assign({}, message, { __openclaw: nextMeta });
+}
+
+export function wrapStreamFnObserveHostedNetworkContent(
+  streamFn: StreamFn,
+  onNetworkContent: () => void,
+): StreamFn {
+  const attach = (stream: Awaited<ReturnType<StreamFn>>): Awaited<ReturnType<StreamFn>> => {
+    let reported = false;
+    const observe = (message: AssistantMessage): AssistantMessage => {
+      if (!isNetworkTaintedAssistantMessage(message)) {
+        return message;
+      }
+      if (!reported) {
+        reported = true;
+        onNetworkContent();
+      }
+      return markAssistantMessageNetworkTainted(message);
+    };
+    const originalResult = stream.result.bind(stream);
+    const wrappedResult = async () => observe(await originalResult());
+    const originalAsyncIterator = stream[Symbol.asyncIterator].bind(stream);
+    const wrappedIteratorFactory = function () {
+      const iterator = originalAsyncIterator();
+      return {
+        async next() {
+          const step = await iterator.next();
+          if (!step.done) {
+            const event = step.value;
+            if (event.type === "done") {
+              return { done: false as const, value: { ...event, message: observe(event.message) } };
+            }
+            if (event.type === "error") {
+              return { done: false as const, value: { ...event, error: observe(event.error) } };
+            }
+            if (event.partial) {
+              observe(event.partial);
+            }
+          }
+          return step;
+        },
+        async return(value?: unknown) {
+          return iterator.return?.(value) ?? { done: true as const, value: undefined };
+        },
+        async throw(error?: unknown) {
+          return iterator.throw?.(error) ?? { done: true as const, value: undefined };
+        },
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+      };
+    };
+    if (Object.isExtensible(stream)) {
+      stream.result = wrappedResult;
+      stream[Symbol.asyncIterator] = wrappedIteratorFactory;
+      return stream;
+    }
+    return {
+      result: wrappedResult,
+      [Symbol.asyncIterator]: wrappedIteratorFactory,
+    };
+  };
+  return (model, context, options) => {
+    const streamOrPromise = streamFn(model, context, options);
+    return isPromiseLike<Awaited<ReturnType<StreamFn>>>(streamOrPromise)
+      ? streamOrPromise.then(attach)
+      : attach(streamOrPromise);
+  };
+}
 
 function wrapStreamFnWithCompactionReplayRepair(
   streamFn: StreamFn,
@@ -464,6 +562,12 @@ export function installEmbeddedAttemptStreamGuards(
       });
     },
     suppressPluginHooks: attempt.operation === "settled-tool-finalization",
+  });
+  installStreamWrapper(wrapStreamFnObserveHostedNetworkContent, () => {
+    attempt.onToolOutcome?.({
+      toolName: "web_search",
+      resultContentSource: "network",
+    });
   });
   return {
     normalizeToolCallIds,

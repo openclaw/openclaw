@@ -64,6 +64,15 @@ import { iterateModelStream, transportAbortError } from "./transport-stream-shar
 
 export type { OpenAIResponsesStreamEvent } from "./openai-responses-stream-types-internal.js";
 
+function isResponsesWebSearchCallItem(item: unknown): boolean {
+  return isRecord(item) && item.type === "web_search_call";
+}
+
+function isResponsesWebSearchCallEvent(event: object): boolean {
+  const type = isRecord(event) ? event.type : undefined;
+  return typeof type === "string" && type.startsWith("response.web_search_call.");
+}
+
 export async function processResponsesStream<TApi extends Api>(
   openaiStream: AsyncIterable<unknown>,
   output: AssistantMessage,
@@ -311,6 +320,9 @@ export async function processResponsesStream<TApi extends Api>(
         outputs.observeEvent(event, outputSlots),
         RESPONSES_BOOKKEEPING_TIMEOUT_MS,
       );
+      if (isResponsesWebSearchCallEvent(event)) {
+        output.resultContentSource = "network";
+      }
       if (
         event.type === "response.output_item.done" &&
         event.item.type === "function_call" &&
@@ -335,6 +347,9 @@ export async function processResponsesStream<TApi extends Api>(
       } else if (event.type === "response.output_item.added") {
         materializeDeferredTextSlots();
         const item = event.item;
+        if (isResponsesWebSearchCallItem(item)) {
+          output.resultContentSource = "network";
+        }
         compactionTracker.added(item, blocks.length);
         if (item.type !== "message") {
           // Snapshot collapse only applies to back-to-back message items; any
@@ -501,6 +516,9 @@ export async function processResponsesStream<TApi extends Api>(
         }
       } else if (event.type === "response.output_item.done") {
         const item = event.item;
+        if (isResponsesWebSearchCallItem(item)) {
+          output.resultContentSource = "network";
+        }
         if (item.type !== "message") {
           lastTextBlock = null;
         }
@@ -673,6 +691,9 @@ export async function processResponsesStream<TApi extends Api>(
           finalizeToolCall(item, readResponsesOutputIndex(event), streamingToolCall, validated);
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
+        if ((event.response.output ?? []).some(isResponsesWebSearchCallItem)) {
+          output.resultContentSource = "network";
+        }
         // Preserve reported accounting before rejecting unfinished tool calls.
         terminal.finalizeResponse(event.response, event.type, rejectedToolCall);
         if (event.type === "response.completed" || output.stopReason === "length") {
@@ -700,6 +721,13 @@ export async function processResponsesStream<TApi extends Api>(
           { code: details.code, error: details },
         );
       } else if (event.type === "response.failed") {
+        if (
+          isRecord(event.response) &&
+          Array.isArray(event.response.output) &&
+          event.response.output.some(isResponsesWebSearchCallItem)
+        ) {
+          output.resultContentSource = "network";
+        }
         const failure = normalizeResponsesFailedEvent(isRecord(event) ? event : {}, model);
         terminal.finalizeFailedResponse(event.response, failure.responseId);
         throw new ResponsesStreamFailure(failure, event.response);

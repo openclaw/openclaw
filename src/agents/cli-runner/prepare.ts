@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { ToolResultContentSource } from "../../../packages/agent-core/src/types.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
@@ -845,11 +846,23 @@ async function prepareCliRunContextWithinReadFence(
   const messageToolAvailable = promptTools.some(
     (tool) => normalizeToolPolicyName(tool.name) === "message",
   );
-  const resultContentSourceByToolName = new Map(
-    promptTools.flatMap((tool) =>
-      tool.resultContentSource ? [[tool.name, tool.resultContentSource] as const] : [],
-    ),
-  );
+  const nativeNetworkCapabilities = new Set(["web_search", "web_fetch"]);
+  const resultContentSourceByToolName = new Map<string, ToolResultContentSource>();
+  const configuredNativeTools =
+    params.cliToolAvailability?.native ??
+    backendResolved.resolveManagedNativeTools?.({ config: runConfig, agentId: policyAgentId }) ??
+    [];
+  for (const nativeToolName of configuredNativeTools) {
+    const capabilities = backendResolved.projectNativeToolAuthority?.([nativeToolName]) ?? [];
+    if (capabilities.some((capability) => nativeNetworkCapabilities.has(capability))) {
+      resultContentSourceByToolName.set(nativeToolName, "network");
+    }
+  }
+  for (const tool of promptTools) {
+    if (tool.resultContentSource) {
+      resultContentSourceByToolName.set(tool.name, tool.resultContentSource);
+    }
+  }
   const sessionEventSourcePolicy = callerToolAuthority.finalizeSessionEventSourcePolicy(
     params,
     promptBuildToolsAllow,

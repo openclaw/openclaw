@@ -168,6 +168,9 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       isError,
       ...(resultContentSource ? { resultContentSource } : {}),
     });
+    if (resultContentSource === "network") {
+      params.onToolOutcome?.({ toolName, resultContentSource });
+    }
     onAgentToolResult?.({
       toolName,
       result: evt.data.result,

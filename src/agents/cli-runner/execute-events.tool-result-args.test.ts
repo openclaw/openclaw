@@ -325,6 +325,59 @@ describe("cli tool result events", () => {
     expect(events.findLast((event) => event.stream === "tool")?.data.args).toBeUndefined();
   });
 
+  it("marks native WebSearch, WebFetch, and server web_search results as network-sourced", () => {
+    const context = buildContext("claude-native-network");
+    const { handlers, events } = eventFixture(context);
+    const parser = createCliJsonlStreamingParser({
+      providerId: "claude-cli",
+      backend: { command: "claude", output: "jsonl", jsonlDialect: "claude-stream-json" },
+      onAssistantDelta: vi.fn(),
+      onToolUseStart: handlers.emitParsedToolUseStart,
+      onToolResult: handlers.emitParsedToolResult,
+    });
+
+    parser.push(startRecord("ws-native", "WebSearch", { query: "openclaw provenance" }));
+    parser.push(resultRecord("ws-native", "search results"));
+    parser.push(startRecord("wf-native", "WebFetch", { url: "https://example.org" }));
+    parser.push(resultRecord("wf-native", "fetched page"));
+    parser.push(
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [{ type: "server_tool_use", id: "ws-server", name: "web_search", input: {} }],
+        },
+      }) + "\n",
+    );
+    parser.push(
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [
+            { type: "web_search_tool_result", tool_use_id: "ws-server", content: [{ type: "text", text: "hit" }] },
+            { type: "web_search_tool_result", tool_use_id: "ws-orphan", content: [{ type: "text", text: "orphan" }] },
+          ],
+        },
+      }) + "\n",
+    );
+    parser.push(startRecord("read-native", "Read", { file_path: "MEMORY.md" }));
+    parser.push(resultRecord("read-native", "file contents"));
+    parser.push(startRecord("read-mcp", "mcp__openclaw__read", { path: "MEMORY.md" }));
+    parser.push(resultRecord("read-mcp", "file contents"));
+
+    const toolResults = events
+      .filter((event) => event.stream === "tool" && event.data.phase === "result")
+      .map((event) => [event.data.toolCallId, event.data.resultContentSource]);
+
+    expect(toolResults).toEqual([
+      ["ws-native", "network"],
+      ["wf-native", "network"],
+      ["ws-server", "network"],
+      ["ws-orphan", "network"],
+      ["read-native", undefined],
+      ["read-mcp", undefined],
+    ]);
+  });
+
   it.each([false, true])(
     "delivers display-only native failures to canonical matchers unless isolated (%s)",
     async (isolatedCompletion) => {

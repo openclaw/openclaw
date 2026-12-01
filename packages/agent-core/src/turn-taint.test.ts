@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 import { user } from "./agent-loop.test-support.js";
-import { isActiveTurnTainted, withToolResultContentSource } from "./turn-taint.js";
+import {
+  isActiveTurnTainted,
+  withAssistantTurnTaint,
+  withToolResultContentSource,
+} from "./turn-taint.js";
 import type { AgentMessage } from "./types.js";
 
 it("checks current turn taint without reading history before its user boundary", () => {
@@ -29,4 +33,31 @@ it("checks current turn taint without reading history before its user boundary",
   messages.push(user("next turn"));
   expect(isActiveTurnTainted(observed)).toBe(false);
   expect(historicalReads).toBe(0);
+});
+
+it("treats network-sourced assistant messages as turn taint until the next user boundary", () => {
+  const assistant: Extract<AgentMessage, { role: "assistant" }> = {
+    role: "assistant",
+    api: "openai-responses",
+    provider: "openai",
+    model: "gpt-5.4",
+    content: [{ type: "text", text: "Search summary" }],
+    resultContentSource: "network",
+    usage: {
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop",
+    timestamp: 2,
+  };
+  expect(isActiveTurnTainted([user("search"), assistant])).toBe(true);
+  expect(isActiveTurnTainted([user("search"), assistant, user("fresh turn")])).toBe(false);
+  expect(Reflect.get(withAssistantTurnTaint(assistant, true), "__openclaw")).toEqual({
+    resultContentSource: "network",
+    turnTainted: true,
+  });
 });

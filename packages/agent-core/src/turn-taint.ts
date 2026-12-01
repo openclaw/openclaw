@@ -10,14 +10,16 @@ type TurnTaintMetadata = {
 function readTurnTaintMetadata(message: AgentMessage): TurnTaintMetadata | undefined {
   const metadata = Reflect.get(message, "__openclaw");
   const record = asOptionalRecord(metadata);
-  if (!record) {
+  const topLevelNetwork =
+    message.role === "assistant" && message.resultContentSource === "network";
+  if (!record && !topLevelNetwork) {
     return undefined;
   }
   return {
-    ...(record.resultContentSource === "network"
-      ? { resultContentSource: record.resultContentSource }
+    ...(record?.resultContentSource === "network" || topLevelNetwork
+      ? { resultContentSource: "network" }
       : {}),
-    ...(record.turnTainted === true ? { turnTainted: true } : {}),
+    ...(record?.turnTainted === true ? { turnTainted: true } : {}),
   };
 }
 
