@@ -214,8 +214,10 @@ OpenClaw CLI. Follow the reported plugin update command, then restart the
 Gateway. Exact npm pins receive an update command only after the registry
 confirms that target exists. Independently versioned community plugins and
 disabled plugins are excluded; version drift alone does not change the exit code.
-If the index selects a bundled plugin, a retained npm record for the same plugin
-does not trigger this warning. The record can stay in place.
+If the index selects a bundled plugin or a separate local copy from
+`plugins.load.paths`, a retained npm record for the same plugin does not trigger
+this warning. The record can stay in place. Selecting the tracked npm copy through
+`plugins.load.paths` still checks its version.
 
 Container image startup is the exception to the usual "run doctor after
 updating" flow. When `openclaw gateway run` starts on a new OpenClaw version, it
