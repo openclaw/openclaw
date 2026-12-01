@@ -2,15 +2,12 @@ import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isClaudeStopHookEligibleReason } from "../agents/cli-output-records.js";
 import { isThinkingLikeBlock } from "../agents/thinking-block.js";
-import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.js";
+import type {
+  ClaudeCliProjectEntry,
+  ClaudeHistoryEntryVisitor,
+} from "./cli-session-history.claude.types.js";
 
 const MAX_STOP_HOOK_LOOKAHEAD_BYTES = 1024 * 1024;
-
-export type ClaudeHistoryEntryVisitor = (
-  entry: ClaudeCliProjectEntry,
-  lineNumber: number,
-  lineChars: number,
-) => void;
 
 // Claude stores one assistant message as multiple block rows. Hold its text and reasoning
 // until the native Stop hook has had a chance to reject it. A failed hook by

@@ -12,12 +12,6 @@ import {
 
 // Record shapes follow Claude Code 2.1.333 stream-json output for a Stop hook
 // that warns (exit 1), blocks with exit 2, or blocks with JSON decision "block".
-const replay = {
-  type: "user",
-  message: { role: "user", content: "Say a fixture sentence." },
-  parent_tool_use_id: null,
-  isReplay: true,
-};
 const textBlock = (id: string, text: string, uuid: string, index: number) => [
   claudeBlockStart({ type: "text", text: "" }, index),
   claudeTextDelta(text, index),
@@ -51,12 +45,7 @@ function run(...frames: unknown[]) {
     onNativeReplyRejected: (id) => replies.delete(id),
   });
   parser.push(
-    joinJsonlFrames(
-      { type: "system", subtype: "init", session_id: "native" },
-      replay,
-      ...frames,
-      "",
-    ),
+    joinJsonlFrames({ type: "system", subtype: "init", session_id: "native" }, ...frames, ""),
   );
   return { replies: [...replies], deltas, output: parser.getOutput() };
 }
