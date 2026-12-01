@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
 const log = createSubsystemLogger("config/billing-route");
@@ -49,10 +48,13 @@ export async function reportCommittedBillingRouteChanges(params: {
     if (isDeepStrictEqual(billingRouteInputs(before), billingRouteInputs(after))) {
       return [];
     }
-    // Lazy: the comparator pulls the agent auth and model stack, which config writes that
-    // touch no route input (and config readers) must not load.
-    const { collectModelBillingRouteMigrationWarnings } =
-      await import("../commands/doctor/shared/model-billing-route-migration.js");
+    // Lazy: the comparator and plugin metadata pull the agent auth, model and plugin stack,
+    // which config writes that touch no route input (and config readers) must not load.
+    const [{ collectModelBillingRouteMigrationWarnings }, { getCurrentPluginMetadataSnapshot }] =
+      await Promise.all([
+        import("../commands/doctor/shared/model-billing-route-migration.js"),
+        import("../plugins/current-plugin-metadata-snapshot.js"),
+      ]);
     const warnings = await collectModelBillingRouteMigrationWarnings({
       before,
       after,

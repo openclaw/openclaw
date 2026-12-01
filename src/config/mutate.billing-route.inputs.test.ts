@@ -7,7 +7,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // The comparator owns its own tests; these cases prove which writes reach it.
-vi.mock("../commands/doctor/shared/model-billing-route-migration.js", () => ({
+vi.mock("../commands/doctor/shared/model-billing-route-migration.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../commands/doctor/shared/model-billing-route-migration.js")
+  >()),
   collectModelBillingRouteMigrationWarnings: mocks.collect,
 }));
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
