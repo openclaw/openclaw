@@ -513,40 +513,42 @@ describe("operation-owned watchdog through controller admission", () => {
   });
 
   it("has no warn state: a quiet run is observed until it is stopped", async () => {
-    const onBlocked = vi.fn();
+    const onRecovery = vi.fn();
     const requestStop = vi.fn(() => "settled" as const);
-    const watchdog = watchdogFixture({ requestStop, onBlocked });
+    const watchdog = watchdogFixture({ requestStop, onRecovery });
     watchdog.attachAttempt({ assertCurrent() {} });
     for (let at = 0; at < abortMs; at += 1_000) {
       expect(await tickAt(watchdog, at)).toMatchObject({ action: "observe" });
     }
-    expect(onBlocked).not.toHaveBeenCalled();
+    expect(onRecovery).not.toHaveBeenCalled();
     expect(requestStop).not.toHaveBeenCalled();
     expect(await tickAt(watchdog, abortMs)).toMatchObject({
       action: "stop",
       reason: "semantic_stall",
     });
     expect(requestStop).toHaveBeenCalledOnce();
-    expect(onBlocked).not.toHaveBeenCalled();
+    expect(onRecovery).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ action: "stop", reason: "semantic_stall" }),
+    );
     watchdog.close();
   });
 
   it("reports a hung stop as blocked exactly once", async () => {
-    const onBlocked = vi.fn();
+    const onRecovery = vi.fn();
     const hung = createDeferredCore<SessionWatchdogEffectResult>();
-    const watchdog = watchdogFixture({ requestStop: () => hung.promise, onBlocked });
+    const watchdog = watchdogFixture({ requestStop: () => hung.promise, onRecovery });
     watchdog.attachAttempt({ assertCurrent() {} });
     void tickAt(watchdog, abortMs);
     expect(watchdog.snapshot().recovery?.status).toBe("pending");
     await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS - 1);
-    expect(onBlocked).not.toHaveBeenCalled();
+    expect(onRecovery).toHaveBeenCalledOnce();
     expect(await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS)).toEqual({
       action: "blocked",
       reason: "cleanup_pending",
     });
     await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS * 2);
-    expect(onBlocked).toHaveBeenCalledOnce();
-    expect(onBlocked).toHaveBeenCalledWith({ action: "blocked", reason: "cleanup_pending" });
+    expect(onRecovery).toHaveBeenCalledTimes(2);
+    expect(onRecovery).toHaveBeenLastCalledWith({ action: "blocked", reason: "cleanup_pending" });
     expect(watchdog.snapshot().recovery?.status).toBe("blocked");
     hung.resolve("settled");
     watchdog.close();

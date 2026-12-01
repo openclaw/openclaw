@@ -26,7 +26,6 @@ import {
   type OpenAIResponsesReplayMode,
 } from "./openai-responses-compaction-replay.js";
 import { createResponsesV2CompactionCollector } from "./openai-responses-compaction-v2.js";
-import { recordResponsesContextUsage } from "./openai-responses-context-usage.js";
 import {
   claimOpenAIResponsesHttpContinuation,
   type ResponsesContinuationRequest,
@@ -101,8 +100,8 @@ import {
   createWritableTransportEventStream,
   failTransportStream,
   finalizeTransportStream,
+  prepareProviderResponseStream,
   transportAbortError,
-  withProviderResponseHook,
 } from "./transport-stream-shared.js";
 import { redactIdentifier } from "./transport-utils.js";
 
@@ -360,7 +359,6 @@ function createResponsesTransportExecutor(config: {
         const responseModelTracker = createResponseModelTracker(isOpenAICodexResponsesModel(model));
         let continuationBaseline: ResponsesContinuationRequest | undefined;
         let dispatchedPreviousResponseId: string | undefined;
-        let contextUsageEligible = true;
         let requestedTier: unknown;
         const createSseStream = async (
           initialRequest = (continuationClaim?.request ?? params) as typeof params,
@@ -383,23 +381,20 @@ function createResponsesTransportExecutor(config: {
               suppressOpenAIResponsesCompaction(output, model, responsesOptions, checkpoint),
             canRetryStream: () => output.content.length === 0,
             onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
-            wrapStream: ({ stream: rawResponseStream, response, attempt }) => {
+            async wrapStream({ stream: rawResponseStream, response, attempt }) {
               requestedTier = attempt.request.service_tier;
-              contextUsageEligible &&= attempt.kind === "initial";
               dispatchedPreviousResponseId = attempt.request.previous_response_id;
               continuationBaseline = attempt.request.previous_response_id
                 ? (params as ResponsesContinuationRequest)
                 : (attempt.request as ResponsesContinuationRequest);
               const trackedResponseStream = responseModelTracker.track(response, rawResponseStream);
-              return withProviderResponseHook({
-                stream: observeResponsesStream(
-                  v2Compaction
-                    ? v2Compaction.observe(trackedResponseStream)
-                    : trackedResponseStream,
-                  model,
-                  requestStartedAt,
-                  attempt.request,
-                ),
+              const observedResponseStream = observeResponsesStream(
+                v2Compaction ? v2Compaction.observe(trackedResponseStream) : trackedResponseStream,
+                model,
+                requestStartedAt,
+                attempt.request,
+              );
+              await prepareProviderResponseStream({
                 signal: firstEvent.signal,
                 abort: firstEvent.abort,
                 hook: createOpenAIProviderAcceptanceHook(options, response, model),
@@ -413,6 +408,7 @@ function createResponsesTransportExecutor(config: {
                   startStream();
                 },
               });
+              return observedResponseStream;
             },
           });
           return responseStream;
@@ -458,21 +454,18 @@ function createResponsesTransportExecutor(config: {
                 !compactRequest && nativeAstra && params.model === "gpt-6-astra"
                   ? options?.onActiveResponse
                   : undefined,
-              steeringInput: (messages) => {
-                contextUsageEligible = false;
-                return projectResponsesSteeringInput(params, () =>
+              steeringInput: (messages) =>
+                projectResponsesSteeringInput(params, () =>
                   buildRequest("checkpoint", {
                     ...context,
                     messages: [...context.messages, ...messages],
                   }),
-                );
-              },
+                ),
             });
             finishWebSocket = websocket.finish;
             requestedTier = websocket.request.service_tier;
             websocketBaseline = websocket.fullRequest;
             recordResponsesInputReplay(output, websocket.inputReplay);
-            contextUsageEligible &&= websocket.inputReplay === undefined;
             observePrompt?.(websocket.request, {
               egress: "responses-websocket",
               payloadVariant: "initial",
@@ -589,16 +582,6 @@ function createResponsesTransportExecutor(config: {
           }
           if (continuationClaim && continuationBaseline && terminal) {
             continuationClaim.commit(continuationBaseline, terminal, dispatchedPreviousResponseId);
-          }
-          if (terminal && admitted && contextUsageEligible) {
-            recordResponsesContextUsage(
-              output,
-              model,
-              responsesOptions,
-              admitted,
-              terminal.output,
-              "transport",
-            );
           }
         } catch (error) {
           finishWebSocket?.({ keep: false });

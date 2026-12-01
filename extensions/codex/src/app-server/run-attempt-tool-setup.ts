@@ -96,6 +96,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     );
   }
   const toolState: {
+    getToolResultMaxBytes?: () => number | Promise<number>;
     yieldDetected: boolean;
     yieldMessage?: string;
     yieldAcknowledgment?: string;
@@ -206,6 +207,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     // Both catalogs describe one attempt; a later attempt discovers fresh connections.
     nodeExecAvailability: {},
     params: dynamicToolParams,
+    getToolResultMaxBytes: () => toolState.getToolResultMaxBytes?.() ?? 0,
     resolvedWorkspace,
     effectiveWorkspace,
     effectiveCwd,

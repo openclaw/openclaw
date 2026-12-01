@@ -736,8 +736,15 @@ const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
       ? "compatibility target"
       : "scheduled, main, or release validation",
 });
+const onlyUnsharedUiE2eChanges =
+  ordinaryPullRequest &&
+  !fullUiPullRequest &&
+  Array.isArray(selectedTestTargets) &&
+  changedPaths !== null &&
+  typeof changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges === "function" &&
+  changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges(changedPaths);
 const uiOwnerScope = {
-  unit: runUiTests,
+  unit: runUiTests && !onlyUnsharedUiE2eChanges,
   mocked: runControlUiE2e,
   browser: runBrowserExtensionE2e,
   realGateway: runUiRealGateway,
@@ -2047,7 +2054,9 @@ const manifest = {
   changed_root_test_paths_json:
     runCheck && runtimePullRequest && !frozenTarget && !compatibilityTarget
       ? JSON.stringify(
-          (changedPaths ?? []).filter((file) => getHarnessChangedPathFacts(file).isRootTestSource),
+          (changedPaths ?? []).filter(
+            (file) => getHarnessChangedPathFacts(file).isRootTestLintSource,
+          ),
         )
       : "[]",
   run_check_plan: runCheckPlan,

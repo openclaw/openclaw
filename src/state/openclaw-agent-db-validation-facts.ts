@@ -13,6 +13,10 @@ import {
   readOpenClawAgentDatabaseIdentity,
 } from "./openclaw-agent-db-identity.js";
 
+export type AgentValidationSchemaFacts =
+  | { facts: SqliteSchemaFacts; postgres?: never }
+  | { facts?: never; postgres: PostgresPhysicalFacts };
+
 export type OpenClawAgentDatabaseValidation = {
   agentId: string;
   identity: string;
@@ -28,10 +32,7 @@ export type OpenClawAgentDatabaseValidation = {
   /** First full canonical proof; subsequent changes remain visible through the pending table. */
   canonicalReady: SharedArrayBuffer;
   /** Canonical admission, separately revoked by local DDL without discarding integrity proof. */
-  schema?: (
-    | { facts: SqliteSchemaFacts; postgres?: never }
-    | { facts?: never; postgres: PostgresPhysicalFacts }
-  ) & { valid: SharedArrayBuffer };
+  schema?: AgentValidationSchemaFacts & { valid: SharedArrayBuffer };
 };
 
 export const agentDatabaseValidationKey: SqliteDatabaseAdmissionKey<OpenClawAgentDatabaseValidation> =
