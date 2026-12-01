@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isClaudeCompletedReplyStopReason } from "../agents/cli-output-records.js";
+import { isThinkingLikeBlock } from "../agents/thinking-block.js";
 import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.js";
 
 const MAX_STOP_HOOK_LOOKAHEAD_BYTES = 1024 * 1024;
@@ -10,7 +12,7 @@ export type ClaudeHistoryEntryVisitor = (
   lineChars: number,
 ) => void;
 
-// Claude stores one assistant message as multiple block rows. Hold only its text
+// Claude stores one assistant message as multiple block rows. Hold its text and reasoning
 // until the native Stop hook has had a chance to reject it. A failed hook by
 // itself is not a rejection: private feedback must belong to this reply's chain.
 export function bufferClaudeStopHookDraft(
@@ -25,7 +27,7 @@ export function bufferClaudeStopHookDraft(
     rows?: Row[];
     id?: string;
     leaf?: string;
-    stage: "text" | "end" | "feedback";
+    stage: "partial" | "end" | "feedback";
   };
   let group: Group | undefined;
   // Spilled groups retain neither raw entries nor slices of their input strings.
@@ -74,17 +76,20 @@ export function bufferClaudeStopHookDraft(
       linked &&
       entry.type === "attachment" &&
       (entry.attachment?.type === "prompt_snapshot" || entry.attachment?.hookEvent === "Stop");
-    const replyText =
+    const completedReply = isClaudeCompletedReplyStopReason(message?.stop_reason);
+    const replyRow =
       entry.type === "assistant" &&
       typeof entry.uuid === "string" &&
       message?.role === "assistant" &&
-      (message.stop_reason == null || message.stop_reason === "end_turn") &&
+      (message.stop_reason == null || completedReply) &&
       Array.isArray(message.content) &&
       message.content.length > 0 &&
-      message.content.every((block) => isRecord(block) && block.type === "text");
+      message.content.every(
+        (block) => (isRecord(block) && block.type === "text") || isThinkingLikeBlock(block),
+      );
     const stopFeedback =
       linked &&
-      group?.stage !== "text" &&
+      group?.stage !== "partial" &&
       entry.type === "user" &&
       entry.isSidechain === false &&
       entry.isMeta === true &&
@@ -98,14 +103,15 @@ export function bufferClaudeStopHookDraft(
     if (
       linked &&
       group?.stage === "feedback" &&
-      (replyText || (entry.type === "user" && !stopFeedback))
+      (replyRow || (entry.type === "user" && !stopFeedback))
     ) {
       group = undefined;
     }
-    if (replyText) {
+    if (replyRow) {
       if (
         group &&
         (group.stage === "feedback" ||
+          (typeof entry.parentUuid === "string" && !linked) ||
           typeof message.id !== "string" ||
           key(message.id, !group.rows) !== group.id)
       ) {
@@ -117,10 +123,10 @@ export function bufferClaudeStopHookDraft(
         bytes: 0,
         rows: [],
         id: key(message.id, false),
-        stage: "text",
+        stage: "partial",
       };
     }
-    if (group && (replyText || stopFeedback || chainAttachment)) {
+    if (group && (replyRow || stopFeedback || chainAttachment)) {
       // Charge the complete source row, including diagnostics. On overflow keep
       // just the line range and its link evidence; reread only if it survives.
       if (group.rows && group.bytes + lineBytes > MAX_STOP_HOOK_LOOKAHEAD_BYTES) {
@@ -134,11 +140,7 @@ export function bufferClaudeStopHookDraft(
       group.through = lineNumber;
       group.leaf = key(entry.uuid, !group.rows);
       if (!chainAttachment) {
-        group.stage = stopFeedback
-          ? "feedback"
-          : message?.stop_reason === "end_turn"
-            ? "end"
-            : "text";
+        group.stage = stopFeedback ? "feedback" : completedReply ? "end" : "partial";
       }
       return;
     }

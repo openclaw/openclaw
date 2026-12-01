@@ -72,7 +72,7 @@ it("omits only the Stop-hook-rejected reply from native history and fallback con
       reply("narration", "tool-message", "tool_use"),
       reply("draft-1", "refused", null),
       { ...reply("child"), isSidechain: true },
-      { ...reply("draft-2", "refused"), parentUuid: "draft-1" },
+      { ...reply("draft-2", "refused", "stop_sequence"), parentUuid: "draft-1" },
       {
         type: "attachment",
         attachment: { type: "prompt_snapshot" },
@@ -96,11 +96,26 @@ it("omits only the Stop-hook-rejected reply from native history and fallback con
         parentUuid: "second-feedback",
       },
       hookSummary("context", ["Rewrite.", "Try again."]),
+      reply("sibling", "refused-thinking", null),
+      { ...reply("draft-before-thinking", "refused-thinking", null), parentUuid: "context" },
+      {
+        type: "assistant",
+        uuid: "thinking-tail",
+        parentUuid: "draft-before-thinking",
+        message: {
+          role: "assistant",
+          id: "refused-thinking",
+          stop_reason: "end_turn",
+          content: [{ type: "thinking", thinking: "Fixture reasoning." }],
+        },
+      },
+      feedback("thinking-feedback", "thinking-tail"),
+      hookSummary("thinking-feedback", ["Rewrite."]),
       reply("accepted"),
       hookSummary("accepted", []),
     ]);
     const prefix = ["before-steer", "steer", "before-warning", "before-sidechain", "narration"];
-    const expected = nativeRows(...prefix, "accepted");
+    const expected = nativeRows(...prefix, "sibling", "accepted");
     expect(await readMessages()).toMatchObject(expected);
     const seed = await readClaudeCliFallbackSeed({ cliSessionId: sessionId, projectsDir });
     expect(seed?.recentTurns).toMatchObject(expected);

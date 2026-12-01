@@ -365,6 +365,10 @@ export function isClaudeSubagentRecord(parsed: Record<string, unknown>): boolean
   return parsed.parent_tool_use_id != null;
 }
 
+export function isClaudeCompletedReplyStopReason(reason: unknown): boolean {
+  return reason === "end_turn" || reason === "stop_sequence";
+}
+
 // Claude sends this notification after a Stop hook warns or blocks; it ends the reply
 // segment but does not say the reply was refused.
 export function isClaudeStopHookNotification(parsed: Record<string, unknown>): boolean {

@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CliNativeReply, CliNativeReplyCallbacks } from "./cli-output-contracts.js";
 import { claudeVisibleText } from "./cli-output-events.js";
 import {
+  isClaudeCompletedReplyStopReason,
   isClaudeStopHookFeedbackRecord,
   isClaudeStopHookNotification,
   isClaudeSubagentRecord,
@@ -84,7 +85,7 @@ export function createClaudeNativeReplies(
         start(isRecord(event.message) ? event.message.id : undefined);
       } else if (event.type === "message_delta") {
         const reason = isRecord(event.delta) ? event.delta.stop_reason : undefined;
-        turnEnded = reason === "end_turn" || reason === "stop_sequence";
+        turnEnded = isClaudeCompletedReplyStopReason(reason);
       }
       if (turnEnded && isClaudeStopHookFeedbackRecord(record)) {
         return "refused";
