@@ -6,6 +6,7 @@ import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import ai.openclaw.wear.shared.WearRpcMethod
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -787,6 +788,37 @@ class WearProxyControllerTest {
           .content
           .toBoolean(),
       )
+    }
+
+  @Test
+  fun talkStartReturnsTheAttemptFailureInsteadOfAnAudioSession() =
+    runTest {
+      val reason = "Set up a Talk provider on the Gateway."
+      val controller =
+        WearProxyController(
+          requestGateway = { _, _ -> error("Talk startup owns the Gateway request") },
+          isGatewayConnected = { true },
+          gatewayStatusText = { "Connected" },
+          startRealtimeTalk = { _, _, attemptId, _, _ ->
+            WearRealtimeTalkSnapshot(attemptId = attemptId, status = WearRealtimeTalkStatus.ERROR, statusText = reason)
+          },
+        )
+
+      val response =
+        controller.handle(
+          request(
+            WearRpcMethod.TalkStart,
+            buildJsonObject {
+              put("sessionKey", "agent:main:thread-7")
+              put("attemptId", "attempt-7")
+            },
+          ),
+          sourceNodeId = "watch-a",
+        )
+
+      assertFalse(response.ok)
+      assertEquals("action_rejected", response.error?.code)
+      assertEquals(reason, response.error?.message)
     }
 
   @Test

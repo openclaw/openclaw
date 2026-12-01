@@ -88,6 +88,7 @@ class WearVoiceLayoutTest {
     val permissionRequired: Boolean = false,
     val settingsRequired: Boolean = false,
     val label: Int? = null,
+    val remoteError: String? = null,
   )
 
   @Test
@@ -352,6 +353,8 @@ class WearVoiceLayoutTest {
           Scenario("stopping", stopping = true, label = R.string.stopping),
           Scenario("channel-error", audioFailed = true, label = R.string.real_time_audio_failed),
           Scenario("remote-error", status = WearRealtimeTalkStatus.ERROR, label = R.string.real_time_audio_failed),
+          Scenario("phone-talk-active", status = WearRealtimeTalkStatus.ERROR, remoteError = "Stop Talk on your phone."),
+          Scenario("provider-setup", status = WearRealtimeTalkStatus.ERROR, remoteError = "Set up a Talk provider on the Gateway."),
           Scenario("audio-error-active", active = true, audioFailed = true, label = R.string.real_time_audio_failed),
           Scenario("microphone-retry", permissionRequired = true, label = R.string.microphone_permission_required),
           Scenario("microphone-settings", permissionRequired = true, settingsRequired = true, label = R.string.microphone_permission_required),
@@ -367,7 +370,7 @@ class WearVoiceLayoutTest {
           assertEquals(resources.configuration.screenWidthDp, root.size.width)
           assertEquals(root.size.width, root.size.height)
           assertTrue(resources.configuration.isScreenRound)
-          val label = next.label?.let { resources.getString(it) }
+          val label = next.remoteError ?: next.label?.let { resources.getString(it) }
           val status = label?.let { if (next.active) "$it · 0:00" else it }
           val texts =
             if (next.permissionRequired) {
@@ -487,7 +490,13 @@ class WearVoiceLayoutTest {
                 WearConversationSnapshot(
                   gatewayState = WearGatewayState.CONNECTED,
                   activeSessionId = "agent:fixture:chat",
-                  realtimeTalk = WearRealtimeTalkSnapshot(status = value.status, active = value.active),
+                  realtimeTalk =
+                    WearRealtimeTalkSnapshot(
+                      status = value.status,
+                      active = value.active,
+                      attemptId = value.remoteError?.let { "attempt-1" },
+                      statusText = value.remoteError.orEmpty(),
+                    ),
                 ),
               failure = null,
               loading = false,

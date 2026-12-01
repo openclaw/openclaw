@@ -126,6 +126,7 @@ import ai.openclaw.wear.shared.WearConnectionFailure
 import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import ai.openclaw.wear.shared.WearReplyText
 import ai.openclaw.wear.shared.WearReplyTextPage
 import ai.openclaw.wear.shared.WearReplyTextStatus
@@ -1604,9 +1605,7 @@ class NodeRuntime internal constructor(
       readTalkReply = { nodeId, sessionKey, attemptId, entryId, offset, revision ->
         wearRealtimeTalkController.readReply(nodeId, sessionKey, attemptId, entryId, offset, revision)
       },
-      startRealtimeTalk = { nodeId, sessionKey, attemptId, language, attemptScopedAudio ->
-        if (startWearRealtimeTalk(nodeId, sessionKey, attemptId, language, attemptScopedAudio)) wearRealtimeTalkSnapshot.value else null
-      },
+      startRealtimeTalk = ::startWearRealtimeTalk,
       stopRealtimeTalk = { nodeId, attemptId ->
         if (stopWearRealtimeTalk(nodeId, attemptId)) wearRealtimeTalkSnapshot.value else null
       },
@@ -2264,30 +2263,34 @@ class NodeRuntime internal constructor(
   internal val wearRealtimeTalkSnapshot: StateFlow<WearRealtimeTalkSnapshot>
     get() = wearRealtimeTalkController.snapshot
 
-  internal suspend fun startWearRealtimeTalk(
+  private suspend fun startWearRealtimeTalk(
     nodeId: String,
     sessionKey: String,
     attemptId: String,
     language: String?,
     attemptScopedAudio: Boolean,
-  ): Boolean {
-    if (talkModeEnabled.value || micEnabled.value || micCooldown.value) return false
-    val app = appContext as? NodeApp ?: return false
+  ): WearRealtimeTalkSnapshot? {
+    fun requirePhoneTalkIdle() {
+      if (talkModeEnabled.value || micEnabled.value || micCooldown.value) {
+        throw WearProxyGatewayException("action_rejected", nativeString("Stop Talk on your phone."))
+      }
+    }
+
+    requirePhoneTalkIdle()
+    val app = appContext as? NodeApp ?: return null
     val claim =
       app.wearRealtimeChannels.claim(
         nodeId = nodeId,
         attemptId = attemptId,
         attemptScopedAudio = attemptScopedAudio,
-      ) ?: return false
+      ) ?: return null
     val owner = claim.owner
     val resolvedLanguage = talkMode.resolveRealtimeLanguageHint(language)
     var started = false
     return try {
-      started =
-        wearRealtimeLifecycleMutex.withLock {
-          if (talkModeEnabled.value || micEnabled.value || micCooldown.value) {
-            return@withLock false
-          }
+      wearRealtimeLifecycleMutex.withLock {
+        requirePhoneTalkIdle()
+        started =
           startWearRealtimeTalkWhileCurrent(
             owner = owner,
             isCurrent = app.wearRealtimeChannels::isCurrent,
@@ -2303,8 +2306,10 @@ class NodeRuntime internal constructor(
               wearRealtimeTalkController.stop(staleOwner)
             },
           )
+        wearRealtimeTalkSnapshot.value.takeIf { snapshot ->
+          started || (snapshot.attemptId == attemptId && snapshot.status == WearRealtimeTalkStatus.ERROR)
         }
-      started
+      }
     } finally {
       if (!started && claim.newlyAcquired) app.wearRealtimeChannels.release(owner)
     }
