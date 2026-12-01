@@ -264,16 +264,18 @@ extension GatewayProcessManager {
         self.hostingRevision &+= 1
     }
 
-    func appHostedEnvironment(
+    func bundledGatewayEnvironment(
         runtime: BundledRuntime,
+        hosting: GatewayHosting,
         capturedServiceEnvironment: [String: String] = [:]) throws -> [String: String]
     {
         let profile = AppProfile.current
-        let retained = OpenClawPaths.current.usesServicePaths(for: profile)
+        let retained = hosting == .service || OpenClawPaths.current.usesServicePaths(for: profile)
             ? try GatewayLaunchAgentManager.retainedServiceEnvironment(
                 stateDirectory: profile.stateDirectoryURL(), profile: profile) : [:]
-        return Self.appHostedEnvironment(
+        return Self.bundledGatewayEnvironment(
             runtime: runtime,
+            hosting: hosting,
             profile: profile,
             processEnvironment: ProcessInfo.processInfo.environment,
             retainedEnvironment: retained,
@@ -281,18 +283,21 @@ extension GatewayProcessManager {
             capturedServiceEnvironment: capturedServiceEnvironment)
     }
 
-    static func appHostedEnvironment(
+    static func bundledGatewayEnvironment(
         runtime: BundledRuntime,
+        hosting: GatewayHosting,
         profile: AppProfile,
         processEnvironment: [String: String],
         retainedEnvironment: [String: String],
         searchPaths: [String],
         capturedServiceEnvironment: [String: String] = [:]) -> [String: String]
     {
-        let paths = OpenClawPaths(profile: profile, environment: processEnvironment)
+        let standard = OpenClawPaths(profile: profile, environment: [:])
+        let selected = hosting == .app ? OpenClawPaths(profile: profile, environment: processEnvironment) : standard
+        let usesServicePaths = hosting == .service || selected.usesServicePaths(for: profile)
+        let paths = usesServicePaths ? standard : selected
         var environment = processEnvironment
         // Only the standard profile paths own the service's retained settings and credentials.
-        let usesServicePaths = paths.usesServicePaths(for: profile)
         if usesServicePaths {
             environment.merge(retainedEnvironment) { _, retained in retained }
             environment.merge(capturedServiceEnvironment) { _, captured in captured }
@@ -304,8 +309,7 @@ extension GatewayProcessManager {
             .filter { seen.insert($0).inserted }.joined(separator: ":")
         environment["OPENCLAW_PROFILE"] = profile.name ?? "default"
         environment["OPENCLAW_STATE_DIR"] = paths.stateDirectory.path
-        environment["OPENCLAW_CONFIG_PATH"] = usesServicePaths
-            ? paths.stateDirectory.appendingPathComponent("openclaw.json").path : paths.config.path
+        environment["OPENCLAW_CONFIG_PATH"] = paths.config.path
         return environment
     }
 
@@ -347,7 +351,7 @@ extension GatewayProcessManager {
                 return
             }
             guard self.isCurrentGatewayStart(startGeneration) else { return }
-            let environment = try self.appHostedEnvironment(runtime: runtime)
+            let environment = try self.bundledGatewayEnvironment(runtime: runtime, hosting: .app)
             try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
             let pid = try await self.childSupervisor.start(configuration: .init(
                 bun: runtime.bun,
