@@ -5,14 +5,16 @@ import {
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { WorkerTaskError, WorkerTaskPool } from "../infra/worker-task-pool.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import type { Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { captureRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
+import { captureRemoteModelCatalogWorkerTransfer } from "../model-catalog/remote-startup-snapshot.js";
 import { resolveInstalledManifestRegistryIndexFingerprint } from "../plugins/manifest-registry-installed.js";
 import {
   getPluginCacheRetirementSignal,
   getPluginMetadataSnapshotCache,
+  retainPluginCache,
 } from "../plugins/plugin-cache.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { overlayPluginNativeAdmissions } from "../plugins/plugin-native-admission-state.js";
@@ -98,7 +100,7 @@ function startCatalogWatchdog(expire: () => void) {
     stop: () => clearTimeout(timer),
   };
 }
-type CatalogPool = WorkerTaskPool<PreparedModelCatalogWorkerTask, PreparedModelWorkerResult>;
+type CatalogPool = CatalogWorkerTaskPool;
 // Acknowledgements contain no payloads and expire with the physical singleton pool.
 const acknowledgedContexts = new WeakMap<CatalogPool, Map<string | undefined, string>>();
 type CatalogPoolBorrower = {
@@ -113,7 +115,7 @@ type GatewayCatalogPool = {
   envFingerprint: string;
   /** Set before the owner closes the pool; a close without it means the worker failed. */
   closing?: true;
-  close: (error?: Error) => Promise<void>;
+  close: (error?: Error, mode?: "retire" | "terminate") => Promise<void>;
   borrowers: Set<CatalogPoolBorrower>;
   recovery?: Promise<void>;
   recover: (error: Error) => Promise<void>;
@@ -166,7 +168,7 @@ async function getGatewayCatalogPool(
     throw new Error("Gateway catalog source generation changed before its previous owners retired");
   }
   gatewayCatalog.rotating = (async () => {
-    await gatewayCatalog.current?.close();
+    await gatewayCatalog.current?.close(undefined, "retire");
     const signal = getPluginCacheRetirementSignal(cache);
     signal.throwIfAborted();
     let admissionStalled = false;
@@ -199,11 +201,22 @@ async function getGatewayCatalogPool(
                 await import("./prepared-model-runtime.js");
               await recoverPreparedModelRuntimeCatalogWorker(borrowers);
             })()),
-      close: async (error) => {
+      close: async (error, mode) => {
         current.closing = true;
         signal.removeEventListener("abort", retire);
-        await current.pool.close(error);
+        if (mode === "retire") {
+          const reason =
+            error ??
+            new PreparedModelRuntimePublicationSupersededError(
+              "Gateway catalog worker was superseded",
+            );
+          const stopping = [...current.borrowers].map((borrower) => borrower.stop(reason));
+          await Promise.all([current.pool.retire(reason), ...stopping]);
+        } else {
+          await current.pool.close(error);
+        }
         current.validate = undefined;
+        releaseCache();
         release();
       },
       validate: undefined,
@@ -229,17 +242,19 @@ async function getGatewayCatalogPool(
       ),
     };
     const retire = () => {
-      void current.close(signal.reason).catch((error: unknown) => {
+      void current.close(signal.reason, "retire").catch((error: unknown) => {
         process.emitWarning(`Gateway catalog worker failed to retire: ${String(error)}`);
       });
     };
     // Shutdown can refuse registration; do not expose retirement until release exists.
     const release = registerPreparedModelRuntimeClose(async (error) => {
-      await current.close(error);
+      await current.close(error, "retire");
       if (gatewayCatalog.current === current) {
         gatewayCatalog.current = undefined;
       }
     });
+    // Cache retirement signals the pool before waiting for its native worker to finish.
+    const releaseCache = retainPluginCache(cache);
     signal.addEventListener("abort", retire, { once: true });
     gatewayCatalog.current = current;
   })();
@@ -545,7 +560,16 @@ export function createPreparedModelCatalogWorker(
           if (shared) {
             shared.validate = receiveResult;
           }
-          const taskInput = reuse ? requestInput : workerInput;
+          let taskInput: PreparedModelCatalogWorkerTask["value"] = reuse
+            ? requestInput
+            : workerInput;
+          if (!reuse && workerInput.remoteCatalog) {
+            // A queued generation may have retired; share only the publication current at dispatch.
+            const transfer = captureRemoteModelCatalogWorkerTransfer(workerInput.remoteCatalog);
+            if (transfer !== workerInput.remoteCatalog) {
+              taskInput = { ...workerInput, remoteCatalog: transfer };
+            }
+          }
           // Auth refresh returns before catalog discovery. Keep configured rows in the parent
           // for the next catalog task, including when both commands reuse one worker.
           return {

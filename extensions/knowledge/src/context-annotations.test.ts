@@ -153,7 +153,7 @@ it("appends evidence without annotations while rejecting empty and nested update
   await expect(
     f.annotate(claim.id, { entities: [f.source.id], addEvidence: f.evidence }),
   ).rejects.toThrow(
-    "Invalid annotation input. Pass entities and addEvidence as top-level fields beside annotations, not inside it.",
+    "Invalid annotation input. Pass entities, aliases and addEvidence as top-level fields beside annotations, not inside it.",
   );
   const evidence = { ...f.evidence[0], start_line: 2, end_line: 2 };
   const { input, result } = await f.annotate(claim.id, undefined, { addEvidence: [evidence] });
@@ -196,7 +196,7 @@ it("the registered annotation tool explains nested fields and accepts the correc
     reason: "Link the subject",
   };
   const hint =
-    "{ expectedHash: string; expectedRevision: number /* integer, >= 1 */; id: string; reason: string; requestId: string; addEvidence?: Array<...>; annotations?: { ... }; entities?: Array<...>; expectedVaultId?: string; ... }";
+    "{ expectedHash: string; expectedRevision: number /* integer, >= 1 */; id: string; reason: string; requestId: string; addEvidence?: Array<...>; aliases?: { ... }; annotations?: { ... }; entities?: Array<...>; expectedVaultId?: string; ... }";
   expect(hint.length).toBeLessThanOrEqual(300);
   await expect(
     tool.execute(randomUUID(), { ...input, annotations: { entities: [f.source.id] } }),
@@ -359,7 +359,6 @@ it("new records with shared annotation evidence serialize without YAML aliases a
       )
     ).record!.metadata!.continuity!.length,
   ).toBe(2);
-  const saved = (await f.service.record_detail({ id: page.id }, f.owner)).record;
   const candidate = await f.page("Alex candidate", "person");
   const identity = {
     status: "partial",
@@ -370,18 +369,8 @@ it("new records with shared annotation evidence serialize without YAML aliases a
       evidence: f.evidence,
     })),
   };
-  await f.service.save_page(
-    {
-      requestId: randomUUID(),
-      id: page.id,
-      expectedRevision: saved!.revision,
-      expectedHash: saved!.hash,
-      title: saved!.title,
-      body: saved!.body,
-      identity,
-    },
-    f.owner,
-  );
+  // Identity candidates are annotations on a saved page, not save_page input.
+  await f.annotate(page.id, { identity });
   expect(
     (
       await f.service.record_detail(

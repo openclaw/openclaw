@@ -136,6 +136,12 @@ export function isTranscriptRangeCommitted(
   });
 }
 
+// Transcript rows are border boxes; a transformed client rect is not their layout height.
+export function transcriptRowLayoutHeight(row: HTMLElement): number {
+  const height = Number.parseFloat(getComputedStyle(row).height);
+  return Number.isFinite(height) ? height : row.offsetHeight;
+}
+
 export function readConnectedTranscriptRows(
   scrollElement: HTMLDivElement | null,
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
@@ -153,19 +159,16 @@ export function readConnectedTranscriptRows(
   // Width changes and retired smooth commands can have undelivered sizes.
   // Ordinary row refs stay on TanStack's observer path; never clear its cache.
   const measurements: Array<{ index: number; height: number }> = [];
-  // Refs can arrive out of order during prepends; preserve DOM-order corrections.
-  const rows = [...rowElements]
-    .filter((row) => scrollElement.contains(row) && row.dataset.preparedRow !== "true")
-    .toSorted(
-      (left, right) => virtualizer.indexFromElement(left) - virtualizer.indexFromElement(right),
-    );
-  for (const row of rows) {
-    const index = virtualizer.indexFromElement(row);
-    // Rows are border-boxes; read their fractional layout height, not a scaled
-    // client rect when a containing board or sidebar is transitioning.
-    const height = Number.parseFloat(getComputedStyle(row).height);
-    measurements.push({ index, height: Number.isFinite(height) ? height : row.offsetHeight });
+  for (const row of rowElements) {
+    if (scrollElement.contains(row) && row.dataset.preparedRow !== "true") {
+      measurements.push({
+        index: virtualizer.indexFromElement(row),
+        height: transcriptRowLayoutHeight(row),
+      });
+    }
   }
+  // Refs can arrive out of order during prepends; apply the measured indexes in DOM order.
+  measurements.sort((left, right) => left.index - right.index);
   return () => {
     let changed = false;
     for (const { index, height } of measurements) {
@@ -182,6 +185,7 @@ export function measureTranscriptRow(
   element: HTMLElement,
   entry: ResizeObserverEntry | undefined,
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
+  rowHeights?: WeakMap<Element, number>,
 ): number {
   const parked =
     element.dataset.preparedRow === "true" && !element.hasAttribute("data-preparing-row");
@@ -197,7 +201,14 @@ export function measureTranscriptRow(
         virtualizer.scrollElement?.clientHeight !== 0 &&
         element.offsetHeight === 0)
     ) {
-      return size;
+      // Either observer can be ahead. Only read layout when their sizes disagree.
+      const anchored = entry && rowHeights?.get(element);
+      if (anchored === undefined || anchored === size) {
+        return size;
+      }
+      if (element.getClientRects().length) {
+        return transcriptRowLayoutHeight(element);
+      }
     }
   }
   // Parked rows have no visible extent. Retain their geometry until preparation or

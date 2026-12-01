@@ -399,7 +399,7 @@ function ensureAgentRunListener() {
 
 function parseDedupeObservation(
   entry: DedupeEntry,
-  executionTiming?: Pick<AgentJobTerminalSnapshot, "status" | "startedAt" | "endedAt">,
+  execution?: Pick<AgentJobTerminalSnapshot, "status" | "startedAt" | "endedAt" | "stopReason">,
 ): DedupeObservation {
   const payload = asOptionalRecord(entry.payload);
   const status = typeof payload?.status === "string" ? payload.status : undefined;
@@ -423,17 +423,14 @@ function parseDedupeObservation(
   const terminalReply = normalizeAgentRunTerminalReplySnapshot(
     payload?.terminalReply ?? resultMeta?.terminalReply,
   );
-  const startedAt = asFiniteNumber(payload?.startedAt) ?? executionTiming?.startedAt;
-  // A later publication failure has its own terminal time. Only successful
-  // publication confirms the earlier execution outcome without changing it.
-  const endedAt =
-    asFiniteNumber(payload?.endedAt) ??
-    (terminalStatus === "ok" && executionTiming?.status === "ok"
-      ? executionTiming.endedAt
-      : undefined) ??
-    entry.ts;
+  const startedAt = asFiniteNumber(payload?.startedAt) ?? execution?.startedAt;
+  // Successful publication confirms the execution; a publication failure has its own outcome.
+  const completed = terminalStatus === "ok" && execution?.status === "ok" ? execution : undefined;
+  const endedAt = asFiniteNumber(payload?.endedAt) ?? completed?.endedAt ?? entry.ts;
   const stopReason =
-    readNonBlankString(payload?.stopReason) ?? readNonBlankString(resultMeta?.stopReason);
+    readNonBlankString(payload?.stopReason) ??
+    readNonBlankString(resultMeta?.stopReason) ??
+    completed?.stopReason;
   const livenessState =
     readNonBlankString(payload?.livenessState) ?? readNonBlankString(resultMeta?.livenessState);
   const errorMessage =
@@ -501,11 +498,11 @@ export function setGatewayDedupeEntry(params: {
   const lifecycle = key && agentJobs.get(key.runId)?.snapshotsBySource.get("lifecycle");
   // Replay publication can follow execution cleanup. Its cache timestamp must
   // not replace producer timing or invalidate an already prepared completion.
-  const executionTiming =
+  const execution =
     lifecycle && sameAgentJobSession(lifecycle.session, params.session) ? lifecycle : undefined;
   const existing = params.dedupe.get(params.key);
   const existingObservation = existing ? parseDedupeObservation(existing) : undefined;
-  const incomingObservation = parseDedupeObservation(params.entry, executionTiming);
+  const incomingObservation = parseDedupeObservation(params.entry, execution);
   const existingOutcome =
     existingObservation?.state === "terminal"
       ? buildAgentRunTerminalOutcome(existingObservation.snapshot)

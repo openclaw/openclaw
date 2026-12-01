@@ -89,6 +89,8 @@ export function createAgentViewTestProps(
     basePath: "",
     listRead: null,
     selectedAgentId: "beta",
+    unavailableAgentId: null,
+    onOpenAgents: () => undefined,
     memoryTarget: {
       read: () => (overrides.selectedAgentId === undefined ? "beta" : overrides.selectedAgentId),
       subscribe: () => () => {},
@@ -150,6 +152,8 @@ export function createAgentViewTestProps(
       onDisableAll: () => false,
     },
     tools: {
+      targetAnchorId: "",
+      rawDraftPending: false,
       readCatalog: () => null,
       readEffective: () => null,
       effectivePreview: null,

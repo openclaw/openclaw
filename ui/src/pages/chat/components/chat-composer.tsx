@@ -12,7 +12,7 @@ import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
 import { navigateToModelProvider } from "../../model-providers/navigation.ts";
-import { isChatRunWorking } from "../chat-run-working.ts";
+import { readComposerRunProgress } from "../chat-run-working.ts";
 import { ComposerDictationOwner } from "../composer-dictation.ts";
 import { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import { navigateToSpeechSettings } from "../voice-api-key-navigation.ts";
@@ -106,6 +106,8 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
   );
   const dictation = projectOwner(voice.dictation, (owner) => owner);
   const microphone = projectOwner(voice.picker, (owner) => owner);
+  // Draft edits do not change queue membership or the run it describes.
+  const progress = createMemo(() => readComposerRunProgress(props));
   const readPredictionSource = () => {
     const options = currentProps.composerPredictions;
     const client = currentProps.gatewayClient;
@@ -134,7 +136,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
         !(currentProps.getAttachments?.() ?? currentProps.attachments)?.length &&
         !(currentProps.getPendingAttachmentReads?.() ?? currentProps.pendingAttachmentReads) &&
         document.visibilityState !== "hidden",
-      idle: !isChatRunWorking(currentProps) && !currentProps.sending && !currentProps.queue.length,
+      idle: !progress().runWorking && !currentProps.sending && !currentProps.queue.length,
     };
   };
   const prediction = createComposerPrediction(readPredictionSource);
@@ -155,6 +157,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       prediction,
       questionPanel(),
       streaming(),
+      progress(),
     );
   });
   createEffect(

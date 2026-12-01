@@ -113,6 +113,7 @@ function clearFixture(storePath: string, sessionKey?: string) {
   if (sessionKey) {
     clearSessionQueues(
       [sessionKey],
+      "reset",
       captureSessionTarget({ storeScope: storePath, sessionKey, agentId: "main" }),
     );
   }

@@ -132,6 +132,7 @@ describe("one-shot CLI engine selection", () => {
         "config patch --stdin|config unset database|gateway run|gateway --dev --reset",
         "doctor --session-sqlite inspect --session-sqlite-store /selected/store",
         "doctor --post-upgrade|doctor --client-credentials --repair --non-interactive",
+        "doctor --client-credentials=macos-identity --repair --non-interactive",
         "update admit --context /selected/context|update migrate|update restore|update finish",
         "update recover|update adopt-immutable|update --channel -- cleanup",
       ),

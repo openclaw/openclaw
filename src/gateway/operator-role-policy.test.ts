@@ -57,6 +57,7 @@ import {
   resolveOperatorRoleSelection,
 } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { createContext as createGatewayTestContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
@@ -407,6 +408,43 @@ describe("operator role policy", () => {
         endedSource.abort(new Error(`${ended} source ended`));
         expect(otherSource.signal.aborted).toBe(false);
         expectCurrent(captured.authority, ended === "request" ? "source ended" : undefined);
+      }),
+  );
+
+  it.each(["admission", "invocation"] as const)(
+    "retains started work on the %s owner's fence, never its start check",
+    (owner) =>
+      inState(async () => {
+        const { client, context } = roleFixture();
+        const facts = { startCheckPasses: true, fenceHolds: true };
+        const invocation = {
+          assertCurrent: () => {
+            if (!facts.startCheckPasses) {
+              throw new Error("role changed");
+            }
+          },
+          assertFenceCurrent: () => {
+            if (!facts.fenceHolds) {
+              throw new Error("session changed");
+            }
+          },
+        };
+        using captured = await captureSource({
+          client,
+          context,
+          ...(owner === "admission" ? { invocationAuthority: invocation } : {}),
+        });
+        const { authority } =
+          owner === "admission"
+            ? captured
+            : retainGatewayOperatorInvocation(
+                { authority: captured.authority, release() {} },
+                invocation,
+              );
+        facts.startCheckPasses = false;
+        authority.retain!()();
+        facts.fenceHolds = false;
+        expect(() => authority.retain!()).toThrow("session changed");
       }),
   );
 

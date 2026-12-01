@@ -4,7 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { listLegacyAuthProfileSources } from "../agents/auth-profiles/legacy-source-files.js";
-import { inspectSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { inspectSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.native.js";
 import {
   hasPendingSharedAuthCleanup,
   inspectSharedAuthLegacySourceFile,
@@ -24,6 +24,8 @@ import { readEngineAnchorIdentity } from "../infra/database-engine/physical-stor
 import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
+import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
@@ -77,6 +79,7 @@ import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
+import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
   readStateSchemaContentVersionRow,
@@ -141,11 +144,6 @@ export async function discoverDatabases(
       targets.push({ kind, agentId, path: pathname, version: 0, minReader: 0, engine: "sqlite" });
       return;
     }
-    if (!isSqliteFile(pathname)) {
-      throw new Error(
-        `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
-      );
-    }
     const inspect = (readable: string) => {
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
       return {
@@ -169,20 +167,32 @@ export async function discoverDatabases(
       };
     };
     let image;
-    if (
-      isArtifactPreservingStateRead() ||
-      (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
-    ) {
-      const prepared = await prepareSqliteReadOnlyLocation(pathname, {
-        preserveSourceArtifacts: true,
-      });
-      try {
-        image = inspect(prepared.location);
-      } finally {
-        await prepared.cleanupAsync();
+    try {
+      if (
+        isArtifactPreservingStateRead() ||
+        (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
+      ) {
+        const prepared = await prepareSqliteReadOnlyLocation(pathname, {
+          preserveSourceArtifacts: true,
+        });
+        try {
+          image = inspect(prepared.location);
+        } finally {
+          await prepared.cleanupAsync();
+        }
+      } else {
+        image = inspect(pathname);
       }
-    } else {
-      image = inspect(pathname);
+    } catch (error) {
+      // SQLite checks the header on first read. A raw header probe here would close a
+      // descriptor of a live database and release this process's POSIX locks on it.
+      if (isSqliteNotADatabaseError(error)) {
+        throw new Error(
+          `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
+          { cause: error },
+        );
+      }
+      throw error;
     }
     if (image.state) {
       metadataRows = image.state.metadataRows;
@@ -268,6 +278,15 @@ export async function hasLegacyStateSources(
   env: NodeJS.ProcessEnv,
   targets: readonly DatabaseTarget[],
 ): Promise<boolean> {
+  using scanResources = new DisposableStack();
+  const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
+  if (state && getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
+    // Short-lived readers share schema admission only for this stopped-owner scan.
+    const admission = retainSqliteDatabaseAdmissionForPath(state.path);
+    if (admission) {
+      scanResources.defer(admission.release);
+    }
+  }
   const doctorSources = { stateDir, env, doctorOnlyStateMigrations: true };
   let hasLegacySource = await withArtifactPreservingStateReads(
     async () =>
@@ -466,17 +485,6 @@ export async function preflightStateUpgrade(
     );
   }
   return inventory;
-}
-
-function isSqliteFile(pathname: string): boolean {
-  const header = Buffer.from("SQLite format 3\0", "latin1");
-  const fd = fs.openSync(pathname, "r");
-  try {
-    const actual = Buffer.alloc(header.length);
-    return fs.readSync(fd, actual, 0, actual.length, 0) === actual.length && actual.equals(header);
-  } finally {
-    fs.closeSync(fd);
-  }
 }
 
 /** Paths whose build-named image the frozen launcher can discover and rename. */
