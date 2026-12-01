@@ -567,34 +567,26 @@ it.each([
   },
 );
 
-it("names the config path when a pre-registered client secret cannot be resolved", async () => {
-  await withTempHome(`openclaw-mcp-preregistered-missing-${randomUUID()}-`, async () => {
-    const fixture = await startOAuthFixture({
-      registration: false,
-      tokenAuthMethods: ["client_secret_basic"],
-      client: PRE_REGISTERED_CLIENT,
-    });
-    vi.stubEnv(PRE_REGISTERED_SECRET_ENV, "");
+it.each(["missing secret", "wrong issuer"])("reports offline %s", async (problem) => {
+  await withTempHome("openclaw-mcp-client-error-", async () => {
+    const fixture = await startOAuthFixture();
+    const missing = problem === "missing secret";
+    vi.stubEnv(PRE_REGISTERED_SECRET_ENV, missing ? "" : PRE_REGISTERED_CLIENT.secret);
     try {
-      const errors: string[] = [];
-      vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-      vi.spyOn(defaultRuntime, "error").mockImplementation((line) => errors.push(String(line)));
+      const stderr = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
       const { run, set } = createCli();
       await set(
         oauthServer(`${fixture.issuer}/mcp`, {
           clientId: PRE_REGISTERED_CLIENT.id,
-          issuer: fixture.issuer,
+          issuer: missing ? fixture.issuer : `${fixture.issuer}/other`,
           clientSecret: { source: "env", provider: "default", id: PRE_REGISTERED_SECRET_ENV },
         }),
       );
-      const failure: unknown = await run("login", "fixture").then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      expect(failure).toBeDefined();
-      const output = [...errors, failure instanceof Error ? failure.message : ""].join("\n");
-      expect(output).toContain("mcp.servers.fixture.oauth.clientSecret");
-      expect(output).toContain(PRE_REGISTERED_SECRET_ENV);
+      await expect(run("login", "fixture")).rejects.toThrow();
+      const detail = missing
+        ? `mcp.servers.fixture.oauth.clientSecret (env:default:${PRE_REGISTERED_SECRET_ENV})`
+        : "Check oauth.issuer against the client registration.";
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(detail));
       expect(fixture.authorizeRequests()).toEqual([]);
       expect(fixture.tokenRequests()).toEqual([]);
     } finally {

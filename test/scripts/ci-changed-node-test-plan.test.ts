@@ -516,6 +516,7 @@ describe("CI changed Node test plan", () => {
       "src/types.ts": "export interface Value { value: string }\n",
       "src/type-consumer.test.ts": 'import type { Value } from "./types.js";\n',
       "src/later.ts": "export const value = 1;\n",
+      "test/helpers/later.test.ts": "export const value = 1;\n",
     };
     writeFiles(cwd, files);
     const git = (...args: string[]) =>
@@ -549,6 +550,14 @@ describe("CI changed Node test plan", () => {
       writeFileSync(path.join(cwd, "src/later-consumer.test.ts"), 'import "./later.js";\n');
       git("add", "src/later-consumer.test.ts");
       expect(hasImportGraphConsumers(["src/later.ts"], cwd, options)).toBe(true);
+      writeFileSync(
+        path.join(cwd, "src/helper-consumer.test.ts"),
+        'import "../test/helpers/later.test.js";\n',
+      );
+      git("add", "src/helper-consumer.test.ts");
+      expect(
+        resolveAffectedTestsFromImportGraph(["test/helpers/later.test.ts"], cwd, options),
+      ).toEqual(["src/helper-consumer.test.ts"]);
     } finally {
       spawn.mockRestore();
       syncBuiltinESMExports();

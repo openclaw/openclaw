@@ -37,6 +37,7 @@ import {
 } from "./lib/arg-utils.mts";
 import {
   getChangedPathFacts,
+  isTestFileTarget,
   isTestLineAllocationPath,
   normalizeChangedPath,
 } from "./lib/changed-path-facts.mjs";
@@ -53,6 +54,7 @@ import { TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
 import { createSparseTsgoSkipEnv } from "./lib/tsgo-sparse-guard.mts";
 import type { createChangedCoreTestCheck } from "./run-tsgo-core-test-shards.mts";
 import {
+  hasImportGraphConsumers,
   hasImportGraphImpactOnTargets,
   resolveImportGraphDependents,
 } from "./test-projects.test-support.mts";
@@ -1465,9 +1467,13 @@ export async function resolveChangedOxlintFileScope(
   if (changedFiles.some(hasAmbientImpact)) {
     return undefined;
   }
-  const consumers = changedFiles.length
-    ? resolveImportGraphDependents(changedFiles, cwd, { tooling: true, resolveAliases: true })
-    : [];
+  const graphOptions = { tooling: true, resolveAliases: true };
+  const consumers =
+    changedFiles.length &&
+    (!changedFiles.every(isTestFileTarget) ||
+      hasImportGraphConsumers(changedFiles, cwd, graphOptions))
+      ? resolveImportGraphDependents(changedFiles, cwd, graphOptions)
+      : [];
   // An unchanged augmentation can carry a changed type into implicit consumers.
   if (consumers.some(hasAmbientImpact)) {
     return undefined;

@@ -4,7 +4,10 @@ import type { Command } from "commander";
 import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src/schema/wizard.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
-import type { McpOAuthLoginLifecycle } from "../agents/mcp-oauth-provider.js";
+import {
+  McpOAuthClientConfigError,
+  type McpOAuthLoginLifecycle,
+} from "../agents/mcp-oauth-provider.js";
 import {
   clearMcpOAuthCredentials,
   completeMcpOAuthAuthorization,
@@ -51,7 +54,7 @@ export async function resolveMcpOAuthClientSecretLocally(
   }
   const path = `${appendConfigPathSegment("mcp.servers", name)}.oauth.clientSecret`;
   const unresolved = (detail: string): never => {
-    throw new Error(
+    throw new McpOAuthClientConfigError(
       `MCP server "${name}": ${path} ${detail}. Make the secret available to this terminal, then run the command again.`,
     );
   };
@@ -117,14 +120,21 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
             fail("--callback-url requires the Gateway that started sign-in to be running.");
           }
           const { config, server } = await loadServer(name);
-          await loginMcpServer({
-            name,
-            server: await resolveMcpOAuthClientSecretLocally(config, name, server),
-            code: opts.code,
-            issuer: opts.issuer,
-            owner,
-            fail,
-          });
+          try {
+            await loginMcpServer({
+              name,
+              server: await resolveMcpOAuthClientSecretLocally(config, name, server),
+              code: opts.code,
+              issuer: opts.issuer,
+              owner,
+              fail,
+            });
+          } catch (error) {
+            if (error instanceof McpOAuthClientConfigError && !shouldShowDebugDetails()) {
+              fail(error.message);
+            }
+            throw error;
+          }
         },
       }),
     );

@@ -188,6 +188,29 @@ describe("CI changed lint", () => {
     );
   });
 
+  it.each(["unshared", "shared", "helper"])(
+    "keeps complete root-test lint consumers for %s tests",
+    async (kind) => {
+      const { cwd, write } = fixture("ci-test-lint-consumers-");
+      const directory = kind === "helper" ? "test/helpers" : "test";
+      const leaf = `${directory}/shared.test.ts`;
+      const consumer = `${directory}/consumer.test.ts`;
+      write(leaf, "export const fixture = 1;\n");
+      if (kind !== "unshared") {
+        write(consumer, 'import { fixture } from "./shared.test.js"; void fixture;\n');
+      }
+      for (const args of [
+        ["init", "--quiet"],
+        ["add", "."],
+      ]) {
+        execFileSync("git", args, { cwd, env: createNestedGitEnv(), stdio: "pipe" });
+      }
+      const scope = await resolveChangedOxlintFileScope([leaf], cwd);
+      expect(scope?.files).toEqual([]);
+      expect(scope?.rootTestFiles).toEqual(kind === "unshared" ? [leaf] : [consumer, leaf]);
+    },
+  );
+
   it("keeps comment and literal mentions of declare on the affected-file lint path", async () => {
     const { cwd, write } = fixture("ci-nonambient-consumer-");
     write("package.json", '{"type":"module"}');

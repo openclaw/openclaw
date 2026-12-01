@@ -187,10 +187,6 @@ async function startHold(target: HTMLElement): Promise<void> {
   );
 }
 
-async function settle(): Promise<void> {
-  await vi.advanceTimersByTimeAsync(0);
-}
-
 function captureStop() {
   const stop = vi.fn();
   getUserMedia.mockResolvedValue(microphone(stop));
