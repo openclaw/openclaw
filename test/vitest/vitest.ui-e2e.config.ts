@@ -113,6 +113,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/provider-browser-login-leave.real-gateway.e2e.test.ts",
   "ui/src/e2e/provider-browser-login.real-gateway.e2e.test.ts",
   "ui/src/e2e/quiet-automations.real-gateway.e2e.test.ts",
+  "ui/src/e2e/worktrees-inventory.real-gateway.e2e.test.ts",
   "ui/src/e2e/quota-reset-status.real-gateway.e2e.test.ts",
   "ui/src/e2e/required-human-action.real-gateway.e2e.test.ts",
   "ui/src/e2e/session-management.child-failures.e2e.test.ts",

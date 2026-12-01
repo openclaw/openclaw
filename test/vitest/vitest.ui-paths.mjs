@@ -166,6 +166,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/chat-yield-pending-reply.real-gateway.e2e.test.ts",
   "ui/src/e2e/background-work.real-gateway.e2e.test.ts",
   "ui/src/e2e/quiet-automations.real-gateway.e2e.test.ts",
+  "ui/src/e2e/worktrees-inventory.real-gateway.e2e.test.ts",
   "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
   "ui/src/e2e/session-roster-request-rate.real-gateway.e2e.test.ts",
   "ui/src/e2e/session-management.new-nested.real-gateway.e2e.test.ts",
