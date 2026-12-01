@@ -247,6 +247,29 @@ it("exchanges eligible incoming groups in admission order", () => {
   ]);
 });
 
+it("does not revalidate an unchanged prefix after a later-slot exchange", () => {
+  const groups = [1, 1, 7, 6, 3, 2].map((seconds, index) => ({
+    name: String.fromCharCode(97 + index),
+    seconds,
+  }));
+  const checks: string[] = [];
+  const bins = packNodeTestGroups(
+    groups,
+    (bin, group) => {
+      checks.push(`${bin.map((entry) => entry.name).join(",")}+${group.name}`);
+      return bin.reduce((sum, entry) => sum + entry.seconds, group.seconds) <= 10;
+    },
+    true,
+  );
+  expect(bins.map((bin) => bin.map((group) => group.name))).toEqual([
+    ["a", "b", "d", "f"],
+    ["c", "e"],
+  ]);
+  expect(checks.filter((check) => check === "a+b")).toHaveLength(1);
+  expect(checks).toContain("a,b+d");
+  expect(checks).toContain("c+e");
+});
+
 it("retains a complete-generation cost when an owner is reunited", () => {
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
   const owner = createNodeTestShards({
