@@ -1030,7 +1030,9 @@ export function resolveDockerE2ePlan(options: DockerE2ePlanOptions) {
     });
   }
   if (omittedUnsupportedLaneNames.size > 0 && !options.allowFrozenTargetScenarioOmissions) {
-    throw new Error("unsupported frozen target lanes require authorized scenario omissions");
+    throw new Error(
+      `unsupported frozen target lanes require authorized scenario omissions: ${[...omittedUnsupportedLaneNames].join(", ")}; narrow the request or set allow_frozen_target_scenario_omissions=true`,
+    );
   }
   const configuredTailLanes =
     selectedLanes || releaseLanes || options.liveMode === "only"

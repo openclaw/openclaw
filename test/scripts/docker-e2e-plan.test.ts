@@ -699,16 +699,23 @@ describe("scripts/lib/docker-e2e-plan", () => {
   });
 
   it("reports requested first hops excluded by the baseline policy", () => {
-    const plan = planFor({
+    const request = {
       selectedLaneNames: ["published-upgrade-survivor"],
       upgradeSurvivorBaselines: "2026.11.10",
       upgradeSurvivorScenarios: "base pnpm-first-hop git-release",
-    });
+    };
+    const plan = planFor(request);
     expect(plan.lanes.map((lane) => lane.name)).toEqual(["published-upgrade-survivor-2026.11.10"]);
     expect(plan.omittedUnsupportedLanes).toEqual([
       "published-upgrade-survivor-2026.11.10-pnpm-first-hop",
       "published-upgrade-survivor-2026.11.10-git-release",
     ]);
+    expect(() => planFor({ ...request, allowFrozenTargetScenarioOmissions: false })).toThrow(
+      "unsupported frozen target lanes require authorized scenario omissions: " +
+        "published-upgrade-survivor-2026.11.10-pnpm-first-hop, " +
+        "published-upgrade-survivor-2026.11.10-git-release; " +
+        "narrow the request or set allow_frozen_target_scenario_omissions=true",
+    );
   });
 
   it("rejects pre-June baselines before scheduling against the target", () => {
