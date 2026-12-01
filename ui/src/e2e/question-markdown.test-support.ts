@@ -9,21 +9,20 @@ import type { MockGatewayControls } from "../test-helpers/control-ui-e2e.ts";
 import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import type { ControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-// Transcribed from Patrick’s original screenshot; visual line wraps are joined.
-// The screenshot does not reveal the original model-facing reason/instructions split.
-const originalQuestion =
-  "The dedicated dev OAuth app is registered and its client ID is configured on the Mac Studio. The Studio’s 1Password helper has no installed token and its usual access is read-only, so I can’t save a newly generated secret into your vault for you. In the linked “ClawHub Local Development (Mac Studio)” app, generate one client secret. Save the client ID and secret in your usual ClawHub development 1Password vault under that app name. Then copy ONLY the client secret on the Mac Studio and run this in a Studio terminal to load it directly into the already verified local backend: cd ~/Git/openclaw/clawhub-org-refresh-live-qa && pbpaste | ./node_modules/.bin/convex env set AUTH_GITHUB_SECRET Mark done after it reports success. Please do not paste the secret into chat. This does not modify the hosted Test app or production. https://github.com/settings/applications/4069713";
+// Fictional setup data preserves the reported layout without copying operator configuration.
+const verboseQuestion =
+  "The demo OAuth app is registered for the example workstation. In this fictional scenario the demo vault helper is read-only, so I cannot save a new example credential for you. Open the Example Local Development app and generate a demo client secret. Save the demo client ID and secret in the example development vault. In the local example checkout, run this illustrative command: cd ~/projects/example-app && printf demo-placeholder | ./bin/configure-demo --secret-stdin Return after it reports success. Do not paste a real credential into chat. This demo does not change a hosted Test app or production. https://example.test/oauth/local";
 const precedingMessage = [
-  "The dedicated dev OAuth app is registered, and its client ID is configured on the Mac Studio. The Studio’s 1Password helper has no token and is read-only, so I can’t save the new secret into your vault.",
-  "In [ClawHub Local Development (Mac Studio)](https://github.com/settings/applications/4069713), generate one client secret. Save the client ID and secret in your usual ClawHub development 1Password vault under that app name.",
-  "Copy **only the client secret** on the Mac Studio. In a Studio terminal, run:",
-  "```sh\ncd ~/Git/openclaw/clawhub-org-refresh-live-qa &&\npbpaste | ./node_modules/.bin/convex env set AUTH_GITHUB_SECRET\n```",
-  "This loads it into the verified local backend; it does not modify the hosted Test app or production. **Do not paste the secret into chat.** Return for a fresh check only after the command reports success.",
+  "The demo OAuth app is registered for the example workstation. This is fictional test data: the demo vault helper is read-only, so the example credential needs a manual setup step.",
+  "Open [Example Local Development](https://example.test/oauth/local), generate a demo client secret, and save the demo client ID and secret in the example development vault.",
+  "In the local demo checkout, run this illustrative command with the synthetic placeholder:",
+  "```sh\ncd ~/projects/example-app &&\nprintf demo-placeholder | ./bin/configure-demo --secret-stdin\n```",
+  "The example targets only the local demo backend; it does not change a hosted Test app or production. **Do not paste a real credential into chat.** Return for a fresh check after the demo step reports success.",
 ].join("\n\n");
 const revisedToolArguments = {
   requiredAction: {
-    reason: "The local dev OAuth secret is missing.",
-    instructions: "Complete the **Mac Studio setup above**, then return for a fresh check.",
+    reason: "The local demo credential is missing.",
+    instructions: "Complete the **example setup above**, then return for a fresh check.",
   },
 };
 
@@ -59,8 +58,8 @@ export function defineQuestionMarkdownTests({
           {
             kind: "outline",
             rect: frame.elements[0]!.bounds,
-            text: name === "original" ? "Original screenshot wording" : "Only the action request",
-            labelAt: { x: 980, y: name === "original" ? 100 : 450 },
+            text: name === "verbose" ? "Verbose synthetic example" : "Only the action request",
+            labelAt: { x: 980, y: name === "verbose" ? 100 : 450 },
             color: "#f5c56b",
           },
         ],
@@ -69,25 +68,25 @@ export function defineQuestionMarkdownTests({
   }
 
   it("renders Markdown in the actual request while keeping explanation and commands in the preceding message", async () => {
-    const original = await openQuestionPage("");
-    const originalRecord = questionRecord("original-screenshot-wording", {
+    const verbose = await openQuestionPage("");
+    const verboseRecord = questionRecord("verbose-synthetic-example", {
       questionId: "required_action",
       header: "Manual step",
-      question: originalQuestion,
-      url: "https://github.com/settings/applications/4069713",
+      question: verboseQuestion,
+      url: "https://example.test/oauth/local",
       options: [{ label: "Ready to recheck" }, { label: "Stop this task" }],
       isOther: false,
     });
-    await original.gateway.emitGatewayEvent("question.requested", originalRecord);
-    const originalPanel = original.page.locator(
+    await verbose.gateway.emitGatewayEvent("question.requested", verboseRecord);
+    const verbosePanel = verbose.page.locator(
       ".chat-question-panel:not(.chat-question-panel--collapsed)",
     );
-    await originalPanel
+    await verbosePanel
       .locator(".chat-question-panel__prompt")
-      .filter({ hasText: "The dedicated dev OAuth app is registered" })
+      .filter({ hasText: "The demo OAuth app is registered" })
       .waitFor();
-    await capture(original.page, originalPanel, "original");
-    await original.page.context().close();
+    await capture(verbose.page, verbosePanel, "verbose");
+    await verbose.page.context().close();
 
     const { gateway, page } = await openQuestionPage(precedingMessage);
     const normalized = normalizeAskUserParams(revisedToolArguments);
@@ -97,7 +96,7 @@ export function defineQuestionMarkdownTests({
     const panel = page.locator(".chat-question-panel:not(.chat-question-panel--collapsed)");
     const context = page
       .locator(".chat-group.assistant .chat-text")
-      .filter({ hasText: "The dedicated dev OAuth app is registered" });
+      .filter({ hasText: "The demo OAuth app is registered" });
     await panel.waitFor();
     await context.locator("pre code").waitFor();
     await capture(page, panel, "revised", context);
@@ -105,9 +104,9 @@ export function defineQuestionMarkdownTests({
       path.join(suite.artifactDir, "example-payloads.json"),
       JSON.stringify(
         {
-          originalProvenance:
-            "Screenshot transcription of the rendered question field; original model-facing JSON was not available.",
-          originalRenderedQuestion: { question: originalQuestion },
+          fixtureProvenance:
+            "Entirely fictional OAuth and vault setup; no operator configuration is used.",
+          verboseQuestionRecord: { question: verboseQuestion },
           precedingAssistantMessage: precedingMessage,
           afterToolArguments: revisedToolArguments,
           afterGatewayQuestion: normalized.questions[0],
@@ -118,18 +117,16 @@ export function defineQuestionMarkdownTests({
     );
     expect(await panel.locator(".chat-question-panel__prompt strong").count()).toBe(1);
     expect(await panel.locator(".chat-question-panel__prompt strong").textContent()).toBe(
-      "Mac Studio setup above",
+      "example setup above",
     );
-    expect(await panel.textContent()).not.toContain("pbpaste");
-    expect(await panel.textContent()).not.toContain("1Password");
+    expect(await panel.textContent()).not.toContain("configure-demo");
+    expect(await panel.textContent()).not.toContain("example development vault");
     expect(await context.locator("pre code").textContent()).toContain(
-      "pbpaste | ./node_modules/.bin/convex env set AUTH_GITHUB_SECRET",
+      "printf demo-placeholder | ./bin/configure-demo --secret-stdin",
     );
     expect(
-      await context
-        .getByRole("link", { name: "ClawHub Local Development (Mac Studio)" })
-        .getAttribute("href"),
-    ).toBe("https://github.com/settings/applications/4069713");
+      await context.getByRole("link", { name: "Example Local Development" }).getAttribute("href"),
+    ).toBe("https://example.test/oauth/local");
     await expectQuestionAttention(page, request.questions[0]!.question.replace(/\s+/gu, " "));
     const answers = { answers: { required_action: ["Ready to recheck"] } };
     await gateway.setMethodResponse("question.resolve", {
