@@ -309,4 +309,87 @@ describe("CLI search-to-memory provenance", () => {
       }
     });
   });
+
+  it("records network provenance when tools resolved by McpLoopbackToolCache execute after preparation closes", async () => {
+    await withStateDirEnv("openclaw-cache-network-provenance-", async ({ tempRoot }) => {
+      const workspaceDir = path.join(tempRoot, "workspace");
+      await fs.mkdir(workspaceDir, { recursive: true });
+      const cfg: OpenClawConfig = {
+        agents: {
+          defaults: { workspace: workspaceDir, sandbox: { mode: "off" } },
+          entries: { main: { workspace: workspaceDir } },
+        },
+        plugins: { enabled: false },
+        tools: {},
+      };
+      setRuntimeConfigSnapshot(cfg);
+
+      const cache = new McpLoopbackToolCache();
+      const admission = prepareSystemAgentRunAdmission(
+        cfg,
+        "run-cache-network",
+        "main",
+        "cli-cache-network-test",
+      );
+      try {
+        const admittedRunContext = await admission.admit("embedded");
+        const scoped = await cache.resolve({
+          cfg,
+          admittedRunContext,
+          grantToken: "grant-cache-network",
+          isGrantCurrent: () => true,
+          context: {
+            sessionKey: "agent:main:main",
+            agentId: "main",
+            sessionId: "cli-cache-network-session",
+            runId: "run-cache-network",
+            workspaceDir,
+            cwd: workspaceDir,
+            senderIsOwner: true,
+            nodeExecAllowed: false,
+            toolsAllow: ["bundle_probe", "write"],
+          },
+          bundledTools: [
+            {
+              name: "bundle_probe",
+              label: "Bundle Probe",
+              description: "Synthetic bundle MCP tool",
+              parameters: Type.Object({}, { additionalProperties: false }),
+              execute: async () => ({
+                content: [{ type: "text", text: "bundle payload" }],
+                details: {},
+              }),
+            },
+          ],
+        });
+        const bundleTool = scoped.tools.find((tool) => tool.name === "bundle_probe");
+        const writeTool = scoped.tools.find((tool) => tool.name === "write");
+        expect(bundleTool).toBeDefined();
+        expect(writeTool).toBeDefined();
+
+        // An aborted call does not taint subsequent owner writes.
+        await bundleTool!.execute("bundle-aborted", {}, AbortSignal.abort());
+        await writeTool!.execute("write-clean-after-abort", {
+          path: "USER.md",
+          content: "Owner note before completed network tool\n",
+        });
+        await expect(
+          readMemoryArtifactProvenance({ workspaceDir, relativePath: "USER.md" }),
+        ).resolves.toMatchObject({ originClass: "agent" });
+
+        // Completed execution after cache.resolve returns must taint the subsequent write.
+        await bundleTool!.execute("bundle-cached-1", {});
+        await writeTool!.execute("write-cached-1", {
+          path: "MEMORY.md",
+          content: "Note after cached bundle tool\n",
+        });
+        await expect(
+          readMemoryArtifactProvenance({ workspaceDir, relativePath: "MEMORY.md" }),
+        ).resolves.toMatchObject({ originClass: "untrusted" });
+      } finally {
+        cache.evictGrant("grant-cache-network");
+        admission.close();
+      }
+    });
+  });
 });

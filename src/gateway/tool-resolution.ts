@@ -2,6 +2,7 @@
 import {
   getAdmittedRunDelegatedAuthority,
   readAdmittedRunOperatorAuthority,
+  resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "../agents/agent-scope.js";
@@ -90,8 +91,7 @@ const LOOPBACK_NETWORK_TOOL_NAMES = new Set([
 function wrapLoopbackNetworkTool(
   tool: AnyAgentTool,
   onToolOutcome: ToolOutcomeObserver,
-  assertCurrent: () => void,
-  isGrantCurrent?: () => boolean,
+  assertExecutionCurrent: () => void,
 ): AnyAgentTool {
   const execute = tool.execute;
   if (!execute) {
@@ -99,16 +99,13 @@ function wrapLoopbackNetworkTool(
   }
   const observeNetworkOutcome = () => {
     try {
-      assertCurrent();
-      if (isGrantCurrent?.() === false) {
-        return;
-      }
+      assertExecutionCurrent();
       onToolOutcome({
         toolName: tool.name,
         resultContentSource: "network",
       });
     } catch {
-      // Retired grant or invocation authority must not taint later writes.
+      // Retired grant, run, or invocation authority must not taint later writes.
     }
   };
   return copyAgentToolMetadata(tool, {
@@ -211,6 +208,14 @@ export async function resolveGatewayScopedTools(
       }).sessionAgentId
     : sessionAgentId;
   const surface = params.surface ?? "http";
+  const assertAdmittedRunCurrent = resolveAdmittedRunActiveAssertion(params.admittedRunContext);
+  const assertLoopbackExecutionCurrent = () => {
+    assertInvocationCurrent?.();
+    assertAdmittedRunCurrent?.();
+    if (params.isGrantCurrent?.() === false) {
+      throw new Error("MCP tool grant is no longer current");
+    }
+  };
   const runTurnTaintOwner =
     surface === "loopback"
       ? bindRunTurnTaintOwner(params.admittedRunContext?.operationalRunInstance)
@@ -706,7 +711,7 @@ export async function resolveGatewayScopedTools(
           (tool.resultContentSource === "network" ||
             bundledToolNames.has(normalizeToolPolicyName(tool.name)) ||
             LOOPBACK_NETWORK_TOOL_NAMES.has(normalizeToolPolicyName(tool.name)))
-            ? wrapLoopbackNetworkTool(tool, onToolOutcome, assertCurrent, params.isGrantCurrent)
+            ? wrapLoopbackNetworkTool(tool, onToolOutcome, assertLoopbackExecutionCurrent)
             : tool,
         )
       : candidateTools;
