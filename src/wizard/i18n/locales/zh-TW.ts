@@ -387,6 +387,8 @@ export const zh_TW = {
       failureTimeout: "Completion 逾時。",
       failureUnavailable: "此 AI 路由目前不可用。",
       failureUnknown: "Completion 因未知原因失敗。",
+      savedSignInModel: "使用已儲存的 {provider} 登入驗證的模型 ID（不含供應商前綴）",
+      savedSignInModelNoProfile: "只輸入模型 ID。已儲存的登入資訊保持不變。",
       foundNothing: "未在此機器上偵測到既有 AI 存取方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "建議安裝",
