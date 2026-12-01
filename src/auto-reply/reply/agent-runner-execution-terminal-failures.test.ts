@@ -216,7 +216,7 @@ it("preserves disabled retry exhaustion through returned provider payloads", asy
 
 it("keeps a used-up Codex quota's reset time in returned failure payloads", async () => {
   const rawError =
-    "Codex reported a usage or quota limit. You've hit your usage limit. Try again at Dec 2nd, 2026 12:50 AM. Wait until the retry time, use another Codex account if available, or switch to another configured model/provider.";
+    "Codex reported a usage or quota limit. You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 2nd, 2026 12:50 AM. Codex says to try again at Dec 2nd, 2026 12:50 AM. Wait until the retry time, use another Codex account if available, or switch to another configured model/provider.";
   state.runWithModelFallbackMock.mockResolvedValueOnce({
     result: {
       payloads: [{ text: rawError, isError: true }],
@@ -229,7 +229,7 @@ it("keeps a used-up Codex quota's reset time in returned failure payloads", asyn
   const result = await runTurn(createRunAgentTurnParams(createFollowupRun()));
   assert(result.kind === "success");
   const text = result.runResult.payloads?.[0]?.text;
-  expect(text).toContain("Try again at Dec 2nd, 2026 12:50 AM.");
+  expect(text).toContain("try again at Dec 2nd, 2026 12:50 AM.");
   expect(text).not.toContain("short break");
 });
 
