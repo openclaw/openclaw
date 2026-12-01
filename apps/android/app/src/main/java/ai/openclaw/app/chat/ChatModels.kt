@@ -644,6 +644,8 @@ data class ChatHistory(
   /** Omission preserves the current physical session's custody projection. */
   val pendingInputs: ChatPendingInputsPage? = null,
   val inputReceipts: List<ChatInputReceipt> = emptyList(),
+  /** Exact attempts already Accepted before this current-session receipt query began. */
+  internal val queriedAcceptedAttempts: Map<String, Int> = emptyMap(),
   val deltaCursor: String? = null,
   val olderCursor: String? = null,
   val newerCursor: String? = null,

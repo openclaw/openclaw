@@ -94,9 +94,14 @@ remain visible unless the Gateway has hidden them. Older pages are not loaded:
 
 Android reconciles its existing durable outbox by the original submission ID.
 Exact consumed or cancelled receipts retire local copies even when a combined
-turn has a different transcript ID. Missing receipts never cause an automatic
-resend; existing local expiry and manual recovery remain unchanged. Receipts and
-idempotency retention are bounded, not an unlimited exactly-once guarantee.
+turn has a different transcript ID. If an exact current-session query cannot
+answer for an already-accepted send (for example, another client reset the
+physical session), Android marks that send delivery-unconfirmed and releases
+later sends. This also works after an app restart without retaining the old
+physical session ID. Omitted receipts and reads begun before acceptance do not
+park a send. Missing receipts never cause an automatic resend; retry remains
+explicit. Receipts and idempotency retention are bounded, not an unlimited
+exactly-once guarantee.
 Older Gateways retain the existing transcript-based delivery recovery.
 
 ## Completed work in Chat

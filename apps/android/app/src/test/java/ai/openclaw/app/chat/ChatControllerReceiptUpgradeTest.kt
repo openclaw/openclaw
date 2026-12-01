@@ -2,8 +2,12 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import androidx.room3.Room
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
@@ -20,6 +24,94 @@ import java.nio.file.Files
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class ChatControllerReceiptUpgradeTest {
+  @Test
+  fun diskReopenParksRotatedAcceptedInputButPreservesSameSessionCustody() =
+    runTest {
+      for (rotated in listOf(true, false)) {
+        val dbDir = Files.createTempDirectory("outbox-rotation-proof")
+        val dbPath = dbDir.resolve("client-state.db").toFile().absolutePath
+        val queryContext = coroutineContext.minusKey(Job)
+
+        fun openDb() =
+          Room
+            .databaseBuilder(RuntimeEnvironment.getApplication(), ClientStateDatabase::class.java, dbPath)
+            .setQueryCoroutineContext(queryContext)
+            .build()
+        val requests = mutableListOf<Pair<String, JsonObject>>()
+        var historyGate: CompletableDeferred<Unit>? = null
+        var response = """{"sessionId":"physical-1","messages":[],"inputReceipts":[{"runId":"original","state":"pending","queued":true}]}"""
+
+        fun controller(
+          outbox: ChatCommandOutbox,
+          scope: CoroutineScope,
+        ) = ChatController(
+          scope = scope,
+          json = chatControllerTestJson,
+          commandOutbox = outbox,
+          cacheScope = { ChatCacheScope("gateway-test", 1L) },
+          gatewayAdvertisesCapability = { it == "chat-input-custody-v1" },
+          requestGateway = { method, params ->
+            val input = params?.let { chatControllerTestJson.parseToJsonElement(it) as JsonObject } ?: JsonObject(emptyMap())
+            requests += method to input
+            when (method) {
+              "chat.history" -> {
+                historyGate?.await()
+                response
+              }
+
+              "chat.send" -> {
+                """{"runId":"execution-alias","status":"started"}"""
+              }
+
+              else -> {
+                emptyChatGatewayResponse(method)
+              }
+            }
+          },
+        )
+        val firstScope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val firstDb = openDb()
+        try {
+          val firstOutbox = RoomChatCommandOutbox(firstDb)
+          val first = controller(firstOutbox, firstScope)
+          first.load("agent:main:queue")
+          runCurrent()
+          // Kill after saving the ACK, before the next history response can reconcile it.
+          historyGate = CompletableDeferred()
+          assertTrue(first.sendMessageAwaitAcceptance("original text", "off", emptyList(), idempotencyKey = "original"))
+          runCurrent()
+          assertEquals(ChatOutboxStatus.Accepted, firstOutbox.load("gateway-test").single().status)
+          firstOutbox.enqueue("gateway-test", "agent:main:queue", "later text", "off", System.currentTimeMillis(), ownerAgentId = "main", idempotencyKey = "successor")
+        } finally {
+          firstScope.cancel()
+          runCurrent()
+          firstDb.close()
+        }
+        historyGate = null
+        if (rotated) response = """{"sessionId":"physical-2","messages":[],"inputReceipts":[]}"""
+        val reopenedDb = openDb()
+        val reopenedScope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        try {
+          val reopenedOutbox = RoomChatCommandOutbox(reopenedDb)
+          val reopened = controller(reopenedOutbox, reopenedScope)
+          reopened.load("agent:main:queue")
+          runCurrent()
+          advanceTimeBy(751)
+          runCurrent()
+          val head = reopenedOutbox.load("gateway-test").single { it.id == "original" }
+          assertEquals(if (rotated) ChatOutboxStatus.Failed else ChatOutboxStatus.Accepted, head.status)
+          val sends = requests.filter { it.first == "chat.send" }.map { (_, p) -> (p.getValue("idempotencyKey") as JsonPrimitive).content }
+          assertEquals(if (rotated) listOf("original", "successor") else listOf("original"), sends)
+          assertEquals(if (rotated) OUTBOX_DELIVERY_UNCONFIRMED_ERROR else null, chatOutboxDisplayError(head.lastError))
+        } finally {
+          reopenedScope.cancel()
+          runCurrent()
+          reopenedDb.close()
+          dbDir.toFile().deleteRecursively()
+        }
+      }
+    }
+
   @Test
   fun preUpgradeDiskOutboxDatabaseLoadsAndReconcilesOriginalIdsAfterUpgrade() =
     runTest {

@@ -4,6 +4,7 @@ import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.ui.chat.outboxItemsForSession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -36,6 +37,7 @@ class ChatControllerInputCustodyTest {
     var response: (JsonObject) -> String = { history() }
     var historyGate: CompletableDeferred<Unit>? = null
     var sendFailure: Throwable? = null
+    var sendGate: CompletableDeferred<Unit>? = null
     var ackRunId = "execution-alias"
     val controller =
       ChatController(
@@ -55,6 +57,7 @@ class ChatControllerInputCustodyTest {
             }
 
             "chat.send" -> {
+              sendGate?.await()
               sendFailure?.let { throw it }
               """{"runId":"$ackRunId","status":"started"}"""
             }
@@ -162,7 +165,11 @@ class ChatControllerInputCustodyTest {
         "chat",
         """{"sessionKey":"agent:main:queue","runId":"execution-alias","state":"delta","message":{"role":"assistant","content":[{"type":"text","text":"Still streaming"}]}}""",
       )
-      assertEquals("Still streaming", f.controller.streamingAssistantText.value)
+      assertEquals(
+        "Still streaming",
+        f.controller.streamingAssistant.value
+          ?.text,
+      )
       f.controller.handleGatewayEvent(
         "agent",
         """{"sessionKey":"agent:main:queue","runId":"execution-alias","stream":"tool","data":{"phase":"start","toolCallId":"tool-1","name":"read"}}""",
@@ -325,7 +332,7 @@ class ChatControllerInputCustodyTest {
       runCurrent()
       assertEquals(0, f.sendCount())
       f.response = {
-        history(""", "inputReceipts":[{"runId":"accepted-head","state":"consumed","consumedByEventId":"combined-event"}]""")
+        history(""", "inputReceipts":[{"runId":"accepted-head","state":"consumed","consumedByEventId":"combined-event"},{"runId":"successor","state":"pending","queued":true}]""")
       }
       f.controller.refresh()
       runCurrent()
@@ -346,6 +353,145 @@ class ChatControllerInputCustodyTest {
           .single()
           .status,
       )
+    }
+
+  @Test
+  fun rotationParksAcceptedHeadAndReleasesSuccessorWithoutReplay() =
+    runTest {
+      val f = Fixture(this)
+      f.open()
+      runCurrent()
+      f.response = { history(""", "inputReceipts":[{"runId":"original","state":"pending","queued":true}]""") }
+      f.controller.sendMessageAwaitAcceptance("same text", "off", emptyList(), idempotencyKey = "original")
+      runCurrent()
+      assertEquals(
+        ChatOutboxStatus.Accepted,
+        f.outbox
+          .load("gateway-test")
+          .single()
+          .status,
+      )
+      f.seed("successor", ChatOutboxStatus.Queued)
+      f.response = { history(""", "inputReceipts":[]""", sessionId = "physical-2") }
+      f.controller.refresh()
+      runCurrent()
+      advanceTimeBy(751)
+      runCurrent()
+      val parked = f.outbox.load("gateway-test").single { it.id == "original" }
+      assertEquals(ChatOutboxStatus.Failed, parked.status)
+      assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, chatOutboxDisplayError(parked.lastError))
+      assertEquals(listOf("original", "successor"), f.requests.filter { it.first == "chat.send" }.map { (_, p) -> (p.getValue("idempotencyKey") as JsonPrimitive).content })
+    }
+
+  @Test
+  fun readStartedBeforeAckCannotParkNewlyAcceptedSameSessionInput() =
+    runTest {
+      val f = Fixture(this)
+      f.open()
+      runCurrent()
+      val gate = CompletableDeferred<Unit>()
+      f.historyGate = gate
+      f.response = { history(""", "inputReceipts":[]""") }
+      f.controller.refresh()
+      runCurrent()
+      f.response = { history(""", "inputReceipts":[{"runId":"original","state":"pending"}]""") }
+      f.controller.sendMessageAwaitAcceptance("same text", "off", emptyList(), idempotencyKey = "original")
+      runCurrent()
+      gate.complete(Unit)
+      f.historyGate = null
+      runCurrent()
+      assertEquals(
+        ChatOutboxStatus.Accepted,
+        f.outbox
+          .load("gateway-test")
+          .single()
+          .status,
+      )
+      assertEquals(1, f.sendCount())
+    }
+
+  @Test
+  fun receiptQueryWhileSendingCannotParkAnAckThatArrivesDuringTheRead() =
+    runTest {
+      val f = Fixture(this)
+      f.open()
+      runCurrent()
+      val ack = CompletableDeferred<Unit>()
+      f.sendGate = ack
+      backgroundScope.launch {
+        f.controller.sendMessageAwaitAcceptance("same text", "off", emptyList(), idempotencyKey = "original")
+      }
+      runCurrent()
+      assertEquals(
+        ChatOutboxStatus.Sending,
+        f.outbox
+          .load("gateway-test")
+          .single()
+          .status,
+      )
+      val read = CompletableDeferred<Unit>()
+      f.historyGate = read
+      f.response = { history(""", "inputReceipts":[]""") }
+      f.controller.refresh()
+      runCurrent()
+      assertTrue("original" in f.queriedIds())
+      f.response = { history(""", "inputReceipts":[{"runId":"original","state":"pending"}]""") }
+      ack.complete(Unit)
+      runCurrent()
+      f.historyGate = null
+      read.complete(Unit)
+      runCurrent()
+      assertEquals(
+        ChatOutboxStatus.Accepted,
+        f.outbox
+          .load("gateway-test")
+          .single()
+          .status,
+      )
+      assertEquals(1, f.sendCount())
+    }
+
+  @Test
+  fun cursorDeltaQueriesOriginalIdsAndAppliesReceiptsWithoutLosingPendingPage() =
+    runTest {
+      val f = Fixture(this)
+      f.seed("original", ChatOutboxStatus.Accepted)
+      f.response = { history(page(input("original", 10), 1) + """, "deltaCursor":"delta-1", "olderCursor":"older-page", "inputReceipts":[{"runId":"original","state":"pending","queued":true}]""") }
+      f.open()
+      runCurrent()
+      // Directional cursors select a message page. Gateway deliberately returns no receipts.
+      f.response = { params ->
+        assertEquals(JsonPrimitive("older-page"), params["cursor"])
+        assertNull(params["inputRunIds"])
+        history(""", "inputReceipts":[]""")
+      }
+      f.controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertEquals(
+        ChatOutboxStatus.Accepted,
+        f.outbox
+          .load("gateway-test")
+          .single()
+          .status,
+      )
+      f.response = { params ->
+        assertEquals(JsonPrimitive("delta-1"), params["cursor"])
+        assertEquals(listOf(JsonPrimitive("original")), (params["inputRunIds"] as JsonArray).toList())
+        """{"kind":"delta","messages":[],"deltaCursor":"delta-2","sessionInfo":{"key":"agent:main:queue","sessionId":"physical-1"},"inputReceipts":[{"runId":"original","state":"pending","queued":true}]${page(input("original", 10) + "," + input("remote", 20))}}"""
+      }
+      f.controller.refresh()
+      runCurrent()
+      assertEquals(listOf("original", "remote"), requireNotNull(f.controller.pendingInputs.value).page.items.map { it.runId })
+      f.response = { params ->
+        assertEquals(JsonPrimitive("delta-2"), params["cursor"])
+        assertEquals(listOf(JsonPrimitive("original")), (params["inputRunIds"] as JsonArray).toList())
+        """{"kind":"delta","messages":[],"deltaCursor":"delta-3","sessionInfo":{"key":"agent:main:queue","sessionId":"physical-1"},"inputReceipts":[{"runId":"original","state":"consumed","consumedByEventId":"combined"}]}"""
+      }
+      f.controller.refresh()
+      runCurrent()
+      assertTrue(f.outbox.load("gateway-test").isEmpty())
+      assertEquals(listOf("remote"), requireNotNull(f.controller.pendingInputs.value).page.items.map { it.runId })
+      assertEquals(0, f.sendCount())
     }
 
   @Test

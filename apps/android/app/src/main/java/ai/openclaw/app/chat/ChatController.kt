@@ -3887,8 +3887,8 @@ class ChatController internal constructor(
   }
 
   // Queued/sending rows are still ahead in FIFO order. Orphaned accepted rows hold their
-  // session until exact consumption/cancellation or canonical history proof, with the legacy
-  // two-sighting fallback on older Gateways. Failed rows remain explicit manual recovery.
+  // session until exact receipts or canonical history settle them, or a current-session query
+  // cannot answer for them. Older Gateways use two sightings; Failed rows need manual recovery.
   private fun outboxRowUnresolved(row: ChatOutboxItem): Boolean =
     when (row.status) {
       ChatOutboxStatus.Queued, ChatOutboxStatus.Sending -> true
@@ -4748,8 +4748,9 @@ class ChatController internal constructor(
                   limit: Int? = null,
                   older: Boolean = false,
                 ): ChatHistory {
-                  val historyParams =
-                    historyRequestParams(requestCacheScope?.gatewayId, sessionKey, requestAgentId, cursor, limit, includeReceipts = !older).toString()
+                  val historyRequest =
+                    historyRequestParams(requestCacheScope?.gatewayId, sessionKey, requestAgentId, cursor, limit, includeReceipts = !older)
+                  val historyParams = historyRequest.params.toString()
                   val historyJson =
                     if (transcriptOwner == null) {
                       requestGatewayBound(requestCacheScope?.gatewayId, "chat.history", historyParams)
@@ -4762,7 +4763,7 @@ class ChatController internal constructor(
                         }
                       }
                     }
-                  return parseHistory(historyJson, sessionKey, if (older) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !older }, directional = older)
+                  return parseHistory(historyJson, sessionKey, if (older) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !older }, directional = older, receiptQuery = historyRequest)
                 }
                 // Only advertised cursors opt into incremental reads. Invalid
                 // replies never publish or advance the last accepted cursor.
@@ -6126,7 +6127,7 @@ class ChatController internal constructor(
               requestGatewayBound(
                 flushScope.gatewayId,
                 "chat.history",
-                historyRequestParams(flushScope.gatewayId, sessionKey, branchScope.ownerAgentId).toString(),
+                historyRequestParams(flushScope.gatewayId, sessionKey, branchScope.ownerAgentId).params.toString(),
               )
             val history = parseHistory(historyJson, sessionKey = sessionKey, previousMessages = emptyList())
             if (currentCacheScope() != flushScope) continue
@@ -6223,13 +6224,14 @@ class ChatController internal constructor(
         try {
           val previousState = commandOutbox.branchState(flushScope.gatewayId, branchScope) ?: continue
           if (previousState.switchPendingSinceMs != null) continue
+          val historyRequest = historyRequestParams(flushScope.gatewayId, branchScope.sessionKey, branchScope.ownerAgentId)
           val historyJson =
             requestGatewayBound(
               flushScope.gatewayId,
               "chat.history",
-              historyRequestParams(flushScope.gatewayId, branchScope.sessionKey, branchScope.ownerAgentId).toString(),
+              historyRequest.params.toString(),
             )
-          val history = parseHistory(historyJson, sessionKey = branchScope.sessionKey, previousMessages = emptyList())
+          val history = parseHistory(historyJson, sessionKey = branchScope.sessionKey, previousMessages = emptyList(), receiptQuery = historyRequest)
           if (!_healthOk.value || currentCacheScope() != flushScope) continue
           // Record continuity before retiring the only send that can prove an empty root's
           // first append. Otherwise the next refresh can park its queued successors.
@@ -6264,8 +6266,9 @@ class ChatController internal constructor(
    * persisted retires (regardless of state; proof always wins so a manual retry of an actually
    * delivered row can never double-send). Orphaned accepted rows absent from an idle history are
    * parked as delivery-unconfirmed only after two independent sightings on legacy Gateways.
-   * Custody-capable Gateways instead supply exact pending/consumed/cancelled receipts; an absent
-   * receipt cannot prove failure or authorize a new submission identity.
+   * Custody-capable Gateways answer exact IDs for the current physical session. An Accepted
+   * attempt missing from its queried receipts is parked, never replayed: after rotation even a
+   * restarted client can release that logical session without knowing the old physical ID.
    */
   private suspend fun reconcileDurableSendsAgainstHistory(
     gatewayId: String,
@@ -6324,9 +6327,24 @@ class ChatController internal constructor(
         }
         continue
       }
-      // A bounded receipt lookup can miss retained/aged-out input. Absence is neither
-      // consumption nor a failure verdict; never feed it into the legacy idle heuristic.
-      if (custodySupported) continue
+      if (custodySupported) {
+        // chat-history-pending-inputs.ts answers only the current physical session, and
+        // omits exact receipts for messageId/page selectors. Only an explicit exact answer
+        // for this already-Accepted attempt can release it; a read begun before its ACK
+        // may legitimately miss same-session input. No receipt is NOT permission to replay.
+        if (row.status == ChatOutboxStatus.Accepted && history.queriedAcceptedAttempts[row.id] == row.attemptVersion) {
+          val persisted = updateOutboxStatusOrNull(row, ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+          if (persisted == null) {
+            rearmOutboxRecovery()
+            _healthOk.value = false
+          } else if (persisted > 0) {
+            unconfirmedSightings.remove(row.id)
+            acknowledgedRunIdByRowId.remove(row.id)
+            changed = true
+          }
+        }
+        continue
+      }
       if (row.status != ChatOutboxStatus.Accepted || row.id in confirmed.keys) continue
       if (locallyOwnedOutboxRow(row.id)) continue
       // inFlightRunId must be non-null before the map compare: a missing in-flight run would
@@ -8081,6 +8099,11 @@ class ChatController internal constructor(
     scope.launch { refresh() }
   }
 
+  private data class HistoryReceiptQuery(
+    val params: JsonObject,
+    val acceptedAttempts: Map<String, Int>,
+  )
+
   private suspend fun historyRequestParams(
     gatewayId: String?,
     sessionKey: String,
@@ -8088,25 +8111,28 @@ class ChatController internal constructor(
     cursor: String? = null,
     limit: Int? = null,
     includeReceipts: Boolean = true,
-  ): JsonObject {
+  ): HistoryReceiptQuery {
     // The original submission key, not an ACK's execution-run alias, owns custody.
     // Room caps the entire Gateway outbox at 50, matching the exact-query wire bound.
-    val runIds =
+    val rows =
       if (includeReceipts && gatewayId != null && gatewayAdvertisesCapability(CHAT_INPUT_CUSTODY_CAPABILITY) == true) {
         commandOutbox
           .load(gatewayId)
           .filter { it.outboxScope() == ChatOutboxScope(sessionKey, ownerAgentId) && it.needsInputReceipt() }
-          .map { it.id }
-          .distinct()
+          .distinctBy { it.id }
           .take(CHAT_INPUT_RECEIPT_MAX_RUN_IDS)
       } else {
         emptyList()
       }
-    return sessionRequestParams(sessionKey, ownerAgentId) {
-      cursor?.let { put("cursor", JsonPrimitive(it)) }
-      limit?.let { put("limit", JsonPrimitive(it)) }
-      if (runIds.isNotEmpty()) put("inputRunIds", JsonArray(runIds.map(::JsonPrimitive)))
-    }
+    return HistoryReceiptQuery(
+      params =
+        sessionRequestParams(sessionKey, ownerAgentId) {
+          cursor?.let { put("cursor", JsonPrimitive(it)) }
+          limit?.let { put("limit", JsonPrimitive(it)) }
+          if (rows.isNotEmpty()) put("inputRunIds", JsonArray(rows.map { JsonPrimitive(it.id) }))
+        },
+      acceptedAttempts = rows.filter { it.status == ChatOutboxStatus.Accepted }.associate { it.id to it.attemptVersion },
+    )
   }
 
   private fun ChatOutboxItem.needsInputReceipt(): Boolean =
@@ -8242,6 +8268,7 @@ class ChatController internal constructor(
     previousMessages: List<ChatMessage>,
     previousHistory: ChatHistory? = null,
     directional: Boolean = false,
+    receiptQuery: HistoryReceiptQuery? = null,
   ): ChatHistory {
     val root =
       runCatching { json.parseToJsonElement(historyJson).asObjectOrNull() }.getOrNull()
@@ -8290,6 +8317,7 @@ class ChatController internal constructor(
       inFlightRun = parseInFlightRun(root),
       pendingInputs = parsePendingInputs(root["pendingInputs"]),
       inputReceipts = parseInputReceipts(root["inputReceipts"]),
+      queriedAcceptedAttempts = receiptQuery?.acceptedAttempts.takeIf { !directional && !sid.isNullOrBlank() && root["inputReceipts"] is JsonArray }.orEmpty(),
       defaultModelRef = if (delta) previousHistory?.defaultModelRef else providerQualifiedModelRef(defaults?.get("model").asStringOrNull(), defaults?.get("modelProvider").asStringOrNull()),
       deltaCursor = root.nonBlankString("deltaCursor"),
       olderCursor = if (delta) previousHistory?.olderCursor else root.nonBlankString("olderCursor"),
