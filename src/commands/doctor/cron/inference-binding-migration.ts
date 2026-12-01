@@ -185,7 +185,9 @@ export async function maybeRepairCronInferenceBindings(params: {
         modelRef = `${selected.provider}/${selected.model}`;
         const cfg = captureConfig(selected.owner.config);
         if (previous) {
-          shadowRoots ??= readAppliedUpgradeShadowRoots(resolveStateDir(env));
+          const recoveryRoots = (shadowRoots ??= readAppliedUpgradeShadowRoots(
+            resolveStateDir(env),
+          ));
           // With no receipt, the owner can confirm the current binding but cannot repair a mismatch.
           verifyingSavedAccount = true;
           const authority = await withAgentAuthEnv(selected.owner.agentDir, () =>
@@ -193,7 +195,7 @@ export async function maybeRepairCronInferenceBindings(params: {
               cfg,
               agentDir: selected.owner.agentDir,
               profileId: previous.profileId,
-              upgradeRecovery: { recordedId: previous.authorizationId, shadowRoots },
+              upgradeRecovery: { recordedId: previous.authorizationId, shadowRoots: recoveryRoots },
               assertCurrent() {},
             }),
           );
@@ -260,7 +262,7 @@ export async function maybeRepairCronInferenceBindings(params: {
               }
             : {};
         const store = await withAgentAuthEnv(selected.owner.agentDir, () =>
-          loadAuthProfileStoreWithoutExternalProfilesAsync(selected.owner.agentDir, { env }),
+          loadAuthProfileStoreWithoutExternalProfilesAsync(selected.owner.agentDir),
         );
         const sessionPin = resolveSessionAuthProfileOverrideSource(session.sessionEntry);
         const sessionProfileId = session.sessionEntry.authProfileOverride;

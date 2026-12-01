@@ -1,3 +1,4 @@
+import { authProfileRuntimeMode } from "../agents/auth-profiles/runtime-scope.js";
 import { resolveSessionAuthProfilePreference } from "../agents/auth-profiles/selection-preference.js";
 import { resolveSessionAuthProfileOverrideCompatibility } from "../agents/auth-profiles/session-override.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
@@ -24,6 +25,14 @@ import {
   resolveCronSessionTargetSessionKey,
 } from "./session-target.js";
 import type { CronStoredJob } from "./types.js";
+function readDiagnosticAuthStore(agentDir: string, env?: NodeJS.ProcessEnv) {
+  if (!env) {
+    return loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+  }
+  return authProfileRuntimeMode.run({ kind: "agent-dir", agentDir, env }, () =>
+    loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir),
+  );
+}
 
 /** Read the same carried preferences and native resume identity as a scheduled run. */
 export async function prepareCronInferenceDiagnosticSession(params: {
@@ -99,7 +108,7 @@ export async function inspectCronInferenceAccount(params: {
   params.signal?.throwIfAborted();
   // Compatibility is checked on the read-only snapshot, never persisted as a repair.
   const store = session.sessionEntry.authProfileOverride
-    ? await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, { env: params.env })
+    ? await readDiagnosticAuthStore(params.agentDir, params.env)
     : undefined;
   params.signal?.throwIfAborted();
   const sessionProfileId =
@@ -152,9 +161,7 @@ export async function inspectCronInferenceAccount(params: {
     return { cliExecution: true };
   }
   params.signal?.throwIfAborted();
-  const authStore =
-    store ??
-    (await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, { env: params.env }));
+  const authStore = store ?? (await readDiagnosticAuthStore(params.agentDir, params.env));
   params.signal?.throwIfAborted();
   const selected = selectCliExecutionAuthProfile({
     cliExecutionProvider: execution.executionProvider,
