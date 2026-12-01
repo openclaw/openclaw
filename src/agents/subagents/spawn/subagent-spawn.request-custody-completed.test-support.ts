@@ -564,9 +564,10 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             },
             true,
           );
+          // The consumed request left nothing to stop, as the channel fast path reports.
           expect(stopped).toMatchObject({
             shouldContinue: false,
-            reply: { text: "⚙️ Agent was aborted." },
+            reply: { text: "⚙️ Nothing was running." },
           });
           expect(readSession(original.sessionKey)).toMatchObject({
             abortedLastRun: true,

@@ -540,7 +540,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         self.retiredDocumentURL = nil
         self.invalidateGatewayHealth()
         self.nativeCommandsReady = false
-        self.documentHost.load(url)
+        // Every document load of a private chat must enter the signed-in app shell.
+        self.documentHost.load(WebChatRoute.documentURL(for: url, baseURL: self.currentURL))
     }
 
     func reloadDashboard() {
@@ -548,7 +549,12 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         if self.isShowingFailurePage {
             DashboardManager.shared.recoverDashboard(self)
         } else if self.isTrustedDashboardDocument {
-            self.webView.reload()
+            // A WebKit reload of a private chat would request the public reader.
+            if let url = self.webView.url, WebChatRoute.documentURL(for: url, baseURL: self.currentURL) != url {
+                self.load(url)
+            } else {
+                self.webView.reload()
+            }
         }
     }
 

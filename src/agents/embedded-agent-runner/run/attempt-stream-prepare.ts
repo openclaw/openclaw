@@ -246,6 +246,10 @@ function prepareStream(
               }
             };
             if (outcome.action === "finalize") {
+              // An explicit plugin finalization also ends the saved plan's follow-up check.
+              if (attempt.completionCheck) {
+                attempt.completionCheck.unfinishedPlan = false;
+              }
               acceptFinalPresentation();
               return;
             }

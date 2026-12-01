@@ -10,11 +10,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { describe, expect, it } from "vitest";
 import { createBaselineFixture, reuseBaselineFixture } from "./pr-baseline-native.test-support.js";
 
-const temps = useAutoCleanupTempDirTracker(afterEach);
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 const bindingRef = "refs/openclaw/pr-workflow-bindings/42";
 const lockRef = "refs/openclaw/pr-operation-locks/42";
@@ -981,12 +979,13 @@ describePosix("correction-only workflow succession", () => {
   });
 });
 
+const proofBaseFixture = reuseBaselineFixture((root) => createBaselineFixture(root, 1));
+const blockerProofBaseFixture = reuseBaselineFixture((root) =>
+  createBaselineFixture(root, 1, "BLOCKER"),
+);
+
 function proofFixture(successor = false, baseline = false, resolvedBlocker = false) {
-  const f = createBaselineFixture(
-    temps.make("pr-proof-publication-"),
-    1,
-    resolvedBlocker ? "BLOCKER" : "IMPORTANT",
-  );
+  const f = resolvedBlocker ? blockerProofBaseFixture() : proofBaseFixture();
   if (baseline) {
     f.pass("prepare-baseline-refresh", f.manifest(f.advanceMain("proof baseline")));
     f.approve();

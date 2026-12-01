@@ -370,12 +370,10 @@ async function main() {
           if (source === "packed-release") {
             packedReleaseRunIds.add(run.id);
           }
-        }
-        if (source === "release" || contributes) {
           sampled += 1;
-        }
-        if (sampled === count) {
-          return;
+          if (sampled === count) {
+            return;
+          }
         }
       }
       if (listed.size === payload.total_count) {
@@ -482,7 +480,7 @@ async function main() {
     `Independent packed release contributors: ${github.filter((id) => packedReleaseRunIds.has(id)).length}; partial inventories never prune absent timings.\n`,
   );
   console.log(
-    `Independent PR tooling contributors: ${new Set([...toolingBlacksmith, ...toolingGithub, ...toolingBoat]).size} (Blacksmith: ${toolingBlacksmith.length}; GitHub: ${toolingGithub.length}; Boat: ${toolingBoat.length}).${seedTooling ? " Explicit tooling seed; single-run measurements allowed." : ""}\n`,
+    `Independent tooling contributors: ${new Set([...toolingBlacksmith, ...toolingGithub, ...toolingBoat]).size} (Blacksmith: ${toolingBlacksmith.length}; GitHub: ${toolingGithub.length}; Boat: ${toolingBoat.length}).${seedTooling ? " Explicit tooling seed; single-run measurements allowed." : ""}\n`,
   );
   ciTestTimingsSchema.parse(timings);
   for (const profile of CI_TIMING_PROFILES) {
