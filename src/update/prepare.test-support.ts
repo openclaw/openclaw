@@ -7,7 +7,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { toolingMtsEntrypoints } from "../../test/scripts/tooling-mts-runtime.test-support.mts";
 import * as openclawRoot from "../infra/openclaw-root.js";
-import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import {
+  resolveRuntimeWorkerUrl,
+  runtimeNeedsTypeScriptLoader,
+} from "../infra/runtime-worker-url.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import type { CheckReleaseResult } from "./check-release.js";
@@ -177,9 +180,14 @@ export function registerGitBuildContextTests() {
       const artifactPreflight = resolveRuntimeWorkerUrl(
         toolingMtsEntrypoints.sourceUpdateArtifactPreflight,
       ).href;
-      const sourceUpdateBuild = resolveRuntimeWorkerUrl(
-        toolingMtsEntrypoints.sourceUpdateBuild,
-      ).href;
+      const sourceUpdateBuildUrl = resolveRuntimeWorkerUrl(toolingMtsEntrypoints.sourceUpdateBuild);
+      const sourceUpdateBuild = sourceUpdateBuildUrl.href;
+      const sourceUpdateBuildArgs = runtimeNeedsTypeScriptLoader(
+        sourceUpdateBuildUrl.pathname,
+        nodeExecPath,
+      )
+        ? ["--import", path.resolve("scripts/tsx.mjs")]
+        : [];
       const serviceProbes = path.join(root, "service-probes.txt");
       const servicePlan = new URL(
         "../../src/cli/update-cli/update-command-service-plan.js",
@@ -206,6 +214,12 @@ export async function readManagedGatewayServiceForUpdate() {
         "pnpm",
         `
 (async () => {
+const preloadArgs = ${JSON.stringify(sourceUpdateBuildArgs)};
+if (!preloadArgs.every((arg) => process.execArgv.includes(arg))) {
+  const result = require('node:child_process').spawnSync(process.execPath,
+    [...preloadArgs, ...process.argv.slice(1)], { stdio: 'inherit' });
+  process.exit(result.status ?? 1);
+}
 require('node:fs').appendFileSync(${JSON.stringify(commandContext)}, JSON.stringify({
   command: process.argv[2], updateContext: process.env.OPENCLAW_UPDATE_IN_PROGRESS,
   sourceRuntimePrepared: process.env.sourceRuntimePrepared, restartCommand: process.env.OPENCLAW_UPDATE_RESTART_CMD,
@@ -280,7 +294,7 @@ ${pnpmSource}
       expect(process.env.OPENCLAW_UPDATE_RESTART_CMD).toBe(inheritedRestartCommand);
       await expect(fs.access(serviceProbes)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(
-        exec(nodeExecPath, [path.join(bin, "pnpm"), "build"], {
+        exec(nodeExecPath, [...sourceUpdateBuildArgs, path.join(bin, "pnpm"), "build"], {
           cwd: target.checkout,
           env: {
             ...process.env,
