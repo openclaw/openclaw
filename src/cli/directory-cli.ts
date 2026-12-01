@@ -23,8 +23,8 @@ import { resolveMessageChannelSelection } from "../infra/outbound/channel-select
 import { commitConfigWithPendingPluginInstalls } from "../plugins/install-record-commit.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveCommandConfigWithSecrets } from "./command-config-resolution.js";
+import { formatCliCommand } from "./command-format.js";
 import { getScopedChannelsCommandSecretTargets } from "./command-secret-targets.js";
-import { formatUnknownChannelMessage } from "./error-format.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
@@ -139,8 +139,9 @@ export function registerDirectoryCli(program: Command) {
     const plugin = selection.plugin;
     if (!plugin) {
       if (explicitChannel && !selectedChannelId) {
+        const list = formatCliCommand("openclaw channels list --all --json");
         throwExpectedCliError(
-          formatUnknownChannelMessage({ channel: sanitizeTerminalText(explicitChannel) }),
+          `Unknown channel "${sanitizeTerminalText(explicitChannel)}". Run \`${list}\` and use a key under "chat" as the --channel ID.`,
         );
       }
       throwExpectedCliError(`Unsupported channel: ${String(selectedChannelId)}`);
