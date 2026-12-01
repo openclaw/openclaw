@@ -1558,35 +1558,16 @@
     margin-inline-start: auto;
   }
 
-  /* The model and effort chips cannot also fit: the leading controls take the first
-     row, and context, the chips and the actions share the second. Flex lines break
-     on content width before shrinking, so the chips start from a zero basis and
-     take the space the actions leave; a long model name truncates instead of
-     pushing the actions under the chips. */
+  /* Context, the chips and the actions wrap as one group, so the chips never sit
+     above the actions: the group shares the row with the leading controls when it
+     fits, else takes the next row and shrinks the chips beside the actions. */
   .agent-chat__input--mobile-toolbar
-    .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live):has(
-      [data-chat-model-select]
-    )
-    .agent-chat__composer-lead {
-    flex-basis: 100%;
-  }
-
-  /* Keep the chips beside context; the grown group's free space trails them. */
-  .agent-chat__input--mobile-toolbar
-    .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live):has(
-      [data-chat-model-select]
-    )
-    .agent-chat__composer-controls {
-    flex: 1 1 0;
-    justify-content: flex-start;
-  }
-
-  .agent-chat__input--mobile-toolbar
-    .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live):has(
-      [data-chat-model-select]
-    )
-    .chat-composer-model-control {
-    margin-inline: 0;
+    .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live)
+    .agent-chat__composer-trail {
+    display: flex;
+    flex: 1 1 auto;
+    gap: inherit;
+    order: 2;
   }
 }
 
