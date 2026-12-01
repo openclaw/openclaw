@@ -13,6 +13,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { LobsterSvg } from "../components/lobster-pet-artwork.tsx";
 import { canonicalLobsterLook } from "../components/lobster-pet-identity.ts";
 import { LOBSTER_PALETTE_WEIGHTS } from "../components/lobster-pet-palettes.ts";
+import { Icon } from "../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../components/solid/identity-avatar.tsx";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -142,6 +143,7 @@ export function AgentCreateDialog(props: {
                 href={pathForRoute("templates", props.context.basePath)}
                 onClick={(event) => handleNavigationClick(event, () => props.onBrowseTemplates?.())}
               >
+                <Icon name="blobster" />
                 {t("agentChip.browseAgentTemplates")}
               </a>
             )

@@ -12,10 +12,55 @@
   color: var(--text);
 }
 
+/* A quiet text action in the header's own ink: it reads as a sibling of Close,
+   never as a second primary beside Create. */
 .agent-create-dialog__templates {
+  display: inline-flex;
+  box-sizing: border-box;
+  height: var(--overlay-modal-close-size);
+  align-items: center;
+  gap: 6px;
   margin-inline-end: var(--space-1);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--muted);
   font-size: var(--control-ui-text-sm);
+  font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
+  transition:
+    background var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.agent-create-dialog__templates svg {
+  width: var(--chrome-icon-size);
+  height: var(--chrome-icon-size);
+  flex: 0 0 auto;
+}
+
+.agent-create-dialog__templates:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.agent-create-dialog__templates:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+  color: var(--text);
+}
+
+/* The label alone fits beside the title on the narrowest phones; the glyph would wrap it. */
+@media (max-width: 400px) {
+  .agent-create-dialog__templates svg {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-create-dialog__templates {
+    transition: none;
+  }
 }
 
 .agent-create-dialog__preview {
