@@ -82,14 +82,16 @@ function payloadsFor({ subscription }: ReturnType<typeof prepareCatalogExecutor>
   });
 }
 
+// The check of an unfinished saved plan is the reply owner's next turn, after this answer is
+// delivered. Continuing here let a follow-up's text replace the answer on run-end channels.
 it.each([
   { nested: false, nonStreamedMedia: false },
   { nested: true, nonStreamedMedia: false },
   { nested: false, nonStreamedMedia: true },
 ])(
-  "continues a committed unfinished plan without repeating completed effects (nested=$nested, nonStreamedMedia=$nonStreamedMedia)",
+  "ends the turn with its answer and reports the unfinished plan (nested=$nested, nonStreamedMedia=$nonStreamedMedia)",
   async ({ nested, nonStreamedMedia }) => {
-    const completionCheck = { unfinishedPlan: false, checked: false };
+    const completionCheck = { unfinishedPlan: false };
     const plan = [
       { step: "Inspect", status: "completed" as const },
       { step: "Publish repair", status: "completed" as const },
@@ -119,10 +121,6 @@ it.each([
       attachments: [attachment],
       audioAsVoice: true,
       trustedLocalMedia: true,
-    };
-    const expectedPendingMedia = {
-      ...media,
-      attachments: [{ ...attachment, trustedLocalMedia: true }],
     };
     const repair = vi.fn(async (id: string) => ({
       content: [{ type: "text" as const, text: "Repaired" }],
@@ -170,71 +168,102 @@ it.each([
         toolCall("save-plan", nested ? "exec" : "progress_card", { plan }),
       ],
       "Stopped: one repair remains.",
-      (model, context) => {
-        if (nonStreamedMedia) {
-          expect(prepared.subscription.getPendingToolMediaReply()).toEqual(expectedPendingMedia);
-        }
-        const check = context.messages.findLast(
-          (message) =>
-            message.role === "user" &&
-            JSON.stringify(message.content).includes("Continue unfinished work"),
-        );
-        expect(check).toBeDefined();
-        return respond(model, [toolCall("remaining-repair", "repair")], "toolUse");
-      },
       "Both repairs verified.",
     );
 
     await session.prompt("Repair both failures and verify them.");
     await prepared.subscription.waitForPendingEvents();
 
-    expect(repair.mock.calls.map(([id]) => id)).toEqual(["first-repair", "remaining-repair"]);
-    expect(requests()).toBe(4);
+    expect(requests()).toBe(2);
+    expect(repair.mock.calls.map(([id]) => id)).toEqual(["first-repair"]);
     expect(gatewayCall).toHaveBeenCalledOnce();
+    expect(completionCheck.unfinishedPlan).toBe(true);
+    expect(session.messages.filter((message) => message.role === "custom")).toHaveLength(0);
     expect(
       events.filter((event) => event.stream === "lifecycle" && event.data.phase === "end"),
     ).toHaveLength(1);
-    const payloads = payloadsFor(prepared);
-    expect(payloads.map((payload) => payload.text)).toEqual(["Both repairs verified."]);
+    expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([
+      "Stopped: one repair remains.",
+    ]);
     if (nonStreamedMedia) {
-      expect(prepared.subscription.getPendingToolMediaReply()).toEqual(expectedPendingMedia);
+      expect(prepared.subscription.getPendingToolMediaReply()).toMatchObject({
+        mediaUrls: [mediaUrl],
+      });
     }
-    expect(session.messages.filter((message) => message.role === "toolResult")).toHaveLength(3);
   },
 );
 
-it("advances tool work without requiring a plan or Goal", async () => {
-  const repair = vi.fn(async (_id: string) => ({
-    content: [{ type: "text" as const, text: "ok" }],
-    details: {},
-  }));
-  const { session } = await createTestSession({
-    customTools: [{ ...createStubTool("repair"), execute: repair }],
+// A plugin's explicit finalization ends the turn for good: no plan follow-up is requested.
+it("does not report an unfinished plan after a plugin finalizes the turn", async () => {
+  const completionCheck = { unfinishedPlan: false };
+  const plan = [{ step: "Remaining repair", status: "pending" as const }];
+  vi.spyOn(gatewayTool, "callInProcessGatewayTool").mockResolvedValue(cardWith(plan));
+  const onFinalize = vi.fn(async () => ({ action: "finalize" as const }));
+  const hookRunner = createHookRunner(
+    createMockPluginRegistry([{ hookName: "before_agent_finalize", handler: onFinalize }]),
+  );
+  const progress = createProgressCardTool({
+    agentSessionKey: "agent:main:main",
+    onPlanSaved: (unfinished) => {
+      completionCheck.unfinishedPlan = unfinished;
+    },
   });
+  const { session } = await createTestSession({ customTools: [progress] });
   const prepared = prepare({
     activeSession: session,
+    hookRunner,
     attempt: {
-      completionCheck: { unfinishedPlan: false, checked: false },
-      inputProvenance: { kind: "external_user" },
+      completionCheck,
+      provider: testModel.provider,
+      modelId: testModel.id,
+      model: testModel,
     },
   });
-  mockTurns(
-    [toolCall("first", "repair")],
-    "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
-    (model, context) => {
-      const reminder = JSON.stringify(context.messages.at(-1)?.content);
-      expect(reminder).toContain("If nothing can advance");
-      return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
-    },
-    "Verified.",
-  );
-  await session.prompt("Check deployment approval and fix the independent failure.");
+  mockTurns([toolCall("save", "progress_card", { plan })], "The plugin stopped this work.");
+
+  await session.prompt("Repair the remaining failure.");
   await prepared.subscription.waitForPendingEvents();
-  expect(repair.mock.calls.map(([id]) => id)).toEqual(["first", "independent-repair"]);
-  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
+
+  expect(onFinalize).toHaveBeenCalledOnce();
+  expect(completionCheck.unfinishedPlan).toBe(false);
 });
 
-it("checks the original assignment after a child settles", async () => {
+// `openclaw agent` has no follow-up queue (accepted loss): a one-shot turn that saves an
+// unfinished plan and ends tool-only stops there. No hidden recheck runs; the terminal owner's
+// one-shot missing-answer warning (terminal-resolution.settled-request.test.ts) reports it.
+it("ends a one-shot CLI turn that saved an unfinished plan without a hidden recheck", async () => {
+  const completionCheck = { unfinishedPlan: false };
+  const plan = [{ step: "Remaining repair", status: "pending" as const }];
+  vi.spyOn(gatewayTool, "callInProcessGatewayTool").mockResolvedValue(cardWith(plan));
+  const progress = createProgressCardTool({
+    agentSessionKey: "agent:main:main",
+    onPlanSaved: (unfinished) => {
+      completionCheck.unfinishedPlan = unfinished;
+    },
+  });
+  const { session } = await createTestSession({ customTools: [progress] });
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck,
+      oneShotCliRun: true,
+      terminalReplyExpectation: "result-required",
+    },
+  });
+  const requests = mockTurns([toolCall("save", "progress_card", { plan })], "");
+
+  await session.prompt("Repair the remaining failure.");
+  await prepared.subscription.waitForPendingEvents();
+
+  expect(requests()).toBe(2);
+  expect(completionCheck.unfinishedPlan).toBe(true);
+  expect(session.messages.filter((message) => message.role === "custom")).toHaveLength(0);
+});
+
+// A channel turn (Telegram-style: delivery deferred until the run ends) that used a tool
+// and answered is finished: that answer is delivered once, with no hidden follow-up turn
+// whose text could replace it.
+it("delivers a channel tool turn's final answer once", async () => {
   const repair = vi.fn(async (_id: string) => ({
     content: [{ type: "text" as const, text: "ok" }],
     details: {},
@@ -245,27 +274,52 @@ it("checks the original assignment after a child settles", async () => {
   const prepared = prepare({
     activeSession: session,
     attempt: {
-      completionCheck: { unfinishedPlan: false, checked: false },
+      completionCheck: { unfinishedPlan: false },
+      currentInboundEventKind: "user_request",
+    },
+    streamReplies: false,
+  });
+  const requests = mockTurns(
+    [toolCall("first", "repair")],
+    "Fixed the failing check.",
+    "Also looked at the build cache; nothing else to do.",
+  );
+  await session.prompt("Fix the failing check.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(requests()).toBe(2);
+  expect(repair.mock.calls.map(([id]) => id)).toEqual(["first"]);
+  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Fixed the failing check."]);
+});
+
+// A parent turn woken by a settled child delivers its reply without a hidden follow-up.
+it("ends a parent turn after a child settles at its reply", async () => {
+  const { session } = await createTestSession();
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck: { unfinishedPlan: false },
       inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
       terminalReplyExpectation: "optional",
       silentExpected: true,
     },
+    streamReplies: false,
   });
-  mockTurns(
-    "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
-    (model, context) => {
-      const reminder = JSON.stringify(context.messages.at(-1)?.content);
-      expect(reminder).toContain("If nothing can advance");
-      return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
-    },
-    "Verified.",
+  const requests = mockTurns(
+    "The child finished: both checks pass.",
+    "Also re-checked the deployment; nothing else to do.",
   );
-  await session.prompt(
-    "One child cannot deploy without operator approval. Another found an independent, repairable failure. Finish everything that can advance.",
-  );
+  await session.prompt("Child completion: both checks pass.");
   await prepared.subscription.waitForPendingEvents();
-  expect(repair.mock.calls.map(([id]) => id)).toEqual(["independent-repair"]);
-  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
+  expect(requests()).toBe(1);
+  expect(
+    session.messages.filter(
+      (message) =>
+        message.role === "custom" && message.customType === "openclaw.plan-completion-check",
+    ),
+  ).toHaveLength(0);
+  expect(payloadsFor(prepared).map((p) => p.text)).toEqual([
+    "The child finished: both checks pass.",
+  ]);
 });
 
 it("does not settle a missing-source Scribe until its remaining source is read and checkpointed", async () => {
@@ -334,7 +388,7 @@ it("does not settle a missing-source Scribe until its remaining source is read a
   });
   const prompt =
     "- Conversations: active only, from the last 30 days.\nUse knowledge_plan_conversations and finish all pending sources.";
-  const completionCheck = { unfinishedPlan: false, checked: false };
+  const completionCheck = { unfinishedPlan: false };
   const prepared = prepare({
     activeSession: session,
     sessionKey,
@@ -402,7 +456,7 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
   const prepared = prepare({
     activeSession: session,
     attempt: {
-      completionCheck: { unfinishedPlan: false, checked: false, conversationScribe: work },
+      completionCheck: { unfinishedPlan: false, conversationScribe: work },
     },
   });
   const requests = mockTurns("Scribe status: done — nothing left");
@@ -411,126 +465,4 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
   expect(requests()).toBe(3);
   expect(work.failure).toMatch(/^Scribe status: failed/);
   expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(work.failure);
-});
-
-it.each(["no pending plan", "consumed check", "optional status", "authored silence"])(
-  "does not continue after %s",
-  async (state) => {
-    const completionCheck = {
-      unfinishedPlan: state !== "no pending plan",
-      checked: state === "consumed check",
-    };
-    const { session } = await createTestSession();
-    const prepared = prepare({
-      activeSession: session,
-      attempt: {
-        completionCheck,
-        ...(state === "optional status"
-          ? { silentExpected: true, terminalReplyExpectation: "optional" as const }
-          : { terminalReplyExpectation: "required" as const }),
-      },
-    });
-    const requests = mockTurns(state === "authored silence" ? "NO_REPLY" : "Work is complete.");
-    await session.prompt("Continue only when work remains.");
-    await prepared.subscription.waitForPendingEvents();
-    expect(requests()).toBe(1);
-    expect(
-      session.messages.filter(
-        (message) =>
-          message.role === "custom" && message.customType === "openclaw.plan-completion-check",
-      ),
-    ).toHaveLength(0);
-  },
-);
-
-it.each([
-  { owner: "plugin finalize", checks: 0 },
-  { owner: "closed during hook", checks: 0 },
-  { owner: "cancelled", checks: 0 },
-  { owner: "timed out", checks: 0 },
-  { owner: "yielded", checks: 0 },
-  { owner: "provider refusal", checks: 0 },
-  { owner: "output limited", checks: 0 },
-  { owner: "hook budget exhausted", checks: 1 },
-  { owner: "side-effecting hook revision", checks: 1 },
-])("preserves $owner policy with $checks completion checks", async ({ owner, checks }) => {
-  const completionCheck = { unfinishedPlan: false, checked: false };
-  const plan = [{ step: "Remaining repair", status: "pending" as const }];
-  vi.spyOn(gatewayTool, "callInProcessGatewayTool").mockResolvedValue(cardWith(plan));
-  const controller = new AbortController();
-  const onFinalize = vi.fn(async () => {
-    if (owner === "closed during hook") {
-      prepared.subscription.unsubscribe();
-      return undefined;
-    }
-    return owner === "side-effecting hook revision"
-      ? { action: "revise", reason: "Check the remaining work" }
-      : { action: "finalize" };
-  });
-  const hookRunner =
-    owner.includes("hook") || owner === "plugin finalize"
-      ? createHookRunner(
-          createMockPluginRegistry([{ hookName: "before_agent_finalize", handler: onFinalize }]),
-        )
-      : undefined;
-  const requests = mockTurns([toolCall("save", "progress_card", { plan })], (model) => {
-    if (owner === "cancelled") {
-      controller.abort();
-    }
-    const assistant = createAssistant(
-      model,
-      "The owner stopped this work.",
-      owner === "output limited" ? "length" : "stop",
-    );
-    if (owner === "provider refusal") {
-      assistant.diagnostics = [
-        {
-          type: "provider_refusal",
-          timestamp: 0,
-          details: { provider: model.provider, category: "refusal" },
-        },
-      ];
-    }
-    return createAssistantResultStream(assistant);
-  });
-  const progress = createProgressCardTool({
-    agentSessionKey: "agent:main:main",
-    onPlanSaved: (unfinished) => {
-      completionCheck.unfinishedPlan = unfinished;
-    },
-  });
-  const { session } = await createTestSession({ customTools: [progress] });
-  const prepared = prepare({
-    activeSession: session,
-    hookRunner,
-    runAbortController: controller,
-    attempt: {
-      completionCheck,
-      provider: testModel.provider,
-      modelId: testModel.id,
-      model: testModel,
-      ...(owner === "hook budget exhausted"
-        ? { beforeAgentFinalizeRevisionAttempts: 3, maxBeforeAgentFinalizeRevisions: 3 }
-        : {}),
-    },
-    getRunState: () => ({
-      aborted: controller.signal.aborted,
-      timedOut: owner === "timed out" && requests() > 1,
-      yieldDetected: owner === "yielded" && requests() > 1,
-      promptError: undefined,
-    }),
-  });
-
-  await session.prompt("Repair the remaining failure.");
-  await prepared.subscription.waitForPendingEvents();
-  expect(requests()).toBe(2 + checks);
-  expect(completionCheck.checked).toBe(checks > 0);
-  if (owner === "hook budget exhausted") {
-    expect(onFinalize).not.toHaveBeenCalled();
-  }
-  if (checks > 0) {
-    expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBeUndefined();
-    expect(prepared.getBeforeAgentFinalizeRevisionEntryId()).toBeUndefined();
-    expect(session.messages.filter((message) => message.role === "toolResult")).toHaveLength(1);
-  }
 });

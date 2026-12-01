@@ -108,7 +108,9 @@ openclaw automations add \
 The same flags work with `automations edit`. Supply both window endpoints when
 adding a window; edits can change one field of an existing window. Use
 `--clear-active-hours` to remove the window, `--no-idle-only` to turn off the
-idle-only policy, or `--clear-idle-only` to remove that stored policy.
+idle-only policy, or `--clear-idle-only` to remove that stored policy. Turning
+off idle-only on a waiting one-shot makes the scheduler check it again without
+waiting for the busy retry. Its active hours still apply.
 
 Keep instructions explicit: name the sources or checklist, do not infer old
 tasks from past chats, and report changes that need attention. A human check-in

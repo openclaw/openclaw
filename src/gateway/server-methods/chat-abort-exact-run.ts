@@ -1,8 +1,8 @@
+import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
-import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
@@ -22,22 +22,6 @@ type ExactClientRunStopResult = {
   failure?: { error: unknown };
 };
 
-/** Retain the physical source across asynchronous Stop metadata preparation. */
-export function captureSourceAssertion(input: RpcSourceRef["input"], assertCurrent?: () => void) {
-  const selected = getSessionControllerSourceIdentity(input);
-  return () => {
-    assertCurrent?.();
-    const current = getSessionControllerSourceIdentity(input);
-    if (
-      current.sessionKey !== selected.sessionKey ||
-      current.sessionId !== selected.sessionId ||
-      current.agentId !== selected.agentId
-    ) {
-      throw new Error("Run changed before cancellation; retry Stop.");
-    }
-  };
-}
-
 /**
  * Stops one exact Gateway RPC run through Stop source `client-run`: its source
  * input, its chat presentation, and that turn's controlled subagents.
@@ -47,7 +31,7 @@ export async function stopExactClientRun(params: {
   cfg: OpenClawConfig;
   runId: string;
   active: RpcSourceRef;
-  userInitiated?: boolean;
+  diagnosticReason: ChatAbortDiagnosticReason;
   /** Stop label on the aborted run; an exact chat.abort is "rpc". */
   stopReason?: string;
   lifecycleRevision?: string;
@@ -73,7 +57,6 @@ export async function stopExactClientRun(params: {
   const capture = captureSessionControllerStop({ inputs: [active.input] });
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
   const result: ExactClientRunStopResult = { aborted: false };
-  const assertSource = captureSourceAssertion(active.input, params.assertCurrent);
   const markAborted = () => {
     if (!result.aborted) {
       result.aborted = true;
@@ -81,7 +64,7 @@ export async function stopExactClientRun(params: {
     }
   };
   const assertCurrent = () => {
-    assertSource();
+    params.assertCurrent?.();
     const replacement = getRpcSourceForGateway(runId, getGatewayContextResolver(active.input));
     if (replacement && replacement !== active) {
       throw new Error("Run changed before cancellation; retry Stop.");
@@ -92,7 +75,7 @@ export async function stopExactClientRun(params: {
       source: "client-run",
       capture,
       assertCurrent,
-      reason: createChatAbortSignalReason(params.stopReason ?? "rpc", params.userInitiated),
+      reason: createChatAbortSignalReason(params.stopReason ?? "rpc", params.diagnosticReason),
       hookContext: { ...params.hookContext, sessionKey, sessionId },
       afterParent: params.afterParent,
       continueChildStop: () => result.aborted,
@@ -104,11 +87,11 @@ export async function stopExactClientRun(params: {
       cancelInput: (_input, cancel) =>
         abortChatRunById(ops, {
           runId,
-          sessionKey,
           expectedEntry: active,
           cancel,
           assertCurrent,
           stopReason: params.stopReason ?? "rpc",
+          diagnosticReason: params.diagnosticReason,
           // An exact chat.abort is a deliberate cancellation of the pending input,
           // independently of the caller's userInitiated presentation flag.
           pendingInputEndCause:

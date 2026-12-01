@@ -270,9 +270,17 @@ take reviewer IDs from model-authored arguments.
 
 `toolContext.runId` is the host run id of the agent turn that built the tool.
 `toolContext.inputProvenance` is the host-stamped origin of that turn's input,
-when its producer supplied one. On a direct Control UI turn, a Codex tool factory
-receives the same `external_user` origin the Gateway recorded for that input.
-An absent origin is not evidence of a direct user request.
+when its producer supplied one. On a direct Control UI turn, Codex and Claude
+CLI tool factories receive the `external_user` origin the Gateway recorded for
+that input. Telegram also records this origin for a single directly authored
+text request; a forwarded message is not proof of such a request. Origin does
+not grant owner permissions, and a missing origin does not prove human input.
+
+On Claude CLI, another participant can steer an owner’s active turn without
+changing its execution permissions. Once the turn accepts input it cannot
+attribute directly to that same owner, its tool factories no longer report a
+direct user origin and its `before_tool_call` hooks no longer attest owner
+authorship. A run ID alone is not proof that the owner asked for a later action.
 
 A background exec completion wake carries
 `{ kind: "internal_system", sourceTool: "exec", runId }`, where `runId` names
@@ -481,6 +489,15 @@ that duration in the fallback warning without exposing raw error text. Return
 `partial: true` with a nonempty `results` array when usable partial results are
 available; the warning includes their count. These diagnostics do not turn an
 incomplete operation into a successful call.
+
+### Network-sourced results
+
+If your tool can return content from a network service, set
+`resultContentSource: "network"` on the tool object you pass to `api.registerTool`.
+With `defineToolPlugin`, set it on the object returned by `factory`. The static
+`tool({ execute })` declaration does not forward this field. Without the marker,
+OpenClaw does not classify the result as network-sourced for
+[curated memory writes](/concepts/memory-provenance#freeform-edits-and-quarantine).
 
 ## Deliver the reply directly
 

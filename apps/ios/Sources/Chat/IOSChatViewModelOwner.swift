@@ -17,6 +17,23 @@ final class IOSChatViewModelOwner {
     private(set) var hasVerifiedOfflineRoutingIdentity = false
     private var transportAgentID = ""
     private var routingContract = ""
+    @ObservationIgnored private var infoCatalogs: [ChatInfoCatalog] = []
+
+    func infoCatalog(for visit: ChatInfoVisit, profileID: String?) -> ChatInfoCatalog {
+        let scope = ChatInfoCatalog.Scope(
+            target: visit.catalogTarget,
+            isProfile: visit.isProfile,
+            sessionID: visit.model.sessionId ?? visit.model.activeSessionEntry()?
+                .sessionId,
+            profileID: profileID,
+            gatewayID: visit.catalogGatewayID)
+        if let existing = self.infoCatalogs.first(where: { $0.scope == scope }) { return existing }
+        let catalog = ChatInfoCatalog(scope: scope)
+        if self.infoCatalogs.count == 8 { self.infoCatalogs.removeFirst() }
+        self.infoCatalogs.append(catalog)
+        return catalog
+    }
+
     private var wasConnected = false
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
@@ -77,6 +94,7 @@ final class IOSChatViewModelOwner {
             self.controlUIInputs == controlUIInputs ? self.viewModel : nil
         // Initial route hydration changes transport, but the same draft keeps its native editor.
         if previousComposer == nil { self.presentationID = UUID() }
+        self.infoCatalogs.removeAll()
         self.viewModel?.detachTransport()
         self.ownerID = ownerID
         self.transportAgentID = agentID

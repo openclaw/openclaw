@@ -24,7 +24,10 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { traceDoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { createDoctorMaintenanceState } from "./doctor-maintenance-state.js";
 import type { DoctorOptions } from "./doctor-prompter.js";
-import { assertDoctorServiceSelection } from "./doctor-service-repair-policy.js";
+import {
+  assertDoctorServiceSelection,
+  hasOperatorDisabledGateway,
+} from "./doctor-service-repair-policy.js";
 
 type StoppedGatewayInspection =
   | { kind: "owned-offline" }
@@ -332,7 +335,7 @@ export async function restoreDoctorGatewayService(params: {
         installation = verdict;
       }
     }
-    if (!(await mayRestore())) {
+    if (!(await mayRestore()) || (await hasOperatorDisabledGateway(serviceEnv))) {
       return undefined;
     }
     if (
@@ -473,9 +476,13 @@ export async function restoreDoctorGatewayService(params: {
       params.runtime.log(warning);
     }
     assertMaintenanceCurrent();
-    // A disabled Scheduled Task cannot run. Older releases disabled it on `gateway stop`;
-    // `gateway start` re-enables it, so leave that choice to the operator.
-    if (process.platform === "win32" && service.isEnabled) {
+    // Startup-folder login items have no Scheduled Task policy. Older releases disabled
+    // registered tasks on `gateway stop`. Leave re-enabling them to the operator.
+    if (
+      process.platform === "win32" &&
+      service.isEnabled &&
+      !current?.command?.startupEntryPaths?.length
+    ) {
       const readEnabled = service.isEnabled;
       const enabled = await settle(() => readEnabled({ env: current?.env ?? serviceEnv }));
       assertMaintenanceCurrent();

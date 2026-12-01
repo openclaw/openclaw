@@ -12,6 +12,7 @@ import { cleanupSnapshotOperations } from "../infra/sqlite-readonly-location-cle
 import { hasMemoryRuntime } from "../plugins/memory-state.js";
 import { markPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
 import { finalizeActiveDebugProxyCaptures } from "../proxy-capture/runtime-cleanup.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { hasOpenClawAgentDatabaseAsyncResources } from "../state/openclaw-agent-db-resources.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 import { runCliDisposer } from "./runtime-cleanup.js";
@@ -79,8 +80,6 @@ export async function finalizeCliResources(cleanup?: CliHarnessCleanup): Promise
       if (!hasOpenClawAgentDatabaseAsyncResources()) {
         return;
       }
-      const { closeOpenClawAgentDatabasesAsync } =
-        await import("../state/openclaw-agent-db-lifecycle.js");
       await closeOpenClawAgentDatabasesAsync();
     },
     "sqlite-snapshots": async () => {

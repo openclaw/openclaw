@@ -7,7 +7,6 @@ import {
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../../sessions/session-controller.lifecycle.js";
 import {
-  getRpcSourceIdentity,
   isRpcSourceWaitingForTurn,
   listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
@@ -19,7 +18,6 @@ import {
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { settlesWithin } from "../../shared/settle-within.js";
 import { waitForChatAbortControllerRemoval } from "../chat-abort-lifecycle-internal.js";
-import { chatRunBelongsToAgent } from "../chat-run-owner.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -31,7 +29,6 @@ export async function waitForTerminalSessionRunSettlement(params: {
   canonicalKey: string;
   sessionId: string;
   agentId: string;
-  defaultAgentId?: string;
   signal?: AbortSignal;
   /** Compaction owns preemption; independent admissions still require an idle gate. */
   liveRuns?: "preempt";
@@ -42,35 +39,19 @@ export async function waitForTerminalSessionRunSettlement(params: {
     storeScope: params.storePath,
     sessionKey: params.canonicalKey,
     aliases: sessionKeys,
-    incarnation: params.sessionId,
     agentId: params.agentId,
   });
   const matchesGateway = captureGatewayScopeMatcher(params.context.resolveGatewayContext);
-  const matchingRuns = listRpcSourceEntriesForTarget(target).filter(([, entry]) => {
-    const identity = getRpcSourceIdentity(entry);
-    return (
+  // The chat's controller owns its runs and replies; membership selects them.
+  const matchingRuns = listRpcSourceEntriesForTarget(target).filter(
+    ([, entry]) =>
       matchesGateway(entry.input) &&
       !isRpcSourceWaitingForTurn(entry) &&
-      !isCurrentSessionControllerTurnInput(entry.input) &&
-      (sessionKeys.includes(identity.sessionKey.trim()) ||
-        identity.sessionId === params.sessionId) &&
-      chatRunBelongsToAgent({ ...identity, defaultAgentId: params.defaultAgentId }, params.agentId)
-    );
-  });
+      !isCurrentSessionControllerTurnInput(entry.input),
+  );
   const current = getCurrentSessionControllerOwner();
   const replies = [...selectedOperations([target])].filter(
-    (operation) =>
-      operation !== current &&
-      matchesGateway(operation) &&
-      operation.sessionId === params.sessionId &&
-      chatRunBelongsToAgent(
-        {
-          agentId: operation.agentId,
-          sessionKey: operation.key,
-          defaultAgentId: params.defaultAgentId,
-        },
-        params.agentId,
-      ),
+    (operation) => operation !== current && matchesGateway(operation),
   );
   const liveReplies = new Set(
     replies.filter(

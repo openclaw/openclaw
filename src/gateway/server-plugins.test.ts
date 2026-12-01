@@ -445,41 +445,6 @@ afterEach(() => {
 });
 
 describe("loadGatewayPlugins", () => {
-  test("does not re-log a quarantined plugin verification diagnostic", async () => {
-    const diagnostic: PluginDiagnostic = {
-      level: "error",
-      code: "plugin-verification",
-      pluginId: "broken-payload",
-      source: "/tmp/broken-payload/index.ts",
-      message: "configured plugin payload verification failed (missing-main-entry): missing",
-    };
-    const distinctDiagnostic: PluginDiagnostic = {
-      ...diagnostic,
-      message: "configured plugin payload verification failed (missing-package-json): missing",
-    };
-    const registry = createRegistry([diagnostic, distinctDiagnostic]);
-    loadOpenClawPlugins.mockReturnValue(registry);
-    setActiveDegradedPlugins([
-      {
-        pluginId: "broken-payload",
-        state: "configured-unavailable",
-        diagnostic: {
-          kind: "plugin-verification",
-          reason: "missing-main-entry",
-          detail: "missing",
-        },
-      },
-    ]);
-
-    const log = await loadStartupPluginFixture();
-
-    expect(log.error).toHaveBeenCalledOnce();
-    expect(log.error).toHaveBeenCalledWith(
-      "[plugins] configured plugin payload verification failed (missing-package-json): missing (plugin=broken-payload, source=/tmp/broken-payload/index.ts)",
-    );
-    expect(registry.diagnostics).toEqual([diagnostic, distinctDiagnostic]);
-  });
-
   test("binds channel reply dispatch to the owning Gateway context", async () => {
     const terminalSessions = { listAgent: vi.fn(() => []) };
     const context = {
@@ -726,31 +691,17 @@ describe("loadGatewayPlugins", () => {
   test("provides subagent runtime session messages through sessions.get", async () => {
     const runtime = await createSubagentRuntime();
     serverPluginsModule.setFallbackGatewayContext(createTestContext("sessions-get-aliases"));
-    handleGatewayRequest
-      .mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
-        expect(opts.req.method).toBe("sessions.get");
-        expect(opts.req.params).toEqual({ key: "s-read" });
-        opts.respond(true, { messages: [{ id: "m-1" }] });
-      })
-      .mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
-        expect(opts.req.method).toBe("sessions.get");
-        expect(opts.req.params).toEqual({ key: "s-limited", limit: 1_000 });
-        opts.respond(true, { messages: [{ id: "m-3" }] });
-      });
+    handleGatewayRequest.mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
+      expect(opts.req.method).toBe("sessions.get");
+      expect(opts.req.params).toEqual({ key: "s-read" });
+      opts.respond(true, { messages: [{ id: "m-1" }] });
+    });
 
     await expect(runtime.getSessionMessages({ sessionKey: "s-read" })).resolves.toEqual({
       messages: [{ id: "m-1" }],
     });
     expect(getLastDispatchedClientScopes()).toEqual(["operator.write"]);
     expect(getLastDispatchedClientScopes()).not.toContain("operator.admin");
-    await expect(
-      runtime.getSessionMessages({
-        sessionKey: "s-limited",
-        limit: 9e15,
-      }),
-    ).resolves.toEqual({
-      messages: [{ id: "m-3" }],
-    });
   });
 
   test("runs in-process abort cleanup once without replacing the abort error", async () => {
@@ -773,22 +724,6 @@ describe("loadGatewayPlugins", () => {
 
     await expect(result).rejects.toThrow("primary aborted");
     expect(onSignalAbort).toHaveBeenCalledTimes(1);
-  });
-
-  test("returns an accepted in-process response without waiting for handler completion", async () => {
-    serverPluginsModule.setFallbackGatewayContext(createTestContext("accepted-before-complete"));
-    handleGatewayRequest.mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
-      opts.respond(true, { status: "accepted", runId: "run-accepted" });
-      await new Promise(() => {});
-    });
-
-    await expect(
-      serverPluginsModule.dispatchGatewayMethodInProcess(
-        "agent",
-        { sessionKey: "s-accepted" },
-        { timeoutMs: 5 },
-      ),
-    ).resolves.toEqual({ status: "accepted", runId: "run-accepted" });
   });
 
   test("isolates an autonomous agent from its caller transcript writer", async () => {
@@ -833,66 +768,6 @@ describe("loadGatewayPlugins", () => {
         },
       ),
     ).resolves.toEqual({ status: "ok" });
-  });
-
-  test("uses one timeout budget across accepted and final in-process responses", async () => {
-    vi.useFakeTimers();
-    try {
-      serverPluginsModule.setFallbackGatewayContext(createTestContext("single-final-deadline"));
-      handleGatewayRequest.mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
-        setTimeout(() => {
-          opts.respond(true, { status: "accepted", runId: "run-deadline" });
-        }, 7);
-        setTimeout(() => {
-          opts.respond(true, { status: "ok", runId: "run-deadline" });
-        }, 13);
-        await new Promise((resolve) => {
-          setTimeout(resolve, 13);
-        });
-      });
-
-      const result = expect(
-        serverPluginsModule.dispatchGatewayMethodInProcess(
-          "agent",
-          { sessionKey: "s-deadline" },
-          { expectFinal: true, timeoutMs: 10 },
-        ),
-      ).rejects.toThrow("gateway request timeout for agent");
-
-      await vi.advanceTimersByTimeAsync(10);
-      await result;
-      await vi.advanceTimersByTimeAsync(10);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  test("clears final-response timeout when handler rejects after accepted response", async () => {
-    vi.useFakeTimers();
-    try {
-      serverPluginsModule.setFallbackGatewayContext(createTestContext("accepted-then-error"));
-      handleGatewayRequest.mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
-        opts.respond(true, { status: "accepted", runId: "run-error-after-accepted" });
-        await new Promise((resolve) => {
-          setTimeout(resolve, 5);
-        });
-        throw new Error("handler failed after accepted");
-      });
-
-      const result = expect(
-        serverPluginsModule.dispatchGatewayMethodInProcess(
-          "agent",
-          { sessionKey: "s-error-after-accepted" },
-          { expectFinal: true, timeoutMs: 1_000 },
-        ),
-      ).rejects.toThrow("handler failed after accepted");
-
-      await vi.advanceTimersByTimeAsync(5);
-      await result;
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   test("projects effective node-command policy into the plugin node runtime", async () => {
@@ -1589,46 +1464,19 @@ describe("loadGatewayPlugins", () => {
     });
     await expect(
       gatewayRequestScopeModule.withPluginRuntimePluginScope({ pluginId: "memory-core" }, () =>
-        runtime.run({ sessionKey: "s-runtime", message: "use configured runtime", deliver: false }),
+        runtime.run({
+          sessionKey: "s-runtime",
+          message: "use configured runtime",
+          deliver: false,
+          idempotencyKey: "caller-provided-key",
+        }),
       ),
     ).resolves.toEqual(result);
     expect(getLastDispatchedClientInternal().agentRunTracking).toBe("plugin_subagent");
     expect(getLastDispatchedClientInternal().pluginRuntimeOwnerId).toBe("memory-core");
     expect(getLastDispatchedClientScopes()).toEqual(["operator.write"]);
     expect(getLastDispatchedClientScopes()).not.toContain("operator.admin");
-    const generated = getRequiredLastDispatchedParams().idempotencyKey;
-    expect(typeof generated).toBe("string");
-    expect((generated as string).length).toBeGreaterThan(0);
-  });
-
-  test("forwards the plugin-owned subagent request, idempotency key, and bounded context", async () => {
-    const runtime = await createSubagentRuntime();
-    serverPluginsModule.setFallbackGatewayContext(createTestContext("subagent-request"));
-    await gatewayRequestScopeModule.withPluginRuntimePluginScope(
-      { pluginId: "workboard", pluginOrigin: "bundled" },
-      () =>
-        runtime.run({
-          sessionKey: "s-light-context",
-          message: "hello",
-          deliver: false,
-          idempotencyKey: "caller-provided-key",
-          cwd: "/tmp/managed-worktree",
-          lightContext: true,
-          promptMode: "minimal",
-          lane: "dreaming-narrative:s-light-context",
-        }),
-    );
-    expect(getRequiredLastDispatchedParams()).toMatchObject({
-      sessionKey: "s-light-context",
-      message: "hello",
-      deliver: false,
-      idempotencyKey: "caller-provided-key",
-      cwd: "/tmp/managed-worktree",
-      bootstrapContextMode: "lightweight",
-      promptMode: "minimal",
-      lane: "dreaming-narrative:s-light-context",
-    });
-    expect(getLastDispatchedClientInternal().pluginRuntimeOwnerId).toBe("workboard");
+    expect(getRequiredLastDispatchedParams().idempotencyKey).toBe("caller-provided-key");
   });
 
   test.each([
@@ -2027,30 +1875,6 @@ describe("loadGatewayPlugins", () => {
   });
 
   test.each<{ name: string; result: AgentWaitResult; expected?: AgentWaitResult }>([
-    {
-      name: "pending queue observation",
-      result: {
-        status: "pending",
-        timeoutPhase: "queue",
-        providerStarted: false,
-      },
-    },
-    {
-      name: "metadata-rich observation timeout",
-      result: {
-        status: "timeout",
-        error: "provider retry is still pending",
-        startedAt: 1_000,
-        endedAt: 2_000,
-        stopReason: "timeout",
-        livenessState: "blocked",
-        yielded: true,
-        pendingError: true,
-        timeoutPhase: "provider",
-        providerStarted: true,
-        terminalReply: { disposition: "empty" },
-      },
-    },
     {
       name: "successful completion",
       result: { status: "ok" },

@@ -16,8 +16,14 @@ export function messageSearchDestination(
   query.set("message", hit.messageId);
   query.set("transcript", hit.sessionId);
   const search = "?" + query.toString();
+  // Keep excerpts and search terms out of copied links.
+  const location = new URLSearchParams({ hit: "entry" });
+  for (const line of hit.matchLines ?? []) {
+    location.append("line", String(line));
+  }
+  const hash = hit.role === "assistant" ? `#${location}` : "";
   return {
-    href: target.options.pathname + search,
-    options: { pathname: target.options.pathname, search },
+    href: target.options.pathname + search + hash,
+    options: { pathname: target.options.pathname, search, hash },
   };
 }

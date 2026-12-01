@@ -154,6 +154,9 @@ process.exit(result.status ?? 1);
     expect(result.reason).toBe("build-failed");
     expect(result.stderrTail).toContain("fixture build failed");
     expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
+    expect(await fs.readFile(path.join(staging, "openclaw", "pnpm-workspace.yaml"), "utf8")).toBe(
+      "packages: [.]\n",
+    );
   });
 
   it("stores and reports the actual build error after ANSI-colored warnings", async () => {

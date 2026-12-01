@@ -196,7 +196,7 @@ function prepareParticipant(
         onQueuedFollowupSettled: undefined,
         queuedDeliveryCorrelations: undefined,
         prepareQueuedOriginReply: undefined,
-        queuedOriginFirstReplyToId: undefined,
+        queuedOriginReply: undefined,
       }),
       { sessionKey },
     ),

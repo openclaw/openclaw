@@ -5,6 +5,7 @@ import { page } from "vitest/browser";
 import { observeResize } from "../../../lib/reactive/observers.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { stubResizeObserver } from "../../../test-helpers/resize-observer.ts";
+import { createActiveSessionPlacement } from "../../../test-helpers/session-placement.ts";
 import { phase } from "../../../test-helpers/solid-menu.tsx";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { captureChatDetailsSnapshot } from "../chat-details-snapshot.ts";
@@ -140,6 +141,29 @@ afterEach(() => {
 });
 
 describe("chat Details presentation", () => {
+  it("opens a read-only machine row while session content is pending", async () => {
+    const view = await fixture(
+      props({
+        progressCard: undefined,
+        selectedSession: {
+          key: card.sessionKey,
+          kind: "direct",
+          placement: createActiveSessionPlacement({
+            runner: { kind: "device", status: "offline" },
+          }),
+        },
+      }),
+      600,
+      false,
+      "desktop",
+      true,
+    );
+
+    expect(view.trigger.hidden).toBe(false);
+    view.trigger.click();
+    await expect.element(page.getByText("worker:device", { exact: true })).toBeVisible();
+  });
+
   it("starts discovery without rendering an error in empty desktop Details", async () => {
     const started = Promise.withResolvers<void>();
     const observe = vi.fn(() => started.resolve());

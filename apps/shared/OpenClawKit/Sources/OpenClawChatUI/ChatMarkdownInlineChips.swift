@@ -343,12 +343,17 @@ enum ChatMarkdownInlineChips {
     private enum Mark {
         case github(kind: ChatInlineChipKind, url: URL, label: String)
         case file(ChatInlineFileReference)
+        case session(URL)
     }
 
     private struct Chip {
         let range: Range<AttributedString.Index>
         let mark: Mark
     }
+
+    #if os(iOS)
+    private static let sessionKeyScan = Self.regex(#"agent:[^\s<>"'`]*[^\s<>"'`.,;:!?)}\]]"#)
+    #endif
 
     private nonisolated(unsafe) static let linkDetector = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue)
@@ -370,7 +375,7 @@ enum ChatMarkdownInlineChips {
                 guard generated || (plainLabel && (label == "#\(item.number)" || label == item.reference))
                 else { continue }
                 chips.append(Chip(range: range, mark: .github(kind: item.kind, url: link, label: item.reference)))
-            } else if link.scheme == nil {
+            } else if link.scheme == nil, OpenClawChatSessionLink.parse(link, context: nil) == nil {
                 let href = link.relativeString.removingPercentEncoding ?? link.relativeString
                 let target = self.fileTarget(href, authored: true) ??
                     (self.matches(self.hostLocalHref, href) ? self.splitLineSuffix(href) : nil)
@@ -421,6 +426,10 @@ enum ChatMarkdownInlineChips {
                 piece.inlinePresentationIntent = nil
                 piece.link = url
                 piece[ChatInlineChipAttribute.self] = kind
+                output.append(piece)
+            case let .session(url):
+                var piece = AttributedString(source[chip.range])
+                piece.link = url
                 output.append(piece)
             case let .file(reference):
                 var piece = AttributedString(source[chip.range])
@@ -494,6 +503,11 @@ enum ChatMarkdownInlineChips {
     /// Code spans: whole-span file targets (markdown-parser.ts:353-360) and GitHub item URLs (440-452).
     private static func codeChip(in source: AttributedString, range: Range<AttributedString.Index>) -> Chip? {
         let content = String(source[range].characters)
+        #if os(iOS)
+        if OpenClawChatSessionLink.key(content) != nil, let url = URL(string: content) {
+            return Chip(range: range, mark: .session(url))
+        }
+        #endif
         if !content.contains(where: \.isWhitespace),
            let url = URL(string: content), let item = self.githubItem(url)
         {
@@ -525,6 +539,16 @@ enum ChatMarkdownInlineChips {
                 found.append((match.range, .github(kind: item.kind, url: url, label: item.reference)))
             }
         }
+        #if os(iOS)
+        if content.contains("agent:") {
+            for match in self.sessionKeyScan.matches(in: content, range: whole) where !overlaps(match.range) {
+                let key = ns.substring(with: match.range)
+                guard self.hasLinkBoundaries(ns, start: match.range.location, end: NSMaxRange(match.range)),
+                      OpenClawChatSessionLink.key(key) != nil, let url = URL(string: key) else { continue }
+                found.append((match.range, .session(url)))
+            }
+        }
+        #endif
         // Headings never carry item references (markdown-github-refs.ts:28-37).
         if !isHeading, content.contains("#") {
             for reference in self.githubReferences(in: content) where !overlaps(reference.range) {

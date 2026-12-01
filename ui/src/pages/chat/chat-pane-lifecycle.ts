@@ -677,7 +677,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           resolveSidebarLayoutForBoard({
             board: this.resolveBoardView(),
             layout: this.state.sidebarLayout,
-            paneWidth: this.paneWidth,
+            paneWidth: () => this.paneWidth,
           }),
           "conversation",
         ),

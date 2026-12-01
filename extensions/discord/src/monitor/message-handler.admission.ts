@@ -66,6 +66,7 @@ export type PreparedDiscordMessageAccess = Pick<
   | "resolveChannelIngress"
 > & {
   allowed: boolean;
+  ignoreOtherMentions: boolean;
   ingress: ResolvedChannelMessageIngress;
   allowTextCommands: boolean;
   displayChannelName?: string;

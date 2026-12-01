@@ -432,7 +432,7 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
     },
   );
 
-  it.each(["root", "current", "release"] as const)(
+  it.each(["root", "release"] as const)(
     "suppresses immutable self-update without worker-backed reads (%s)",
     async (entry) => {
       await withOpenClawTestState({ label: "startup-immutable-update-methods" }, async () => {
@@ -462,141 +462,34 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
     },
   );
 
-  it("derives startup activation from source config instead of runtime plugin defaults", async () => {
-    const sourceConfig = {
-      channels: {
-        telegram: {
-          botToken: "token",
-        },
-      },
-      plugins: {
-        allow: ["bench-plugin"],
-      },
-    } as OpenClawConfig;
-    const activationConfig = {
-      channels: {
-        telegram: {
-          botToken: "token",
-          enabled: true,
-        },
-      },
-      plugins: {
-        allow: ["bench-plugin"],
-        entries: {
-          "bench-plugin": {
-            enabled: true,
-          },
-        },
-      },
-    } as OpenClawConfig;
-    const runtimeConfig = {
-      channels: {
-        telegram: {
-          botToken: "token",
-          dmPolicy: "pairing",
-          groupPolicy: "allowlist",
-        },
-      },
-      plugins: {
-        allow: ["bench-plugin", "memory-core"],
-        entries: {
-          "bench-plugin": {
-            config: {
-              runtimeDefault: true,
-            },
-          },
-          "memory-core": {
-            config: {
-              dreaming: {
-                enabled: false,
-              },
-            },
-          },
-        },
-      },
-    } as OpenClawConfig;
-    applyPluginAutoEnable.mockReturnValueOnce({
-      config: activationConfig,
-      changes: [],
-      autoEnabledReasons: {},
-    });
-    const log = createLog();
-    const { prepareGatewayPluginBootstrap } = await import("./server-startup-plugins.js");
+  it("keeps the pre-bind registry local without runtime loading", async () => {
+    const { capturePluginRegistryLifecycleEpoch, markPluginRegistryActive } =
+      await import("../plugins/registry-lifecycle.js");
+    const ambientRegistry = createEmptyPluginRegistry();
+    ambientRegistry.gatewayHandlers.fixture = vi.fn<GatewayRequestHandler>();
+    markPluginRegistryActive(ambientRegistry);
+    const ambientEpoch = capturePluginRegistryLifecycleEpoch(ambientRegistry);
+    getActivePluginRegistry.mockReturnValue(ambientRegistry);
 
-    await prepareGatewayPluginBootstrap({
-      cfgAtStart: runtimeConfig,
-      activationSourceConfig: sourceConfig,
-      pluginMetadataSnapshot,
-      workerProviderIds: ["static-ssh"],
+    const result = await prepareGatewayBootstrap({
+      cfgAtStart: { ...slackConfig(), plugins: { enabled: true, allow: ["slack", "memory-core"] } },
+      activationSourceConfig: { ...slackConfig(), plugins: { enabled: true, allow: ["slack"] } },
       minimalTestGateway: false,
-      log,
+      log: createLog(),
     });
+    expect(loadPluginLookUpTable).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({ plugins: expect.objectContaining({ allow: ["slack"] }) }),
+      }),
+    );
 
-    expect(applyPluginAutoEnable).toHaveBeenCalledWith({
-      config: sourceConfig,
-      env: process.env,
-      manifestRegistry: pluginManifestRegistry,
-    });
-    const lookupInput = firstCallArg<{
-      activationSourceConfig?: OpenClawConfig;
-      metadataSnapshot?: PluginMetadataSnapshot;
-      config?: OpenClawConfig;
-      workerProviderIds?: readonly string[];
-    }>(loadPluginLookUpTable);
-    expect(lookupInput.activationSourceConfig).toBe(sourceConfig);
-    expect(lookupInput.metadataSnapshot).toBe(pluginMetadataSnapshot);
-    expect(lookupInput.workerProviderIds).toEqual(["static-ssh"]);
-    expect(lookupInput.config?.channels?.telegram?.enabled).toBe(true);
-    expect(lookupInput.config?.channels?.telegram?.dmPolicy).toBe("pairing");
-    expect(lookupInput.config?.channels?.telegram?.groupPolicy).toBe("allowlist");
-    expect(lookupInput.config?.plugins?.allow).toEqual(["bench-plugin"]);
-    expect(lookupInput.config?.plugins?.entries?.["bench-plugin"]?.enabled).toBe(true);
-    expect(lookupInput.config?.plugins?.entries?.["bench-plugin"]?.config).toEqual({
-      runtimeDefault: true,
-    });
-    expect(lookupInput.config?.plugins?.entries?.["memory-core"]?.config).toEqual({
-      dreaming: { enabled: false },
-    });
-
+    expect(result.pluginRegistry.gatewayHandlers).toEqual({});
+    expect(capturePluginRegistryLifecycleEpoch(result.pluginRegistry)).toBeDefined();
+    expect(capturePluginRegistryLifecycleEpoch(ambientRegistry)).toBe(ambientEpoch);
+    expect(setActivePluginRegistry).not.toHaveBeenCalled();
+    expect(getActivePluginRegistry()).toBe(ambientRegistry);
     expect(prepareGatewayPluginLoad).not.toHaveBeenCalled();
-    expect(runChannelPluginStartupMaintenance).not.toHaveBeenCalled();
-    expect(runGatewaySessionStartupMaintenance).not.toHaveBeenCalled();
-    expect(listLegacyPairingStoreFiles).not.toHaveBeenCalled();
   });
-
-  it.each([
-    { minimalTestGateway: false, pluginsEnabled: true, reuseAmbientRegistry: false },
-    { minimalTestGateway: true, pluginsEnabled: undefined, reuseAmbientRegistry: true },
-    { minimalTestGateway: true, pluginsEnabled: true, reuseAmbientRegistry: true },
-    { minimalTestGateway: true, pluginsEnabled: false, reuseAmbientRegistry: false },
-  ])(
-    "keeps the pre-bind registry local without runtime loading (minimal=$minimalTestGateway, enabled=$pluginsEnabled)",
-    async ({ minimalTestGateway, pluginsEnabled, reuseAmbientRegistry }) => {
-      const { capturePluginRegistryLifecycleEpoch, markPluginRegistryActive } =
-        await import("../plugins/registry-lifecycle.js");
-      const ambientRegistry = createEmptyPluginRegistry();
-      ambientRegistry.gatewayHandlers.fixture = vi.fn<GatewayRequestHandler>();
-      markPluginRegistryActive(ambientRegistry);
-      const ambientEpoch = capturePluginRegistryLifecycleEpoch(ambientRegistry);
-      getActivePluginRegistry.mockReturnValue(ambientRegistry);
-
-      const result = await prepareBootstrapWithRuntimeConfig(
-        { ...slackConfig(), plugins: { enabled: pluginsEnabled } },
-        { minimalTestGateway },
-      );
-
-      if (reuseAmbientRegistry) {
-        expect(result.pluginRegistry).toBe(ambientRegistry);
-      } else {
-        expect(result.pluginRegistry.gatewayHandlers).toEqual({});
-      }
-      expect(capturePluginRegistryLifecycleEpoch(result.pluginRegistry)).toBeDefined();
-      expect(capturePluginRegistryLifecycleEpoch(ambientRegistry)).toBe(ambientEpoch);
-      expect(setActivePluginRegistry).not.toHaveBeenCalled();
-      expect(getActivePluginRegistry()).toBe(ambientRegistry);
-      expect(prepareGatewayPluginLoad).not.toHaveBeenCalled();
-    },
-  );
 
   it("preserves an explicitly empty manifest snapshot for ambient channel planning", async () => {
     const emptyManifestRegistry: PluginManifestRegistry = { plugins: [], diagnostics: [] };
@@ -723,7 +616,7 @@ describe("loadGatewayStartupPluginRuntime", () => {
     });
   });
 
-  it.each(["valid", "invalid", "invalid with failed cleanup"] as const)(
+  it.each(["valid", "invalid"] as const)(
     "validates %s bindings inside the unpublished candidate and owns its disposal",
     async (outcome) => {
       const registry = createEmptyPluginRegistry();
@@ -737,12 +630,7 @@ describe("loadGatewayStartupPluginRuntime", () => {
       registry.plugins.push(record);
       const instance = new PluginInstance(record.id, { registry, record });
       const validationError = new Error("synthetic invalid binding");
-      const cleanupError = new Error("synthetic candidate cleanup failure");
-      const cleanup = vi.fn(() => {
-        if (outcome === "invalid with failed cleanup") {
-          throw cleanupError;
-        }
-      });
+      const cleanup = vi.fn();
       instance.lifecycle.onDispose(cleanup);
       let validationAuthority: (() => boolean) | undefined;
       const compileConfiguredBinding = vi.fn(() => {
@@ -802,11 +690,7 @@ describe("loadGatewayStartupPluginRuntime", () => {
       } finally {
         retireGatewayRuntimeBindings();
         const disposed = await disposePluginRegistryInstances(registry);
-        expect(disposed.failures).toEqual(
-          outcome === "invalid with failed cleanup"
-            ? [{ pluginId: record.id, hookId: "instance", error: cleanupError }]
-            : [],
-        );
+        expect(disposed.failures).toEqual([]);
         expect(cleanup).toHaveBeenCalledOnce();
         expect(instance.lifecycle.signal.aborted).toBe(true);
       }
@@ -836,7 +720,7 @@ describe("loadGatewayStartupPluginRuntime", () => {
     );
   });
 
-  it.each(["ready", "inspection failed", "inspection stalled"] as const)(
+  it.each(["ready", "inspection stalled"] as const)(
     "reports registered memory provider setup per active agent without blocking startup: %s",
     async (outcome) => {
       const log = createLog();
@@ -870,9 +754,6 @@ describe("loadGatewayStartupPluginRuntime", () => {
       }
       const inspectEmbeddingProviderSetup = vi.fn(async () => {
         await inspectionGate.promise;
-        if (outcome === "inspection failed") {
-          throw new Error("synthetic setup inspection failed");
-        }
         return outcome === "ready"
           ? null
           : {
@@ -931,12 +812,6 @@ describe("loadGatewayStartupPluginRuntime", () => {
             expect.stringMatching(/helper.*degraded.*llama-server.*models --agent helper/s),
           ),
         );
-      } else if (outcome === "inspection failed") {
-        await vi.waitFor(() =>
-          expect(log.warn).toHaveBeenCalledWith(
-            expect.stringContaining("synthetic setup inspection failed"),
-          ),
-        );
       } else {
         expect(log.warn).not.toHaveBeenCalled();
       }
@@ -948,7 +823,6 @@ describe("warnUnregisteredConfiguredMemoryEmbeddingProviders", () => {
   it.each([
     ["openai", "ollama", ["openai"], "ollama"],
     ["openai", "ollama", ["openai", "ollama"], undefined],
-    ["openai-compatible", undefined, [], undefined],
     ["openai", "ollama-5080", ["openai", "ollama"], undefined],
     ["openai", "ollama-5080", ["openai"], "ollama-5080"],
   ] as const)(

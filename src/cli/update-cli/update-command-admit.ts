@@ -5,7 +5,7 @@ import {
   inspectLegacyOAuthSidecarsBeforeConfigRecovery,
   listReferencedLegacyOAuthSidecarPaths,
 } from "../../commands/doctor-auth-legacy-paths.js";
-import { projectHeartbeatConfigForUpdateAdmission } from "../../commands/doctor-automatic-heartbeat-repair.js";
+import { projectLegacyConfigForUpdateAdmission } from "../../commands/doctor-automatic-heartbeat-repair.js";
 import { assertHeartbeatScratchMigrationUnambiguous } from "../../commands/doctor-heartbeat-scratch-preflight.js";
 import { planLegacyConfigForUpdateChannel } from "../../commands/doctor/legacy-config-repair.js";
 import { findRetiredConfigUpgradeRequirement } from "../../commands/doctor/shared/retired-config-formats.js";
@@ -228,7 +228,7 @@ async function inspectUpdateAdmission(
         databaseContext = await captureTargetDatabaseSchemaContext(env, {
           legacyConfigPlan,
           validateConfigForAdmission: (current) =>
-            projectHeartbeatConfigForUpdateAdmission(current, env, false),
+            projectLegacyConfigForUpdateAdmission(current, env, false),
         });
         if (legacyConfigPlan || databaseContext.configProjectedForAdmission) {
           warnings.push(legacyConfigWarning);
@@ -396,7 +396,7 @@ async function inspectUpdateAdmission(
             databaseContext = await captureTargetDatabaseSchemaContext(env, {
               legacyConfigPlan,
               validateConfigForAdmission: (current) =>
-                projectHeartbeatConfigForUpdateAdmission(current, env, true),
+                projectLegacyConfigForUpdateAdmission(current, env, true),
             });
             // Plugin repairs can change configured stores; validate the source-bound projection too.
             schemasAccepted = await checkDatabaseSchemas(databaseContext);
