@@ -142,7 +142,7 @@
   ):first-child {
   margin-block-start: var(
     --chat-opening-activity-inset,
-    calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2)
+    max(0px, calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2))
   );
 }
 

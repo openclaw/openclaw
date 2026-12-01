@@ -30,7 +30,7 @@ import { isActivityMessageGroup } from "../chat-turn-presentation.ts";
 import {
   isInvocationContainer,
   isInlineCommandCard,
-  isStandaloneActivity,
+  resolveActivityPlacement,
   descendantCards,
   projectActivityOperations,
 } from "./chat-activity-operations.ts";
@@ -284,6 +284,7 @@ export function segmentActivityGroup<State extends ActivityStructure>(
     key: string;
     standalone: boolean;
     inline?: boolean;
+    forceDisclosure?: boolean;
     lifecycle?: "launch" | "stop";
     coalescible?: boolean;
     lastAction?: number;
@@ -291,7 +292,15 @@ export function segmentActivityGroup<State extends ActivityStructure>(
     entries: ActivityEntry[];
     context: typeof context;
   }> = [];
-  const append = (item: ActivityEntry, standalone: boolean, inline: boolean, key: string) => {
+  const append = (
+    item: ActivityEntry,
+    placement: ReturnType<typeof resolveActivityPlacement>,
+    allowInline: boolean,
+    key: string,
+  ) => {
+    const standalone = placement === "standalone";
+    const forceDisclosure = placement === "folded";
+    const inline = allowInline && !forceDisclosure;
     const operation =
       item.operation?.group ??
       (item.message?.operations.length === 1 ? item.message.operations[0] : undefined);
@@ -333,12 +342,14 @@ export function segmentActivityGroup<State extends ActivityStructure>(
     }
     if (!standalone && previous && !previous.standalone && previous.inline === inline) {
       previous.entries.push(item);
+      previous.forceDisclosure ||= forceDisclosure;
     } else {
       result.push({
         key,
         context,
         standalone,
         inline,
+        forceDisclosure,
         lifecycle,
         coalescible,
         lastAction: action,
@@ -360,7 +371,7 @@ export function segmentActivityGroup<State extends ActivityStructure>(
       const activity = context.state.unmatchedActivity.find(
         (item) => item.itemId === group.key && item.compaction,
       )!;
-      append({ key: group.key, activity }, false, false, group.key);
+      append({ key: group.key, activity }, "regular", false, group.key);
       continue;
     }
     if (context.options.showToolCalls === false) {
@@ -389,7 +400,12 @@ export function segmentActivityGroup<State extends ActivityStructure>(
             readSubagentCancellation(operation.card) !== null,
         );
       if (nativeMessage) {
-        const standalone = operations.some((operation) => isStandaloneActivity(operation.card));
+        const placements = new Set(operations.map(({ card }) => resolveActivityPlacement(card)));
+        const placement = placements.has("standalone")
+          ? "standalone"
+          : placements.has("folded")
+            ? "folded"
+            : "regular";
         append(
           {
             key: entry.key,
@@ -399,13 +415,13 @@ export function segmentActivityGroup<State extends ActivityStructure>(
               operations,
             },
           },
-          standalone,
+          placement,
           inline,
-          standalone ? entry.key : activityEntryGroupKey(group, entry),
+          placement === "standalone" ? entry.key : activityEntryGroupKey(group, entry),
         );
       } else {
         for (const [index, operation] of operations.entries()) {
-          const standalone = isStandaloneActivity(operation.card);
+          const placement = resolveActivityPlacement(operation.card);
           const key = context.state.toolContexts.get(operation.card)!.disclosureId;
           append(
             {
@@ -416,9 +432,9 @@ export function segmentActivityGroup<State extends ActivityStructure>(
                 contexts: context.state.toolContexts,
               },
             },
-            standalone,
+            placement,
             inline,
-            standalone || index > 0 ? key : activityEntryGroupKey(group, entry),
+            placement === "standalone" || index > 0 ? key : activityEntryGroupKey(group, entry),
           );
         }
       }
@@ -427,7 +443,7 @@ export function segmentActivityGroup<State extends ActivityStructure>(
       )) {
         append(
           { key: context.state.activityKeys.get(activity)!, activity },
-          isStandaloneActivity({ id: activity.itemId, name: activity.name ?? "", activity }),
+          resolveActivityPlacement({ id: activity.itemId, name: activity.name ?? "", activity }),
           false,
           `${entry.key}:activity`,
         );

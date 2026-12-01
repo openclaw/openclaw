@@ -60,6 +60,7 @@ function prepareActivityGroup(
     currentRunActivity: ReadonlySet<ReturnType<typeof readPreparedActivity>[number]>;
     activeGroup: boolean;
     visibleActivity: ReadonlySet<ProjectedActivity>;
+    forceDisclosure?: boolean;
     key: string;
   },
 ) {
@@ -131,7 +132,17 @@ function prepareActivityGroup(
       })
     : [];
   const summaryActivity = [...visibleActivity, ...rawSummaryActivity];
-  const rawHeadlineActivity = activeGroup ? rawSummaryActivity : [];
+  // Waits belong to the details. Only a wait owned by the live run can headline the group.
+  const omitFoldedWait = (item: ProjectedActivity) =>
+    !source.forceDisclosure || item.name?.trim().toLowerCase() !== "agents_wait";
+  const rawHeadlineActivity = activeGroup
+    ? rawSummaryActivity.filter(
+        (item, index) =>
+          omitFoldedWait(item) ||
+          (opts.activityRunId &&
+            toolContexts.get(cardGroups[index]!.card)?.runId === opts.activityRunId),
+      )
+    : [];
   const headline = selectActivityHeadline(
     rawHeadlineActivity.length
       ? [...currentActivity, ...rawHeadlineActivity].toSorted(
@@ -205,21 +216,22 @@ function prepareActivityGroup(
       }),
     ),
   );
-  const groupSummaryLabel = summarizeToolGroup(
-    summaryActivity.filter((item) => !containerItems.has(item)),
-    {
-      ownSessionLaunches: new Set(
-        summaryActivity
-          .filter((item) => ownLaunches.has(item.toolCallId ?? item.itemId))
-          .map((item) => activityKeys.get(item)!),
-      ),
-      activityKeys,
-      executedCommands,
-      continuingExecutions,
-      subagentCancellations,
-      interruptedCalls,
-    },
-  );
+  const groupSummaryLabel =
+    summarizeToolGroup(
+      summaryActivity.filter((item) => !containerItems.has(item) && omitFoldedWait(item)),
+      {
+        ownSessionLaunches: new Set(
+          summaryActivity
+            .filter((item) => ownLaunches.has(item.toolCallId ?? item.itemId))
+            .map((item) => activityKeys.get(item)!),
+        ),
+        activityKeys,
+        executedCommands,
+        continuingExecutions,
+        subagentCancellations,
+        interruptedCalls,
+      },
+    ) || (source.forceDisclosure ? t("chat.toolCards.activity.otherSummary") : "");
   const approvalReviews = cards.flatMap((card) => readToolApprovalReviews(card.details));
   const recordedReviewOutcomes = cards.flatMap((card) => {
     const outcome = readToolApprovalReviewOutcome(card.details);
@@ -246,7 +258,8 @@ function prepareActivityGroup(
   const visibleCalls = new Set(visibleActivity.map((item) => item.toolCallId ?? item.itemId));
   const soleStep =
     (visibleActivity.length === 1 && visibleActivity[0]?.compaction && entries.length === 0) ||
-    (!activeGroup &&
+    (!source.forceDisclosure &&
+      !activeGroup &&
       !headline &&
       !reviewOutcome &&
       approvalReviews.length === 0 &&
@@ -442,6 +455,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
         currentRunActivity: isTail ? context.state.currentRunActivity : new Set(),
         activeGroup: isTail && activeGroup,
         visibleActivity: selected,
+        forceDisclosure: segment.forceDisclosure,
         key: segment.key,
       });
       return { segment, boundary, prepared };

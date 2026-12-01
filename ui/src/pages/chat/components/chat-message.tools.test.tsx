@@ -796,8 +796,40 @@ describe("grouped chat rendering", () => {
     ).toEqual(["Launched Worker01", "Listed subagents", "Stopped Worker01"]);
   });
 
+  it("folds a failed wait when another run takes over", async () => {
+    const runId = "audit";
+    const messages = [
+      createAssistantMessage([createToolCall("wait", "agents_wait", { ids: ["worker"] })], {
+        runId,
+        timestamp: 10,
+      }),
+      createToolResultMessage("wait", "agents_wait", '{"error":"Collection interrupted"}', {
+        runId,
+        timestamp: 20,
+        isError: true,
+      }),
+    ];
+    const groups = groupsOf(
+      buildItems({ messages: attachHistoryActivity(prepareChatHistoryFixture(messages)).messages }),
+    );
+    const current = { showToolCalls: true, runActive: true, activityRunId: runId };
+    const failedWait = /Wait for subagents\s*failed/i;
+
+    await renderToolGroups(groups, current);
+    expect(harness.view.textContent).toMatch(failedWait);
+
+    const next = { ...current, activityRunId: "next" };
+    await renderToolGroups(groups, next);
+    expect(harness.view.textContent).not.toMatch(/wait for (?:sub)?agents/i);
+    expectPresent('.chat-activity-group__summary[aria-expanded="false"]');
+
+    await renderToolGroups(groups, { ...next, ...expandedTools });
+    expect(harness.view.textContent).toContain("Wait for subagents");
+    expect(harness.view.textContent).toContain("Collection interrupted");
+  });
+
   it.each([false, true])(
-    "keeps a collection wait visible when an ID returned an error (persisted: %s)",
+    "keeps collection errors in the wait details (persisted: %s)",
     async (persisted) => {
       // A capped result keeps only the compact error count recorded before the cap.
       const worker = {
@@ -825,7 +857,7 @@ describe("grouped chat rendering", () => {
         ],
       }).filter((item) => item.kind === "group");
       await renderToolGroups(groups, {});
-      expectCount("button.chat-tool-msg-summary", 1);
+      expectPresent('.chat-activity-group__summary[aria-expanded="false"]');
       expect(harness.view.textContent).toContain("Worker finished");
       await renderToolGroups(groups, expandedTools);
       expect(elementText(".chat-tool-msg-body")).toContain(

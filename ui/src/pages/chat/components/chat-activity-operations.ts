@@ -30,16 +30,19 @@ function isAnsweredQuestion(card: ToolCard): boolean {
   return card.isError !== true && (status === "answered" || status === "ready_to_verify");
 }
 
-export function isStandaloneActivity(card: ToolCard): boolean {
+export function resolveActivityPlacement(card: ToolCard): "standalone" | "folded" | "regular" {
   const name = unwrapToolCallForDisplay(card).name.trim().toLowerCase();
-  return (
-    (name === "view_image" && resolveToolCardOutcome(card, undefined) === "blocked") ||
+  if (name === "agents_wait") {
+    // The live headline can show a wait without splitting its activity disclosure.
+    return "folded";
+  }
+  return (name === "view_image" && resolveToolCardOutcome(card, undefined) === "blocked") ||
     (name === "ask_user" && !isAnsweredQuestion(card)) ||
-    name === "agents_wait" ||
     readSubagentCancellation(card) !== null ||
     resolveSessionLaunchPresentation(card)?.kind === "subagent" ||
     Boolean(readNodePermissionRequest(asNullableRecord(card.details)?.permissionMissing))
-  );
+    ? "standalone"
+    : "regular";
 }
 
 /** A command started: it reported an exit code, or its code reached bridge dispatch. */
