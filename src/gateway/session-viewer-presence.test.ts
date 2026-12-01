@@ -106,6 +106,7 @@ describe("session viewer presence declarations", () => {
     client.authenticatedUserProfile = {
       profileId: "alice",
       displayName: null,
+      avatarRevision: "0",
       hasAvatar: false,
       updatedAt: 0,
     };

@@ -111,7 +111,7 @@ describe("chat app notification settings", () => {
     request.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          finish = () => resolve({ status: "ok" });
+          finish = () => resolve({ status: "ok", body: {} });
         }),
     );
     const pending = state.update(state.accounts[0]!, { enabled: true });
