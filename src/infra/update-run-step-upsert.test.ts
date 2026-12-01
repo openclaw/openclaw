@@ -10,9 +10,6 @@ describe("update run step retention", () => {
     for (let index = 0; index < 140; index += 1) {
       for (const row of updateRunStepsFromResultStep({
         name: `warning:finalize:plugins:${index}`,
-        command: "openclaw plugins update",
-        cwd: "/install",
-        durationMs: 0,
         exitCode: 0,
         advisory: { kind: "recoverable-maintenance", message: `plugin ${index} needs attention` },
       })) {
