@@ -42,7 +42,7 @@ import {
   resolveBroadcastAgents,
 } from "./bot-broadcast.js";
 import { resolveFeishuGroupSession, resolveFeishuMediaList } from "./bot-content.js";
-import { resolveGroupName } from "./bot-group-name.js";
+import { resolveGroupMetadata } from "./bot-group-name.js";
 import { resolveFeishuBotName } from "./bot-name.js";
 import { resolveFeishuSenderName, type FeishuPermissionError } from "./bot-sender-name.js";
 import { prepareFeishuThreadRoot } from "./bot-thread-mentions.js";
@@ -925,13 +925,13 @@ export async function handleFeishuMessage(params: {
         threadLabel?: string;
       }
     >();
-    let groupNamePromise: Promise<string | undefined> | undefined;
+    let groupMetadataPromise: Promise<{ name?: string }> | undefined;
     const resolveGroupNameForLabel = (): Promise<string | undefined> => {
       if (!isGroup) {
         return Promise.resolve(undefined);
       }
-      groupNamePromise ??= resolveGroupName({ account, chatId: ctx.chatId, log });
-      return groupNamePromise;
+      groupMetadataPromise ??= resolveGroupMetadata({ account, chatId: ctx.chatId, log });
+      return groupMetadataPromise.then((group) => group.name);
     };
 
     const resolveThreadContextForAgent = async (

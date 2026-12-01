@@ -12,9 +12,8 @@ export async function resolveFeishuInboundTopicContext(params: {
   const { cfg, account, log } = params;
   let { ctx } = params;
 
-  // Feishu im.message.receive_v1 reports chat_type="group" even in native topic
-  // groups (chat_mode="topic"). Normalize to "topic_group" so starter and follow-up
-  // turns stay on the native omt_* topic session key while ordinary groups keep om_*.
+  // Native topic chats arrive as chat_type "group"; only im.chat.get reports chat_mode "topic".
+  // Without this, starters key on thread_id (omt_*) and quote replies on root_id (om_*).
   if (ctx.chatType === "group") {
     const { chatMode } = await resolveGroupMetadata({ account, chatId: ctx.chatId, log });
     if (chatMode === "topic") {
