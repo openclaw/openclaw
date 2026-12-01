@@ -3,10 +3,14 @@ import type {
   SessionCatalog,
   SessionCatalogHost,
 } from "../../../packages/gateway-protocol/src/index.ts";
+import { createTestSessionCapability } from "../lib/sessions/session-capability.test-support.ts";
+import { createContext, createGatewayHarness } from "../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
-import { mergeSessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
+import { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 import { refetchExpandedSessionCatalogPages } from "./app-sidebar-session-catalog-state.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
+import { createSessionDataHost } from "./session-data-controller.test-support.ts";
+import { SessionDataOwner } from "./session-data.ts";
 
 function catalog(ids: string[], details: Partial<SessionCatalogHost> = {}): SessionCatalog {
   return {
@@ -45,22 +49,33 @@ it.each([
     if (warningScope === "catalog") {
       last.error = error;
     }
-    const merged = mergeSessionCatalogPage({
-      current: first,
-      page: last,
-      cursors: { "gateway:local": "retry" },
-    });
-    expect.soft(merged.advancedHostIds).toEqual(["gateway:local"]);
+    const client = createTestGatewayClient(async () => ({ catalogs: [last] }));
+    const gateway = createGatewayHarness(client);
+    const sessions = createTestSessionCapability(gateway.gateway);
+    const owner = new SessionDataOwner(
+      createSessionDataHost(createContext(gateway.gateway, sessions)),
+      () => undefined,
+    );
+    owner.sessionCatalogs = [first];
+    applySessionCatalogPage(
+      owner,
+      first.id,
+      { "gateway:local": "retry" },
+      { catalogs: [last] },
+      false,
+    );
+    const hostKey = sessionCatalogHostKey(first.id, "gateway:local");
+    expect.soft(owner.sessionCatalogPageDepths.get(hostKey)).toBe(1);
     const refreshed = await refetchExpandedSessionCatalogPages({
       catalogs: [first],
       previousCatalogs: [catalog(["first", "stale"])],
-      client: createTestGatewayClient(async () => ({ catalogs: [last] })),
+      client,
       agentId: "main",
-      pageDepths: new Map([[sessionCatalogHostKey("anthropic", "gateway:local"), 1]]),
+      pageDepths: new Map([[hostKey, 1]]),
       isCurrent: () => true,
       canRequestPage: () => true,
     });
-    for (const result of [merged.catalog, refreshed[0]]) {
+    for (const result of [owner.sessionCatalogs[0], refreshed[0]]) {
       const host = result?.hosts[0];
       expect(host?.sessions.map((row) => row.threadId)).toEqual(["first", "last"]);
       expect(host?.nextCursor).toBeUndefined();
