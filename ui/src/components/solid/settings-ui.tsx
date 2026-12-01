@@ -1,9 +1,10 @@
-import type { JSX } from "@solidjs/web";
+import { dynamic, type JSX } from "@solidjs/web";
 import { children, For, onSettled, Show } from "solid-js";
 import type { ControlUiSettingId } from "../../../../src/shared/control-ui-settings/index.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import type { ConfigSettingPath } from "../../lib/config-setting-id.ts";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { PluginSettingId } from "../../plugins/plugin-setting-id.ts";
 import { Icon } from "./icon.tsx";
@@ -301,15 +302,22 @@ export function SettingsRow(props: SettingsRowProps & { role?: "alert" | "status
 }
 
 export function SettingsNavRow(
-  props: Omit<SettingsRowProps, "stacked" | "stackedOnNarrow"> & { onClick: () => void },
+  props: Omit<SettingsRowProps, "stacked" | "stackedOnNarrow"> & {
+    href?: string;
+    onClick: () => void;
+  },
 ) {
+  const Row = dynamic(() => (props.href ? "a" : "button"));
   return (
-    <button
-      type="button"
+    <Row
+      type={props.href ? undefined : "button"}
+      href={props.href}
       class="settings-row settings-row--nav"
       id={props.setting}
       data-settings-info={props.info ? "" : undefined}
-      onClick={() => props.onClick()}
+      onClick={(event: MouseEvent) =>
+        props.href ? handleNavigationClick(event, props.onClick) : props.onClick()
+      }
     >
       <SettingsRowText
         id={props.setting && `${props.setting}-title`}
@@ -322,7 +330,7 @@ export function SettingsNavRow(
           <Icon name="chevronRight" />
         </span>
       </div>
-    </button>
+    </Row>
   );
 }
 

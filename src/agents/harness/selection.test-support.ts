@@ -93,7 +93,7 @@ export const privateHarnessParamCases = [
   },
   { field: "__openclawSourceReplyDeliveryRuntime", value: { currentMode: "automatic" } },
   { field: "compactionCountOwner", value: "caller" },
-  { field: "completionCheck", value: { unfinishedPlan: true, checked: false } },
+  { field: "completionCheck", value: { unfinishedPlan: true } },
   { field: "preparedSessionTarget", value: { target: {}, assertCurrent: () => undefined } },
   { field: "bindWatchdogAttempt", value: () => undefined },
   { field: "onMemoryFlushModelProgress", value: () => undefined },

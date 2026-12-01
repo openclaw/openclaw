@@ -133,7 +133,6 @@ local.chatFollowUpMode
 local.chatMessageMaxWidth
 local.chatSendShortcut
 local.chatShowTaskProgress
-local.composerHoldToRecord
 local.customTheme
 local.fontChat
 local.fontUi
@@ -169,6 +168,9 @@ notifications.account.detailLevel
 notifications.account.quietHours
 notifications.account.quietHoursWindow
 notifications.account.timeZone
+notifications.chatApps.categories.*
+notifications.chatApps.detailLevel.*
+notifications.chatApps.enabled.*
 notifications.device.agents
 notifications.device.categories.*
 notifications.device.detailLevel

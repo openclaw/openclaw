@@ -39,7 +39,7 @@ import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-sessi
 import { initializeChatPaneSettings } from "./chat-pane-startup-subscriptions.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
-import { attachChatRealtimeActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
+import { attachChatRealtimePageActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import {
   moveQueuedChatMessage,
@@ -308,13 +308,14 @@ export function createPageState(
   state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
   state.handleChatInputHistoryKey = (input) => handleChatInputHistoryKey(state, input);
   initializeChatPaneSettings(state, page);
-  attachChatRealtimeActions(
+  attachChatRealtimePageActions(
     state,
     () => !chatProviderReviewRow(state)?.providerReview,
     (message, runId) =>
       requestChatSend(state, {
         message,
         runId,
+        useTalkSettings: true,
         expectedLeafEntryId: resolveDisplayedLeafEntryId(state),
       }),
     async () => {
@@ -703,6 +704,19 @@ export function createPageState(
             return;
           }
           value = next;
+          const workspace = state.sessionWorkspaceState;
+          if (
+            key === "sessionsResult" &&
+            workspace?.diffContent &&
+            workspace.sessionKey === state.sessionKey &&
+            state.sessionWorktreeRemoved
+          ) {
+            // A closed Review can miss both removal and restore between renders.
+            if (state.sidebarContent === workspace.diffContent) {
+              state.sidebarContent = null;
+            }
+            delete workspace.diffContent;
+          }
           onChange?.();
         },
       });
@@ -710,6 +724,9 @@ export function createPageState(
   }
   Object.defineProperty(state, "sessionWorkspaceReadDisabledReason", {
     get: () => selectedChatSessionRow(state)?.workspaceReadDisabledReason,
+  });
+  Object.defineProperty(state, "sessionWorktreeRemoved", {
+    get: () => (selectedChatSessionRow(state)?.worktreeState ?? "ready") !== "ready",
   });
   // SAFETY: This literal owns every enumerable key passed to the projection.
   return projectChatFields(state, Object.keys(presentedFields) as (keyof typeof presentedFields)[]);

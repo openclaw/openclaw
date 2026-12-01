@@ -210,6 +210,18 @@ describe("managed worktree cap eviction", () => {
     expect(leases(victim.id)).toEqual([]);
   });
 
+  it("fails a create at the cap after one bounded pass of failing victims", async () => {
+    config.worktreeMaxCount = 9;
+    const victims = await fixtures(Array.from({ length: 9 }, (_, index) => `failing-${index}`));
+    const snapshot = vi
+      .spyOn(snapshotHost, "captureManagedWorktreeSnapshot")
+      .mockRejectedValue(new Error("object hydration failed"));
+    await expect(create("refused")).rejects.toThrow(/cap 9 reached/);
+    // Each refused victim costs a snapshot attempt; a create must not walk the whole fleet.
+    expect(snapshot.mock.calls.length).toBeLessThan(victims.length);
+    expect((await liveIds()).toSorted()).toEqual(victims.map(({ id }) => id).toSorted());
+  });
+
   it("refuses a victim whose activity generation changed after selection", async () => {
     const victim = await createFixture("reused");
     await updateRegistryWorktree(env, victim.id, { lastActiveAt: victim.lastActiveAt + 1 });
@@ -390,12 +402,28 @@ describe("managed worktree cap eviction", () => {
     expect(registry(first.id)).toEqual(original);
   });
 
-  it("ranks shared heads once per repository when creating at the fleet cap", async () => {
+  it("evicts the oldest idle checkout at the cap without waiting for Git ranking", async () => {
     config.worktreeMaxCount = 6;
     const records = await fixtures(Array.from({ length: 6 }, (_, index) => `rank-0${index}`));
     await git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     await requireGit(records.at(-1)!.path, ["checkout", "--detach", "HEAD"]);
-    const created = await create("at-cap");
+    // Ranking thousands of candidates took hours in production while the create held
+    // its project source custody and session lifecycle.
+    const ranking = createDeferred();
+    const execute = gitWorker.runGitWorkerOperation;
+    vi.spyOn(gitWorker, "runGitWorkerOperation").mockImplementation((command, options) => {
+      if (command.type === "worktree.eviction-classify") {
+        ranking.resolve();
+        return new Promise(() => {});
+      }
+      return execute(command, options);
+    });
+    const created = await Promise.race([
+      create("at-cap"),
+      ranking.promise.then(() => {
+        throw new Error("create waited for Git ranking");
+      }),
+    ]);
     const survivors = [...records.slice(1), created];
     const current = await service.listRegistryRecords();
     const active = current.filter((record) => record.removedAt === undefined).map(({ id }) => id);

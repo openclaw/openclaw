@@ -372,11 +372,11 @@ export function abortChatRunById(
   ops: ChatAbortOps,
   params: {
     runId: string;
-    sessionKey: string;
     stopReason?: string;
     diagnosticReason?: ChatAbortDiagnosticReason;
     onAbortPrepared?: () => (() => void) | void;
     onAbortCommitted?: () => void;
+    /** The source the caller selected by chat membership; its own key addresses the abort. */
     expectedEntry?: RpcSourceRef;
     pendingInputEndCause?: "user-stop";
     /** Shutdown can cancel retained cleanup without replacing an already published terminal. */
@@ -387,16 +387,14 @@ export function abortChatRunById(
     assertCurrent?: () => void;
   },
 ): { aborted: boolean } {
-  const { runId, sessionKey, stopReason } = params;
+  const { runId, stopReason } = params;
   params.assertCurrent?.();
   const active = params.expectedEntry ?? getRpcSourceForGateway(runId, ops.resolveGatewayContext);
   if (!active || active.input.protocolRunId !== runId || !isRpcSourceRegistered(active)) {
     return { aborted: false };
   }
   const identity = getRpcSourceIdentity(active);
-  if (identity.sessionKey !== sessionKey) {
-    return { aborted: false };
-  }
+  const { sessionKey } = identity;
   const executionStarted = isRpcSourceExecuting(active);
   const terminal = params.preserveTerminal
     ? undefined
@@ -657,7 +655,6 @@ export function abortChatRunsForProvider(
       }
       return abortChatRunById(ops, {
         runId: target.runId,
-        sessionKey: getRpcSourceIdentity(target.entry).sessionKey,
         expectedEntry: target.entry,
         presentation: target.presentation,
         cancel,

@@ -246,6 +246,10 @@ function prepareStream(
               }
             };
             if (outcome.action === "finalize") {
+              // An explicit plugin finalization also ends the saved plan's follow-up check.
+              if (attempt.completionCheck) {
+                attempt.completionCheck.unfinishedPlan = false;
+              }
               acceptFinalPresentation();
               return;
             }
@@ -287,10 +291,7 @@ function prepareStream(
               acceptFinalPresentation();
               return;
             }
-            const action = completionCheck.next(
-              lastAssistantMessage,
-              event.messages.some((message) => message.role === "toolResult"),
-            );
+            const action = completionCheck.next(lastAssistantMessage);
             if (!action) {
               acceptFinalPresentation();
               return;

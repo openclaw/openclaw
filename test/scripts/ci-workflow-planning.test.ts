@@ -87,11 +87,15 @@ const compilerTempDir = useAutoCleanupTempDirTracker(afterAll).make(
 const runCiManifestFixture = (options: Parameters<typeof runManifestFixture>[0]) =>
   runManifestFixture(options, compilerTempDir);
 
-const volumeFullPlan = (changedPaths: string[], runnerBackend?: "blacksmith") =>
+const volumeFullPlan = (
+  changedPaths: string[],
+  runnerBackend?: "blacksmith",
+  includePrExemptRuntimeTests = false,
+) =>
   createNodeTestShardBundles({
     changedPaths,
     includeReleaseOnlyRuntimeTests: false,
-    includePrExemptRuntimeTests: false,
+    includePrExemptRuntimeTests,
     includeReleaseOnlyPluginShards: false,
     includeReleaseOnlyToolingShards: false,
     includeProofTests: false,
@@ -202,7 +206,7 @@ describe("PostgreSQL conformance selection", () => {
     },
   );
 
-  it("qualifies pg17 daily and pg16/pg18 weekly in four shards each on main", () => {
+  it("qualifies pg17 daily and pg16/pg18/pg19 weekly in four shards each on main", () => {
     const workflow = parse(
       readFileSync(".github/workflows/postgres-conformance-weekly.yml", "utf8"),
     );
@@ -215,15 +219,15 @@ describe("PostgreSQL conformance selection", () => {
     });
     const versions = workflow.on.workflow_dispatch.inputs.versions;
     expect(versions.default).toBe("all");
-    expect(versions.options).toEqual(["all", "pg16", "pg17", "pg18"]);
+    expect(versions.options).toEqual(["all", "pg16", "pg17", "pg18", "pg19"]);
     const job = workflow.jobs["postgres-conformance"];
     expect(job.strategy["max-parallel"]).toBe(4);
     expect(job.strategy["fail-fast"]).toBe(false);
     for (const [eventName, schedule, input, expected] of [
       ["schedule", "17 7 * * *", undefined, ["pg17"]],
-      ["schedule", "43 6 * * 1", undefined, ["pg16", "pg18"]],
-      ["workflow_dispatch", undefined, versions.default, ["pg16", "pg17", "pg18"]],
-      ...["pg16", "pg17", "pg18"].map(
+      ["schedule", "43 6 * * 1", undefined, ["pg16", "pg18", "pg19"]],
+      ["workflow_dispatch", undefined, versions.default, ["pg16", "pg17", "pg18", "pg19"]],
+      ...["pg16", "pg17", "pg18", "pg19"].map(
         (version) => ["workflow_dispatch", undefined, version, [version]] as const,
       ),
     ] as const) {
@@ -267,6 +271,10 @@ describe("PostgreSQL conformance selection", () => {
       [
         "pg18",
         "pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
+      ],
+      [
+        "pg19",
+        "pgvector/pgvector:pg19@sha256:89879f41d564f67b0c1462a491d16fcbc6de39ac10db17e7a4bba2138a5e0ba5",
       ],
     ]) {
       expect(
@@ -2224,6 +2232,7 @@ describe("ci workflow guards", () => {
           "test/scripts/ios-release-e2e.test.ts",
           "test/scripts/ios-release-e2e-diagnostics.test.ts",
           "test/scripts/simslim.test.ts",
+          "test/vitest/helper.mjs",
         ];
         const paths = [
           "scripts/ios-release-e2e.ts",
@@ -3364,6 +3373,21 @@ describe("ci workflow guards", () => {
       return rows;
     }
 
+    const ordinaryEventTargets = [
+      "test/scripts/run-vitest-bounded.test.ts",
+      "test/scripts/run-vitest-state-cleanup.test.ts",
+      "test/scripts/vitest-worker-artifacts.test.ts",
+      "test/scripts/test-projects-empty-native.test.ts",
+      "src/gateway/board-store.test.ts",
+      "src/node-host/node-worker-prepared-workspace.test.ts",
+      "src/infra/sqlite-capabilities.test.ts",
+    ];
+    // These cases share one fixed source inventory; each manifest serializes it.
+    // Keep preparation lazy so filtering for another test does not build the plan.
+    let ordinaryEventPlan:
+      | NonNullable<ReturnType<typeof createSelectedNodeTestShardBundles>>
+      | undefined;
+
     it.each([
       { limit: 1, eventName: "push" as const },
       { limit: 20, eventName: "pull_request" as const },
@@ -3393,15 +3417,6 @@ describe("ci workflow guards", () => {
           placement_runner_backend: "github",
           boat_node_job_limit: String(limit),
         });
-        const targets = [
-          "test/scripts/run-vitest-bounded.test.ts",
-          "test/scripts/run-vitest-state-cleanup.test.ts",
-          "test/scripts/vitest-worker-artifacts.test.ts",
-          "test/scripts/test-projects-empty-native.test.ts",
-          "src/gateway/board-store.test.ts",
-          "src/node-host/node-worker-prepared-workspace.test.ts",
-          "src/infra/sqlite-capabilities.test.ts",
-        ];
         const options = {
           bundledPlanner: true,
           historicalCompatibility: false,
@@ -3413,10 +3428,10 @@ describe("ci workflow guards", () => {
           nodeRunnerBackend: "github" as const,
           runtimeJobs: true,
           bunTestRuntime: true,
-          nodeTestShards: expectDefined(
-            createSelectedNodeTestShardBundles(targets, { runnerBackend: "github" }),
+          nodeTestShards: (ordinaryEventPlan ??= expectDefined(
+            createSelectedNodeTestShardBundles(ordinaryEventTargets, { runnerBackend: "github" }),
             "hosted selected plan",
-          ),
+          )),
           scopeEnv: {
             OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND: expectDefined(
               admitted.outputs.effective_runner_backend,
@@ -5921,7 +5936,7 @@ describe("ci workflow guards", () => {
     ).toBe(35);
     const warmer = readWorkflow(".github/workflows/vitest-cache-warm.yml");
     for (const [job, expected] of [
-      ["dependencies", ["linux-hosted", "macos"]],
+      ["dependencies", ["linux", "linux-hosted", "macos"]],
       ["warm", ["linux-hosted"]],
     ] as const) {
       expect(
@@ -13249,6 +13264,12 @@ describe("ci workflow guards", () => {
   it("keeps the volume-enabled PR manifest within bounds and aligned through warm runtime admission", async () => {
     const databaseConfig = "test/vitest/vitest.gateway-database-workers.config.ts";
     const targets = listNodeTestConfigFiles(databaseConfig)!;
+    const fullInventory = {
+      count: targets.length,
+      digest: createHash("sha256")
+        .update(JSON.stringify([...new Set(targets)].toSorted()))
+        .digest("hex"),
+    };
     const planner = pathToFileURL(path.resolve("scripts/lib/ci-changed-node-test-plan.mts")).href;
     const sourceRoot = process.cwd();
     const normalEnv = {
@@ -13263,7 +13284,9 @@ describe("ci workflow guards", () => {
     };
     const manifest = runCiManifestFixture({
       bundledPlanner: true,
-      nodeTestShards: volumeFullPlan(targets, "blacksmith"),
+      // Every file in this family is an explicit target. Building its denominator
+      // does not need dependency scans for unrelated PR-exempt families.
+      nodeTestShards: volumeFullPlan(targets, "blacksmith", true),
       historicalCompatibility: false,
       eventName: "pull_request",
       changedPaths: targets,
@@ -13327,7 +13350,7 @@ describe("ci workflow guards", () => {
         }
         for (const entry of plan.plan.volume?.entries ?? []) {
           expect(entry.runtime).toBe("node");
-          expect(entry.full).not.toBeNull();
+          expect(entry.full).toMatchObject(fullInventory);
           if (entry.full) {
             const key = JSON.stringify([entry.config, entry.runtime, entry.profile]);
             denominators.set(key, [...(denominators.get(key) ?? []), entry.full.id]);

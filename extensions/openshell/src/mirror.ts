@@ -374,8 +374,15 @@ async function reconcileMirrorPath(params: {
   // Source symlinks and special files never cross the sandbox boundary.
   const sourceDir = sourceStats?.isDirectory() ? params.sourcePath : undefined;
   const sourceFile = sourceStats?.isFile() ? params.sourcePath : undefined;
-  if (!params.replace && !sourceDir && !sourceFile) {
-    return "none";
+  if (!sourceDir && !sourceFile) {
+    if (!params.replace) {
+      return "none";
+    }
+    if (sourceStats && targetStats?.isFile()) {
+      throw new Error(
+        `OpenShell mirror conflict at ${JSON.stringify(params.relativePath)}: kept the host file. The sandbox entry is a ${sourceStats.isSymbolicLink() ? "symlink" : "special file"} and was not copied.`,
+      );
+    }
   }
   const hostDir = params.replace ? targetStats?.isDirectory() && params.targetPath : sourceDir;
   if (hostDir && (await runLimitedFs(isOwnedMirrorStage, hostDir))) {

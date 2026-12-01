@@ -402,7 +402,9 @@ receive reusable device or bootstrap tokens: those tokens are not bound to a
 person and could bypass the role ceiling. Device-token or bootstrap-token
 authentication without a verified user identity is rejected for operator
 Gateway connections and HTTP requests. Reconnect through the trusted proxy or
-another supported verified identity, such as Tailscale. Node connections,
+another supported verified identity, such as Tailscale. A device-token operator
+connection that arrives through Tailscale Serve carries the verified Tailscale
+identity. Node connections,
 shared-secret/password access, and Gateways without named-role enforcement retain
 their existing behavior.
 

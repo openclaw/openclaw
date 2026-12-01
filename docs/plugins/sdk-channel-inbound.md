@@ -162,6 +162,11 @@ Promise or thenable. The host waits for that result for both admission and
 completion, preserving same-key ordering and rejection handling. No removal date
 has been announced for this runtime compatibility path.
 
+When an authorized Stop makes your channel drop the sender's pending batched
+messages (for example with `cancelKey`), set `MsgContext.CommandCancelledQueuedCount`
+on the Stop's context to the number of messages dropped (`onCancel` receives them).
+The Stop reply then reports them as cancelled queued messages. Leave it unset otherwise.
+
 ## Platform-selected history windows
 
 When the platform owns recent history, pass the selected entries as

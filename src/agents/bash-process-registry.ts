@@ -19,8 +19,16 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { notifyListeners } from "../shared/listeners.js";
 import { encodeOwnedBuffer } from "../shared/owned-buffer.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
+import {
+  finishPendingReplay,
+  type PendingStreams,
+  ProcessOutput,
+  renderPendingOutput,
+} from "./bash-process-output.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
+
+export { tail } from "./bash-process-output.js";
 
 const DEFAULT_JOB_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const MIN_JOB_TTL_MS = 60 * 1000; // 1 minute
@@ -28,7 +36,6 @@ const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours
 const DEFAULT_PENDING_OUTPUT_CHARS = 30_000;
 const MAX_FINISHED_SESSION_COUNT = 50;
 const MAX_FINISHED_SESSION_OUTPUT_CHARS = 2_000_000;
-const EMPTY_OUTPUT = { order: 0, text: Buffer.alloc(0) };
 
 function clampTtl(value: number | undefined) {
   return clampWithDefault(value, DEFAULT_JOB_TTL_MS, MIN_JOB_TTL_MS, MAX_JOB_TTL_MS);
@@ -47,103 +54,12 @@ type ProcessStatus = "running" | "completed" | "failed" | "killed";
 /** Removes one queued notify-on-exit event, if it is still pending. */
 type NotifyOnExitRemoval = () => boolean;
 
-type PendingOutputChunk = {
-  order: number;
-  text: Buffer;
-};
+type PollOutput = { output: string; outputDropped: boolean };
 
-// UTF-16 bytes own their storage without round-tripping each append back to a
-// string. A head offset makes eviction independent of the retained log's size.
-class ProcessOutput {
-  private chunks: PendingOutputChunk[] = [];
-  private head = 0;
-  private offset = 0;
-  private finished: string | undefined;
-  length = 0;
-
-  append(chunk: PendingOutputChunk, cap: number, originalLength: number) {
-    // A pre-trimmed chunk replaces the old window even if a surrogate-safe
-    // boundary shortened its retained suffix by one additional code unit.
-    if (originalLength > cap) {
-      this.chunks = [];
-      this.head = 0;
-      this.offset = 0;
-      this.length = 0;
-    }
-    if (chunk.text.length === 0) {
-      return;
-    }
-    this.chunks.push(chunk);
-    this.length += chunk.text.length / 2;
-    let remove = Math.max(0, this.length - cap);
-    while (remove > 0) {
-      // Positive retained length guarantees an entry at the live head.
-      const first = this.chunks[this.head]!.text;
-      const count = Math.min(remove, first.length / 2 - this.offset);
-      const last = first.readUInt16LE((this.offset + count - 1) * 2);
-      this.offset += count;
-      this.length -= count;
-      remove -= count;
-      if (this.offset * 2 === first.length) {
-        this.chunks[this.head++] = EMPTY_OUTPUT;
-        this.offset = 0;
-      }
-      // Also handle a pair split across producer callbacks.
-      if (remove === 0 && this.length > 0 && last >= 0xd800 && last <= 0xdbff) {
-        const next = this.chunks[this.head]!.text.readUInt16LE(this.offset * 2);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          remove = 1;
-        }
-      }
-    }
-    if (this.head > 0 && this.head * 2 >= this.chunks.length) {
-      this.chunks = this.chunks.slice(this.head);
-      this.head = 0;
-    }
-  }
-
-  text(max = this.length): string {
-    if (this.finished !== undefined) {
-      return tail(this.finished, max);
-    }
-    let remaining = Math.min(max + 1, this.length);
-    const parts: Buffer[] = [];
-    for (let index = this.chunks.length - 1; index >= this.head && remaining > 0; index--) {
-      const chunk = this.chunks[index]!.text;
-      const start = Math.max(
-        index === this.head ? this.offset * 2 : 0,
-        chunk.length - remaining * 2,
-      );
-      parts.push(chunk.subarray(start));
-      remaining -= (chunk.length - start) / 2;
-    }
-    // Include the preceding code unit so a tail cut can recognize a surrogate
-    // pair even when its halves arrived in separate callbacks.
-    const text = Buffer.concat(parts.toReversed()).toString("utf16le");
-    return sliceUtf16Safe(text, Math.max(0, text.length - max));
-  }
-
-  freeze() {
-    this.finished = this.text();
-    this.chunks = [];
-    this.head = 0;
-    this.offset = 0;
-  }
-
-  entries(): PendingOutputChunk[] {
-    const entries = this.chunks.slice(this.head);
-    const first = entries[0];
-    if (first && this.offset > 0) {
-      entries[0] = { ...first, text: first.text.subarray(this.offset * 2) };
-    }
-    return entries;
-  }
-}
-
-type PendingPollDelivery = {
-  output: string;
-  outputDropped: boolean;
+type PendingPollDelivery = PollOutput & {
   scope: object;
+  /** Keep stream identity while live; freeze the combined alternative on exit. */
+  recovery?: PendingStreams | PollOutput;
 };
 
 /** One process record from execution through completed retention. */
@@ -201,7 +117,7 @@ export interface ProcessSession {
   pendingMaxOutputChars?: number;
   totalOutputChars: number;
   /** Live chunks become frozen text at completion, releasing the chunk graph. */
-  pendingOutput: { stdout: ProcessOutput; stderr: ProcessOutput } | string;
+  pendingOutput: PendingStreams | string;
   pendingStdoutChars: number;
   pendingStderrChars: number;
   /** Output was dropped from the pending poll buffers since their last drain. */
@@ -429,16 +345,18 @@ export function clearFinishedSessionsForScopes(scopeKeys: Iterable<string>): voi
   scheduleSweeper();
 }
 
+function pendingStreamCap(session: ProcessSession) {
+  return Math.min(
+    session.pendingMaxOutputChars ?? DEFAULT_PENDING_OUTPUT_CHARS,
+    session.maxOutputChars,
+  );
+}
+
 /** Appends process output while enforcing aggregate and pending-output caps. */
 export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr", chunk: string) {
   if (!chunk || typeof session.pendingOutput === "string") {
     return;
   }
-  const streamChars = stream === "stdout" ? session.pendingStdoutChars : session.pendingStderrChars;
-  const pendingCap = Math.min(
-    session.pendingMaxOutputChars ?? DEFAULT_PENDING_OUTPUT_CHARS,
-    session.maxOutputChars,
-  );
   // Own only the retained suffix; producer strings may borrow a large callback.
   const ownedChunk = {
     order: session.totalOutputChars,
@@ -448,9 +366,9 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
     ),
   };
   const pending = session.pendingOutput[stream];
-  pending.append(ownedChunk, pendingCap, chunk.length);
+  pending.append(ownedChunk, pendingStreamCap(session), chunk.length);
   const pendingChars = pending.length;
-  if (pendingChars < streamChars + chunk.length) {
+  if (pending.dropped) {
     session.truncated = true;
     session.pendingOutputDropped = true;
   }
@@ -461,9 +379,8 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
   }
   session.totalOutputChars += chunk.length;
   session.outputFile?.write(chunk);
-  const previousLength = session.output.length;
   session.output.append(ownedChunk, session.maxOutputChars, chunk.length);
-  session.truncated ||= session.output.length < previousLength + chunk.length;
+  session.truncated ||= session.output.dropped;
   wakeSessionPolls(session);
   if (session.backgrounded) {
     queueProcessChange(session);
@@ -473,14 +390,7 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
 /** Drains pending chunks in producer callback order for a process poll. */
 function drainSession(session: ProcessSession) {
   const pending = session.pendingOutput;
-  const output =
-    typeof pending === "string"
-      ? pending
-      : Buffer.concat(
-          [...pending.stdout.entries(), ...pending.stderr.entries()]
-            .toSorted((a, b) => a.order - b.order)
-            .map((chunk) => chunk.text),
-        ).toString("utf16le");
+  const output = typeof pending === "string" ? pending : renderPendingOutput(pending);
   const outputDropped = session.pendingOutputDropped;
   // Draining a terminal record must not reopen it to late producer callbacks.
   session.pendingOutput =
@@ -493,10 +403,14 @@ function drainSession(session: ProcessSession) {
 
 /** Stages one poll result until the agent transcript acknowledges its attachment. */
 export function prepareSessionPoll(session: ProcessSession, scope: object | undefined) {
+  let delivery = session.pendingPollDelivery;
   if (!scope) {
+    // Direct readers drain only fresh bytes, not an outstanding transcript delivery.
+    if (delivery && typeof session.pendingOutput === "string") {
+      delivery.recovery = undefined;
+    }
     return { ...drainSession(session), acknowledge() {} };
   }
-  let delivery = session.pendingPollDelivery;
   if (delivery) {
     // The first retry claims the staged bytes for its turn. Parallel siblings then
     // observe that scope and cannot duplicate the recovery result.
@@ -504,19 +418,31 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
       return { output: "", outputDropped: false, acknowledge() {} };
     }
     delivery.scope = scope;
+    const recovery = delivery.recovery;
+    if (recovery && "output" in recovery) {
+      // Only the retry can claim both windows. A late running receipt still owns just its bytes.
+      delivery.recovery = undefined;
+      drainSession(session);
+      session.truncated ||= recovery.outputDropped;
+      delivery = { ...recovery, scope };
+      session.pendingPollDelivery = delivery;
+    }
   } else {
+    const pending = session.pendingOutput;
     const drained = drainSession(session);
     if (drained.output.length === 0 && !drained.outputDropped) {
       return { ...drained, acknowledge() {} };
     }
-    delivery = { ...drained, scope };
+    delivery = { ...drained, scope, recovery: typeof pending === "string" ? undefined : pending };
     session.pendingPollDelivery = delivery;
   }
+  const receipt = delivery;
   return {
-    output: delivery.output,
-    outputDropped: delivery.outputDropped,
+    output: receipt.output,
+    outputDropped: receipt.outputDropped,
     acknowledge() {
-      if (session.pendingPollDelivery === delivery) {
+      if (session.pendingPollDelivery === receipt) {
+        receipt.recovery = undefined;
         session.pendingPollDelivery = undefined;
       }
     },
@@ -586,6 +512,14 @@ export function markExited(
   session.noOutputTimedOut = noOutputTimedOut;
   // Finalizer diagnostics are already appended. Freeze output before retention
   // accounts for its size, and release the live per-callback chunk objects.
+  const delivery = session.pendingPollDelivery;
+  const staged = delivery?.recovery;
+  if (delivery && staged && "stdout" in staged && typeof session.pendingOutput !== "string") {
+    delivery.recovery =
+      session.pendingStdoutChars || session.pendingStderrChars || session.pendingOutputDropped
+        ? finishPendingReplay(staged, session.pendingOutput, pendingStreamCap(session))
+        : undefined;
+  }
   const pending = drainSession(session);
   session.pendingOutput = pending.output;
   session.pendingOutputDropped = pending.outputDropped;
@@ -756,14 +690,6 @@ function moveToFinished(session: ProcessSession) {
     deleteFinishedSession(oldestSessionId);
   }
   scheduleSweeper();
-}
-
-/** Returns the last `max` characters of text without adding ellipses. */
-export function tail(text: string, max = 2000) {
-  if (text.length <= max) {
-    return text;
-  }
-  return Buffer.from(sliceUtf16Safe(text, text.length - max), "utf16le").toString("utf16le");
 }
 
 /** Lists backgrounded running sessions visible to reconnect/poll callers. */

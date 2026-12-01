@@ -47,6 +47,17 @@ suite.define(() => {
           authMethod: "trusted-proxy",
           authMode: "trusted-proxy",
           deferredMethods: ["connect", "sessions.describe", "sessions.list", "agents.list"],
+          // Keep Talk discovery from changing this session-settings geometry fixture.
+          methodResponses: {
+            "talk.catalog": {
+              modes: [],
+              transports: [],
+              brains: [],
+              speech: { providers: [] },
+              transcription: { providers: [] },
+              realtime: { ready: false, providers: [] },
+            },
+          },
           agentModel: "openai/reasoning-example",
           sessions: [cached],
           historyMessages: [{ role: "assistant", content: text }],

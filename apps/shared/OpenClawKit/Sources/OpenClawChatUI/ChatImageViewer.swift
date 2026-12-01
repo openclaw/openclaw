@@ -589,7 +589,7 @@ final class ChatImageViewerController: UIViewController,
         let item = self.currentItem
         self.chrome.title = item.title
         self.chrome.position = ChatImageViewerItem.positionText(index: self.currentIndex, count: self.items.count)
-        self.chrome.shareImage = self.currentPage?.image
+        self.chrome.shareImage = self.currentPage?.shareImage
         self.chrome.shareName = item.title ?? item.label
         self.updateStrip()
         if #available(iOS 26, *), let scroll = self.currentPage?.scrollView {
@@ -729,6 +729,7 @@ final class ChatImageViewerPageController: UIViewController {
     private let load: ChatImageViewerController.Load
     private weak var host: ChatImageViewerController?
     private(set) var image: UIImage?
+    private(set) var shareImage: UIImage?
     fileprivate(set) var scrollView: ChatZoomableImageScrollView?
     private var loadTask: Task<Void, Never>?
 
@@ -748,6 +749,7 @@ final class ChatImageViewerPageController: UIViewController {
         self.load = load
         self.host = host
         self.image = thumbnail
+        self.shareImage = host.usesReducedThumbnails ? nil : thumbnail
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -820,7 +822,7 @@ final class ChatImageViewerPageController: UIViewController {
     }
 
     private func loadFullImageIfNeeded() {
-        if let image = self.image, self.item.pixelSize != nil || self.host?.usesReducedThumbnails != true,
+        if let image = self.shareImage,
            ChatImageViewerItem.thumbnailIsFullResolution(
                thumbnailPixelSize: CGSize(
                    width: image.size.width * image.scale,
@@ -853,6 +855,7 @@ final class ChatImageViewerPageController: UIViewController {
     private func show(_ decoded: UIImage) {
         let hadImage = self.image != nil
         self.image = decoded
+        self.shareImage = decoded
         if let scrollView {
             scrollView.setImage(decoded)
             if !hadImage, !UIAccessibility.isReduceMotionEnabled {

@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { readStandaloneInstaller } from "../../scripts/lib/standalone-installers.mjs";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
@@ -989,6 +990,10 @@ esac
     ["prefix", "resident-pinned-elsewhere"],
     ["prefix", "resident-foreign-release"],
     ["prefix", "resident-to-resident"],
+    ["prefix", "resident-git"],
+    ["prefix-other", "resident-git"],
+    ["prefix", "resident-git-other-checkout"],
+    ["prefix", "resident-git-kept-release"],
     ["prefix-other", "npm"],
     ["prefix", "unknown"],
     ["prefix", "git"],
@@ -1002,10 +1007,16 @@ esac
     const repo = join(home, "repo");
     mkdirSync(repo);
     const resident = layout.startsWith("resident");
+    const residentGit = layout.startsWith("resident-git");
+    const keptRelease = layout === "resident-git-kept-release";
     const runtimePrefix =
-      layout === "resident-pinned-elsewhere" ? "prefix-other" : resident ? "prefix" : servicePrefix;
+      layout === "resident-pinned-elsewhere"
+        ? "prefix-other"
+        : resident && !residentGit
+          ? "prefix"
+          : servicePrefix;
     const runtime = join(runtimePrefix, "tools/node-v22.23.1");
-    const gitCheckout = layout.startsWith("git");
+    const gitCheckout = layout.startsWith("git") || residentGit;
     const runner =
       layout === "git-missing-node"
         ? join(home, runtime, "bin/node")
@@ -1021,7 +1032,7 @@ esac
     let serviceEntry = join(pkg, "dist/index.js");
     let entrypoint = serviceEntry;
     if (resident) {
-      const stateDir = layout === "resident-custom" ? "separate-state" : "prefix";
+      const stateDir = layout === "resident-custom" || residentGit ? "separate-state" : "prefix";
       const state = join(home, stateDir, "git-install");
       const slot = join(state, "openclaw");
       const target = "releases/selected/openclaw";
@@ -1034,10 +1045,17 @@ esac
       symlinkSync(pkg, slot);
       serviceEntry = join(state, "openclaw-launcher.mjs");
       entrypoint = join(slot, "dist/index.js");
-      const previous =
+      let previous =
         layout === "resident-to-resident"
           ? join(state, "releases/previous/openclaw")
           : join(home, servicePrefix, "tools/node-v22.23.1/lib/node_modules/openclaw");
+      if (keptRelease) {
+        previous = join(state, "releases/previous/openclaw");
+        symlinkSync(previous, join(home, "selected-git-dir"));
+      } else if (residentGit) {
+        previous = layout === "resident-git-other-checkout" ? join(home, "other-checkout") : repo;
+        serviceEntry = join(previous, "dist/index.js");
+      }
       mkdirSync(previous, { recursive: true });
       f.write(
         join(stateDir, "git-install/releases/.trial"),
@@ -1078,7 +1096,7 @@ esac
       `,
     );
     const result = f.run(
-      'PREFIX="$ROOT/prefix"; GIT_DIR="$ROOT/repo"; refresh_gateway_service_if_loaded',
+      `PREFIX="$ROOT/prefix"; GIT_DIR="$ROOT/${keptRelease ? "selected-git-dir" : "repo"}"; refresh_gateway_service_if_loaded`,
     );
     expect(result.status).toBe(0);
     const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
@@ -1086,7 +1104,9 @@ esac
       servicePrefix !== "prefix" ||
       layout === "unknown" ||
       layout === "resident-foreign-release" ||
-      layout === "resident-to-resident"
+      layout === "resident-to-resident" ||
+      layout === "resident-git-other-checkout" ||
+      keptRelease
     ) {
       expect(calls).toEqual(["gateway status --json"]);
       return;
@@ -1475,6 +1495,75 @@ esac
     `);
     expect(result.status, result.stdout + result.stderr).toBe(1);
     expect(result.stdout).toBe("");
+  });
+
+  it("keeps the same-version CLI runnable through failed Node repairs and a clean retry", () => {
+    const f = makeFixture("same-version-repair");
+    const runtime = "prefix/tools/node-v24.22.1";
+    const runNode = 'if [[ "$1" == -v ]]; then echo v24.22.1; else exec "$FIXTURE_NODE" "$@"; fi';
+    const activeNode = f.shell(`${runtime}/bin/node`, runNode);
+    const original = readFileSync(activeNode, "utf8");
+    symlinkSync("missing-npm", join(f.root, runtime, "bin/npm"));
+    symlinkSync("node-v24.22.1", join(f.root, "prefix/tools/node"));
+    f.write(`${runtime}/lib/node_modules/openclaw/dist/entry.js`, 'console.log("installed-cli");');
+    const cli = f.run(`
+      publish_executable_wrapper "$ROOT/prefix/bin/openclaw" "$ROOT/prefix/tools/node/bin/node" \
+        "$ROOT/${runtime}/lib/node_modules/openclaw/dist/entry.js"
+    `);
+    expect(cli.status, cli.stderr).toBe(0);
+    const expectCli = () => {
+      const result = f.run('"$ROOT/prefix/bin/openclaw" --version');
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe("installed-cli\n");
+    };
+    expectCli();
+
+    const candidate = f.shell("payload/bin/node", `# candidate node\n${runNode}`);
+    const npmPackage = "payload/lib/node_modules/npm";
+    f.shell(
+      `${npmPackage}/bin/npm-cli.js`,
+      'if (process.argv[2] === "--version") console.log("11.19.1"); else require("../lib/install.cjs");',
+      "/usr/bin/env node",
+    );
+    symlinkSync("../lib/node_modules/npm/bin/npm-cli.js", join(f.root, "payload/bin/npm"));
+    const repair = (truncate = false) => {
+      const tar = spawnSync("tar", ["-cf", "-", "-C", f.root, "payload"]);
+      expect(tar.status, tar.stderr.toString()).toBe(0);
+      // Keep the gzip stream and checksum valid, but end the tar inside bin/node.
+      const offset = tar.stdout.indexOf(readFileSync(candidate));
+      expect(offset).toBeGreaterThan(0);
+      const archive = gzipSync(truncate ? tar.stdout.subarray(0, offset + 5) : tar.stdout);
+      writeFileSync(join(f.root, "node.tgz"), archive);
+      return f.run(
+        `
+        is_musl_linux() { return 1; }
+        download_file() {
+          case "$1" in
+            */SHASUMS256.txt) printf '%s  node-v24.22.1-%s-%s.tar.gz\\n' "$DIGEST" "$(os_detect)" "$(arch_detect)" > "$2" ;;
+            *) cp "$ROOT/node.tgz" "$2" ;;
+          esac
+        }
+        main --node-only --node-version 24.22.1 --prefix "$ROOT/prefix"
+      `,
+        { DIGEST: createHash("sha256").update(archive).digest("hex") },
+      );
+    };
+    for (const truncated of [true, false]) {
+      // The intact archive can report an npm version but cannot load the install command.
+      const failed = repair(truncated);
+      expect(failed.status, failed.stdout + failed.stderr).not.toBe(0);
+      expect(readFileSync(activeNode, "utf8")).toBe(original);
+      expectCli();
+    }
+    f.write(`${npmPackage}/lib/install.cjs`, 'console.log("install-ready");');
+    const retried = repair();
+    expect(retried.status, retried.stdout + retried.stderr).toBe(0);
+    const npm = f.run(
+      'bin="$ROOT/prefix/tools/node/bin"; PATH="$bin:$PATH" "$bin/npm" install --offline',
+    );
+    expect(npm.status, npm.stderr).toBe(0);
+    expect(npm.stdout).toBe("install-ready\n");
+    expectCli();
   });
 
   it("preserves the active runtime until a downloaded replacement starts, then permits retry", () => {

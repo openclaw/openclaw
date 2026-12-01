@@ -146,19 +146,45 @@ describe("Slack action adapter", () => {
     expect(elementAt(actions[0]!, 0).value).toBe("approve");
   });
 
-  it.each([
-    { name: "ASCII", message: `${"x".repeat(4_000)}TAIL` },
-    { name: "multibyte", message: `${"😀".repeat(1_000)}TAIL` },
-    { name: "expanded Slack markdown", message: `${"&".repeat(801)}TAIL` },
-    {
-      name: "padded Markdown table",
-      message: paddedMarkdownTable,
+  it.each(
+    [
+      { atom: "x", rendered: "x", bytes: 1 },
+      { atom: "é", rendered: "é", bytes: 2 },
+      { atom: "😀", rendered: "😀", bytes: 4 },
+      { atom: "&", rendered: "&amp;", bytes: 5 },
+      { atom: "<", rendered: "&lt;", bytes: 4 },
+      { atom: ">", rendered: "&gt;", bytes: 4 },
+    ].flatMap(({ atom, rendered, bytes }) =>
+      [3_999, 4_000, 4_001].map((size) => ({ atom, rendered, bytes, size })),
+    ),
+  )(
+    "preserves or rejects complete $atom edits at $size rendered bytes",
+    async ({ atom, rendered, bytes, size }) => {
+      const count = Math.floor((size - 2) / bytes);
+      const padding = "x".repeat(size - 2 - count * bytes);
+      // Sentinels keep the repeated symbols out of Markdown block syntax.
+      const message = `A${atom.repeat(count)}${padding}Z`;
+      const expected = `A${rendered.repeat(count)}${padding}Z`;
+      if (size > 4_000) {
+        await expect(edit({ message })).rejects.toThrow(
+          "Slack edit exceeds the 4000-byte edit limit. Send a new message instead.",
+        );
+        expect(invoke).not.toHaveBeenCalled();
+        return;
+      }
+
+      await edit({ message });
+
+      expect(invoke).toHaveBeenCalledOnce();
+      expect(firstAction(invoke)).toMatchObject({ action: "editMessage", content: expected });
+      expect(firstInvokeCall(invoke)[2]).toMatchObject({ preparedEditText: expected });
     },
-  ])("rejects oversized $name text-only edits before sending", async ({ message }) => {
-    await expect(edit({ message })).rejects.toThrow(
+  );
+
+  it("rejects oversized padded Markdown table edits before sending", async () => {
+    await expect(edit({ message: paddedMarkdownTable })).rejects.toThrow(
       "Slack edit exceeds the 4000-byte edit limit. Send a new message instead.",
     );
-
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -188,14 +214,6 @@ describe("Slack action adapter", () => {
       });
     },
   );
-
-  it("accepts a text-only edit at Slack's exact byte limit", async () => {
-    const message = "x".repeat(4_000);
-
-    await edit({ message });
-
-    expect(firstAction(invoke)).toMatchObject({ action: "editMessage", content: message });
-  });
 
   it("keeps oversized notification fallback for visibly rendered block edits", async () => {
     const message = "x".repeat(4_001);

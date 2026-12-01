@@ -14,6 +14,7 @@ import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts
 import { chatThreadDistanceFromBottom, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { defineQuestionFooterTests } from "./question-footer.test-support.ts";
+import { defineQuestionMarkdownTests } from "./question-markdown.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Gateway question flow",
@@ -113,6 +114,7 @@ async function openQuestionPage(
   viewport = { height: 900, width: 1440 },
   hasTouch = false,
   extraSessions: GatewaySessionRow[] = [],
+  assistantMessage?: string,
 ) {
   const page = await newPage(viewport, hasTouch);
   const gateway = await installMockGateway(page, {
@@ -127,7 +129,16 @@ async function openQuestionPage(
       "sessions.patch",
       SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
     ],
-    historyMessages: historyMessages(),
+    historyMessages:
+      assistantMessage === undefined
+        ? historyMessages()
+        : [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: assistantMessage }],
+              timestamp: 1_750_000_011_000,
+            },
+          ],
     methodResponses: {
       "question.list": { questions: [] },
       [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
@@ -248,6 +259,14 @@ suite.define(() => {
   afterEach(async () => {
     await context?.close().catch(() => {});
     context = undefined;
+  });
+
+  defineQuestionMarkdownTests({
+    suite,
+    openQuestionPage: (message) =>
+      openQuestionPage({ width: 1440, height: 1100 }, false, [], message),
+    questionRecord,
+    expectQuestionAttention,
   });
 
   it.each(["own", "child"] as const)(
