@@ -32,6 +32,7 @@ public struct OpenClawChatView: View {
     @State private var listHistory = ChatAssistantListCell.History()
     @State private var readerHistorySnapshot: ChatReaderHistorySnapshot?
     @State private var olderHistory = ChatOlderHistoryReader()
+    @State private var endPull = ChatEndPullTracker()
     #endif
     @State private var isKeyboardVisible = false
     @State private var hoveredMessageID: UUID?
@@ -517,6 +518,10 @@ extension OpenClawChatView {
                 .chatBehaviorProbeScroll()
                 #if os(iOS)
                 .modifier(ChatTranscriptTimeReveal(margin: self.columnLayout.margin))
+                // Off while typing: the keyboard owns that edge, and a pull there should not leave the draft.
+                .modifier(ChatEndPullTracking(
+                    tracker: self.endPull,
+                    isEnabled: !self.isKeyboardVisible && !self.viewModel.isLoading && !self.interactionsDisabled))
                 #endif
 
             if self.viewModel.isLoading, self.composerChrome == .full {
@@ -531,6 +536,10 @@ extension OpenClawChatView {
             }
 
             self.messageListOverlay(hasVisibleContent: hasVisibleContent)
+
+            #if os(iOS)
+            ChatEndPullIndicator(tracker: self.endPull)
+            #endif
 
             ChatJumpToLatestSlot(
                 scroll: self.scroll,
