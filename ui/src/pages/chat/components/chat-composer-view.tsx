@@ -2,17 +2,18 @@ import { dynamic } from "@solidjs/web";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { createFooterControlRef } from "../../../app/shell-layout-traits-solid.tsx";
 import { McpAppCatalog } from "../../../components/mcp-app-catalog.tsx";
-import { McpAppResources } from "../../../components/mcp-app-resources.tsx";
 import { createMemberWelcomeSlot } from "../../../components/openclaw-id/member-welcome-slot.tsx";
 import { createBackgroundLayoutRef } from "../../../components/session-background-layout-context.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-strip.tsx";
+import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
+import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
 import "../../../styles/chat/composer-surface.css";
 import "../../../styles/chat/composer-mobile.css";
-import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { uploadsEnabled } from "../../../lib/uploads.ts";
 import type {
   BindComposerActionMenu,
   ComposerMenuAction,
@@ -99,6 +100,15 @@ export function renderChatComposerView(
     setReadPluginActions(() => read);
     return () => setReadPluginActions(undefined);
   };
+  const [threadCatalog, setThreadCatalog] = createSignal<ReturnType<typeof createMcpAppCatalog>>();
+  const resourceCatalog = createMemo(() => {
+    const catalog = threadCatalog();
+    return uploadsEnabled(props.uploadConfig) &&
+      catalog?.available() &&
+      catalog.snapshot().servers.some((server) => server.mentionTool)
+      ? catalog
+      : undefined;
+  });
   const [capabilityOpen, setCapabilityOpen] = createSignal(false);
   const capabilityAvailable = createMemo(() => Boolean(props.capabilityMenu));
   const [capabilityView, setCapabilityView] = createSignal<ChatComposerPlusMenuView>(
@@ -431,14 +441,18 @@ export function renderChatComposerView(
             <div class="agent-chat__composer-lede">
               <regions.ComposerInviteAccess composer={props} context={context()} />
               {props.sessionAdmitted === false ? undefined : (
-                <>
-                  <McpAppCatalog
-                    surface="thread"
-                    sessionKey={props.sessionKey}
-                    agentId={props.currentAgentId}
-                  />
-                  <McpAppResources sessionKey={props.sessionKey} agentId={props.currentAgentId} />
-                </>
+                <McpAppCatalog
+                  surface="thread"
+                  sessionKey={props.sessionKey}
+                  agentId={props.currentAgentId}
+                  bindResourceCatalog={(catalog) => {
+                    // A direct app workspace already owns its resource entrypoint.
+                    if (!shell?.closest(".mcp-app-workspace")) {
+                      setThreadCatalog(catalog);
+                    }
+                    return () => setThreadCatalog(undefined);
+                  }}
+                />
               )}
               <Show when={context().goalComposer.active}>
                 <ChatLazyBoundary>
@@ -587,6 +601,7 @@ export function renderChatComposerView(
                     attachments: props,
                     pluginActions: readPluginActions()?.(),
                     inputHandle,
+                    resourceCatalog: resourceCatalog(),
                     capabilityMenu: props.capabilityMenu,
                     disabled: !context().canCompose || props.suggestionComposer === true,
                     open: capabilityOpen(),

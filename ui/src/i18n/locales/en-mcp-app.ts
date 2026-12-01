@@ -21,8 +21,9 @@ const enMcpApp = {
     resources: "App resources",
     resourceSearch: "Search app resources",
     resourceQuery: "Search resources…",
-    resourceDescription:
-      "Attach a resource reference from an app. This does not mention or notify a person.",
+    chooseApp: "Choose an app",
+    attachmentFailed: "Couldn’t add this resource to your draft.",
+    resourceSearchFailed: "Couldn’t search this app.",
     noResources: "No resources match your search.",
     contextTitle: "App context",
     removeContext: "Remove {title}",
