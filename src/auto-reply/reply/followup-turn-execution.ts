@@ -212,6 +212,8 @@ export async function executeFollowupTurn(params: {
     signalToolStart: () => enqueueProgress(baseTypingSignals.signalToolStart),
     signalExecutionActivity: () =>
       enqueueProgress(() =>
+        // Each queued follow-up gets a fresh controller (followup-runner createFollowupTyping),
+        // so "active" here means this run's own visible text started typing.
         quietUntilText && !defaults.typing.isActive() ? undefined : signalExecutionActivity(),
       ),
   };

@@ -113,21 +113,29 @@ describe("executeFollowupTurn", () => {
         sourceTool: "session_goal_continue",
         expiredSkillAuthoringMessage: "Automatic continuation",
       });
-      const typing = createMockTypingController();
+      let active = false;
+      const typing = createMockTypingController({
+        startTypingOnText: vi.fn(async () => {
+          active = true;
+        }),
+        isActive: vi.fn(() => active),
+      });
       mockExecution(async (params) => {
         await params.typingSignals.signalRunStart();
         await params.typingSignals.signalExecutionActivity?.();
         await params.typingSignals.signalToolStart();
         if (speaking) {
           await params.typingSignals.signalTextDelta("Visible reply");
+          // After visible text, execution activity keeps typing alive.
+          await params.typingSignals.signalExecutionActivity?.();
         }
       });
       const result = await executeTestTurn({ turn, defaults: { typing, typingMode } });
       await result.progress.drain();
       expect(typing.startTypingLoop).not.toHaveBeenCalled();
-      expect(typing.startTypingOnText).toHaveBeenCalledTimes(
-        speaking && typingMode !== "never" ? 1 : 0,
-      );
+      const typed = speaking && typingMode !== "never";
+      expect(typing.startTypingOnText).toHaveBeenCalledTimes(typed ? 1 : 0);
+      expect(typing.refreshTypingTtl).toHaveBeenCalledTimes(typed ? 1 : 0);
     },
   );
 

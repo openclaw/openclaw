@@ -16,7 +16,7 @@ When `agents.defaults.typingMode` is **unset**:
 - **Group chats without a mention**: typing starts when the admitted run has user-visible activity, such as harness execution activity or message text.
 - **Message-tool-only replies**: typing starts immediately, even in a group chat without a mention, so members can see the agent working when no automatic final reply is posted. This takes precedence over the group rules above; an explicit `typingMode` still wins over it.
 - **Session events**: background events suppress typing while their ordinary session turn runs.
-- **Automatic transcript follow-ups**, including Goal continuations: typing waits for visible reply text, even with `instant` or `thinking` configured. Tool and execution activity keep typing alive after that text but do not start it. `never` remains disabled.
+- **Automatic transcript follow-ups**, including Goal continuations: typing waits for visible reply text, even with `instant` or `thinking` configured, and this overrides the message-tool-only rule above. Tool and execution activity keep typing alive after that text but do not start it. `never` remains disabled.
 
 ## Modes
 
