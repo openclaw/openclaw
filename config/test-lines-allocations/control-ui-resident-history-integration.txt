@@ -14,4 +14,7 @@
 # Add 151 net LF for final-source eviction, inclusive recovery/search, automatic
 # fill suppression, scoped capacity errors, and snapshot restoration; shared
 # fixture reuse removes duplicate setup: 7281 + 151 = 7432.
-7432
+# Add 118 LF for native packaged-UI preparation parity, revision-local workspace
+# and environment isolation, and preparation failure/cleanup regressions:
+# 7432 + 118 = 7550.
+7550
