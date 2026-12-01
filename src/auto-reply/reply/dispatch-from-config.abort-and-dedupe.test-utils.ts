@@ -482,7 +482,7 @@ describe("dispatchReplyFromConfig", () => {
       cfg: emptyConfig,
       dispatcher,
       replyResolver,
-      formatAbortReplyTextResolver: (_stopped, rejectionReason) =>
+      formatAbortReplyTextResolver: ({ rejectionReason }) =>
         rejectionReason === "finalizing" ? "already finalizing" : "aborted",
     });
 
