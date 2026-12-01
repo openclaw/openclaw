@@ -76,7 +76,10 @@ vi.mock("../process/exec.js", async (original) => {
   const actual = await original<typeof import("../process/exec.js")>();
   return {
     ...actual,
-    runCommandBuffered: native.property,
+    runCommandBuffered: (...args: Parameters<typeof actual.runCommandBuffered>) =>
+      args[0][0] === "/usr/bin/busctl"
+        ? native.property(...args)
+        : actual.runCommandBuffered(...args),
     runCommandWithTimeout: (...args: Parameters<typeof actual.runCommandWithTimeout>) =>
       args[0][0] === "/usr/sbin/runuser"
         ? native.probe(...args)
