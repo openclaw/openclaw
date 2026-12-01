@@ -237,3 +237,21 @@ describe("Google AI Ultra plan routes", () => {
     ]);
   });
 });
+
+describe("Google Fast mode", () => {
+  it("is not offered on the Google AI Ultra plan, which ignores the service tier", async () => {
+    const { resolveGoogleFastModeSupport } = await import("./provider-policy.js");
+    const request = {
+      provider: "google",
+      modelId: "gemini-4-hydrogen",
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      requestCapabilities: {
+        endpointClass: "google-generative-ai",
+        allowsAnthropicServiceTier: false,
+      },
+    };
+    expect(resolveGoogleFastModeSupport({ ...request, authMode: "api_key" })).toBe(true);
+    expect(resolveGoogleFastModeSupport({ ...request, authMode: "oauth" })).toBe(false);
+  });
+});

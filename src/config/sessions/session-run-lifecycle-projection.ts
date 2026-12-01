@@ -51,6 +51,7 @@ export type SessionLifecyclePatchEffects = {
     errorKind?: "state_contention";
     suppressErrorNotice?: boolean;
     notice?: string;
+    summaryAsTitle?: true;
     desktopNotice?: string;
     /** The run's provider error observation; the failure recorder bounds what it keeps. */
     errorObservation?: unknown;
@@ -505,6 +506,7 @@ export function projectSessionLifecyclePatch(
       ...(typeof params.event.data?.errorNotice === "string"
         ? { notice: params.event.data.errorNotice }
         : {}),
+      ...(params.event.data?.summaryAsTitle === true ? { summaryAsTitle: true } : {}),
       ...(typeof params.event.data?.desktopErrorNotice === "string"
         ? { desktopNotice: params.event.data.desktopErrorNotice }
         : {}),
