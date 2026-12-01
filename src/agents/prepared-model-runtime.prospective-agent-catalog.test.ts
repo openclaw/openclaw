@@ -3,6 +3,7 @@
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { describe, expect, it } from "vitest";
 import { applyAgentConfig } from "../commands/agents.config.js";
+import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSystemAgentConfiguredRouteFromConfig } from "../system-agent/inference-route.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
@@ -179,7 +180,7 @@ describe("prospective agent creation inherits published subscription catalog", (
       entries: [subscriptionEntry],
       routeVariants: [subscriptionEntry],
     });
-    const config: OpenClawConfig = {
+    const config: OpenClawConfigWithLegacyRoster = {
       agents: {
         defaults: { model: "openai/gpt-6.1-terra" },
         entries: { main: { default: true }, helper: {} },
