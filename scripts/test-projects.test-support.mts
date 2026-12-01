@@ -1740,7 +1740,11 @@ function resolveExactSourceDirectoryTestTargets(targetArg: string, cwd: string) 
   if (!isExactSourceDirectoryTarget(relative)) {
     return null;
   }
-  if (isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) {
+  if (
+    isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd) ||
+    isPathAtOrUnder(relative, "src/gateway")
+  ) {
+    // Gateway's aggregate includes its isolated light project as well.
     return [targetArg];
   }
   const prefix = `${relative}/`;
@@ -5661,7 +5665,8 @@ export function buildVitestRunPlans(
     // A requested Gateway aggregate already owns its child tests. Watch also
     // keeps that aggregate; mixed E2E selections retain their serial build owner.
     const kind =
-      (targetKind === "gatewayDatabaseWorkers" ||
+      ((targetKind === "unitFastIsolated" && isPathAtOrUnder(relative, "src/gateway")) ||
+        targetKind === "gatewayDatabaseWorkers" ||
         (targetKind === "gatewayServer" && !isVitestConfigFileTarget(relative))) &&
       (watchMode || hasGatewayAggregateTarget)
         ? "gateway"
@@ -5777,7 +5782,14 @@ export function buildVitestRunPlans(
     ...impliedExtensionWorkerTargets,
   ];
   const previousWatchKinds = watchMode
-    ? new Set(classifiedTargets.map(({ targetArg }) => classifyTarget(targetArg, cwd, true)))
+    ? new Set(
+        classifiedTargets.map(({ targetArg, relative }) => {
+          const kind = classifyTarget(targetArg, cwd, true);
+          return kind === "unitFastIsolated" && isPathAtOrUnder(relative, "src/gateway")
+            ? "gateway"
+            : kind;
+        }),
+      )
     : new Set<string>();
   if (watchMode && (groupedTargets.size > 1 || previousWatchKinds.size > 1)) {
     if (impliedWatchWorkerTargets.length > 0 && previousWatchKinds.size === 1) {
