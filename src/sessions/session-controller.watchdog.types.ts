@@ -15,8 +15,9 @@ export type DiagnosticToolAwaiting =
     }>
   | Readonly<{
       kind: "exec";
-      phase: "preparing" | "running";
+      phase: "preparing" | "running" | "settling";
       deadlineSource: "default" | "explicit" | "none";
+      sessionId?: string;
     }>;
 
 export type SessionWatchdogWait = {

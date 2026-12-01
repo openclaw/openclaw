@@ -593,11 +593,12 @@ describe("requester yield ownership", () => {
   );
 
   it.each([
-    { deadlineAtMs: Date.now() + 60_000, expected: "yielded" },
-    { deadlineAtMs: undefined, expected: "error" },
+    { deadlineAtMs: Date.now() + 60_000, requiredSubagentHandoff: undefined, expected: "yielded" },
+    { deadlineAtMs: undefined, requiredSubagentHandoff: undefined, expected: "error" },
+    { deadlineAtMs: undefined, requiredSubagentHandoff: true as const, expected: "yielded" },
   ])(
-    "awaits a wake-armed command of its chat, bounded by its deadline ($expected)",
-    async ({ deadlineAtMs, expected }) => {
+    "awaits a wake-armed command with a deadline or required handoff ($expected)",
+    async ({ deadlineAtMs, requiredSubagentHandoff, expected }) => {
       const sessionKey = "agent:main:subagent:watcher";
       await seedNativeChild({ runId: "run-watcher", childSessionKey: sessionKey });
       // No run owns the command: an earlier run on this chat may have started it.
@@ -607,6 +608,7 @@ describe("requester yield ownership", () => {
         notifyOnExitEmptySuccess: true,
         notifySessionTarget: {} as NonNullable<ProcessSession["notifySessionTarget"]>,
         exitWakeAfterYield: true as const,
+        requiredSubagentHandoff,
         processActivity: { deadlineAtMs, resultSettled: false, lastOutputAtMs: Date.now() },
       });
       const onYield = vi.fn();

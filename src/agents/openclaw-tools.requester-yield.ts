@@ -86,7 +86,7 @@ export function createRequesterYieldCallback(params: {
     const runtimeClaim = participationCeiling
       ? false
       : ((await params.claimYieldCompletion?.()) ?? false);
-    // The chat's wake-armed commands resume it on exit, bounded by their deadlines.
+    // The chat's wake-armed commands resume it on exit.
     const runtimeClaimed =
       runtimeClaim === true ||
       (!participationCeiling && listYieldAwaitableExecs(requesterChat).length > 0);

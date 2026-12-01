@@ -85,7 +85,7 @@ Return a running process handle after this delay (ms), at most 120000; larger va
 </ParamField>
 
 <ParamField path="awaitResults" type="boolean" default="false">
-Keep the tool call open until the command exits and its terminal result is collected. Use this for bounded tests and builds whose result is needed before continuing, including headless coding runs, instead of a short `yieldMs` followed by polling. It takes precedence over `yieldMs`; Stop and process deadlines still apply. Cannot be combined with `background: true` or `durable: true`.
+Wait for output from a bounded test or build instead of polling. If the command is still running after two minutes and supports background continuation, exec returns its process handle. Follow the guidance in the result to collect the output or let the session wake on exit. When background continuation is unavailable, exec keeps waiting for the result. A one-shot run only hands off the command if an exit wake can resume that run. This option takes precedence over `yieldMs`. Stop and process deadlines still apply. Cannot be combined with `background: true` or `durable: true`.
 
 In [Code Mode](/tools/code-mode/tool-surface#required-results), set `awaitResults: true` on the outer cell to collect ordinary nested shell commands without model polling. Explicit `background: true` commands remain detached.
 </ParamField>

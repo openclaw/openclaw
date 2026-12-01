@@ -115,8 +115,8 @@ export function listChatRunningSessions(chat: ExecChat): ProcessSession[] {
 }
 
 /**
- * Wake-armed running commands of this chat; each one's deadline bounds a yield on it. The chat
- * owns its commands, so a later run awaits commands an earlier run started.
+ * Wake-armed running commands of this chat. The chat owns its commands, so a
+ * later run can await commands an earlier run started.
  */
 export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSession[] {
   if (!chat?.sessionKey) {
