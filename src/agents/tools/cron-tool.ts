@@ -60,6 +60,10 @@ import {
   resolveCronCreatorExecToolTarget,
 } from "./cron-tool-creator-cap.js";
 import { buildCronToolDescription } from "./cron-tool-description.js";
+import {
+  resolveCronRunExecutionTimeoutMs,
+  resolveCronRunWaitTimeoutMs,
+} from "./cron-tool-execution-timeout.js";
 import { createCronToolGatewayCaller, isOlderGatewayRejectingParam } from "./cron-tool-gateway.js";
 import { CronToolOutputSchema } from "./cron-tool-output-schema.js";
 import { formatCronTerminalPresentation } from "./cron-tool-presentation.js";
@@ -103,7 +107,6 @@ function requireCronJobIdParam(params: Record<string, unknown>): string {
   return id;
 }
 
-const CRON_RUN_MAX_WAIT_MS = 10 * 60_000;
 const CRON_RUN_ENQUEUE_TIMEOUT_MS = 60_000;
 
 const CRON_SELF_REMOVE_SCOPE_ERROR = "Automations tool is restricted to the current automation.";
@@ -175,6 +178,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       management: !callerScoped,
     }),
     prepareArguments: prepareCronToolArguments,
+    getExecutionTimeoutMs: resolveCronRunExecutionTimeoutMs,
     execute: async (_toolCallId, args, operationSignal) => {
       operationSignal?.throwIfAborted();
       assertCurrentRun?.();
@@ -635,10 +639,9 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               const id = requireCronJobIdParam(params);
               const runMode =
                 params.runMode === "due" || params.runMode === "force" ? params.runMode : "due";
-              const waitTimeoutMs = Math.min(
-                parsedGatewayOpts.timeoutMs ?? 60_000,
-                CRON_RUN_MAX_WAIT_MS,
-              );
+              // The Gateway holds the request until the run records its outcome, so the model
+              // learns the result in this call instead of scheduling a follow-up check.
+              const waitTimeoutMs = resolveCronRunWaitTimeoutMs(parsedGatewayOpts.timeoutMs);
               let result: Record<string, unknown>;
               try {
                 result = await callGateway(
