@@ -11,10 +11,12 @@ import {
   withStateDirEnv,
 } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { upsertAuthProfileAsync } from "../../agents/auth-profiles/profiles.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../../agents/auth-profiles/store-runtime.js";
 import { writeFixtureJson } from "../../cli/cli-fixtures.test-support.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createTestModelDefinition } from "../test-runtime-config-helpers.js";
 import { runModelsAuthLoginFlowCore } from "./auth.js";
 
@@ -136,7 +138,7 @@ it("removes copied xAI thinking fields from disk through runModelsAuthLoginFlowC
   });
 });
 
-it("a subscription sign-in beside a saved API key writes no auth order", async () => {
+it("a subscription sign-in beside a saved API key is selectable without an auth order", async () => {
   const gatewayPort = await acquireTestPortBlock({ offsets: [0] });
   onTestFinished(() => gatewayPort.release());
   await withStateDirEnv("xai-login-order-", async ({ stateDir }) => {
@@ -168,10 +170,21 @@ it("a subscription sign-in beside a saved API key writes no auth order", async (
       openUrl: async () => {},
     });
 
-    expect(result.profiles).toHaveLength(1);
+    const profileId = result.profiles[0]?.profileId ?? "";
     const agentDir = path.join(stateDir, "agents", "main", "agent");
     expect(loadPersistedAuthProfileStore(agentDir)?.order).toBeUndefined();
-    expect(JSON.parse(await fs.readFile(configPath, "utf8")).auth).not.toHaveProperty("order");
+    const saved: OpenClawConfig = JSON.parse(await fs.readFile(configPath, "utf8"));
+    expect(saved.auth).toEqual({
+      profiles: {
+        "xai:manual": { provider: "xai", mode: "api_key" },
+        [profileId]: { provider: "xai", mode: "oauth" },
+      },
+    });
+    const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+    expect(resolveAuthProfileOrder({ cfg: saved, store, provider: "xai" })).toEqual([
+      profileId,
+      "xai:manual",
+    ]);
   });
 });
 

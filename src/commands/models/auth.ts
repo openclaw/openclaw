@@ -87,6 +87,7 @@ import {
   snapshotReloginAuthProfiles,
 } from "./auth-relogin-identity.js";
 import { isSharedGatewayForCliLogin, showModelsAuthScopeNote } from "./auth-scope-note.js";
+import { hasShadowedSignIn, listImportedSignIn, listShadowedSignIns } from "./auth-sign-ins.js";
 import {
   loadValidConfigSnapshotOrThrow,
   resolveModelsTargetAgent,
@@ -296,7 +297,8 @@ async function runProviderAuthMethod(
     : undefined;
   const shouldUpdateConfig =
     (isRecord(configPatch) && Object.keys(configPatch).length > 0) ||
-    Boolean(login.setDefault && defaultModel);
+    Boolean(login.setDefault && defaultModel) ||
+    hasShadowedSignIn(loginConfig, profiles);
   if (profiles.length > 0 || shouldUpdateConfig) {
     await login.beforePersistentEffect?.();
   }
@@ -327,10 +329,9 @@ async function runProviderAuthMethod(
         beforeCommit: login.assertCurrent,
         writeOptions: { assertCurrent: login.assertCurrent },
         finalizeConfig: (replayed, cfg) => {
-          const priorAgentsDefaultsModel = cfg.agents?.defaults?.model;
           const next = restorePriorAgentsDefaultsModelUnlessOptIn({
-            cfg: replayed,
-            priorAgentsDefaultsModel,
+            cfg: listShadowedSignIns(replayed, persistedProfiles),
+            priorAgentsDefaultsModel: cfg.agents?.defaults?.model,
             setDefault: login.setDefault,
           });
           if (login.setDefault && defaultModel) {
@@ -755,10 +756,8 @@ async function runModelsAuthLoginFlow(
   if (imported && "unavailableReason" in imported) {
     await prompter.note(imported.unavailableReason, "Existing CLI sign-in");
   } else if (imported) {
+    await listImportedSignIn(context.config, imported, opts);
     const authRefresh = await refreshProviderAuthAfterLogin({ ...opts, agentId: context.agentId });
-    if (imported.configUpdated) {
-      logConfigUpdated(opts.runtime);
-    }
     opts.runtime.log(
       `Auth profile: ${imported.profileId} (${imported.provider}/${imported.mode}, imported)`,
     );
