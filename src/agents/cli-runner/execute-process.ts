@@ -236,7 +236,10 @@ export async function executeCliProcess(params: {
             : undefined,
         onSessionId: params.observeForkSuccessor,
         onNativeTools: context.preparedBackend.mcpClientGrantCapture?.captureNativeTools,
-        onAssistantMessage: params.diagnostics?.observeAssistantMessage,
+        onAssistantMessage: (message) => {
+          params.toolTracking.onAssistantRecord();
+          params.diagnostics?.observeAssistantMessage(message);
+        },
         onNativeReplyRejected: params.options?.onNativeReplyRejected,
         onNativeReply: (reply) => {
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {

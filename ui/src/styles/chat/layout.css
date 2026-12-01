@@ -2816,6 +2816,10 @@ openclaw-chat-ci-details {
   }
 }
 @media (max-width: 560px) {
+  .agent-chat__input--chat.agent-chat__input--mobile-toolbar {
+    --chat-composer-primary-icon-size: var(--chat-mobile-row-icon-size);
+  }
+
   .agent-chat__input--chat .chat-mobile-primary-action {
     display: inline-flex;
     margin-inline-start: var(--chat-mobile-row-action-gap);
@@ -2835,11 +2839,6 @@ openclaw-chat-ci-details {
     .agent-chat__composer-footer
     :is(.chat-controls__permission-icon svg, .chat-controls__permission-lock svg) {
     stroke-width: var(--chat-mobile-row-permission-stroke);
-  }
-
-  .agent-chat__input--chat :is(.chat-send-btn--send, .chat-send-btn--stop) > svg {
-    width: var(--chat-mobile-row-icon-size);
-    height: var(--chat-mobile-row-icon-size);
   }
 
   /* Stop keeps its smaller target regardless of lazy composer stylesheet order. */

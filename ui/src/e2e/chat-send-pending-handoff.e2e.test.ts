@@ -180,11 +180,22 @@ async function finishRunAndSettle(
   userEcho: { __openclaw: { id: string } },
   options?: { releaseHeldHistory: true },
 ): Promise<FrameSample[]> {
-  const finalMessage = historyMessage("assistant", "Run complete.", { seq: 3 }, Date.now() + 1);
+  const finalMessageId = "pending-handoff-final-1";
+  const finalMessage = historyMessage(
+    "assistant",
+    "Run complete.",
+    { id: finalMessageId, seq: 3 },
+    Date.now() + 1,
+  );
   await gateway.setHistoryMessages([...BASE_HISTORY, userEcho, finalMessage]);
   // Count either terminal trigger's authoritative history read.
   const historyRequestsBeforeTerminal = (await gateway.getRequests("chat.history")).length;
-  await gateway.emitChatFinal({ runId, text: "Run complete." });
+  await gateway.emitGatewayEvent("chat", {
+    message: finalMessage,
+    runId,
+    sessionKey: "main",
+    state: "final",
+  });
   if (options?.releaseHeldHistory) {
     await gateway.waitForRequest("chat.history");
     await gateway.resolveDeferred("chat.history");
@@ -193,7 +204,7 @@ async function finishRunAndSettle(
     .locator(".chat-bubble")
     .getByText("Run complete.", { exact: true })
     .waitFor({ timeout: 10_000 });
-  await emitSessionMessage(gateway, finalMessage, "pending-handoff-final-1", 3, [], {
+  await emitSessionMessage(gateway, finalMessage, finalMessageId, 3, [], {
     clientRunId: runId,
   });
   // The persisted turn must still occupy exactly one row after the history read.
@@ -571,7 +582,10 @@ suite.define(() => {
         await expect
           .poll(async () => (await gateway.getRequests("chat.history")).length)
           .toBeGreaterThan(historyRequestsBefore);
-        await page.getByText("Later history window.", { exact: true }).waitFor();
+        await page
+          .locator(".chat-bubble")
+          .getByText("Later history window.", { exact: true })
+          .waitFor();
         const probe = page.locator(".chat-bubble").getByText(PROBE_TEXT, { exact: true });
         await expect.poll(() => probe.count()).toBe(0);
         await capture("03-later-page.png");

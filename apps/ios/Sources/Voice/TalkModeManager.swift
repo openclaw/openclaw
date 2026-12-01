@@ -3146,24 +3146,43 @@ final class TalkModeManager {
         guard let messages = json["messages"] as? [[String: Any]] else { return nil }
         for msg in messages.reversed() {
             guard (msg["role"] as? String) == "assistant" else { continue }
-            let metadata = msg["__openclaw"] as? [String: Any]
-            let idempotencyKey = (msg["idempotencyKey"] as? String) ?? (metadata?["idempotencyKey"] as? String)
-            let messageRunId = (metadata?["runId"] as? String) ?? (msg["runId"] as? String) ?? idempotencyKey
-            guard messageRunId == runId else { continue }
+            let raw = AnyCodable(msg)
+            guard Self.historyRunID(raw) == runId else { continue }
             if let since, let timestamp = msg["timestamp"] as? Double,
                TalkHistoryTimestamp.isAfter(timestamp, sinceSeconds: since) == false
             {
                 continue
             }
-            guard let message = try? GatewayPayloadDecoding.decode(AnyCodable(msg), as: OpenClawChatMessage.self),
+            guard var message = try? GatewayPayloadDecoding.decode(raw, as: OpenClawChatMessage.self),
                   message.isCompletedReply
             else { continue }
+            if message.isTruncated {
+                guard let messageID = message.transcriptMessageID, !messageID.isEmpty else { return nil }
+                let request = OpenClawChatGatewayRequests.fullMessage(
+                    sessionKey: context.sessionKey, agentID: nil, messageID: messageID)
+                let data = try await context.gateway.request(request, ifCurrentRoute: context.route)
+                let result = try JSONDecoder().decode(ChatMessageGetResult.self, from: data)
+                // An unavailable full reply must not fall through to an older answer from this run.
+                guard result.ok, let encoded = result.message,
+                      Self.historyRunID(encoded) == runId,
+                      let full = try? GatewayPayloadDecoding.decode(encoded, as: OpenClawChatMessage.self),
+                      full.transcriptMessageID == messageID, !full.isTruncated, full.isCompletedReply
+                else { return nil }
+                message = full
+            }
             let text = ChatMessageVisibleText.visibleText(in: message)
             if let trimmed = text.trimmedNonEmpty {
                 return trimmed
             }
         }
         return nil
+    }
+
+    private static func historyRunID(_ raw: AnyCodable) -> String? {
+        guard let fields = raw.dictionaryValue else { return nil }
+        let metadata = fields["__openclaw"]?.dictionaryValue
+        let idempotencyKey = fields["idempotencyKey"]?.stringValue ?? metadata?["idempotencyKey"]?.stringValue
+        return metadata?["runId"]?.stringValue ?? fields["runId"]?.stringValue ?? idempotencyKey
     }
 
     @discardableResult
