@@ -285,10 +285,11 @@ warnings remain visible.
 
 Existing app-managed Node services update through their installed CLI and retain
 their runtime pin. If an update was interrupted, the app can ask the original
-managed CLI to repair that exact version, even if the older CLI cannot report
-its SQLite version. Dispatching the repair does not mark the Gateway ready.
-If verification fails, the app offers a retry instead of replacing the
-installation.
+managed CLI to repair that exact version. If the CLI is too old to report its
+SQLite version, the app checks the managed Node binary against the app’s
+current SQLite requirements before and after repair. A completed package repair
+does not mark the selected Gateway ready. If verification fails, the app offers
+a retry instead of replacing the installation.
 
 With a remote primary, a legacy Mac node service and the local companion Gateway
 update separately. Both must be healthy before the update completes. The

@@ -325,7 +325,7 @@ enum CLIInstaller {
         return version
     }
 
-    private static func probeStatus(
+    static func probeStatus(
         location: String,
         prefix: [String],
         environment: [String: String],
@@ -623,6 +623,7 @@ enum CLIInstaller {
         restartGateway: Bool = true,
         repair: Bool = false,
         installedCLI: GatewayLaunchAgentManager.InstalledServiceCLI? = nil,
+        canonicalRecovery: CanonicalUpdateAuthority? = nil,
         checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil,
         onDispatch: (@MainActor @Sendable () throws -> Void)? = nil,
         statusHandler: @escaping @MainActor @Sendable (String) async -> Void) async
@@ -665,13 +666,13 @@ enum CLIInstaller {
             restartGateway: restartGateway,
             repair: repair)
         if let installedCLI { command = installedCLI.prefix + command.dropFirst() }
-        let environment = installedCLI.map {
+        let environment = canonicalRecovery?.environment ?? installedCLI.map {
             GatewayLaunchAgentManager.daemonEnvironment(installedCLI: $0)
         } ?? self.probeEnvironment(location: executable)
         let canonicalAuthority: CanonicalUpdateAuthority?
         do {
-            canonicalAuthority = try installedCLI == nil ? self
-                .captureCanonicalUpdateAuthority(executable: executable) : nil
+            canonicalAuthority = try canonicalRecovery ?? (installedCLI == nil
+                ? self.captureCanonicalUpdateAuthority(executable: executable) : nil)
         } catch {
             return .failure(message: String(localized: "Gateway update failed."), details: error.localizedDescription)
         }
@@ -738,11 +739,13 @@ enum CLIInstaller {
             return .failure(message: message, details: details.map { String($0.suffix(4000)) })
         }
 
-        let managedStatus = await self.managedStatus(
-            expectedVersion: nil,
-            installedCLI: installedCLI,
-            usesBundledRuntime: false)
+        let managedStatus = if let canonicalRecovery {
+            await canonicalRecovery.packageStatus(targetVersion: targetVersion)
+        } else {
+            await self.managedStatus(expectedVersion: nil, installedCLI: installedCLI, usesBundledRuntime: false)
+        }
         guard case let .ready(_, installedVersion) = managedStatus,
+              canonicalRecovery != nil ? installedVersion == targetVersion :
               self.satisfiesUpdateTarget(installedVersion: installedVersion, targetVersion: targetVersion)
         else {
             let message = String(localized: "Gateway update finished, but verification failed.")

@@ -58,8 +58,7 @@ struct BundledGatewayPreparationTests {
             for argument in "$@"; do
               if [ "$argument" = --runtime-intent-only ]; then
                 read -r version < "$OPENCLAW_PREPARATION_FIXTURE_ROOT/version"
-                if [ -f "$OPENCLAW_PREPARATION_FIXTURE_ROOT/legacy" ] &&
-                   [ ! -f "$OPENCLAW_PREPARATION_FIXTURE_ROOT/updates" ]; then
+                if [ -f "$OPENCLAW_PREPARATION_FIXTURE_ROOT/legacy" ]; then
                   printf '{"cli":{"version":"%s","runtime":{"kind":"node","supported":true}}}\n' "$version"
                 else
                   printf '{"cli":{"version":"%s","runtime":{"supported":true,"sqliteVersion":"3.54.0"}}}\n' "$version"
@@ -1362,7 +1361,7 @@ extension AppStateIsolationTests {
     @Test(arguments: [
         ("success", false), ("success", true), ("foreign-checkpoint", true),
         ("wrapper-change", true), ("core-failure", true), ("newer-package", false), ("newer-package", true),
-        ("newer-incompatible", true), ("unusable", true), ("generation-change", true),
+        ("newer-incompatible", true), ("unusable", true), ("legacy-unverified", true), ("generation-change", true),
         ("selected-failure", true), ("selected-foreign", true), ("retired-success", true), ("retired-foreign", true),
         ("ready-gateway", true), ("ready-node", true),
     ])
@@ -1416,7 +1415,7 @@ extension AppStateIsolationTests {
             let superseded = scenario == "newer-package" || scenario == "newer-incompatible" || selectedUpdate
             try "\(version)\n".write(
                 to: fixture.root.appendingPathComponent("version"), atomically: true, encoding: .utf8)
-            if scenario == "success" { try Data().write(to: fixture.root.appendingPathComponent("legacy")) }
+            if scenario == "legacy-unverified" { try Data().write(to: fixture.root.appendingPathComponent("legacy")) }
             if scenario == "core-failure" { try Data().write(to: fixture.root.appendingPathComponent("fail")) }
             let serviceBefore = try Data(contentsOf: fixture.plist)
             let previousRoot = ProcessInfo.processInfo.environment["OPENCLAW_PREPARATION_FIXTURE_ROOT"]
@@ -1667,7 +1666,7 @@ extension AppStateIsolationTests {
                 manager.recordCanonicalUpdate(result, generation: manager.gatewayStartGeneration)
                 #expect(manager.canonicalUpdateStage == nil)
             } catch {
-                #expect(["wrapper-change", "core-failure", "unusable", "generation-change"]
+                #expect(["wrapper-change", "core-failure", "unusable", "legacy-unverified", "generation-change"]
                     .contains(scenario) || retiredCaller)
                 #expect(!resolvedRuntime)
                 #expect(manager.canonicalUpdateStage == nil)

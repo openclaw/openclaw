@@ -7,6 +7,36 @@ extension CLIInstaller {
         let cli: GatewayLaunchAgentManager.InstalledServiceCLI
         let selection: CLIInstallPolicy.ManagedUpdateSelection
         let localGateway: Bool
+        let environment: [String: String]
+
+        @MainActor
+        func packageStatus(targetVersion: String) async -> CLIInstaller.Status {
+            let status = await CLIInstaller.probeStatus(
+                location: self.executable.path,
+                prefix: self.cli.prefix,
+                environment: self.environment,
+                expectedVersion: targetVersion,
+                timeout: 15)
+            guard case let .unusable(_, version?) = status, version == targetVersion,
+                  let runtime = try? BundledRuntime.resolve(bundle: .main) else { return status }
+
+            // An unchanged release cannot report the new policy. Check its captured Node with the
+            // app's policy, not the stale CLI's supported flag. This qualifies only package repair.
+            let policy = runtime.packageRoot.appendingPathComponent("node-sqlite.mjs")
+            let probe = """
+            const { detectCurrentSqliteCapabilities, nodeRuntimeFailure } = await import(process.argv[1]);
+            const failure = nodeRuntimeFailure(process.versions.node, await detectCurrentSqliteCapabilities());
+            if (failure === null) process.stdout.write("supported");
+            else { console.error(failure); process.exitCode = 1; }
+            """
+            let response = await ShellExecutor.runDetailed(
+                command: [self.cli.prefix[0], "--input-type=module", "--eval", probe, policy.absoluteString],
+                cwd: nil,
+                env: self.environment,
+                timeout: 15)
+            return response.success && response.stdout == "supported"
+                ? .ready(location: self.executable.path, version: version) : status
+        }
 
         nonisolated func currentError() -> String? {
             guard CLIInstallPolicy.permitsManagedUpdate(self.selection) else {
@@ -62,7 +92,8 @@ extension CLIInstaller {
             file: file,
             cli: .init(prefix: concrete, sqliteLibrary: nil, sourcePrefix: command),
             selection: CLIInstallPolicy.managedUpdateSelection(),
-            localGateway: !CommandResolver.connectionModeIsRemote())
+            localGateway: !CommandResolver.connectionModeIsRemote(),
+            environment: self.probeEnvironment(location: executable))
     }
 
     enum CanonicalUpdateResult: Sendable {
@@ -108,14 +139,11 @@ extension CLIInstaller {
             if let error = authority.currentError() { throw GatewayHostingError(message: error) }
         }
         try await checkAuthority()
-        let status = await self.managedStatus(
-            expectedVersion: receipt.toVersion, installedCLI: authority.cli, usesBundledRuntime: false)
+        let status = await authority.packageStatus(targetVersion: receipt.toVersion)
         try await checkAuthority()
         let repair: Bool
         switch status {
-        case let .ready(_, version) where version == receipt.toVersion,
-             let .unusable(_, version?) where version == receipt.toVersion:
-            // A legacy projection can identify the repair target, not prove post-repair readiness.
+        case let .ready(_, version) where version == receipt.toVersion:
             repair = true
         case let .incompatible(_, found, _) where
             CLIInstallPrompter.isManagedUpgrade(found: found, required: receipt.toVersion):
@@ -136,6 +164,7 @@ extension CLIInstaller {
             targetVersion: receipt.toVersion,
             restartGateway: false,
             repair: repair,
+            canonicalRecovery: repair ? authority : nil,
             checkCurrent: checkAuthority,
             onDispatch: {
                 progress = PostAppUpdateReceiptStore.recordCoreUpdateDispatch(
