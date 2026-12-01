@@ -192,14 +192,18 @@ describe("chat selection popup", () => {
     expect(window.getSelection()?.isCollapsed).toBe(true);
   });
 
-  it.each(["scroll", "collapse"])("dismisses the toolbar on %s", async (action) => {
+  it.each(["scroll", "collapse", "whitespace"])("dismisses the toolbar on %s", async (action) => {
     const thread = selection("dismiss me later", 7);
     await pointerUp(thread);
     expect(popup()).not.toBeNull();
     if (action === "scroll") {
       scrollTranscript();
     } else {
-      window.getSelection()?.removeAllRanges();
+      if (action === "whitespace") {
+        selectRange(thread.querySelector(".chat-text")!.firstChild as Text, 7, 8);
+      } else {
+        window.getSelection()?.removeAllRanges();
+      }
       document.dispatchEvent(new Event("selectionchange"));
     }
     expect(popup()).toBeNull();

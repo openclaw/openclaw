@@ -28,19 +28,20 @@ export function showChatSelectionToolbar(
   if (!bubble || !threadRoot.contains(bubble)) {
     return;
   }
-  const currentRange = () => {
-    const current = selection.rangeCount === 1 ? selection.getRangeAt(0) : null;
-    return current && !current.collapsed && bubble.contains(current.commonAncestorContainer)
-      ? current
-      : null;
+  const currentRange = (text = selection.toString()) => {
+    if (selection.rangeCount !== 1 || !text.trim()) {
+      return null;
+    }
+    const current = selection.getRangeAt(0);
+    return bubble.contains(current.commonAncestorContainer) ? current : null;
   };
   const anchor = range.getBoundingClientRect();
   let popup!: HTMLDivElement;
   const activate = (action?: (source: ChatSelectionSource, anchor: DOMRect) => void) => {
-    const current = currentRange();
     const text = selection.toString();
+    const current = currentRange(text);
     removeChatSelectionPopup();
-    if (!current || !text.trim()) {
+    if (!current) {
       return;
     }
     const prefix = current.cloneRange();
