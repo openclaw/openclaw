@@ -346,7 +346,7 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
           runner: DEFAULT_NODE_TEST_RUNNER,
           requiresDist: false,
           includePatterns: [
-            scenario.label === "planner-proof"
+            scenario.label === "planner-proof" && index === 1
               ? "test/scripts/ci-changed-node-test-plan.test.ts"
               : `test/scripts/ordinary-${index}.test.ts`,
           ],

@@ -4792,6 +4792,7 @@ export function packCompactNodeTestJobsToCapacity(
   options: {
     compactJobCap: number;
     runnerBackend: string;
+    mainValidation?: boolean;
     estimateGroupSeconds: (group: NodeTestShardGroup) => number;
   },
 ): CompactNodeTestShard[] {
@@ -4846,7 +4847,11 @@ export function packCompactNodeTestJobsToCapacity(
             (parallel
               ? COMPACT_FINAL_PARALLEL_NODE_TEST_JOB_SECONDS
               : groups.every(isParallelToolingGroup)
-                ? compactToolingTestSecondsLimit(groups, options.runnerBackend)
+                ? compactToolingTestSecondsLimit(
+                    groups,
+                    options.runnerBackend,
+                    options.mainValidation,
+                  )
                 : COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS) ||
           (parallel && testSeconds > COMPACT_SERIAL_NODE_TEST_JOB_SECONDS) ||
           (best && seconds >= best.merged.predictedSeconds!)
@@ -5922,6 +5927,7 @@ function createCompactNodeTestShardBundles(
       measuredJobs = packCompactNodeTestJobsToCapacity(measuredJobs, {
         compactJobCap,
         runnerBackend: options.runnerBackend,
+        mainValidation: options.mainValidation,
         estimateGroupSeconds: estimateStripeSeconds,
       });
     } else {
