@@ -171,7 +171,7 @@ export async function handleChatAbortRequestWithLifecycle(
         requiredSessionId,
         defaultAgentId: compatibilityDefaultAgentId,
         stopReason: "rpc",
-        userInitiated: params.userInitiated,
+        diagnosticReason: params.userInitiated ? "user-stop" : "rpc",
         stopSource: "client-session",
         hookContext: stopHookContext,
         requester,
@@ -237,7 +237,11 @@ export async function handleChatAbortRequestWithLifecycle(
     // descendants, workers, or command hooks selected by the caller's placeholder key.
     const stopped = cancelCapturedSessionControllerSource(
       captureSessionControllerStop({ inputs: [reservedCandidate] }),
-      { assertCurrent, reason: createChatAbortSignalReason("rpc", params.userInitiated) },
+      {
+        assertCurrent,
+        reason: createChatAbortSignalReason("rpc", params.userInitiated ? "user-stop" : "rpc"),
+        cause: params.userInitiated ? "user-stop" : "rpc",
+      },
     );
     const failure = stopped.failures[0];
     if (failure) {
@@ -484,7 +488,7 @@ export async function handleChatAbortRequestWithLifecycle(
         source: "client-run",
         capture: captureSessionControllerStop({ inputs: [reserved] }),
         assertCurrent,
-        reason: createChatAbortSignalReason("rpc", params.userInitiated),
+        reason: createChatAbortSignalReason("rpc", params.userInitiated ? "user-stop" : "rpc"),
         hookContext: {
           ...stopHookContext,
           sessionKey: activeIdentity.sessionKey,
@@ -602,7 +606,7 @@ export async function handleChatAbortRequestWithLifecycle(
     cfg: abortCfg,
     runId,
     active,
-    userInitiated: params.userInitiated,
+    diagnosticReason: params.userInitiated ? "user-stop" : "rpc",
     lifecycleRevision:
       selectedEntry?.sessionId === sessionId ? selectedEntry.lifecycleRevision : undefined,
     assertCurrent,

@@ -368,7 +368,7 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
 /** Requests cancellation of one exact source; actual write/adoption settlement stays owned. */
 export function abortSessionControllerInput(
   input: SessionControllerInput,
-  reason?: unknown,
+  reason: unknown,
   assertCurrent: () => void = () => {},
 ): boolean {
   assertCurrent();

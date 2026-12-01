@@ -628,7 +628,7 @@ async function mutatePreparedSessionAtMessage({
         if (action !== "fork") {
           // The committed cut retires captured inputs while the mutation still fences claims.
           if (queuedWork) {
-            cancelCapturedSessionControllerSource(queuedWork);
+            cancelCapturedSessionControllerSource(queuedWork, { cause: "rewind" });
           }
         } else {
           await recordSessionCreated(cfg, {

@@ -93,7 +93,7 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
           reason === "restart"
             ? createAgentRunRestartAbortError()
             : reason === "stop"
-              ? createAgentRunDirectAbortError()
+              ? createAgentRunDirectAbortError("rpc")
               : reason === "timeout"
                 ? Object.assign(new Error("Session work timed out"), { name: "TimeoutError" })
                 : new Error("Session effect interrupted"),

@@ -1,3 +1,4 @@
+import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -30,7 +31,7 @@ export async function stopExactClientRun(params: {
   cfg: OpenClawConfig;
   runId: string;
   active: RpcSourceRef;
-  userInitiated?: boolean;
+  diagnosticReason: ChatAbortDiagnosticReason;
   /** Stop label on the aborted run; an exact chat.abort is "rpc". */
   stopReason?: string;
   lifecycleRevision?: string;
@@ -74,7 +75,7 @@ export async function stopExactClientRun(params: {
       source: "client-run",
       capture,
       assertCurrent,
-      reason: createChatAbortSignalReason(params.stopReason ?? "rpc", params.userInitiated),
+      reason: createChatAbortSignalReason(params.stopReason ?? "rpc", params.diagnosticReason),
       hookContext: { ...params.hookContext, sessionKey, sessionId },
       afterParent: params.afterParent,
       continueChildStop: () => result.aborted,
@@ -90,6 +91,7 @@ export async function stopExactClientRun(params: {
           cancel,
           assertCurrent,
           stopReason: params.stopReason ?? "rpc",
+          diagnosticReason: params.diagnosticReason,
           // An exact chat.abort is a deliberate cancellation of the pending input,
           // independently of the caller's userInitiated presentation flag.
           pendingInputEndCause:

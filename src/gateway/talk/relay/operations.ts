@@ -485,6 +485,7 @@ export function cancelTalkRealtimeRelayProviderToolCall(
       runId: registration.run.runId,
       expectedEntry: source,
       stopReason: "realtime provider cancelled tool call",
+      diagnosticReason: "talk",
     });
   }
   clearRelayAgentToolCall(session, relayCallId);

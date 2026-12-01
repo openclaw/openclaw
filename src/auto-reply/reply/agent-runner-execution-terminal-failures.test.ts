@@ -497,7 +497,7 @@ it.for([false, true])(
         ),
         signal,
       );
-      upstreamAbort.abort(createAgentRunDirectAbortError());
+      upstreamAbort.abort(createAgentRunDirectAbortError("rpc"));
       release.resolve();
       const result = await pending;
       expect(result.outcome).toMatchObject({ kind: "aborted", reason: "user" });
