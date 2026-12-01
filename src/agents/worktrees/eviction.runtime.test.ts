@@ -62,6 +62,9 @@ it("purges a fleet checkout with a constant Git process budget despite ambient r
   const unrelatedCheckout = unrelated.records[0]!;
   const unrelatedHead = await git(unrelated.repoRoot, ["rev-parse", "HEAD"]);
   const unrelatedInventory = await listGitWorktrees(unrelated.repoRoot);
+  const peerAdministrations = new Set(
+    await Promise.all(records.slice(1).map((record) => gitDirectory(record.path))),
+  );
   vi.stubEnv("GIT_DIR", path.join(unrelated.repoRoot, ".git"));
   vi.stubEnv("GIT_COMMON_DIR", path.join(unrelated.repoRoot, ".git"));
   vi.stubEnv("GIT_WORK_TREE", unrelatedCheckout.path);
@@ -70,7 +73,7 @@ it("purges a fleet checkout with a constant Git process budget despite ambient r
   const buffered = vi.spyOn(gitExec, "executeGitCommandBuffered");
   const effects = vi.spyOn(workerContext, "requestGitWorkerEffect").mockResolvedValue(undefined);
   const readDirectory = vi.spyOn(fsSync, "opendirSync");
-  const nativeRealpath = fsSync.realpathSync.native;
+  const nativeRealpath = vi.spyOn(fsSync.realpathSync, "native");
   const ordinaryRealpath = Object.assign(vi.spyOn(fsSync, "realpathSync"), {
     native: nativeRealpath,
   });
@@ -89,6 +92,9 @@ it("purges a fleet checkout with a constant Git process budget despite ambient r
   expect(ordinaryRealpath.mock.calls.filter(([lookup]) => otherPaths.has(String(lookup)))).toEqual(
     [],
   );
+  for (const peer of peerAdministrations) {
+    expect(nativeRealpath.mock.calls.filter(([lookup]) => lookup === peer)).toHaveLength(2);
+  }
   expect(
     text.mock.calls.length + bytes.mock.calls.length + buffered.mock.calls.length,
   ).toBeLessThanOrEqual(2);

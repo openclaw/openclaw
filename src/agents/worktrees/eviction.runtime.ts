@@ -351,11 +351,16 @@ export async function purgeWorktreeCheckout(
   const readAdministration = (
     storage: ReturnType<typeof readGitMetadataDirectories>,
     verifiedRoots: ReadonlySet<string>,
+    verifiedDirectories: ReadonlySet<string>,
   ) => {
     if (!storage) {
       return undefined;
     }
-    const inventory = readGitWorktreeAdministrations(storage.commonDir, assertBudget);
+    const inventory = readGitWorktreeAdministrations(
+      storage.commonDir,
+      assertBudget,
+      verifiedDirectories,
+    );
     const target = checkoutKey(checkout);
     const matches = inventory.entries.filter((entry) => {
       assertBudget();
@@ -439,14 +444,20 @@ export async function purgeWorktreeCheckout(
     // Only exact physical roots from this pass can satisfy a backlink lookup.
     // Relative backlinks and aliases still go through native administration resolution.
     const verifiedRoots = new Set<string>();
+    const verifiedDirectories = new Set<string>();
     const checkouts = others.map((candidate) => {
       const storage = readGitMetadataDirectories(candidate.path, assertBudget);
       if (storage) {
         verifiedRoots.add(storage.physicalRoot);
+        verifiedDirectories.add(storage.gitDir);
       }
       return { candidate, storage };
     });
-    const currentAdministration = readAdministration(currentSource.storage, verifiedRoots);
+    const currentAdministration = readAdministration(
+      currentSource.storage,
+      verifiedRoots,
+      verifiedDirectories,
+    );
     if (initialCensus) {
       // The first census establishes the removal target as well as checking its
       // dependencies. Later passes read the whole inventory again after each effect.

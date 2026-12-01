@@ -55,8 +55,8 @@ export async function findGitRootAsync(startDir: string): Promise<string | null>
   }
 }
 
-function readGitMetadataFile(filePath: string, limit = 1024 * 1024): Buffer {
-  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+function readGitMetadataFile(filePath: string, limit = 1024 * 1024, flags = 0): Buffer {
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | flags);
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > limit) {
@@ -72,8 +72,8 @@ function readGitMetadataFile(filePath: string, limit = 1024 * 1024): Buffer {
   }
 }
 
-function readGitDirectoryPointerTarget(filePath: string, prefix = ""): string {
-  const bytes = readGitMetadataFile(filePath);
+function readGitDirectoryPointerTarget(filePath: string, prefix = "", flags = 0): string {
+  const bytes = readGitMetadataFile(filePath, undefined, flags);
   // Git's setup.c strips CR/LF, not path whitespace, and caps gitfiles at 1 MiB.
   const raw = bytes.toString("utf8").replace(/[\r\n]+$/u, "");
   if (
@@ -178,14 +178,25 @@ export function readGitMetadataDirectories(
   }
   const marker = path.join(root, ".git");
   let markerStat: fs.Stats | undefined;
-  let commonMarkerExists: boolean;
+  let commonMarkerStat: fs.Stats | undefined;
+  const noFollow = fs.constants.O_NOFOLLOW ?? 0;
   let directory: string;
   try {
     markerStat = fs.lstatSync(marker, { throwIfNoEntry: false });
   } catch {
     return undefined;
   }
-  if (markerStat) {
+  if (markerStat?.isFile() && noFollow) {
+    assertBudget();
+    // This regular child of the resolved root cannot introduce an alias. Keep
+    // the bounded read, and refuse a link substituted before the open.
+    paths.add(marker);
+    try {
+      directory = readGitDirectoryPointerTarget(marker, "gitdir: ", noFollow);
+    } catch {
+      return undefined;
+    }
+  } else if (markerStat) {
     const physicalMarker = resolveGitStoragePath(marker, paths, assertBudget);
     if (!physicalMarker) {
       return undefined;
@@ -214,18 +225,22 @@ export function readGitMetadataDirectories(
   }
   const commonMarker = path.join(gitDir, "commondir");
   try {
-    commonMarkerExists = fs.lstatSync(commonMarker, { throwIfNoEntry: false }) !== undefined;
+    commonMarkerStat = fs.lstatSync(commonMarker, { throwIfNoEntry: false });
   } catch {
     return undefined;
   }
   let commonDir = gitDir;
-  if (commonMarkerExists) {
-    if (!resolveGitStoragePath(commonMarker, paths, assertBudget)) {
+  if (commonMarkerStat) {
+    const flags = commonMarkerStat.isFile() ? noFollow : 0;
+    if (flags) {
+      assertBudget();
+      paths.add(commonMarker);
+    } else if (!resolveGitStoragePath(commonMarker, paths, assertBudget)) {
       return undefined;
     }
     let target: string;
     try {
-      target = readGitDirectoryPointerTarget(commonMarker);
+      target = readGitDirectoryPointerTarget(commonMarker, "", flags);
     } catch {
       return undefined;
     }
@@ -296,6 +311,7 @@ function resolveRelativeWorktreePath(base: string, relative: string, assertBudge
 export function readGitWorktreeAdministrations(
   commonDir: string,
   assertBudget: () => void,
+  verifiedDirectories?: ReadonlySet<string>,
 ): { entries: GitWorktreeAdministration[]; complete: boolean } {
   const entries: GitWorktreeAdministration[] = [];
   const root = path.join(commonDir, "worktrees");
@@ -341,7 +357,13 @@ export function readGitWorktreeAdministrations(
           complete = false;
           continue;
         }
-        physicalAdminPath = fs.realpathSync.native(adminPath);
+        // An absolute backlink is independent of its physical admin directory.
+        // Reuse the exact directory just inspected in this pass, but still read
+        // every backlink and resolve links/relative registrations natively.
+        physicalAdminPath =
+          entry.isDirectory() && path.isAbsolute(backlink) && verifiedDirectories?.has(adminPath)
+            ? adminPath
+            : fs.realpathSync.native(adminPath);
       } catch {
         complete = false;
         continue;
