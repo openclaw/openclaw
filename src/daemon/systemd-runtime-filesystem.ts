@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
-import { readSystemdNextLaunchProfile } from "./systemd-next-launch-profile.js";
+import { extractErrorCode } from "../infra/errors.js";
+import {
+  readSystemdNextLaunchProfile,
+  systemdNeedsIncomingMount,
+} from "./systemd-next-launch-profile.js";
 import { verifyNoopPreCommand, type preStartLoader } from "./systemd-pre-start-loader.js";
 import { makeSystemdPrivateTmpPrefix } from "./systemd-private-tmp-probe.js";
 import {
@@ -33,7 +37,126 @@ async function sameFile(a: string, b: string): Promise<boolean> {
   return sameFileIdentity(left, right);
 }
 
-/** Qualify the configured next start. Only a verified runtime file bind needs a live launcher. */
+// Mount IDs and peer-group numbers change on a namespace clone. Filesystem, root,
+// mountpoint and effective VFS/superblock flags must not. Reject stacked/idmapped
+// mounts rather than guessing which layer or ID map a future lookup will see.
+function readMountLayout(text: string) {
+  const layout = new Map<string, { root: string; backing: string; flags: string[] }>();
+  for (const line of text.trimEnd().split("\n")) {
+    const [left, right] = line.split(" - ");
+    const fields = left?.split(" ");
+    if (!fields?.[2] || !fields[3] || !fields[4] || !fields[5] || !right) {
+      throw unavailable();
+    }
+    const target = decodeMountInfoPath(fields[4]);
+    const flags = fields[5].split(",");
+    if (layout.has(target) || fields.includes("unbindable") || flags.includes("idmapped")) {
+      throw unavailable();
+    }
+    layout.set(target, {
+      root: decodeMountInfoPath(fields[3]),
+      backing: fields[2] + " " + right,
+      flags,
+    });
+  }
+  if (!layout.has("/")) {
+    throw unavailable();
+  }
+  return layout;
+}
+
+type ExpectedBind = { target: string; source: string; flags: string[] };
+
+/** Compare the entire graph, not just mounts below the package: a stale libc or SQLite bind can be anywhere. */
+export function assertSystemdBindMountLayout(
+  host: string,
+  live: string,
+  binds: ExpectedBind[],
+): void {
+  const originals = readMountLayout(host);
+  const expected = new Map(originals);
+  for (const { target, source, flags } of binds) {
+    let parent = source;
+    while (!originals.has(parent)) {
+      parent = path.dirname(parent);
+    }
+    const mount = originals.get(parent)!;
+    for (const name of expected.keys()) {
+      if (name.startsWith(target + "/")) {
+        expected.delete(name);
+      }
+    }
+    expected.set(target, {
+      root: path.join(mount.root, path.relative(parent, source)),
+      backing: mount.backing,
+      flags: [...new Set([...mount.flags.filter((flag) => flag !== "rw"), "ro", ...flags])],
+    });
+  }
+  const actual = readMountLayout(live);
+  if (actual.size !== expected.size) {
+    throw unavailable();
+  }
+  for (const [target, mount] of expected) {
+    const seen = actual.get(target);
+    if (
+      !seen ||
+      seen.root !== mount.root ||
+      seen.backing !== mount.backing ||
+      seen.flags.toSorted().join(",") !== mount.flags.toSorted().join(",")
+    ) {
+      throw unavailable();
+    }
+  }
+}
+
+async function verifyReloadedBindLayout(
+  profile: { version: number; source: string; unitName: string; bindLogSockets: boolean },
+  root: string,
+  live: string,
+  executable: string,
+  dropped: string[],
+  timeoutMs: number,
+) {
+  const binds: ExpectedBind[] = [{ target: executable, source: profile.source, flags: [] }];
+  const optional = async (p: string) =>
+    fs.lstat(p).catch((cause: unknown) => {
+      if (extractErrorCode(cause) !== "ENOENT") {
+        throw cause;
+      }
+      return null;
+    });
+  if (await optional("/run/credentials")) {
+    binds.push({
+      target: "/run/credentials",
+      source: "/run/systemd/inaccessible/dir",
+      flags: ["noexec"],
+    });
+  }
+  if (profile.bindLogSockets) {
+    for (const name of ["socket", "stdout", "dev-log"]) {
+      const target = "/run/systemd/journal/" + name;
+      if ((await optional(target))?.isSocket()) {
+        binds.push({ target, source: target, flags: ["nosuid", "nodev", "noexec"] });
+      }
+    }
+  }
+  if (await systemdNeedsIncomingMount(profile.version, dropped, timeoutMs)) {
+    binds.push({
+      target: "/run/systemd/incoming",
+      source: "/run/systemd/propagate/" + profile.unitName,
+      flags: [],
+    });
+  }
+  for (const bind of binds) {
+    bind.source = await fs.realpath(bind.source);
+    if (!(await sameFile(bind.source, root + bind.target))) {
+      throw unavailable();
+    }
+  }
+  assertSystemdBindMountLayout(await fs.readFile("/proc/self/mountinfo", "utf8"), live, binds);
+}
+
+/** Use the authenticated direct launch, or prove the configured view independently after reload. */
 export async function withSystemdRuntimeFilesystem<T>(
   params: {
     destination: string;
@@ -66,10 +189,10 @@ export async function withSystemdRuntimeFilesystem<T>(
     ) {
       throw unavailable();
     }
-    const drop = (identity: { name: string; groupName: string }) => [
+    const drop = (identity: { name: string; groupName: string }, groups = "--clear-groups") => [
       "/usr/bin/setpriv",
       "--no-new-privs",
-      "--clear-groups",
+      groups,
       "--inh-caps=-all",
       "--ambient-caps=-all",
       "--bounding-set=-all",
@@ -92,7 +215,7 @@ export async function withSystemdRuntimeFilesystem<T>(
       },
       read,
     );
-    if (profile.kind !== "verified-live") {
+    if (profile.kind === "shared" || profile.kind === "private-tmp") {
       const credentialDrop = drop(profile);
       const view =
         profile.kind === "private-tmp"
@@ -115,44 +238,6 @@ export async function withSystemdRuntimeFilesystem<T>(
         throw unavailable();
       }
       const separate = !(await sameFile(mount, "/proc/self/ns/mnt"));
-      // A package bind can pin yesterday's directory across npm's rename. Accept only a
-      // read-only file bind of the recorded executable, and compare its current source.
-      const mounts = (await fs.readFile(`${proc}/mountinfo`, "utf8"))
-        .trimEnd()
-        .split("\n")
-        .map((line) => {
-          const fields = line.split(" ");
-          const target = fields[4];
-          const options = fields[5];
-          if (!target || !options) {
-            throw unavailable();
-          }
-          return {
-            target: decodeMountInfoPath(target),
-            options: options.split(","),
-          };
-        });
-      const pkg = await fs.realpath(params.root);
-      if (
-        !separate ||
-        !(await sameFile(pkg, root + pkg)) ||
-        !(await sameFile(params.probePath, root + params.probePath)) ||
-        !path.isAbsolute(params.entry) ||
-        !(await sameFile(params.entry, root + params.entry)) ||
-        mounts.some(({ target }) => target === pkg || target.startsWith(pkg + "/"))
-      ) {
-        throw unavailable();
-      }
-      if (
-        !mounts.some(
-          ({ target, options }) => target === params.executable && options.includes("ro"),
-        ) ||
-        !(await sameFile(profile.source, root + params.executable)) ||
-        !(await sameFile(`${proc}/exe`, root + params.executable)) ||
-        !(await isRootOwnedSystemExecutable("/usr/bin/nsenter"))
-      ) {
-        throw unavailable();
-      }
       const status = await fs.readFile(`${proc}/status`, "utf8");
       const ids = (key: string) =>
         status
@@ -165,25 +250,88 @@ export async function withSystemdRuntimeFilesystem<T>(
       if (
         !ids("Uid")?.every((id) => id === uid) ||
         !ids("Gid")?.every((id) => id === gid) ||
-        !groups?.every((id) => !id || id === gid)
+        ((separate || profile.source) && !groups?.every((id) => !id || id === gid))
       ) {
         throw unavailable();
       }
-      // Both tools are loaded on the host with a clean environment. nsenter clears groups
-      // and sets the nonzero UID before exec; no service shell, NSS module or loader runs as root.
-      prefix = [
-        "/usr/bin/setpriv",
-        "--no-new-privs",
-        "--clear-groups",
-        "--securebits=-no_setuid_fixup",
-        "/usr/bin/nsenter",
-        `--mount=${mount}`,
-        `--root=${root}`,
-        `--wd=${root}`,
-        `--setgid=${gid}`,
-        `--setuid=${uid}`,
-        "--",
-      ];
+      if (!separate && !profile.source && profile.kind === "direct") {
+        // Use the service login's supplementary groups on the shared host view, as
+        // before. No process from a service-created mount namespace runs as root.
+        if ((await rootMountId(root)) !== (await rootMountId("/"))) {
+          throw unavailable();
+        }
+        prefix = drop(profile, "--init-groups");
+      } else {
+        // A package bind can pin yesterday's directory across npm's rename. Accept only a
+        // read-only file bind of the recorded executable, and compare its current source.
+        const mountinfo = await fs.readFile(`${proc}/mountinfo`, "utf8");
+        const mounts = mountinfo
+          .trimEnd()
+          .split("\n")
+          .map((line) => {
+            const fields = line.split(" ");
+            const target = fields[4];
+            const options = fields[5];
+            if (!target || !options) {
+              throw unavailable();
+            }
+            return {
+              target: decodeMountInfoPath(target),
+              options: options.split(","),
+            };
+          });
+        const pkg = await fs.realpath(params.root);
+        if (
+          !separate ||
+          !(await sameFile(pkg, root + pkg)) ||
+          !(await sameFile(params.probePath, root + params.probePath)) ||
+          !path.isAbsolute(params.entry) ||
+          !(await sameFile(params.entry, root + params.entry)) ||
+          mounts.some(({ target }) => target === pkg || target.startsWith(pkg + "/"))
+        ) {
+          throw unavailable();
+        }
+        if (
+          (profile.source &&
+            !mounts.some(
+              ({ target, options }) => target === params.executable && options.includes("ro"),
+            )) ||
+          !(await sameFile(profile.source ?? params.executable, root + params.executable)) ||
+          (!(await sameFile(`${proc}/exe`, root + params.executable)) &&
+            (profile.source ||
+              (await fs.stat(`${proc}/exe`)).nlink !== 0 ||
+              (await fs.readlink(`${proc}/exe`)) !==
+                `${await fs.realpath(params.executable)} (deleted)`)) ||
+          !(await isRootOwnedSystemExecutable("/usr/bin/nsenter"))
+        ) {
+          throw unavailable();
+        }
+        if (profile.kind === "verified-live") {
+          await verifyReloadedBindLayout(
+            profile,
+            root,
+            mountinfo,
+            params.executable,
+            drop(profile),
+            params.timeoutMs,
+          );
+        }
+        // Both tools are loaded on the host with a clean environment. nsenter clears groups
+        // and sets the nonzero UID before exec; no service shell, NSS module or loader runs as root.
+        prefix = [
+          "/usr/bin/setpriv",
+          "--no-new-privs",
+          "--clear-groups",
+          "--securebits=-no_setuid_fixup",
+          "/usr/bin/nsenter",
+          `--mount=${mount}`,
+          `--root=${root}`,
+          `--wd=${root}`,
+          `--setgid=${gid}`,
+          `--setuid=${uid}`,
+          "--",
+        ];
+      }
     }
   } catch {
     throw unavailable();

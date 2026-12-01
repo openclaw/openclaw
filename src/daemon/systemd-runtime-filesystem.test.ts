@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { decodeLegacyBusctlOutput } from "./systemd-busctl-legacy.js";
 import { readSystemdNextLaunchProfile } from "./systemd-next-launch-profile.js";
+import { assertSystemdBindMountLayout } from "./systemd-runtime-filesystem.js";
 
 vi.mock("./exec-file.js", () => ({
   execFileUtf8: async (cmd: string, args: string[]) => ({
@@ -33,6 +34,7 @@ function properties(overrides: Record<string, string>) {
     User: 's "service"',
     PrivateTmp: "b false",
     BindReadOnlyPaths: "a(ssbt) 0",
+    ExecStart: 'a(sasbttttuii) 1 "/opt/node" 1 "/opt/node" false 0 0 0 0 0 0 0',
     ExecStartEx: command("/opt/node", 0),
     ExecStartPreEx: ex + " 0",
     MountFlags: "t 0",
@@ -86,13 +88,57 @@ it("requires an authenticated launcher for a runtime bind, not a substituted PID
   await expect(
     readSystemdNextLaunchProfile(
       unit,
-      properties({ ...bound, ExecStartEx: command("/opt/node", 51) }),
+      properties({
+        ...bound,
+        ExecStart: 'a(sasbttttuii) 1 "/opt/node" 1 "/opt/node" false 0 0 0 0 51 0 0',
+      }),
     ),
   ).rejects.toThrow("authenticated launcher");
   await expect(
     readSystemdNextLaunchProfile(
       unit,
-      properties({ ...bound, ExecStartEx: command("/opt/node", 52) }),
+      properties({
+        ...bound,
+        Version: 's "239"',
+        Type: 's "notify"',
+        ExecStartPreEx: command("/usr/local/bin/prepare", 49),
+        ExecStart: 'a(sasbttttuii) 1 "/opt/node" 1 "/opt/node" false 0 0 0 0 52 0 0',
+      }),
     ),
-  ).resolves.toMatchObject({ kind: "verified-live", pid: 52 });
+  ).resolves.toMatchObject({ kind: "direct", pid: 52 });
+  const reload = {
+    ...bound,
+    Version: 's "256"',
+    ExecMainPID: "u 52",
+    ExecMainHandoffTimestampMonotonic: "t 41",
+  };
+  await expect(readSystemdNextLaunchProfile(unit, properties(reload))).resolves.toMatchObject({
+    kind: "verified-live",
+    pid: 52,
+  });
+  await expect(
+    readSystemdNextLaunchProfile(
+      unit,
+      properties({ ...reload, ExecMainHandoffTimestampMonotonic: "t 0" }),
+    ),
+  ).rejects.toThrow("authenticated launcher");
+});
+
+it("rejects a stale library mount after reload even when the runtime bind still matches", () => {
+  const fs = " - ext4 /dev/root rw";
+  const host = ["10 0 8:1 / / rw" + fs, "11 10 8:1 /usr/lib /usr/lib rw,nodev" + fs].join("\n");
+  const live = [
+    "20 0 8:1 / / rw" + fs,
+    "21 20 8:1 /usr/lib /usr/lib rw,nodev" + fs,
+    "22 20 8:1 /opt/bound /opt/node ro" + fs,
+  ].join("\n");
+  const binds = [{ source: "/opt/bound", target: "/opt/node", flags: [] }];
+  expect(() => assertSystemdBindMountLayout(host, live, binds)).not.toThrow();
+  for (const old of [
+    live + "\n23 21 8:1 /old-sqlite /usr/lib/libsqlite3.so ro" + fs,
+    live.replace("/usr/lib /usr/lib", "/old-libs /usr/lib"),
+    live.replace("rw,nodev", "rw,noexec"),
+  ]) {
+    expect(() => assertSystemdBindMountLayout(host, old, binds)).toThrow("filesystem view");
+  }
 });

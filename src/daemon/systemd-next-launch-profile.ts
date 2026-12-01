@@ -1,4 +1,6 @@
+import fs from "node:fs/promises";
 import path from "node:path";
+import { runCommandBuffered } from "../process/exec.js";
 import { execFileUtf8 } from "./exec-file.js";
 import {
   type createSystemdRuntimePropertyReader,
@@ -61,10 +63,78 @@ function versionDefaults(version: number) {
   };
 }
 
+export async function systemdNeedsIncomingMount(
+  version: number,
+  dropped: string[],
+  timeoutMs: number,
+): Promise<boolean> {
+  // v259 no longer mounts incoming when the kernel supports the fd-based API.
+  // This is a host/kernel feature, not a fact to infer from an older launcher's namespace.
+  if (version < 259) {
+    return true;
+  }
+
+  for (const p of ["/proc/1/status", "/proc/self/status"]) {
+    if (!/^Seccomp:\s+0$/mu.test(await fs.readFile(p, "utf8"))) {
+      throw unavailable();
+    }
+  }
+  if ((await fs.readFile("/proc/1/attr/current", "utf8")).trim() !== "unconfined") {
+    throw unavailable();
+  }
+  const check =
+    "import ctypes,errno,sys; c=ctypes.CDLL(None,use_errno=True); r=c.mount_setattr(-9,None,0,None,0); e=ctypes.get_errno(); sys.exit(0 if r==-1 and e in (errno.EPERM,errno.EBADF,errno.EINVAL,errno.EFAULT) else 2 if r==-1 and e in (errno.ENOSYS,errno.EOPNOTSUPP) else 1)";
+  const result = await runCommandBuffered([...dropped, "/usr/bin/python3", "-IBS", "-c", check], {
+    baseEnv: {},
+    cwd: "/",
+    timeoutMs,
+    discardOutput: { stdout: true, stderr: true },
+  });
+  if (result.error || result.termination !== "exit" || (result.code !== 0 && result.code !== 2)) {
+    throw unavailable();
+  }
+  return result.code === 2;
+}
+
 type Reader = ReturnType<typeof createSystemdRuntimePropertyReader>;
 type Identity = { uid: string; gid: string; name: string; groupName: string };
+async function serviceIdentity(account: string) {
+  const passwd = await execFileUtf8("/usr/bin/getent", ["--", "passwd", account], {
+    timeout: 1000,
+  });
+  const fields = passwd.stdout.trimEnd().split(":");
+  const [name, , uid, gid] = fields;
+  const positiveId = (s: string | undefined): s is string =>
+    s !== undefined && /^[1-9][0-9]{0,9}$/u.test(s) && Number(s) < 0xffffffff;
+  if (
+    passwd.code !== 0 ||
+    passwd.termination !== "exit" ||
+    fields.length !== 7 ||
+    !name ||
+    name !== account ||
+    !positiveId(uid) ||
+    !positiveId(gid)
+  ) {
+    throw unavailable();
+  }
+
+  // util-linux v2.38 setpriv looks up *names* first, even for decimal strings.
+  // Use a verified name: a numeric-looking NSS group may have a different GID.
+  const group = await execFileUtf8("/usr/bin/id", ["-gn", "--", name], { timeout: 1000 });
+  const groupName = group.stdout.trim();
+  if (group.code !== 0 || !/^[a-zA-Z_][a-zA-Z0-9_.-]*[$]?$/u.test(groupName)) {
+    throw unavailable();
+  }
+  const record = await execFileUtf8("/usr/bin/getent", ["group", groupName], { timeout: 1000 });
+  if (record.code !== 0 || record.stdout.split(":")[2] !== gid) {
+    throw unavailable();
+  }
+  return { name, uid, gid, groupName };
+}
+
 type Profile = Identity &
   (
+    | { kind: "direct"; pid: number; cgroup: string; source?: string }
     | { kind: "shared" }
     | { kind: "private-tmp"; unitName: string; bindLogSockets: boolean; version: number }
     | {
@@ -72,6 +142,9 @@ type Profile = Identity &
         pid: number;
         cgroup: string;
         source: string;
+        unitName: string;
+        bindLogSockets: boolean;
+        version: number;
       }
   );
 
@@ -87,6 +160,64 @@ export async function readSystemdNextLaunchProfile(
 ): Promise<Profile> {
   let requiresLive = false;
   try {
+    // Unlike MainPID (which a service can reassign), this PID belongs to the loaded
+    // ExecStart command itself. Retain the existing direct-launch path without
+    // imposing the settings needed only to reconstruct a launch after reload.
+    const [commands] = await read(params.unitPath, SERVICE, { ExecStart: "a(sasbttttuii)" });
+    const commandRow: unknown =
+      Array.isArray(commands) && commands.length === 1 ? commands[0] : null;
+    const argv: unknown = Array.isArray(commandRow) ? commandRow[1] : null;
+    if (
+      !Array.isArray(commandRow) ||
+      commandRow.length !== 10 ||
+      commandRow[0] !== params.executable ||
+      !Array.isArray(argv) ||
+      argv.length !== params.programArguments.length ||
+      !params.programArguments.every((arg, i) => arg === argv[i]) ||
+      typeof commandRow[7] !== "number" ||
+      !Number.isSafeInteger(commandRow[7]) ||
+      commandRow[7] < 0
+    ) {
+      throw unavailable();
+    }
+    if (commandRow[7] !== 0) {
+      requiresLive = true;
+      const identity = await serviceIdentity(params.account);
+      const [pid, cgroup, binds] = await read(params.unitPath, SERVICE, {
+        MainPID: "u",
+        ControlGroup: "s",
+        BindReadOnlyPaths: "a(ssbt)",
+        BindPaths: "=a(ssbt) 0",
+        RootDirectory: '=s ""',
+        RootImage: '=s ""',
+      });
+      if (
+        typeof pid !== "number" ||
+        pid < 2 ||
+        pid !== commandRow[7] ||
+        typeof cgroup !== "string" ||
+        !cgroup.startsWith("/") ||
+        !Array.isArray(binds) ||
+        binds.length > 1
+      ) {
+        throw liveUnavailable();
+      }
+      if (!binds.length) {
+        return { ...identity, kind: "direct", pid, cgroup };
+      }
+      const bind: unknown = binds[0];
+      if (
+        !Array.isArray(bind) ||
+        typeof bind[0] !== "string" ||
+        !path.isAbsolute(bind[0]) ||
+        bind[1] !== params.executable ||
+        bind[2] !== false ||
+        (bind[3] !== 0 && bind[3] !== 16384)
+      ) {
+        throw liveUnavailable();
+      }
+      return { ...identity, kind: "direct", pid, cgroup, source: bind[0] };
+    }
     const version = await readSystemdRuntimeManagerVersion(read);
     if (version < 252 || version > 259) {
       throw unavailable();
@@ -181,23 +312,9 @@ export async function readSystemdNextLaunchProfile(
     ) {
       throw unavailable();
     }
-    const passwd = await execFileUtf8("/usr/bin/getent", ["--", "passwd", params.account], {
-      timeout: 1000,
-    });
-    const fields = passwd.stdout.trimEnd().split(":");
-    const [name, , uid, gid] = fields;
-    const positiveId = (s: string | undefined): s is string =>
-      s !== undefined && /^[1-9][0-9]{0,9}$/u.test(s) && Number(s) < 0xffffffff;
-    if (
-      passwd.code !== 0 ||
-      passwd.termination !== "exit" ||
-      fields.length !== 7 ||
-      !name ||
-      name !== params.account ||
-      !positiveId(uid) ||
-      !positiveId(gid) ||
-      (user !== name && user !== uid)
-    ) {
+    const identity = await serviceIdentity(params.account);
+    const { name, uid, gid } = identity;
+    if (user !== name && user !== uid) {
       throw unavailable();
     }
     const groups = await execFileUtf8("/usr/bin/id", ["-G", "--", name], { timeout: 1000 });
@@ -211,16 +328,6 @@ export async function readSystemdNextLaunchProfile(
     ) {
       throw unavailable();
     }
-    const group = await execFileUtf8("/usr/bin/id", ["-gn", "--", name], { timeout: 1000 });
-    const groupName = group.stdout.trim();
-    if (group.code !== 0 || !/^[a-zA-Z_][a-zA-Z0-9_.-]*[$]?$/u.test(groupName)) {
-      throw unavailable();
-    }
-    const record = await execFileUtf8("/usr/bin/getent", ["group", groupName], { timeout: 1000 });
-    if (record.code !== 0 || record.stdout.split(":")[2] !== gid) {
-      throw unavailable();
-    }
-    const identity = { name, uid, gid, groupName };
     if (pre.length) {
       if (
         typeof beforePath !== "string" ||
@@ -262,18 +369,14 @@ export async function readSystemdNextLaunchProfile(
     ) {
       throw liveUnavailable();
     }
-    const actual = command[7];
-    if (
-      typeof actual !== "number" ||
-      !Number.isSafeInteger(actual) ||
-      (actual === 0 && version < 256)
-    ) {
+    if (command[7] !== 0 || version < 256) {
       throw liveUnavailable();
     }
     const [pid, cgroup, assigned, handoff] = await read(params.unitPath, SERVICE, {
       MainPID: "u",
       ControlGroup: "s",
-      ...(actual === 0 && { ExecMainPID: "u", ExecMainHandoffTimestampMonotonic: "t" }),
+      ExecMainPID: "u",
+      ExecMainHandoffTimestampMonotonic: "t",
     });
     if (
       typeof pid !== "number" ||
@@ -281,14 +384,23 @@ export async function readSystemdNextLaunchProfile(
       pid < 2 ||
       typeof cgroup !== "string" ||
       !cgroup.startsWith("/") ||
-      (actual === 0
-        ? assigned !== pid || typeof handoff !== "number" || !(handoff > 0)
-        : actual !== pid)
+      assigned !== pid ||
+      typeof handoff !== "number" ||
+      !(handoff > 0)
     ) {
       throw liveUnavailable();
     }
     // The positive manager witness authorizes the existing pinned proc/root/mount/source/image checks, not the probe by itself.
-    return { ...identity, kind: "verified-live", pid, cgroup, source: binding[0] };
+    return {
+      ...identity,
+      kind: "verified-live",
+      pid,
+      cgroup,
+      source: binding[0],
+      unitName,
+      bindLogSockets,
+      version,
+    };
   } catch {
     throw requiresLive ? liveUnavailable() : unavailable();
   }
