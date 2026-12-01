@@ -144,7 +144,7 @@ describe("dispatchReplyFromConfig", () => {
       activeOperation,
       sessionId,
       sessionKey,
-      createCtx: (overrides: Partial<MsgContext> = {}) =>
+      createCtx: (overrides: Partial<MsgContext>) =>
         buildTestCtx({
           Provider: "slack",
           Surface: "slack",

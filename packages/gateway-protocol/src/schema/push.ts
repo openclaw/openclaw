@@ -42,6 +42,7 @@ export const WebPushNotificationCategorySchema = Type.String({
     "agent-question",
     "human-mentioned",
     "scheduled-task-failed",
+    "account-security",
   ],
 });
 
@@ -55,6 +56,7 @@ const WebPushCategoryPreferencesSchema = closedObject({
   agentQuestion: Type.Boolean(),
   humanMentioned: Type.Optional(Type.Boolean()),
   scheduledTaskFailed: Type.Boolean(),
+  accountSecurity: Type.Optional(Type.Boolean()),
 });
 
 const WebPushQuietHoursSchema = closedObject({
@@ -81,6 +83,7 @@ export const WebPushDevicePreferencesSchema = closedObject({
       agentQuestion: Type.Optional(Type.Boolean()),
       humanMentioned: Type.Optional(Type.Boolean()),
       scheduledTaskFailed: Type.Optional(Type.Boolean()),
+      accountSecurity: Type.Optional(Type.Boolean()),
     }),
   ),
   detailLevel: Type.Optional(WebPushDetailLevelSchema),

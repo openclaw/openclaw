@@ -3,8 +3,10 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  assertNativeRootPackageOnly,
   assertNativeUnit,
   assertNativeUpdate,
+  measureNativeDowntime,
   planNativeUpgradeSurvivor,
   prepareNativeRuntimePath,
 } from "../../scripts/e2e/lib/upgrade-survivor/native-systemd-contract.mjs";
@@ -39,6 +41,45 @@ describe("native upgrade survivor", () => {
     });
     expect(() => planNativeUpgradeSurvivor({ flow: "manual" })).toThrow("Unknown native");
     expect(() => planNativeUpgradeSurvivor({ baselines: ["latest"] })).toThrow("exact published");
+  });
+
+  it("measures each completed outage and flags a Gateway that never recovered", () => {
+    const samples = [
+      { at: 100, ok: true },
+      { at: 200, ok: false },
+      { at: 400, ok: true },
+      { at: 500, ok: false },
+      { at: 700, ok: true },
+    ];
+    expect(measureNativeDowntime(samples)).toEqual({
+      downtimeMs: 600,
+      outageOngoing: false,
+      samples: 5,
+    });
+    expect(measureNativeDowntime(samples.slice(0, -1))).toEqual({
+      downtimeMs: 400,
+      outageOngoing: true,
+      samples: 4,
+    });
+    expect(() => measureNativeDowntime([])).toThrow("no evidence");
+    expect(() => measureNativeDowntime(samples.slice(1))).toThrow("healthy predecessor");
+  });
+
+  it("rejects root database access or maintenance while allowing package replacement", () => {
+    const state = "/home/openclaw/.openclaw";
+    expect(() =>
+      assertNativeRootPackageOnly(
+        '123 openat(AT_FDCWD, "/tmp/global/lib/node_modules/openclaw/package.json", O_RDONLY) = 3',
+        state,
+      ),
+    ).not.toThrow();
+    for (const trace of [
+      `123 openat(AT_FDCWD, "${state}/state/openclaw.sqlite", O_RDONLY) = 3`,
+      `123 openat(AT_FDCWD, "${state}/agents/main/agent/openclaw-agent.sqlite-wal", O_RDWR) = 3`,
+      '123 execve("/tmp/global/bin/openclaw", ["openclaw", "doctor", "--fix"], []) = 0',
+    ]) {
+      expect(() => assertNativeRootPackageOnly(trace, state)).toThrow("performed state work");
+    }
   });
 
   it("rejects manual starts and failed updates even when candidate RPC is healthy", () => {

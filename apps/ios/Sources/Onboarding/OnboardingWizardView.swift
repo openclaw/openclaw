@@ -146,7 +146,6 @@ struct OnboardingWizardView: View {
                     self.welcomeStep
                 }
             }
-            .tint(OpenClawBrand.activationPrimaryAction)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: OnboardingStep.self) { step in
@@ -385,7 +384,6 @@ struct OnboardingWizardView: View {
         .scrollContentBackground(.hidden)
         .background(Color(uiColor: .systemGroupedBackground))
         .scrollDismissesKeyboard(.interactively)
-        .tint(OpenClawBrand.activationPrimaryAction)
         .navigationTitle(self.dynamicTypeSize.isAccessibilitySize ? "" : step.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1523,7 +1521,7 @@ extension OnboardingWizardView {
             _ = await self.gatewayController.trustRotatedGatewayCertificate(from: problem)
             return
         }
-        if GatewayProblemPrimaryAction.handleProtocolMismatchIfNeeded(problem) {
+        if GatewayProblemPrimaryAction.handleProtocolMismatchIfNeeded(problem, toasts: self.appModel.toasts) {
             return
         }
         guard problem.retryable else { return }
