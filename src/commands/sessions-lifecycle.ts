@@ -1,3 +1,4 @@
+import { isStringArray, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type {
   PreservedSessionWorktree,
@@ -296,21 +297,22 @@ export async function sessionsLifecycleCommand(
     for (const index of requested.missing) {
       const key = keys[index]!;
       try {
-        const response = await callGatewayFromCliWithTransport<SessionsDeleteResult>(
+        const response = await callGatewayFromCliWithTransport(
           "sessions.delete",
           rpcOptions,
           mutationTarget(index, null),
           { defaultTimeoutMs: SESSION_ARCHIVE_REQUEST_TIMEOUT_MS },
         );
-        if (response?.ok !== true || response.deleted !== false) {
+        const archived = response?.archived ?? [];
+        if (response?.ok !== true || response.deleted !== false || !isStringArray(archived)) {
           throw new Error("Gateway did not confirm an archive-only recovery.");
         }
-        if (response.archived?.length) {
+        if (archived.length) {
           results[index] = {
-            key: response.key ?? key,
+            key: readStringField(response, "key") ?? key,
             ok: true,
             status: "archive_recovered",
-            archived: response.archived,
+            archived,
           };
         }
       } catch (error) {
