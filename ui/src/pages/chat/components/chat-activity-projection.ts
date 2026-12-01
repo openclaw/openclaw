@@ -297,6 +297,7 @@ export function segmentActivityGroup<State extends ActivityStructure>(
       (item.message?.operations.length === 1 ? item.message.operations[0] : undefined);
     const outcome = operation && resolveToolCardOutcome(operation.card, options.runActive);
     const launch = operation && resolveSessionLaunchPresentation(operation.card, outcome);
+    const stop = operation && readSubagentCancellation(operation.card);
     const permission =
       operation &&
       readNodePermissionRequest(asNullableRecord(operation.card.details)?.permissionMissing);
@@ -304,15 +305,17 @@ export function segmentActivityGroup<State extends ActivityStructure>(
       ? undefined
       : launch?.kind === "subagent"
         ? ("launch" as const)
-        : operation && readSubagentCancellation(operation.card)
+        : stop
           ? ("stop" as const)
           : undefined;
     const previous = result.at(-1);
+    // An absorbed notice's name must remain visible even when other stops have no names.
     const coalescible =
-      (launch
+      !(stop && operation?.card.recordedStopName) &&
+      ((launch
         ? launch.phase === "running" || launch.phase === "succeeded"
         : outcome === "running") ||
-      Boolean(operation && readSubagentCancellation(operation.card)?.stopped);
+        Boolean(stop?.stopped));
     const action = operation && state.actionOrder.get(operation.card);
     const runId = operation && state.toolContexts.get(operation.card)?.runId;
     if (

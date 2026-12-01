@@ -299,6 +299,7 @@ Notes:
 - Provider-hosted video downloads reject empty, text, and JSON responses instead of reporting an unusable file as successful output.
 - With `--output`, URL-backed video streams to a sibling temporary file and replaces the destination only after the complete non-empty download succeeds; a failed stream leaves an existing destination unchanged.
 - `--model` must be `<provider/model>` for `video describe`.
+- If `video describe` skips a file, it reports the reason when available, such as a missing file or a file over `tools.media.video.maxBytes`.
 
 ## Web
 

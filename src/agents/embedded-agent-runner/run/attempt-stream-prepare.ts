@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { MessageInjectionClosedError } from "../../../auto-reply/reply/message-injection-authority.js";
-import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { captureAgentRunLifecycleGeneration } from "../../../infra/agent-events.js";
 import {
   getAgentRunContext,
@@ -43,6 +42,7 @@ import {
   attachActiveEmbeddedRun,
 } from "../runs.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
+import { prepareAttemptCompletionCheck } from "./attempt-completion-check.js";
 import { readAttemptNestedToolActivity } from "./attempt-nested-tool-activity.js";
 import {
   claimEmbeddedPendingUserInputAnswer,
@@ -99,15 +99,9 @@ function prepareStream(
       !input.runAbortController.signal.aborted
     );
   };
-  const shouldRunBeforeAgentFinalize =
-    attempt.operation !== "settled-tool-finalization" &&
-    hookRunner?.hasHooks("before_agent_finalize");
-  const completionCheck =
-    attempt.operation !== "settled-tool-finalization" &&
-    !attempt.silentExpected &&
-    resolveReplyExpectation(attempt) !== "optional"
-      ? attempt.completionCheck
-      : undefined;
+  const canRevise = attempt.operation !== "settled-tool-finalization";
+  const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
+  const completionCheck = prepareAttemptCompletionCheck(attempt, canRevise);
   const onBeforeTerminalDelivery: Parameters<
     typeof subscribeEmbeddedAgentSession
   >[0]["onBeforeTerminalDelivery"] =
@@ -252,6 +246,10 @@ function prepareStream(
               }
             };
             if (outcome.action === "finalize") {
+              // An explicit plugin finalization also ends the saved plan's follow-up check.
+              if (attempt.completionCheck) {
+                attempt.completionCheck.unfinishedPlan = false;
+              }
               acceptFinalPresentation();
               return;
             }
@@ -275,8 +273,7 @@ function prepareStream(
             }
             const currentState = input.getRunState();
             if (
-              !completionCheck?.unfinishedPlan ||
-              completionCheck.checked ||
+              !completionCheck ||
               lastAssistant?.stopReason !== "stop" ||
               resolveProviderRefusal(lastAssistant) ||
               event.hasPendingContinuation ||
@@ -294,17 +291,18 @@ function prepareStream(
               acceptFinalPresentation();
               return;
             }
-            // This is a same-prompt follow-up, not a replay or draft rewind.
-            // Retain every completed effect and consume the check across retries.
-            completionCheck.checked = true;
-            await activeSession.sendCustomMessage(
-              {
-                customType: "openclaw.plan-completion-check",
-                display: false,
-                content: `This run’s latest successfully saved plan still has unfinished steps. Before ending, check whether those steps remain required and authorized under the latest user instructions. Continue feasible work from the current transcript; do not repeat completed actions, and reconcile uncertain effects before retrying. If work is complete, reconcile the plan. If user input, approval, an external dependency, or an explicit pause prevents further work, report that concrete limitation; if your previous reply already reported it, end with only ${SILENT_REPLY_TOKEN}. Do not invent completion or new authority.`,
-              },
-              { deliverAs: "followUp" },
-            );
+            const action = completionCheck.next(lastAssistantMessage);
+            if (!action) {
+              acceptFinalPresentation();
+              return;
+            }
+            if ("failure" in action) {
+              keepAdmissionClosed = true;
+              beforeAgentFinalizeRevisionEntryId = event.assistantEntryId;
+              beforeAgentFinalizeRevisionReason = action.failure;
+              return { suppressTerminalDelivery: true };
+            }
+            await activeSession.sendCustomMessage(action.message, { deliverAs: "followUp" });
             return { continueCurrentTurn: true };
           } finally {
             if (!keepAdmissionClosed) {
@@ -342,7 +340,7 @@ function prepareStream(
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
     messageToolFinalByDefault: attempt.messageToolFinalByDefault,
     onToolResult: attempt.onToolResult,
-    onAgentToolResult: attempt.onAgentToolResult,
+    onAgentToolResult: completionCheck?.onAgentToolResult ?? attempt.onAgentToolResult,
     observeToolTerminal: attempt.observeToolTerminal,
     onReasoningStream: attempt.onReasoningStream,
     streamReasoningInNonStreamModes: attempt.streamReasoningInNonStreamModes,
@@ -389,7 +387,8 @@ function prepareStream(
     onBlockReply: input.onBlockReply,
     onBlockReplyFlush: input.onBlockReplyFlush,
     onBeforeTerminalDelivery,
-    deferTerminalDelivery: shouldRunBeforeAgentFinalize === true,
+    deferTerminalDelivery:
+      shouldRunBeforeAgentFinalize === true || completionCheck?.deferTerminalDelivery === true,
     terminalLifecyclePhase: attempt.deferTerminalLifecycle ? "finishing" : "end",
     isTerminalAborted: () => input.getRunState().aborted,
     resolveTerminalStopReason: () =>

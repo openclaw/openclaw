@@ -202,12 +202,25 @@ export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegi
 type PendingCachedLoad = { promise: Promise<PluginRegistry>; strict: boolean };
 const pendingCachedLoads = new WeakMap<object, Map<string, PendingCachedLoad>>();
 
+function canShareAsyncPluginLoad(options: PluginLoadOptions): boolean {
+  return options.activate === false && isCachedPluginRegistryLoad(options);
+}
+
+/** An async lookup may wait for this cache owner's published promise, never a synchronous load. */
+export function isAsyncPluginRegistryLoadBlocked(options: PluginLoadOptions): boolean {
+  const { cacheState, cacheKey } = resolvePluginLoadCacheContext(options);
+  return (
+    cacheState.isLoadInFlight(cacheKey) &&
+    !(canShareAsyncPluginLoad(options) && pendingCachedLoads.get(cacheState)?.has(cacheKey))
+  );
+}
+
 /** Keep network callbacks responsive without publishing a partially registered generation. */
 export async function loadOpenClawPluginsAsync(
   options: PluginLoadOptions = {},
 ): Promise<PluginRegistry> {
   const load = () => runPluginLoadStepsAsync(loadOpenClawPluginsSteps(options, loaderBindings));
-  if (options.activate !== false || !isCachedPluginRegistryLoad(options)) {
+  if (!canShareAsyncPluginLoad(options)) {
     return load();
   }
   const { cacheState, cacheKey } = resolvePluginLoadCacheContext(options);

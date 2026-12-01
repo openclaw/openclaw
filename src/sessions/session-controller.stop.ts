@@ -115,7 +115,7 @@ type SessionStopExternalParent = Readonly<{
   settled?: Promise<unknown>;
 }>;
 
-type SessionStopOutcome = Readonly<{
+export type SessionStopOutcome = Readonly<{
   aborted: boolean;
   alreadyFinalizing: boolean;
   localModelMayStillBeFinishing?: true;
@@ -123,6 +123,7 @@ type SessionStopOutcome = Readonly<{
   activeCancelled: number;
   childrenStopped: number;
   childFailures: number;
+  childCommandsCancelled: boolean;
   settled: Promise<void>;
   failures: SessionControllerStopResult["failures"];
 }>;
@@ -468,6 +469,7 @@ function resolveStopOutcome(
     activeCancelled: result.activeCancelled + externalActiveCancelled,
     childrenStopped: children.stopped,
     childFailures: children.failed,
+    childCommandsCancelled: children.execAborted === true,
     settled: result.settled,
     failures: result.failures,
   });
