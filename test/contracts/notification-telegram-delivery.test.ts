@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { telegramPlugin } from "../../extensions/telegram/api.js";
 import { getOrCreateAccountThrottler } from "../../extensions/telegram/src/account-throttler.js";
 import { apiThrottler } from "../../extensions/telegram/src/bot.runtime.js";
+import { deliverReplies } from "../../extensions/telegram/src/bot/delivery.js";
 import { resetTelegramAccountThrottlersForTest } from "../../extensions/telegram/src/runtime.test-support.js";
 import { useTelegramHttpFixture } from "../../extensions/telegram/src/send.telegram-http.test-support.js";
 import { sendDurableMessageBatchCore } from "../../src/channels/message/runtime.js";
@@ -107,6 +108,27 @@ describe("notification delivery through the Telegram adapter", () => {
       payload,
     );
     expect(rendered.text?.split("\n\n")[0]).toBe(
+      '<b><a href="https://claw.example/chat/a(1)?x=1&amp;y=&quot;2&quot;">Fix *bold* _x_ `code` [a](b) &amp; \\ end</a></b>',
+    );
+  });
+
+  it("keeps an HTML link when the reply funnel sends HTML text", async () => {
+    await deliverReplies({
+      cfg: config(),
+      bot: fixture.bot,
+      chatId: "123",
+      token: fixture.cfg.channels.telegram.botToken,
+      runtime: fixture.runtime,
+      // A presentation-only reply: its text comes from the rendered presentation.
+      replies: [{ presentation: payload.presentation }],
+      replyToMode: "off",
+      textLimit: 4000,
+      textMode: "html",
+    } as never);
+
+    expect(requests.map(({ method }) => method)).toEqual(["sendMessage"]);
+    expect(requests[0]?.fields).toMatchObject({ parse_mode: "HTML" });
+    expect(String(requests[0]?.fields.text).split("\n\n")[0]).toBe(
       '<b><a href="https://claw.example/chat/a(1)?x=1&amp;y=&quot;2&quot;">Fix *bold* _x_ `code` [a](b) &amp; \\ end</a></b>',
     );
   });
