@@ -235,8 +235,12 @@ choose based on model access, hosted plugins, usage tracking, and permissions.
     openclaw config validate
     ```
 
-    If `models auth list --provider openai` shows no usable profile, sign in
-    again:
+    If the account shows `blocked:subscription_limit`, check the reset time on
+    that line. Purchased credits can cover an exhausted personal usage window.
+    Separate model limits and workspace caps can still apply. Signing in
+    again does not reset those limits.
+
+    If the account is missing or the sign-in is no longer valid:
 
     ```bash
     openclaw models auth login --provider openai

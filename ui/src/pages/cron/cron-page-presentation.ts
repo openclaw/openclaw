@@ -4,13 +4,14 @@ import { action, createMemo, createOptimistic, createSignal } from "solid-js";
 import { tryResolveCronJobEffectiveAgentId } from "../../../../src/cron/agent-id.js";
 import type { AgentsListResult, CronJob } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { loadCronStatus, startCronEdit } from "../../lib/cron/index.ts";
 import type { CronFormState, CronState } from "../../lib/cron/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import type { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import {
   loadModelCatalog,
-  modelCatalogRefreshError,
+  modelCatalogUnavailableError,
   readAgentModelCatalog,
   subscribeModelCatalogCache,
 } from "../../lib/model-catalog-store.ts";
@@ -21,6 +22,7 @@ type CronPresentationDeps = {
   connection: ReturnType<typeof createGatewayConnectionLifecycle>;
   context: () => ApplicationContext;
   active: () => boolean;
+  readingJob: () => boolean;
   modelAgentId: (state: CronState) => string | undefined;
   publish: (state: CronState) => void;
 };
@@ -168,7 +170,8 @@ export function createCronPresentation(deps: CronPresentationDeps) {
     );
     const request = { state: cronState, agentId };
     modelRequest = request;
-    // Only the latest catalog request may publish rows or errors.
+    // Only the latest catalog request may publish rows or errors. A provider
+    // failure with retained rows is not a page error; the Models page names it.
     const isCurrent = () =>
       deps.active() &&
       deps.currentState() === cronState &&
@@ -177,11 +180,9 @@ export function createCronPresentation(deps: CronPresentationDeps) {
       deps.modelAgentId(cronState) === agentId;
     const result = loadModelCatalog(client, { agentId })
       .then((catalog) => {
-        if (isCurrent()) {
-          const error = modelCatalogRefreshError(catalog);
-          if (error) {
-            throw new Error(error);
-          }
+        const error = isCurrent() && modelCatalogUnavailableError(catalog);
+        if (error) {
+          throw new Error(error);
         }
       })
       .catch((error: unknown) => {
@@ -218,6 +219,19 @@ export function createCronPresentation(deps: CronPresentationDeps) {
     ensureModels,
     resetModels,
     runTask: runCronTask,
+    refreshStatus(options: { coalesce?: boolean }) {
+      return runCronTask((current) =>
+        loadCronStatus(current, {
+          ...options,
+          onDefinitionChanged(job) {
+            // Reading follows the saved definition. An open form keeps its draft and revision.
+            if (deps.readingJob() && !current.cronBusy) {
+              startCronEdit(current, job);
+            }
+          },
+        }),
+      );
+    },
     async mutate(
       view: ReturnType<typeof presentation>,
       pending: Promise<unknown>,

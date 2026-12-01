@@ -38,10 +38,11 @@ import { createModelProviderDiscovery } from "./discovery-controller.tsx";
 import { createInstalledAgents } from "./installed-agents.tsx";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
 import { createModelProviderLogin } from "./login-controller.ts";
+import { connectAction, pendingModelConnection } from "./login-providers.ts";
 import type { ModelProvidersState } from "./page-state.ts";
 import { createModelProviderProfileActions } from "./profile-actions-controller.ts";
 import { updateRecordEntry } from "./record-state.ts";
-import { modelConnectAction, type ModelProvidersRouteData } from "./route.ts";
+import type { ModelProvidersRouteData } from "./route.ts";
 import { ModelProviderSupplementalLoader } from "./supplemental-load.ts";
 
 export function createModelProviders(
@@ -79,7 +80,7 @@ export function createModelProviders(
     mutationBlockedReason() === null && !modelProviderConfigBusy(context);
   let loaderPending = false;
   let connected = false;
-  let pendingConnection: string | null = null;
+  let pendingConnection: ModelProvidersRouteData | null = null;
   let pendingCredentialInvalidation = false;
   const accounts = createAccountUsageInventory(context, state, notify);
   let profilesVisible = false;
@@ -220,7 +221,7 @@ export function createModelProviders(
     canMutate: () => canMutate(),
     hasMutationAccess: () => mutationBlockedReason() === null,
     cancelRefresh: () => core.invalidate(),
-    refresh: () => refresh("forced"),
+    refresh: (force = true) => refresh(force ? "forced" : "replacement"),
     isCurrentClient: (client, epoch) => gateway.isCurrent({ client, epoch }),
     isBusy: (key) => Boolean(state.busy[key]),
     setBusy: (key, value) => setBusy(key, value),
@@ -266,22 +267,18 @@ export function createModelProviders(
     },
   });
   let previousRouteData: ModelProvidersRouteData | undefined;
-  let previousLoaderPending: boolean | undefined;
 
   function synchronizeRoute(data: ModelProvidersRouteData | undefined, pending: boolean) {
+    const loaderChanged = pending !== loaderPending;
     loaderPending = pending;
     if (!connected) {
       return;
     }
     const previous = previousRouteData;
     const routeChanged = data !== previous;
-    const loaderChanged = pending !== previousLoaderPending;
     previousRouteData = data;
-    previousLoaderPending = pending;
     if (routeChanged && data) {
-      if (data.connect !== previous?.connect || data.pluginId !== previous?.pluginId) {
-        pendingConnection = data.connect ? (data.pluginId ?? "") : null;
-      }
+      pendingConnection = pendingModelConnection(data, previous, pendingConnection);
       // Revalidation must not replace a search edited after navigation.
       if (data.provider !== previous?.provider) {
         setProviderQuery(canonicalModelAuthProviderId(data.provider ?? ""));
@@ -341,7 +338,12 @@ export function createModelProviders(
         return;
       }
       syncConfig();
-      const connect = modelConnectAction(pendingConnection, loginBusy, login.open, catalogSearch);
+      const connect = connectAction(
+        pendingConnection,
+        login,
+        catalogSearch,
+        state.data?.authStatus,
+      );
       if (connect && state.data && canMutate() && !core.loading) {
         pendingConnection = null;
         connect();
@@ -525,10 +527,7 @@ export function createModelProviders(
       pendingCredentialInvalidation || (accounts.stale && providerId !== "openai");
     const target =
       state.data && reason !== "publication" && (providerId || pendingCredentialInvalidation)
-        ? {
-            data: state.data,
-            providerId: crossClient ? undefined : providerId,
-          }
+        ? { data: state.data, providerId: crossClient ? undefined : providerId }
         : undefined;
     pendingCredentialInvalidation = false;
     if (target) {
@@ -648,7 +647,6 @@ export function createModelProviders(
       error: rosterError ?? (noSelectableAgents ? t("agents.noAgents") : data.error),
       providerUsageFailed: data.providerUsageFailed,
       updatedAt: data.updatedAt,
-      onOpenUsage: () => context.navigate("usage"),
       onOpenAgent: (agentId: string) => navigateToAgent(context, agentId, null, "overview"),
       basePath: context.basePath,
       credentialAgentLabel: agentLabel,
@@ -694,6 +692,7 @@ export function createModelProviders(
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>
         void profileActions.requestLogout(pending),
       onProfileOrderChange: profileActions.setOrder,
+      onRenameProfile: profileActions.renameProfile,
       addStartChat: state.addStartChat,
       ...configActions.addProviderActions,
       ...modelDefaultsActions(() => state.defaultsDraft ?? configuredDefaults, stageDefaults),
@@ -711,7 +710,7 @@ export function createModelProviders(
       props,
       cards,
       installedAgentsAvailable: installedAgents.available(),
-      loginMessage: state.messages.connection ?? login.pageActions.loginMessage,
+      loginMessage: state.messages.connection ?? login.loginMessage,
       discovery: {
         agentLabel,
         credentialChoices:

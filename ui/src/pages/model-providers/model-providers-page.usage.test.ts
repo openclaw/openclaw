@@ -146,9 +146,11 @@ describe("ModelProvidersPage usage convergence", () => {
     const bars = openai.querySelector(".model-providers__usage-bars")!;
     const refresh = () =>
       page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click();
-    await vi.waitFor(() =>
-      expectContent(bars, ["Signed-in account: Offline", "Access token: Loading"]),
-    );
+    await vi.waitFor(() => expectContent(bars, ["Signed-in account: Offline", "Loading…"]));
+    expect([...bars.querySelectorAll('[role="status"]')].map((node) => node.textContent)).toEqual([
+      "Loading…",
+      "Signed-in account: Offline",
+    ]);
     // Opening the pending account adds credential actions, not a second copy of the grid outcome.
     bars.querySelectorAll<HTMLButtonElement>(".model-providers__segment-name")[1]!.click();
     const expanded = () =>
@@ -176,7 +178,7 @@ describe("ModelProvidersPage usage convergence", () => {
     );
     slow.resolve();
     await vi.waitFor(() => expectLimits(90));
-    expectAbsent(bars, "small[role=status]");
+    expect(bars.textContent).not.toContain("Refresh to try again");
     expect(expanded()).not.toBeNull();
     expect(expanded()!.textContent).not.toMatch(/load this account|Loading|90%/u);
     expect(accountRequests.slice(2)).toEqual([
@@ -210,6 +212,14 @@ describe("ModelProvidersPage usage convergence", () => {
   const readUsage = "codex.accountUsage",
     prepare = "codex.prepareResetCredit",
     spend = "codex.consumeResetCredit";
+  const resetBalance = (memberId: string, availableCount: number, creditId: string) => ({
+    memberId,
+    availableCount,
+    creditId,
+    accountBinding: "binding-" + memberId,
+    accountLabel: "Member " + memberId,
+    workspaceId: "workspace",
+  });
   it.each(["publication", "sign-in", "route inventory"] as const)(
     "rebinds account readings and credit actions after %s reuses a profile ID",
     async (cause) => {
@@ -284,16 +294,8 @@ describe("ModelProvidersPage usage convergence", () => {
             ...reading(shared ? 731 : 42),
             ...(shared && {
               resetCredits: {
-                availableCount: 8,
-                accountBinding: "binding-A",
-                accountLabel: "Member A",
-                workspaceId: "workspace",
-                memberId: "A",
-                creditId: "old-credit",
-                pending: {
-                  creditId: "old-credit",
-                  idempotencyKey: key,
-                },
+                ...resetBalance("A", 8, "old-credit"),
+                pending: { creditId: "old-credit", idempotencyKey: key },
               },
             }),
           };
@@ -307,6 +309,12 @@ describe("ModelProvidersPage usage convergence", () => {
       );
       row.querySelector<HTMLButtonElement>(".model-providers__segment-name")!.click();
       await waitForSolid(() => expectContent(row, ["Account reset pending."], ["old-credit"]));
+      const publishCatalog = (agentId: string, authChanged: boolean) =>
+        publishEvent({
+          type: "event",
+          event: "chat.metadata.changed",
+          payload: { agentId, authChanged, modelCatalogChanged: true },
+        });
       let confirm: HTMLButtonElement | null = null;
       if (cause === "publication") {
         vi.useFakeTimers();
@@ -316,16 +324,8 @@ describe("ModelProvidersPage usage convergence", () => {
         await waitForSolid(() => expect(requestCount(request, prepare)).toBe(1));
         const before = requestCount(request, "models.authStatus");
         readingEarlierInventory = true;
-        for (const [agentId, authChanged] of [
-          ["other", true],
-          ["writer", false],
-        ] as const) {
-          publishEvent({
-            type: "event",
-            event: "chat.metadata.changed",
-            payload: { agentId, modelCatalogChanged: true, authChanged },
-          });
-        }
+        publishCatalog("other", true);
+        publishCatalog("writer", false);
         await vi.advanceTimersByTimeAsync(5000);
         expect(requestCount(request, "models.authStatus")).toBeGreaterThan(before);
         confirm = row.querySelector<HTMLButtonElement>("openclaw-modal-actions button.danger")!;
@@ -340,15 +340,7 @@ describe("ModelProvidersPage usage convergence", () => {
       }
       rotated = true;
       if (cause === "publication") {
-        publishEvent({
-          type: "event",
-          event: "chat.metadata.changed",
-          payload: {
-            agentId: "writer",
-            authChanged: true,
-            modelCatalogChanged: true,
-          },
-        });
+        publishCatalog("writer", true);
         confirm!.click(); // Even before Solid detaches the old confirmation.
       } else if (cause === "sign-in") {
         // A completed OpenAI login has no per-profile or member ID in the callback.
@@ -381,17 +373,7 @@ describe("ModelProvidersPage usage convergence", () => {
         expectNoOldCredit();
       });
       if (cause === "sign-in") {
-        detail.resolve({
-          ...reading(17),
-          resetCredits: {
-            availableCount: 3,
-            accountBinding: "binding-B",
-            accountLabel: "Member B",
-            memberId: "B",
-            workspaceId: "workspace",
-            creditId: "new-credit",
-          },
-        });
+        detail.resolve({ ...reading(17), resetCredits: resetBalance("B", 3, "new-credit") });
         await waitForSolid(() =>
           expectContent(row, ["Shared login: 17", "Shared login: 3", "Use reset credit"]),
         );
@@ -434,18 +416,7 @@ describe("ModelProvidersPage usage convergence", () => {
           return createAuthStatus([{ profiles: [{ ...profile("openai:sub"), authRequirement }] }]);
         }
         if (method === "codex.accountUsage") {
-          return {
-            updatedAt: 1,
-            providers: [],
-            resetCredits: {
-              availableCount: 1,
-              creditId: "one",
-              accountBinding: "binding-A",
-              accountLabel: "Workspace A / member M",
-              workspaceId: "workspace-A",
-              memberId: "member-M",
-            },
-          };
+          return { updatedAt: 1, providers: [], resetCredits: resetBalance("M", 1, "one") };
         }
         return original(method);
       });

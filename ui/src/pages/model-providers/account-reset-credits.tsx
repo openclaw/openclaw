@@ -14,6 +14,8 @@ import type { AccountUsageRead } from "./account-usage.tsx";
 import {
   CODEX_ACCOUNT_REQUEST_TIMEOUT_MS,
   hasResetIdentity,
+  isResetUuid,
+  resetFeedback,
   resetNeedsAttention,
   type ResetAttempt,
   type ResetIntent,
@@ -41,14 +43,13 @@ type Prepared = {
   waitMs: number;
   expiresInMs: number;
 };
-const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
 export type SubmitReset = (
   selection: Selection,
   ticket: Prepared,
   observed: ResetAttempt | undefined,
   creditId: string,
-) => void;
+) => Promise<void>;
 
 export function AccountResetCredits(props: {
   onSpend: SubmitReset;
@@ -111,10 +112,6 @@ export function AccountResetCredits(props: {
         !(
           local?.creditId === o.creditId &&
           (local.phase === "alreadyRedeemed" || local.phase === "reset")
-        ) &&
-        !(
-          credits.lastReset?.creditId === o.creditId &&
-          (credits.lastReset.outcome === "alreadyRedeemed" || credits.lastReset.outcome === "reset")
         ),
     );
   });
@@ -187,8 +184,9 @@ export function AccountResetCredits(props: {
     },
   );
   const attention = () => {
-    const phase = attempt()?.phase;
-    return resetNeedsAttention(phase) ? phase : props.summary.confirmed;
+    const local = attempt();
+    const shown = resetNeedsAttention(local?.phase) ? local : props.summary.confirmed;
+    return shown && resetFeedback(shown.phase, shown.confirmationOnly);
   };
   const accountPending = () => {
     const pending = journal()?.pending;
@@ -265,12 +263,14 @@ export function AccountResetCredits(props: {
                   props.canConsume() &&
                   target() === selected &&
                   fresh() &&
-                  (!props.column || !props.summary.stale) &&
+                  // A completed detail read can pair cached quotas with a fresh pending journal.
+                  (!props.summary.stale ||
+                    (!props.summary.refreshing && Boolean(journal()?.pending))) &&
                   attempt()?.phase !== "pending"
                 }
                 observed={() => owner()?.current}
                 onSpend={(ticket, observed, creditId) =>
-                  props.onSpend(selected, ticket, observed, creditId)
+                  void props.onSpend(selected, ticket, observed, creditId)
                 }
                 status={() => cell}
               >
@@ -397,8 +397,7 @@ function CreditAction(props: {
         return;
       }
       if (
-        !uuid.test(prepared.confirmationId) ||
-        !uuid.test(prepared.idempotencyKey) ||
+        !isResetUuid(prepared.confirmationId) ||
         !Number.isFinite(prepared.waitMs) ||
         prepared.waitMs < 5000 ||
         !Number.isFinite(prepared.expiresInMs) ||

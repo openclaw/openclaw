@@ -29,6 +29,7 @@ import type { ModelProvidersData } from "./load.ts";
 import type { ModelProvidersState } from "./page-state.ts";
 import {
   CODEX_ACCOUNT_REQUEST_TIMEOUT_MS,
+  resetFeedback,
   resetNeedsAttention,
   resetRegistryFor,
   type ResetCreditBalance,
@@ -233,14 +234,14 @@ type Reading = {
   loading?: true;
   refreshing?: boolean;
   // Presentation only: status of a user-confirmed request if the next quota read fails.
-  confirmed?: ResetAttempt["phase"];
+  confirmed?: ResetAttempt;
   stale?: boolean;
   snapshot?: ProviderUsageSnapshot;
   error?: string;
   resetCredits?: ResetCreditBalance;
   nextReset?: { at: number; label: string };
   operation?: ResetOperation;
-  observed?: ResetAttempt;
+  observed?: ResetAttempt | null;
 };
 type Answer = UsageSummary & { stale?: boolean; resetCredits?: ResetCreditBalance };
 
@@ -322,7 +323,7 @@ export function createAccountUsage(scope: () => AccountUsageScope, readProfileId
       const unrefreshedOutcome = () => {
         const local = prior?.operation?.current;
         return local && (local !== prior?.observed || resetNeedsAttention(local.phase))
-          ? local.phase
+          ? local
           : prior?.confirmed;
       };
       if (final.kind === "error") {
@@ -351,8 +352,13 @@ export function createAccountUsage(scope: () => AccountUsageScope, readProfileId
                 .join(" · "),
             }
           : undefined;
+      const freshLimits = !stale && providers[0] !== undefined && providers[0].error === undefined;
       const observed = !controller.signal.aborted
-        ? registry?.observe(resetCredits, readAt)
+        ? registry?.observe(
+            resetCredits,
+            readAt,
+            freshLimits ? (prior?.confirmed ?? prior?.observed) : undefined,
+          )
         : undefined;
       yield {
         account: key,
@@ -362,9 +368,7 @@ export function createAccountUsage(scope: () => AccountUsageScope, readProfileId
         resetCredits,
         ...observed,
         confirmed:
-          (stale || providers[0]?.error !== undefined) &&
-          observed?.operation &&
-          observed.operation === prior?.operation
+          !freshLimits && observed?.operation && observed.operation === prior?.operation
             ? unrefreshedOutcome()
             : undefined,
       };
@@ -419,11 +423,7 @@ export function AccountCreditControls(props: { read: AccountUsageRead; column?: 
           }
           showToast({
             severity: outcome === "reset" ? "success" : "info",
-            message: t(
-              retry && outcome === "reset"
-                ? "modelProviders.resetCredits.retryConfirmed"
-                : `modelProviders.resetCredits.${outcome}`,
-            ),
+            message: t(`modelProviders.resetCredits.${resetFeedback(outcome, retry)}`),
             description: props.column?.name ?? selection.accountEmail ?? selection.accountLabel,
             signal: feedback.signal,
           });

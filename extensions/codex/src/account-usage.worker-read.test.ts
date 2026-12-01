@@ -1,17 +1,12 @@
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import { saveAuthProfileStore } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
 import { updateAuthProfileStoreWithLock } from "openclaw/plugin-sdk/provider-auth";
 import { observeHostDataSql } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { expect, it, vi } from "vitest";
-import { handleCodexAccountUsage } from "./account-usage-runtime.js";
-import { readCodexAppServerUsage } from "./app-server/request.js";
+import { expect, it } from "vitest";
+import { createCodexAccountUsageTestFixture } from "./account-usage.test-support.js";
 import { createCodexTestMemberAccess } from "./app-server/test-support.js";
-
-// mock-isolation: Exercise real auth storage without starting a Codex subprocess.
-vi.mock("./app-server/request.js", () => ({ readCodexAppServerUsage: vi.fn() }));
 
 it.each([false, true])(
   "checks persisted account authority off the main thread before disclosing usage (revoked: %s)",
@@ -44,7 +39,8 @@ it.each([false, true])(
       const revocation: {
         store: Awaited<ReturnType<typeof updateAuthProfileStoreWithLock>>;
       } = { store: null };
-      vi.mocked(readCodexAppServerUsage).mockImplementation(async (options) => {
+      const { readUsage, readCodexAppServerUsage } = createCodexAccountUsageTestFixture();
+      readCodexAppServerUsage.mockImplementation(async (options) => {
         options.assertCurrent?.();
         if (revoke) {
           revocation.store = await updateAuthProfileStoreWithLock({
@@ -59,19 +55,9 @@ it.each([false, true])(
         const primary = { usedPercent: 42, windowDurationMins: 300 };
         return { rateLimits: { rateLimits: { limitId: "codex", primary } } };
       });
-      const respond = vi.fn<GatewayRequestHandlerOptions["respond"]>();
-      const params = { agentId: "fixture", profileId };
       const sql = observeHostDataSql();
       try {
-        await handleCodexAccountUsage({
-          req: { type: "req", id: "usage-fixture", method: "codex.accountUsage", params },
-          params,
-          client: null,
-          isWebchatConnect: () => false,
-          respond,
-          context: { getRuntimeConfig: () => config } as GatewayRequestHandlerOptions["context"],
-          hasCurrentClientAuthority: () => true,
-        });
+        const respond = await readUsage(config, { agentId: "fixture", profileId }, null);
         if (revoke) {
           expect(revocation.store?.profiles[profileId]).toBeUndefined();
           expect(revocation.store).not.toBeNull();
@@ -88,7 +74,7 @@ it.each([false, true])(
         expect(sql.queries).toEqual([]);
       } finally {
         sql.restore();
-        vi.mocked(readCodexAppServerUsage).mockReset();
+        readCodexAppServerUsage.mockRestore();
       }
     });
   },

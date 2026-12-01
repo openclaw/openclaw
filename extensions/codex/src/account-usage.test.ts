@@ -7,6 +7,7 @@ import { withAuthProfileStoreAtEffect } from "openclaw/plugin-sdk/provider-auth-
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleCodexAccountUsage, handleCodexResetCredit } from "./account-usage-runtime.js";
+import { codexAccountRequest, settingsAdmin as admin } from "./account-usage.test-support.js";
 import { prepareCodexAppServerAuthBinding } from "./app-server/auth-binding.js";
 import { CodexAppServerClient } from "./app-server/client.js";
 import { resolveCodexAppServerRuntimeOptions } from "./app-server/config.js";
@@ -102,17 +103,6 @@ describe("Codex saved account usage and reset credits", () => {
     await state.cleanup();
   });
 
-  const admin: NonNullable<GatewayRequestHandlerOptions["client"]> = {
-    connect: {
-      minProtocol: 3,
-      maxProtocol: 3,
-      client: { id: "openclaw-control-ui", version: "test", platform: "web", mode: "webchat" },
-      role: "operator",
-      scopes: ["operator.admin"],
-    },
-    connId: "operator-ui",
-    internal: { controlUiAdmin: true },
-  };
   const methods = {
     read: "codex.accountUsage",
     prepare: "codex.prepareResetCredit",
@@ -134,27 +124,13 @@ describe("Codex saved account usage and reset credits", () => {
     client: GatewayRequestHandlerOptions["client"] = admin,
     connected: GatewayRequestHandlerOptions["client"] = client,
   ) {
-    const respond = vi.fn<GatewayRequestHandlerOptions["respond"]>();
-    const context: Partial<GatewayRequestHandlerOptions["context"]> = {
-      getRuntimeConfig: () => config,
-      getClientConnIds: (filter) =>
-        new Set(connected?.connId && (!filter || filter(connected)) ? [connected.connId] : []),
-    };
-    const options: GatewayRequestHandlerOptions = {
-      req: { type: "req", id: "usage-request", method: methods[action], params },
-      params,
-      client,
-      isWebchatConnect: () => false,
-      respond,
-      context: context as GatewayRequestHandlerOptions["context"],
-      hasCurrentClientAuthority: () => true,
-    };
+    const options = codexAccountRequest(config, params, methods[action], client, connected);
     if (action === "read") {
       await handleCodexAccountUsage(options, journal);
     } else {
       await handleCodexResetCredit(options, journal, confirmations, action);
     }
-    return respond;
+    return options.respond;
   }
 
   it("reads the selected account in an isolated subscription session", async () => {

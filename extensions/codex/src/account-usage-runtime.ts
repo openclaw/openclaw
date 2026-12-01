@@ -1,10 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration";
 import { listAgentIds, resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import {
   isUserModelAuthProfileId,
+  recordAuthProfileQuotaAvailable,
   withAuthProfileStoreAtEffect,
   withPersonalAuthProfileStore,
 } from "openclaw/plugin-sdk/provider-auth-runtime";
@@ -13,6 +15,7 @@ import { resolveCodexAppServerPreparedAuthProfileSnapshot } from "./app-server/a
 import { supportsCodexSubscriptionAuth } from "./app-server/auth-profile.js";
 import { readCodexPluginConfig, resolveCodexAppServerRuntimeOptions } from "./app-server/config.js";
 import { isCodexAppServerProxyLaunch } from "./app-server/launch-args.js";
+import { isJsonObject } from "./app-server/protocol.js";
 import { codexRateLimitsMatchWorkspace } from "./app-server/rate-limit-cache.js";
 import { buildCodexAppServerUsageSnapshot } from "./app-server/rate-limits.js";
 import {
@@ -186,10 +189,20 @@ async function handleSavedAccount(
   };
   try {
     const agentDir = resolveAgentDir(config, agentId);
-    const useAccount = async (
-      preparedStore: AuthProfileStore,
-      reader: { read?(): Promise<AuthProfileStore>; assertCurrent(): void },
-    ) => {
+    type Reader = { read?(): Promise<AuthProfileStore>; assertCurrent(): void };
+    const withAgentReader = (use: (reader: Required<Reader>) => Promise<void>) =>
+      withAuthProfileStoreAtEffect(
+        agentDir,
+        {
+          profileId,
+          allowKeychainPrompt: false,
+          config,
+          externalCliProviderIds: ["openai"],
+          externalCliProfileIds: [profileId],
+        },
+        use,
+      );
+    const useAccount = async (preparedStore: AuthProfileStore, reader: Reader) => {
       const store = structuredClone(preparedStore);
       const credential = store.profiles[profileId];
       if (!credential || credential.provider !== "openai" || credential.setup?.replacement) {
@@ -200,7 +213,7 @@ async function handleSavedAccount(
         invalid("This login does not provide Codex quota.");
         return;
       }
-      const assertPrepared = () => {
+      const assertSourceCurrent = (source: Reader) => {
         options.assertHandlerCurrent?.();
         if (
           signal?.aborted ||
@@ -209,8 +222,9 @@ async function handleSavedAccount(
         ) {
           throw new Error("Account credentials changed. Refresh Models and try again.");
         }
-        reader.assertCurrent();
+        source.assertCurrent();
       };
+      const assertPrepared = () => assertSourceCurrent(reader);
       assertPrepared();
       const { start } = resolveCodexAppServerRuntimeOptions({
         pluginConfig: readCodexPluginConfig(config.plugins?.entries?.codex?.config),
@@ -323,6 +337,7 @@ async function handleSavedAccount(
       let limits: unknown;
       let freshOffers: unknown;
       let stale = false;
+      const observedAt = Date.now();
       if (quotaOnly) {
         limits = (await readCachedCodexAppServerUsage(session))?.rateLimits;
         stale = Boolean(limits);
@@ -362,11 +377,6 @@ async function handleSavedAccount(
         // Journal failure disables spending, not ordinary quotas.
         resetCredits = await readResetCreditBalance(freshOffers, account);
       }
-      const current = await reader.read?.();
-      assertPrepared();
-      if (current && !isDeepStrictEqual(current.profiles[profileId], credential)) {
-        throw new Error("Account credentials changed. Refresh Models and try again.");
-      }
       const usage = buildCodexAppServerUsageSnapshot(limits, { accountDetails: true });
       if (
         (account || !limits) &&
@@ -376,12 +386,45 @@ async function handleSavedAccount(
       ) {
         usage.error = quotaUnavailable;
       }
-      respond(true, {
-        updatedAt: Date.now(),
-        providers: quotaOnly && !limits ? [] : [usage],
-        ...(stale && { stale: true }),
-        ...(resetCredits && { resetCredits }),
-      });
+      const disclose = async (source: Reader) => {
+        const current = await source.read?.();
+        assertSourceCurrent(source);
+        if (current && !isDeepStrictEqual(current.profiles[profileId], credential)) {
+          throw new Error("Account credentials changed. Refresh Models and try again.");
+        }
+        respond(true, {
+          updatedAt: Date.now(),
+          providers: quotaOnly && !limits ? [] : [usage],
+          ...(stale && { stale: true }),
+          ...(resetCredits && { resetCredits }),
+        });
+      };
+      // A receipt proves a debit, never current capacity. Only native's account-validated
+      // permission on this pinned, fresh read can release the selected ordinary quota block.
+      if (
+        account &&
+        store.usageStats?.[profileId]?.blockedReason === "subscription_limit" &&
+        isJsonObject(freshOffers) &&
+        freshOffers.accountId === account.workspaceId &&
+        freshOffers.ordinaryUsageAllowed === true &&
+        resetCredits &&
+        "recentReceipts" in resetCredits &&
+        resetCredits.recentReceipts?.some(
+          ({ outcome }) => outcome === "reset" || outcome === "alreadyRedeemed",
+        )
+      ) {
+        assertPrepared();
+        try {
+          await recordAuthProfileQuotaAvailable({ store, profileId, agentDir, observedAt });
+        } catch {
+          embeddedAgentLog.warn("Could not update subscription routing after the confirmed reset");
+        }
+        // An availability commit may invalidate the original store reader. Disclose against
+        // the current credential, including if the write failed after committing.
+        await withAgentReader(disclose);
+      } else {
+        await disclose(reader);
+      }
     };
     if (isUserModelAuthProfileId(profileId)) {
       const handled = await withPersonalAuthProfileStore(profileId, async (owner) => {
@@ -400,17 +443,7 @@ async function handleSavedAccount(
         invalid("Select a saved Codex subscription login.");
       }
     } else {
-      await withAuthProfileStoreAtEffect(
-        agentDir,
-        {
-          profileId,
-          allowKeychainPrompt: false,
-          config,
-          externalCliProviderIds: ["openai"],
-          externalCliProfileIds: [profileId],
-        },
-        async (reader) => useAccount(await reader.read(), reader),
-      );
+      await withAgentReader(async (reader) => useAccount(await reader.read(), reader));
     }
   } catch (error) {
     if (responded) {

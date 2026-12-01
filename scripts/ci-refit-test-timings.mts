@@ -10,7 +10,7 @@ import { isRetryableGhJsonErrorMessage } from "./ci-run-timings.mjs";
 import { refitTestTimings, type CiTimingRun } from "./lib/ci-test-timings-refit.mts";
 import { CI_TIMING_PROFILES, ciTestTimingsSchema } from "./lib/ci-test-timings-schema.mts";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
-import { execPlainGh } from "./lib/plain-gh.mjs";
+import { execPlainGhAsync } from "./lib/plain-gh.mjs";
 
 const jobPageSchema = z.object({
   total_count: z.number().int().nonnegative(),
@@ -38,16 +38,18 @@ async function readGh(args: string[]): Promise<string> {
   const retryDelays = [1000, 3000, 6000];
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return execPlainGh(args, {
-        encoding: "utf8",
+      // Awaited so retries stay inside this try; the transport bounds concurrent children.
+      return await execPlainGhAsync(args, {
         timeout: 120_000,
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
-      if (
-        attempt === retryDelays.length ||
-        !isRetryableGhJsonErrorMessage(error instanceof Error ? error.message : String(error))
-      ) {
+      // The async transport reports its child timeout as code ETIMEDOUT, not in the message.
+      const detail =
+        error instanceof Error
+          ? `${(error as NodeJS.ErrnoException).code ?? ""} ${error.message}`
+          : String(error);
+      if (attempt === retryDelays.length || !isRetryableGhJsonErrorMessage(detail)) {
         throw error;
       }
       await setTimeout(retryDelays[attempt]);
@@ -178,6 +180,9 @@ async function main() {
           }
           afterCutoff ||= Date.parse(job.completed_at) > Date.parse(upper);
           const compactJob = /^checks-node-(?:changed-(?:config-)?)?compact-/u.test(job.name);
+          const directJob = /^checks-node-changed(?:-[1-9]\d*)?(?: \((?:node|bun)\))?$/u.test(
+            job.name,
+          );
           const extensionJob =
             /^checks-node-changed-extensions-(?:bundle-\d+|config(?:-\d+)?)(?: \(node\)| \(bun\))?$/u.test(
               job.name,
@@ -194,14 +199,18 @@ async function main() {
                   ? "repoE2e"
                   : undefined
                 : source === "tooling"
-                  ? compactJob
-                    ? "tooling"
-                    : undefined
+                  ? directJob
+                    ? "direct"
+                    : compactJob
+                      ? "tooling"
+                      : undefined
                   : source === "main" && job.name.startsWith("checks-ui-e2e (")
                     ? "uiE2e"
                     : compactJob || extensionJob
                       ? "compact"
-                      : undefined;
+                      : source === "pull-request" && directJob
+                        ? "direct"
+                        : undefined;
           if (kind) {
             timingJobs.push({ ...job, kind });
           }
@@ -222,20 +231,18 @@ async function main() {
     }
     for (const [index, timingJobs] of jobsByAttempt.entries()) {
       const attempt = index + 1;
-      const attemptLogs: CiTimingRun["logs"] = [];
-      for (const job of timingJobs) {
-        console.error(`[ci-timings] ${run.id} attempt ${attempt}: ${job.name}`);
-        const text = await readGh([
-          "api",
-          `repos/${repo}/actions/jobs/${job.id}/logs`,
-          ...logFlags,
-        ]);
-        attemptLogs.push({
-          kind: job.kind,
-          labels: job.labels,
-          text,
-        });
-      }
+      // Job logs dominate the refit: release validation runs carry ~180 timing jobs per attempt.
+      const attemptLogs: CiTimingRun["logs"] = await Promise.all(
+        timingJobs.map(async (job) => {
+          console.error(`[ci-timings] ${run.id} attempt ${attempt}: ${job.name}`);
+          const text = await readGh([
+            "api",
+            `repos/${repo}/actions/jobs/${job.id}/logs`,
+            ...logFlags,
+          ]);
+          return { kind: job.kind, labels: job.labels, text };
+        }),
+      );
       const { contributingRunIds } = refitTestTimings([
         { id: run.id, createdAt: run.created_at, logs: attemptLogs, completeInventory },
       ]);
@@ -452,13 +459,10 @@ async function main() {
   } catch {
     // A missing or invalid baseline has no measurements worth preserving.
   }
-  const { timings, changes, runIds, contributingRunIds, rejectedWorkerKeys } = refitTestTimings(
-    runs,
-    previous,
-    {
+  const { timings, changes, runIds, contributingRunIds, rejectedWorkerKeys, parentSamples } =
+    refitTestTimings(runs, previous, {
       seedTooling,
-    },
-  );
+    });
   const { blacksmith, github, boat, toolingBlacksmith, toolingGithub, toolingBoat } =
     contributingRunIds;
   const prRunIds = new Set(runs.filter((run) => run.pullRequestMergeRef).map((run) => run.id));
@@ -489,6 +493,24 @@ async function main() {
   console.log(
     `Sampled CI and release-check runs with successful timing jobs: ${runIds.join(", ")}\n`,
   );
+  const changedKeys = new Set(changes.map((change) => change.key));
+  const changedParents = parentSamples.filter((sample) =>
+    changedKeys.has(`compactGroupSeconds.${sample.profile}.${sample.parent}`),
+  );
+  if (changedParents.length > 0) {
+    console.log(
+      "Run-level parent samples collapse retries before cross-run filtering; incomplete generations do not contribute.\n",
+    );
+    console.log(
+      "| Run | Profile | Generation | Observed/expected parts | Summed seconds | Run parent seconds |\n| ---: | --- | --- | ---: | ---: | ---: |",
+    );
+    for (const sample of changedParents) {
+      console.log(
+        `| ${sample.runId} | ${sample.profile} | ${sample.generationKey} | ${sample.observedParts}/${sample.expectedParts} | ${sample.summedSeconds} | ${sample.runParentSeconds ?? "—"} |`,
+      );
+    }
+    console.log("");
+  }
   console.log("| Key | Old seconds | New seconds | Delta |\n| --- | ---: | ---: | ---: |");
   for (const change of changes) {
     const delta =

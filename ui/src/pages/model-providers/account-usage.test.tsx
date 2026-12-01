@@ -46,9 +46,8 @@ it("loads automatically, renders remaining quota and balance, and re-reads on a 
   let nextResult: UsageSummary | Promise<UsageSummary> = raw;
   const request = createGatewayRequestMock(async () => nextResult);
   const view = mount(request);
-  await waitForSolid(() => expect(view.container.textContent).toContain("42,219 credits"));
+  await waitForContent(view, ["42,219 credits", "Pro"]);
   expect(raw.providers[0]?.billing?.[0]).toMatchObject({ amount: 42219.4424345 });
-  expect(view.container.textContent).toContain("Pro");
   expect(view.container.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("75");
   // A rebuilt scope with the same fields is the same account read.
   view.setScope({ ...view.scope() });
@@ -67,43 +66,27 @@ it("loads automatically, renders remaining quota and balance, and re-reads on a 
   expect(view.container.querySelector(".provider-usage__window")).toBe(window);
   expect(view.container.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("10");
 
+  const stale = createDeferredCore<UsageSummary>();
+  nextResult = stale.promise;
+  refreshView(view);
+  await waitForSolid(() => expect(request).toHaveBeenCalledTimes(3));
   const otherAccount = createDeferredCore<UsageSummary>();
   nextResult = otherAccount.promise;
   view.setScope({ ...view.scope(), agentId: "other" });
-  await waitForSolid(() => expect(request.mock.calls.length).toBe(3));
+  await waitForSolid(() => expect(request).toHaveBeenCalledTimes(4));
+  expect(request.mock.calls[2]?.[2]?.signal?.aborted).toBe(true);
   expect(view.container.textContent).not.toContain("14 credits");
   expect(view.container.querySelector(".provider-usage__window")).toBeNull();
-  otherAccount.resolve(snapshot());
-  await waitForSolid(() => expect(view.container.textContent).toContain("12 credits"));
-});
-
-it("drops a pending response when the selected agent changes and shows the current error", async () => {
-  const stale = createDeferredCore();
-  const request = createGatewayRequestMock(async (_method, params) => {
-    if ((params as { agentId: string }).agentId === "main") {
-      await stale.promise;
-      return snapshot();
-    }
-    throw new Error("Account usage unavailable");
-  });
-  const view = mount(request);
-  await waitForSolid(() => expect(request.mock.calls.length).toBe(1));
-  view.setScope({ ...view.scope(), agentId: "other" });
-  await waitForSolid(() =>
-    expect(view.container.textContent).toContain("Account usage unavailable"),
-  );
-  expect(request.mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
-  stale.resolve();
+  const failure = "Account usage unavailable";
+  otherAccount.reject(new Error(failure));
+  await waitForContent(view, [failure]);
+  stale.resolve(snapshot());
   await stale.promise;
   flush();
-  expect(view.container.textContent).toContain("Account usage unavailable");
-  expect(view.container.textContent).not.toContain("12 credits");
-});
-
-it("shows the empty state when Codex returns a snapshot without quota data", async () => {
-  const request = createGatewayRequestMock(() => accountSnapshot());
-  const view = mount(request);
-  await waitForSolid(() => expect(view.container.textContent).toContain("No live usage data"));
+  expectContent(view.container, [failure], ["12 credits"]);
+  nextResult = accountSnapshot();
+  refreshView(view);
+  await waitForContent(view, ["No live usage data"], [failure, "14 credits"]);
 });
 
 const usage = "codex.accountUsage";
@@ -383,9 +366,13 @@ it.each([
     expect(writes()).toHaveLength(1);
     if (!denied) {
       expect(view.queryByRole("button", { name: actionName })).toBeNull();
-    } else if (io.connected) {
-      await send(view);
-      expect(writes()[1]).toMatchObject({ creditId: "C", afterReset: receipt });
+    } else {
+      view.getByRole("button", { name: "Refresh usage" }).click();
+      await waitForContent(view, [actionName], ["Reset request not sent", "Refresh usage"]);
+      if (io.connected) {
+        await send(view);
+        expect(writes()[1]).toMatchObject({ creditId: "C", afterReset: receipt });
+      }
     }
   },
 );
@@ -401,8 +388,7 @@ it.each([true, false])(
     const view = mount(request);
     await send(view);
     const status = view.getByRole("status");
-    await waitForSolid(() => expect(status.textContent).toContain("Reset history is unavailable"));
-    expect(status.textContent).toContain(unknownOutcome);
+    await waitForStatus(view, "Reset history is unavailable", unknownOutcome);
     expect(view.queryByRole("button", { name: retryName })).toBeNull();
     expect(view.queryByRole("button", { name: actionName })).toBeNull();
     const a = {
@@ -435,33 +421,47 @@ it.each([true, false])(
   },
 );
 
-it.each(["cache-first", "detail-first", "cache-miss", "stale-detail"])(
-  "fast quota race: %s never masks or delays authoritative detail",
+it.each(["single cache-first", "grouped cache-first", "cache-miss", "detail-first"])(
+  "%s: cache cannot authorize a spend, but a fresh pending journal enables its exact retry",
   async (order) => {
-    const cached = createDeferredCore<UsageSummary & { stale?: boolean }>(),
-      detail = createDeferredCore<UsageSummary & { stale?: boolean }>();
-    const request = createGatewayRequestMock(async (_method, params) =>
-      (params as { quotaOnly?: boolean }).quotaOnly ? cached.promise : detail.promise,
-    );
-    const view = mount(request, { cacheAvailable: true });
-    await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
-    if (order === "cache-first") {
-      cached.resolve({ ...snapshot(70), stale: true });
-      await waitForSolid(() => expect(view.container.textContent).toContain("30% left"));
-      expect(view.container.textContent).toContain("Last known limits");
-    }
-    if (order === "cache-miss") {
+    const stale = order.endsWith("cache-first");
+    const pending = { creditId: "A", idempotencyKey: keyA };
+    const final = { ...snapshot(20), stale, resetCredits: { ...account, pending } };
+    const detail = createDeferredCore<typeof final>(),
+      cached = createDeferredCore<UsageSummary>();
+    let refreshing = false;
+    const { request, previews, writes } = fixture(async ({ profileId, quotaOnly }) => {
+      if (profileId !== row.profileId) {
+        return snapshot();
+      }
+      if (quotaOnly) {
+        return refreshing ? cached.promise : snapshot(70);
+      }
+      return refreshing ? detail.promise : { ...snapshot(), resetCredits: offered("B") };
+    });
+    const view = mount(request, {
+      cacheAvailable: true,
+      order: order === "grouped cache-first" ? () => [row.profileId, "openai:peer"] : undefined,
+    });
+    await waitForContent(view, [actionName]);
+    refreshing = true;
+    refreshView(view);
+    if (stale) {
+      cached.resolve(snapshot(70));
+      await waitForContent(view, ["Last known limits", "30% left"]);
+      const use = view.getByRole<HTMLButtonElement>("button", { name: /Use reset credit/ });
+      expect(use.disabled).toBe(true);
+    } else if (order === "cache-miss") {
       cached.resolve({ updatedAt: 1, providers: [] });
     }
-    detail.resolve({ ...snapshot(20), stale: order === "stale-detail" });
-    await waitForSolid(() => expect(view.container.textContent).toContain("80% left"));
-    cached.resolve({ ...snapshot(70), stale: true });
-    await Promise.resolve();
-    flush();
-    expect(view.container.textContent).not.toContain("30% left");
-    expect(view.container.textContent?.includes("Last known limits")).toBe(
-      order === "stale-detail",
-    );
+    detail.resolve(final);
+    (await open(view, /Retry the original reset/)).cancel.click();
+    cached.resolve(snapshot(70));
+    await tick(0);
+    expectContent(view.container, ["80% left"], [actionName, "30% left"]);
+    expect(view.container.textContent?.includes("Last known limits")).toBe(stale);
+    expect(previews()).toEqual([{ ...row, accountBinding: account.accountBinding, ...pending }]);
+    expect(writes()).toHaveLength(0);
   },
 );
 
@@ -562,9 +562,7 @@ it.each([
       { ...original, confirmationId },
       { ...original, confirmationId: keyA },
     ]);
-    await waitForSolid(() =>
-      expect(restored.getByRole("button", { name: actionName })).toBeTruthy(),
-    );
+    await waitForSolid(() => restored.getByRole("button", { name: actionName }));
     expect(storage).toHaveBeenCalled();
   },
 );
@@ -595,9 +593,7 @@ it("reload preserves unknown A across a shared B retry; only A’s journal can a
   storage.setItem(saved[0]!, JSON.stringify(storedA));
   io.balance = offered("B");
   const elsewhere = mount(request, { gatewayUrl: gateway, principal: "other-principal" });
-  await waitForSolid(() =>
-    expect(elsewhere.getByRole("button", { name: actionName })).toBeTruthy(),
-  );
+  await waitForSolid(() => elsewhere.getByRole("button", { name: actionName }));
   elsewhere.unmount();
   const recovered = mount(request, { gatewayUrl: gateway });
   const alias = { agentId: "other", profileId: "openai:alias", accountBinding: "binding-A" };
@@ -646,8 +642,9 @@ it("reload preserves unknown A across a shared B retry; only A’s journal can a
   refreshView(recovered);
   await open(recovered, retryName);
   expect(previews()[2]).toEqual({ ...alias, ...a });
-  io.balance = offered("C", { lastReset: { ...a, outcome: "notOffered" } });
+  io.balance = offered("C", { lastReset: { ...a, outcome: "reset" } });
   refreshView(recovered);
+  await waitForStatus(recovered, "Reset confirmed."); // A receipt found after reload isn't a new debit.
   const next = await open(recovered);
   expect(next.button.disabled).toBe(true);
   expect(previews()[3]).toMatchObject({ creditId: "C", afterReset: a.idempotencyKey });
@@ -842,14 +839,17 @@ it("never notifies for a peer receipt, cancellation or a late result after crede
   expect(writes()).toHaveLength(1);
 });
 
-it.each(["stale", "failed", "failed retry", "failed unconfirmed", "failed before reply"])(
-  "keeps the reset outcome separate from a %s post-reset quota read",
+it.each(["stale", "failed", "redeemed", "replayed", "unconfirmed", "late reply"])(
+  "keeps the reset outcome separate from the quota read (%s)",
   async (mode) => {
     using notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
-    const retry = mode === "failed retry";
-    const message = retry
+    const redeemed = mode === "redeemed";
+    const retry = redeemed || mode === "replayed";
+    const message = redeemed
       ? "Already reset. No additional credit spent."
-      : "Limits reset. 1 credit spent.";
+      : retry
+        ? "Reset confirmed."
+        : "Limits reset. 1 credit spent.";
     const failure = "Limits unavailable for this account";
     const held = createDeferredCore();
     const id = "offer-" + "0123456789abcdef".repeat(7);
@@ -873,15 +873,15 @@ it.each(["stale", "failed", "failed retry", "failed unconfirmed", "failed before
     });
     const reply = createDeferredCore();
     io.spend = async () => {
-      if (mode === "failed before reply") {
+      if (mode === "late reply") {
         await reply.promise;
       }
-      if (mode === "failed unconfirmed") {
+      if (mode === "unconfirmed") {
         throw sentTimeout(consume);
       }
-      return { outcome: retry ? "alreadyRedeemed" : "reset" };
+      return { outcome: redeemed ? "alreadyRedeemed" : "reset" };
     };
-    const lateReply = mode === "failed before reply";
+    const lateReply = mode === "late reply";
     const view = mount(request, { cacheAvailable: !lateReply });
     await send(view, retry ? retryName : actionName);
     if (lateReply) {
@@ -891,7 +891,7 @@ it.each(["stale", "failed", "failed retry", "failed unconfirmed", "failed before
       expect(notify).not.toHaveBeenCalled();
       reply.resolve();
     }
-    if (mode === "failed unconfirmed") {
+    if (mode === "unconfirmed") {
       held.resolve();
       await waitForStatus(view, unknownOutcome, "Refresh usage");
       expectContent(view.container, [failure], ["Reset receipt", actionName, retryName]);
@@ -901,7 +901,7 @@ it.each(["stale", "failed", "failed retry", "failed unconfirmed", "failed before
     }
     await waitForSolid(() =>
       expect(notify.mock.calls.map(([t]) => [t.severity, t.message])).toEqual([
-        [retry ? "info" : "success", message],
+        [redeemed ? "info" : "success", message],
       ]),
     );
     if (!lateReply) {

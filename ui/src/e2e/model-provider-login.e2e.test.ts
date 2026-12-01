@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { resolveModelProviderCapabilities } from "../../../src/gateway/server-methods/model-provider-capabilities.ts";
 import { loadPluginManifest } from "../../../src/plugins/manifest.ts";
 import { createPluginMetadataSnapshotFixture } from "../../../src/plugins/plugin-metadata.test-support.ts";
-import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import type { ProviderLoginOption } from "../api/types.ts";
+import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { capability, loginOption } from "../test-helpers/model-providers.ts";
 import {
   openChatModelPicker,
   pickerValue as modelPickerValue,
@@ -22,7 +22,7 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
-import { expandProvider } from "./model-providers.test-support.ts";
+import { createProviderProofCapture, expandProvider } from "./model-providers.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI model provider login mocked Gateway E2E",
@@ -30,15 +30,12 @@ const suite = createControlUiE2eSuite({
 });
 const recordVisuals = process.env.OPENCLAW_UI_E2E_RECORD === "1";
 
-async function captureProviderProof(fileName: string, content: Locator): Promise<void> {
-  if (!recordVisuals) {
-    return;
-  }
-  const page = content.page();
-  await writeFile(
-    path.join(suite.artifactDir, fileName),
-    await takeControlUiViewportScreenshot(page, page.locator(".shell"), [content]),
-  );
+const captureProviderProof = recordVisuals
+  ? createProviderProofCapture(() => suite.artifactDir)
+  : () => {};
+
+function exampleSignInMethods(...loginOptions: ProviderLoginOption[]) {
+  return [capability("example", { loginOptions })];
 }
 
 function openaiSettingsCapabilities() {
@@ -58,6 +55,73 @@ function openaiSettingsCapabilities() {
 }
 
 suite.define(() => {
+  it("describes first-run sign-in without requiring an API key", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, colorScheme: "light", reducedMotion: "reduce" },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          featureMethods: [
+            ...defaultControlUiFeatureMethods,
+            "models.authLogin",
+            "wizard.next",
+            "openclaw.setup.detect",
+          ],
+          methodResponses: {
+            "models.list": { models: [] },
+            "openclaw.setup.detect": {
+              candidates: [],
+              manualProviders: [],
+              setupComplete: false,
+              workspace: "/workspace",
+            },
+            "models.authStatus": {
+              ts: 1,
+              providers: [],
+              providerCapabilities: exampleSignInMethods(
+                loginOption("example-browser", "example", "Sign in with browser", "oauth", {
+                  groupLabel: "Example Cloud",
+                  featured: true,
+                }),
+                loginOption(
+                  "example-device",
+                  "example",
+                  "Sign in with a device code",
+                  "device-code",
+                  { groupLabel: "Example Cloud" },
+                ),
+              ),
+            },
+            "models.authLogin": { sessionId: "example-sign-in", done: false, status: "running" },
+            "wizard.next": {
+              done: false,
+              status: "running",
+              step: {
+                id: "continue",
+                type: "text",
+                executor: "client",
+                message: "Enter the verification code.",
+              },
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
+        await page.locator('[data-models-catalog-provider="example"] button').click();
+        const dialog = page.locator(".model-provider-login");
+        await dialog.getByRole("heading", { name: "Example Cloud" }).waitFor();
+        await captureProviderProof("sign-in-only-setup.png", dialog);
+        expect(await dialog.locator(".oc-dialog__description").textContent()).not.toContain(
+          "API key",
+        );
+        expect(await dialog.locator("[data-models-login-api-key]").count()).toBe(0);
+        await dialog.getByRole("button", { name: "Sign in with browser", exact: true }).click();
+        expect((await gateway.waitForRequest("models.authLogin")).params).toMatchObject({
+          authChoice: "example-browser",
+          selectModel: true,
+        });
+      },
+    );
+  });
+
   it("anchors text sign-in actions while retaining the stable dialog height", async () => {
     await suite.withPage(
       { viewport: { width: 1400, height: 900 }, reducedMotion: "reduce" },
@@ -75,22 +139,11 @@ suite.define(() => {
             "models.authStatus": {
               ts: 1,
               providers: [],
-              providerCapabilities: [
-                {
-                  provider: "example",
-                  apiKeySupported: false,
-                  quickApiKeySetup: false,
-                  loginOptions: [
-                    {
-                      id: "example-code",
-                      brandId: "example",
-                      label: "Example code sign-in",
-                      kind: "oauth",
-                      featured: true,
-                    },
-                  ],
-                },
-              ],
+              providerCapabilities: exampleSignInMethods(
+                loginOption("example-code", "example", "Example code sign-in", "oauth", {
+                  featured: true,
+                }),
+              ),
             },
             "models.authLogin": { done: false, status: "running" },
             "wizard.next": {
@@ -176,159 +229,6 @@ suite.define(() => {
     );
   });
 
-  it("loads provider styles and hands first-run API keys to the selected setup method", async () => {
-    await suite.withPage(
-      {
-        colorScheme: "light",
-        locale: "en-US",
-        reducedMotion: "reduce",
-        serviceWorkers: "block",
-        viewport: { width: 1280, height: 900 },
-      },
-      async ({ page }) => {
-        const gateway = await installMockGateway(page, {
-          featureMethods: [
-            ...defaultControlUiFeatureMethods,
-            "openclaw.setup.detect",
-            "openclaw.setup.activate.start",
-            "wizard.next",
-          ],
-          methodResponses: {
-            "openclaw.setup.detect": {
-              candidates: [],
-              manualProviders: [
-                {
-                  id: "setup-token",
-                  brandId: "anthropic",
-                  groupLabel: "Anthropic",
-                  label: "Anthropic setup-token",
-                },
-                {
-                  id: "apiKey",
-                  brandId: "anthropic",
-                  groupLabel: "Anthropic",
-                  label: "Anthropic API key",
-                },
-                {
-                  id: "github-copilot",
-                  brandId: "github-copilot",
-                  groupLabel: "Copilot",
-                  label: "GitHub Copilot",
-                  hint: "Device login with your GitHub account",
-                },
-              ],
-              workspace: "/tmp/openclaw-e2e",
-              setupComplete: false,
-            },
-            "models.authStatus": {
-              ts: 1,
-              providers: [],
-              providerCapabilities: [
-                { provider: "anthropic", apiKeySupported: true, quickApiKeySetup: true },
-                {
-                  provider: "openai",
-                  apiKeySupported: true,
-                  quickApiKeySetup: true,
-                  loginOptions: [
-                    {
-                      id: "openai-login",
-                      brandId: "openai",
-                      label: "Sign in with ChatGPT",
-                      kind: "oauth",
-                      featured: true,
-                    },
-                  ],
-                },
-                {
-                  provider: "github-copilot",
-                  apiKeySupported: false,
-                  quickApiKeySetup: false,
-                  loginOptions: [
-                    {
-                      id: "github-copilot/github-copilot",
-                      brandId: "github-copilot",
-                      groupLabel: "Copilot",
-                      label: "GitHub Copilot",
-                      hint: "Device login with your GitHub account",
-                      kind: "device-code",
-                      featured: false,
-                    },
-                  ],
-                },
-              ],
-            },
-            "openclaw.setup.activate.start": { done: false, status: "running" },
-            "wizard.next": { done: true, status: "cancelled" },
-          },
-        });
-        await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
-        await page.locator(".model-setup__manual").waitFor();
-        await page.locator("[data-models-connect]").click();
-        const dialog = page.locator(".model-provider-login");
-        await dialog.locator('[data-models-login-provider="openai"]').waitFor();
-        expect(
-          (await dialog.locator(".oc-dialog__description p").first().textContent())?.trim(),
-        ).toBe("Verifying a key or token may set this agent’s active model.");
-        if (recordVisuals) {
-          await writeFile(
-            path.join(suite.artifactDir, "first-run-provider-picker.png"),
-            await takeControlUiViewportScreenshot(
-              page,
-              page.locator("openclaw-modal-dialog dialog"),
-              [dialog],
-            ),
-          );
-        }
-        expect(
-          await dialog.locator("ul").evaluate((element) => getComputedStyle(element).listStyleType),
-        ).toBe("none");
-        expect(await dialog.locator('[data-models-login-provider="anthropic"]').isVisible()).toBe(
-          true,
-        );
-        expect(
-          await dialog
-            .locator('[data-models-login-provider="anthropic"] .provider-brand-icon')
-            .evaluate((element) => element.getBoundingClientRect().width),
-        ).toBeGreaterThan(0);
-        await dialog.locator('[data-models-login-provider="github-copilot"]').click();
-        const copilotMethods = dialog.locator("[data-models-login-choice] button");
-        expect(await copilotMethods.locator("strong").allTextContents()).toEqual([
-          "GitHub Copilot",
-          "GitHub Copilot API key or token",
-        ]);
-        expect(await copilotMethods.nth(1).textContent()).toContain("Paste an API key or token");
-        await dialog.locator("[data-models-login-back]").click();
-        await dialog.locator('[data-models-login-provider="anthropic"]').click();
-        expect(
-          await dialog
-            .getByRole("button", { name: "Anthropic setup-token", exact: true })
-            .isVisible(),
-        ).toBe(true);
-        await dialog.getByRole("button", { name: "Anthropic API key", exact: true }).click();
-        const keyInput = page.locator('.model-setup__manual input[type="password"]');
-        await expect
-          .poll(() => keyInput.evaluate((element) => document.activeElement === element))
-          .toBe(true);
-        expect(await page.locator(".model-setup-provider-select__trigger").textContent()).toContain(
-          "Anthropic API key",
-        );
-        expect(await gateway.getRequests("openclaw.setup.activate.start")).toHaveLength(0);
-        await captureProviderProof("first-run-anthropic-key-form.png", keyInput);
-        await keyInput.fill("synthetic-anthropic-api-key");
-        await page.locator(".model-setup__manual button.primary").click();
-        const activation = await gateway.waitForRequest("openclaw.setup.activate.start");
-        expect(activation.params).toEqual({
-          sessionId: expect.any(String),
-          agentId: "main",
-          kind: "api-key",
-          authChoice: "apiKey",
-          apiKey: "synthetic-anthropic-api-key",
-        });
-        expect(await gateway.getRequests("models.authLogin")).toHaveLength(0);
-        expect(await gateway.getRequests("models.authSetApiKey")).toHaveLength(0);
-      },
-    );
-  });
   it.each(["chat", "new"])(
     "opens existing provider settings from %s without starting a connection",
     async (origin) => {
@@ -421,35 +321,20 @@ suite.define(() => {
         await context.route("https://provider.example/sign-in", (route) =>
           route.fulfill({ contentType: "text/html", body: "<h1>Example sign-in</h1>" }),
         );
-        const providerCapabilities = [
-          {
-            provider: "example",
-            apiKeySupported: false,
-            quickApiKeySetup: false,
-            loginOptions: [
-              {
-                id: "example-browser",
-                brandId: "example",
-                label: "Example browser sign-in",
-                kind: "oauth",
-                featured: true,
-              },
-            ],
-          },
-        ];
+        const providerCapabilities = exampleSignInMethods(
+          loginOption("example-browser", "example", "Example browser sign-in", "oauth", {
+            featured: true,
+          }),
+        );
         const gateway = await installMockGateway(page, {
           featureMethods: [...defaultControlUiFeatureMethods, "models.authLogin", "wizard.next"],
           heldMethods: ["wizard.next"],
           methodResponses: {
             // An agent with a model: this sign-in only adds the account.
-            "config.get": {
-              config: { agents: { defaults: { model: "example/existing" } } },
-              sourceConfig: { agents: { defaults: { model: "example/existing" } } },
-              hash: "models-login-callback",
-              issues: [],
-              raw: JSON.stringify({ agents: { defaults: { model: "example/existing" } } }),
-              valid: true,
-            },
+            "config.get": sourceConfigSnapshot(
+              { agents: { defaults: { model: "example/existing" } } },
+              "models-login-callback",
+            ),
             "models.authStatus": { ts: 1, providers: [], providerCapabilities },
             "models.authLogin": { done: false, status: "running" },
           },
@@ -523,35 +408,17 @@ suite.define(() => {
     await suite.withPage(createSettingsPageOptions(), async ({ page }) => {
       const now = Date.now();
       const config = { agents: { defaults: { model: "example/existing" } } };
-      const providerCapabilities = [
-        {
-          provider: "example",
-          apiKeySupported: false,
-          quickApiKeySetup: false,
-          loginOptions: [
-            {
-              id: "example-device",
-              brandId: "example",
-              label: "Example device sign-in",
-              kind: "device-code",
-              featured: true,
-              requiresSetup: true,
-            },
-          ],
-        },
-      ];
+      const providerCapabilities = exampleSignInMethods(
+        loginOption("example-device", "example", "Example device sign-in", "device-code", {
+          featured: true,
+          requiresSetup: true,
+        }),
+      );
       const gateway = await installMockGateway(page, {
         featureMethods: [...defaultControlUiFeatureMethods, "models.authLogin", "wizard.next"],
         models: [{ id: "existing", name: "Existing model", provider: "example", available: true }],
         methodResponses: {
-          "config.get": {
-            config,
-            sourceConfig: config,
-            hash: "models-login",
-            issues: [],
-            raw: JSON.stringify(config),
-            valid: true,
-          },
+          "config.get": sourceConfigSnapshot(config, "models-login"),
           "models.authStatus": { ts: now, providers: [], providerCapabilities },
           "models.authLogin": { done: false, status: "running" },
           "wizard.next": {
@@ -799,14 +666,10 @@ suite.define(() => {
           ],
           methodResponses: {
             // The agent already has a model, so adding an account only saves it.
-            "config.get": {
-              config: { agents: { defaults: { model: "openai/gpt-5.5" } } },
-              sourceConfig: { agents: { defaults: { model: "openai/gpt-5.5" } } },
-              hash: "models-login-accounts",
-              issues: [],
-              raw: JSON.stringify({ agents: { defaults: { model: "openai/gpt-5.5" } } }),
-              valid: true,
-            },
+            "config.get": sourceConfigSnapshot(
+              { agents: { defaults: { model: "openai/gpt-5.5" } } },
+              "models-login-accounts",
+            ),
             "models.authStatus": {
               ts: now,
               providers: [

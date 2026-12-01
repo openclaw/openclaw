@@ -4,6 +4,7 @@ import {
   embeddedAgentLog,
 } from "openclaw/plugin-sdk/agent-harness-registration";
 import { areDiagnosticsEnabledForProcess } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexCatalogPreviewCache } from "../session-catalog-native-projection.js";
@@ -181,19 +182,29 @@ export async function requestCodexAppServerJson<T = JsonValue | undefined>(
     if (sandboxGuard.block) {
       throw new Error(sandboxGuard.block);
     }
-    return await withCodexAppServerJsonClient(
+    // Journal a confirmed redemption as soon as the native reply arrives. The
+    // scope still owns closeAndWait; its shutdown deadline is not a spend outcome.
+    const receipt =
+      params.confirmedAccountReset && params.method === "account/rateLimitResetCredit/consume"
+        ? createDeferred<T>()
+        : undefined;
+    const scope = withCodexAppServerJsonClient(
       {
         ...params,
         timeoutMessage: `codex app-server ${params.method} timed out`,
       },
-      async (request) =>
-        await request<T>({
+      async (request) => {
+        const result = await request<T>({
           method: params.method,
           requestParams: params.requestParams,
           onRequestWrite: params.onRequestWrite,
           onIngressRejected: params.onIngressRejected,
-        }),
+        });
+        receipt?.resolve(result);
+        return result;
+      },
     );
+    return await (receipt ? Promise.race([receipt.promise, scope]) : scope);
   } finally {
     sandboxGuard.release();
   }

@@ -67,6 +67,21 @@ function mount(providerCard: ModelProviderCard, viewProps: ProviderProfilesViewP
   return { container: view.container, update };
 }
 
+it("shows the refresh grant deadline in the account row, then sign-in recovery", () => {
+  vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 11, 5, 12).getTime());
+  const profile = {
+    ...makeProfile("test:plan"),
+    type: "oauth" as const,
+    refreshExpiresAt: new Date(2026, 11, 6, 12).getTime(),
+  };
+  const h = mount(card({ profiles: [profile] }));
+  expectContent(h.container, ["Sign in again by Sun, Dec 6"]);
+  h.update(
+    card({ profiles: [{ ...profile, refreshExpiresAt: Date.now() - 1, status: "expired" }] }),
+  );
+  expectContent(h.container, ["Sign-in expired"], ["Sign in again by"]);
+});
+
 function reorderCard() {
   return orderedCard(
     {
@@ -496,6 +511,65 @@ it.each([undefined, "auth-rejected"] as const)(
         ["Access-token expiry alone"],
       );
     }
+  },
+);
+
+it.each([
+  { labels: ["Week"], credits: 0 },
+  { labels: ["5h"], credits: undefined },
+  { labels: [], credits: 12.75 },
+  { labels: [], credits: undefined },
+  { labels: ["5h", "Week", "30d"], credits: 4 },
+])(
+  "reconciles reserved slots against reported windows $labels and credits $credits",
+  async ({ labels, credits }) => {
+    const slow = Promise.withResolvers<void>();
+    const accountUsage = usageScope(async (profileId) => {
+      if (profileId === pair.openai[1]) {
+        await slow.promise;
+      }
+      return {
+        updatedAt: 1,
+        providers: [
+          {
+            provider: "openai",
+            displayName: "OpenAI",
+            windows: labels.map((label) => ({ label, usedPercent: 25 })),
+            billing:
+              credits === undefined ? [] : [{ type: "balance", amount: credits, unit: "credits" }],
+          },
+        ],
+      };
+    });
+    const { container } = mount(orderedCard(pair), {
+      ...props(),
+      accountUsage,
+    });
+    const waiting = ".model-providers__usage-segment[aria-hidden=true]";
+    await waitForSolid(() =>
+      expect(container.querySelectorAll(".model-providers__credit > :empty")).toHaveLength(1),
+    );
+    // No returned account still looks pending, even if it omitted a common window entirely.
+    for (const slot of container.querySelectorAll(".model-providers__usage-track")) {
+      expect(slot.firstElementChild?.matches(waiting)).toBe(false);
+    }
+    expect(container.querySelectorAll(waiting)).toHaveLength(
+      new Set(["5h", "Week", ...labels]).size,
+    );
+    slow.resolve();
+    await waitForSolid(() =>
+      expect(
+        [...container.querySelectorAll(".model-providers__credit > span[aria-hidden=true]")].map(
+          (el) => el.textContent,
+        ),
+      ).toEqual(Array(2).fill(credits === undefined ? "—" : String(Math.round(credits)))),
+    );
+    expect(
+      [...container.querySelectorAll(".model-providers__usage-window[role=group]")].map(
+        (row) => row.ariaLabel,
+      ),
+    ).toEqual([...labels, "Credits"]);
+    expect(container.querySelector(".model-providers__usage-segment[aria-hidden=true]")).toBeNull();
   },
 );
 

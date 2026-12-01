@@ -82,7 +82,7 @@ function hasKeyRow(card: ModelProviderCard, showProfiles: boolean): boolean {
 
 function CredentialRow(props: { title: string; detail?: string; action?: JSX.Element }) {
   return (
-    <div class="model-providers__profile model-providers__credentials">
+    <div class="model-providers__profile model-providers__credentials" data-settings-info>
       <div class="model-providers__profile-copy">
         <strong>{props.title}</strong>
         <Show when={props.detail}>
@@ -544,7 +544,24 @@ function credentialLine(card: ModelProviderCard): string | undefined {
  * identity on one line and one status word that only changes when something needs a look.
  * Open, it lists credentials, then what they allow, then the provider's actions.
  */
-export function ProviderRow(props: ProviderRowProps) {
+/** One provider in the list. Connected or not, a link to `providers.<id>` lands on it. */
+function ProviderListItem(props: {
+  card: ModelProviderCard;
+  class: JSX.HTMLAttributes<HTMLLIElement>["class"];
+  children: JSX.Element;
+}) {
+  return (
+    <li
+      id={`providers.${props.card.id}`}
+      class={["provider-row model-providers__row", props.class]}
+      data-provider-id={props.card.id}
+    >
+      {props.children}
+    </li>
+  );
+}
+
+export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean }) {
   let summary: HTMLButtonElement | undefined;
   const card = () => props.card;
   const message = () => props.messages[`key:${card().id}`] ?? props.messages[card().id];
@@ -552,14 +569,17 @@ export function ProviderRow(props: ProviderRowProps) {
   const organizationUsage = () =>
     card().usage?.costHistory || card().usage?.billing?.some((entry) => entry.type === "spend");
   const accountScoped = () => hasSeparateAccountLimits(card()) && !organizationUsage();
-  const [expanded, setExpanded] = createSignal<boolean>();
+  const [expanded, setExpanded] = createSignal<boolean | undefined>(
+    (previous) => props.revealOrder || previous,
+  );
   // Work in progress and broken credentials start open; a click always wins.
   const startsOpen = () =>
     keyEditorOpen(props) ||
     Boolean(message()) ||
     Boolean(props.probeResults[card().id]) ||
     Boolean(props.busy[`probe:${card().id}`]) ||
-    needsCredentialFix(card());
+    needsCredentialFix(card()) ||
+    props.providerQuery === card().id;
   const open = () => expanded() ?? startsOpen();
   // usage.status has no agent or login binding. Even an authStatus profile id names a
   // reusable slot, not its current workspace member. Only the account row reads that member.
@@ -609,10 +629,7 @@ export function ProviderRow(props: ProviderRowProps) {
   // Open, the credential rows below name the account, so the summary doesn't.
   const credential = () => (open() ? undefined : credentialLine(card()));
   return (
-    <li
-      class={["provider-row model-providers__row", { "provider-row--open": open() }]}
-      data-provider-id={card().id}
-    >
+    <ProviderListItem card={card()} class={{ "provider-row--open": open() }}>
       <button
         type="button"
         class="provider-row__summary model-providers__head"
@@ -644,6 +661,18 @@ export function ProviderRow(props: ProviderRowProps) {
       <Show when={open()}>
         <div class="provider-row__detail" id={detailId()}>
           <ProviderCredentials {...props} />
+          <Show when={card().voiceApiKeyRequired}>
+            <CredentialRow
+              title={t("modelProviders.voice.title")}
+              detail={t(
+                card().id === "openai"
+                  ? "modelProviders.voice.detail"
+                  : "modelProviders.voice.providerDetail",
+                { provider: providerName(card()) },
+              )}
+              action={<SettingsStatus kind="warn" label={t("modelProviders.voice.status")} />}
+            />
+          </Show>
           <KeyEditor {...props} onCancel={() => summary?.focus()} />
           <Show when={limits()}>
             {(usage) => (
@@ -668,7 +697,7 @@ export function ProviderRow(props: ProviderRowProps) {
           <ProviderActions {...props} />
         </div>
       </Show>
-    </li>
+    </ProviderListItem>
   );
 }
 
@@ -686,7 +715,7 @@ export function UnconnectedProviderRow(props: ProviderRowProps) {
               : t("modelProviders.models", { count: String(card().modelCount) }),
         });
   return (
-    <li class="provider-row provider-row--quiet model-providers__row" data-provider-id={card().id}>
+    <ProviderListItem card={card()} class="provider-row--quiet">
       <div class="provider-row__summary model-providers__head">
         <ProviderBrandIcon
           provider={card().id}
@@ -703,6 +732,6 @@ export function UnconnectedProviderRow(props: ProviderRowProps) {
       </div>
       <KeyEditor {...props} />
       {renderMutationMessage(message())}
-    </li>
+    </ProviderListItem>
   );
 }

@@ -15,6 +15,10 @@ import { getSafeSessionStorage } from "../../local-storage.ts";
 
 export const CODEX_ACCOUNT_REQUEST_TIMEOUT_MS = 30_000;
 
+export function isResetUuid(value: unknown): value is string {
+  return typeof value === "string" && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value);
+}
+
 type Outcome = "reset" | "alreadyRedeemed" | "noCredit" | "nothingToReset" | "notOffered";
 export type ResetIntent = { creditId: string; idempotencyKey: string };
 type Receipt = ResetIntent & { outcome: Outcome };
@@ -50,7 +54,11 @@ export function hasResetIdentity(balance?: ResetCreditBalance): balance is Reset
 type ResetTarget = ResetIntent & { afterReset?: string | null };
 export type ResetAttempt = ResetTarget & {
   phase: Outcome | "pending" | "uncertain" | "denied";
+  confirmationOnly?: boolean;
 };
+export function resetFeedback(phase: ResetAttempt["phase"], confirmationOnly?: boolean) {
+  return confirmationOnly && phase === "reset" ? "retryConfirmed" : phase;
+}
 export function resetNeedsAttention(phase?: ResetAttempt["phase"]) {
   return phase === "pending" || phase === "uncertain" || phase === "denied";
 }
@@ -83,7 +91,11 @@ function createRegistry(scope: string) {
     get revision() {
       return revision;
     },
-    observe(balance: ResetCreditBalance | undefined, readAt: number) {
+    observe(
+      balance: ResetCreditBalance | undefined,
+      readAt: number,
+      previouslyShown?: ResetAttempt | null,
+    ) {
       if (!hasResetIdentity(balance)) {
         return undefined;
       }
@@ -108,11 +120,9 @@ function createRegistry(scope: string) {
             (matches(balance.lastReset) ? balance.lastReset : undefined))
           : undefined;
       if (operation.revision > readAt && !receipt) {
-        return { operation }; // This read predates the latest local request; it cannot authorize a new spend.
+        return { operation, observed: null }; // This read predates the latest local change.
       }
-      if (receipt) {
-        operation.settle(receipt);
-      }
+      operation.reconcile(receipt, !balance.journalUnavailable && previouslyShown === local);
       return { operation, observed: operation.current };
     },
   };
@@ -128,33 +138,26 @@ function createOperation(accountBinding: string, storageKey: string, advance: ()
     const raw = getSafeSessionStorage()?.getItem(storageKey);
     if (raw) {
       const { creditId, idempotencyKey, afterReset } = JSON.parse(raw);
-      const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
-      if (
-        typeof creditId === "string" &&
-        creditId &&
-        typeof idempotencyKey === "string" &&
-        uuid.test(idempotencyKey)
-      ) {
+      if (typeof creditId === "string" && creditId && isResetUuid(idempotencyKey)) {
         current = {
           creditId,
           idempotencyKey,
-          afterReset:
-            afterReset === null || (typeof afterReset === "string" && uuid.test(afterReset))
-              ? afterReset
-              : undefined,
+          afterReset: afterReset === null || isResetUuid(afterReset) ? afterReset : undefined,
           phase: "uncertain",
+          // An exact receipt found after reload confirms earlier work, not a new debit.
+          confirmationOnly: true,
         };
       }
     }
   } catch {
     // Storage may be unavailable. The Gateway owns admitted intents across tabs.
   }
-  function publish(attempt: ResetAttempt) {
+  function publish(attempt: ResetAttempt | undefined) {
     current = attempt;
     revision = advance();
     try {
       const storage = getSafeSessionStorage();
-      if (attempt.phase === "pending" || attempt.phase === "uncertain") {
+      if (attempt?.phase === "pending" || attempt?.phase === "uncertain") {
         const { creditId, idempotencyKey, afterReset } = attempt;
         storage?.setItem(storageKey, JSON.stringify({ creditId, idempotencyKey, afterReset }));
       } else {
@@ -177,11 +180,18 @@ function createOperation(accountBinding: string, storageKey: string, advance: ()
     get revision() {
       return revision;
     },
-    settle(receipt: Receipt) {
+    reconcile(receipt: Receipt | undefined, dismissDenial: boolean) {
       // Only an exact positive receipt settles an interrupted request. Absence, a different
       // pending key, and an unavailable journal say nothing about the original outcome.
-      if (current?.phase !== receipt.outcome) {
-        publish({ ...receipt, phase: receipt.outcome });
+      if (receipt && current?.phase !== receipt.outcome) {
+        publish({
+          ...receipt,
+          phase: receipt.outcome,
+          confirmationOnly: current?.confirmationOnly,
+        });
+      } else if (dismissDenial && current?.phase === "denied") {
+        // The automatic post-request read shows the refusal. A later healthy read dismisses it.
+        publish(undefined);
       }
     },
     async spend(
@@ -195,7 +205,7 @@ function createOperation(accountBinding: string, storageKey: string, advance: ()
       if (retryingShared || current !== observed || current?.phase === "pending") {
         return undefined;
       }
-      const admitted = { ...target, phase: "pending" } as const;
+      const admitted = { ...target, phase: "pending", confirmationOnly: retry } as const;
       // A shared retry already has a Gateway journal entry. Keep our unknown request
       // until the user confirms an independent spend; then track that new intent instead.
       const preserveLocal =
@@ -253,7 +263,7 @@ function createOperation(accountBinding: string, storageKey: string, advance: ()
         changes.publish();
         completions.publish(); // Read B’s journal; its transport result does not settle A.
       } else if (current === admitted) {
-        publish({ ...target, phase });
+        publish({ ...admitted, phase });
         completions.publish();
       } else {
         return current?.creditId === target.creditId &&

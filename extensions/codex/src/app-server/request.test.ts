@@ -231,6 +231,43 @@ describe("requestCodexAppServerJson sandbox guard", () => {
     }
   });
 
+  it.each([true, false])(
+    "preserves the reset outcome when shutdown outlives the deadline (native reply: %s)",
+    async (replied) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const harness = createClientHarness({ autoEmitExit: false });
+      shared.isolated.mockResolvedValue(harness.client);
+      const method = "account/rateLimitResetCredit/consume";
+      const requestParams = { creditId: "fixture-credit", idempotencyKey: "fixture-request" };
+      const result = requestCodexAppServerJson({
+        method,
+        requestParams,
+        confirmedAccountReset: true,
+        isolated: true,
+        timeoutMs: 50,
+      }).catch((error: unknown) => error);
+      try {
+        const frame = JSON.parse(await harness.waitForWrite(0));
+        expect(frame).toMatchObject({ method, params: requestParams });
+        if (replied) {
+          harness.send({ id: frame.id, result: { outcome: "reset" } });
+        }
+        await vi.advanceTimersByTimeAsync(50);
+        if (replied) {
+          expect(await result).toEqual({ outcome: "reset" });
+        } else {
+          expect(await result).toMatchObject({ message: `codex app-server ${method} timed out` });
+        }
+        expect(harness.stdinDestroyed).toBe(true);
+        await vi.runAllTimersAsync();
+        expect(harness.process.kill).toHaveBeenCalledWith("SIGKILL");
+        expect(harness.writes).toHaveLength(1);
+      } finally {
+        harness.emitExit();
+      }
+    },
+  );
+
   it.each([
     ["client-request", -32601, "rpc-method-unavailable"],
     ["client-request", -32603, "rpc-error"],

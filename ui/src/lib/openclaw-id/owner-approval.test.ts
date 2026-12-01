@@ -265,6 +265,7 @@ async function setup(
     operations,
     read: () => ({ submitted, handoff }),
     id: start.request_id,
+    peerKey: start.peer_key,
     kitUsed,
     memberDeviceAdded,
     async replacement(offset = 1) {
@@ -423,7 +424,11 @@ describe("local original-D SAS approval", () => {
     });
     await owner.decide(f.id, true, null, owner.read().requests[0]!.code);
     expect(f.read().submitted?.body.target.op).toBe("add_member_device");
-    expect(owner.read().requests[0]).toMatchObject({ uncertain: true, busy: true });
+    expect(owner.read().requests[0]).toMatchObject({
+      uncertain: true,
+      busy: true,
+      memberDevice: { accountId: "alice", peerKey: f.peerKey },
+    });
     expect(owner.read().requests[0]?.error).toContain("member’s devices in Access");
     expect(owner.read().requests[0]?.error).not.toContain("Your devices");
   });
@@ -654,7 +659,6 @@ describe("owner approval across transport failures", () => {
       }
       return result;
     });
-    return original;
   };
 
   // The first sealed send fails as the connection drops; the claw has already applied the change.

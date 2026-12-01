@@ -86,8 +86,7 @@ export function detectImageReferences(prompt: string): MediaFileRef[] {
 
   const addPathRef = (raw: string, fileUrl: boolean) => {
     const trimmed = raw.trim();
-    const dedupeKey = normalizeRefForDedupe(trimmed);
-    if (!trimmed || seen.has(dedupeKey)) {
+    if (!trimmed) {
       return;
     }
     // An extension-only basename is a dotfile even though the regex accepts it.
@@ -107,7 +106,9 @@ export function detectImageReferences(prompt: string): MediaFileRef[] {
     if (!fileUrl && trimmed.startsWith("~")) {
       resolved = resolveUserPath(trimmed);
     }
-    if (isOpenClawCliImageCachePath(resolved)) {
+    // A path and its file:// URL name one image: dedupe on the resolved path, not the raw text.
+    const dedupeKey = normalizeRefForDedupe(resolved);
+    if (seen.has(dedupeKey) || isOpenClawCliImageCachePath(resolved)) {
       return;
     }
     seen.add(dedupeKey);
@@ -660,7 +661,7 @@ export async function hydratePromptMediaMessages(
 
 /** Materializes one transient provider context from exact-message media facts. */
 export async function materializeProviderContext(
-  params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes" | "maxDimensionPx"> & {
+  params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes"> & {
     context: Context;
   },
 ): Promise<ProviderContext> {

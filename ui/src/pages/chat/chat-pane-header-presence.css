@@ -5,10 +5,14 @@
 }
 
 .chat-pane__presence--desktop .viewer-avatar {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border: 2px solid var(--panel-strong);
   font-size: 10px;
+}
+
+.chat-pane__presence--desktop .person-activity-avatar-link {
+  padding: 1px;
 }
 
 .chat-pane__presence--desktop .viewer-facepile > openclaw-tooltip:not(:first-child) .viewer-avatar,

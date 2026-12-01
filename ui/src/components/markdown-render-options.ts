@@ -13,6 +13,7 @@ export type MarkdownRenderOptions = {
   /** Selection cues accept query-bearing references without resolving or reading them. */
   documentFileLinks?: boolean | "select";
   humanMentions?: readonly HumanMention[];
+  skillReferences?: readonly (readonly [source: string, label: string])[];
   interactiveImages?: boolean;
   linkFavicons?: boolean;
   progressBars?: boolean;
@@ -41,6 +42,7 @@ export function normalizeMarkdownRenderOptions(
     fileLinks: options.fileLinks ?? false,
     documentFileLinks: options.documentFileLinks ?? false,
     humanMentions: options.humanMentions ?? [],
+    skillReferences: options.skillReferences ?? [],
     interactiveImages: options.interactiveImages ?? false,
     linkFavicons: options.linkFavicons ?? false,
     progressBars: options.progressBars ?? false,

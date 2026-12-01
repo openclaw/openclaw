@@ -155,19 +155,12 @@ function createOptions(
   } as unknown as RespondOptions;
 }
 
-const handler = expectDefined(modelsAuthStatusHandlers["models.authStatus"], "auth-status handler");
-const logoutHandler = expectDefined(
-  modelsAuthStatusHandlers["models.authLogout"],
-  "logout handler",
-);
-const setApiKeyHandler = expectDefined(
-  modelsAuthStatusHandlers["models.authSetApiKey"],
-  "set-api-key handler",
-);
-const orderHandler = expectDefined(
-  modelsAuthOrderHandlers["models.authOrderSet"],
-  "auth-order handler",
-);
+const handlerFor = (handlers: typeof modelsAuthStatusHandlers, method: string) =>
+  expectDefined(handlers[method], method);
+const handler = handlerFor(modelsAuthStatusHandlers, "models.authStatus");
+const logoutHandler = handlerFor(modelsAuthStatusHandlers, "models.authLogout");
+const setApiKeyHandler = handlerFor(modelsAuthStatusHandlers, "models.authSetApiKey");
+const orderHandler = handlerFor(modelsAuthOrderHandlers, "models.authOrderSet");
 
 function mockHealthProvider(provider: AuthHealthSummary["providers"][number], now = 0) {
   mockHealthProviders([provider], now);
@@ -439,6 +432,7 @@ describe("models.authStatus", () => {
         "openai:default": oauthCredential("openai", {
           email: "owner@example.com",
           displayName: "Work account",
+          refreshExpiresAt: 1_800_000_000_000,
         }),
       },
       usageStats: { "openai:default": { lastUsed: 42 } },
@@ -453,10 +447,11 @@ describe("models.authStatus", () => {
       email: "owner@example.com",
       displayName: "Work account",
       lastUsedAt: 42,
+      refreshExpiresAt: 1_800_000_000_000,
       source: "saved",
     });
     const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
-    for (const field of ["email", "displayName", "lastUsedAt"]) {
+    for (const field of ["email", "displayName", "lastUsedAt", "refreshExpiresAt"]) {
       expect(result.providers[0]?.profiles[0]).not.toHaveProperty(field);
     }
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
@@ -604,7 +599,12 @@ describe("models.authStatus", () => {
 
     expect(result.providerCapabilities).toEqual([
       { provider: "github-copilot", apiKeySupported: false, quickApiKeySetup: false },
-      { provider: "openai", apiKeySupported: true, quickApiKeySetup: true },
+      {
+        provider: "openai",
+        apiKeySupported: true,
+        quickApiKeySetup: true,
+        quickApiKeyLabel: "openai-legacy",
+      },
     ]);
   });
 

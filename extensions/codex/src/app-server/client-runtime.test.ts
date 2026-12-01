@@ -1,7 +1,8 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  recordCodexThreadForkSettings,
+  readCodexThreadToolResultMaxBytes,
+  recordThreadSettings,
   recordCodexTurnForkSettings,
   requireCodexThreadForkSettings,
 } from "./client-fork-settings.js";
@@ -101,21 +102,28 @@ afterEach(() => {
 it("keeps native creation instructions and latest turn settings only for the live parent", () => {
   const { client } = createRuntimeHarness();
   expect(() => requireCodexThreadForkSettings(client, "parent")).toThrow("normal message first");
-  recordCodexThreadForkSettings(client, "parent", {
-    model: "parent-model",
-    developerInstructions: "creation policy",
-    config: { web_search: "disabled", "features.computer_use": true },
-  });
+  recordThreadSettings(
+    client,
+    "parent",
+    {
+      model: "parent-model",
+      developerInstructions: "creation policy",
+      config: { web_search: "disabled", "features.computer_use": true },
+    },
+    { config: { tool_output_token_limit: 1024 }, origins: {} },
+  );
   recordCodexTurnForkSettings(client, {
     threadId: "parent",
     input: [],
     effort: "high",
     environments: [{ environmentId: "parent-env", cwd: "/workspace" }],
   });
-  recordCodexThreadForkSettings(client, "parent", {
+  recordThreadSettings(client, "parent", {
     threadId: "parent",
     developerInstructions: "ignored warm resume override",
+    config: { tool_output_token_limit: 10000 },
   });
+  expect(readCodexThreadToolResultMaxBytes(client, "parent")).toBe(4096);
   recordCodexTurnForkSettings(client, {
     threadId: "parent",
     input: [],

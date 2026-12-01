@@ -28,6 +28,7 @@ import {
   markAuthProfileFailure,
   maybeReprobeWhamBlockedProfiles,
   reconcileAuthProfileQuotaBlocks,
+  recordAuthProfileQuotaAvailable,
   resolveProfilesUnavailableReason,
 } from "./usage.js";
 import { testing as authProfileUsageTesting } from "./usage.test-support.js";
@@ -70,6 +71,8 @@ const whamResponse = (
   primary_window?: ReturnType<typeof whamWindow>,
   secondary_window?: ReturnType<typeof whamWindow>,
 ) => ({
+  account_id: "acct_test_123",
+  user_id: "user-a",
   rate_limit: { limit_reached, primary_window, secondary_window },
 });
 function expiredQuota(now: number, stats = blockedStats(now)) {
@@ -175,7 +178,11 @@ describe("failure retry windows (#23516)", () => {
         lastRateLimitAt: testNow,
         ...(expected === undefined
           ? {}
-          : { cooldownUntil: testNow + expected, cooldownReason: "rate_limit" }),
+          : {
+              cooldownUntil: testNow + expected,
+              cooldownReason: "rate_limit",
+              rateLimitReset: { at: testNow + expected },
+            }),
       });
     },
   );
@@ -566,6 +573,103 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       });
       expect(fetchMock).not.toHaveBeenCalled();
       expect(store.usageStats?.[profileId]?.blockedUntil).toBe(now + 86_400_000);
+    },
+  );
+
+  it.each([
+    ["acct_test_123", "user-a", true],
+    ["other-account", "user-a", false],
+    ["acct_test_123", "other-user", false],
+    [undefined, "user-a", false],
+    ["acct_test_123", undefined, false],
+    [undefined, undefined, false],
+  ] as const)(
+    "reconciles credits for account %s and user %s",
+    async (account_id, user_id, clears) => {
+      const now = Date.now();
+      const store = codexStore(blockedStats(now));
+      mockLockedUpdatesForStore(store);
+      mockWhamResponse(200, {
+        ...whamResponse(true, whamWindow(100, 3_600)),
+        credits: { has_credits: true },
+        account_id,
+        user_id,
+      });
+
+      await reprobe(store);
+      expect(store.usageStats?.[codexId]?.blockedUntil).toBe(clears ? undefined : now + 86_400_000);
+    },
+  );
+
+  it.each(["model-a", "model-b"])(
+    "applies a model-a restriction to the saved block for %s",
+    async (model) => {
+      const now = Date.now();
+      const store = codexStore({
+        ...blockedStats(now),
+        blockedModel: model,
+        blockedScope: "model",
+      });
+      mockLockedUpdatesForStore(store);
+      mockWhamResponse(200, {
+        ...whamResponse(true, whamWindow(100, 3_600)),
+        credits: { has_credits: true },
+        rate_limit_upsell: { blocked_model_slug: "model-a" },
+      });
+
+      await reprobe(store, { forModel: model });
+      expect(isProfileInCooldown(store, codexId, now, "model-a")).toBe(model === "model-a");
+      expect(isProfileInCooldown(store, codexId, now, "model-b")).toBe(false);
+    },
+  );
+
+  it.each([
+    { cooldownReason: "auth", cooldownUntil: testNow + 20_000 },
+    { disabledReason: "billing", disabledUntil: testNow + 20_000 },
+    { cooldownReason: "rate_limit", cooldownModel: "narrow", cooldownUntil: testNow + 20_000 },
+    {
+      cooldownReason: "rate_limit",
+      rateLimitReset: { at: testNow + 20_000 },
+      cooldownUntil: testNow + 20_000,
+    },
+  ] satisfies ProfileUsageStats[])(
+    "ordinary capacity preserves the independent restriction %j",
+    async (restriction) => {
+      const store = codexStore({ ...blockedStats(testNow), ...restriction });
+      mockLockedUpdatesForStore(store);
+      await recordAuthProfileQuotaAvailable({
+        store,
+        profileId: codexId,
+        agentDir: "/fixture",
+        observedAt: testNow,
+      });
+      expect(store.usageStats?.[codexId]).toMatchObject(restriction);
+      expect(store.usageStats?.[codexId]?.blockedUntil).toBeUndefined();
+      expect(isProfileInCooldown(store, codexId, testNow, "narrow")).toBe(true);
+    },
+  );
+
+  it.each(["model block", "replaced credential", "newer quota failure"])(
+    "ordinary capacity cannot clear a %s",
+    async (scenario) => {
+      const store = codexStore({
+        ...blockedStats(testNow),
+        ...(scenario === "model block" && { blockedModel: "narrow", blockedScope: "model" }),
+        ...(scenario === "newer quota failure" && { lastRateLimitAt: testNow + 1 }),
+      });
+      const fresh = structuredClone(store);
+      if (scenario === "replaced credential") {
+        oauthProfile(fresh).access = "replacement-member-token";
+      }
+      mockLockedUpdatesForStore(fresh);
+      await recordAuthProfileQuotaAvailable({
+        store,
+        profileId: codexId,
+        agentDir: "/fixture",
+        observedAt: testNow,
+      });
+      expect(store.usageStats).toEqual(fresh.usageStats);
+      expect(isProfileInCooldown(store, codexId, testNow, "narrow")).toBe(true);
     },
   );
 

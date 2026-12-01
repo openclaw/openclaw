@@ -77,21 +77,40 @@ export function toolResultFitsBudget(text: string, budget?: ToolResultBudget): b
   );
 }
 
-// The catalog's value APIs retain the complete result before transcript projection.
-const fullToolResultDelivery = resolveGlobalSingleton(
-  Symbol.for("openclaw.fullToolResultDelivery"),
-  () => new AsyncContext<boolean>(Symbol("fullToolResultDelivery")),
+type ToolResultDelivery = "direct" | "value" | ((text: string) => string | undefined);
+
+const toolResultDelivery = resolveGlobalSingleton(
+  Symbol.for("openclaw.toolResultDelivery"),
+  () => new AsyncContext<ToolResultDelivery>(Symbol("toolResultDelivery")),
 );
 
 export function runWithToolResultDelivery<T>(
-  fullValue: boolean,
+  delivery: ToolResultDelivery,
   action: () => Promise<T>,
 ): Promise<T> {
-  return fullToolResultDelivery.run(fullValue, action);
+  return toolResultDelivery.run(delivery, action);
+}
+
+/** Direct readers see the text itself; a dispatch reader supplies its actual envelope. */
+export function toolResultFitsDeliveryBudget(
+  text: string,
+  budget: ToolResultBudget,
+  maxBytes?: number,
+): boolean {
+  const delivery = toolResultDelivery.getStore();
+  const visible = typeof delivery === "function" ? delivery(text) : text;
+  return (
+    visible !== undefined &&
+    (maxBytes === undefined || Buffer.byteLength(visible) <= maxBytes) &&
+    toolResultFitsBudget(visible, budget)
+  );
 }
 
 export function assertCompleteToolResult(text: string, budget?: ToolResultBudget): void {
-  if (!fullToolResultDelivery.getStore() && (!budget || !toolResultFitsBudget(text, budget))) {
+  if (
+    toolResultDelivery.getStore() !== "value" &&
+    (!budget || !toolResultFitsDeliveryBudget(text, budget))
+  ) {
     throw new Error(
       "The complete tool result cannot fit this caller's direct output budget. Invoke the tool through Code Mode to consume its full value, or split the review into smaller changes.",
     );

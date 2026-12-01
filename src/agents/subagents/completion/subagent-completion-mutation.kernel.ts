@@ -17,7 +17,7 @@ import {
   completeRequesterSettleWakeState,
   transitionRequesterSettleWakeState,
   ensureDeliveryState,
-  clearSubagentPendingDelivery,
+  markSubagentDelivered,
   recordRequesterDelivery,
 } from "../registry/subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
@@ -34,6 +34,7 @@ import {
 } from "../registry/subagent-registry.store.sqlite.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { sameRequesterSettleRunIdentity } from "../registry/subagent-requester-settle-identity.js";
+import { isSubagentPausedByYield } from "../registry/subagent-requester-turn-custody.js";
 import { compareSubagentRunGeneration } from "../registry/subagent-run-generation.js";
 import type {
   SubagentCompletionMutation,
@@ -116,17 +117,6 @@ function ownsRetiredCancellation(
   );
 }
 
-function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
-  Object.assign(ensureDeliveryState(subagent), {
-    status: "delivered",
-    disposition: "delivered",
-    deliveredAt,
-    announcedAt: deliveredAt,
-    lastDropReason: undefined,
-  });
-  clearSubagentPendingDelivery(subagent);
-}
-
 /** The store appended the child's status to requester history; settle the owed delivery. */
 function prepareHistorySettledCompletion(
   expected: SubagentRunRecord,
@@ -136,14 +126,14 @@ function prepareHistorySettledCompletion(
   if (
     !subagent ||
     subagent.execution.status !== "terminal" ||
-    subagent.pauseReason === "sessions_yield" ||
+    isSubagentPausedByYield(subagent) ||
     subagent.expectsCompletionMessage === false ||
     subagent.delivery?.status === "delivered" ||
     (subagent.delivery?.generation ?? 1) !== (expected.delivery?.generation ?? 1)
   ) {
     return undefined;
   }
-  markDelivered(subagent, now);
+  markSubagentDelivered(subagent, now);
   Object.assign(ensureDeliveryState(subagent), { queueId: undefined });
   subagent.wakeOnDescendantSettle = undefined;
   return { subagent };
@@ -225,7 +215,7 @@ function mutateRequesterBatch(
         return { subagent, retire: completeRequesterSettleWakeState(subagent) };
       }
       if (
-        subagent.pauseReason === "sessions_yield" &&
+        isSubagentPausedByYield(subagent) &&
         Boolean(subagent.requesterSettleWake?.pauseNotice) !==
           Boolean(params.operation.state.pauseNotice)
       ) {
@@ -250,13 +240,13 @@ function mutateRequesterBatch(
     }
     // A batch that missed its turn already has its status in requester history.
     if (
-      subagent.pauseReason !== "sessions_yield" &&
+      !isSubagentPausedByYield(subagent) &&
       subagent.expectsCompletionMessage === true &&
       ["pending", "in_progress", "failed", "suspended"].includes(
         subagent.delivery?.status ?? "pending",
       )
     ) {
-      markDelivered(
+      markSubagentDelivered(
         subagent,
         (params.outcome.delivered ? params.outcome.deliveredAt : undefined) ?? now,
       );
@@ -321,7 +311,7 @@ function reconcileRequesterWake(
       !isDeepStrictEqual(current.killIntent, intended.killIntent) ||
       !isDeepStrictEqual(current.killReconciliation, intended.killReconciliation) ||
       !isDeepStrictEqual(current.requesterSettleWake, intended.requesterSettleWake) ||
-      current.retireAfterRequesterTurn !== intended.retireAfterRequesterTurn ||
+      current.retireAfterSettle !== intended.retireAfterSettle ||
       (params.kind === "requesterBatch" &&
         (!isDeepStrictEqual(current.delivery, intended.delivery) ||
           current.suppressCompletionDelivery !== intended.suppressCompletionDelivery ||

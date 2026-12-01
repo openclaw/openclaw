@@ -7,6 +7,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { expect, it } from "vitest";
 import codex from "../extensions/codex/index.js";
 import { CODEX_APP_SERVER_VERSION } from "../extensions/codex/test-api.js";
+import {
+  ensureAuthProfileStoreAsync,
+  resolveAuthProfileOrder,
+} from "../src/agents/auth-profiles.js";
 import { captureRuntimeConfigAsyncReader } from "../src/config/config.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { startGatewayServerCore } from "../src/gateway/server-start.js";
@@ -37,6 +41,7 @@ const workspaceId = "workspace-fixture";
 const profileId = "openai:wire-a";
 const selection = { agentId: "main", profileId };
 const alias = { agentId: "main", profileId: "openai:wire-alias" };
+const otherMemberId = "openai:wire-other";
 const credential = (member: string) => {
   const claim = {
     "https://api.openai.com/auth": {
@@ -93,7 +98,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       state.requests.push({ method: 'read', email: login.email });
       const credits = ['A', 'B'].filter(id => !state.used.includes(id)).map(id => ({ id, resetType: 'codexRateLimits', status: 'available', grantedAt: 1, expiresAt: null, title: null, description: null }));
-      result = { accountId: login.workspace, rateLimits: { limitId: 'codex', primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 1999999999 }, secondary: null }, rateLimitResetCredits: { availableCount: credits.length, credits } }; break;
+      const reset = state.used.includes('A');
+      result = { accountId: login.workspace, ordinaryUsageAllowed: existsSync(ledger + '.unknown') ? null : reset, rateLimits: { limitId: 'codex', primary: { usedPercent: reset ? 0 : 100, windowDurationMins: 300, resetsAt: 1999999999 }, secondary: null }, rateLimitResetCredits: { availableCount: credits.length, credits } }; break;
     }
     case 'account/rateLimitResetCredit/consume': {
       const { creditId, idempotencyKey } = params;
@@ -182,11 +188,33 @@ it(
       },
     };
     await state.writeConfig(config);
+    const quotaBlock = {
+      blockedUntil: Date.now() + 3_600_000,
+      blockedReason: "subscription_limit",
+      blockedSource: "wham",
+      lastProbeAt: Date.now(),
+    };
     const saveMember = (member: string) =>
       state.writeAuthProfiles({
         version: 1,
-        profiles: { [profileId]: credential(member), [alias.profileId]: credential("member-a") },
+        profiles: {
+          [profileId]: credential(member),
+          [alias.profileId]: credential("member-a"),
+          [otherMemberId]: credential("other-member"),
+        },
+        order: { openai: [profileId, alias.profileId, otherMemberId] },
+        usageStats: { [profileId]: quotaBlock, [otherMemberId]: quotaBlock },
       });
+    const routing = async () => {
+      const store = await ensureAuthProfileStoreAsync(state.agentDir(), {
+        config,
+        allowKeychainPrompt: false,
+        externalCliProviderIds: [],
+        externalCliProfileIds: [],
+      });
+      expect(store.usageStats?.[otherMemberId]).toMatchObject(quotaBlock);
+      return resolveAuthProfileOrder({ cfg: config, store, provider: "openai" })[0];
+    };
     await saveMember("member-a");
     await captureRuntimeConfigAsyncReader()();
     const registry = createRuntimeTestRegistry(createPluginRuntime());
@@ -380,10 +408,16 @@ it(
       recentReceipts: [receiptA, ...refusalReceipts],
     });
     await unlink(outage);
+    // The receipt and zero-percent window are not current routing permission.
+    const unknownPermission = await state.writeText("peer.json.unknown", "unknown capacity");
+    expect(await read(second)).toMatchObject({ recentReceipts: [receiptA, ...refusalReceipts] });
+    expect(await routing()).toBe(alias.profileId);
+    await unlink(unknownPermission);
     expect(await read(second)).toMatchObject({
       offers: [{ creditId: "B", expiresAt: null }],
       recentReceipts: [receiptA, ...refusalReceipts],
     });
+    expect(await routing()).toBe(profileId);
     await denied(first.request(prepareMethod, { ...target, ...b })); // missing predecessor
     const next = { ...target, ...b, afterReset: a.idempotencyKey };
     const stale = await prepare(first, next);
