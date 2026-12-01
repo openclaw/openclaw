@@ -41,6 +41,7 @@ import {
 } from "./runtime.js";
 import { reefSetupContract, reefSetupWizard } from "./setup.js";
 import { assertReefIdentityBinding, loadKeys, openStores, ReefInboxCursorStore } from "./state.js";
+import { formatReefReconcileError } from "./transport-errors.js";
 import { ReefInboxConnection, ReefTransportClient, createReefWebSocket } from "./transport.js";
 import { isReefPairingApprovalToken, openReefTrustStore } from "./trust-store.js";
 import type { ReefAccount, ReefIngressMessage } from "./types.js";
@@ -413,15 +414,14 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
         },
       );
       const reconcile = async (signal: AbortSignal) => {
-        await friends.reconcile(signal);
-        await friends.surfacePairingCandidates(async ({ peer, fingerprint, approvalToken }) => {
+        await friends.reconcile(signal, async ({ peer, fingerprint, approvalToken }) => {
           await pairing.issueChallenge({
             senderId: peer,
             senderIdLine: `Reef handle: @${peer}\nSafety fingerprint: ${fingerprint}`,
             meta: { reefApproval: approvalToken },
             sendPairingReply: async () => {},
           });
-        }, signal);
+        });
         await receiptNotifier.notifyRejections(await trust.pendingOutboundRejections());
       };
       // Attempt the peer-key refresh before recovery can dispatch an agent
@@ -502,7 +502,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
             }
           },
           onReconcileError: (error) =>
-            ctx.log?.error?.(`reef friend reconcile failed: ${String(error)}`),
+            ctx.log?.error?.(`reef friend reconcile failed: ${formatReefReconcileError(error)}`),
           onReady: activate,
         });
       } finally {

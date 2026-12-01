@@ -6,14 +6,14 @@ import {
   createOptimistic,
   createSignal,
   createEffect,
-  onCleanup,
+  onSettled,
   For,
   untrack,
 } from "solid-js";
 import { AgentPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
-import { normalizeDraftLabels } from "../../lib/workboard/card-state.ts";
+import { listen } from "../../lib/listener.ts";
 import { updateWorkboardCardProperties } from "../../lib/workboard/mutations.ts";
 import { getWorkboardState } from "../../lib/workboard/runtime.ts";
 import {
@@ -33,6 +33,7 @@ import {
   type WorkboardProps,
 } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
+import { LabelChoices } from "./view-label-choices.tsx";
 import { workboardPopoverRef } from "./view-popover.ts";
 function closePropertyPicker(input: HTMLInputElement) {
   const panel = input.closest<HTMLElement>("[popover]");
@@ -109,27 +110,14 @@ function PropertyPicker<T extends string>(params: {
         <div role="radiogroup" aria-label={params.label}>
           <For each={params.options} keyed={(option) => option.value}>
             {(option) => {
-              let radio: HTMLInputElement | undefined;
-              createEffect(
-                () => {
-                  void params.revision;
-                  void params.disabled;
-                  return {
-                    checked: params.value === option().value,
-                  };
-                },
-                ({ checked }) => {
-                  if (radio) {
-                    radio.checked = checked;
-                  }
-                },
-              );
+              const checked = () => {
+                void params.revision;
+                return params.value === option().value;
+              };
               return (
                 <label class={["workboard-detail__property-option", option().className ?? ""]}>
                   <input
-                    ref={(element: HTMLInputElement) => {
-                      radio = element;
-                    }}
+                    checked={checked()}
                     type="radio"
                     name={params.id}
                     value={option().value}
@@ -184,6 +172,7 @@ export function InlinePriority(input: {
           return updateWorkboardCardProperties({
             ...workboardMutationContext(input.workboard),
             card: input.card,
+            previewInline: true,
             patch: {
               priority,
             },
@@ -249,6 +238,7 @@ export function InlineAgent(input: {
             void updateWorkboardCardProperties({
               ...workboardMutationContext(input.workboard),
               card: input.card,
+              previewInline: true,
               patch: {
                 agentId,
               },
@@ -267,8 +257,9 @@ type InlineTextProps = {
   field: InlineTextField;
   disabled: boolean;
   readOnly?: boolean;
+  register?: (editor: WorkboardInlineText) => () => void;
 };
-export type WorkboardInlineText = HTMLElement & {
+export type WorkboardInlineText = {
   readonly draftCardId: string | undefined;
   discardDraft(): void;
   readonly pendingSave: boolean;
@@ -276,9 +267,13 @@ export type WorkboardInlineText = HTMLElement & {
 };
 export function InlineText(props: InlineTextProps) {
   let host!: HTMLElement;
+  let trigger: HTMLElement | undefined;
+  let popover: HTMLElement | undefined;
+  let editorInput: HTMLInputElement | HTMLTextAreaElement | undefined;
   let base: WorkboardCard | undefined;
   let editing = false;
   let value = "";
+  let labels: string[] = [];
   let busy = false;
   const [saving, setSaving] = createOptimistic(false);
   const presentSaving = action(function* (
@@ -307,14 +302,14 @@ export function InlineText(props: InlineTextProps) {
       return false;
     }
     return props.field === "labels"
-      ? JSON.stringify(normalizeDraftLabels(value)) !== JSON.stringify(base.labels)
+      ? JSON.stringify(labels) !== JSON.stringify(base.labels)
       : value.trim() !== (base[props.field] ?? "").trim();
   };
   const finish = (restoreFocus = true) => {
     base = undefined;
     const doc = host.ownerDocument;
     const previousFocus = doc.activeElement;
-    host.querySelector<HTMLElement>(".workboard-detail__labels-popover")?.hidePopover();
+    popover?.hidePopover();
     editing = false;
     publish();
     queueMicrotask(() => {
@@ -323,7 +318,7 @@ export function InlineText(props: InlineTextProps) {
         host.isConnected &&
         (doc.activeElement === previousFocus || doc.activeElement === doc.body)
       ) {
-        host.querySelector<HTMLElement>(".workboard-detail__text-trigger")?.focus();
+        trigger?.focus();
       }
     });
   };
@@ -347,11 +342,11 @@ export function InlineText(props: InlineTextProps) {
         restoreFocus = false;
       }
     };
-    doc.addEventListener("focusin", trackFocus);
-    doc.addEventListener("pointerdown", trackPointer);
+    const stopFocus = listen(doc, "focusin", trackFocus);
+    const stopPointer = listen(doc, "pointerdown", trackPointer);
     disposeSaveFocus = () => {
-      doc.removeEventListener("focusin", trackFocus);
-      doc.removeEventListener("pointerdown", trackPointer);
+      stopFocus();
+      stopPointer();
     };
     busy = true;
     const owner = props.owner;
@@ -360,7 +355,7 @@ export function InlineText(props: InlineTextProps) {
     const patch =
       field === "labels"
         ? {
-            labels: normalizeDraftLabels(value),
+            labels,
           }
         : {
             [field]: value,
@@ -370,11 +365,18 @@ export function InlineText(props: InlineTextProps) {
       const pending = updateWorkboardCardProperties({
         ...workboardMutationContext(owner),
         card: observed,
+        previewInline: field === "labels",
         patch,
       });
-      // Publish the owner's busy state before joining the saving transition.
-      await Promise.resolve();
-      saved = await presentSaving(pending);
+      if (field === "labels") {
+        // Keep the submitted draft for retry, not the popover while saving.
+        popover?.hidePopover();
+        saved = await pending;
+      } else {
+        // Publish the owner's busy state before joining the text editor's saving transition.
+        await Promise.resolve();
+        saved = await presentSaving(pending);
+      }
     } finally {
       disposeSaveFocus?.();
       disposeSaveFocus = undefined;
@@ -392,13 +394,23 @@ export function InlineText(props: InlineTextProps) {
       base =
         getWorkboardState(owner.host).cards.find((card) => card.id === observed.id) ?? observed;
       publish();
+      if (field === "labels" && restoreFocus) {
+        requestAnimationFrame(() => {
+          if (host.isConnected && doc.activeElement === doc.body) {
+            trigger?.focus({ preventScroll: true });
+          }
+        });
+      }
     }
   };
   const openEditor = () => {
     if (!base || !changed()) {
       base = props.card;
-      value =
-        props.field === "labels" ? props.card.labels.join(", ") : (props.card[props.field] ?? "");
+      if (props.field === "labels") {
+        labels = [...props.card.labels];
+      } else {
+        value = props.card[props.field] ?? "";
+      }
     }
     editing = true;
     publish();
@@ -407,9 +419,9 @@ export function InlineText(props: InlineTextProps) {
         return;
       }
       if (props.field === "labels") {
-        host.querySelector<HTMLElement>(".workboard-detail__labels-popover")?.showPopover();
+        popover?.showPopover();
       }
-      host.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")?.focus();
+      editorInput?.focus();
     });
   };
   createEffect(
@@ -423,9 +435,24 @@ export function InlineText(props: InlineTextProps) {
       }
     },
   );
-  onCleanup(() => {
-    disposed = true;
-    disposeSaveFocus?.();
+  onSettled(() => {
+    const unregister = props.register?.({
+      get draftCardId() {
+        return base?.id;
+      },
+      discardDraft: () => finish(false),
+      get pendingSave() {
+        return busy;
+      },
+      get hasUnsavedChanges() {
+        return untrack(changed);
+      },
+    });
+    return () => {
+      disposed = true;
+      disposeSaveFocus?.();
+      unregister?.();
+    };
   });
   const fieldLabel = () =>
     t(
@@ -436,7 +463,7 @@ export function InlineText(props: InlineTextProps) {
           : "workboard.fieldLabels",
     );
   const labelsPopoverId = () => `workboard-detail-labels-${props.card.id}`;
-  const triggerDisabled = () => disabled() && !(props.field === "labels" && changed() && !saving());
+  const triggerDisabled = () => disabled() && !(props.field === "labels" && changed() && !busy);
   const TriggerContent = () => (
     <span class="workboard-detail__text-value">
       {props.field === "labels" ? (
@@ -459,6 +486,9 @@ export function InlineText(props: InlineTextProps) {
       {props.field === "notes" ? (
         <div
           class="workboard-detail__text-trigger workboard-detail__text-trigger--notes"
+          ref={(element) => {
+            trigger = element;
+          }}
           role="button"
           tabindex={triggerDisabled() ? -1 : 0}
           aria-description={fieldLabel()}
@@ -492,6 +522,9 @@ export function InlineText(props: InlineTextProps) {
       ) : (
         <button
           type="button"
+          ref={(element) => {
+            trigger = element;
+          }}
           class={[
             "workboard-detail__text-trigger",
             `workboard-detail__text-trigger--${props.field}`,
@@ -535,6 +568,7 @@ export function InlineText(props: InlineTextProps) {
             }
           } else if (
             event.key === "Enter" &&
+            props.field !== "labels" &&
             (event.target instanceof HTMLInputElement ||
               event.target instanceof HTMLTextAreaElement) &&
             (props.field !== "notes" || event.metaKey || event.ctrlKey)
@@ -545,15 +579,35 @@ export function InlineText(props: InlineTextProps) {
           }
         }}
       >
-        <Input
-          class="settings-input"
-          aria-label={fieldLabel()}
-          rows={props.field === "notes" ? 12 : undefined}
-          ref={bindValue}
-          disabled={saving() || (disabled() && !props.readOnly)}
-          readonly={props.readOnly}
-          onInput={input}
-        />
+        {props.field === "labels" ? (
+          <LabelChoices
+            owner={props.owner}
+            value={(revision(), labels)}
+            limit={12}
+            disabled={saving() || (disabled() && !props.readOnly)}
+            readOnly={props.readOnly}
+            inputRef={(element) => {
+              editorInput = element;
+            }}
+            onChange={(next) => {
+              labels = next;
+              publish();
+            }}
+          />
+        ) : (
+          <Input
+            class="settings-input"
+            aria-label={fieldLabel()}
+            rows={props.field === "notes" ? 12 : undefined}
+            ref={(element: HTMLInputElement | HTMLTextAreaElement) => {
+              bindValue(element);
+              editorInput = element;
+            }}
+            disabled={saving() || (disabled() && !props.readOnly)}
+            readonly={props.readOnly}
+            onInput={input}
+          />
+        )}
         <span class="workboard-detail__text-actions">
           <button
             type="button"
@@ -574,24 +628,6 @@ export function InlineText(props: InlineTextProps) {
     <workboard-inline-text
       ref={(element: HTMLElement) => {
         host = element;
-        Object.defineProperties(element, {
-          draftCardId: {
-            configurable: true,
-            get: () => base?.id,
-          },
-          discardDraft: {
-            configurable: true,
-            value: () => finish(false),
-          },
-          pendingSave: {
-            configurable: true,
-            get: () => busy,
-          },
-          hasUnsavedChanges: {
-            configurable: true,
-            get: () => untrack(changed),
-          },
-        });
       }}
     >
       {props.readOnly && !isEditing() && !changed() ? (
@@ -615,7 +651,12 @@ export function InlineText(props: InlineTextProps) {
             popover="auto"
             role="dialog"
             aria-label={fieldLabel()}
-            ref={workboardPopoverRef()}
+            ref={[
+              workboardPopoverRef(),
+              (element) => {
+                popover = element;
+              },
+            ]}
             onToggle={(event) => {
               if (!event.currentTarget.matches(":popover-open")) {
                 editing = false;

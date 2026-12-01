@@ -1,11 +1,20 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as EmbeddedAgent from "../../agents/embedded-agent.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
+import {
+  closeSwarmScheduler,
+  isSwarmRunActive,
+  listSwarmRunReservationIds,
+  releaseSwarmRun,
+} from "../../agents/subagents/swarm/swarm-scheduler.js";
+import { enqueueSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
 import { withAdminIngress } from "../../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -14,7 +23,21 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resetGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { createAgentRuntimeApprovalAuthorityValidator } from "../../gateway/agent-runtime-approval-authority.js";
+import { invalidateOperatorRolePolicy } from "../../gateway/operator-role-policy.js";
+import { createDirectChatContext } from "../../gateway/server-chat.agent-events.test-helpers.js";
+import { createGatewayInstanceRuntime } from "../../gateway/server-instance-runtime.js";
+import { createRequestGatewayMethodRegistry } from "../../gateway/server-methods.js";
+import { GatewayScheduler } from "../../infra/gateway-scheduler.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { addTestHook } from "../../plugins/hooks.test-fixtures.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../../plugins/legacy-sdk-resource-host.js";
 import { loadOpenClawPlugins } from "../../plugins/loader.js";
 import { waitForPluginCacheRetirement } from "../../plugins/plugin-cache.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
@@ -25,11 +48,15 @@ import {
 } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "../../plugins/types.js";
+import { trackAsyncWork } from "../../shared/async-work-scope.js";
+import { changeCanonicalUserChannelIdentity } from "../../state/user-channel-identity-operations.js";
+import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { dispatchInboundMessage } from "../dispatch.js";
 import type { ReplyPayload } from "../types.js";
+import { createReplyAgentDefaults } from "./get-reply-config.test-support.js";
 import { resetInboundDedupe } from "./inbound-dedupe.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 
@@ -37,6 +64,18 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof EmbeddedAgent>()),
   runEmbeddedAgent: vi.fn(),
 }));
+// Children never launch; the isolated fixture has no provider catalog.
+const modelChoice = vi.hoisted(() => ({ stub: false }));
+vi.mock("../../agents/model-runtime-choice.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../agents/model-runtime-choice.js")>();
+  return {
+    ...actual,
+    prepareModelChoice: async (params: Parameters<typeof actual.prepareModelChoice>[0]) =>
+      modelChoice.stub
+        ? { kind: "automatic" as const, ref: { provider: "openai", model: "gpt-4.1" } }
+        : await actual.prepareModelChoice(params),
+  };
+});
 
 const pluginId = "channel-command-controller";
 type Handler = (ctx: PluginCommandContext) => PluginCommandResult | Promise<PluginCommandResult>;
@@ -45,35 +84,39 @@ type Sender = {
   senderId?: string;
   verified?: boolean;
   commandAuthorized?: boolean;
-  /** Another linked operator's authority, supplied by a caller instead of this ingress. */
   foreignOperatorAuthority?: true;
 };
+
+type AuthorityChange = "demotion" | "role removal" | "identity unlink";
 
 type Fixture = {
   handler: ReturnType<typeof vi.fn<Handler>>;
   probe: (ctx: PluginCommandContext) => Promise<Probe>;
-  /** Sends text through the real channel ingress, dispatch, reply resolver and command owner. */
   send: (body: string, sender?: Sender) => Promise<(string | undefined)[]>;
   userInputs: () => Promise<unknown[]>;
   userInputKeys: () => Promise<string[]>;
   demoteAdmin: () => void;
+  changeAuthority: (change: AuthorityChange) => Promise<void>;
+  narrowAdminRoleUnannounced: () => void;
+  otherAdminProfileId: string;
+  holdChildCapacity: () => { release: () => void; expectQueued: (runId: string) => void };
 };
 
-// A third-party plugin loaded from disk. Its handler is the only test-owned code on the
-// path: ingress authority, command dispatch, transcript commitment and native policy all
-// use their production owners. Nothing injects a run id, recorder or request scope.
+// Only the disk-loaded plugin handler is test-owned; ingress, persistence and policy are real.
 async function withChannelCommandPlugin(
   run: (fixture: Fixture) => Promise<void>,
   options: {
     commandsAllowFrom?: string[];
     channelId?: "discord" | "slack";
     authority?: "role" | "identity-grant";
+    nativeChildren?: true;
   } = {},
 ) {
   const channelId = options.channelId ?? "discord";
   await withAdminIngress(
-    async ({ cfg, state, admins, context, gateway }) => {
+    async ({ cfg, state, admins, context, gateway, resolveGatewayContext }) => {
       const bridge = Symbol.for(`openclaw.channel-command-native-test.${randomUUID()}`);
+      gateway.resolveGatewayContext = resolveGatewayContext;
       const storePath = path.join(state.sessionsDir("main"), "sessions.json");
       const sessionKey = `agent:main:${channelId}:channel:maintainers`;
       const messages = async (role: "user" | "assistant") => {
@@ -91,7 +134,6 @@ async function withChannelCommandPlugin(
         });
       };
       const userInputs = async () => (await messages("user")).map((message) => message.content);
-      // Distinguishes the source-keyed turn the native gate commits from the reply mirror's.
       const userInputKeys = async () =>
         (await messages("user")).map((message) =>
           String(message.idempotencyKey).replace(/^(channel-user:v1:|command-input:).*$/u, "$1"),
@@ -141,12 +183,7 @@ async function withChannelCommandPlugin(
       const nextConfig: OpenClawConfig = {
         ...cfg,
         agents: {
-          defaults: {
-            workspace: state.workspaceDir,
-            skipBootstrap: true,
-            model: { primary: "mock-openai/gpt-5.6-luna" },
-            models: { "mock-openai/gpt-5.6-luna": { agentRuntime: { id: "openclaw" } } },
-          },
+          defaults: createReplyAgentDefaults(state.workspaceDir),
         },
         commands: {
           ...cfg.commands,
@@ -161,15 +198,47 @@ async function withChannelCommandPlugin(
           load: { paths: [pluginFile] },
           entries: { [pluginId]: { enabled: true } },
         },
+        // One slot keeps capacity holds deterministic.
+        ...(options.nativeChildren ? { tools: { swarm: { maxConcurrent: 1 } } } : {}),
       };
       Object.assign(cfg, nextConfig);
+      if (options.nativeChildren) {
+        modelChoice.stub = true;
+        Object.assign(
+          gateway,
+          createDirectChatContext({
+            getRuntimeConfig: () => cfg,
+            resolveGatewayContext,
+            validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
+            getGatewayMethodRegistry: () => createRequestGatewayMethodRegistry(),
+            trackExecution: trackAsyncWork,
+          }),
+        );
+      }
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey, storePath },
         { sessionId: "channel-parent", lifecycleRevision: "revision-1", updatedAt: 1 },
       );
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
+      await using gatewayResources = new AsyncDisposableStack();
+      if (options.nativeChildren) {
+        const runtime = createGatewayInstanceRuntime({
+          getContext: () => gateway,
+          getMethodRegistry: () => createRequestGatewayMethodRegistry(),
+          isDispatchAvailable: () => true,
+        });
+        gateway.lifecycleRuntime = runtime.lifecycle;
+        gatewayResources.defer(() => runtime.close());
+      }
+      const scheduler = new GatewayScheduler();
+      gatewayResources.defer(() => scheduler.stop());
+      const sdkHost = new LegacyPluginSdkResourceHost();
+      gatewayResources.defer(() => sdkHost.close());
+      sdkHost.bindScheduler(scheduler);
+      bindLegacyPluginSdkResourceHost(resolveGatewayContext, sdkHost);
       let registry: PluginRegistry | undefined;
+      const blockers: string[] = [];
       try {
         registry = loadOpenClawPlugins({
           config: cfg,
@@ -204,10 +273,9 @@ async function withChannelCommandPlugin(
               replies.push(payload);
             },
           });
-          // Channel accounts run inside their Gateway context resolver, without a
-          // request-local client or context (server-channels startChannel).
+          // Match startChannel's resolver without inheriting a request-local client.
           await withPluginRuntimeGatewayContextResolver(
-            () => gateway,
+            resolveGatewayContext,
             () =>
               withReplyDispatcher({
                 dispatcher,
@@ -223,15 +291,79 @@ async function withChannelCommandPlugin(
           );
           return replies.map((reply) => reply.text);
         };
+        const admin = admins[0]!;
         await run({
           handler,
           probe,
           send,
           userInputs,
           userInputKeys,
-          demoteAdmin: () => setUserProfileRole(admins[0]!.profile.id, "member"),
+          demoteAdmin: () => setUserProfileRole(admin.profile.id, "member"),
+          changeAuthority: async (change) => {
+            if (change === "demotion" || change === "role removal") {
+              await setCanonicalUserProfileRole(
+                admin.profile.id,
+                change === "demotion" ? "member" : null,
+                { onCommitted: invalidateOperatorRolePolicy },
+              );
+              return;
+            }
+            await changeCanonicalUserChannelIdentity("unlink", admin.profile.id, admin.identity);
+          },
+          otherAdminProfileId: admins[1]!.profile.id,
+          narrowAdminRoleUnannounced: () => {
+            const roles = expectDefined(cfg.gateway?.roles, "operator roles");
+            roles.definitions.admin = { ...roles.definitions.admin!, scopes: ["operator.read"] };
+          },
+          holdChildCapacity: () => {
+            const loaded = expectDefined(registry, "loaded registry");
+            addTestHook({
+              registry: loaded,
+              pluginId,
+              hookName: "before_tool_call",
+              handler: (
+                event: { toolName: string },
+                hookCtx: { sessionKey?: string; runId?: string },
+              ) => {
+                if (event.toolName !== "sessions_spawn" || blockers.length > 0) {
+                  return undefined;
+                }
+                const parent = expectDefined(hookCtx.sessionKey, "spawn requester");
+                const runId = expectDefined(hookCtx.runId, "spawn requester turn");
+                const blocker = "capacity-" + runId;
+                blockers.push(blocker);
+                enqueueSwarmRun({
+                  groupId: JSON.stringify(["main", parent, "swarm:" + parent + ":" + runId]),
+                  runId: blocker,
+                  maxConcurrent: 1,
+                  activeRunIds: [],
+                  start: async () => {},
+                  onStartFailure: () => true,
+                });
+                return undefined;
+              },
+            });
+            initializeGlobalHookRunner(loaded);
+            return {
+              release: () => {
+                for (const blocker of blockers.splice(0)) {
+                  releaseSwarmRun(blocker);
+                }
+              },
+              expectQueued: (runId) => {
+                expect(blockers).toHaveLength(1);
+                expect(isSwarmRunActive(blockers[0]!)).toBe(true);
+                expect(listSwarmRunReservationIds()).toContain(runId);
+                expect(isSwarmRunActive(runId)).toBe(false);
+              },
+            };
+          },
         });
       } finally {
+        await closeSwarmScheduler(resolveGatewayContext);
+        for (const blocker of blockers.splice(0)) {
+          releaseSwarmRun(blocker);
+        }
         Reflect.deleteProperty(globalThis, bridge);
         resetGlobalHookRunner();
         resetPluginRuntimeStateForTest();
@@ -254,6 +386,7 @@ function readProbe(texts: (string | undefined)[]): Probe {
 }
 
 afterEach(() => {
+  modelChoice.stub = false;
   resetInboundDedupe();
   vi.mocked(runEmbeddedAgent).mockReset();
 });
@@ -273,24 +406,20 @@ describe("plugin command native capabilities through channel ingress", () => {
               ctx.runtimeContext?.subagents,
               "channel command capability",
             );
-            // The facade is operational under the channel requester, not merely present.
             listed = await expectDefined(native.list, "native list")({});
             return { text: JSON.stringify(await probe(ctx)) };
           });
           expect(readProbe(await send("/review-panel"))).toEqual({
             subagents: true,
             scheduledTurns: false,
-            // Committed before the handler runs, as on Gateway ingress.
             userInputs: ["/review-panel"],
           });
           expect(listed).toEqual([]);
-          // Scheduled turns follow the command's own declaration.
           expect(readProbe(await send("/review-schedule"))).toEqual({
             subagents: true,
             scheduledTurns: true,
             userInputs: ["/review-panel", "/review-schedule"],
           });
-          // The committed input is the channel's redacted command form.
           expect(readProbe(await send("/review-panel login code: 482913"))).toMatchObject({
             subagents: true,
             userInputs: [
@@ -299,7 +428,6 @@ describe("plugin command native capabilities through channel ingress", () => {
               "/review-panel login code: [login code redacted]",
             ],
           });
-          // Each message has one source-keyed input; the reply mirror adds only replies.
           expect(await userInputKeys()).toEqual([
             "channel-user:v1:",
             "channel-user:v1:",
@@ -320,7 +448,7 @@ describe("plugin command native capabilities through channel ingress", () => {
           subagents: true,
           userInputs: ["/review-panel"],
         });
-        return { continueAgent: true };
+        return { continueAgent: true, suppressReply: true };
       });
       let continuation:
         | { runId?: string; receiptSessionId?: string; inputsAtRun: unknown[] }
@@ -335,8 +463,6 @@ describe("plugin command native capabilities through channel ingress", () => {
       });
       expect(await send("/review-panel")).toEqual(["Continued."]);
       expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
-      // The continuing agent's source-keyed input joins the committed command turn; a
-      // differently keyed commitment would append a second input or fail restart recovery.
       expect(continuation).toEqual({
         runId: expect.any(String),
         receiptSessionId: "channel-parent",
@@ -347,20 +473,14 @@ describe("plugin command native capabilities through channel ingress", () => {
     });
   });
 
-  it("rechecks the channel operator on every native call", async () => {
+  it("finishes an admitted command after its requester is demoted", async () => {
     await withChannelCommandPlugin(async ({ handler, send, demoteAdmin }) => {
-      let failure: unknown;
-      handler.mockImplementationOnce(async (ctx) => {
-        const native = expectDefined(ctx.runtimeContext?.subagents, "channel command capability");
+      handler.mockImplementationOnce(async () => {
         demoteAdmin();
-        failure = await native.spawn({ requestId: "after-demotion", task: "Review" }).then(
-          () => undefined,
-          (error: unknown) => error,
-        );
-        return { text: "demoted" };
+        return { text: "completed" };
       });
-      expect(await send("/review-panel")).toEqual(["demoted"]);
-      expect(failure).toEqual(new Error("Channel operator authority changed; send a new request."));
+      expect(await send("/review-panel")).toEqual(["completed"]);
+      expect(readProbe(await send("/review-panel"))).toMatchObject({ subagents: false });
     });
   });
 
@@ -370,7 +490,6 @@ describe("plugin command native capabilities through channel ingress", () => {
         expect.stringMatching(/requires authorization/u),
       ]);
       expect(handler).not.toHaveBeenCalled();
-      // Only the existing delivered-command mirror; no native turn was committed.
       expect(await userInputKeys()).toEqual(["command-input:"]);
     });
   });
@@ -378,26 +497,22 @@ describe("plugin command native capabilities through channel ingress", () => {
   it("withholds the capability from authorized senders without operator authority", async () => {
     await withChannelCommandPlugin(
       async ({ handler, send, demoteAdmin, userInputKeys }) => {
-        // Nothing is committed before the handler; earlier lines are earlier messages' mirrors.
         const mirrored = [{ type: "text", text: "/review-schedule" }];
         const withheld = (earlier: number) => ({
           subagents: false,
           scheduledTurns: false,
           userInputs: Array.from({ length: earlier }, () => mirrored),
         });
-        // The channel lets anyone run the command; native authority still needs a link.
         expect(readProbe(await send("/review-schedule", { senderId: "unlinked-sender" }))).toEqual(
           withheld(0),
         );
         expect(readProbe(await send("/review-schedule", { verified: false }))).toEqual(withheld(1));
-        // A caller cannot lend this message another person's operator authority.
         expect(
           readProbe(await send("/review-schedule", { foreignOperatorAuthority: true })),
         ).toEqual(withheld(2));
         demoteAdmin();
         expect(readProbe(await send("/review-schedule"))).toEqual(withheld(3));
         expect(handler).toHaveBeenCalledTimes(4);
-        // Only the existing delivered-command mirror recorded these inputs.
         expect(await userInputKeys()).toEqual([
           "command-input:",
           "command-input:",
@@ -406,6 +521,81 @@ describe("plugin command native capabilities through channel ingress", () => {
         ]);
       },
       { commandsAllowFrom: ["*"] },
+    );
+  });
+});
+
+describe("queued native child custody", () => {
+  async function queueChild(fixture: Fixture) {
+    const capacity = fixture.holdChildCapacity();
+    let accepted: { runId: string; childSessionKey: string } | undefined;
+    fixture.handler.mockImplementationOnce(async (ctx) => {
+      const native = expectDefined(ctx.runtimeContext?.subagents, "channel command capability");
+      accepted = await native.spawn({
+        requestId: "queued-review",
+        task: "Review the synthetic change",
+        context: "isolated",
+      });
+      return { text: "queued" };
+    });
+    expect(await fixture.send("/review-panel")).toEqual(["queued"]);
+    const child = expectDefined(accepted, "accepted child");
+    capacity.expectQueued(child.runId);
+    expect(subagentRuns.get(child.runId)?.execution.status).toBe("queued");
+    return { child, capacity };
+  }
+
+  function expectWaiting(child: { runId: string }) {
+    expect(subagentRuns.get(child.runId)?.execution.status).toBe("queued");
+    expect(listSwarmRunReservationIds()).toContain(child.runId);
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  }
+
+  it.each(["demotion", "role removal", "identity unlink"] as const)(
+    "keeps queued custody after %s until a launch slot is available",
+    async (change) => {
+      await withChannelCommandPlugin(
+        async (fixture) => {
+          const { child, capacity } = await queueChild(fixture);
+          await fixture.changeAuthority(change);
+          expectWaiting(child);
+          capacity.release();
+        },
+        { nativeChildren: true },
+      );
+    },
+  );
+
+  it("keeps a queued child waiting after an unannounced role change", async () => {
+    await withChannelCommandPlugin(
+      async (fixture) => {
+        const { child, capacity } = await queueChild(fixture);
+        fixture.narrowAdminRoleUnannounced();
+        capacity.expectQueued(child.runId);
+        expectWaiting(child);
+        capacity.release();
+      },
+      { nativeChildren: true },
+    );
+  });
+
+  it("keeps a queued child of a still-authorized sender waiting for capacity", async () => {
+    await withChannelCommandPlugin(
+      async (fixture) => {
+        const { child, capacity } = await queueChild(fixture);
+        // Another person's committed change rechecks this sender without revoking it.
+        await setCanonicalUserProfileRole(fixture.otherAdminProfileId, "member", {
+          onCommitted: invalidateOperatorRolePolicy,
+        });
+        await delay(50);
+        capacity.expectQueued(child.runId);
+        expect(subagentRuns.get(child.runId)?.execution.status).toBe("queued");
+        // Permission publications do not settle a queued owner's custody.
+        await fixture.changeAuthority("demotion");
+        expectWaiting(child);
+        capacity.release();
+      },
+      { nativeChildren: true },
     );
   });
 });

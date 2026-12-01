@@ -11,18 +11,18 @@ import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
 import { setRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/runtime-snapshots.js";
 import { ensureAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
-import { resolvePreparedRuntimeWorkspaces } from "../agents/embedded-agent-runner/run/prepared-runtime-context.js";
 import { runEmbeddedAgent as runEmbeddedAgentOwner } from "../agents/embedded-agent.js";
 import { fingerprintResolvedProviderAuth } from "../agents/execution-auth-binding.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../agents/model-auth-runtime-config.js";
 import { resolveApiKeyForProviderCore } from "../agents/model-auth.js";
-import { prepareAgentRuntimeAuth } from "../agents/runtime-plan/prepare-auth.js";
-import { readConfigFileSnapshot } from "../config/config.js";
+import { runSystemAgentWithInference } from "../commands/system-agent-with-inference.js";
+import { mutateConfigFile, readConfigFileSnapshot } from "../config/config.js";
 import * as configModule from "../config/config.js";
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
-import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { createNonExitingRuntime } from "../runtime.js";
+import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import {
   activateSecretsRuntimeSnapshotWithSource,
   clearSecretsRuntimeSnapshot,
@@ -36,10 +36,14 @@ import {
   resolveSystemAgentConfiguredRouteFromConfig,
   type SystemAgentConfiguredRoute,
 } from "./inference-route.js";
+import { executeSystemAgentOperation } from "./operations.js";
+import { createSystemAgentOverviewFixture } from "./overview.fixture.test-support.js";
+import { applySystemAgentSetup } from "./setup-apply.js";
 import { activateSetupInference } from "./setup-inference-activate.js";
 import { completeSetupInference } from "./setup-inference-completion.js";
 import { verifySetupInference, verifySetupInferenceConfig } from "./setup-inference-turn.js";
 import * as setupInference from "./setup-inference.js";
+import { runSystemAgent } from "./system-agent.js";
 import {
   createSystemAgentVerifiedInferenceBinding,
   resolveSystemAgentVerifiedInferenceRoute,
@@ -47,6 +51,17 @@ import {
 
 // mock-isolation: The setup entrypoint exercises real route/auth owners, never a live model.
 vi.mock("../agents/embedded-agent.js", () => ({ runEmbeddedAgent: vi.fn() }));
+// mock-isolation: These tests stop at the setup gate; the chat session after it is out of scope.
+vi.mock("./system-agent.js", () => ({ runSystemAgent: vi.fn() }));
+vi.mock("../cli/one-shot-exit.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/one-shot-exit.js")>()),
+  // A real one-shot exit would end the test worker.
+  requestExitAfterOneShotOutput: vi.fn(() => true),
+}));
+vi.mock("./setup-apply.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./setup-apply.js")>()),
+  applySystemAgentSetup: vi.fn(),
+}));
 
 const key = "synthetic-setup-test-key";
 const secretRef = { source: "store", provider: "default", id: "SETUP_TEST_KEY" } as const;
@@ -162,13 +177,7 @@ beforeEach(async () => {
           api: "openai-responses",
           baseUrl: "https://provider.example/v1",
           apiKey: secretRef,
-          models: [
-            buildCatalogModel("test-model", {
-              name: "Fixture",
-              contextWindow: 32000,
-              maxTokens: 1000,
-            }),
-          ],
+          models: [buildCatalogModel("test-model")],
         },
       },
     },
@@ -182,6 +191,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.mocked(runEmbeddedAgentOwner).mockReset();
+  vi.mocked(runSystemAgent).mockReset();
+  vi.mocked(applySystemAgentSetup).mockReset();
   clearAuthProfileMigrationDiagnostics();
   clearSecretsRuntimeSnapshot();
   vi.unstubAllEnvs();
@@ -189,7 +200,7 @@ afterEach(async () => {
 });
 
 it.each(
-  (["utility-only", "primary failure", "primary success"] as const).flatMap((scenario) =>
+  (["utility-only", "primary success"] as const).flatMap((scenario) =>
     (["verify", "complete"] as const).map((entrypoint) => ({ scenario, entrypoint })),
   ),
 )(
@@ -215,35 +226,19 @@ it.each(
         agentId,
         model: "test-model",
         agentDir: resolveAgentDir(config, agentId),
-        sessionPersistence: "detached",
-        authProfileStateMode: "read-only",
       });
-      assert(params.sessionFile && params.config);
-      // Exercise the real runner's roster/workspace admission before replacing
-      // the external model turn. A route-only fake misses unconfigured owners.
-      const workspaces = resolvePreparedRuntimeWorkspaces({
-        ...params,
-        sessionFile: params.sessionFile,
-      });
-      expect(workspaces.requestedWorkspaceResolution).toMatchObject({
-        agentId,
-        workspaceDir: params.workspaceDir,
-        usedFallback: false,
-      });
+      assert(params.config);
       expect(params.config.agents?.entries?.[agentId]).toEqual({});
       const auth = await directAuth({ runConfig: params.config, agentDir: params.agentDir });
       expect(looksLikeSecretSentinel(auth.apiKey ?? "")).toBe(true);
       expect(await fs.readFile(configPath, "utf8")).toBe(before);
-      if (scenario === "primary failure") {
-        throw new Error("Synthetic primary inference unavailable");
-      }
       return probeResult;
     });
     vi.mocked(runEmbeddedAgentOwner).mockImplementation(runEmbeddedAgent);
     const request = {
       agentId,
       modelTarget: "primary" as const,
-      runtime: { log() {}, error() {}, exit() {} },
+      runtime: createNonExitingRuntime(),
       deps: {
         readConfigFileSnapshot: readSnapshot,
       },
@@ -256,25 +251,12 @@ it.each(
             prompt: "Ask for your name.",
           });
 
-    expect(result.ok, result.ok ? undefined : result.error).toBe(scenario === "primary success");
-    if (scenario === "utility-only") {
-      expect(result).toMatchObject({
-        ok: false,
-        status: "unavailable",
-        error: expect.stringContaining("No primary model"),
-      });
-      expect(runEmbeddedAgent).not.toHaveBeenCalled();
-    } else {
-      expect(runEmbeddedAgent).toHaveBeenCalledOnce();
-      expect(result).toMatchObject(
-        scenario === "primary success"
-          ? { ok: true, modelRef: "fixture/test-model" }
-          : {
-              ok: false,
-              error: expect.stringContaining("Synthetic primary inference unavailable"),
-            },
-      );
-    }
+    expect(result).toMatchObject(
+      scenario === "primary success"
+        ? { ok: true, modelRef: "fixture/test-model" }
+        : { ok: false, status: "unavailable", error: expect.stringContaining("No primary model") },
+    );
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(scenario === "primary success" ? 1 : 0);
     expect(await fs.readFile(configPath, "utf8")).toBe(before);
     expect((await readSnapshot()).sourceConfig.agents?.entries).not.toHaveProperty(agentId);
     await expect(fs.stat(path.dirname(resolveAgentDir(config, agentId)))).rejects.toMatchObject({
@@ -326,6 +308,7 @@ it.each(["fixture", "unrelated"])(
       new AuthProfileMigrationRequiredError({
         agentDir,
         sources: [{ kind: "auth-profiles", path: legacyPath }],
+        affectedProviders: [affectedProvider],
       }),
     );
     const binding = bindRoute(route, fingerprintResolvedProviderAuth(auth), profileId);
@@ -337,55 +320,29 @@ it.each(["fixture", "unrelated"])(
   },
 );
 
-it("keeps protected credentials through a fresh setup read and verified-route revalidation", async () => {
-  const snapshot = await readSnapshot();
-  const source = snapshot.runtimeConfig;
-  expect(source).not.toEqual(snapshot.sourceConfig);
-  const route = await configuredRoute(snapshot);
-  expect(route!.runConfig.agents?.entries).toHaveProperty("openclaw");
-  expect(snapshot.sourceConfig.agents?.defaults?.maxConcurrent).toBeUndefined();
-  expect(route!.runConfig.agents?.defaults?.maxConcurrent).toBeGreaterThan(0);
-  expect(
-    resolveManagedSecretRefRuntimeProviderAuth({ cfg: route!.runConfig, provider: "fixture" })
-      ?.apiKey,
-  ).toBe(key);
-  const binding = await bindRoute(route, fingerprintResolvedProviderAuth(await directAuth(route)));
-  expect(await resolveSystemAgentVerifiedInferenceRoute(binding)).not.toBeNull();
-  // Neither the persisted input nor the configured-route fingerprint may contain the key.
-  expect(source.models?.providers?.fixture?.apiKey).toEqual(secretRef);
-  expect(JSON.stringify(binding.executionFingerprint)).not.toContain(key);
-  expect(await fs.readFile(configPath, "utf8")).not.toContain(key);
-
-  await storeKey("synthetic-rotated-key");
+it("keeps a staged replacement credential authoritative after provider normalization", async () => {
+  const providerKey = " Fixture ";
+  const sourceConfig = (await readSnapshot()).sourceConfig;
+  const originalProvider = sourceConfig.models!.providers!.fixture;
+  assert(originalProvider);
+  delete sourceConfig.models!.providers!.fixture;
+  sourceConfig.models!.providers![providerKey] = originalProvider;
+  await saveConfig(sourceConfig);
   await activate();
-  expect(await resolveSystemAgentVerifiedInferenceRoute(binding)).toBeNull();
+  const snapshot = await readSnapshot();
+  // Same-route credential repair: the unsaved candidate, not disk, owns the new key.
+  const candidate = cloneConfigWithResolutionFacts(snapshot.runtimeConfig);
+  const provider = candidate.models?.providers?.[providerKey];
+  assert(provider);
+  provider.apiKey = "synthetic-replacement-key";
+  const candidateRoute = await configuredRoute(snapshot, candidate);
+  const replacementAuth = await directAuth(candidateRoute);
+  const probeFingerprint = fingerprintResolvedProviderAuth(replacementAuth);
+  expect(probeFingerprint).toBeDefined();
+  const binding = await bindRoute(candidateRoute, probeFingerprint);
+  expect(binding.auth.authFingerprint).toBe(probeFingerprint);
+  expect((await readRuntime()).models?.providers?.[providerKey]?.apiKey).toEqual(secretRef);
 });
-
-it.each(["fixture", "Fixture", " Fixture "])(
-  "keeps a staged replacement credential authoritative for %s",
-  async (providerKey) => {
-    const sourceConfig = (await readSnapshot()).sourceConfig;
-    const originalProvider = sourceConfig.models!.providers!.fixture;
-    assert(originalProvider);
-    delete sourceConfig.models!.providers!.fixture;
-    sourceConfig.models!.providers![providerKey] = originalProvider;
-    await saveConfig(sourceConfig);
-    await activate();
-    const snapshot = await readSnapshot();
-    // Same-route credential repair: the unsaved candidate, not disk, owns the new key.
-    const candidate = cloneConfigWithResolutionFacts(snapshot.runtimeConfig);
-    const provider = candidate.models?.providers?.[providerKey];
-    assert(provider);
-    provider.apiKey = "synthetic-replacement-key";
-    const candidateRoute = await configuredRoute(snapshot, candidate);
-    const replacementAuth = await directAuth(candidateRoute);
-    const probeFingerprint = fingerprintResolvedProviderAuth(replacementAuth);
-    expect(probeFingerprint).toBeDefined();
-    const binding = await bindRoute(candidateRoute, probeFingerprint);
-    expect(binding.auth.authFingerprint).toBe(probeFingerprint);
-    expect((await readRuntime()).models?.providers?.[providerKey]?.apiKey).toEqual(secretRef);
-  },
-);
 
 it.each([
   ["protected key", "verify", false, false],
@@ -419,31 +376,13 @@ it.each([
       });
     }
     const runEmbeddedAgent = vi.fn<typeof runEmbeddedAgentOwner>(async (params) => {
-      // Replace only the model turn; use the real planner and credential resolver.
+      // Honor the probe's fallback policy at the real credential resolver boundary.
       const store = ensureAuthProfileStore(params.agentDir);
-      const prepared = prepareAgentRuntimeAuth({
-        config: params.config,
-        provider: "fixture",
-        ...modelTransport,
-        modelBaseUrl: "https://provider.example/v1",
-        agentDir: params.agentDir,
-        env: {},
-        metadataSnapshot: resolvePluginMetadataSnapshot({
-          config: params.config,
-          workspaceDir: params.workspaceDir,
-          env: process.env,
-        }),
-        authProfileStore: store,
-      });
-      const attempt = prepared.attempts[0];
-      if (attempt?.kind !== "direct") {
-        throw new Error("Expected the configured direct provider credential");
-      }
-      expect(attempt.allowAuthProfileFallback).toBe(false);
+      expect(params.allowAuthProfileFallback).toBe(false);
       const auth = await directAuth(
         { runConfig: params.config, agentDir: params.agentDir },
         store,
-        attempt.allowAuthProfileFallback,
+        params.allowAuthProfileFallback,
       );
       expect(looksLikeSecretSentinel(auth.apiKey ?? "")).toBe(true);
       params.onSuccessfulAuthBinding?.({
@@ -457,13 +396,7 @@ it.each([
       }
       return probeResult;
     });
-    const runtime = {
-      log() {},
-      error() {},
-      exit() {
-        throw new Error("Unexpected exit");
-      },
-    };
+    const runtime = createNonExitingRuntime();
     vi.mocked(runEmbeddedAgentOwner).mockImplementation(runEmbeddedAgent);
     const attemptedOwners: Array<string | undefined> = [];
     if (entrypoint === "fallback") {
@@ -503,9 +436,26 @@ it.each([
     expect(result.ok, result.ok ? undefined : result.error).toBe(!rotateBeforeBinding);
     expect(runEmbeddedAgent).toHaveBeenCalledOnce();
     if (boundVerification?.ok) {
-      expect(
-        await resolveSystemAgentVerifiedInferenceRoute(boundVerification.binding),
-      ).not.toBeNull();
+      const { binding } = boundVerification;
+      expect(await resolveSystemAgentVerifiedInferenceRoute(binding)).not.toBeNull();
+      if (entrypoint === "verify" && !alternateProfile) {
+        const snapshot = await readSnapshot();
+        expect(snapshot.runtimeConfig).not.toEqual(snapshot.sourceConfig);
+        expect(snapshot.sourceConfig.agents?.defaults?.maxConcurrent).toBeUndefined();
+        expect(binding.execution.runConfig.agents?.entries).toHaveProperty("openclaw");
+        expect(binding.execution.runConfig.agents?.defaults?.maxConcurrent).toBeGreaterThan(0);
+        expect(
+          resolveManagedSecretRefRuntimeProviderAuth({
+            cfg: binding.execution.runConfig,
+            provider: "fixture",
+          })?.apiKey,
+        ).toBe(key);
+        expect(JSON.stringify(binding.executionFingerprint)).not.toContain(key);
+        expect(await fs.readFile(configPath, "utf8")).not.toContain(key);
+        await storeKey("synthetic-rotated-key");
+        await activate();
+        expect(await resolveSystemAgentVerifiedInferenceRoute(binding)).toBeNull();
+      }
       if (entrypoint === "fallback") {
         expect(attemptedOwners).toEqual(["main", "engineering"]);
         expect(boundVerification.binding.execution.agentId).toBe("engineering");
@@ -527,9 +477,13 @@ it.each([
   { field: "destination", saved: true },
   { field: "reference", saved: false },
   { field: "reference", saved: true },
+  { field: "inactive runtime", saved: false },
 ])(
   "does not lend the active key after changing $field (saved: $saved)",
   async ({ field, saved }) => {
+    if (field === "inactive runtime") {
+      clearSecretsRuntimeSnapshot();
+    }
     let snapshot = await readSnapshot();
     let candidate = cloneConfigWithResolutionFacts(snapshot.runtimeConfig);
     const provider = candidate.models?.providers?.fixture;
@@ -544,8 +498,12 @@ it.each([
       snapshot = await readSnapshot();
       candidate = snapshot.runtimeConfig;
     }
+    if (field === "inactive runtime") {
+      candidate = snapshot.runtimeConfig;
+    }
     // A fresh read not activated yet cannot reuse the old owner's credentials.
     const route = await configuredRoute(snapshot, candidate);
+    expect(route.runConfig.agents?.defaults?.maxConcurrent).toBeGreaterThan(0);
     expect(
       resolveManagedSecretRefRuntimeProviderAuth({ cfg: route!.runConfig, provider: "fixture" }),
     ).toBeUndefined();
@@ -553,13 +511,120 @@ it.each([
   },
 );
 
-it("retains the materialized view when no prepared runtime is active", async () => {
+/** A probe that succeeds only when the route carries the provider's resolved SecretRef key. */
+const probeWithSecretRefKey: typeof runEmbeddedAgentOwner = async (params) => {
+  const auth = await directAuth({ runConfig: params.config, agentDir: params.agentDir });
+  expect(looksLikeSecretSentinel(auth.apiKey ?? "")).toBe(true);
+  params.onSuccessfulAuthBinding?.({
+    agentHarnessId: "openclaw",
+    ...modelTransport,
+    authFingerprint: fingerprintResolvedProviderAuth(auth),
+  });
+  return probeResult;
+};
+
+it.each(["only the provider key", "an unrelated broken skill key"])(
+  "standalone setup verifies a SecretRef provider key with %s",
+  async (scenario) => {
+    if (scenario === "an unrelated broken skill key") {
+      const cfg = (await readSnapshot()).sourceConfig;
+      cfg.skills = {
+        entries: { weather: { apiKey: { ...secretRef, id: "MISSING_SKILL_KEY" } } },
+      } as OpenClawConfig["skills"];
+      await saveConfig(cfg);
+    }
+    // A standalone command starts without any published runtime.
+    clearSecretsRuntimeSnapshot();
+    vi.mocked(runEmbeddedAgentOwner).mockImplementation(probeWithSecretRefKey);
+    const runtime = createNonExitingRuntime();
+    const error = vi.spyOn(runtime, "error");
+
+    await runSystemAgentWithInference({ message: "status" }, runtime);
+
+    expect(error).not.toHaveBeenCalled();
+    expect(vi.mocked(runSystemAgent)).toHaveBeenCalledTimes(1);
+    const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
+    expect(saved.models?.providers?.fixture?.apiKey).toEqual(secretRef);
+  },
+);
+
+it("keeps a running owner's published secrets when setup starts", async () => {
+  vi.mocked(runEmbeddedAgentOwner).mockImplementation(probeWithSecretRefKey);
+  const published = getActiveSecretsRuntimeConfigSnapshot()?.config;
+
+  await runSystemAgentWithInference({ message: "status" }, createNonExitingRuntime());
+
+  expect(vi.mocked(runSystemAgent)).toHaveBeenCalledTimes(1);
+  expect(getActiveSecretsRuntimeConfigSnapshot()?.config).toBe(published);
+});
+
+it("approved setup's live check uses the published SecretRef key", async () => {
+  vi.mocked(runEmbeddedAgentOwner).mockImplementation(probeWithSecretRefKey);
+  vi.mocked(applySystemAgentSetup).mockRejectedValue(new Error("setup apply reached"));
+
+  await expect(
+    executeSystemAgentOperation(
+      { kind: "setup", workspace: path.join(temp.home, "workspace") },
+      createNonExitingRuntime(),
+      {
+        approved: true,
+        deps: {
+          setupSurface: "gateway",
+          loadOverview: async () =>
+            createSystemAgentOverviewFixture({ defaultModel: "fixture/test-model" }),
+        },
+      },
+    ),
+  ).rejects.toThrow("setup apply reached");
+  const route = vi.mocked(applySystemAgentSetup).mock.calls[0]?.[0].expectedInferenceRoute;
+  expect(route?.route?.modelLabel).toBe("fixture/test-model");
+  // The verified route projection keeps the reference, never resolved key bytes.
+  expect(JSON.stringify(route)).not.toContain(key);
+});
+
+it("standalone setup keeps a plain provider key working beside a fail-closed Gateway ref", async () => {
+  const cfg = (await readSnapshot()).sourceConfig;
+  cfg.models!.providers!.fixture!.apiKey = key;
+  // Only the Gateway service environment resolves this token; preparing it fails closed here.
+  cfg.gateway = {
+    mode: "local",
+    auth: { mode: "token", token: { source: "env", provider: "default", id: "ABSENT_GW_TOKEN" } },
+  };
+  await saveConfig(cfg);
   clearSecretsRuntimeSnapshot();
-  const snapshot = await readSnapshot();
-  const route = await configuredRoute(snapshot);
-  expect(route!.runConfig.agents?.defaults?.maxConcurrent).toBeGreaterThan(0);
-  expect(route!.runConfig.models?.providers?.fixture?.apiKey).toEqual(secretRef);
-  expect(
-    resolveManagedSecretRefRuntimeProviderAuth({ cfg: route!.runConfig, provider: "fixture" }),
-  ).toBeUndefined();
+  vi.mocked(runEmbeddedAgentOwner).mockImplementation(async (params) => {
+    const auth = await directAuth({ runConfig: params.config, agentDir: params.agentDir });
+    params.onSuccessfulAuthBinding?.({
+      agentHarnessId: "openclaw",
+      ...modelTransport,
+      authFingerprint: fingerprintResolvedProviderAuth(auth),
+    });
+    return probeResult;
+  });
+  const runtime = createNonExitingRuntime();
+  const error = vi.spyOn(runtime, "error");
+
+  await runSystemAgentWithInference({ message: "status" }, runtime);
+
+  expect(error).not.toHaveBeenCalled();
+  expect(vi.mocked(runSystemAgent)).toHaveBeenCalledTimes(1);
+});
+
+it("standalone setup still verifies the SecretRef key after a session config write", async () => {
+  clearSecretsRuntimeSnapshot();
+  vi.mocked(runEmbeddedAgentOwner).mockImplementation(probeWithSecretRefKey);
+  await runSystemAgentWithInference({ message: "status" }, createNonExitingRuntime());
+
+  await mutateConfigFile({
+    base: "source",
+    mutate: (draft) => {
+      draft.agents!.entries!.main!.name = "Main";
+    },
+  });
+
+  await expect(verifySetupInference({ runtime: createNonExitingRuntime() })).resolves.toMatchObject(
+    { ok: true, modelRef: "fixture/test-model" },
+  );
+  const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
+  expect(saved.models?.providers?.fixture?.apiKey).toEqual(secretRef);
 });

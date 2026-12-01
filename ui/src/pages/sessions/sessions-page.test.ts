@@ -2,14 +2,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ControlUiAction } from "../../../../src/plugin-sdk/control-ui.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { showInputDialog } from "../../components/input-dialog.tsx";
 import * as sessionMenuWork from "../../components/session-menu-work.ts";
+import { agentRoster } from "../../e2e/agent-roster.test-support.ts";
+import { i18n } from "../../i18n/lib/translate.ts";
 import { createAgentIdentityCapability } from "../../lib/agents/identity.ts";
-import * as uiErrors from "../../lib/format-error.ts";
-import type { SessionCapability } from "../../lib/sessions/index.ts";
+import type { SessionCapability, SessionListOptions } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import type {
   SessionDeleteOutcome,
@@ -20,7 +20,6 @@ import { registerSessionPluginAction } from "../../test-helpers/control-ui-plugi
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
   gatewayHelloForMethods,
-  SESSION_MUTATION_TEST_METHODS,
   sessionMutationGatewayHello,
 } from "../../test-helpers/gateway-methods.ts";
 import {
@@ -29,6 +28,7 @@ import {
   getRenderedModalDialog,
   waitForConfirmDialogActions,
 } from "../../test-helpers/modal-dialog.ts";
+import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import {
   openSubmenu,
   selectMenuValue,
@@ -48,6 +48,7 @@ import {
   openRowMenu,
   selectRows,
   sessionRow,
+  withNotifyingAgentSelection,
 } from "./sessions-page.test-support.ts";
 
 vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: vi.fn() }));
@@ -70,6 +71,16 @@ function publishRows(managed: ReturnType<typeof createManagedSessions>, rows: Ga
     loading: false,
     error: null,
   });
+}
+const emptyDeletion = () => ({ deleted: [], errors: [], preservedWorktrees: [] });
+async function chooseAdvanced(
+  page: Awaited<ReturnType<typeof createRenderedPage>>,
+  row: GatewaySessionRow,
+  action: string,
+) {
+  const menu = await openRowMenu(page, row);
+  await openSubmenu(menu, "Advanced");
+  await selectMenuValue(menu, action);
 }
 async function createDeletionPage(rows: GatewaySessionRow[], agentId = "main") {
   let serverRows = rows;
@@ -111,6 +122,87 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe("sessions page lifecycle", () => {
+  it.each(["pending", "completed"] as const)(
+    "adopts the entering route's %s list without another request",
+    async (completion) => {
+      const response = createDeferred<SessionsListResult>();
+      const linked = completion === "completed";
+      const key = linked ? "agent:research:linked" : "agent:main:current";
+      const row = sessionRow("current", { key });
+      const result = sessionsResult([{ ...row, rowMode: "compact" }], 1);
+      const { request, sessions, context } = liveSessions<SessionListOptions>({
+        "sessions.subscribe": () => ({ subscribed: true }),
+        "sessions.list": (params) =>
+          params?.source === "sessions-page" ? response.promise : sessionsResult([], 1),
+        "sessions.describe": () => ({ session: row }),
+      });
+      const refresh = vi.spyOn(sessions, "refreshList");
+      const pageRequests = () =>
+        request.mock.calls.filter(
+          ([method, params]) => method === "sessions.list" && params?.source === "sessions-page",
+        );
+      let mountedPage: Awaited<ReturnType<typeof createPage>> | undefined;
+      try {
+        // SAFETY: The Sessions route loader returns these options, without a redirect or not-found.
+        const routeData = (await sessionsRoute.loader!(
+          context,
+          createRouteLoaderOptions({
+            pathname: "/sessions",
+            search: linked ? `?session=${encodeURIComponent(key)}` : "",
+            hash: "",
+          }),
+        )) as SessionsRouteData;
+        expect(pageRequests()).toHaveLength(1);
+        expect(pageRequests()[0]?.[1]).toMatchObject({
+          agentId: linked ? "research" : "main",
+          includeUnknown: linked,
+          ...(linked ? { search: key } : {}),
+        });
+        if (completion === "completed") {
+          response.resolve(result);
+          await refresh.mock.results[0]!.value;
+        }
+        mountedPage = await createPage(context, routeData);
+        expect(pageRequests()).toHaveLength(1);
+        response.resolve(result);
+        await waitForFast(() => expect(mountedPage?.result?.sessions[0]?.key).toBe(key));
+        expect(pageRequests()).toHaveLength(1);
+      } finally {
+        response.resolve(result);
+        mountedPage?.remove();
+        sessions.dispose();
+      }
+    },
+  );
+
+  it("keeps the message query and expanded row when reconnect replaces the client, not the viewer", async () => {
+    const connection = createGateway();
+    connection.emit({ selfUser: { id: "reader", name: "Reader" } });
+    const row = sessionRow("harbor");
+    const page = await createRenderedPage(
+      createContext(connection.gateway, createSessions()),
+      sessionsResult([row], 1),
+    );
+    page.updateTranscriptSearchQuery("west pier checklist");
+    page.onToggleDetails(row.key);
+    page.onToggleSelect(row.key);
+    expect(page.selectedKeys.has(row.key)).toBe(true);
+
+    connection.emit({
+      phase: "reconnecting",
+      client: createTestGatewayClient(async () => ({})),
+      hello: null,
+    });
+    connection.emit({ phase: "connected", hello: sessionMutationGatewayHello() });
+    expect(page.transcriptSearchQuery).toBe("west pier checklist");
+    expect(page.expandedSessionKey).toBe(row.key);
+    expect(page.selectedKeys.size).toBe(0);
+
+    connection.emit({ selfUser: { id: "another-reader", name: "Another reader" } });
+    expect(page.transcriptSearchQuery).toBe("");
+    expect(page.expandedSessionKey).toBeNull();
+  });
+
   it("retries a retained agent identity on roster publication after reconnect backoff", async () => {
     let now = 1_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -203,26 +295,24 @@ describe("sessions page lifecycle", () => {
     const { page, sessions } = await mountMutation({ deleteMany: vi.fn(() => pending.promise) });
     page.result = sessionsResult([target], 1);
     try {
-      const menu = await openRowMenu(page, target);
-      await openSubmenu(menu, "Advanced");
-      await selectMenuValue(menu, "delete");
+      await chooseAdvanced(page, target, "delete");
       const actions = await waitForConfirmDialogActions();
       expect((await getRenderedModalDialog(document.body)).dialog.open).toBe(true);
       expect(page.querySelector("openclaw-session-menu")).toBeNull();
       expect(sessions.deleteMany).not.toHaveBeenCalled();
       answerConfirmDialog(actions, "confirm");
       await waitForFast(() => expect(sessions.deleteMany).toHaveBeenCalledOnce());
-      expect(page.textContent).toContain("Working…");
+      expect(page.textContent).toContain("Working");
       pending.reject(new Error("Deletion unavailable. Try again."));
       await waitForFast(() =>
         expect(page.querySelector('[role="alert"]')?.textContent).toContain(
           "Deletion unavailable. Try again.",
         ),
       );
-      expect(page.textContent).not.toContain("Working…");
+      expect(page.textContent).not.toContain("Working");
       expect(page.textContent).toContain("Command fixture");
     } finally {
-      pending.resolve({ deleted: [], errors: [], preservedWorktrees: [] });
+      pending.resolve(emptyDeletion());
       await fixture.cleanup();
     }
   });
@@ -253,43 +343,35 @@ describe("sessions page lifecycle", () => {
     const sessions = createSessions({
       deleteMany: vi.fn().mockReturnValueOnce(pending.promise).mockReturnValueOnce(next.promise),
     });
-    const context = createContext(createGateway().gateway, sessions);
-    const listeners = new Set<() => void>();
-    context.agentSelection.subscribe = (listener) => {
-      const notify = () => listener(context.agentSelection.state);
-      listeners.add(notify);
-      return () => listeners.delete(notify);
-    };
+    const { context, changeScope } = withNotifyingAgentSelection(
+      createContext(createGateway().gateway, sessions),
+      "main",
+    );
     const target = sessionRow("old-scope-command");
     const page = await createRenderedPage(context, sessionsResult([target], 1), "all");
     vi.mocked(showConfirmDialog).mockResolvedValue(true);
     try {
-      const menu = await openRowMenu(page, target);
-      await openSubmenu(menu, "Advanced");
-      await selectMenuValue(menu, "delete");
+      await chooseAdvanced(page, target, "delete");
       await waitForFast(() => expect(sessions.deleteMany).toHaveBeenCalledOnce());
-      expect(page.textContent).toContain("Working…");
-      context.agentSelection.state.scopeId = "reviewer";
-      listeners.forEach((notify) => notify());
+      expect(page.textContent).toContain("Working");
+      changeScope("reviewer");
       await page.updateComplete;
-      expect(page.textContent).not.toContain("Working…");
+      expect(page.textContent).not.toContain("Working");
       const nextTarget = sessionRow("new-scope-command", {
         key: "agent:reviewer:new-scope-command",
       });
       page.result = sessionsResult([nextTarget], 2);
-      const nextMenu = await openRowMenu(page, nextTarget);
-      await openSubmenu(nextMenu, "Advanced");
-      await selectMenuValue(nextMenu, "delete");
+      await chooseAdvanced(page, nextTarget, "delete");
       await waitForFast(() => expect(sessions.deleteMany).toHaveBeenCalledTimes(2));
-      expect(page.textContent).toContain("Working…");
-      next.resolve({ deleted: [], errors: [], preservedWorktrees: [] });
-      await waitForFast(() => expect(page.textContent).not.toContain("Working…"));
+      expect(page.textContent).toContain("Working");
+      next.resolve(emptyDeletion());
+      await waitForFast(() => expect(page.textContent).not.toContain("Working"));
       pending.reject(new Error("Old agent deletion failed"));
       await page.updateComplete;
       expect(page.textContent).not.toContain("Old agent deletion failed");
     } finally {
-      pending.resolve({ deleted: [], errors: [], preservedWorktrees: [] });
-      next.resolve({ deleted: [], errors: [], preservedWorktrees: [] });
+      pending.resolve(emptyDeletion());
+      next.resolve(emptyDeletion());
     }
   });
 
@@ -315,7 +397,6 @@ describe("sessions page lifecycle", () => {
         label: "Assignment fixture",
       });
       const failure = new Error("Assignment unavailable. Try again.");
-      const formatError = vi.spyOn(uiErrors, "formatUiError");
       const assignment = createDeferred<unknown>();
       const { request, connection, sessions, context } = liveSessions(
         {
@@ -326,15 +407,11 @@ describe("sessions page lifecycle", () => {
         "main",
       );
       const assignOwner = vi.spyOn(sessions, "assignOwner");
-      context.agents.state.agentsList = {
-        defaultId: "main",
-        mainKey: "main",
-        scope: "per-sender",
-        agents: [
-          { id: "main", name: "Main" },
-          { id: "reviewer", name: "Reviewer" },
-        ],
-      };
+      context.agents.state.agentsList = agentRoster(
+        { main: "Main", reviewer: "Reviewer" },
+        "main",
+        "per-sender",
+      );
       const page = await createRenderedPage(context, sessionsResult([row], 1));
       await waitForFast(() => expect(page.loading).toBe(false));
       const menu = await openRowMenu(page, row);
@@ -357,16 +434,14 @@ describe("sessions page lifecycle", () => {
       } else {
         await expect(assignOwner.mock.results[0]!.value).rejects.toBe(failure);
         await waitForFast(() => expect(page.textContent).toContain(failure.message));
-        expect(formatError.mock.calls.at(-1)?.[0]).toBe(failure);
         expect(page.textContent).toContain("Assignment fixture");
       }
     },
   );
 
   it.each(["startup", "same-client reconnect"])(
-    "retains the current query when a route started before %s completes late",
+    "loads the current query and routes the configured main session without config on %s",
     async (ordering) => {
-      const config = createDeferred();
       const sidebar = createDeferred<SessionsListResult>();
       const result = (key: string) => sessionsResult([{ key, kind: "direct", updatedAt: 1 }], 1);
       let pageRequests = 0;
@@ -381,18 +456,20 @@ describe("sessions page lifecycle", () => {
         undefined,
         ordering === "startup" ? "connecting" : undefined,
       );
-      context.runtimeConfig.ensureLoaded = () => config.promise;
-      const pendingRoute = sessionsRoute.loader!(context, {
-        signal: new AbortController().signal,
-        shouldRun: () => true,
-        revalidating: false,
-        location: { pathname: "/sessions", search: "", hash: "" },
-        deps: "",
-        cause: "navigation",
-      });
+      context.agents.state.agentsList = {
+        ...agentRoster({ main: "Main" }, "main", "per-sender"),
+        mainKey: "workspace",
+      };
+      const routeData = (await sessionsRoute.loader!(
+        context,
+        createRouteLoaderOptions({ pathname: "/sessions", search: "", hash: "" }),
+      )) as SessionsRouteData;
       connection.emit({ phase: "connected" });
-      const page = await createPage(context);
+      let mountedPage: Awaited<ReturnType<typeof createPage>> | undefined;
       try {
+        expect(routeData).toEqual({ expandedSessionKey: null, statusFilter: "active" });
+        const page = await createPage(context, routeData);
+        mountedPage = page;
         await waitForFast(() => expect(page.result?.sessions[0]?.key).toBe("agent:main:current-1"));
         if (ordering === "same-client reconnect") {
           connection.emit({ phase: "reconnecting" });
@@ -405,11 +482,6 @@ describe("sessions page lifecycle", () => {
         const expectedRequests = ordering === "startup" ? 1 : 2;
         expect(pageRequests).toBe(expectedRequests);
 
-        config.resolve();
-        page.routeData = (await pendingRoute) as SessionsRouteData;
-        await page.updateComplete;
-        expect(pageRequests).toBe(expectedRequests);
-
         sidebar.resolve(result("agent:main:sidebar"));
         await waitForFast(() =>
           expect(sessions.state.result?.sessions[0]?.key).toBe("agent:main:sidebar"),
@@ -418,10 +490,15 @@ describe("sessions page lifecycle", () => {
         await page.updateComplete;
         expect(pageRequests).toBe(expectedRequests);
         expect(page.result?.sessions[0]?.key).toBe(`agent:main:current-${expectedRequests}`);
+        expect(page.mainKey).toBe("workspace");
+        page.onNavigateToChat("agent:main:workspace");
+        expect(context.navigate).toHaveBeenCalledWith(
+          "chat",
+          expect.objectContaining({ pathname: "/chat/main" }),
+        );
       } finally {
-        config.resolve();
         sidebar.resolve(result("agent:main:sidebar"));
-        page.remove();
+        mountedPage?.remove();
         sessions.dispose();
       }
     },
@@ -436,43 +513,6 @@ describe("sessions page lifecycle", () => {
     });
     expect(sessions.patch).not.toHaveBeenCalled();
     expect(page.error).toBe("Connect to the Gateway to change sessions.");
-  });
-
-  it("uses personal visibility RPC from the management menu", async () => {
-    const request = vi.fn(async () => ({ ok: true }));
-    const connection = createGateway({ request } as unknown as GatewayBrowserClient);
-    connection.emit({
-      hello: {
-        ...gatewayHelloForMethods(
-          [...SESSION_MUTATION_TEST_METHODS, "sessions.setInvolvement"],
-          ["operator.read"],
-        ),
-        policy: { hasMultipleSessionSharingIdentities: true },
-      },
-    });
-    const managed = createManagedSessions();
-    const target = sessionRow("personal", { hiddenFromInvolvingMe: true });
-    const context = createContext(connection.gateway, managed.sessions);
-    const page = await createRenderedPage(context, sessionsResult([target], 1));
-    const menu = await openRowMenu(page, target);
-    await openSubmenu(menu, "Advanced");
-    const item = menu.querySelector('[value="toggle-involving-me"]')!;
-    expect(item.textContent).toContain("Show in Involving me");
-    expect(item.hasAttribute("disabled")).toBe(false);
-    managed.refreshList.mockClear();
-    await selectMenuValue(menu, "toggle-involving-me");
-    await waitForFast(() =>
-      expect(request).toHaveBeenCalledWith(
-        "sessions.setInvolvement",
-        expect.objectContaining({
-          key: target.key,
-          expectedSessionId: target.sessionId,
-          hidden: false,
-        }),
-      ),
-    );
-    await waitForFast(() => expect(managed.refreshList).toHaveBeenCalled());
-    expect(managed.sessions.patch).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -491,7 +531,7 @@ describe("sessions page lifecycle", () => {
       vi.mocked(showConfirmDialog).mockResolvedValue(true);
       const selectRow = () => {
         const checkbox = page.querySelector<HTMLInputElement>(
-          `input[aria-label="Select session: ${target.key}"]`,
+          '.session-data-row input[type="checkbox"]',
         );
         expect(checkbox).not.toBeNull();
         checkbox!.click();
@@ -558,6 +598,23 @@ describe("sessions page lifecycle", () => {
     expect(sessions.deleteMany).toHaveBeenCalledWith([capturedTarget(target)]);
   });
 
+  it("warns about automations added to a selected conversation after selection", async () => {
+    vi.mocked(showConfirmDialog).mockResolvedValue(false);
+    const target = sessionRow("gained-automation");
+    const { page, sessions } = await mountMutation();
+    page.result = sessionsResult([target], 1);
+    // Selecting captures a row copy through the page's real selection owner.
+    selectRows(page, target);
+    // A refreshed row for the same incarnation keeps the captured selection copy.
+    page.result = sessionsResult([{ ...target, hasAutomation: true }], 2);
+    await page.deleteSelected();
+    expect(showConfirmDialog).toHaveBeenCalledOnce();
+    expect(showConfirmDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ confirmLabel: "Delete anyway" }),
+    );
+    expect(sessions.deleteMany).not.toHaveBeenCalled();
+  });
+
   it("publishes unrelated roster updates while an optimistic deletion is pending", async () => {
     const target = sessionRow("before");
     const arrived = sessionRow("arrived", { updatedAt: 2 });
@@ -614,70 +671,16 @@ describe("sessions page lifecycle", () => {
     expect(page.error).toBe(retryError);
   });
 
-  it.each(["active", "provisioning"] as const)(
-    "stops a %s cloud worker while adopting roster updates",
-    async (state) => {
-      const stopped = createDeferred<{ ok: true }>();
-      const request = vi.fn(() => stopped.promise);
-      const managed = createManagedSessions();
-      const context = createContext(
-        createGateway({ request } as unknown as GatewayBrowserClient).gateway,
-        managed.sessions,
-      );
-      const placement = {
-        generation: 1,
-        createdAtMs: 1,
-        updatedAtMs: 1,
-        stateChangedAtMs: 1,
-        environmentId: "environment-1",
-      };
-      const target = sessionRow("cloud", {
-        label: "Cloud task",
-        hasActiveRun: state === "provisioning",
-        placement:
-          state === "active"
-            ? {
-                ...placement,
-                state,
-                activeOwnerEpoch: 1,
-                workerBundleHash: "0".repeat(64),
-                workspaceBaseManifestRef: "base-ref",
-                remoteWorkspaceDir: "/workspace",
-              }
-            : { ...placement, state },
-      });
-      const page = await createRenderedPage(context, sessionsResult([target], 1));
-      expect((await openRowMenu(page, target)).textContent).toContain("Stop cloud worker…");
-      const [query] = managed.subscribeList.mock.calls[0]!;
-      managed.refreshList.mockClear();
-      vi.mocked(showConfirmDialog).mockResolvedValue(true);
-      const stopping = page.stopCloudWorker(target);
-      await waitForFast(() => expect(request).toHaveBeenCalledOnce());
-      publishRows(managed, [{ ...target, label: "Updated while stopping" }]);
-      expect(page.result?.sessions[0]?.label).toBe("Updated while stopping");
-      stopped.resolve({ ok: true });
-      await stopping;
-      expect(showConfirmDialog).toHaveBeenCalledOnce();
-      expect(request).toHaveBeenCalledWith(
-        "sessions.reclaim",
-        { key: target.key, agentId: "main" },
-        { timeoutMs: null },
-      );
-      expect(managed.refreshList).toHaveBeenCalledWith({ ...query, force: true });
-      expect(page.result?.sessions[0]?.label).toBe("Updated while stopping");
-    },
-  );
-
   it("drops stale mutation state, errors, menus, and navigation after disconnect", async () => {
     const deleted = createDeferred<Awaited<ReturnType<SessionCapability["deleteMany"]>>>();
     const patched = createDeferred<Awaited<ReturnType<SessionCapability["patch"]>>>();
     const forked = createDeferred<Awaited<ReturnType<SessionCapability["createResult"]>>>();
-    const groups = createDeferred<Awaited<ReturnType<SessionCapability["groupsPut"]>>>();
+    const groups = createDeferred<Awaited<ReturnType<SessionCapability["groupsCreate"]>>>();
     const { page, sessions, connection, context } = await mountMutation({
       deleteMany: vi.fn(() => deleted.promise),
       patch: vi.fn(() => patched.promise),
       createResult: vi.fn(() => forked.promise),
-      groupsPut: vi.fn(() => groups.promise),
+      groupsCreate: vi.fn(() => groups.promise),
     });
     const target = sessionRow("main", { key: "main" });
     page.result = sessionsResult([target], 1);
@@ -712,24 +715,29 @@ describe("sessions page lifecycle", () => {
     expect(context.navigate).not.toHaveBeenCalled();
   });
 
-  it("forks an active session from its last completed message", async () => {
-    const { page, sessions } = await mountMutation({
-      createResult: vi.fn<SessionCapability["createResult"]>(async () => ({
-        key: "active-fork",
-        entry: { sessionId: "active-fork-id" },
-        initialRun: { status: "idle" },
-      })),
-    });
-    await page.forkSession("main", true);
-    expect(sessions.createResult).toHaveBeenCalledWith(
-      {
-        parentSessionKey: "main",
-        fork: true,
-        forkFrom: "last-completed",
-      },
-      { signal: expect.any(AbortSignal) },
-    );
-  });
+  it.each(["operator.write", "operator.sessions.write"])(
+    "forks an active owned session with %s",
+    async (scope) => {
+      const { page, sessions, connection } = await mountMutation({
+        createResult: vi.fn<SessionCapability["createResult"]>(async () => ({
+          key: "active-fork",
+          entry: { sessionId: "active-fork-id" },
+          initialRun: { status: "idle" },
+        })),
+      });
+      connection.emit({ hello: gatewayHelloForMethods(["sessions.create"], [scope]) });
+      page.result = sessionsResult([sessionRow("main", { key: "main", sharingRole: "owner" })], 1);
+      await page.forkSession("main", true);
+      expect(sessions.createResult).toHaveBeenCalledWith(
+        {
+          parentSessionKey: "main",
+          fork: true,
+          forkFrom: "last-completed",
+        },
+        { signal: expect.any(AbortSignal) },
+      );
+    },
+  );
 });
 
 describe("sessions page new group", () => {
@@ -739,15 +747,15 @@ describe("sessions page new group", () => {
   const row = { key, sessionId, kind: "direct" as const, archived: false };
   const identity = { agentId: undefined, expectedSessionId: sessionId };
   const assignment = [key, { category: group }, identity];
-  async function mount(groupsPut: () => Promise<SessionGroupMutationResult>) {
+  async function mount(groupsCreate: () => Promise<SessionGroupMutationResult>) {
     const sessions = createSessions({
-      groupsPut: vi.fn(groupsPut),
+      groupsCreate: vi.fn(groupsCreate),
       patch: vi.fn(async () => ({ ok: true as const, key, path: "", entry: { sessionId } })),
     });
     const connection = createGateway();
     connection.emit({
       hello: gatewayHelloForMethods(
-        ["sessions.groups.put", "sessions.patch"],
+        ["sessions.groups.create", "sessions.patch"],
         ["operator.read", "operator.write"],
       ),
     });
@@ -780,25 +788,23 @@ describe("sessions page new group", () => {
     page.remove();
     await Promise.all([first, second]);
     expect(signals[0]?.aborted).toBe(true);
-    expect(sessions.groupsPut).not.toHaveBeenCalled();
+    expect(sessions.groupsCreate).not.toHaveBeenCalled();
   });
 
   it("rejects a stale catalog write and lets the operator resubmit on the new connection", async () => {
     const pending = createDeferred<SessionGroupMutationResult>();
-    const groupsPut = vi
+    const groupsCreate = vi
       .fn<() => Promise<SessionGroupMutationResult>>()
       .mockResolvedValue("completed")
       .mockReturnValueOnce(pending.promise);
-    const { connection, page, sessions, messages } = await mount(groupsPut);
+    const { connection, page, sessions, messages } = await mount(groupsCreate);
     const created = page.requestNewCategory(key);
-    await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledOnce());
+    await waitForFast(() => expect(sessions.groupsCreate).toHaveBeenCalledOnce());
     connection.emit({ client: createTestGatewayClient(async () => ({ profiles: [] })) });
     pending.resolve("completed");
     await created;
     expect(sessions.patch).not.toHaveBeenCalled();
-    expect(messages).toEqual([
-      "Gateway connection replaced before the group was saved. Try again.",
-    ]);
+    expect(messages).toEqual(["The connection changed before the group was saved. Try again."]);
     page.result = sessionsResult([row], 1);
     await page.requestNewCategory(key);
     expect(messages[1]).toBeNull();
@@ -817,21 +823,56 @@ describe("sessions page new group", () => {
     });
     const created = page.requestNewCategory(key);
     page.result = sessionsResult([{ ...row, sessionId: "replacement-session" }], 2);
-    await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledWith([group]));
+    await waitForFast(() => expect(sessions.groupsCreate).toHaveBeenCalledWith(group));
     expect(sessions.patch).not.toHaveBeenCalled();
     pending.resolve("completed");
     await created;
     expect(sessions.patch).toHaveBeenCalledExactlyOnceWith(...assignment);
     expect(vi.mocked(sessions.patch).mock.invocationCallOrder[0]).toBeGreaterThan(
-      vi.mocked(sessions.groupsPut).mock.invocationCallOrder[0]!,
+      vi.mocked(sessions.groupsCreate).mock.invocationCallOrder[0]!,
     );
     expect(messages).toEqual([failure]);
+  });
+
+  it("keeps both empty groups when two pages create from the same catalog", async () => {
+    let names: string[] = [];
+    const catalog = () => ({ groups: names.map((name, position) => ({ name, position })) });
+    const mountTab = async () => {
+      const { sessions, context } = liveSessions<{ name?: string; names?: string[] }>({
+        "sessions.list": () => sessionsResult([], 1),
+        "sessions.subscribe": () => ({ subscribed: true }),
+        "sessions.groups.list": catalog,
+        "sessions.groups.create": (params) => {
+          if (!params?.name) {
+            throw new Error("expected a group name");
+          }
+          names = [...new Set([...names, params.name])];
+          return catalog();
+        },
+        "sessions.groups.put": (params) => {
+          if (!params?.names) {
+            throw new Error("expected a replacement catalog");
+          }
+          names = params.names;
+          return catalog();
+        },
+      });
+      await sessions.groupsLoad();
+      expect(sessions.state.groups).toEqual([]);
+      return createRenderedPage(context, sessionsResult([], 1));
+    };
+
+    const [first, second] = await Promise.all([mountTab(), mountTab()]);
+    expect(
+      await Promise.all([first.rememberCustomGroup("Alpha"), second.rememberCustomGroup("Beta")]),
+    ).toEqual(["completed", "completed"]);
+    expect(names.toSorted()).toEqual(["Alpha", "Beta"]);
   });
 
   it("creates an empty group without assigning a row", async () => {
     const { page, sessions, messages } = await mount(async () => "completed");
     await page.requestNewCategory();
-    expect(sessions.groupsPut).toHaveBeenCalledWith([group]);
+    expect(sessions.groupsCreate).toHaveBeenCalledWith(group);
     expect(sessions.patch).not.toHaveBeenCalled();
     expect(messages).toEqual([null]);
   });
@@ -855,7 +896,7 @@ describe("sessions page new group", () => {
       const catalog = createDeferred<SessionGroupMutationResult>();
       const { page, sessions, connection } = await mount(() => catalog.promise);
       const operation = page.onAssignCategory(key, group);
-      await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledWith([group]));
+      await waitForFast(() => expect(sessions.groupsCreate).toHaveBeenCalledWith(group));
       if (outcome === "retirement") {
         connection.emit({ client: createTestGatewayClient(async () => ({ profiles: [] })) });
         catalog.resolve("completed");
@@ -872,7 +913,7 @@ describe("sessions page new group", () => {
     page.result = sessionsResult([{ key, kind: "direct" }], 1);
     await page.requestNewCategory(key);
     expect(showInputDialog).not.toHaveBeenCalled();
-    expect(sessions.groupsPut).not.toHaveBeenCalled();
+    expect(sessions.groupsCreate).not.toHaveBeenCalled();
     expect(sessions.patch).not.toHaveBeenCalled();
     expect(page.error).toBe("Refresh");
   });
@@ -903,16 +944,6 @@ describe("sessions page plugin actions", () => {
     return { page, row, run, publish, openMenu, actionSelector };
   }
 
-  it("keeps the open menu mounted while a refreshed row updates its actions", async () => {
-    const { page, row, publish, openMenu } = await createPluginSessionMenuPage();
-    const menu = await openMenu();
-    publish([{ ...row, label: "Latest" }]);
-    await page.updateComplete;
-    await menu.updateComplete;
-    expect(page.querySelector("openclaw-session-menu")).toBe(menu);
-    expect(menu.pluginActions[0]?.label).toBe("Review Latest");
-  });
-
   it("keeps the menu mounted and masks stale destinations while a reopened lookup resolves", async () => {
     type Work = Awaited<ReturnType<typeof sessionMenuWork.fetchSessionMenuWork>>;
     const earlier = createDeferred<Work>();
@@ -932,25 +963,22 @@ describe("sessions page plugin actions", () => {
     const context = createContext(createGateway().gateway, managed.sessions);
     const page = await createRenderedPage(context, sessionsResult(rows, 1), "all");
     const menu = await openRowMenu(page, rows[0]!);
-    expect(menu.querySelector('[value="open-pr"]')).toBeNull();
+    expect(menu.work).toBeNull();
     expect(await openRowMenu(page, rows[1]!)).toBe(menu);
 
-    earlier.resolve({ pullRequestUrl: "https://example.test/earlier", worktreePath: null });
+    earlier.resolve({ worktreePath: "/work/trees/earlier" });
     await earlier.promise;
     await page.updateComplete;
-    expect(menu.querySelector('[value="open-pr"]')).toBeNull();
+    expect(menu.work).toBeNull();
 
-    current.resolve({ pullRequestUrl: "https://example.test/current", worktreePath: null });
-    await waitForFast(() => expect(menu.work?.pullRequestUrl).toBe("https://example.test/current"));
+    current.resolve({ worktreePath: "/work/trees/current" });
+    await waitForFast(() => expect(menu.work?.worktreePath).toBe("/work/trees/current"));
     expect(page.querySelector("openclaw-session-menu")).toBe(menu);
-    expect(menu.querySelector('[value="open-pr"]')).not.toBeNull();
 
     expect(await openRowMenu(page, rows[0]!)).toBe(menu);
-    expect(menu.querySelector('[value="open-pr"]')).toBeNull();
-    reopened.resolve({ pullRequestUrl: "https://example.test/reopened", worktreePath: null });
-    await waitForFast(() =>
-      expect(menu.work?.pullRequestUrl).toBe("https://example.test/reopened"),
-    );
+    expect(menu.work).toBeNull();
+    reopened.resolve({ worktreePath: "/work/trees/reopened" });
+    await waitForFast(() => expect(menu.work?.worktreePath).toBe("/work/trees/reopened"));
     expect(page.querySelector("openclaw-session-menu")).toBe(menu);
     expect(load).toHaveBeenCalledTimes(3);
   });
@@ -959,8 +987,13 @@ describe("sessions page plugin actions", () => {
     const { page, row, run, publish, openMenu, actionSelector } =
       await createPluginSessionMenuPage();
     let menu = await openMenu();
-    const current = { ...row, label: "Latest" };
+    publish([{ ...row, label: "Refreshed" }]);
+    await page.updateComplete;
+    await menu.updateComplete;
+    expect(page.querySelector("openclaw-session-menu")).toBe(menu);
+    expect(menu.pluginActions[0]?.label).toBe("Review Refreshed");
 
+    const current = { ...row, label: "Latest" };
     publish([current]);
     menu.querySelector<HTMLElement>(actionSelector)!.click();
     await settleSessionMenu(menu);
@@ -974,7 +1007,9 @@ describe("sessions page plugin actions", () => {
     menu.querySelector<HTMLElement>(actionSelector)!.click();
     await settleSessionMenu(menu);
     expect(run.mock.calls.length).toBe(1);
-    await waitForFast(() => expect(page.textContent).toContain("Reopen the session menu."));
+    await waitForFast(() =>
+      expect(page.textContent).toContain(i18n.t("pluginUi.actionUnavailableSession")),
+    );
 
     publish([{ ...current, archived: true }]);
     await page.updateComplete;
@@ -993,7 +1028,9 @@ describe("sessions page plugin actions", () => {
       menu.querySelector<HTMLElement>(actionSelector)!.click();
       await settleSessionMenu(menu);
       expect(run.mock.calls.length).toBe(0);
-      await waitForFast(() => expect(page.textContent).toContain("Reopen the session menu."));
+      await waitForFast(() =>
+        expect(page.textContent).toContain(i18n.t("pluginUi.actionSessionUnavailable")),
+      );
     }
 
     expect(page.querySelector(actionSelector)).toBeNull();

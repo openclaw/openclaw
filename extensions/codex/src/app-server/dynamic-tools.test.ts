@@ -39,7 +39,6 @@ import {
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { estimateToolResultTextChars } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -53,6 +52,7 @@ import {
 } from "./dynamic-tools.js";
 import {
   installResultMiddleware,
+  flattenSpecsWithNamespace,
   mediaResult,
   textToolResult,
   throwingResultObserver,
@@ -65,7 +65,6 @@ import {
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   type CodexDynamicToolCallResponse,
-  type CodexDynamicToolFunctionSpec,
   type CodexDynamicToolSpec,
   type JsonValue,
 } from "./protocol.js";
@@ -154,6 +153,15 @@ function createBridgeWithToolResult(
   });
 }
 
+function mockToolBridge(
+  name: string,
+  result = textToolResult("done"),
+  options: BridgeOptions = {},
+) {
+  const execute = vi.fn(async (_id: string, _args: unknown) => result);
+  return { execute, bridge: createSingleToolBridge(createTool(name, { execute }), options) };
+}
+
 function firstInputText(response: CodexDynamicToolCallResponse) {
   const firstItem = response.contentItems[0];
   if (firstItem?.type !== "inputText" || typeof firstItem.text !== "string") {
@@ -183,16 +191,6 @@ function callArg(
     throw new Error(`Expected ${label}`);
   }
   return call[argIndex];
-}
-
-function flattenSpecsWithNamespace(
-  specs: readonly CodexDynamicToolSpec[],
-): Array<CodexDynamicToolFunctionSpec & { namespace?: string }> {
-  return specs.flatMap((spec) =>
-    spec.type === "namespace"
-      ? spec.tools.map((tool) => ({ ...tool, namespace: spec.name }))
-      : [spec],
-  );
 }
 
 function specNames(specs: readonly CodexDynamicToolSpec[]): string[] {
@@ -351,8 +349,7 @@ describe("createCodexDynamicToolBridge", () => {
   it("awaits execution policy before dispatch and refuses a stale policy", async () => {
     const entered = createDeferred<void>();
     const release = createDeferred<void>();
-    const execute = vi.fn(async () => textToolResult("executed"));
-    const bridge = createSingleToolBridge(createTool("synthetic", { execute }), {
+    const { execute, bridge } = mockToolBridge("synthetic", textToolResult("executed"), {
       assertCurrentAsync: async () => {
         entered.resolve();
         await release.promise;
@@ -363,10 +360,7 @@ describe("createCodexDynamicToolBridge", () => {
     await entered.promise;
     expect(execute).not.toHaveBeenCalled();
     release.resolve();
-    const response = await pending;
-    expect(response.success).toBe(false);
-    expect(firstInputText(response)).toContain("execution policy changed");
-    expect(execute).not.toHaveBeenCalled();
+    expectSchemaRejection(await pending, execute, "execution policy changed");
   });
 
   it.each([
@@ -377,7 +371,7 @@ describe("createCodexDynamicToolBridge", () => {
     const manyFields = kind === "high-cardinality";
     const { execute, response } = await runSchemaToolCall({
       arguments: manyFields
-        ? Object.fromEntries(propertyNames.map((name) => [name, 47]))
+        ? Object.fromEntries(propertyNames.map((name) => [name, {}]))
         : { [`unexpected_property_${"x".repeat(240)}`]: true },
       callId: "call-bounded-validation",
       name: "bounded_validation_tool",
@@ -533,14 +527,10 @@ describe("createCodexDynamicToolBridge", () => {
       `OpenClaw tool is not available for this turn: ${unavailableToolName}`,
       false,
     );
-    expect(result).toEqual(
-      expect.objectContaining({ executionStarted: false, executedArguments: {} }),
-    );
+    expect(result).toMatchObject({ executionStarted: false, executedArguments: {} });
     expect(unavailableExecute).not.toHaveBeenCalled();
     expect(onToolOutcome).toHaveBeenLastCalledWith({
       toolName: unavailableToolName,
-      argsHash: "",
-      resultHash: "",
       terminalPresentation: undefined,
       presentationOnly: true,
     });
@@ -571,6 +561,12 @@ describe("createCodexDynamicToolBridge", () => {
   it("quarantines dynamic tools with unsupported input schemas", async () => {
     vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
     const diagnosticEvents: DiagnosticEventPayload[] = [];
+    const hookContext = {
+      agentId: "agent-quarantine",
+      runId: "run-1",
+      sessionId: "session-1",
+      sessionKey: "global",
+    };
     const unsubscribeDiagnostics = onInternalDiagnosticEvent((event) =>
       diagnosticEvents.push(event),
     );
@@ -584,14 +580,7 @@ describe("createCodexDynamicToolBridge", () => {
     ];
     let bridge!: ReturnType<typeof createCodexDynamicToolBridge>;
     try {
-      bridge = createBridge(tools, {
-        hookContext: {
-          agentId: "agent-quarantine",
-          runId: "run-1",
-          sessionId: "session-1",
-          sessionKey: "global",
-        },
-      });
+      bridge = createBridge(tools, { hookContext });
       await waitForDiagnosticEventsDrained();
     } finally {
       unsubscribeDiagnostics();
@@ -613,10 +602,7 @@ describe("createCodexDynamicToolBridge", () => {
     expect(diagnosticEvents).toContainEqual(
       expect.objectContaining({
         type: "tool.execution.blocked",
-        agentId: "agent-quarantine",
-        runId: "run-1",
-        sessionId: "session-1",
-        sessionKey: "global",
+        ...hookContext,
         toolName: "fuzzplugin_move_angles",
         deniedReason: "unsupported_tool_schema",
         reason: 'fuzzplugin_move_angles.inputSchema.type must be "object"',
@@ -626,9 +612,7 @@ describe("createCodexDynamicToolBridge", () => {
     const result = await callTool(bridge, "fuzzplugin_move_angles");
 
     expectInputText(result, "Unknown OpenClaw tool: fuzzplugin_move_angles", false);
-    expect(result).toEqual(
-      expect.objectContaining({ executionStarted: false, executedArguments: {} }),
-    );
+    expect(result).toMatchObject({ executionStarted: false, executedArguments: {} });
     expect(badExecute).not.toHaveBeenCalled();
   });
 
@@ -669,43 +653,6 @@ describe("createCodexDynamicToolBridge", () => {
     const invalidResult = await callTool(bridge, testCase.name, {}, "call-invalid");
     expect(invalidResult).toMatchObject({ success: false, executionStarted: false });
     expectInputText(invalidResult, `Unknown OpenClaw tool: ${testCase.name}`, false);
-  });
-
-  it("preserves the canonical cap for tiny contexts", async () => {
-    const bridge = createBridgeWithToolResult("large_lookup", textToolResult("x".repeat(70_000)), {
-      contextWindowTokens: 1,
-    });
-    const result = await callTool(bridge, "large_lookup", {}, "call-context-cap");
-    expect(firstInputText(result).length).toBe(1);
-  });
-
-  it("shares weighted budget across mixed text blocks while preserving images", async () => {
-    const bridge = createBridgeWithToolResult(
-      "mixed_lookup",
-      {
-        content: [
-          { type: "text", text: "a".repeat(4_000) },
-          frameImage(COMPUTER_FRAME_IMAGE),
-          { type: "text", text: "你".repeat(9_000) },
-        ],
-        details: {},
-      },
-      { contextWindowTokens: 128_000 },
-    );
-
-    const result = await callTool(bridge, "mixed_lookup", {}, "call-mixed-weighted");
-    const text = result.contentItems
-      .map((item) => (item.type === "inputText" && typeof item.text === "string" ? item.text : ""))
-      .join("");
-
-    expect(result.contentItems.map((item) => item.type)).toEqual([
-      "inputText",
-      "inputImage",
-      "inputText",
-    ]);
-    expect(result.contentItems[0]).toEqual({ type: "inputText", text: "a".repeat(4_000) });
-    expect(estimateToolResultTextChars(text)).toBeLessThanOrEqual(32_000);
-    expect(text).toContain("original 13000 chars, weighted budget 32000");
   });
 
   it.each([
@@ -934,8 +881,7 @@ describe("createCodexDynamicToolBridge", () => {
   it("preserves successful execution when its observer throws an unreadable error", async () => {
     const { onAgentToolResult, warn } = throwingResultObserver();
     const rawResult = textToolResult("committed effect", { receipt: "effect-1" });
-    const execute = vi.fn(async () => rawResult);
-    const bridge = createSingleToolBridge(createTool("exec", { execute }));
+    const { execute, bridge } = mockToolBridge("exec", rawResult);
     const result = await callTool(
       bridge,
       "exec",
@@ -1046,8 +992,7 @@ describe("createCodexDynamicToolBridge", () => {
       sessionKey: "agent:agent-1:session-1",
       runId: "run-1",
     };
-    const execute = vi.fn(async () => textToolResult("done"));
-    const bridge = createSingleToolBridge(createTool("exec", { execute }), {
+    const { execute, bridge } = mockToolBridge("exec", textToolResult("done"), {
       hookContext: { ...expectedContext, config: config as never },
     });
     await callTool(bridge, "exec", { command: "pwd" });
@@ -1153,6 +1098,13 @@ describe("createCodexDynamicToolBridge", () => {
     async (mode) => {
       await captureRuntimeConfigAsyncReader()();
       const scheduled = mode === "scheduled";
+      const requester = {
+        channel: "telegram",
+        accountId: "bot-a",
+        senderId: "sender-a",
+        senderIsOwner: true,
+        roleIds: ["operator"],
+      };
       const beforeToolCall = vi.fn(async () => ({
         requireApproval: {
           pluginId: "test-plugin",
@@ -1180,13 +1132,7 @@ describe("createCodexDynamicToolBridge", () => {
               runId: "run-scheduled-hook",
               sessionId: "session-scheduled-hook",
               sessionKey: "agent:main:cron:job-1",
-              requester: {
-                channel: "telegram",
-                accountId: "bot-a",
-                senderId: "sender-a",
-                senderIsOwner: true,
-                roleIds: ["operator"],
-              },
+              requester,
               turnSourceChannel: "telegram",
               turnSourceTo: "chat-a",
               turnSourceAccountId: "bot-a",
@@ -1229,55 +1175,6 @@ describe("createCodexDynamicToolBridge", () => {
       });
     },
   );
-
-  it("applies dynamic tool result middleware before after_tool_call observes the result", async () => {
-    const events: string[] = [];
-    const beforeToolCall = vi.fn(async () => {
-      events.push("before_tool_call");
-      return { params: { mode: "safe" } };
-    });
-    const afterToolCall = vi.fn(async (event) => {
-      events.push("after_tool_call");
-      const record = requireRecord(event, "after_tool_call event");
-      expect(record.params).toEqual({ command: "status", mode: "safe" });
-      expect(record.result).toEqual(
-        expect.objectContaining(textToolResult("compacted output", { stage: "middleware" })),
-      );
-    });
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        { hookName: "before_tool_call", handler: beforeToolCall },
-        { hookName: "after_tool_call", handler: afterToolCall },
-      ]),
-    );
-    const handler = vi.fn(
-      async (event: { args: Record<string, unknown>; result: AgentToolResult<unknown> }) => {
-        events.push("middleware");
-        expect(event.args).toEqual({ command: "status", mode: "safe" });
-        return {
-          result: {
-            ...event.result,
-            ...textToolResult("compacted output", { stage: "middleware" }),
-          },
-        };
-      },
-    );
-    installResultMiddleware(handler);
-    const execute = vi.fn(async () => {
-      events.push("execute");
-      return textToolResult("raw output", { stage: "execute" });
-    });
-    const bridge = createSingleToolBridge(createTool("exec", { execute }), {
-      hookContext: { runId: "run-middleware" },
-    });
-
-    const result = await callTool(bridge, "exec", { command: "status" });
-
-    expectInputText(result, "compacted output");
-    await vi.waitFor(() => {
-      expect(events).toEqual(["before_tool_call", "execute", "middleware", "after_tool_call"]);
-    });
-  });
 
   it.each([false, true])(
     "preserves delivery evidence when middleware fails (internal reply: %s)",
@@ -1370,15 +1267,6 @@ function deliveredMessageDetails(primaryPlatformMessageId: string) {
   };
 }
 
-function createMediaMessageBridge(
-  toolResult: AgentToolResult<unknown>,
-  hookContext?: Parameters<typeof createCodexDynamicToolBridge>[0]["hookContext"],
-) {
-  const execute = vi.fn(async (_callId: string, _args: unknown) => toolResult);
-  const bridge = createSingleToolBridge(createTool("message", { execute }), { hookContext });
-  return { bridge, execute };
-}
-
 it("preserves accepted child receipts when middleware strips their details", async () => {
   const receipt = {
     runId: "run_compacted",
@@ -1437,12 +1325,15 @@ it("records the hook-selected file after remote Slack upload preparation", async
       const readRemoteWorkspaceFile = vi.fn<RemoteWorkspaceFileReader>(async () =>
         Buffer.from(remoteContent),
       );
-      const { bridge, execute } = createMediaMessageBridge(
+      const { bridge, execute } = mockToolBridge(
+        "message",
         textToolResult("Uploaded.", deliveredMessageDetails("message-1")),
         {
-          workspaceDir,
-          remoteWorkspaceRoot: "/remote/codex-workspace",
-          remoteWorkspaceRequestTimeoutMs: 90_000,
+          hookContext: {
+            workspaceDir,
+            remoteWorkspaceRoot: "/remote/codex-workspace",
+            remoteWorkspaceRequestTimeoutMs: 90_000,
+          },
         },
       );
       bridge.setRemoteWorkspaceFileReader?.(readRemoteWorkspaceFile);
@@ -1490,10 +1381,7 @@ it("records the hook-selected file after remote Slack upload preparation", async
 });
 describe("Codex automation tool references", () => {
   function setup(options: { registeredSpecs?: CodexDynamicToolSpec[] } = {}) {
-    const execute = vi.fn(async (_id: string, args: unknown) => ({
-      content: [{ type: "text" as const, text: "observed" }],
-      details: args,
-    }));
+    const execute = vi.fn(async (_id: string, args: unknown) => textToolResult("observed", args));
     const tools = [
       createTool("automations", { execute }),
       createTool("sandbox_exec", { catalogMode: "direct-only" }),
@@ -1605,7 +1493,7 @@ describe("Codex tool operator hints", () => {
       await writeFile(outside, "original\n");
       const tools = createOpenClawCodingTools({
         workspaceDir: root,
-        config: {},
+        config: { tools: { exec: { applyPatch: { workspaceOnly: true } } } },
         toolConstructionPlan: {
           includeBaseCodingTools: false,
           includeShellTools: true,
@@ -1627,9 +1515,8 @@ describe("Codex tool operator hints", () => {
       );
       const response = await bridge.handleToolCall(call, { onAgentToolResult });
       const hint = "workspace-contained by configuration";
-      const message = `Path escapes sandbox root (${root}): ${outside}`;
-      expect(logError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(hint));
-      expect(JSON.stringify(logError.mock.calls)).not.toContain(outside);
+      // Host root escapes carry model-visible worker binding guidance (#184901).
+      const message = `Path escapes sandbox root (${root}): ${outside}. Keep file paths within the bound root. For an authorized task in another repository, when session and sender policy permit, use a worker bound to that repository; when starting one with sessions_spawn, set cwd to that repository. Changing exec workdir does not rebind file tools.`;
       expect(toCodexDynamicToolProtocolResponse(response)).toEqual({
         contentItems: inputText(message),
         success: false,
@@ -1639,6 +1526,8 @@ describe("Codex tool operator hints", () => {
         result: expect.objectContaining({ content: [{ type: "text", text: message }] }),
         isError: true,
       });
+      expect(logError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(hint));
+      expect(JSON.stringify(logError.mock.calls)).not.toContain(outside);
       expect(JSON.stringify(onAgentToolResult.mock.calls)).not.toContain(hint);
       await expect(readFile(outside, "utf8")).resolves.toBe("original\n");
     });

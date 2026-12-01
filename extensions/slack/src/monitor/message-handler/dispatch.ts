@@ -9,7 +9,6 @@ import {
   type LivePreviewDeliveryResult,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import {
   buildTtsSupplementMediaPayload,
   getReplyPayloadTtsSupplement,
@@ -17,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyPayload, ReplyDispatchRuntimeInfo } from "openclaw/plugin-sdk/reply-runtime";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { resolveSlackMarkdownOptions } from "../../accounts.js";
 import { formatSlackError } from "../../errors.js";
 import { normalizeSlackOutboundText } from "../../format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "../../limits.js";
@@ -88,6 +88,10 @@ async function dispatchSlackMessageWithSetup(
 ) {
   const { prepared } = setup;
   const { account, ctx, message, route } = prepared;
+  const markdownOptions = resolveSlackMarkdownOptions({
+    cfg: ctx.cfg,
+    accountId: account.accountId,
+  });
   const {
     cfg,
     disableBlockStreaming,
@@ -209,7 +213,7 @@ async function dispatchSlackMessageWithSetup(
     const reply = resolveSendableOutboundReplyParts(payload);
     const ttsSupplement = getReplyPayloadTtsSupplement(payload);
     const replySourceText = payload.text ?? ttsSupplement?.spokenText;
-    const replyRenderPlan = resolveSlackReplyRenderPlan(payload, replySourceText);
+    const replyRenderPlan = resolveSlackReplyRenderPlan(payload, replySourceText, markdownOptions);
     const slackBlocks =
       replyRenderPlan.mode === "single"
         ? replyRenderPlan.blocks
@@ -223,13 +227,7 @@ async function dispatchSlackMessageWithSetup(
     const previewFinalText =
       replyRenderPlan.mode === "single" && replyRenderPlan.textIsSlackMrkdwn
         ? trimmedFinalText
-        : normalizeSlackOutboundText((replySourceText ?? "").trim(), {
-            tableMode: resolveMarkdownTableMode({
-              cfg,
-              channel: "slack",
-              accountId: account.accountId,
-            }),
-          });
+        : normalizeSlackOutboundText((replySourceText ?? "").trim(), markdownOptions);
     const previewFinalTextFitsEdit =
       countSlackTextUtf8Bytes(previewFinalText) <= SLACK_EDIT_TEXT_MAX_BYTES;
     const shouldRestoreTtsSupplementTextForPreviewFallback =
@@ -444,6 +442,7 @@ async function dispatchSlackMessageWithSetup(
             }
           : undefined,
         onReasoningEnd: async () => {
+          await progress.reasoningCards.seal();
           await progress.onDraftBoundary?.();
           return false;
         },
@@ -459,6 +458,11 @@ async function dispatchSlackMessageWithSetup(
         onToolStart: async (payload) => {
           if (statusReactionsEnabled) {
             await statusReactions.setTool(payload.name);
+          }
+          if (payload.phase === "start") {
+            // Seal before the tool row is admitted so thinking after the
+            // result starts a new card below it.
+            await progress.reasoningCards.noteToolCall();
           }
           return await progress.progressDraft.pushToolEvent(payload);
         },
@@ -512,6 +516,7 @@ async function dispatchSlackMessageWithSetup(
     }
   }
 
+  await progress.drainNativeProgressBeforeClose();
   const completionChunks =
     progress.useNativeProgressStreaming && !progress.nativeProgressCompletionSent
       ? progress.buildNativeProgressCompletionChunks(
@@ -532,6 +537,9 @@ async function dispatchSlackMessageWithSetup(
     // final payload. Native progress alone is not such evidence.
     if (hasVisibleInboundReplyDispatch(settledDispatchResult)) {
       await previewLifecycle.observeDelivery({ visibleReplySent: true });
+    }
+    if (progress.useDraftProgressCard) {
+      await progress.finalizeDraftProgressCard("success");
     }
   }
   await previewLifecycle.cleanup({ failed: Boolean(dispatchError || agentRunFailed) });

@@ -25,6 +25,8 @@ function normalizeMatrixEntry(raw?: string | null): string | null {
 
 const matrixIngressIdentity = defineStableChannelIngressIdentity({
   key: "sender-id",
+  // The homeserver authenticates event senders (federation signatures); names never match here.
+  authentication: "verified",
   normalize: normalizeMatrixEntry,
   matchEntry({ subject, entry }) {
     const senderId = subject.identifiers[0]?.value;
@@ -120,7 +122,6 @@ export async function resolveMatrixMonitorAccessState(params: {
 export async function resolveMatrixMonitorCommandAccess(
   state: MatrixMonitorAccessState,
   params: {
-    useAccessGroups: boolean;
     allowTextCommands: boolean;
     hasControlCommand: boolean;
   },
@@ -146,7 +147,7 @@ export async function resolveMatrixMonitorCommandAccess(
       allowFrom: commandAllowFrom,
       groupAllowFrom: commandGroupAllowFrom,
       command: {
-        useAccessGroups: params.useAccessGroups,
+        useAccessGroups: true,
         allowTextCommands: params.allowTextCommands,
         hasControlCommand: params.hasControlCommand,
         groupOwnerAllowFrom: "none",

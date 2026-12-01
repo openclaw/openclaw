@@ -117,11 +117,36 @@ describe("qa scenario catalog channel contracts", () => {
     });
     const flow = JSON.stringify(requireFlowScenario(scenario).execution.flow);
     expect(flow).toContain("transport.buildAgentDelivery");
-    expect(flow).toContain("peer: { kind: 'group', id: delivery.replyTo }");
+    expect(flow).toContain("peer: { kind: 'direct', id: delivery.replyTo }");
   });
 
   it("rejects unlinked spawn evidence despite matching parent synthesis", async () => {
     await expect(runUnlinkedFanoutScenario()).rejects.toThrow("test condition was not met");
+  });
+
+  it("checks delayed native formatting across different bot and observer message IDs", async () => {
+    let sent = false;
+    let reads = 0;
+    const result = runLoadedScenarioFlow("telegram-semantic-formatting-boundaries", {
+      api: {
+        env: {
+          providerMode: "live-frontier",
+          cfg: {},
+          gateway: {
+            call: () => {
+              sent = true;
+              return { messageId: 42 };
+            },
+          },
+        },
+        transport: { id: "telegram", reset() {}, buildAgentDelivery: () => ({ to: "group" }) },
+        readTelegramMessages: () =>
+          sent && ++reads >= 3
+            ? [{ botApiMessageId: 9001, contentType: "messagePhoto", text: "", entities: [] }]
+            : [],
+      },
+    });
+    await expect(result).rejects.toThrow('"observed":[{"contentType":"messagePhoto"');
   });
 
   it("counts only visible Telegram finals after deleting its preview", async () => {

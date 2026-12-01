@@ -5,8 +5,11 @@ import {
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 // This state is transport-fed but can be constructed without HTTP or WebSocket servers.
-import { createEventWebPushDelivery } from "./event-web-push.js";
+import { createChannelNotificationDestination } from "./channel-notification-destination.js";
+import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { createMentionInbox } from "./mention-inbox.js";
+import { createNotificationDelivery } from "./notification-delivery.js";
+import { createNotificationSummarizer } from "./notification-summary.js";
 import { createPresenceRecipientProjection } from "./presence-projection.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import {
@@ -25,6 +28,7 @@ import { prepareSessionEventProjection } from "./session-event-projection.js";
 import { resolveSessionEventAgentScope } from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { canReceiveSessionEvent, prepareProjectedSessionSharing } from "./session-sharing.js";
+import type { SessionViewerPresenceDeclarations } from "./session-viewer-presence.js";
 
 /** Creates transport-independent connection, subscription, and run state. */
 export function createGatewayConnectionState(params: {
@@ -50,25 +54,33 @@ export function createGatewayConnectionState(params: {
     }
   };
   const clearConnectionRows = () => {
+    const histories = new Map<object, object>();
     for (const client of clients) {
-      connectionRows.get(client)?.clear("projection");
+      connectionRows.get(client)?.clear("projection", histories);
     }
   };
   const clearAncestors = () => {
+    const histories = new Map<object, object>();
     for (const client of clients) {
-      connectionRows.get(client)?.clearAncestors();
+      connectionRows.get(client)?.clearAncestors(histories);
     }
   };
   const forgetAncestor = (key: string) => {
+    const histories = new Map<object, object>();
     for (const client of clients) {
-      connectionRows.get(client)?.forget(key);
+      connectionRows.get(client)?.forget(key, histories);
     }
   };
   // RPCs survive ordinary disconnects, so connection-owned projections still
   // validate the live transport before publishing into a retired connection.
-  const isConnectionActive = (connId: string) => {
+  const isConnectionActive = (connId: string, expectedClient?: GatewayClient) => {
     const client = clients.getByConnectionId(connId);
-    return Boolean(client && !client.invalidated && !client.connectionSignal?.aborted);
+    return Boolean(
+      client &&
+      (!expectedClient || client === expectedClient) &&
+      !client.invalidated &&
+      !client.connectionSignal?.aborted,
+    );
   };
   const sessionEventSubscribers = createSessionEventSubscriberRegistry(
     isConnectionActive,
@@ -78,7 +90,28 @@ export function createGatewayConnectionState(params: {
     isConnectionActive,
     forgetConnectionAncestors,
   );
-  const eventWebPush = createEventWebPushDelivery({ getRuntimeConfig: loadRuntimeConfig });
+  // Lifecycle owns viewer declarations; agent-finished pushes fail open until it attaches them.
+  let sessionViewers: SessionViewerPresenceDeclarations | undefined;
+  const isSessionViewedByProfile = (profileId: string, sessionKey: string) =>
+    sessionViewers?.isViewedByProfile(profileId, sessionKey) === true;
+  const notifications = createNotificationDelivery(
+    [
+      createChannelNotificationDestination({
+        getRuntimeConfig: loadRuntimeConfig,
+        isViewedByProfile: isSessionViewedByProfile,
+        getSessionRowProjection: () => sessionRowProjection,
+      }),
+      createWebPushNotificationDestination(
+        loadRuntimeConfig,
+        {
+          isViewedOnDevice: (deviceId, sessionKey) =>
+            sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
+        },
+        () => sessionRowProjection,
+      ),
+    ],
+    createNotificationSummarizer({ getRuntimeConfig: loadRuntimeConfig }),
+  );
   const gatewayBroadcaster = createGatewayBroadcaster({
     clients,
     preparePresenceProjection: (presence) =>
@@ -100,12 +133,13 @@ export function createGatewayConnectionState(params: {
         const policyConfig = projection?.getPolicyConfig() ?? cfg;
         const prepared = projection
           ? {
-              sharing: prepareProjectedSessionSharing({
-                cfg: policyConfig,
-                client,
-                isMember: (target, identity) =>
-                  projection.hasMembership(target.storePath, target.storeKey, identity),
-              }),
+              sharing: () =>
+                prepareProjectedSessionSharing({
+                  cfg: policyConfig,
+                  client,
+                  isMember: (target, identity) =>
+                    projection.hasMembership(target.storePath, target.storeKey, identity),
+                }),
               target: (key: string, owner?: string) => {
                 const scope = resolveSessionEventAgentScope(cfg, key, owner);
                 return scope?.[1] ? projection.sharingTarget({ key, agentId: scope[1] }) : null;
@@ -157,7 +191,6 @@ export function createGatewayConnectionState(params: {
             }
             return references;
           },
-          forgetConnectionAncestors: (client) => connectionRows.get(client)?.clearAncestors(),
           createRunProjector: () =>
             createVisibleActiveSessionRunProjector(
               projection.state.rowContext.projectedAgentRuns,
@@ -169,10 +202,16 @@ export function createGatewayConnectionState(params: {
       );
     },
     onBroadcast: (event, payload, opts) =>
-      eventWebPush.handleEvent(
+      notifications.handleEvent(
         event,
         payload,
-        opts ? { agentId: opts.agentId, sessionKeys: opts.sessionKeys } : undefined,
+        opts
+          ? {
+              agentId: opts.agentId,
+              sessionKeys: opts.sessionKeys,
+              notificationRun: opts.notificationRun,
+            }
+          : undefined,
       ),
   });
   const mentionInbox = createMentionInbox({
@@ -193,7 +232,7 @@ export function createGatewayConnectionState(params: {
     },
     broadcastToConnIds: gatewayBroadcaster.broadcastToConnIds,
     // Targeted websocket invalidations do not enter the global Web Push event hook.
-    onMentionCreated: eventWebPush.deliverMention,
+    onMentionCreated: notifications.deliverMention,
   });
   const agentRunSeq = new Map<string, number>();
   const dedupe = new Map<string, import("./server-shared.js").DedupeEntry>();
@@ -226,7 +265,13 @@ export function createGatewayConnectionState(params: {
         }
       };
     },
+    attachSessionViewerPresence(this: void, declarations: SessionViewerPresenceDeclarations) {
+      sessionViewers = declarations;
+    },
     clients,
+    /** Hands an intent produced outside the broadcast path to every notification destination. */
+    deliverNotification: notifications.deliver,
+    isSessionViewedByProfile,
     forgetConnectionAncestors,
     connectionWork: new GatewayConnectionWork(),
     mentionInbox,

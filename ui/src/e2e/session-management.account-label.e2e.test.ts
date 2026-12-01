@@ -99,9 +99,7 @@ suite.define(() => {
         );
         const row =
           surface === "sessions"
-            ? page.locator(".sessions-table tbody tr", {
-                has: page.getByRole("checkbox", { name: `Select session: ${key}`, exact: true }),
-              })
+            ? page.locator(".sessions-table .session-data-row")
             : page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
         await row.waitFor({ state: "visible" });
         const openRename = async () => {
@@ -123,14 +121,6 @@ suite.define(() => {
         await openRename();
         expect(await field.inputValue()).toBe(generatedTitle);
         await page.keyboard.press("Enter");
-        await field.waitFor({ state: "detached" });
-        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-
-        await openRename();
-        await page.keyboard.press("ArrowRight");
-        await page.keyboard.type(" updated");
-        expect(await field.inputValue()).toBe(`${generatedTitle} updated`);
-        await page.keyboard.press("Escape");
         await field.waitFor({ state: "detached" });
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
 

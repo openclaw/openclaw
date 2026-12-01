@@ -9,10 +9,14 @@ import { MessageGroup } from "./chat-message-group-view.tsx";
 import { createMessageGroup } from "./chat-message.test-support.ts";
 
 // mock-isolation: Text-only histories must not load media storage into jsdom; fail if used.
-vi.mock("../../../../../src/media/media-reference.js", () => ({
+vi.mock("../../../../../src/media/inbound-media-uri.js", () => ({
   parseInboundMediaUri: () => {
     throw new Error("Unexpected media URI in text-only context history");
   },
+}));
+
+// mock-isolation: Text-only histories must not attempt a local media path rewrite.
+vi.mock("../../../../../src/media/inbound-media-path.js", () => ({
   buildInboundMediaUriFromPath: () => {
     throw new Error("Unexpected media path in text-only context history");
   },
@@ -46,13 +50,14 @@ it.each([
     contextUsage: { state: "available", promptTokens: 0, totalTokens: 0 },
     expected: null,
   },
-  { name: "legacy usage", contextUsage: undefined, expected: "75% ctx" },
+  { name: "legacy usage", contextUsage: undefined, expected: "88% ctx" },
 ])("renders sanitized $name independently from billing", ({ contextUsage, expected }) => {
   const container = renderHistory([
     historyMessage({
       input: 75_000,
       output: 100,
       cacheRead: 75_000,
+      cacheWrite: 25_000,
       cost: { total: 0.25 },
       contextUsage,
     }),

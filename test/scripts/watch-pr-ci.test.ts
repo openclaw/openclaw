@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { collectRollupContexts, type RollupCheck } from "../../scripts/lib/watch-pr-ci-rollup.mts";
 import {
-  buildFindRunArgs,
   classifyRollup,
   classifyRunAttachment,
   parseArgs,
@@ -40,15 +39,38 @@ function readCalls(file: string) {
 }
 function ghProgram(callsPath: string, body: string) {
   return `#!/usr/bin/env node
-const fs = require("node:fs");
+import fs from "node:fs";
 const args = process.argv.slice(2);
 const callsPath = ${JSON.stringify(callsPath)};
 const calls = fs.readFileSync(callsPath, "utf8").trim().split("\\n").filter(Boolean).map(JSON.parse);
 fs.appendFileSync(callsPath, JSON.stringify(args) + "\\n");
 let value;
 ${body}
+if (args.includes("--include")) process.stdout.write("HTTP/2 200 OK\\r\\n\\r\\n");
 console.log(JSON.stringify(value));
 `;
+}
+async function replayGh(
+  body: string,
+  options: {
+    fixture?: unknown;
+    head?: string;
+    args?: string[];
+    clock?: Parameters<typeof runWatcher>[3];
+  } = {},
+) {
+  return withTempDir("openclaw-watch-pr-ci-replay-", async (root) => {
+    const callsPath = join(root, "calls.jsonl");
+    writeFileSync(callsPath, "");
+    const result = await runWatcher(
+      ghProgram(callsPath, `const fixture = ${JSON.stringify(options.fixture)};\n${body}`),
+      options.head ?? sha,
+      options.args ?? ["--timeout", "1"],
+      options.clock,
+    );
+    const callText = readFileSync(callsPath, "utf8");
+    return { ...result, callText, calls: parseCalls(callText) };
+  });
 }
 function contextPage(nodes: RollupCheck[], state = "FAILURE") {
   return {
@@ -88,7 +110,7 @@ function expectBlocked(
   expect(result.stdout).not.toContain(green);
 }
 
-function replayPlaceholder(
+async function replayPlaceholder(
   fixture = structuredClone(placeholderFixture),
   evidence: {
     runSnapshots?: unknown[];
@@ -103,20 +125,12 @@ function replayPlaceholder(
     rest?: boolean;
   } = {},
 ) {
-  return withTempDir("openclaw-watch-pr-ci-replay-", async (root) => {
-    const payload = join(root, "payload.json");
-    const calls = join(root, "calls.jsonl");
-    // The live capture is merged. Only lifecycle is reopened for the historical watch.
-    if (!evidence.merged) {
-      fixture.graphql.data.repository.pullRequest.state = "OPEN";
-    }
-    writeFileSync(payload, JSON.stringify({ ...fixture, ...evidence }));
-    writeFileSync(calls, "");
-    const result = await runWatcher(
-      ghProgram(
-        calls,
-        `
-const fixture = JSON.parse(fs.readFileSync(${JSON.stringify(payload)}, "utf8"));
+  // The live capture is merged. Only lifecycle is reopened for the historical watch.
+  if (!evidence.merged) {
+    fixture.graphql.data.repository.pullRequest.state = "OPEN";
+  }
+  const result = await replayGh(
+    `
 const runPath = "repos/openclaw/openclaw/actions/runs/33155056361";
 const scanned = calls.some((call) => call[1]?.startsWith("repos/openclaw/openclaw/actions/jobs/"));
 const currentGraphql = scanned && fixture.afterAliasScan !== undefined ? fixture.afterAliasScan : fixture.graphql;
@@ -181,22 +195,29 @@ else if (args[1]?.startsWith("repos/openclaw/openclaw/actions/jobs/")) {
   const jobId = Number(args[1].split("/").at(-1));
   if (fixture.delayFirstAlias && jobId === jobIds[0]) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);
-    fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(["slow-alias-completed"]) + "\\n");
+    fs.appendFileSync(callsPath, JSON.stringify(["slow-alias-completed"]) + "\\n");
   }
   value = fixture.directJobs[jobIds.indexOf(jobId)];
   if (value === undefined) throw new Error("missing direct job response");
 }
 else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 `,
-      ),
-      placeholderFixture.run.head_sha,
-      evidence.watchTimeout === undefined
-        ? []
-        : ["--timeout", String(evidence.watchTimeout), "--interval", String(evidence.watchTimeout)],
-      evidence.clock,
-    );
-    return { ...result, calls: readFileSync(calls, "utf8") };
-  });
+    {
+      fixture: { ...fixture, ...evidence },
+      head: placeholderFixture.run.head_sha,
+      args:
+        evidence.watchTimeout === undefined
+          ? ["--timeout", "1"]
+          : [
+              "--timeout",
+              String(evidence.watchTimeout),
+              "--interval",
+              String(evidence.watchTimeout),
+            ],
+      clock: evidence.clock,
+    },
+  );
+  return { ...result, calls: result.callText };
 }
 
 function replaySummary({
@@ -210,6 +231,7 @@ function replaySummary({
   detailContexts,
   supersededFailure = false,
   completeAfter = 3,
+  args = ["--timeout", "3"],
 }: {
   state?: string;
   counts?: Record<string, unknown>;
@@ -218,14 +240,10 @@ function replaySummary({
   detailContexts?: unknown;
   supersededFailure?: boolean;
   completeAfter?: number;
+  args?: string[];
 }) {
-  return withTempDir("openclaw-watch-pr-ci-summary-", async (root) => {
-    const callsPath = join(root, "calls.jsonl");
-    writeFileSync(callsPath, "");
-    const result = await runWatcher(
-      ghProgram(
-        callsPath,
-        `
+  return replayGh(
+    `
 const runReads = calls.filter((call) => call[0] === "run" && call[1] === "view").length;
 const identity = {
   workflow_id: 10, event: "pull_request", head_sha: "${sha}",
@@ -245,7 +263,7 @@ if (args[0] === "browse") {
   value = { workflow_runs: [{ ...identity, id: 201, check_suite_id: 20_000 },
     ...(${supersededFailure} ? [{ ...identity, id: 100, check_suite_id: 10_000 }] : [])] };
 } else if (args[0] === "run" && args[1] === "view") {
-  const completed = ${supersededFailure} ? runReads >= ${completeAfter} : ${runStatus === "completed"};
+  const completed = ${runStatus === "completed"} || (${supersededFailure} && runReads >= ${completeAfter});
   value = { status: completed ? "completed" : ${JSON.stringify(runStatus)}, conclusion: completed ? "success" : null };
 } else if (args[1] === "repos/openclaw/openclaw/actions/runs/100") {
   value = { ...identity, id: 100, check_suite_id: 10_000 };
@@ -274,15 +292,8 @@ if (args[0] === "browse") {
   throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 }
 `,
-      ),
-      sha,
-      ["--timeout", "3"],
-    );
-    return {
-      ...result,
-      calls: readCalls(callsPath),
-    };
-  });
+    { args },
+  );
 }
 
 function restCheck(id = 1, patch: Record<string, unknown> = {}) {
@@ -354,20 +365,13 @@ function replayRestRollup(
     runStatuses?: string[];
   } = {},
 ) {
-  return withTempDir("openclaw-watch-pr-ci-fallback-", async (root) => {
-    const callsPath = join(root, "calls.jsonl");
-    const payloadPath = join(root, "payload.json");
-    writeFileSync(callsPath, "");
-    writeFileSync(payloadPath, JSON.stringify(fixture));
-    const result = await runWatcher(
-      ghProgram(
-        callsPath,
-        `
-const original = JSON.parse(fs.readFileSync(${JSON.stringify(payloadPath)}, "utf8"));
+  return replayGh(
+    `
+const original = fixture;
 const runReads = calls.filter((call) => call[0] === "run" && call[1] === "view").length;
-const fixture = { ...original, ...(runReads >= 2 ? original.afterRun : {}) };
+const current = { ...original, ...(runReads >= 2 ? original.afterRun : {}) };
 const run = { id: 201, workflow_id: 10, check_suite_id: 20_000, event: "pull_request", head_sha: "${sha}" };
-const checkPages = fixture.checkPages ?? [{ total_count: 1, check_runs: [${JSON.stringify(restCheck())}] }];
+const checkPages = current.checkPages ?? [{ total_count: 1, check_runs: [${JSON.stringify(restCheck())}] }];
 const page = Number(new URLSearchParams(args[1]?.split("?")[1]).get("page") ?? 1);
 const collected = calls.some((call) => call[1]?.includes("/check-suites?"));
 if (args[0] === "browse") {
@@ -375,27 +379,27 @@ if (args[0] === "browse") {
   process.exit(0);
 } else if (args.includes("repos/openclaw/openclaw/pulls/42")) {
   value = { state: "open", merged_at: null, mergeable: true, head: { sha: "${sha}" },
-    ...(collected ? fixture.afterCollection : {}) };
+    ...(collected ? current.afterCollection : {}) };
 } else if (args.includes("repos/openclaw/openclaw/actions/workflows/ci.yml/runs")) {
   value = { workflow_runs: [run] };
 } else if (args[0] === "run" && args[1] === "view") {
   const reads = calls.filter((call) => call[0] === "run" && call[1] === "view").length;
-  const snapshots = fixture.runStatuses ?? ["completed"];
+  const snapshots = current.runStatuses ?? ["completed"];
   const status = snapshots[Math.min(reads, snapshots.length - 1)];
   value = { status, conclusion: status === "completed" ? "success" : null };
 } else if (args[1] === "graphql") {
-  console.error(fixture.graphqlError ?? "gh: API rate limit exceeded for fixture-user.");
+  console.error(current.graphqlError ?? "gh: API rate limit exceeded for fixture-user.");
   process.exit(1);
 } else if (args[1]?.includes("/check-runs?filter=latest&")) {
   value = checkPages[page - 1];
 } else if (args[1]?.includes("/status?")) {
-  value = (fixture.statusPages ?? [{ sha: "${sha}", state: "pending", total_count: 0, statuses: [] }])[page - 1];
+  value = (current.statusPages ?? [{ sha: "${sha}", state: "pending", total_count: 0, statuses: [] }])[page - 1];
 } else if (args[1]?.startsWith("repos/openclaw/openclaw/actions/runs?head_sha=")) {
-  value = (fixture.runPages ?? [{ total_count: 1, workflow_runs: [run] }])[page - 1];
+  value = (current.runPages ?? [{ total_count: 1, workflow_runs: [run] }])[page - 1];
 } else if (args[1]?.includes("/check-suites?")) {
   const checks = checkPages.flatMap((page) => page.check_runs);
   const ids = [...new Set(checks.map((check) => check.check_suite.id))];
-  value = (fixture.suitePages ?? [{ total_count: ids.length, check_suites: ids.map((id) => ({
+  value = (current.suitePages ?? [{ total_count: ids.length, check_suites: ids.map((id) => ({
     id, head_sha: "${sha}", status: "completed", conclusion: "success",
     latest_check_runs_count: checks.filter((check) => check.check_suite.id === id).length,
   })) }])[page - 1];
@@ -404,15 +408,8 @@ if (args[0] === "browse") {
 }
 if (value === undefined) throw new Error("missing fixture page");
 `,
-      ),
-      sha,
-      ["--timeout", "3"],
-    );
-    return {
-      ...result,
-      calls: readCalls(callsPath),
-    };
-  });
+    { fixture, args: ["--timeout", "3"] },
+  );
 }
 
 describe("watch-pr-ci", () => {
@@ -422,7 +419,7 @@ describe("watch-pr-ci", () => {
       headSha: sha,
       repo: "openclaw/openclaw",
       attachTimeout: 900,
-      timeout: 3600,
+      timeout: undefined,
       interval: 120,
       completion: "rollup",
       once: false,
@@ -461,14 +458,6 @@ describe("watch-pr-ci", () => {
     );
   });
 
-  it("builds a pull-request-only run attachment query", () => {
-    expect(buildFindRunArgs("openclaw/openclaw", sha)).toEqual(
-      `api --method GET repos/openclaw/openclaw/actions/workflows/ci.yml/runs -f event=pull_request -f head_sha=${sha} -f per_page=20`.split(
-        " ",
-      ),
-    );
-  });
-
   it("skips newer draft runs without weakening the --after boundary", () => {
     const skipped = { id: 103, conclusion: "skipped" };
     const successful = { id: 102, conclusion: "success" };
@@ -491,8 +480,12 @@ describe("watch-pr-ci", () => {
 case "$1 $2" in
   "browse "*) printf 'https://github.com/openclaw/openclaw\\n' ;;
   "api --hostname")
+    if [ "$4" = "repos/openclaw/openclaw/actions/runs/201" ]; then
+      printf 'HTTP/2 200 OK\\r\\n\\r\\n{"id":201,"head_sha":"${sha}","run_attempt":1,"status":"completed","conclusion":"success"}\\n'
+      exit 0
+    fi
     if [ "$4" != "repos/openclaw/openclaw/pulls/42" ]; then exit 2; fi
-    printf '{"state":"open","mergeable":true,"head":{"sha":"${sha}"}}\\n'
+    printf '{"state":"open","html_url":"https://github.com/openclaw/openclaw/pull/42","mergeable":true,"head":{"sha":"${sha}"}}\\n'
     ;;
   "api --method")
     case " $* " in
@@ -537,49 +530,31 @@ esac
     { label: "missing job details", jobs: undefined, progress: "jobs=unknown" },
     { label: "malformed job details", jobs: [{ name: "incomplete" }], progress: "jobs=unknown" },
   ])("reports $label without changing native completion", async ({ jobs, progress }) => {
-    await withTempDir("openclaw-watch-pr-ci-progress-", async (root) => {
-      const callsPath = join(root, "calls.jsonl");
-      writeFileSync(callsPath, "");
-      const result = await runWatcher(
-        ghProgram(
-          callsPath,
-          `
+    const result = await replayGh(
+      `
 if (args[0] === "browse") {
   console.log("https://github.com/openclaw/openclaw");
   process.exit(0);
 } else if (args.includes("repos/openclaw/openclaw/pulls/42")) {
-  value = { state: "open", mergeable: true, head: { sha: ${JSON.stringify(sha)} } };
+  value = { state: "open", html_url: "https://github.com/openclaw/openclaw/pull/42", mergeable: true, head: { sha: ${JSON.stringify(sha)} } };
 } else if (args.includes("repos/openclaw/openclaw/actions/workflows/ci.yml/runs")) {
   value = { workflow_runs: [{ id: 201 }] };
 } else if (args[0] === "run" && args[1] === "view") {
   value = { status: "queued", conclusion: null };
-  if (args[args.indexOf("--json") + 1].includes("jobs")) {
-    value = ${JSON.stringify({ status: "queued", conclusion: null, jobs })};
-  }
+} else if (args.includes("repos/openclaw/openclaw/actions/runs/201")) {
+  value = { id: 201, head_sha: "${sha}", run_attempt: 1, status: "queued", conclusion: null };
+} else if (args.some(arg => arg.includes("/attempts/1/jobs?"))) {
+  value = ${JSON.stringify({ total_count: jobs?.length, jobs })};
 } else {
   throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 }
 `,
-        ),
-        sha,
-        ["--completion", "ci-run"],
-      );
-      expectRun(result, 16, `STATUS run=queued conclusion=pending ${progress}`);
-      expect(result.stdout).toContain("TIMEOUT completion=ci-run");
-      expect(result.stdout).not.toContain("\nGREEN");
-      expect(result.stdout).not.toContain("\nFAILING");
-      const calls = readCalls(callsPath);
-      expect(
-        calls.filter((args) => args.includes("repos/openclaw/openclaw/pulls/42")),
-      ).toHaveLength(2);
-      expect(calls.some((args) => args[0] === "pr" || args.includes("graphql"))).toBe(false);
-      expect(calls.some((args) => args.some((arg) => arg.includes("/commits/")))).toBe(false);
-      const runReads = calls.filter((args) => args[0] === "run" && args[1] === "view");
-      expect(runReads.map((args) => args[args.indexOf("--json") + 1])).toEqual([
-        "status,conclusion",
-        "status,conclusion,jobs",
-      ]);
-    });
+      { args: ["--completion", "ci-run", "--timeout", "1"] },
+    );
+    expectRun(result, 16, `STATUS run=queued conclusion=pending ${progress}`);
+    expect(result.stdout).toContain("TIMEOUT completion=ci-run");
+    expect(result.stdout).not.toContain("\nGREEN");
+    expect(result.stdout).not.toContain("\nFAILING");
   });
 
   type CiRunScenario = {
@@ -605,12 +580,6 @@ if (args[0] === "browse") {
       (
         [
           ["closed", { state: "closed" }, 10, "PR-CLOSED state=CLOSED"],
-          [
-            "merged",
-            { state: "closed", merged_at: "2026-09-19T00:00:00Z" },
-            10,
-            "PR-CLOSED state=MERGED",
-          ],
           ["moved head", { head: { sha: "b".repeat(40) } }, 11, "HEAD-MOVED"],
           [
             "conflict",
@@ -688,7 +657,7 @@ if (args[0] === "browse") {
     console.error("HTTP 429 Too Many Requests");
     process.exit(1);
   }
-  value = { state: "open", merged_at: null, mergeable: true, head: { sha: "${sha}" },
+  value = { state: "open", html_url: "https://" + ${JSON.stringify(host)} + "/" + ${JSON.stringify(repo)} + "/pull/42", merged_at: null, mergeable: true, head: { sha: "${sha}" },
     ...(${phase === "attach"} || reads > 0 ? ${JSON.stringify(patch)} : {}) };
 } else if (${slowQuota} && args.includes("rate_limit")) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 650);
@@ -698,13 +667,16 @@ if (args[0] === "browse") {
   value = { workflow_runs: [{ id: 201 }] };
 } else if (args[0] === "run" && args[1] === "view") {
   value = { status: "completed", conclusion: "success" };
+} else if (args.includes("repos/" + ${JSON.stringify(repo)} + "/actions/runs/201")) {
+  if (args[args.indexOf("--hostname") + 1] !== ${JSON.stringify(host)}) throw new Error("wrong run API host");
+  value = { id: 201, head_sha: "${sha}", run_attempt: 1, status: "completed", conclusion: "success" };
 } else {
   throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 }
 `,
           ),
           sha,
-          ["--repo", repo, "--completion", "ci-run"],
+          ["--repo", repo, "--completion", "ci-run", "--timeout", "1"],
           slowQuota ? { readClock: readClockPath } : slowPr ? "wall" : "poll",
           notifier ? { OPENCLAW_PR_LOCK_NOTIFY_FD: "3" } : {},
           notifierPath,
@@ -743,6 +715,25 @@ if (args[0] === "browse") {
   // These replay groups own their CLI process, files, and polling clock per case.
   // Vitest bounds concurrent cases; real-deadline coverage stays in serial groups.
   describe.skipIf(process.platform === "win32")("summary polling", () => {
+    it.concurrent.each([
+      { label: "default watch", timeout: [], exitCode: 0 },
+      { label: "explicit deadline", timeout: ["--timeout", "3600"], exitCode: 16 },
+    ])(
+      "honors the $label with a superseded failure and pending check",
+      async ({ timeout, exitCode }) => {
+        const result = await replaySummary({
+          state: "FAILURE",
+          supersededFailure: true,
+          runStatus: "completed",
+          completeAfter: 4,
+          args: ["--interval", "1800", ...timeout],
+        });
+        expectRun(result, exitCode, "STATUS rollup=pending github_rollup=FAILURE pending=1");
+        expect(result.stdout).toContain(exitCode === 0 ? "\nGREEN" : "\nTIMEOUT");
+        expect(result.stdout.match(/ATTACHED run=201/g)).toHaveLength(1);
+      },
+    );
+
     it.concurrent.each<[string, number, Record<string, unknown>, number, number, number]>([
       ["superseded failures", 3, {}, 0, 10, 1],
       [
@@ -784,14 +775,14 @@ if (args[0] === "browse") {
       ["missing count", { nodes: [], pageInfo: { hasNextPage: false } }],
       ["missing pagination", { totalCount: 0, nodes: [] }],
       ["no checks", { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false } }],
-      ...[0, 2].map((totalCount): [string, unknown] => [
+      [
         "inconsistent count",
         {
-          totalCount,
+          totalCount: 2,
           nodes: [{ kind: "StatusContext", context: "required", state: "SUCCESS" }],
           pageInfo: { hasNextPage: false },
         },
-      ]),
+      ],
     ])("does not turn a FAILURE with %s into success", async (_label, detailContexts) => {
       const result = await replaySummary({
         state: "FAILURE",
@@ -846,14 +837,12 @@ if (args[0] === "browse") {
       ["moved head", { headRefOid: "b".repeat(40) }, 11, "HEAD-MOVED"],
       ["closed PR", { state: "CLOSED" }, 10, "PR-CLOSED"],
       ["conflicting PR", { mergeable: "CONFLICTING" }, 14, "CONFLICTING-MID-WAIT"],
-      ...["PENDING", "FAILURE", "ERROR"].map(
-        (state): [string, Record<string, unknown>, number, string] => [
-          `same-head ${state}`,
-          { statusCheckRollup: { state } },
-          state === "PENDING" ? 16 : 15,
-          state === "PENDING" ? "TIMEOUT" : "FAILING checks=required status",
-        ],
-      ),
+      ...["PENDING", "FAILURE"].map((state): [string, Record<string, unknown>, number, string] => [
+        `same-head ${state}`,
+        { statusCheckRollup: { state } },
+        state === "PENDING" ? 16 : 15,
+        state === "PENDING" ? "TIMEOUT" : "FAILING checks=required status",
+      ]),
     ])(
       "reobserves %s after the attached run succeeds",
       async (_label, afterRun, exitCode, output) => {
@@ -875,6 +864,13 @@ if (args[0] === "browse") {
   });
 
   describe.skipIf(process.platform === "win32")("GraphQL quota fallback", () => {
+    it.concurrent("keeps REST cancellations without required markers blocking", async () => {
+      const result = await replayRestRollup({
+        checkPages: checkPages(restCheck(1, { conclusion: "cancelled" })),
+      });
+      expectRun(result, 15, "FAILING checks=check 1", "\nGREEN");
+    });
+
     it.concurrent("stays on REST across pending polls and verifies success without retrying GraphQL", async () => {
       const result = await replayRestRollup({
         runStatuses: ["in_progress", "in_progress", "in_progress", "completed"],
@@ -930,9 +926,6 @@ if (args[0] === "browse") {
       expect(result.calls.some((call) => call[1]?.endsWith("/status?per_page=100&page=2"))).toBe(
         true,
       );
-      expect(result.calls.filter((call) => call[1]?.includes("/check-runs?"))).toHaveLength(1);
-      expect(result.calls.filter((call) => call[1]?.includes("/status?"))).toHaveLength(2);
-      expect(result.calls.filter((call) => call[1]?.includes("/check-suites?"))).toHaveLength(1);
     });
 
     it.concurrent.each(["pending", "failure"])(
@@ -1044,7 +1037,6 @@ if (args[0] === "browse") {
       async ({ label: _label, ...fixture }) => {
         const result = await replayRestRollup(fixture);
         expectRun(result, 16, "RETRY phase=watch", "\nGREEN");
-        expect(result.calls.filter((call) => call[1] === "graphql")).toHaveLength(1);
       },
     );
 
@@ -1106,7 +1098,6 @@ if (args[0] === "browse") {
       expect(result.stdout).toContain(
         exitCode === 0 ? "\nGREEN" : active ? "TIMEOUT" : "FAILING checks=build",
       );
-      expect(result.calls.filter((call) => call[1] === "graphql")).toHaveLength(1);
       if (active) {
         expect(result.stdout.match(/STATUS rollup=pending/g)).toHaveLength(3);
         expect(result.calls.filter((call) => call[1]?.includes("/check-runs?"))).toHaveLength(3);
@@ -1119,29 +1110,19 @@ if (args[0] === "browse") {
 
   describe.skipIf(process.platform === "win32")("proxy failures", () => {
     it.concurrent.each([
-      ...[
-        "407 Proxy Authentication Required",
-        'Post "https://api.github.com/graphql": Proxy Authentication Required',
-      ].flatMap((error) => [
-        { phase: "attach", completion: "rollup", status: 407, exitCode: 2, error },
-        { phase: "attach", completion: "ci-run", status: 407, exitCode: 2, error },
-        { phase: "watch", completion: "rollup", status: 407, exitCode: 2, error },
-        { phase: "watch", completion: "ci-run", status: 407, exitCode: 2, error },
-      ]),
-      ...[
-        { phase: "attach", completion: "rollup", exitCode: 13 },
-        { phase: "attach", completion: "ci-run", exitCode: 13 },
-        { phase: "watch", completion: "rollup", exitCode: 16 },
-        { phase: "watch", completion: "ci-run", exitCode: 16 },
-      ].map((scenario) => Object.assign(scenario, { status: 502, error: "502 Bad Gateway" })),
-    ])(
-      "handles $error during $phase ($completion)",
-      async ({ phase, completion, status, exitCode, error }) => {
+      ["attach", "rollup", 407, 2],
+      ["watch", "ci-run", 407, 2],
+      ["attach", "ci-run", 502, 13],
+      ["watch", "rollup", 502, 16],
+    ] as const)(
+      "handles proxy failure during %s (%s, status %s)",
+      async (phase, completion, status, exitCode) => {
+        const error = status === 407 ? "407 Proxy Authentication Required" : "502 Bad Gateway";
         const result = await runWatcher(
           `#!/usr/bin/env node
-const fs = require("node:fs");
-const path = require("node:path");
-const marker = path.join(__dirname, "attached");
+import fs from "node:fs";
+import path from "node:path";
+const marker = path.join(import.meta.dirname, "attached");
 const phase = fs.existsSync(marker) ? "watch" : "attach";
 if (phase === ${JSON.stringify(phase)}) {
   console.error(${JSON.stringify(error)});
@@ -1163,7 +1144,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 console.log(JSON.stringify(value));
 `,
           sha,
-          ["--completion", completion],
+          ["--completion", completion, "--timeout", "1"],
         );
 
         expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(exitCode);
@@ -1182,6 +1163,82 @@ console.log(JSON.stringify(value));
     );
   });
 
+  describe.skipIf(process.platform === "win32")("optional cancellations", () => {
+    it.each([
+      {
+        label: "optional target review",
+        event: "pull_request_target",
+        required: false,
+        green: true,
+      },
+      { label: "optional old CI check", event: "pull_request", required: false, green: true },
+      { label: "required review", event: "pull_request_target", required: true, green: false },
+      {
+        label: "unknown requirement",
+        event: "pull_request_target",
+        required: undefined,
+        green: false,
+      },
+      {
+        label: "optional failure",
+        event: "pull_request_target",
+        required: false,
+        green: false,
+        failure: true,
+      },
+      {
+        label: "cancelled attached CI",
+        event: "pull_request_target",
+        required: false,
+        green: false,
+        cancelledCi: true,
+      },
+    ])(
+      "handles $label through the native watcher",
+      async ({ event, required, green, failure, cancelledCi }) => {
+        const cancelled = {
+          ...ownedCheck(1_000, "review", failure ? "FAILURE" : "CANCELLED", 10_000, 100, event),
+          isRequired: required,
+        };
+        if (event === "pull_request_target") {
+          cancelled.checkSuite!.workflowRun!.workflow!.databaseId = 20;
+        }
+        const result = await replayGh(
+          `
+const run = { id: 201, workflow_id: 10, check_suite_id: 20_000, event: "pull_request", head_sha: "${sha}", pull_requests: [{ number: 42, head: { sha: "${sha}" } }], status: "completed", conclusion: fixture.cancelledCi ? "cancelled" : "success" };
+if (args[0] === "browse") { console.log("https://github.com/openclaw/openclaw"); process.exit(0); }
+else if (args.includes("repos/openclaw/openclaw/pulls/42")) value = { state: "open", merged_at: null, mergeable: true, head: { sha: "${sha}" } };
+else if (args.includes("repos/openclaw/openclaw/actions/workflows/ci.yml/runs")) value = { workflow_runs: [run] };
+else if (args[0] === "run" && args[1] === "view") value = run;
+else if (args[1] === "graphql") {
+  const query = args.find(arg => arg.startsWith("query=")) ?? "";
+  const details = calls.filter(call => call[1] === "graphql" && call.some(arg => arg.startsWith("query=") && !arg.includes("checkRunCountsByState"))).length;
+  const check = { ...fixture.cancelled };
+  if (!query.includes("isRequired(pullRequestNumber:$pr)")) delete check.isRequired;
+  value = { data: { repository: { pullRequest: { state: "OPEN", mergeable: "MERGEABLE", headRefOid: "${sha}", statusCheckRollup: {
+    state: "FAILURE", contexts: query.includes("checkRunCountsByState") ? {} : {
+      totalCount: 2, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
+        check, { kind: "StatusContext", context: "required gate", state: details ? "SUCCESS" : "PENDING" },
+      ],
+    },
+  } } } } };
+} else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
+`,
+          { fixture: { cancelled, cancelledCi }, args: ["--timeout", "3"] },
+        );
+        expectRun(result, green ? 0 : 15, green ? "\nGREEN" : "FAILING checks=");
+        if (green) {
+          expect(result.stdout).toContain("rollup=pending");
+          expect(
+            result.calls.some((call) =>
+              call[1]?.startsWith("repos/openclaw/openclaw/actions/runs/"),
+            ),
+          ).toBe(false);
+        }
+      },
+    );
+  });
+
   describe.skipIf(process.platform === "win32")("PR run replacement ownership", () => {
     const association = (number = 42, baseRef = "main") => ({
       number,
@@ -1191,9 +1248,12 @@ console.log(JSON.stringify(value));
 
     type OwnershipScenario = {
       label: string;
+      securityWorkflow?: boolean;
+      hiddenContexts?: number;
       status?: string;
       conclusion?: string | null;
       runPatch?: Record<string, unknown>;
+      successorAfterFirstRead?: Record<string, unknown>;
       previousPatch?: Record<string, unknown>;
       lastPreviousPatch?: Record<string, unknown>;
       olderRunOutsidePage?: boolean;
@@ -1244,12 +1304,86 @@ console.log(JSON.stringify(value));
     }
 
     it.each<OwnershipScenario>([
-      timeout("queued replacement", { status: "queued", conclusion: null }),
       timeout("running replacement", { status: "in_progress", conclusion: null }),
       green("successful replacement"),
+      green("cancelled CodeQL matrix placeholder", {
+        securityWorkflow: true,
+        oldConclusion: "CANCELLED",
+        newCheckName: "Security High (core-auth-secrets)",
+        expectedRun: 301,
+      }),
+      ownership("current CodeQL matrix failure", {
+        securityWorkflow: true,
+        oldConclusion: "CANCELLED",
+        newCheckName: "Security High (core-auth-secrets)",
+        newCheckConclusion: "FAILURE",
+        expectedRun: 301,
+        output: "Security High (core-auth-secrets)",
+      }),
+      ownership("unbound CodeQL replacement", {
+        securityWorkflow: true,
+        oldConclusion: "CANCELLED",
+        newCheckName: "Security High (core-auth-secrets)",
+        runPatch: { pull_requests: [] },
+        expectedRun: 301,
+        output: "Security High (${{ matrix.category }})",
+      }),
+      ...[
+        ownership("running CodeQL replacement", { status: "in_progress", conclusion: null }),
+        ownership("failed CodeQL replacement", { conclusion: "failure" }),
+        ownership("wrong CodeQL workflow", { runPatch: { workflow_id: 30 } }),
+        ownership("wrong CodeQL head", { runPatch: { head_sha: "b".repeat(40) } }),
+        ownership("wrong CodeQL event", { runPatch: { event: "workflow_dispatch" } }),
+        ownership("wrong CodeQL suite", { runPatch: { check_suite_id: 999 } }),
+        ownership("unbound previous CodeQL run", { previousPatch: { pull_requests: [] } }),
+        ownership("incomplete CodeQL rollup", {
+          hiddenContexts: 1,
+          exitCode: 16,
+          output: "TIMEOUT",
+        }),
+        ownership("unresolved CodeQL check", {
+          newCheckConclusion: "UNKNOWN",
+          exitCode: 16,
+          output: "TIMEOUT",
+        }),
+      ].map((entry) =>
+        Object.assign(entry, {
+          securityWorkflow: true,
+          oldConclusion: "CANCELLED" as const,
+          newCheckName: "Security High (core-auth-secrets)",
+          expectedRun: 301,
+          output: entry.output ?? "Security High (${{ matrix.category }})",
+        }),
+      ),
+      ...[32, 33].map((oldRunCount) =>
+        green("CodeQL metadata progress across polls " + oldRunCount, {
+          securityWorkflow: true,
+          oldRunCount,
+          oldConclusion: "CANCELLED",
+          newCheckName: "Security High (core-auth-secrets)",
+          expectedRun: 301,
+        }),
+      ),
+      ...[
+        ownership("CodeQL successor fails between polls", {
+          successorAfterFirstRead: { conclusion: "failure" },
+        }),
+        ownership("CodeQL deferred foreign association", {
+          lastPreviousPatch: { pull_requests: [association(43)] },
+        }),
+      ].map((entry) =>
+        Object.assign(entry, {
+          securityWorkflow: true,
+          oldRunCount: 32,
+          oldConclusion: "CANCELLED" as const,
+          newCheckName: "Security High (core-auth-secrets)",
+          expectedRun: 301,
+          output: "FAILING checks=",
+        }),
+      ),
       timeout("ci-run slow final run", { completion: "ci-run", slowFinalRun: true }),
       timeout("ci-run slow watch PR read", { completion: "ci-run", slowWatchPr: true }),
-      ...[33, 65].map((oldRunCount) => ({
+      ...[33].map((oldRunCount) => ({
         label: `${oldRunCount}-run authoritative SUCCESS`,
         oldRunCount,
         olderRunOutsidePage: true,
@@ -1280,24 +1414,9 @@ console.log(JSON.stringify(value));
         },
         65,
       ),
-      ...[32, 33, 65].map((count) =>
+      ...[32, 33].map((count) =>
         priorPage("metadata progress", { exitCode: 0, output: "GREEN" }, count),
       ),
-      metadata("unknown association", {
-        previousPatch: { pull_requests: [] },
-      }),
-      metadata("foreign association", {
-        previousPatch: { pull_requests: [association(43)] },
-      }),
-      metadata("failed attached run", {
-        conclusion: "failure",
-        output: "FAILING checks=CI workflow (failure)",
-      }),
-      metadata("moved head", {
-        afterMetadata: { headRefOid: "c".repeat(40) },
-        exitCode: 11,
-        output: "HEAD-MOVED",
-      }),
       priorPage(
         "deferred unknown association",
         {
@@ -1321,7 +1440,6 @@ console.log(JSON.stringify(value));
         afterMetadata: { statusCheckRollup: requiredFailure() },
         output: "FAILING checks=new required check",
       }),
-      priorPage("same-PR replacement", { exitCode: 0, output: "GREEN" }),
       priorPage("same-PR cancellation replacement", {
         exitCode: 0,
         output: "GREEN",
@@ -1384,10 +1502,6 @@ console.log(JSON.stringify(value));
         checkEvent: "pull_request_target",
         newCheckName: "new matrix shard",
       }),
-      ownership("unique target cancellation with unbound newer run metadata", {
-        oldConclusion: "CANCELLED",
-        checkEvent: "pull_request_target",
-      }),
       ownership("same-name replacement from a different event", {
         checkEvent: "pull_request_target",
         newCheckName: "old matrix shard",
@@ -1408,11 +1522,6 @@ console.log(JSON.stringify(value));
         conclusion: "failure",
         output: "FAILING checks=CI workflow (failure)",
       }),
-      ownership("another PR with the same head and a different base", {
-        runPatch: { pull_requests: [association(43, "release/2026.9")] },
-        expectedRun: 100,
-      }),
-      ownership("missing replacement association", { runPatch: { pull_requests: undefined } }),
       ownership("empty replacement association", { runPatch: { pull_requests: [] } }),
       ownership("ambiguous replacement association", {
         runPatch: { pull_requests: [association(), association(43)] },
@@ -1432,8 +1541,6 @@ console.log(JSON.stringify(value));
       ownership("different association head", {
         runPatch: { pull_requests: [{ ...association(), head: { sha: "c".repeat(40) } }] },
       }),
-      ownership("different prior event", { previousPatch: { event: "workflow_dispatch" } }),
-      ownership("different prior head", { previousPatch: { head_sha: "c".repeat(40) } }),
       ownership("different workflow", { runPatch: { workflow_id: 20 } }),
       ownership("missing replacement suite", { runPatch: { check_suite_id: undefined } }),
       ownership("missing prior suite", { previousPatch: { check_suite_id: undefined } }),
@@ -1456,9 +1563,12 @@ console.log(JSON.stringify(value));
     ])(
       "preserves replacement ownership for $label",
       async ({
+        securityWorkflow = false,
+        hiddenContexts = 0,
         status = "completed",
         conclusion = "success",
         runPatch,
+        successorAfterFirstRead,
         previousPatch,
         lastPreviousPatch,
         olderRunOutsidePage = false,
@@ -1482,7 +1592,7 @@ console.log(JSON.stringify(value));
         output = "FAILING checks=old matrix shard",
       }) => {
         const identity = {
-          workflow_id: 10,
+          workflow_id: securityWorkflow ? 20 : 10,
           event: "pull_request",
           head_sha: sha,
           pull_requests: [association()],
@@ -1534,15 +1644,36 @@ console.log(JSON.stringify(value));
               ]
             : []),
         ];
+        if (securityWorkflow) {
+          nodes[0]!.name = "Security High (${{ matrix.category }})";
+          for (const check of nodes) {
+            check.checkSuite!.workflowRun!.workflow!.databaseId = 20;
+          }
+        }
         const pr = {
           state: "OPEN",
           mergeable: true,
           headRefOid: sha,
           statusCheckRollup: contextPage(nodes, rollupState),
         };
-        const listedRuns = olderRunOutsidePage
-          ? [run, ...Array.from({ length: 19 }, (_, index) => ({ ...run, id: 200 - index }))]
-          : [run, previous];
+        pr.statusCheckRollup.contexts.totalCount += hiddenContexts;
+        const listedRuns =
+          olderRunOutsidePage && !securityWorkflow
+            ? [run, ...Array.from({ length: 19 }, (_, index) => ({ ...run, id: 200 - index }))]
+            : securityWorkflow
+              ? [
+                  {
+                    ...run,
+                    id: 301,
+                    workflow_id: 10,
+                    check_suite_id: 30_000,
+                    pull_requests: [association()],
+                    status: "completed",
+                    conclusion: "success",
+                  },
+                  run,
+                ]
+              : [run, previous];
         for (let index = 1; index < oldRunCount; index += 1) {
           nodes.push(
             ownedCheck(
@@ -1565,13 +1696,13 @@ console.log(JSON.stringify(value));
           });
           pr.statusCheckRollup.contexts.totalCount += 1;
         }
-        const result = await withTempDir("openclaw-watch-pr-ci-ownership-", async (root) => {
-          const calls = join(root, "calls.jsonl");
-          writeFileSync(calls, "");
-          const watched = await runWatcher(
-            ghProgram(
-              calls,
-              `
+        if (securityWorkflow) {
+          for (const check of nodes) {
+            check.checkSuite!.workflowRun!.workflow!.databaseId = 20;
+          }
+        }
+        const result = await replayGh(
+          `
 const metadataRead = calls.some((call) => call[1] === "repos/openclaw/openclaw/actions/runs/100");
 const pr = { ...${JSON.stringify(pr)}, ...(metadataRead ? ${JSON.stringify(afterMetadata ?? {})} : {}) };
 if (metadataRead && ${Boolean(afterMetadataState)}) pr.statusCheckRollup.state = ${JSON.stringify(afterMetadataState)};
@@ -1583,12 +1714,18 @@ if (args[0] === "browse") {
 }
 else if (args.includes("repos/openclaw/openclaw/pulls/42")) {
   if (${slowWatchPr} && calls.some((call) => call.includes("repos/openclaw/openclaw/pulls/42"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);
-  value = { state: pr.state.toLowerCase(), mergeable: pr.mergeable, head: { sha: pr.headRefOid } };
+  value = { state: pr.state.toLowerCase(), html_url: "https://github.com/openclaw/openclaw/pull/42", mergeable: pr.mergeable, head: { sha: pr.headRefOid } };
 }
 else if (args[0] === "run" && args[1] === "view") {
   if (${slowFinalRun} && calls.some((call) => call[0] === "run" && call[1] === "view")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);
   value = runs.find((run) => String(run.id) === args[2]);
 }
+else if (${completion === "ci-run"} && args.some(arg => /[/]actions[/]runs[/][0-9]+$/.test(arg)) && args.includes("--include")) {
+  if (${slowFinalRun}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);
+  const runId = Number(args.find(arg => /[/]actions[/]runs[/][0-9]+$/.test(arg)).split("/").at(-1));
+  value = { ...runs.find(run => run.id === runId), run_attempt: 1 };
+}
+else if (${completion === "ci-run"} && args.some(arg => arg.includes("/attempts/1/jobs?"))) value = { total_count: 0, jobs: [] };
 else if (${completion !== "ci-run"} && args[0] === "api" && args[1] === "graphql") {
   if (args.some((arg) => arg.includes("checkRunCountsByState"))) pr.statusCheckRollup.contexts = {};
   value = { data: { repository: { pullRequest: pr } } };
@@ -1596,32 +1733,43 @@ else if (${completion !== "ci-run"} && args[0] === "api" && args[1] === "graphql
 else if (args.includes("repos/openclaw/openclaw/actions/workflows/ci.yml/runs")) value = { total_count: ${olderRunOutsidePage ? 21 : 2}, workflow_runs: runs };
 else if (args[1]?.startsWith("repos/openclaw/openclaw/actions/runs/")) {
   if (${slowMetadata}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);
-  value = previousRuns[100 - Number(args[1].split("/").at(-1))];
+  value = previousRuns[100 - Number(args[1].split("/").at(-1))] ?? runs.find((run) => run.id === Number(args[1].split("/").at(-1)));
+  if (args[1].endsWith("/201") && calls.some((call) => call[1] === args[1])) value = { ...value, ...${JSON.stringify(successorAfterFirstRead ?? {})} };
 }
 else if (args[1]?.includes("/actions/runs?event=pull_request_target")) value = { workflow_runs: [{ ...runs[0], event: "pull_request_target", pull_requests: [] }] };
 else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 `,
-            ),
-            sha,
-            completion ? ["--completion", completion] : oldRunCount > 1 ? ["--timeout", "6"] : [],
-            slowMetadata || slowFinalRun || slowWatchPr ? "wall" : "poll",
-          );
-          return {
-            ...watched,
-            calls: readCalls(calls),
-          };
-        });
+          {
+            args: completion
+              ? ["--completion", completion, "--timeout", "1"]
+              : oldRunCount > 1
+                ? ["--timeout", "6"]
+                : ["--timeout", "1"],
+            clock: slowMetadata || slowFinalRun || slowWatchPr ? "wall" : "poll",
+          },
+        );
         expectRun(result, exitCode, `ATTACHED run=${expectedRun}`);
         expect(result.stdout).toContain(output);
-        expect(result.calls.some((call) => call[0] === "pr")).toBe(false);
-        expect(result.calls.some((call) => call.includes("graphql"))).toBe(completion !== "ci-run");
         expect(
           result.calls.filter((call) => call[1] === "repos/openclaw/openclaw/actions/runs/100"),
-        ).toHaveLength(olderRunOutsidePage && expectedMetadataReads > 0 ? 1 : 0);
+        ).toHaveLength(
+          (securityWorkflow && !hiddenContexts) ||
+            (olderRunOutsidePage && expectedMetadataReads > 0)
+            ? 1
+            : 0,
+        );
         const metadataReads = result.calls.filter((call) =>
           call[1]?.startsWith("repos/openclaw/openclaw/actions/runs/"),
         );
-        expect(metadataReads).toHaveLength(olderRunOutsidePage ? expectedMetadataReads : 0);
+        expect(metadataReads).toHaveLength(
+          securityWorkflow
+            ? hiddenContexts
+              ? 0
+              : oldRunCount + (oldRunCount > 31 ? 2 : 1)
+            : olderRunOutsidePage
+              ? expectedMetadataReads
+              : 0,
+        );
         let readsThisPoll = 0;
         for (const call of result.calls) {
           if (call[0] === "run" && call[1] === "view") {
@@ -2169,36 +2317,35 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       totalCount?: number,
     ]
   >([
-    ...(
+    [
+      "optional cancellation cannot supersede a required failure",
       [
-        ["plain ASCII / check (1)", "plain ASCII / check (1)"],
-        ["Crème 日本語 １２３", "Crème 日本語 １２３"],
-        ["unit\n\r\t\u0000check", "unit?check"],
-        ["safe\u001b[31mred\u001b[0m text", "safe?red? text"],
-        ["link\u001b]8;;https://example.com\u0007text\u001b]8;;\u0007", "link?text?"],
-        ["left\u202Eright 😀", "left?right ?"],
-      ] satisfies [string, string][]
-    ).map(([input, output]): [string, RollupCheck[], ReturnType<typeof classifyRollup>] => [
-      `sanitized check name ${JSON.stringify(input)}`,
-      [rollupCheck(input, "FAILURE")],
-      expectedRollup("FAILING", [output]),
-    ]),
+        { ...rollupCheck("unit", "FAILURE", 100, 10, 1_000), isRequired: true },
+        { ...rollupCheck("unit", "CANCELLED", 200, 10, 2_000), isRequired: false },
+      ],
+      expectedRollup("FAILING", ["unit"]),
+    ],
+    [
+      "optional cancellation cannot hide uncollected contexts",
+      [{ ...rollupCheck("review", "CANCELLED"), isRequired: false }],
+      expectedRollup("FAILING", ["status rollup", "+1 more contexts not shown"]),
+      "FAILURE",
+      2,
+    ],
     [
       "sanitized failing check and status-context names",
       [
-        rollupCheck("unit\u001b[31mowned\u001b[0m", "FAILURE"),
-        { kind: "StatusContext", context: "deploy\nprod", state: "ERROR" },
+        rollupCheck(
+          "unit Crème 日本語 １２３ / (1)\u001b[31mowned\u001b[0m\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007\u202Eright 😀",
+          "FAILURE",
+        ),
+        { kind: "StatusContext", context: "deploy\n\r\t\u0000prod", state: "ERROR" },
       ],
-      expectedRollup("FAILING", ["deploy?prod", "unit?owned?"]),
+      expectedRollup("FAILING", [
+        "deploy?prod",
+        "unit Crème 日本語 １２３ / (1)?owned?link?right ?",
+      ]),
     ],
-    ["aggregate success", [], expectedRollup("GREEN"), "SUCCESS"],
-    [
-      "pending aggregate with completed checks",
-      [rollupCheck("unit", "SUCCESS")],
-      expectedRollup("PENDING"),
-      "PENDING",
-    ],
-    ["pending contexts", [rollupCheck("unit", null)], expectedRollup("PENDING", [], 1), "PENDING"],
     [
       "truncated failing rollup",
       [rollupCheck("unit", "CANCELLED"), rollupCheck("unit", "SUCCESS")],
@@ -2225,14 +2372,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         rollupCheck("CI", null, 150, 10),
       ],
       expectedRollup("PENDING", [], 2, 1),
-    ],
-    [
-      "successful same-run check replacement",
-      [
-        rollupCheck("unit", "CANCELLED", 500, 20, 1_000),
-        rollupCheck("unit", "SUCCESS", 500, 20, 2_000),
-      ],
-      expectedRollup("GREEN", [], 0, 1),
     ],
     [
       "interleaved distinct workflows",

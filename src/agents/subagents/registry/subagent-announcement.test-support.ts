@@ -1,5 +1,6 @@
 import { assert, onTestFinished, vi } from "vitest";
 import { getRuntimeConfig } from "../../../config/config.js";
+import { callGateway } from "../../../gateway/call.js";
 import { WRITE_SCOPE } from "../../../gateway/method-scopes.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
@@ -25,7 +26,7 @@ import { registerSubagentRun } from "./subagent-registry.js";
 import { writeChildSession } from "./subagent-registry.persistence.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
-export const registrationDefaults = {
+const registrationDefaults = {
   childAgentId: "main",
   requesterSessionKey: "agent:main:main",
   requesterAgentId: "main",
@@ -114,6 +115,20 @@ export function announcementFixture(
         getRuntimeConfig,
       );
       context.localEmbedded = true;
+      // Local contexts own an in-process lifecycle runtime; this one reaches the mocked client.
+      const forward = <T>(request: Parameters<typeof callGateway>[0]) => callGateway<T>(request);
+      context.lifecycleRuntime = {
+        dispatchSessionMethod: (method, params, opts) =>
+          forward({
+            method,
+            params,
+            timeoutMs: opts?.timeoutMs,
+            assertDispatchCurrent: opts?.assertCurrent,
+          }),
+        waitForAgent: (params, timeoutMs) => forward({ method: "agent.wait", params, timeoutMs }),
+        dispatchAgent: () => Promise.reject(new Error("fixture dispatches no agent turns")),
+        sendNotice: () => Promise.reject(new Error("fixture sends no notices")),
+      };
       gatewayContextResolver = () => context;
     } else {
       fixture.wake.mockResolvedValue(false);
@@ -158,21 +173,16 @@ export function holdAnnouncementCommand(
   const worker = sqliteWorkerOwnerProbe.command(
     stateWorker,
     async (command, options, scope) => {
-      if (afterCommit) {
-        const result = await scope.execute(command, options);
-        if (!held && select(command)) {
-          held = true;
-          ready.resolve();
-          await release.promise;
-        }
-        return result;
+      const executed = afterCommit ? scope.execute(command, options) : undefined;
+      if (executed) {
+        await executed;
       }
       if (!held && select(command)) {
         held = true;
         ready.resolve();
         await release.promise;
       }
-      return scope.execute(command, options);
+      return executed ?? scope.execute(command, options);
     },
     { original: runSubagentStateWorkerOperation },
   );

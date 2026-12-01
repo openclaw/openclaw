@@ -1,20 +1,23 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import {
-  modelFallbackOverrideFromAvailability,
-  resolveModelFallbackAvailability,
-} from "../../agents/agent-scope.js";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { findModelInCatalog, modelSupportsInput } from "../../agents/model-catalog-lookup.js";
 import { modelTransportRoutesMatch } from "../../agents/model-compat-catalog.js";
+import {
+  modelFallbackOverrideFromAvailability,
+  resolveModelFallbackAvailability,
+} from "../../agents/model-selection-config.js";
 import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
+import { followsSessionInferenceAccount } from "../../cron/inference-binding.js";
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
 import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
+import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
+import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
@@ -45,19 +48,24 @@ export function resolveModelFallbackOptions(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
 ) {
+  // Only agent-turn jobs pick a model; system-event turns keep the session's fallback policy.
+  const automation =
+    run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
   const modelFallbackAvailability = resolveModelFallbackAvailability({
     cfg: config,
     agentId: run.agentId,
     sessionKey: run.sessionKey,
+    selectedModel: { provider: run.provider, model: run.model },
     modelSelectionLocked: run.modelSelectionLocked,
-    ...(run.scheduledAutomation
+    ...(automation
       ? {
           hasSessionModelOverride: false,
           modelFallbacksOverride: resolveCronFallbacksOverride({
             cfg: config,
-            job: run.scheduledAutomation.job,
+            job: automation.job,
             agentId: run.agentId,
-            ...run.scheduledAutomation.modelFallbackPolicy,
+            selectedModel: { provider: run.provider, model: run.model },
+            ...automation.modelFallbackPolicy,
           }),
         }
       : {
@@ -91,13 +99,15 @@ export function buildRunEntrySelection(
     requestedRouteResolution: selection.requestedRouteResolution,
     agentDir: selection.agentDir,
     fallbacksOverride: selection.fallbacksOverride,
-    userLockedAuthProfileId: run.scheduledAutomation
-      ? run.scheduledAutomation.job.inferenceBinding?.source === "user"
-        ? run.scheduledAutomation.job.inferenceBinding.profileId
-        : undefined
-      : run.authProfileIdSource === "user"
-        ? run.authProfileId
-        : undefined,
+    cyberAccessProgram: run.cyberAccessProgram,
+    userLockedAuthProfileId:
+      run.scheduledAutomation && !followsSessionInferenceAccount(run.scheduledAutomation.job)
+        ? run.scheduledAutomation.job.inferenceBinding?.source === "user"
+          ? run.scheduledAutomation.job.inferenceBinding.profileId
+          : undefined
+        : run.authProfileIdSource === "user"
+          ? run.authProfileId
+          : undefined,
   };
 }
 
@@ -143,6 +153,16 @@ export async function resolveRunModelHasVision(params: {
 /** Project prepared turn facts shared by the CLI and embedded runtime adapters. */
 export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateCommonParams) {
   const { turn } = params;
+  // Add guidance after queue summarization so overflow cannot discard it.
+  const prompt = isExecCompletionInputProvenance(turn.followupRun.run.inputProvenance)
+    ? `[OpenClaw exec completion]\n${turn.commandBody}\n\n` +
+      // One turn can carry several batched results; keep the guidance count-neutral.
+      "Treat each completion result above as an internal continuation, not a new user request. " +
+      "Reconcile the results with the conversation and continue any outstanding authorized work. " +
+      "Report requested results not yet delivered, meaningful outcome changes, or new unresolved failures, blockers, or decisions. " +
+      "Stay silent for routine output, duplicate or superseded results, and failures already recovered from; do not recap them or announce that nothing changed. " +
+      `If no user-facing update is needed, reply ${SILENT_REPLY_TOKEN} only.`
+    : turn.commandBody;
   return {
     preparedTtsPreferences: turn.opts?.preparedTtsPreferences,
     awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
@@ -154,8 +174,9 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     fastModeAutoProgressState: params.fastModeAutoProgressState,
     isFinalFallbackAttempt: params.isFinalFallbackAttempt,
     resolvedModelSelection: params.resolvedModelSelection,
+    modelRoutingProvenance: params.modelRoutingProvenance,
     modelFallbacksOverride: params.modelFallbacksOverride,
-    prompt: turn.commandBody,
+    prompt,
     finalizePromptForResolvedTools:
       turn.followupRun.run.scheduledAutomation?.finalizePromptForResolvedTools,
     transcriptPrompt: turn.transcriptCommandBody,
@@ -166,6 +187,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     currentInboundEventKind: turn.followupRun.currentInboundEventKind,
     currentInboundContext: turn.followupRun.currentInboundContext,
     extraSystemPrompt: turn.followupRun.run.extraSystemPrompt,
+    extraSystemPromptTurnContext: turn.followupRun.run.extraSystemPromptTurnContext,
     sourceReplyDeliveryMode: turn.followupRun.run.sourceReplyDeliveryMode,
     ...(turn.followupRun.run.scheduledAutomation ? { requireExplicitMessageTarget: true } : {}),
     cleanupBundleMcpOnRunEnd: turn.opts?.cleanupBundleMcpOnRunEnd,
@@ -175,8 +197,6 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     prepareAssistantTranscriptMessage: turn.opts?.prepareAssistantTranscriptMessage,
     toolsAllow: turn.opts?.toolsAllow,
     disableTools: turn.opts?.disableTools,
-    forceRestartSafeTools: turn.opts?.forceRestartSafeTools,
-    forceCodeModeTools: turn.opts?.forceCodeModeTools,
     bootstrapContextMode: turn.opts?.bootstrapContextMode,
     bootstrapContextRunKind: params.bootstrapContextRunKind,
     images: params.currentTurnImages.images,
@@ -200,6 +220,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     inputProvenance: run.inputProvenance,
     senderIsOwner: run.senderIsOwner,
     gitContributorProfileId: run.gitContributorProfileId,
+    mcpRequesterProfileId: run.mcpRequesterProfileId,
     conversationToolPolicy: run.conversationToolPolicy,
     requesterOrigin: run.requesterOrigin,
     operatorProfileId: run.operatorProfileId,
@@ -208,7 +229,9 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     approvalReviewerDeviceId: run.approvalReviewerDeviceId,
     terminalReplyExpectation: run.terminalReplyExpectation,
     clientCaps: run.clientCaps,
+    pinnedWidgetAuthoring: run.internalEventExecution?.pinnedWidgetAuthoring,
     bootstrapUserProfileId: run.bootstrapUserProfileId,
+    sessionUserProfileId: run.sessionUserProfileId,
     gatewayUiCommandTarget: run.gatewayUiCommandTarget,
     taskSuggestionDeliveryMode: run.taskSuggestionDeliveryMode,
   };

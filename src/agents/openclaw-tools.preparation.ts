@@ -15,9 +15,10 @@ import {
   resolveSessionAgentIds,
 } from "./agent-scope.js";
 import { ensureAuthProfileStoreWithoutExternalProfilesAsync } from "./auth-profiles/store-runtime.js";
+import { resolveCapturedOpenClawToolsFsPolicy } from "./openclaw-tools.fs-policy.js";
 import { resolveOptionalMediaToolFactoryPlan } from "./openclaw-tools.media-factory-plan.js";
+import type { ListedFactoryOptions } from "./openclaw-tools.plugin-context.js";
 import { prepareProgressCardToolForOpenClawTools } from "./openclaw-tools.registration.js";
-import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
 import { getPreparedModelRuntimeAuthStore } from "./prepared-model-runtime-auth.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
 import { hasGenerationToolAvailabilityAsync } from "./tools/media-tool-shared.js";
@@ -25,10 +26,10 @@ import { createOpenClawDelegateToolsForRunAsync } from "./tools/openclaw-delegat
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export async function prepareOpenClawTools(
-  options: OpenClawToolsOptions | undefined,
+  options: ListedFactoryOptions,
   shared: PreparedToolConstruction,
 ) {
-  const captured = { ...options, config: shared.config };
+  const captured: ListedFactoryOptions = { ...options, config: shared.config };
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey: captured.runSessionKey ?? captured.agentSessionKey,
     config: captured.config,
@@ -41,6 +42,7 @@ export async function prepareOpenClawTools(
     captured.agentDir ?? resolveAgentDir(captured.config ?? {}, sessionAgentId),
     { allowKeychainPrompt: false },
   );
+  captured.fsPolicy = resolveCapturedOpenClawToolsFsPolicy(captured, sessionAgentId);
   const delegated = isEmbeddedMode()
     ? []
     : await createOpenClawDelegateToolsForRunAsync({ ...captured, sessionAgentId }, shared);
@@ -53,9 +55,6 @@ export async function prepareOpenClawTools(
           config: captured.config,
           agentDir: captured.agentDir ?? resolveAgentDir(captured.config ?? {}, sessionAgentId),
           authStore: captured.authProfileStore,
-          ...(captured.authProfileStoreSource !== undefined
-            ? { resolveAuthProfileStoreSource: () => captured.authProfileStoreSource === true }
-            : {}),
           runtimeWebSearch: getActiveRuntimeWebToolsMetadataFromState()?.search,
         });
   shared.assertCurrent();
@@ -94,7 +93,6 @@ export async function prepareOpenClawTools(
       agentDir: captured.agentDir,
       workspaceDir,
       authStore: captured.authProfileStore,
-      authProfileStoreSource: captured.authProfileStoreSource,
       modelConfig: availabilityConfig?.agents?.defaults?.mediaModels?.[kind],
       providerKey,
       providers: captured.preparedModelRuntime?.mediaCapabilityProviders?.[providerKey],

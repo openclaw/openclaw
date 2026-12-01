@@ -40,20 +40,16 @@ import {
   prepareSkillLibrarySelection,
 } from "../library/selection.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
-import {
-  createSyntheticSourceInfo,
-  escapeSkillXml,
-  type Skill,
-} from "../loading/skill-contract.js";
+import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
 import { shouldSyncSkillPath } from "../loading/skill-paths.js";
-import { parseSkillsPromptCatalog } from "../loading/skill-prompt-catalog.js";
+import { mapSkillsPromptCatalog } from "../loading/skill-prompt-catalog.js";
 import { formatSkillsForPromptBounded } from "../loading/skill-prompt-limits.js";
 import { recordSkillFileHost, resolveSkillFileHost } from "../skill-file-host.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { ExplicitSkillSelection, SkillSnapshot, SkillResourceSourceReader } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
 import { resolveSkillResourceCandidates } from "./resource-candidates.js";
-import { SkillResourceDeliveryLimitError } from "./resource-delivery-error.js";
+import { prepareSkillReadIndex } from "./skill-read-index.js";
 
 const log = createSubsystemLogger("skills/resources");
 
@@ -261,10 +257,24 @@ export async function prepareSkillResourceDelivery(
       }),
     ),
   ];
-  let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
+  // Choose delivery slots before reading trees; discovery must not consume selected resources' budget.
+  const required: Skill[] = [];
+  const discovery: Skill[] = [];
   for (const skill of candidates) {
-    if (skill.filePath.startsWith("node://")) {
-      continue;
+    if (!skill.filePath.startsWith("node://")) {
+      const selected =
+        snapshot.resolvedSkills?.some((entry) => entry.filePath === skill.filePath) ||
+        explicitSelections.some((selection) => matchesExplicitSelection(skill, selection)) ||
+        pins.some((selection) => selection.name === skill.name);
+      (selected ? required : discovery).push(skill);
+    }
+  }
+  const deliveredCandidates = [...required, ...discovery];
+  const deliverySlots = Math.max(SKILL_RESOURCE_MAX_SKILLS, required.length);
+  let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
+  for (const [index, skill] of deliveredCandidates.entries()) {
+    if (skills.length === deliverySlots) {
+      break;
     }
     const pin = snapshot.librarySelections?.find((selection) => selection.name === skill.name);
     const explicitlySelected = explicitSelections.some((selection) =>
@@ -311,10 +321,39 @@ export async function prepareSkillResourceDelivery(
     } catch (error) {
       throw contextualizeSkillResourceError(skill, error);
     }
-    total += bundle.files.reduce((sum, file) => sum + file.sizeBytes, 0);
-    if (total > SKILL_LIBRARY_MAX_BUNDLE_BYTES) {
-      throw new SkillResourceDeliveryLimitError();
+    let bundleBytes = bundle.files.reduce((sum, file) => sum + file.sizeBytes, 0);
+    // Reserve a bounded omission notice for every remaining skill, even if its instructions cannot fit.
+    const remaining =
+      SKILL_LIBRARY_MAX_BUNDLE_BYTES -
+      total -
+      Math.min(deliveredCandidates.length - index - 1, deliverySlots - skills.length - 1) * 1024;
+    if (bundleBytes > remaining) {
+      const instructions = bundle.files.find((file) => file.path === "SKILL.md")!;
+      const note =
+        "\n\n## Worker resource delivery\n\nSupporting files were omitted to keep this turn within the 8 MiB worker delivery limit. " +
+        "Do not run commands that depend on missing files. Continue with available tools; if a missing resource is needed, explain which one and ask for that resource or a narrower skill selection.\n";
+      const keepInstructions =
+        instructions.sizeBytes + Buffer.byteLength(note) <=
+        Math.min(remaining, SKILL_LIBRARY_MAX_FILE_BYTES);
+      const content = keepInstructions
+        ? instructions.bytes.toString("utf8") + note
+        : "# Skill unavailable in this worker turn\n\nThe complete instructions could not fit and were not delivered." +
+          note;
+      const largest = bundle.files.reduce((a, b) => (a.sizeBytes >= b.sizeBytes ? a : b));
+      log.warn("Skill resource delivery reduced to fit the worker limit.", {
+        skill: skill.name,
+        root: skill.baseDir,
+        bundleBytes,
+        remainingBytes: remaining,
+        omittedFiles: bundle.files.length - (keepInstructions ? 1 : 0),
+        largestFile: largest.path,
+        largestFileBytes: largest.sizeBytes,
+      });
+      files = [{ path: "SKILL.md", content, encoding: "utf8" }];
+      bundle = prepareSkillBundle(files);
+      bundleBytes = bundle.files[0]!.sizeBytes;
     }
+    total += bundleBytes;
     const sourcePath =
       resolveSkillFileHost(skill) === "workspace" &&
       candidates.some(
@@ -338,16 +377,9 @@ export async function prepareSkillResourceDelivery(
       files,
     });
   }
-  // Discovery is optional; prompted, explicit, and pinned resources keep their slots.
-  const required = new Set(
-    skills.filter(
-      (skill) => skill.modelVisible || pins.some((selection) => selection.name === skill.name),
-    ),
-  );
-  let discoverySlots = Math.max(0, SKILL_RESOURCE_MAX_SKILLS - required.size);
   const delivery = {
     version: 1 as const,
-    skills: skills.filter((skill) => required.has(skill) || discoverySlots-- > 0),
+    skills,
   };
   if (!Value.Check(SkillResourceDeliverySchema, delivery)) {
     throw new Error("Selected skill catalog exceeds the worker resource contract.");
@@ -459,41 +491,39 @@ export async function materializeSkillResources(
         (rewritten, [source, target]) => rewritten.replaceAll(source, target),
         text,
       );
+    const snapshot = {
+      skills: resolvedSkills.map((skill) => ({ name: skill.name, skillKey: skill.name })),
+      resolvedSkills,
+      discoverySkills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
+      prompt: formatSkillsForPromptBounded({
+        skills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
+        preserveOrder: true,
+      }),
+    };
+    prepareSkillReadIndex(snapshot);
     return {
       directory,
-      snapshot: {
-        skills: resolvedSkills.map((skill) => ({ name: skill.name, skillKey: skill.name })),
-        resolvedSkills,
-        discoverySkills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
-        prompt: formatSkillsForPromptBounded({
-          skills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
-          preserveOrder: true,
-        }),
-      },
+      snapshot,
+      // Prompts and user text both arrive here. Only the one catalog block maps by name (its XML
+      // locations may be compact); all other text, location-shaped or not, gets raw path rewrites.
       rewriteReferences: (text: string) => {
-        let cursor = Math.max(0, text.indexOf("<available_skills>\n"));
-        const parts = [rewritePaths(text.slice(0, cursor))];
-        for (const { name, location } of parseSkillsPromptCatalog(text)) {
-          const nameStart = text.indexOf(`<name>${escapeSkillXml(name)}</name>`, cursor);
-          const tag = `<location>${escapeSkillXml(location)}</location>`;
-          const start = nameStart < 0 ? -1 : text.indexOf(tag, nameStart);
-          if (start < 0) {
-            continue;
-          }
-          const named = pathMappings.filter((mapping) => mapping[2] === name);
-          const exact = named.filter(([source]) => source === location);
-          const candidates = exact.length ? exact : location.startsWith("~/") ? named : [];
-          const targets = [...new Set(candidates.map(([, target]) => target))];
-          const target = targets.length === 1 ? targets[0]! : location;
-          // Catalog locations are XML and may be compact; other references retain raw path syntax.
-          parts.push(
-            rewritePaths(text.slice(cursor, start)),
-            `<location>${escapeSkillXml(target)}</location>`,
+        const mapped = mapSkillsPromptCatalog(
+          text,
+          (name, location) => {
+            const named = pathMappings.filter((mapping) => mapping[2] === name);
+            const exact = named.filter(([source]) => source === location);
+            const candidates = exact.length ? exact : location.startsWith("~/") ? named : [];
+            const targets = [...new Set(candidates.map(([, target]) => target))];
+            return targets.length === 1 ? { location: targets[0]! } : undefined;
+          },
+          rewritePaths,
+        );
+        if (mapped === undefined && `\n${text}\n`.split("\n<available_skills>\n").length > 2) {
+          log.warn(
+            "Skill catalog locations not moved: the prompt holds more than one <available_skills> block (a workspace file likely contains a catalog-shaped example). Remove it so skills can be read.",
           );
-          cursor = start + tag.length;
         }
-        parts.push(rewritePaths(text.slice(cursor)));
-        return parts.join("");
+        return mapped ?? rewritePaths(text);
       },
       cleanup,
     };

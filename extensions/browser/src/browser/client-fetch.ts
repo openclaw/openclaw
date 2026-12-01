@@ -70,10 +70,6 @@ function isAbsoluteHttp(url: string): boolean {
   return /^https?:\/\//i.test(url.trim());
 }
 
-function isLoopbackHttpUrl(url: string): boolean {
-  return isLoopbackHost(URL.parse(url)?.hostname ?? "");
-}
-
 function withLoopbackBrowserAuth(
   url: string,
   init: (RequestInit & { timeoutMs?: number }) | undefined,
@@ -82,7 +78,7 @@ function withLoopbackBrowserAuth(
   if (
     headers.has("authorization") ||
     headers.has("x-openclaw-password") ||
-    !isLoopbackHttpUrl(url)
+    !isLoopbackHost(URL.parse(url)?.hostname ?? "")
   ) {
     return { ...init, headers };
   }
@@ -302,7 +298,9 @@ async function fetchHttpJson<T>(
         // Do not reflect upstream response text into the error surface (log/agent injection risk)
         discardResponseBody(res);
         throw new BrowserServiceError(
-          `${resolveBrowserRateLimitMessage(url)} ${BROWSER_TOOL_PERSISTENT_MODEL_HINT}`,
+          resolveBrowserRateLimitMessage(url, res.headers.get("retry-after")),
+          undefined,
+          res.status,
         );
       }
       // Overflow cancels the stream and releases its reader lock before the guarded fetch below.
@@ -340,7 +338,7 @@ export async function fetchBrowserJson<T>(
   let isDispatcherPath = false;
   try {
     if (isAbsoluteHttp(url)) {
-      if (scope) {
+      if (scope?.managedOnly) {
         throw new Error("Dashboard browser requests must stay on the local managed browser");
       }
       const httpInit = withLoopbackBrowserAuth(url, init);
@@ -353,7 +351,7 @@ export async function fetchBrowserJson<T>(
     for (const [key, value] of parsed.searchParams.entries()) {
       query[key] = value;
     }
-    if (scope) {
+    if (scope?.managedOnly) {
       query.managedOnly = true;
     }
     let body = init?.body;
@@ -389,7 +387,9 @@ export async function fetchBrowserJson<T>(
       if (result.status === 429) {
         // Do not reflect upstream response text into the error surface (log/agent injection risk)
         throw new BrowserServiceError(
-          `${resolveBrowserRateLimitMessage(url)} ${BROWSER_TOOL_PERSISTENT_MODEL_HINT}`,
+          resolveBrowserRateLimitMessage(url),
+          undefined,
+          result.status,
         );
       }
       throw browserServiceErrorFromPayload(result.body, `HTTP ${result.status}`, result.status);

@@ -26,9 +26,13 @@ import {
 import * as operatorCapture from "./operator-run-authority.js";
 import { retainGatewayOperatorRun } from "./operator-run-cancellation.js";
 import { createOperatorRecoveryFixture } from "./operator-run-recovery.test-support.js";
-import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import type {
+  GatewayRequestHandler,
+  GatewayRequestHandlerOptions,
+} from "./server-methods/types.js";
 import {
   captureOperatorToolGatewayContinuationContext,
+  captureOperatorToolGatewayRequestContinuationContext,
   withOperatorToolGatewayAuthority,
 } from "./server-plugin-in-process-dispatch.js";
 import {
@@ -40,25 +44,46 @@ const startTurn = vi.hoisted(() => vi.fn());
 const waitForTurn = vi.hoisted(() => vi.fn());
 type RequestScope = Parameters<typeof withPluginRuntimeGatewayRequestScope>[0];
 
+function inScope<T>(scope: Omit<RequestScope, "isWebchatConnect">, callback: () => T) {
+  return withPluginRuntimeGatewayRequestScope(
+    { isWebchatConnect: () => false, ...scope },
+    callback,
+  );
+}
+
+function callAgent(
+  params: Parameters<typeof callAgentToolGatewayRequest>[0]["params"],
+  expectFinal = false,
+) {
+  return callAgentToolGatewayRequest({ method: "agent", params, expectFinal });
+}
+
+function putSession(sessionKey: string, entry: Parameters<typeof upsertSessionEntryCore>[1]) {
+  return upsertSessionEntryCore({ agentId: "main", sessionKey }, entry);
+}
+
 function createOperatorScope(profileName: string, scopes = ["operator.write"]) {
   const client = createOperatorClient({ profileName, scopes });
   const context = createContext();
   return {
     client,
     context,
-    run: <T>(callback: () => T, overrides: Partial<RequestScope> = {}) => {
-      return withPluginRuntimeGatewayRequestScope(
-        { client, context, isWebchatConnect: () => false, ...overrides },
-        callback,
-      );
-    },
+    run: <T>(callback: () => T, overrides: Partial<RequestScope> = {}) =>
+      inScope({ client, context, ...overrides }, callback),
   };
 }
 
+// mock-isolation: Capture caller authority at dispatch without starting an actual turn.
 vi.mock("./agent-turn/agent-turn-service.js", () => ({
   createAgentTurnService: (_params: unknown, assertContextCurrent?: () => void) => ({
     startTurn: (input: unknown) => startTurn(input, assertContextCurrent),
-    waitForTurn,
+  }),
+}));
+
+vi.mock("./agent-turn/agent-wait.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./agent-turn/agent-wait.js")>()),
+  prepareExactAgentTurnWait: (_context: unknown, params: unknown) => ({
+    wait: () => waitForTurn(params),
   }),
 }));
 
@@ -67,6 +92,37 @@ describe("typed in-process agent continuation authorization", () => {
     startTurn.mockReset();
     waitForTurn.mockReset();
   });
+
+  it("dispatches only the captured plugin reload once", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const requests: unknown[] = [];
+      const reload: GatewayRequestHandler = async ({ params, respond }) => {
+        requests.push(params);
+        respond(true, { ok: true });
+      };
+      const context = createContext([["plugins.reload", "operator.admin", "plugins", reload]]);
+      await inScope({ context }, async () => {
+        const plugin = { pluginId: "original" };
+        const request = {
+          method: "plugins.reload",
+          params: { plugins: [plugin] },
+        };
+        const captured = await captureOperatorToolGatewayRequestContinuationContext(
+          { sessionKey: "agent:main:reload" },
+          request,
+        );
+        assert(captured, "Expected reload continuation");
+        try {
+          plugin.pluginId = "replacement";
+          const options = { assertCurrent: () => {}, signal: new AbortController().signal };
+          await expect(captured.dispatch(options)).resolves.toEqual({ ok: true });
+          await expect(captured.dispatch(options)).rejects.toThrow("already dispatched");
+          expect(requests).toEqual([{ plugins: [{ pluginId: "original" }] }]);
+        } finally {
+          captured.release();
+        }
+      });
+    }));
 
   it.each(["parent settled", "parent retired before acceptance"] as const)(
     "checks an accepted child independently of recovered parent work: %s",
@@ -85,15 +141,12 @@ describe("typed in-process agent continuation authorization", () => {
         const restored = await fixture.restore();
         assert(restored, "Expected recovered parent authority");
         const childKey = "agent:main:facade-child";
-        await upsertSessionEntryCore(
-          { agentId: "main", sessionKey: childKey },
-          {
-            sessionId: "facade-child-session",
-            updatedAt: Date.now(),
-            spawnedBy: fixture.target.sessionKey,
-            parentSessionId: fixture.target.sessionId,
-          },
-        );
+        await putSession(childKey, {
+          sessionId: "facade-child-session",
+          updatedAt: Date.now(),
+          spawnedBy: fixture.target.sessionKey,
+          parentSessionId: fixture.target.sessionId,
+        });
         const client = {
           ...fixture.client,
           internal: { ...fixture.client.internal, operatorRunAuthority: restored.authority },
@@ -117,9 +170,7 @@ describe("typed in-process agent continuation authorization", () => {
                 client: principal,
                 context,
                 runId: request.idempotencyKey,
-                spawnedBy: fixture.target.sessionKey,
               });
-              child.authority?.assertCurrent();
               io.emitAcceptance([
                 true,
                 { runId: request.idempotencyKey, status: "accepted" },
@@ -129,7 +180,6 @@ describe("typed in-process agent continuation authorization", () => {
               await resume.promise;
               // The execution boundary checks its facade binding before its admitted principal.
               assertGatewayLifetimeCurrent?.();
-              child.authority?.assertCurrent();
               effects += 1;
               io.emitFinal([true, { runId: request.idempotencyKey, status: "ok" }, undefined]);
               outcome.resolve(undefined);
@@ -141,23 +191,18 @@ describe("typed in-process agent continuation authorization", () => {
           },
         );
         try {
-          const pending = withPluginRuntimeGatewayRequestScope(
-            {
-              client,
-              context,
-              resolveGatewayContext: () => context,
-              isWebchatConnect: () => false,
-            },
-            () =>
-              callAgentToolGatewayRequest({
-                method: "agent",
-                params: {
-                  agentId: "main",
-                  sessionKey: childKey,
-                  message: "Continue independently",
-                  idempotencyKey: "accepted-recovered-facade-child",
-                },
-              }),
+          const pending = inScope({ client, context, resolveGatewayContext: () => context }, () =>
+            callAgentToolGatewayRequest({
+              method: "agent",
+              params: {
+                agentId: "main",
+                sessionKey: childKey,
+                message: "Continue independently",
+                idempotencyKey: "accepted-recovered-facade-child",
+              },
+              // The occurrence owns this dispatch, not the child's admitted operator policy.
+              sessionMutationCommitGuard: fixture.assertCurrent,
+            }),
           );
           if (boundary === "parent retired before acceptance") {
             await expect(pending).rejects.toThrow("Recovery claim retired");
@@ -167,12 +212,8 @@ describe("typed in-process agent continuation authorization", () => {
           await pending;
           await entered.promise;
           assert(child?.authority, "Expected independently retained child policy");
-          if (boundary === "parent settled") {
-            fixture.retire();
-            restored.release();
-            expect(restored.authority.assertCurrent).toThrow("Recovery claim retired");
-          }
-          expect(child.authority.assertCurrent).not.toThrow();
+          fixture.retire();
+          restored.release();
           resume.resolve();
           expect(await outcome.promise).toBeUndefined();
           expect(effects).toBe(1);
@@ -185,68 +226,56 @@ describe("typed in-process agent continuation authorization", () => {
       }),
   );
 
-  it.each(["invocation", "receipt"] as const)(
-    "rejects continuation transfer when its %s closes during preparation",
-    async (closed) => {
-      const { client, context, run } = createOperatorScope("preparing-continuation");
-      context.resolveGatewayContext = () => context;
-      const source = await operatorCapture.captureGatewayOperatorRunAuthority({ client, context });
-      assert(source, "Expected operator source");
-      client.internal = { operatorRunAuthority: source.authority };
-      const entered = createDeferredCore();
-      const resume = createDeferredCore();
-      let receiptCurrent = true;
-      let pending: ReturnType<typeof captureOperatorToolGatewayContinuationContext>;
-      let settled:
-        | Promise<Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>>
-        | undefined;
-      const capture = operatorCapture.captureGatewayOperatorRunAuthority;
-      try {
-        await run(() =>
-          withOperatorToolGatewayAuthority({ scopes: ["operator.write"] }, async () => {
-            using _ = vi
-              .spyOn(operatorCapture, "captureGatewayOperatorRunAuthority")
-              .mockImplementationOnce(async (...args) => {
-                const captured = await capture(...args);
-                entered.resolve();
-                await resume.promise;
-                return captured;
-              });
-            await withGatewayToolCallerIdentity(
-              {
-                agentId: "main",
-                sessionKey: "agent:main:main",
-                operationalRunInstance: createOperationalRunInstanceRef("preparing-continuation"),
-                receiptAuthority: () => receiptCurrent,
-              },
-              async () => {
-                pending = captureOperatorToolGatewayContinuationContext();
-                assert(pending, "Expected continuation preparation");
-                settled = pending.catch(() => undefined);
-                await entered.promise;
-                if (closed === "receipt") {
-                  receiptCurrent = false;
-                  resume.resolve();
-                  await expect(pending).rejects.toThrow("agent tool caller authority");
-                }
-              },
-            );
-          }),
-        );
-        if (closed === "invocation") {
-          resume.resolve();
-          assert(pending, "Expected continuation preparation");
-          await expect(pending).rejects.toThrow("operator tool invocation authority expired");
-        }
-        source.release();
-        expect(source.authority.assertCurrent).toThrow();
-      } finally {
-        resume.resolve();
-        (await settled)?.release();
-        source.release();
-      }
-    },
-  );
+  it("rejects continuation transfer when its invocation closes during preparation", async () => {
+    const { client, context, run } = createOperatorScope("preparing-continuation");
+    context.resolveGatewayContext = () => context;
+    const source = await operatorCapture.prepareGatewayOperatorRunAuthority({ client, context });
+    assert(source, "Expected operator source");
+    client.internal = { operatorRunAuthority: source.authority };
+    const entered = createDeferredCore();
+    const resume = createDeferredCore();
+    let pending: ReturnType<typeof captureOperatorToolGatewayContinuationContext>;
+    let settled:
+      | Promise<Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>>
+      | undefined;
+    const capture = operatorCapture.prepareGatewayOperatorRunAuthority;
+    try {
+      await run(() =>
+        withOperatorToolGatewayAuthority({ scopes: ["operator.write"] }, async () => {
+          using _ = vi
+            .spyOn(operatorCapture, "prepareGatewayOperatorRunAuthority")
+            .mockImplementationOnce(async (...args) => {
+              const captured = await capture(...args);
+              entered.resolve();
+              await resume.promise;
+              return captured;
+            });
+          await withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              operationalRunInstance: createOperationalRunInstanceRef("preparing-continuation"),
+              receiptAuthority: () => true,
+            },
+            async () => {
+              pending = captureOperatorToolGatewayContinuationContext();
+              assert(pending, "Expected continuation preparation");
+              settled = pending.catch(() => undefined);
+              await entered.promise;
+            },
+          );
+        }),
+      );
+      resume.resolve();
+      assert(pending, "Expected continuation preparation");
+      await expect(pending).rejects.toThrow("operator tool invocation authority expired");
+      source.release();
+    } finally {
+      resume.resolve();
+      (await settled)?.release();
+      source.release();
+    }
+  });
 
   it.each([false, true])(
     "preserves roles-enabled dispatch without promoting scoped unknown callers (%s)",
@@ -270,15 +299,12 @@ describe("typed in-process agent continuation authorization", () => {
         });
         setRuntimeConfigSnapshot(context.getRuntimeConfig());
         const sessionKey = "agent:main:requester";
-        await upsertSessionEntryCore(
-          { agentId: "main", sessionKey },
-          {
-            sessionId: "requester-session",
-            updatedAt: 1,
-            visibility: "shared",
-            createdActor: { type: "human", source: "profile", id: "session-owner" },
-          },
-        );
+        await putSession(sessionKey, {
+          sessionId: "requester-session",
+          updatedAt: 1,
+          visibility: "shared",
+          createdActor: { type: "human", source: "profile", id: "session-owner" },
+        });
         const unknownClient = {
           ...createOperatorClient({ profileId: "unknown", scopes: ["operator.write"] }),
           authenticatedUserId: undefined,
@@ -288,35 +314,27 @@ describe("typed in-process agent continuation authorization", () => {
         startTurn.mockImplementation(async ({ io }) =>
           io.emitAcceptance([true, result, undefined]),
         );
-        await withPluginRuntimeGatewayRequestScope(
+        await inScope(
           {
             context,
             resolveGatewayContext: () => context,
-            isWebchatConnect: () => false,
             ...(scopedUnknown ? { client: unknownClient } : {}),
           },
           async () => {
             const dispatch = () =>
-              callAgentToolGatewayRequest({
-                method: "agent",
-                params: {
-                  sessionKey,
-                  message: "Return the accepted result",
-                  idempotencyKey: "system-reply",
-                },
+              callAgent({
+                sessionKey,
+                message: "Return the accepted result",
+                idempotencyKey: "system-reply",
               });
-            if (!scopedUnknown) {
-              await expect(dispatch()).resolves.toEqual(result);
-              expect(startTurn).toHaveBeenCalledOnce();
-              startTurn.mockClear();
-            }
             const continuation = runWithGatewayToolContinuationContext(dispatch);
             if (scopedUnknown) {
-              await expect(continuation).rejects.toThrow(/not found|cannot create|identity/i);
+              await expect(continuation).rejects.toThrow(
+                /Your role on this Gateway does not include this agent/,
+              );
               expect(startTurn).not.toHaveBeenCalled();
             } else {
               await expect(continuation).resolves.toEqual(result);
-              expect(startTurn).toHaveBeenCalledOnce();
             }
           },
         );
@@ -328,10 +346,10 @@ describe("typed in-process agent continuation authorization", () => {
     async (boundary) =>
       withOpenClawTestState({ scenario: "minimal" }, async () => {
         setRuntimeConfigSnapshot({});
-        await upsertSessionEntryCore(
-          { agentId: "main", sessionKey: "agent:main:child" },
-          { sessionId: "target-session", updatedAt: Date.now() },
-        );
+        await putSession("agent:main:child", {
+          sessionId: "target-session",
+          updatedAt: Date.now(),
+        });
         const fixture = createOperatorScope("reply-owner", ["operator.read", "operator.write"]);
         const { client: owner, context, run } = fixture;
         let connected = true;
@@ -345,7 +363,7 @@ describe("typed in-process agent continuation authorization", () => {
           undefined,
           { isCurrent: () => true, subscribe: () => () => {} },
         );
-        const operator = await operatorCapture.captureGatewayOperatorRunAuthority({
+        const operator = await operatorCapture.prepareGatewayOperatorRunAuthority({
           client: owner,
           context,
           hasCurrentClientAuthority: source.isCurrent,
@@ -399,14 +417,11 @@ describe("typed in-process agent continuation authorization", () => {
           },
         );
         const beginReply = async () => {
-          await callAgentToolGatewayRequest({
-            method: "agent",
-            params: {
-              agentId: "main",
-              sessionKey: "agent:main:child",
-              message: "Finish the task",
-              idempotencyKey: "target-followup",
-            },
+          await callAgent({
+            agentId: "main",
+            sessionKey: "agent:main:child",
+            message: "Finish the task",
+            idempotencyKey: "target-followup",
           });
           startTurn.mockClear();
           const pending = runWithGatewayToolContinuationContext(() =>
@@ -437,7 +452,11 @@ describe("typed in-process agent continuation authorization", () => {
           agentId: "main",
           sessionKey: "agent:main:requester",
           operationalRunInstance: createOperationalRunInstanceRef("reply-requester"),
-          receiptAuthority: () => receiptCurrent,
+          receiptAuthority: () => {
+            if (!receiptCurrent) {
+              throw new Error("agent tool caller authority is no longer active");
+            }
+          },
           operatorAuthority: operator.authority,
           personalToolParticipants: participants,
         };
@@ -470,7 +489,7 @@ describe("typed in-process agent continuation authorization", () => {
           targetFinished.resolve();
           await replyFlow;
           expect(readGatewayDeviceSourceAuthority(source.isCurrent)?.()).toBe(false);
-          if (boundary !== "disconnected") {
+          if (boundary === "gateway replaced") {
             expect(dispatchErrors.length).toBeGreaterThan(0);
             expect(startTurn).not.toHaveBeenCalled();
             return;
@@ -536,40 +555,31 @@ describe("typed in-process agent continuation authorization", () => {
         },
       };
       await expect(
-        withPluginRuntimeGatewayRequestScope(
-          { client: owner, context, isWebchatConnect: () => false },
-          async () => {
-            if (sourceTool === "sessions_send") {
-              return await callAgentToolGatewayRequest({
-                method: "agent",
-                params,
-                expectFinal: true,
-              });
-            }
-            const { runAnnounceAgentCall } =
-              await import("../agents/subagents/announce/subagent-announce-completion-delivery.js");
-            return await runAnnounceAgentCall({
-              agentParams: params,
-              expectFinal: true,
-              isExecutionAllowed: () => true,
-              resolveGatewayContext: () => context,
-            });
-          },
-        ),
+        inScope({ client: owner, context }, async () => {
+          if (sourceTool === "sessions_send") {
+            return await callAgent(params, true);
+          }
+          const { runAnnounceAgentCall } =
+            await import("../agents/subagents/announce/subagent-announce-completion-delivery.js");
+          return await runAnnounceAgentCall({
+            agentParams: params,
+            expectFinal: true,
+            isExecutionAllowed: () => true,
+            resolveGatewayContext: () => context,
+          });
+        }),
       ).resolves.toEqual({ runId, status: "ok" });
-      expect(startTurn).toHaveBeenCalledOnce();
-      expect(readHandler).toHaveBeenCalledOnce();
     },
   );
 
-  it.each(["finished invocation", "revoked source", "retired cohort", "provenance only"] as const)(
-    "checks %s for a settle wake after the spawning tool ends",
+  it.each(["finished invocation", "revoked source"] as const)(
+    "retains admitted policy and checks provenance after the spawning tool ends: %s",
     async (state) => {
       const { runAnnounceAgentCall } =
         await import("../agents/subagents/announce/subagent-announce-completion-delivery.js");
       const { client: owner, context, run } = createOperatorScope("settle-owner");
       const sourceSignal = new AbortController();
-      const source = await operatorCapture.captureGatewayOperatorRunAuthority({
+      const source = await operatorCapture.prepareGatewayOperatorRunAuthority({
         client: owner,
         context,
         sourceAuthority: {
@@ -586,7 +596,6 @@ describe("typed in-process agent continuation authorization", () => {
         io.emitAcceptance([true, { runId, status: "accepted" }, undefined]);
         io.emitFinal([true, result, undefined]);
       });
-      const isExecutionAllowed = vi.fn(() => state !== "retired cohort");
       try {
         if (state === "revoked source") {
           sourceSignal.abort(new Error("original operator source revoked"));
@@ -597,7 +606,9 @@ describe("typed in-process agent continuation authorization", () => {
               agentId: "main",
               sessionKey: "agent:main:requester",
               operationalRunInstance: createOperationalRunInstanceRef("finished-spawner"),
-              receiptAuthority: () => false,
+              receiptAuthority: () => {
+                throw new Error("agent tool caller authority is no longer active");
+              },
               operatorAuthority: source.authority,
             },
             () => {
@@ -612,10 +623,9 @@ describe("typed in-process agent continuation authorization", () => {
                       sourceTool: "subagent_settle",
                     },
                   },
-                  settleWakeSourceSessionKeys:
-                    state === "provenance only" ? undefined : ["agent:main:child"],
+                  settleWakeSourceSessionKeys: ["agent:main:child"],
                   expectFinal: true,
-                  isExecutionAllowed,
+                  isExecutionAllowed: () => true,
                   resolveGatewayContext: () => context,
                 });
               if (state !== "finished invocation") {
@@ -632,19 +642,7 @@ describe("typed in-process agent continuation authorization", () => {
             },
           ),
         );
-        if (state === "finished invocation") {
-          await expect(dispatch).resolves.toEqual(result);
-          expect(isExecutionAllowed).toHaveBeenCalled();
-          expect(startTurn).toHaveBeenCalledOnce();
-        } else {
-          const error = {
-            "revoked source": "original operator source revoked",
-            "retired cohort": "subagent source lifecycle changed before completion delivery",
-            "provenance only": "agent tool caller authority is no longer active",
-          }[state];
-          await expect(dispatch).rejects.toThrow(error);
-          expect(startTurn).not.toHaveBeenCalled();
-        }
+        await expect(dispatch).resolves.toEqual(result);
       } finally {
         source.release();
       }

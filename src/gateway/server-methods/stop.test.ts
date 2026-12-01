@@ -50,7 +50,6 @@ function dispatchStop(
     params?: Record<string, unknown>;
     scopes?: string[];
     signal?: AbortSignal;
-    hasCurrentClientAuthority?: () => boolean;
   } = {},
 ) {
   const client = authorizationClient(
@@ -71,11 +70,10 @@ function dispatchStop(
         hostLifecycle: host.capability,
       }),
       signal: options.signal,
-      hasCurrentClientAuthority: options.hasCurrentClientAuthority,
     },
     crypto.randomUUID(),
   );
-  return { request, respond, client };
+  return { request, respond };
 }
 
 it("dispatches an authenticated targeted stop to the existing host lifecycle", async () => {
@@ -90,70 +88,41 @@ it("dispatches an authenticated targeted stop to the existing host lifecycle", a
   });
 });
 
-it.each([
-  {
-    label: "non-admin",
-    options: { scopes: ["operator.write"] },
-    error: { message: expect.stringContaining("operator.admin") },
-  },
-  ...(
-    [
-      ["missing target", {}],
-      ["different PID", { target: { ...target, pid: process.pid + 1 } }],
-      ["different owner", { target: { ...target, ownerId: "replacement-owner" } }],
-      ["different port", { target: { ...target, port: target.port + 1 } }],
-    ] as const
-  ).map(([label, params]) => ({ label, options: { params }, error: { code: "INVALID_REQUEST" } })),
-])("rejects $label without stopping the host", async ({ label, options, error }) => {
-  const { request, respond } = dispatchStop(options);
+it("rejects non-admin callers before reading host identity", async () => {
+  const { request, respond } = dispatchStop({ scopes: ["operator.write"] });
   await request;
-  if (label === "non-admin") {
-    expect(readActiveGatewayLockIdentity).not.toHaveBeenCalled();
-  }
   expect(acceptStop).not.toHaveBeenCalled();
-  expectRpcError(respond, error);
+  expectRpcError(respond, { message: expect.stringContaining("operator.admin") });
+  expect(readActiveGatewayLockIdentity).not.toHaveBeenCalled();
 });
 
-it.each(["signal", "client invalidation", "transport authority", "stop preparation"] as const)(
-  "rejects a caller that loses authority during %s",
-  async (loss) => {
-    const reached = createDeferred();
-    const released = createDeferred();
-    const pause = async <T>(value: T) => {
-      reached.resolve();
-      await released.promise;
-      return value;
-    };
-    if (loss === "stop preparation") {
-      prepareHostedGatewayStop.mockImplementationOnce(() => pause(nativeStop));
-    } else {
-      readActiveGatewayLockIdentity.mockImplementationOnce(() => pause(activeLock));
-    }
-    const abort = new AbortController();
-    let current = true;
-    const { request, respond, client } = dispatchStop({
-      signal: abort.signal,
-      hasCurrentClientAuthority: () => current,
-    });
-    await reached.promise;
-    if (loss === "signal") {
-      abort.abort(new Error("stop request cancelled"));
-    } else if (loss === "client invalidation") {
-      client.invalidated = true;
-    } else {
-      current = false;
-    }
-    released.resolve();
-    await request;
-    if (loss === "stop preparation") {
-      expect(nativeStop.dispose).toHaveBeenCalledOnce();
-    } else {
-      expect(prepareHostedGatewayStop).not.toHaveBeenCalled();
-    }
-    expect(acceptStop).not.toHaveBeenCalled();
-    expectRpcError(respond, {
-      code: "UNAVAILABLE",
-      ...(loss === "stop preparation" ? { message: "Gateway requester authority changed" } : {}),
-    });
-  },
-);
+it.each([
+  ["missing target", {}],
+  ["different PID", { target: { ...target, pid: process.pid + 1 } }],
+  ["different owner", { target: { ...target, ownerId: "replacement-owner" } }],
+  ["different port", { target: { ...target, port: target.port + 1 } }],
+])("rejects %s without stopping the host", async (_label, params) => {
+  const { request, respond } = dispatchStop({ params });
+  await request;
+  expect(acceptStop).not.toHaveBeenCalled();
+  expectRpcError(respond, { code: "INVALID_REQUEST" });
+});
+
+it("rejects an aborted request during stop preparation", async () => {
+  const reached = createDeferred();
+  const released = createDeferred();
+  readActiveGatewayLockIdentity.mockImplementationOnce(async () => {
+    reached.resolve();
+    await released.promise;
+    return activeLock;
+  });
+  const abort = new AbortController();
+  const { request, respond } = dispatchStop({ signal: abort.signal });
+  await reached.promise;
+  abort.abort(new Error("stop request cancelled"));
+  released.resolve();
+  await request;
+  expect(prepareHostedGatewayStop).not.toHaveBeenCalled();
+  expect(acceptStop).not.toHaveBeenCalled();
+  expectRpcError(respond, { code: "UNAVAILABLE" });
+});

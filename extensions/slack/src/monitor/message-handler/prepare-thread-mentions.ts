@@ -2,8 +2,9 @@ import {
   type ResolveInboundMentionDecisionNestedParams,
   resolveInboundMentionDecision,
 } from "openclaw/plugin-sdk/channel-inbound";
+import { resolveChannelImplicitMentions } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
-  implicitMentionKindWhen,
+  type InboundImplicitMentionKind,
   resolveBotThreadMentionPolicy,
 } from "openclaw/plugin-sdk/channel-mention-gating";
 import type { FinalizedMsgContext } from "openclaw/plugin-sdk/reply-runtime";
@@ -19,7 +20,7 @@ import type { SlackThreadStarter } from "../thread.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
 
 export async function resolveSlackThreadMentionPolicy(params: {
-  ctx: Pick<SlackMonitorContext, "app" | "botUserId" | "botId" | "defaultRequireMention">;
+  ctx: Pick<SlackMonitorContext, "cfg" | "app" | "botUserId" | "botId" | "defaultRequireMention">;
   account: Pick<ResolvedSlackAccount, "accountId" | "config">;
   message: SlackMessageEvent;
   isBotMessage: boolean;
@@ -33,47 +34,26 @@ export async function resolveSlackThreadMentionPolicy(params: {
   wasMentioned: boolean;
   teamId?: string;
   getThreadStarter: () => Promise<SlackThreadStarter | null>;
-}): Promise<ReturnType<typeof resolveBotThreadMentionPolicy>> {
+}) {
   const { ctx, account, message, conversation, thread } = params;
   const { isRoom, isDirectMessage, channelConfig } = conversation;
-  let implicitMentionKinds: ReturnType<typeof implicitMentionKindWhen> = [];
-  if (!isDirectMessage && message.thread_ts && !params.wasMentioned) {
-    const replyToBotKinds = implicitMentionKindWhen(
-      "reply_to_bot",
-      Boolean(ctx.botUserId && message.parent_user_id === ctx.botUserId),
-    );
-    implicitMentionKinds =
-      replyToBotKinds.length > 0
-        ? replyToBotKinds
-        : implicitMentionKindWhen(
-            "bot_thread_participant",
-            (!params.isBotMessage &&
-              getSlackSessionRuns(ctx, {
-                channelId: message.channel,
-                threadTs: message.thread_ts,
-                eventScope: params.eventScope,
-              }).some(
-                (run) =>
-                  run.route.accountId === account.accountId &&
-                  run.allowImplicitReplies &&
-                  run.isActive(),
-              )) ||
-              (await hasSlackThreadParticipationWithPersistence({
-                accountId: account.accountId,
-                channelId: message.channel,
-                threadTs: message.thread_ts,
-                teamId: params.teamId,
-              })),
-          );
-  }
-
+  const implicitMentions = resolveChannelImplicitMentions({
+    cfg: ctx.cfg,
+    channel: "slack",
+    accountId: account.accountId,
+  });
   const requireMentionInBotThreads =
     channelConfig?.requireMentionInBotThreads ?? account.config.requireMentionInBotThreads;
+  const parentUserId =
+    normalizeOptionalString(message.parent_user_id) ??
+    (message.subtype === "thread_broadcast"
+      ? normalizeOptionalString(message.root?.user)
+      : undefined);
+  const repliesToBot = Boolean(ctx.botUserId && parentUserId === ctx.botUserId);
   let isBotOwnedThread = false;
   if (isRoom && thread.isThreadReply && requireMentionInBotThreads !== undefined) {
-    const parentUserId = normalizeOptionalString(message.parent_user_id);
     if (parentUserId) {
-      isBotOwnedThread = Boolean(ctx.botUserId && parentUserId === ctx.botUserId);
+      isBotOwnedThread = repliesToBot;
     } else {
       const starter = await params.getThreadStarter();
       isBotOwnedThread = Boolean(
@@ -83,12 +63,48 @@ export async function resolveSlackThreadMentionPolicy(params: {
       );
     }
   }
-  return resolveBotThreadMentionPolicy({
-    isBotOwnedThread,
-    requireMentionInBotThreads,
-    requireMention: isRoom ? (channelConfig?.requireMention ?? ctx.defaultRequireMention) : false,
-    implicitMentionKinds,
-  });
+
+  const implicitMentionKinds: InboundImplicitMentionKind[] = [];
+  if (
+    !isDirectMessage &&
+    message.thread_ts &&
+    !params.wasMentioned &&
+    !(isBotOwnedThread && requireMentionInBotThreads)
+  ) {
+    if (repliesToBot) {
+      implicitMentionKinds.push("reply_to_bot");
+    }
+    if (
+      implicitMentions.threadParticipation &&
+      !(repliesToBot && implicitMentions.replyToBot) &&
+      ((!params.isBotMessage &&
+        getSlackSessionRuns(ctx, {
+          channelId: message.channel,
+          threadTs: message.thread_ts,
+          eventScope: params.eventScope,
+        }).some(
+          (run) =>
+            run.route.accountId === account.accountId && run.allowImplicitReplies && run.isActive(),
+        )) ||
+        (await hasSlackThreadParticipationWithPersistence({
+          accountId: account.accountId,
+          channelId: message.channel,
+          threadTs: message.thread_ts,
+          teamId: params.teamId,
+        })))
+    ) {
+      implicitMentionKinds.push("bot_thread_participant");
+    }
+  }
+  return {
+    implicitMentions,
+    ...resolveBotThreadMentionPolicy({
+      isBotOwnedThread,
+      requireMentionInBotThreads,
+      requireMention: isRoom ? (channelConfig?.requireMention ?? ctx.defaultRequireMention) : false,
+      implicitMentionKinds,
+    }),
+  };
 }
 
 export function resolveSlackMentionDecision(params: {

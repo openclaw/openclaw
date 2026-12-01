@@ -4,7 +4,11 @@
  * This module turns normalized MCP server config into stdio, SSE, or
  * streamable-HTTP SDK transports with OpenClaw auth, redirect, and logging rules.
  */
-import type { SSEClientTransportOptions, FetchLike, Transport } from "@modelcontextprotocol/client";
+import type {
+  ClientCapabilities,
+  SSEClientTransportOptions,
+  FetchLike,
+} from "@modelcontextprotocol/client";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logDebug } from "../logger.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
@@ -25,14 +29,16 @@ import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 type ResolvedMcpTransport = {
-  transport: Transport;
   description: string;
-  transportType: "stdio" | "sse" | "streamable-http";
   connectionTimeoutMs: number;
   requestTimeoutMs: number;
   supportsParallelToolCalls: boolean;
   detachStderr?: () => void;
-};
+} & (
+  | { transportType: "stdio"; transport: OpenClawStdioClientTransport }
+  | { transportType: "sse"; transport: OpenClawSSEClientTransport }
+  | { transportType: "streamable-http"; transport: OpenClawStreamableHTTPClientTransport }
+);
 
 function attachStderrLogging(serverName: string, transport: OpenClawStdioClientTransport) {
   const stderr = transport.stderr;
@@ -88,6 +94,7 @@ export function resolveMcpTransport(
     requesterScope?: SessionMcpRequesterScope;
     /** Protocol-owned headers for a single stateless request, not credential overrides. */
     requestHeaders?: Record<string, string>;
+    modernClientCapabilities?: ClientCapabilities;
     /** Recheck the owning operation after asynchronous auth and before HTTP effects. */
     beforeRequest?: () => void;
   },
@@ -98,7 +105,6 @@ export function resolveMcpTransport(
   }
   const metadata = {
     description: resolved.description,
-    transportType: resolved.transportType,
     connectionTimeoutMs: resolved.connectionTimeoutMs,
     requestTimeoutMs: resolved.requestTimeoutMs,
     supportsParallelToolCalls: resolved.supportsParallelToolCalls,
@@ -113,6 +119,7 @@ export function resolveMcpTransport(
     });
     return {
       transport,
+      transportType: "stdio",
       ...metadata,
       detachStderr: attachStderrLogging(serverName, transport),
     };
@@ -188,10 +195,12 @@ export function resolveMcpTransport(
       requestInit = { headers: requestHeaders };
     }
     return {
-      transport: new OpenClawStreamableHTTPClientTransport(new URL(resolved.url), {
-        requestInit,
-        fetch: httpFetch,
-      }),
+      transport: new OpenClawStreamableHTTPClientTransport(
+        new URL(resolved.url),
+        { requestInit, fetch: httpFetch },
+        options?.modernClientCapabilities,
+      ),
+      transportType: "streamable-http",
       ...metadata,
     };
   }
@@ -205,6 +214,7 @@ export function resolveMcpTransport(
         fetch: buildSseEventSourceFetch(resolved.auth === "oauth" ? {} : sseHeaders, httpFetch),
       },
     }),
+    transportType: "sse",
     ...metadata,
   };
 }

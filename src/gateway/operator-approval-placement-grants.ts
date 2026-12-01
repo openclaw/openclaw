@@ -1,7 +1,7 @@
 // Process-local grants retain their durable parent and exact placement authority.
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
-import { readSqliteDatabaseWriteTokenForPath } from "../infra/sqlite-database-admission.js";
+import { readSqliteDatabaseRowTokenForPath } from "../infra/sqlite-database-admission.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
 import type {
@@ -178,12 +178,16 @@ function prepareRetainedGrant(
 export function createPlacementStandingGrantRuntime(params: {
   runtimeEpoch: string;
   databaseOptions?: OpenClawStateDatabaseOptions;
-  now?: () => number;
 }): Required<PlacementStandingGrantRuntime> {
   const grants = new Map<string, PlacementStandingGrantRecord>();
-  const now = params.now ?? Date.now;
   const databasePath = resolveDatabasePath(params.databaseOptions);
   const validatedReceipts = new WeakMap<PlacementStandingGrantRecord, string>();
+  const readReceipt = (grant: PlacementStandingGrantRecord) =>
+    readSqliteDatabaseRowTokenForPath(databasePath, [
+      ["operator_approvals", grant.mintedByApprovalId],
+      ["worker_session_placements", grant.sessionId],
+      ["worker_environments", grant.environmentId],
+    ]);
   const readAsync = (input: PlacementGrantReadInput) =>
     readPlacementStandingGrant(input, {
       databaseOptions: params.databaseOptions,
@@ -197,7 +201,7 @@ export function createPlacementStandingGrantRuntime(params: {
       return { outcome: "no-grant" };
     }
     const outcome =
-      grant.expiresAtMs <= now()
+      grant.expiresAtMs <= Date.now()
         ? "expired"
         : grant.nodeId !== binding.nodeId
           ? "node-changed"
@@ -250,9 +254,7 @@ export function createPlacementStandingGrantRuntime(params: {
     }
     // Revocations between the worker snapshot and the transport effect invalidate the grant.
     const receipt = validatedReceipts.get(result.grant);
-    return receipt && receipt === readSqliteDatabaseWriteTokenForPath(databasePath)
-      ? result
-      : { outcome: "no-grant" };
+    return receipt && receipt === readReceipt(result.grant) ? result : { outcome: "no-grant" };
   };
   const validateAsync = async (input: PlacementStandingGrantMintSpec) => {
     const binding = { ...input };
@@ -260,7 +262,7 @@ export function createPlacementStandingGrantRuntime(params: {
     if (before.outcome !== "consumed") {
       return before;
     }
-    const receipt = readSqliteDatabaseWriteTokenForPath(databasePath);
+    const receipt = readReceipt(before.grant);
     const rows = await readAsync({ ...binding, approvalId: before.grant.mintedByApprovalId });
     const current = checkLocal(binding);
     if (current.outcome !== "consumed") {

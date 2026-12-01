@@ -7,4 +7,6 @@ export type IsolatedCompletionPurpose =
   | "composer-prediction"
   | "progress-narration"
   | "transcript-summary"
-  | "plugin-completion";
+  | "skill-diet"
+  | "plugin-completion"
+  | "notification-summary";

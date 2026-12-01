@@ -62,6 +62,7 @@ const save = (
     provider: "sample",
     apiKey,
     profileId,
+    agentId: "writer",
     agentDir: agentDir("writer"),
     ...options,
   });
@@ -163,6 +164,12 @@ it.each([
   ["config transform", true],
 ] as const)("checks requester authority after %s (revoked=%s)", async (stage, revoke) => {
   await seedKey("sample:manual", "synthetic-before", "writer");
+  // The same guarded config write also widens this allowlist for the saved provider.
+  const seeded = await readConfig();
+  writeConfig({
+    ...seeded,
+    agents: { ...seeded.agents, defaults: { modelPolicy: { allow: ["other/*"] } } },
+  });
   const beforeConfig = configBytes();
   const beforeProfiles = profiles();
   let callbackComplete = false;
@@ -210,7 +217,9 @@ it.each([
   } else {
     await expect(result).resolves.toMatchObject({ profileId: "sample:manual" });
     if (stage === "config transform") {
-      expect((await readConfig()).auth?.profiles?.["sample:manual"]).toMatchObject(profileConfig);
+      const saved = await readConfig();
+      expect(saved.auth?.profiles?.["sample:manual"]).toMatchObject(profileConfig);
+      expect(saved.agents?.defaults?.modelPolicy?.allow).toEqual(["other/*", "sample/*"]);
     }
   }
   expect(callbackComplete).toBe(true);
@@ -274,6 +283,24 @@ it.each(["restart-pending", "unclaimed"] as const)(
     }
   },
 );
+
+it.each([
+  ["no auth order", undefined],
+  ["the user's auth order", { sample: ["sample:plan"] }],
+])("saving a key beside a subscription sign-in keeps %s", async (_, order) => {
+  const signIn = { provider: "sample", mode: "oauth" as const };
+  writeConfig({
+    plugins: { allow: [] },
+    auth: { profiles: { "sample:plan": signIn }, ...(order ? { order } : {}) },
+  });
+
+  await save();
+
+  expect((await readConfig()).auth).toEqual({
+    profiles: { "sample:plan": signIn, "sample:manual": profileConfig },
+    ...(order ? { order } : {}),
+  });
+});
 
 it.each(["configured", "explicit", "ordered"])(
   "replaces the %s key at its owner, preserving metadata and unselected accounts",

@@ -15,6 +15,11 @@ import {
   submitInputDialog,
   waitForInputDialog,
 } from "../test-helpers/modal-dialog.ts";
+import {
+  runSessionAction,
+  createSessionGroup,
+  renameSessionGroupFromMenu,
+} from "./session-organizer-menu.runtime.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import "./app-sidebar.tsx";
 
@@ -36,10 +41,10 @@ it.each(["rename", "new group", "rename group"] as const)(
     const open = () =>
       modal.track(
         kind === "rename"
-          ? sidebar.sessionOrganizer.runSessionAction(row, { kind: "rename" })
+          ? runSessionAction(sidebar.sessionOrganizer, row, { kind: "rename" })
           : kind === "new group"
-            ? sidebar.sessionOrganizer.createSessionGroup()
-            : sidebar.sessionOrganizer.renameSessionGroupFromMenu("Drafts"),
+            ? createSessionGroup(sidebar.sessionOrganizer)
+            : renameSessionGroupFromMenu(sidebar.sessionOrganizer, "Drafts"),
       );
     try {
       const completion = open();
@@ -62,7 +67,7 @@ it.each(["rename", "new group", "rename group"] as const)(
         .closest("form")!
         .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       expect(sessions.patch).not.toHaveBeenCalled();
-      expect(sessions.groupsPut).not.toHaveBeenCalled();
+      expect(sessions.groupsCreate).not.toHaveBeenCalled();
       expect(sessions.groupsRename).not.toHaveBeenCalled();
 
       gateway.publish({ phase: "connected", hello });
@@ -74,7 +79,7 @@ it.each(["rename", "new group", "rename group"] as const)(
         kind === "rename"
           ? sessions.patch
           : kind === "new group"
-            ? sessions.groupsPut
+            ? sessions.groupsCreate
             : sessions.groupsRename,
       ).toHaveBeenCalledOnce();
 
@@ -108,14 +113,15 @@ it.each(["failed", "stale"] as const)(
     });
     try {
       void modal.track(
-        sidebar.sessionOrganizer.runSessionAction(
+        runSessionAction(
+          sidebar.sessionOrganizer,
           sidebar.findSidebarSessionByKey("agent:main:draft")!,
           { kind: "rename" },
         ),
       );
       await submitInputDialog("Keep this name");
       await vi.waitFor(() =>
-        expect(document.body.querySelector(".exec-approval-error")).not.toBeNull(),
+        expect(document.body.querySelector(".oc-dialog .callout.danger")).not.toBeNull(),
       );
       expect((await waitForInputDialog()).value).toBe("Keep this name");
       expect(document.body.textContent).toContain(

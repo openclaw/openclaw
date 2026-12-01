@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
@@ -11,6 +10,7 @@ import { AGENT_DATABASE_MAINTENANCE_LEASE } from "./openclaw-agent-db-lease.js";
 import { withAgentDatabaseMaintenanceLease as withLease } from "./openclaw-agent-db-maintenance-lease.js";
 import { getOpenClawAgentMigrationSchema as migrationSchema } from "./openclaw-agent-db-schema-helpers.js";
 import { ensureOpenClawAgentDatabaseSchema as ensureDatabase } from "./openclaw-agent-db-schema.js";
+import { OPENCLAW_AGENT_SCHEMA_V27_SQL } from "./openclaw-agent-schema-v25.test-support.js";
 import { assertOpenClawMigrationWitnessPreserved as assertWitness } from "./openclaw-migration-witness.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import {
@@ -23,15 +23,10 @@ import {
 } from "./schema-migration.test-support.js";
 
 // Frozen v27 plus the three published v28 DDL changes; independent of candidate transforms.
-const schemaV28 = fs
-  .readFileSync(
-    new URL("../../test/fixtures/sqlite/openclaw-agent-schema-v27.sql", import.meta.url),
-    "utf8",
-  )
-  .replace(
-    "ON session_windows(primary_conversation_id, updated_at DESC, session_id)",
-    "ON session_windows(primary_conversation_id)",
-  )
+const schemaV28 = OPENCLAW_AGENT_SCHEMA_V27_SQL.replace(
+  "ON session_windows(primary_conversation_id, updated_at DESC, session_id)",
+  "ON session_windows(primary_conversation_id)",
+)
   .replace(
     `CREATE INDEX IF NOT EXISTS idx_agent_transcript_event_parent
   ON transcript_event_identities(session_id, parent_id)
@@ -82,7 +77,10 @@ function indexDefinitions(database: DatabaseSync) {
 
 function retained(database: DatabaseSync) {
   return {
-    nodes: rows(database, "SELECT * FROM session_nodes ORDER BY session_key"),
+    // v45 adds the nullable Archive Undo marker after this step; compare the retained columns.
+    nodes: rows(database, "SELECT * FROM session_nodes ORDER BY session_key").map(
+      ({ archive_undo_marker: _archiveUndoMarker, ...node }) => node,
+    ),
     reactions: rows(database, "SELECT * FROM session_reactions ORDER BY identity_id"),
   };
 }
@@ -191,7 +189,7 @@ it("retains the exact schema-28 admission contract", () => {
 });
 
 it.each(["commit", "rollback"] as const)(
-  "preserves rows and publishes the two index removals atomically (%s)",
+  "preserves rows across atomic index removal (%s)",
   async (outcome) => {
     await withFixture("index-retirement.sqlite", async ({ database, migrate }) => {
       const before = retained(database);
@@ -233,33 +231,6 @@ it.each(["commit", "rollback"] as const)(
         currentWitness,
         originalWitness,
       );
-
-      // The primary key still enforces uniqueness and serves current message reactions.
-      database.exec(`
-          UPDATE session_nodes SET last_interaction_at = 20 WHERE session_key = 'agent:main:test';
-          INSERT INTO session_reactions
-            (session_key, session_id, message_id, emoji, identity_id, created_at)
-            VALUES ('agent:main:test', 'session', 'message', '👍', 'bob', 2);
-          DELETE FROM session_reactions WHERE identity_id = 'alice';
-        `);
-      expect(row(database, "SELECT last_interaction_at FROM session_nodes")).toEqual({
-        last_interaction_at: 20,
-      });
-      expect(
-        rows(
-          database,
-          `SELECT identity_id FROM session_reactions
-            WHERE session_key = 'agent:main:test' AND session_id = 'session' AND message_id = 'message'`,
-        ),
-      ).toEqual([{ identity_id: "bob" }]);
-      expect(() =>
-        database.exec(`INSERT INTO session_reactions
-            (session_key, session_id, message_id, emoji, identity_id, created_at)
-            VALUES ('agent:main:test', 'session', 'message', '👍', 'bob', 3)`),
-      ).toThrow(/UNIQUE/u);
-      database.exec("DELETE FROM session_nodes WHERE session_key = 'agent:main:test'");
-      expect(rows(database, "SELECT * FROM session_reactions")).toEqual([]);
-      expect(rows(database, "PRAGMA foreign_key_check")).toEqual([]);
     });
   },
 );

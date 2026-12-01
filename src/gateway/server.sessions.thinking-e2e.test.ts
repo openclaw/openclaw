@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, test } from "vitest";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import type { SessionsListResult } from "./session-utils.types.js";
 import { testState, writeSessionStore } from "./test-helpers.js";
 import {
   directSessionReq,
@@ -10,18 +11,6 @@ import {
 
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
 
-type ThinkingSession = {
-  key: string;
-  modelProvider?: string;
-  model?: string;
-  agentRuntime?: { id?: string };
-  thinkingLevel?: string;
-  thinkingOptions?: string[];
-};
-
-type SessionsListResult = {
-  sessions?: ThinkingSession[];
-};
 const reasoningModel = (provider: string, id: string, efforts: string[]) => ({
   provider,
   id,
@@ -98,8 +87,32 @@ test("active Codex sessions patch and list catalog-advertised Ultra", async () =
     modelProvider: "openai",
     model: "gpt-5.6-sol",
     thinkingLevel: "ultra",
+    thinkingOptions: expect.arrayContaining(["ultra"]),
   });
-  expect(listedSession?.thinkingOptions).toContain("ultra");
+});
+
+test("switches a routed Claude model on OpenClaw without inheriting the direct model's CLI pin", async () => {
+  await createSessionStoreDir();
+  const provider = "clawrouter";
+  const id = "anthropic/claude-opus-5-5";
+  testState.agentConfig = {
+    model: { primary: "clawrouter/google/gemini-4-neon" },
+    models: { [id]: { agentRuntime: { id: "claude-cli" } }, [`${provider}/${id}`]: {} },
+  };
+  await writeSessionStore({ entries: { main: sessionStoreEntry("sess-main") } });
+  const context = { loadGatewayModelCatalog: async () => [reasoningModel(provider, id, ["high"])] };
+  const result = await directSessionReq(
+    "sessions.patch",
+    { key: "main", model: `${provider}/${id}`, thinkingLevel: "high" },
+    { context },
+  );
+  expect(result.ok, result.error?.message).toBe(true);
+  expect(await listMainSession({ context })).toMatchObject({
+    modelProvider: provider,
+    model: id,
+    thinkingLevel: "high",
+    agentRuntime: { id: "openclaw" },
+  });
 });
 
 test("generic models retain stored Ultra as a native harness mode", async () => {
@@ -117,6 +130,8 @@ test("generic models retain stored Ultra as a native harness mode", async () => 
     }),
   );
 
-  expect(session?.thinkingOptions).toContain("ultra");
-  expect(session?.thinkingLevel).toBe("ultra");
+  expect(session).toMatchObject({
+    thinkingOptions: expect.arrayContaining(["ultra"]),
+    thinkingLevel: "ultra",
+  });
 });

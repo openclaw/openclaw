@@ -1,4 +1,3 @@
-import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import type { DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -77,12 +76,6 @@ export type VoiceRealtimeSession = {
   canReceiveDuringPlayback: () => boolean;
 };
 
-type VoiceRealtimeLifecycle =
-  | { status: "inactive" }
-  | { status: "starting"; instance: VoiceRealtimeSession }
-  | { status: "active"; instance: VoiceRealtimeSession }
-  | { status: "stopped"; reason: string };
-
 export type VoiceGuildLifecycle =
   | { status: "inactive"; generation: number }
   | {
@@ -110,12 +103,16 @@ export type VoiceSessionEntry = {
   // Conversation-only segments may retain their WAV after this recording frontier settles.
   processingQueue: Promise<void>;
   conversations: import("./voice-conversation-input.js").DiscordVoiceConversationQueue;
-  audioInputBudget: Awaited<
-    ReturnType<PluginRuntime["mediaUnderstanding"]["resolveAudioInputBudget"]>
+  readAudioInputBudget: ReturnType<
+    typeof import("openclaw/plugin-sdk/media-understanding-runtime").createAudioInputBudgetReader
   >;
   ttsStreamFallbackWarned: boolean;
   capture: VoiceCaptureState;
-  realtimeLifecycle: VoiceRealtimeLifecycle;
+  realtimeLifecycle:
+    | { status: "inactive" }
+    | { status: "starting"; instance: VoiceRealtimeSession }
+    | { status: "active"; instance: VoiceRealtimeSession }
+    | { status: "stopped"; reason: string };
   transcripts?: DiscordVoiceTranscriptCapture;
   receiveRecovery: VoiceReceiveRecoveryState;
   stop: (reason?: string, disposition?: "abort" | "text-fallback") => void | Promise<void>;

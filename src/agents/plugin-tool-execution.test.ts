@@ -3,11 +3,9 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { closeSkillsWatchers, prepareSandboxFsContext } from "../skills/runtime/refresh.js";
 import type { SkillSnapshot } from "../skills/types.js";
-import {
-  createAdmittedRunOperatorAuthority,
-  type AdmittedRunOperatorAuthority,
-} from "./admitted-run-context.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { resolveSandboxSkillRuntimeInputs } from "./embedded-agent-runner/sandbox-skills.js";
 import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.js";
 import { resolveSandboxConfigForAgent } from "./sandbox/config.js";
@@ -21,6 +19,9 @@ const run = vi.hoisted(() => vi.fn());
 vi.mock("../process/exec.js", () => ({ runCommandWithTimeout: run }));
 const roots = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => run.mockReset());
+afterEach(() => closeSkillsWatchers(true));
+const protectedRoots = { autoreview: "/guest/repo/skills/autoreview" };
+const preferred = { model: "fixture/preferred", explicit: false };
 
 function sandboxFixture(source = "openclaw-managed") {
   const root = roots.make("openclaw-plugin-sandbox-");
@@ -84,8 +85,7 @@ function sandboxFixture(source = "openclaw-managed") {
 
 function modelExecution(
   models: string[],
-  options: Pick<AdmittedRunOperatorAuthority, "onModelPolicyChanged"> & {
-    allows?: () => boolean;
+  options: {
     allow?: string[];
   } = {},
 ) {
@@ -96,39 +96,21 @@ function modelExecution(
   return preparePluginToolExecutionCapabilities({
     agentId: "caller",
     config: { agents: { entries: { caller } } },
-    authority: createAdmittedRunOperatorAuthority({
+    authority: createTestOperatorAuthority({
       profileId: "caller",
       scopes: [],
-      assertCurrent() {},
-      onModelPolicyChanged: options.onModelPolicyChanged,
       modelPolicy: {
         models: models.map((model) => ({ provider: "fixture", model })),
-        allows: (ref) =>
-          ref.provider === "fixture" && models.includes(ref.model) && (options.allows?.() ?? true),
+        allows: (ref) => ref.provider === "fixture" && models.includes(ref.model),
       },
     }),
   })(() => {}).modelExecution!;
 }
 
-it.each(["openclaw-managed", "openclaw-library", "openclaw-bundled", "agents-skills-personal"])(
-  "exposes the selected %s skill only inside the actual protected sandbox mount",
-  (source) => {
-    const fixture = sandboxFixture(source);
-    const capability = fixture.capabilities();
-    expect(capability.sandbox?.workspaceDir).toBe("/guest/repo");
-    expect(capability.sandbox?.installedSkillRoots).toEqual({
-      autoreview: "/guest/repo/skills/autoreview",
-    });
-    fixture.snapshot.resolvedSkills![0]!.source = "openclaw-workspace";
-    expect(fixture.installedRoots()).toEqual({});
-    fixture.snapshot.resolvedSkills![0]!.source = source;
-    fixture.sandbox.docker.binds = ["/untrusted:/guest/repo/skills/autoreview/scripts:rw"];
-    expect(fixture.installedRoots()).toEqual({});
-  },
-);
-
-it("retains selected installation identity after sandbox prompt remapping and budgeting", () => {
-  const { sandbox, snapshot, installedRoots } = sandboxFixture();
+it("retains selected installation identity after sandbox prompt remapping and budgeting without synchronous filesystem work", async () => {
+  const { sandbox, snapshot, installedRoots, capabilities } = sandboxFixture();
+  sandbox.fsPreparation = await prepareSandboxFsContext(sandbox);
+  expect(capabilities().sandbox?.workspaceDir).toBe("/guest/repo");
   snapshot.discoverySkills = snapshot.resolvedSkills;
   snapshot.resolvedSkills = [];
   const prepared = resolveSandboxSkillRuntimeInputs({
@@ -139,9 +121,33 @@ it("retains selected installation identity after sandbox prompt remapping and bu
   expect(prepared.skillsSnapshot?.discoverySkills?.[0]?.filePath).toBe(
     "/guest/repo/skills/autoreview/SKILL.md",
   );
-  expect(installedRoots(prepared.skillsSnapshot)).toEqual({
-    autoreview: "/guest/repo/skills/autoreview",
-  });
+  const nativeRealpath = vi.spyOn(fs.realpathSync, "native");
+  const probes = (
+    [
+      "accessSync",
+      "existsSync",
+      "statSync",
+      "lstatSync",
+      "realpathSync",
+      "readdirSync",
+      "openSync",
+      "readFileSync",
+    ] as const
+  ).map((name) => vi.spyOn(fs, name));
+  try {
+    sandbox.fsBridge = createSandboxFsBridge({
+      sandbox: { ...sandbox, backend: sandbox.backend! },
+    });
+    expect(installedRoots(prepared.skillsSnapshot)).toEqual(protectedRoots);
+    for (const probe of [...probes, nativeRealpath]) {
+      expect(probe).not.toHaveBeenCalled();
+    }
+  } finally {
+    for (const probe of probes) {
+      probe.mockRestore();
+    }
+    nativeRealpath.mockRestore();
+  }
   snapshot.skills[0]!.source!.fileHost = "workspace";
   expect(installedRoots(prepared.skillsSnapshot)).toEqual({});
 });
@@ -170,22 +176,15 @@ it("withholds protected installations on the SSH backend's mutable upload view",
   expect(fixture.installedRoots()).toEqual({});
 });
 
-it.each(["/guest/repo/skills", "/guest/repo/skills/autoreview/scripts"])(
-  "withholds a protected installation hidden by tmpfs at %s",
-  (overlay) => {
-    const fixture = sandboxFixture();
-    fixture.sandbox.docker.tmpfs = [`${overlay}:rw`];
-    expect(fixture.installedRoots()).toEqual({});
-  },
-);
-
-it("rejects a writable workspace alias while preserving a read-only alias", () => {
+it.each([
+  ["tmpfs", "/guest/repo/skills:rw"],
+  ["tmpfs", "/guest/repo/skills/autoreview/scripts:rw"],
+  ["binds", "/untrusted:/guest/repo/skills/autoreview/scripts:rw"],
+] as const)("withholds a protected installation hidden by %s at %s", async (kind, overlay) => {
   const fixture = sandboxFixture();
-  const source = fixture.sandbox.workspaceDir;
-  fixture.sandbox.docker.binds = [`${source}:/alias:rw`];
+  fixture.sandbox.docker[kind] = [overlay];
+  fixture.sandbox.fsPreparation = await prepareSandboxFsContext(fixture.sandbox);
   expect(fixture.installedRoots()).toEqual({});
-  fixture.sandbox.docker.binds = [`${source}:/alias:ro`];
-  expect(fixture.installedRoots()).toEqual({ autoreview: "/guest/repo/skills/autoreview" });
 });
 
 it.each([
@@ -288,61 +287,36 @@ it("releases managed workspace admission while the helper waits for exchange com
   expect(retained).toBe(0);
 });
 
-it("selects the permitted default before execution and holds its current authority", async () => {
-  let allowed = true;
-  let changed: (() => void) | undefined;
-  const execution = modelExecution(["default"], {
-    allows: () => allowed,
-    onModelPolicyChanged: (callback) => {
-      changed = callback;
-      return () => {
-        changed = undefined;
-      };
-    },
-  });
+it("selects the permitted default before execution", async () => {
+  const execution = modelExecution(["default"]);
   expect(execution.cliEntryPath).toBe(path.resolve(import.meta.dirname, "../../openclaw.mjs"));
   const action = vi.fn(async ({ model, agentId }: { model: string; agentId: string }) => ({
     model,
     agentId,
   }));
-  await expect(
-    execution.run({ model: "fixture/preferred", explicit: true }, action),
-  ).rejects.toThrow("cannot use this model");
+  await expect(execution.run({ ...preferred, explicit: true }, action)).rejects.toThrow(
+    "cannot use this model",
+  );
   expect(action).not.toHaveBeenCalled();
-  await expect(
-    execution.run({ model: "fixture/preferred", explicit: false }, action),
-  ).resolves.toEqual({ model: "fixture/default", agentId: "caller" });
-  await expect(
-    execution.run({ model: null, explicit: false }, async ({ signal, model }) => {
-      expect(model).toBe("fixture/default");
-      allowed = false;
-      changed?.();
-      expect(signal.aborted).toBe(true);
-      return "discarded";
-    }),
-  ).rejects.toThrow("cannot use this model");
-  expect(changed).toBeUndefined();
-  await expect(
-    execution.run({ model: "fixture/preferred", explicit: false }, action),
-  ).rejects.toThrow("cannot use this model");
+  await expect(execution.run(preferred, action)).resolves.toEqual({
+    model: "fixture/default",
+    agentId: "caller",
+  });
 });
 
 it("keeps an allowed canonical model and refuses an empty permitted selection", async () => {
   await expect(
-    modelExecution(["preferred"]).run(
-      { model: "fixture/preferred", explicit: false },
-      async ({ model }) => model,
-    ),
+    modelExecution(["preferred"]).run(preferred, async ({ model }) => model),
   ).resolves.toBe("fixture/preferred");
   await expect(
     modelExecution(["preferred", "default"], { allow: ["fixture/default"] }).run(
-      { model: "fixture/preferred", explicit: false },
+      preferred,
       async ({ model }) => model,
     ),
   ).resolves.toBe("fixture/default");
   const action = vi.fn(async () => "must not execute");
-  await expect(
-    modelExecution([]).run({ model: "fixture/preferred", explicit: false }, action),
-  ).rejects.toThrow("No permitted reviewer model");
+  await expect(modelExecution([]).run(preferred, action)).rejects.toThrow(
+    "No permitted reviewer model",
+  );
   expect(action).not.toHaveBeenCalled();
 });

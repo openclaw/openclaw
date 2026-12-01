@@ -50,11 +50,12 @@ type RequesterToolPolicyResolution = {
   senderPolicy?: SandboxToolPolicy;
   subagentPolicy?: SandboxToolPolicy;
   inheritedToolPolicy?: SandboxToolPolicy;
+  /** The requester's own ceiling, excluding a completion's replayed authority. */
+  sessionInheritedToolPolicy?: SandboxToolPolicy;
   /** Full ancestor ceiling retained by descendants and completion, even when execution differs. */
   inheritedToolPolicyForSpawn?: SandboxToolPolicy;
   delegatedToolPolicy?: DelegatedToolPolicy;
   inheritedToolPolicySource?: "sender";
-  subagentStore?: SessionCapabilityStore;
 };
 
 type SenderPolicyMode = "always" | "when-sender-id" | "never";
@@ -140,6 +141,7 @@ function resolveDelegatedPolicy(
       delegated: true;
       source: Exclude<RequesterToolPolicySource, "current-request">;
       policy?: SandboxToolPolicy;
+      sessionPolicy?: SandboxToolPolicy;
       policyForSpawn?: SandboxToolPolicy;
       delegatedToolPolicy?: DelegatedToolPolicy;
       inheritedToolPolicySource?: "sender";
@@ -233,6 +235,7 @@ function resolveDelegatedPolicy(
       ? {
           delegated: true,
           source: "completion-handoff",
+          sessionPolicy: targetExecutionPolicy ?? policyFromEnvelope(targetEnvelope),
           policy: completionDeny.length
             ? { ...completionPolicy, deny: completionDeny }
             : completionPolicy,
@@ -399,35 +402,40 @@ export function resolveRequesterToolPolicies(
       senderPolicy,
       subagentPolicy,
       inheritedToolPolicy: delegatedPolicy.policy,
+      sessionInheritedToolPolicy:
+        delegatedPolicy.source === "completion-handoff"
+          ? delegatedPolicy.sessionPolicy
+          : delegatedPolicy.policy,
       inheritedToolPolicyForSpawn: delegatedPolicy.policyForSpawn ?? delegatedPolicy.policy,
       delegatedToolPolicy: delegatedPolicy.delegatedToolPolicy,
       inheritedToolPolicySource:
         toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy)
           ? "sender"
           : delegatedPolicy.inheritedToolPolicySource,
-      subagentStore,
     };
   }
   const inheritedEnvelope = resolvePersistedSubagentToolPolicyEnvelope(subagentSessionKey, {
     cfg: params.config,
     store: subagentStore,
   });
+  const inheritedToolPolicy = resolveInheritedToolPolicyForSession(
+    params.config,
+    subagentSessionKey,
+    { store: subagentStore },
+  );
   return {
     delegated: false,
     requesterPolicySource: "current-request",
     groupPolicy,
     senderPolicy,
     inheritedToolPolicySource:
-      inheritedEnvelope?.inheritedToolPolicySource === "sender" ||
-      toolPolicyRestrictsTools(groupPolicy) ||
-      toolPolicyRestrictsTools(senderPolicy)
+      inheritedEnvelope?.inheritedToolPolicySource ??
+      (toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy)
         ? "sender"
-        : undefined,
+        : undefined),
 
     subagentPolicy,
-    inheritedToolPolicy: resolveInheritedToolPolicyForSession(params.config, subagentSessionKey, {
-      store: subagentStore,
-    }),
-    subagentStore,
+    inheritedToolPolicy,
+    sessionInheritedToolPolicy: inheritedToolPolicy,
   };
 }

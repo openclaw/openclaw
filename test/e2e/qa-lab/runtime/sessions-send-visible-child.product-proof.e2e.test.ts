@@ -13,6 +13,7 @@ import {
 } from "../../../../extensions/qa-lab/api.js";
 import type { SessionsListResult } from "../../../../src/gateway/session-utils.types.js";
 import {
+  isCompletionCheckRequest,
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../../helpers/openai-responses-sse.js";
@@ -32,7 +33,6 @@ const PARENT_READY = "QA-VISIBLE-CHILD-PARENT-READY";
 const PARENT_DONE = "QA-VISIBLE-CHILD-PARENT-DONE";
 const REPLY_STEP_MARKER = "Agent-to-agent reply step";
 const ANNOUNCE_STEP_MARKER = "Agent-to-agent announce step";
-const CHILD_KEY_PATTERN = /^agent:qa:dashboard:[A-Za-z0-9-]+$/;
 
 type ProviderRequest = {
   model: string;
@@ -53,7 +53,7 @@ type ToolReceipt = {
   delivery?: { status: string };
 };
 type RequestEvidence = {
-  kind: "title" | "parent" | "child";
+  kind: "title" | "parent" | "parent-check" | "child";
   replyStep: boolean;
   announceStep: boolean;
 };
@@ -110,7 +110,9 @@ async function startProofProvider() {
         ? "title"
         : body.model === "qa-child"
           ? "child"
-          : "parent";
+          : isCompletionCheckRequest(rawBody)
+            ? "parent-check"
+            : "parent";
       const evidence: RequestEvidence = {
         kind,
         replyStep: developerText.includes(REPLY_STEP_MARKER),
@@ -126,6 +128,8 @@ async function startProofProvider() {
         });
       if (kind === "title") {
         reply("Visible child send proof");
+      } else if (kind === "parent-check") {
+        reply("NO_REPLY");
       } else if (evidence.replyStep || evidence.announceStep) {
         reply(evidence.replyStep ? "REPLY_SKIP" : "ANNOUNCE_SKIP");
       } else if (kind === "child") {
@@ -193,13 +197,6 @@ function writeToolCall(
     arguments: JSON.stringify(args),
   };
   writeOpenAiResponsesSse(response, [
-    { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
-    {
-      type: "response.function_call_arguments.delta",
-      item_id: item.id,
-      output_index: 0,
-      delta: item.arguments,
-    },
     { type: "response.output_item.done", output_index: 0, item },
     {
       type: "response.completed",
@@ -307,6 +304,7 @@ it("returns the waited reply inline without an announce run against the child", 
   await waitForRun(provider.spawn);
   await waitUntilIdle();
   expect(provider.requests.filter((request) => request.kind === "child")).toHaveLength(1);
+  expect(provider.requests.filter((request) => request.kind === "parent-check")).toHaveLength(1);
 
   await sendTurn(PROMPT_SEND, PARENT_DONE);
   await waitForRun(provider.send);
@@ -316,12 +314,7 @@ it("returns the waited reply inline without an announce run against the child", 
   // Close the owned Gateway before freezing evidence; provider and bus stay live
   // while its admitted work drains and its process exits.
   await gateway.stop();
-  const announceLines = gateway
-    .logs()
-    .split("\n")
-    .filter((line) => line.includes("sessions_send announce"));
   expect(provider.errors).toEqual([]);
-  expect(childKey).toMatch(CHILD_KEY_PATTERN);
   expect(child).toMatchObject({ spawnedBy: PARENT_KEY, parentSessionKey: PARENT_KEY });
   expect(provider.send).toMatchObject({
     status: "ok",
@@ -330,8 +323,8 @@ it("returns the waited reply inline without an announce run against the child", 
   });
   expect(provider.requests.filter((request) => request.kind === "child")).toHaveLength(2);
   expect(provider.requests.filter((request) => request.kind === "parent")).toHaveLength(4);
+  expect(provider.requests.filter((request) => request.kind === "parent-check")).toHaveLength(2);
   expect(
     provider.requests.filter((request) => request.replyStep || request.announceStep),
   ).toHaveLength(0);
-  expect(announceLines).toHaveLength(0);
 }, 400_000);

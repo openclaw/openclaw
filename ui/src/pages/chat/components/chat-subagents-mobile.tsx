@@ -1,40 +1,21 @@
 import type { JSX } from "@solidjs/web";
-import { Errored, For, Loading, Show, createMemo, createSignal } from "solid-js";
-import { showConfirmDialog } from "../../../components/confirm-dialog.ts";
+import { For, Show } from "solid-js";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
-import { useScrollState } from "../../../components/solid/scroll-state.ts";
-import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
-import { formatUiError } from "../../../lib/format-error.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { SubagentDesktopAvatar } from "./chat-subagent-avatar.tsx";
 import "./chat-subagents-mobile.css";
-import { SubagentDesktopAvatar } from "./chat-subagents-panel-desktop.tsx";
+import { SubagentListName } from "./chat-subagent-list-name.tsx";
+import { MobileStop, type ChatSubagentMobileStop } from "./chat-subagent-mobile-header.tsx";
 import type { SubagentStopControl } from "./chat-subagents-presentation.ts";
 
-registerEnglishCatalog(registerChatSessionEnglish);
-
-export type ChatSubagentMobileStop = {
-  /** Stable session/run identity; preparation feedback must not follow a successor. */
-  target: string;
-  label: string;
-  accessibleLabel: string;
-  disabled: boolean;
-  pending: boolean;
-  disabledReason?: string;
-  confirmation: {
-    title: string;
-    message: string;
-    confirmLabel: string;
-    cancelLabel: string;
-    signal?: AbortSignal;
-  };
-  /** Bound to this session/run; the native owner revalidates it after confirmation. */
-  onConfirm: () => void | Promise<void>;
-};
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 export type ChatSubagentMobileItem = {
   key: string;
   title: string;
+  modelLabel?: string;
   status: "running" | "waiting" | "queued" | "finished" | "failed" | "stopped";
   statusLabel: string;
   /** The native elapsed-time element or formatted duration; no presenter timer. */
@@ -57,20 +38,11 @@ export type ChatSubagentsMobileListProps = {
   notice?: JSX.Element;
   empty?: JSX.Element;
   loading: boolean;
+  emptyLoading?: boolean;
   createStop: (key: () => string) => SubagentStopControl;
   /** The navigation owner retains/restores list scroll across child navigation. */
   listRef?: (element: HTMLDivElement, firstButton: () => HTMLButtonElement | undefined) => void;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
-};
-
-type ChatSubagentMobileHeaderProps = {
-  title: string;
-  sessionKey: string;
-  backLabel: string;
-  onBack: () => void;
-  stop?: ChatSubagentMobileStop;
-  /** Preserve any native child-pane actions, such as Details. */
-  actions?: JSX.Element;
 };
 
 const statusIcons: Record<Exclude<ChatSubagentMobileItem["status"], "running">, IconName> = {
@@ -81,58 +53,6 @@ const statusIcons: Record<Exclude<ChatSubagentMobileItem["status"], "running">, 
   stopped: "stop",
 };
 
-function MobileStop(props: { action: ChatSubagentMobileStop; control?: SubagentStopControl }) {
-  const [completion, setCompletion] = createSignal<{ target: string; result: Promise<void> }>();
-  const currentCompletion = () => {
-    const receipt = completion();
-    return receipt?.target === props.action.target ? receipt.result : undefined;
-  };
-  const completed = createMemo(() => currentCompletion()?.then(() => null) ?? null);
-  const pending = () => Boolean(props.control?.stopping()) || props.action.pending;
-  const confirmStop = async () => {
-    const action = props.action;
-    if (action.disabled || pending()) {
-      return;
-    }
-    // Capture the native target-bound callback before the modal can outlive a row update.
-    const onConfirm = props.control?.capture() ?? action.onConfirm;
-    if (await showConfirmDialog({ ...action.confirmation, danger: true })) {
-      await onConfirm();
-    }
-  };
-  return (
-    <>
-      <button
-        class="chat-subagents-mobile__stop"
-        type="button"
-        disabled={props.action.disabled || pending()}
-        aria-busy={pending() ? "true" : "false"}
-        aria-label={pending() ? t("chat.subagentsPanel.stopping") : props.action.accessibleLabel}
-        onClick={() => {
-          const target = props.action.target;
-          const result = confirmStop();
-          setCompletion({ target, result });
-          void result.catch(() => {});
-        }}
-      >
-        <Icon name="stop" />
-        <span>{pending() ? t("chat.subagentsPanel.stopping") : props.action.label}</span>
-      </button>
-      <Loading on={currentCompletion()}>
-        <Errored
-          fallback={(error) => (
-            <span class="chat-subagents-mobile__error" role="alert">
-              {formatUiError(error())}
-            </span>
-          )}
-        >
-          {completed()}
-        </Errored>
-      </Loading>
-    </>
-  );
-}
-
 function MobileRow(props: {
   item: ChatSubagentMobileItem;
   createStop: ChatSubagentsMobileListProps["createStop"];
@@ -140,7 +60,6 @@ function MobileRow(props: {
   registerOpen: (key: string, button: HTMLButtonElement) => () => void;
 }) {
   const control = props.createStop(() => props.item.key);
-  const nameScrollState = useScrollState(true, false);
   const finished = () => ["finished", "failed", "stopped"].includes(props.item.status);
   return (
     <div
@@ -169,13 +88,27 @@ function MobileRow(props: {
           )}
         </span>
         <span class="chat-subagents-mobile__copy">
-          <strong ref={nameScrollState}>{props.item.title}</strong>
-          {!finished() && props.item.elapsed && (
+          <strong>
+            <SubagentListName name={props.item.title} />
+          </strong>
+          {((!finished() && props.item.elapsed) || props.item.modelLabel) && (
             <span class="chat-subagents-mobile__stats">
-              {props.item.status === "running" && (
-                <span>{t("chat.subagentsPanel.workingFor")}</span>
+              {!finished() && props.item.elapsed && (
+                <span>
+                  {props.item.status === "running" &&
+                    !props.item.modelLabel &&
+                    `${t("chat.subagentsPanel.workingFor")} `}
+                  {props.item.elapsed}
+                </span>
               )}
-              {props.item.elapsed}
+              {props.item.modelLabel && (
+                <>
+                  {!finished() && props.item.elapsed && <span aria-hidden="true">·</span>}
+                  <span class="chat-subagents__model" title={props.item.modelLabel}>
+                    {props.item.modelLabel}
+                  </span>
+                </>
+              )}
             </span>
           )}
         </span>
@@ -208,6 +141,7 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
   return (
     <div
       class="chat-subagents-mobile"
+      style={{ padding: props.emptyLoading ? "0" : undefined }}
       ref={[(element) => props.listRef?.(element, firstButton), elementRef(props.onScrollPortRef)]}
       aria-busy={props.loading ? "true" : "false"}
     >
@@ -275,38 +209,6 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
           </div>
         </section>
       </Show>
-    </div>
-  );
-}
-
-function MobileTitle(props: { title: string }) {
-  const titleRef = useScrollState(true, false);
-  return (
-    <span class="chat-subagents-mobile__title" ref={titleRef}>
-      {props.title}
-    </span>
-  );
-}
-
-export function ChatSubagentMobileHeader(props: ChatSubagentMobileHeaderProps) {
-  return (
-    <div class="chat-subagents-mobile__header">
-      <button
-        class="chat-subagents-mobile__back"
-        type="button"
-        aria-label={props.backLabel}
-        onClick={() => props.onBack()}
-      >
-        <Icon name="chevronLeft" />
-      </button>
-      <SubagentDesktopAvatar sessionKey={props.sessionKey} />
-      <Show when={props.title} keyed>
-        {(title) => <MobileTitle title={title} />}
-      </Show>
-      <Show when={props.stop && !props.stop.disabled ? props.stop : undefined}>
-        {(stop) => <MobileStop action={stop()} />}
-      </Show>
-      {props.actions}
     </div>
   );
 }

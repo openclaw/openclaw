@@ -1,41 +1,41 @@
 import type { ProgressCardStep } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { For, Show, createMemo, lazy } from "solid-js";
+import { For, Show, createMemo, lazy, useContext } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
-import { browserTabKey } from "../../../components/browser/browser-target.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
-import { resolveToolCardDisplay, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
+import {
+  readLiveToolStreamOutput,
+  resolveToolCardDisplay,
+  resolveToolCardOutcome,
+  type ToolCardOutput,
+} from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { pathDisplayName } from "../../../lib/path-display.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
+import { projectSource } from "../../../lib/reactive/projection.ts";
+import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
-import { BrowserTabCardHost } from "./browser-tab-card.tsx";
+import { addressedSession } from "../chat-spawned-subagent.ts";
+import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
-import { ChatPermissionCard } from "./chat-permission-card.tsx";
+import { ChatPermissionCard } from "./chat-message-deferred.tsx";
 import { ToolIcon } from "./chat-tool-card-chrome.tsx";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
-import type { BrowserTabPreview } from "./chat-tool-cards.ts";
-import { ExpandedToolCardContent } from "./chat-tool-content.solid.tsx";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
+import { resolveToolOperationLabel, resolveToolRowVerb } from "./chat-tool-row-presentation.ts";
 
-const ToolCardRow = lazy(() => import("./chat-tool-card-row.solid.tsx"), { export: "ToolCardRow" });
+registerEnglishCatalog(registerChatToolLabelsEnglish);
 
-export function BrowserTabPreviews(props: { previews: readonly BrowserTabPreview[] | undefined }) {
-  return (
-    <For each={props.previews} keyed={(item) => browserTabKey(item.preview)}>
-      {(item) => (
-        <BrowserTabCardHost
-          preview={item().preview}
-          revision={item().revision}
-          latest={item().latest}
-        />
-      )}
-    </For>
-  );
-}
+export const ToolCardBody = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
+  export: "ToolCardBody",
+});
 
 function progressReceiptSteps(value: unknown): ProgressCardStep[] {
   if (!Array.isArray(value)) {
@@ -133,10 +133,27 @@ export function ToolApprovalReviews(props: { card: ToolCard }) {
 
 function ToolCardRowPlaceholder(props: ToolCardProps) {
   const display = () => resolveToolDisplayIdentity(unwrapToolCallForDisplay(props.card).name);
+  const input = createMemo(() => {
+    const call = unwrapToolCallForDisplay(props.card);
+    return resolveToolCallInput(call.name, asNullableRecord(call.args));
+  });
+  const outcome = () => resolveToolCardOutcome(props.card, props.options.runActive);
+  const verb = () => resolveToolRowVerb(input(), outcome());
+  const stat = () =>
+    outcome() === "running" && (input().kind === "edit" || input().kind === "write")
+      ? props.card.liveDiffStat
+      : undefined;
   const activityCards = () => props.options.activityCards ?? [props.card];
+  const running = () =>
+    activityCards().some(
+      (item) => resolveToolCardOutcome(item, props.options.runActive) === "running",
+    );
   return (
     <button
-      class="chat-inline-disclosure chat-tool-msg-summary chat-tool-row"
+      class={[
+        "chat-inline-disclosure chat-tool-msg-summary chat-tool-row",
+        { "chat-tool-row--running": running() },
+      ]}
       type="button"
       disabled
       aria-busy="true"
@@ -153,10 +170,29 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
         />
       </span>
       <span class="chat-tool-disclosure__content">
-        <span class="chat-tool-msg-summary__label">{display().label}</span>
+        <Show
+          when={verb() && input().path}
+          fallback={
+            <span class={["chat-tool-msg-summary__label", { "text-shimmer": running() }]}>
+              {resolveToolOperationLabel(
+                props.card,
+                outcome(),
+                addressedSession(
+                  props.card,
+                  props.options.subagents?.subagentSessions,
+                  props.options.subagents?.recordedStopNames,
+                ),
+              )}
+            </span>
+          }
+        >
+          <span class={["chat-tool-row__verb", { "text-shimmer": running() }]}>{verb()}</span>
+          <span class="chat-tool-row__target">{pathDisplayName(input().path!)}</span>
+          <Show when={stat()}>{(value) => <DiffStatChips stat={value()} />}</Show>
+        </Show>
       </span>
       <Show when={!props.options.expanded}>
-        <ToolOutcomeSummary cards={activityCards()} includeCount={Boolean(props.hasChildren)} />
+        <ToolOutcomeSummary card={props.card} />
       </Show>
       <span class="chat-tool-row__chevron" aria-hidden="true">
         <Icon name="chevronRight" />
@@ -165,7 +201,7 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
   );
 }
 
-function ToolCardView(props: ToolCardProps) {
+function ToolCardView(props: ToolCardProps & { output?: ToolCardOutput }) {
   let host: HTMLDivElement | undefined;
   const card = createMemo(() => resolveToolCardDisplay(props.card), { equals: false });
   const permission = () =>
@@ -189,39 +225,25 @@ function ToolCardView(props: ToolCardProps) {
                 identity={[props.options.sessionKey, props.options.messageKey, card().id]}
                 connected={() => Boolean(host?.isConnected)}
                 fallback={() => (
-                  <ToolCardRowPlaceholder
-                    card={card()}
-                    options={props.options}
-                    hasChildren={props.hasChildren}
-                  />
+                  <Show when={!props.options.hideSummary}>
+                    <ToolCardRowPlaceholder
+                      card={card()}
+                      options={props.options}
+                      hasChildren={props.hasChildren}
+                    />
+                  </Show>
                 )}
               >
-                <ToolCardRow
-                  card={card()}
+                <ToolCardBody
+                  card={props.card}
+                  displayCard={card()}
+                  output={props.output}
                   options={props.options}
                   hasChildren={props.hasChildren}
-                />
-              </ChatImportBoundary>
-              <Show when={props.options.expanded}>
-                <Show
-                  when={props.hasChildren}
-                  fallback={
-                    <div class="chat-tool-msg-body">
-                      <ExpandedToolCardContent card={props.card} options={props.options} />
-                    </div>
-                  }
                 >
-                  <div class="chat-tool-children">
-                    {props.children}
-                    <details class="chat-tool-wrapper-details">
-                      <summary>{t("chat.toolCards.toolInput")}</summary>
-                      <div class="chat-tool-msg-body">
-                        <ExpandedToolCardContent card={props.card} options={props.options} />
-                      </div>
-                    </details>
-                  </div>
-                </Show>
-              </Show>
+                  {props.children}
+                </ToolCardBody>
+              </ChatImportBoundary>
               <Show when={props.options.showApprovalReviews !== false}>
                 <ToolApprovalReviews card={card()} />
               </Show>
@@ -249,15 +271,42 @@ function ToolCardView(props: ToolCardProps) {
 }
 
 export function ChatToolCard(props: ToolCardProps) {
+  const presented = useContext(ContentPresentation);
+  const outputProjection = createMemo(() => {
+    const source = props.options.toolMessageSource;
+    const { runId, callId, live, completed } = props.card;
+    if (!source || !runId || !callId || !live || completed) {
+      return undefined;
+    }
+    const invocation = projectSource(
+      { source, runId, callId },
+      {
+        read: (scope) => scope.source.readToolMessage(scope.runId, scope.callId),
+        subscribe: (scope, notify) =>
+          scope.source.subscribeToolMessage(scope.runId, scope.callId, notify),
+        equality: Object.is,
+      },
+    );
+    return createParkedProjection(
+      () => {
+        const message = invocation.read();
+        return message ? readLiveToolStreamOutput(message) : undefined;
+      },
+      () => presented() && (props.options.presented ?? true),
+    );
+  });
+  const output = () => outputProjection()?.();
   return (
     <PluginSurface
       surface="tool-result"
-      props={toolResultSurfaceProps(props.card, props.options)}
+      props={toolResultSurfaceProps(props.card, props.options, output())}
       presented={props.options.presented ?? true}
+      enabled={props.options.mediaReadAllowed !== false}
       renderDefault={() => (
         <openclaw-chat-tool-card style={{ display: "contents" }}>
           <ToolCardView
             card={props.card}
+            output={output()}
             options={props.options}
             hasChildren={props.hasChildren ?? Boolean(props.children)}
           >

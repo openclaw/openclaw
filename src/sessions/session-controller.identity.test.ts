@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   controllerSource as reserve,
@@ -110,7 +109,6 @@ it("treats equal active identities in two stores as busy and mutates only the se
   expect(ownerA).toBeDefined();
   expect(ownerB).toBeDefined();
   expect(ownerA).not.toBe(ownerB);
-  using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => undefined);
   expect(resolveRun("incarnation")).toEqual({ kind: "ambiguous", operations: [ownerA, ownerB] });
   expect(isSessionRunActive("incarnation")).toBe(true);
   for (const lookup of [
@@ -121,13 +119,6 @@ it("treats equal active identities in two stores as busy and mutates only the se
   ]) {
     expect(lookup).toThrow(ReplyRunAlreadyActiveError);
   }
-  const entryIds = [ownerA, ownerB]
-    .map((operation) => entryFor(operation!).id)
-    .toSorted()
-    .join(",");
-  expect(warning).toHaveBeenCalledWith(
-    `ambiguous session controller identity: sessionId=incarnation entryIds=${entryIds}`,
-  );
   let idle = false;
   const idleReceipt = waitForSessionRunIdle(key).then((result) => {
     idle = result;
@@ -156,6 +147,21 @@ it("treats equal active identities in two stores as busy and mutates only the se
   runB.done();
   await runB.run;
   await expect(idleReceipt).resolves.toBe(true);
+});
+
+it("explains an ambiguous session even when the store is known", () => {
+  const storeScope = "/stores/overlap.sqlite";
+  const current = reserve(target(storeScope, key, "current"));
+  const previous = reserve(target(storeScope, key + ":previous", "previous"));
+  try {
+    const overlap = captureTarget({ storeScope, sessionKey: key, aliases: ["previous"] });
+    expect(() => reserve(overlap)).toThrow(
+      "OpenClaw found conflicting session records and couldn’t tell which session to use. Try again in a moment.",
+    );
+  } finally {
+    retireInput(current);
+    retireInput(previous);
+  }
 });
 
 it("aliases of one physical incarnation share the same selector", async () => {

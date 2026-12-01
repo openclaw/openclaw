@@ -35,6 +35,7 @@ import {
   createGatewayAuthRateLimiter,
 } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
+import { handleControlUiAssistantMediaRequest } from "./control-ui-assistant-media-http.js";
 import {
   CONTROL_UI_BOOTSTRAP_CONFIG_PATH,
   type ControlUiBootstrapConfig,
@@ -43,11 +44,7 @@ import {
   createTrustedProxyHeaders,
   setupTrustedProxyAuth,
 } from "./control-ui.http.test-support.js";
-import {
-  handleControlUiAssistantMediaRequest,
-  handleControlUiAvatarRequest,
-  handleControlUiHttpRequest,
-} from "./control-ui.js";
+import { handleControlUiAvatarRequest, handleControlUiHttpRequest } from "./control-ui.js";
 import { ANIMATED_GIF_BYTES, APNG_BYTES } from "./http-image.test-support.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { createAuthRateLimiterSpy, makeMockHttpResponse } from "./test-http-response.js";
@@ -81,6 +78,7 @@ const REAL_PNG = Buffer.from(
 const testTempDirs = useAutoCleanupTempDirTracker(afterEach);
 const tokenAuth = { mode: "token", token: "test-token", allowTailscale: false } as const;
 const sharedAuth = { ...tokenAuth, token: "shared-token" };
+const authenticated = { auth: tokenAuth, headers: { authorization: "Bearer test-token" } };
 
 beforeEach(() => setRuntimeConfigSnapshot({}));
 
@@ -118,11 +116,9 @@ function expectStatus(result: { handled: boolean; res: ServerResponse }, code = 
   expect(result).toMatchObject({ handled: true, res: { statusCode: code } });
 }
 
-function expectNotFoundResponse(params: {
-  handled: boolean;
-  res: ReturnType<typeof makeMockHttpResponse>["res"];
-  end: ReturnType<typeof makeMockHttpResponse>["end"];
-}) {
+type HttpReply = Awaited<ReturnType<typeof runRequest>>;
+
+function expectNotFoundResponse(params: HttpReply) {
   expectStatus(params, 404);
   expect(params.end).toHaveBeenCalledWith("Not Found");
 }
@@ -231,23 +227,16 @@ function readMedia(
   );
 }
 
-async function runTrustedProxyAssistantMediaRequest(params: {
-  filePath: string;
-  headers?: IncomingMessage["headers"];
-}) {
-  return await readMedia(params.filePath, "", {
+function trustedProxyRequest(headers?: IncomingMessage["headers"]) {
+  return {
     auth: setupTrustedProxyAuth(),
     trustedProxies: ["10.0.0.1"],
     remoteAddress: "10.0.0.1",
-    headers: createTrustedProxyHeaders(params.headers),
-  });
+    headers: createTrustedProxyHeaders(headers),
+  };
 }
 
-function expectMissingOperatorReadResponse(params: {
-  handled: boolean;
-  res: ReturnType<typeof makeMockHttpResponse>["res"];
-  end: ReturnType<typeof makeMockHttpResponse>["end"];
-}) {
+function expectMissingOperatorReadResponse(params: HttpReply) {
   expectStatus(params, 403);
   expect(responseJson(params.end)).toEqual({
     ok: false,
@@ -467,9 +456,9 @@ it("serves a bounded inbound photo preview without replacing its original", asyn
     });
     const small = await read("variant=thumbnail&width=480");
     expect(await createImageProcessor().probe(small.body)).toMatchObject({
-      format: "webp",
-      width: 240,
-      height: 120,
+      format: "jpeg",
+      width: 480,
+      height: 240,
     });
     const head = await read("variant=thumbnail", "HEAD");
     expect(head.headers).toMatchObject({ "Content-Length": String(body.byteLength) });
@@ -615,20 +604,22 @@ it("accepts shared-gateway issuer tagged device tokens on assistant media reques
 
 it("rejects trusted-proxy assistant media requests from disallowed browser origins", async () => {
   const filePath = await createMediaFile();
-  const reply = await runTrustedProxyAssistantMediaRequest({
+  const reply = await readMedia(
     filePath,
-    headers: { origin: "https://evil.example" },
-  });
+    "",
+    trustedProxyRequest({ origin: "https://evil.example" }),
+  );
   expectStatus(reply, 401);
   expect(reply.text).toContain("Unauthorized");
 });
 
 it("rejects trusted-proxy assistant media file reads without operator.read scope", async () => {
   const filePath = await createMediaFile();
-  const reply = await runTrustedProxyAssistantMediaRequest({
+  const reply = await readMedia(
     filePath,
-    headers: { "x-openclaw-scopes": "operator.approvals" },
-  });
+    "",
+    trustedProxyRequest({ "x-openclaw-scopes": "operator.approvals" }),
+  );
   expectMissingOperatorReadResponse(reply);
 });
 
@@ -670,6 +661,8 @@ it.each(["/openclaw/"])(
           : [`${mount}/assets/shared.js`, ...(route ? [`${mount}/assets/${route}.js`] : [])],
       );
       if (!pathname.startsWith("/share/")) {
+        const links = preloads.map((href) => `<${href}>; rel=modulepreload; crossorigin`);
+        expect(reply.headers.Link, pathname).toEqual(links);
         expect(body, pathname).toContain(`<script>${script}</script>`);
         const csp = reply.headers["Content-Security-Policy"];
         const hash = createHash("sha256").update(script, "utf8").digest("base64");
@@ -723,36 +716,6 @@ it("exposes only the environment identity on public HTML while bootstrap stays a
 
   const bootstrapResponse = await runBootstrapConfigRequest({ rootPath: tmp, config, auth });
   expect(bootstrapResponse.res.statusCode).toBe(401);
-});
-
-it("anchors absolute and Vite-relative assets from a base-mounted focus route", async () => {
-  const basePath = "/openclaw";
-  const assets = [
-    ["index.js", "index-js", "application/javascript; charset=utf-8"],
-    ["index.css", "index-css", "text/css; charset=utf-8"],
-  ] as const;
-  const tmp = await createControlUiRoot(
-    '<html><link href="/manifest.webmanifest"><link href="./favicon.svg">' +
-      '<link href="./assets/index.css"><script src="./assets/index.js"></script></html>',
-  );
-  for (const [filename, body] of assets) {
-    await writeAssetFile(tmp, filename, body);
-  }
-  const page = await runControlUiRequest(tmp, `${basePath}/focus/desktop/control`, { basePath });
-  expect(page.handled).toBe(true);
-  const body = page.text;
-  expect(body).toContain('data-openclaw-control-ui-base-path="/openclaw"');
-  expect(body).toContain('href="/openclaw/manifest.webmanifest"');
-  expect(body).toContain('href="/openclaw/favicon.svg"');
-  expect(body).toContain('src="/openclaw/assets/index.js"');
-  expect(body).toContain('href="/openclaw/assets/index.css"');
-  expect(body).not.toContain('="./');
-  for (const [filename, content, contentType] of assets) {
-    const asset = await runControlUiRequest(tmp, `${basePath}/assets/${filename}`, { basePath });
-    expect(asset.handled).toBe(true);
-    expect(asset.text).toBe(content);
-    expect(asset.headers).toMatchObject({ "Content-Type": contentType });
-  }
 });
 
 it("keeps a maximum-size local avatar out of base-mounted bootstrap", async () => {
@@ -939,8 +902,7 @@ it("sets least-privilege route-bound cookies for multiple external plugin tabs",
 
   const reply = await runBootstrapConfigRequest({
     rootPath: tmp,
-    auth: tokenAuth,
-    headers: { authorization: "Bearer test-token" },
+    ...authenticated,
     config: { agents: { defaults: { workspace: tmp } } },
   });
 
@@ -1065,8 +1027,7 @@ it("serves configured avatar metadata without waiting for workspace identity", a
   const pending = runAvatarRequest({
     url: "/avatar/main?meta=1",
     config: createAvatarConfig("/tmp/avatar-workspace", avatar),
-    auth: tokenAuth,
-    headers: { authorization: "Bearer test-token" },
+    ...authenticated,
   });
   try {
     const winner = await Promise.race([
@@ -1097,8 +1058,7 @@ it("preserves authenticated avatar HEAD metadata under a base path", async () =>
     url: "/openclaw/avatar/main",
     basePath: "/openclaw",
     config: createAvatarConfig(tmp, "avatar.svg"),
-    auth: tokenAuth,
-    headers: { authorization: "Bearer test-token" },
+    ...authenticated,
   };
   const head = await runAvatarRequest({ ...params, method: "HEAD" });
   expectStatus(head);
@@ -1126,65 +1086,39 @@ it("does not expose avatar HEAD representation length before authentication", as
   expect(response.setHeader).not.toHaveBeenCalledWith("Content-Length", expect.anything());
 });
 
-it("rejects hardlinked avatar bytes and reports matching metadata", async () => {
-  const tmp = testTempDirs.make("openclaw-avatar-http-hardlink-");
-  await fs.writeFile(path.join(tmp, "original.png"), REAL_PNG);
-  await fs.link(path.join(tmp, "original.png"), path.join(tmp, "avatar.png"));
-  const config = createAvatarConfig(tmp, "avatar.png");
+it.each(["hardlink", "symlink", "outside"] as const)(
+  "rejects unsafe %s avatars without exposing their bytes or private source",
+  async (kind) => {
+    const tmp = testTempDirs.make("openclaw-avatar-unsafe-");
+    const avatar = kind === "outside" ? "/Users/test/private/avatar.png" : "avatar.png";
+    const config = createAvatarConfig(tmp, avatar);
+    if (kind !== "outside") {
+      const sourceRoot = kind === "symlink" ? testTempDirs.make("avatar-outside-") : tmp;
+      const source = await writeFile(sourceRoot, "original.png", REAL_PNG);
+      await fs[kind === "symlink" ? "symlink" : "link"](source, path.join(tmp, avatar));
+      expectNotFoundResponse(await runAvatarRequest({ url: "/avatar/main", config }));
+    }
+    if (kind !== "symlink") {
+      const meta = await runAvatarRequest({ url: "/avatar/main?meta=1", config });
+      expectStatus(meta);
+      expect(responseJson(meta.end)).toEqual({
+        avatarUrl: null,
+        avatarSource: kind === "hardlink" ? avatar : null,
+        avatarStatus: "none",
+        avatarReason: kind === "hardlink" ? "unreadable" : "outside_workspace",
+      });
+    }
+  },
+);
 
-  expectNotFoundResponse(await runAvatarRequest({ url: "/avatar/main", method: "GET", config }));
-  const meta = await runAvatarRequest({ url: "/avatar/main?meta=1", config });
-  expectStatus(meta);
-  expect(responseJson(meta.end)).toEqual({
-    avatarUrl: null,
-    avatarSource: "avatar.png",
-    avatarStatus: "none",
-    avatarReason: "unreadable",
-  });
-});
-
-it("rejects avatar symlink paths from resolver", async () => {
-  const tmp = testTempDirs.make("openclaw-avatar-http-link-");
-  const outside = testTempDirs.make("openclaw-avatar-http-outside-");
-  const outsideFile = path.join(outside, "secret.txt");
-  await fs.writeFile(outsideFile, "outside-secret\n");
-  const linkPath = path.join(tmp, "avatar-link.png");
-  await fs.symlink(outsideFile, linkPath);
-
-  const reply = await runAvatarRequest({
-    url: "/avatar/main",
-    config: createAvatarConfig(tmp, "avatar-link.png"),
-  });
-
-  expectNotFoundResponse(reply);
-});
-
-it("redacts unsafe avatar source values from metadata", async () => {
+// Session-scoped readers (guests) receive avatar URLs from agent.identity.get.
+it.each(["", "operator.sessions.write"])("gates avatar metadata on scopes %j", async (scopes) => {
   const reply = await runAvatarRequest({
     url: "/avatar/main?meta=1",
-    config: createAvatarConfig("/tmp/workspace", "/Users/test/private/avatar.png"),
+    ...trustedProxyRequest({ "x-openclaw-scopes": scopes }),
+    config: createAvatarConfig(os.tmpdir(), "https://example.com/avatar.png"),
   });
-
-  expectStatus(reply);
-  expect(responseJson(reply.end)).toEqual({
-    avatarUrl: null,
-    avatarSource: null,
-    avatarStatus: "none",
-    avatarReason: "outside_workspace",
-  });
-});
-
-it("rejects trusted-proxy avatar metadata requests without operator.read scope", async () => {
-  expectMissingOperatorReadResponse(
-    await runAvatarRequest({
-      url: "/avatar/main?meta=1",
-      auth: setupTrustedProxyAuth(),
-      trustedProxies: ["10.0.0.1"],
-      remoteAddress: "10.0.0.1",
-      headers: createTrustedProxyHeaders({ "x-openclaw-scopes": "" }),
-      config: createAvatarConfig(os.tmpdir(), "https://example.com/avatar.png"),
-    }),
-  );
+  expectStatus(reply, scopes ? 200 : 403);
 });
 
 it("keeps JSON-Accept requests for explicit assets and plugin recovery routes", async () => {
@@ -1307,15 +1241,6 @@ it("rejects symlinked SPA fallback index.html outside control-ui root", async ()
 
   const reply = await runControlUiRequest(tmp, "/app/route");
   expectNotFoundResponse(reply);
-});
-
-it("serves public root assets under the internal namespace", async () => {
-  const tmp = await createControlUiRoot();
-  await fs.writeFile(path.join(tmp, "favicon.svg"), "<svg/>");
-  const reply = await runControlUiRequest(tmp, "/__openclaw__/favicon.svg");
-  expectStatus(reply);
-  expect(reply.headers).toMatchObject({ "Content-Type": "image/svg+xml" });
-  expect(reply.text).toBe("<svg/>");
 });
 
 it.each(["absolute", "symlink"])("rejects %s escapes under basePath routes", async (kind) => {

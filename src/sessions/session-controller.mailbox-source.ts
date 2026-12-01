@@ -1,8 +1,10 @@
+import type { FollowupQueueDisposition } from "../auto-reply/get-reply-options.types.js";
 /** Exact input identity and custody; scheduling remains with the mailbox selector. */
 import type { FollowupRun, QueueSettings } from "../auto-reply/reply/queue/types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
+import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -18,6 +20,7 @@ import {
   isReplyOperationAbortable,
   sessionControllers,
 } from "./session-controller.state.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export function bindSessionControllerSource(
   input: SessionControllerInput,
@@ -31,10 +34,11 @@ export function bindSessionControllerSource(
   ) {
     throw new Error("Source binding no longer current");
   }
-  input.sourceAdapter?.authority?.assertCurrent();
+  input.sourceAdapter?.authority?.assertCurrent?.();
   input.sourceAdapter?.signal?.throwIfAborted();
   input.source = source;
   source.controllerInput = input;
+  notifyGatewayWorkMetricsChanged();
 }
 
 export function isSessionControllerSourceQueued(input: SessionControllerInput): boolean {
@@ -56,11 +60,13 @@ export function settleSessionControllerSourceInjectionOrder(
 /** Retains an early source through the exact native outcome, not just its ACK. */
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
-  options: { keepOrderOnDecline?: boolean } = {},
+  options: { keepOrderOnDecline?: boolean; retryWithdrawnSteer?: boolean } = {},
 ): SessionControllerSourceInjection {
   if (
+    input.source?.operatorAuthority?.participationCeiling !== undefined ||
     (input.phase !== "preparing" && input.phase !== "waiting") ||
-    input.injectionAttempted ||
+    (input.injectionAttempted &&
+      !(options.retryWithdrawnSteer && input.steerNow && input.custody.enqueued)) ||
     input.injection ||
     input.claim ||
     input.withdrawalHolds ||
@@ -109,27 +115,32 @@ export function beginSessionControllerSourceInjection(
       return;
     }
     finished = true;
-    const mustConsume = consumed || pending.accepted === true;
+    if (!consumed && (input.retirementRequested || input.abortSignal.aborted)) {
+      diagnosticLogger.warn(
+        "steering followup unavailable: source cancelled or retired",
+        diagnosticIdentity,
+      );
+    }
     logSessionControllerPhase({
       ...diagnosticIdentity,
       phase: "injection-outcome",
       status: "settled",
-      reason: mustConsume ? "consumed" : "declined",
+      reason: consumed ? "consumed" : "declined",
     });
     input.injection = undefined;
     input.phase = phase;
-    pending.settle(mustConsume);
+    pending.settle(consumed);
     if (
-      mustConsume ||
+      consumed ||
       !options.keepOrderOnDecline ||
       input.retirementRequested ||
       input.abortSignal.aborted
     ) {
-      settleSessionControllerSourceInjectionOrder(input, mustConsume);
+      settleSessionControllerSourceInjectionOrder(input, consumed);
     } else {
       input.injectionAttempted = undefined;
     }
-    if (mustConsume || input.retirementRequested || input.abortSignal.aborted) {
+    if (consumed || input.retirementRequested || input.abortSignal.aborted) {
       retireSessionControllerInput(input);
     } else {
       input.mailbox.wake();
@@ -164,7 +175,7 @@ export function beginSessionControllerSourceInjection(
           }
           return false;
         }
-        input.sourceAdapter?.authority?.assertCurrent();
+        input.sourceAdapter?.authority?.assertCurrent?.();
         input.abortSignal.throwIfAborted();
         started = true;
         pending.admitted = true;
@@ -175,10 +186,6 @@ export function beginSessionControllerSourceInjection(
         });
         return true;
       } catch (error) {
-        // A failed live-authority assertion cannot return a queued-ready source
-        // to selection. Retire before releasing the injection receipt: finish
-        // can synchronously wake the mailbox and enter a backend.
-        retireSessionControllerInput(input);
         finish(false);
         if (input.abortSignal.aborted) {
           return false;
@@ -186,18 +193,22 @@ export function beginSessionControllerSourceInjection(
         throw error;
       }
     },
-    accepted(accepted) {
+    accepted(accepted, steerNow) {
       if (!started || finished || input.injection !== pending) {
         return;
       }
-      // A later rejection cannot undo observed ownership. False alone does not
-      // prove safe replay: an indeterminate final outcome still consumes input.
-      pending.accepted = pending.accepted === true || accepted;
       if (accepted) {
-        // The native owner now holds this input ahead of any later steer and it can
-        // never be replayed, so successors need not wait for its transcript commit.
+        // Native acceptance releases successors; final settlement alone decides replay custody.
         // Native commits can depend on later input, e.g. an answer to a pending question.
         settleSessionControllerSourceInjectionOrder(input, true);
+        input.steerNow = steerNow ?? input.steerNow;
+        // Accepted input changes the chat's pending rows without a transcript append.
+        emitSessionLifecycleEvent({
+          sessionKey: input.mailbox.key,
+          agentId: input.mailbox.owner.target?.agentId,
+          reason: "agent.input.steering",
+          scope: "runtime",
+        });
       }
     },
     finish,
@@ -212,7 +223,7 @@ export function retireSessionControllerSourceCancellation(input: SessionControll
 /** Resolve inline/reset policy on the original input before publishing runnable work. */
 export function updateSessionControllerSourcePolicy(
   input: SessionControllerInput,
-  policy: QueueSettings,
+  requestedPolicy: QueueSettings,
 ): void {
   const assertConfigurable = () => {
     if (
@@ -226,8 +237,11 @@ export function updateSessionControllerSourcePolicy(
     input.abortSignal.throwIfAborted();
   };
   assertConfigurable();
-  input.sourceAdapter?.authority?.assertCurrent();
+  input.sourceAdapter?.authority?.assertCurrent?.();
   assertConfigurable();
+  const policy = input.source?.operatorAuthority?.participationCeiling
+    ? { ...requestedPolicy, mode: "followup" as const }
+    : requestedPolicy;
   const wasInterrupt = input.policy.mode === "interrupt";
   input.policy = Object.freeze({ ...policy });
   if (policy.mode === "interrupt" && !wasInterrupt && !input.claim) {
@@ -268,6 +282,7 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
     return;
   }
   input.retirementRequested = true;
+  input.steerNow = undefined;
   if (
     input.cancelling ||
     input.withdrawalHolds ||
@@ -529,6 +544,7 @@ export function holdSessionControllerSourceWithdrawal(
 function notifySessionControllerSourceAbandonment(
   run: Pick<FollowupRun, "turnAdoptionLifecycle">,
   state: SessionControllerSourceCustody,
+  dropReason?: FollowupQueueDisposition,
 ): void | Promise<void> {
   const prior = state.abandonment;
   if (prior) {
@@ -540,7 +556,10 @@ function notifySessionControllerSourceAbandonment(
   const notification: NonNullable<SessionControllerSourceCustody["abandonment"]> = {};
   state.abandonment = notification;
   try {
-    const completion = run.turnAdoptionLifecycle?.onAbandoned?.();
+    const completion =
+      dropReason && run.turnAdoptionLifecycle?.onDropped
+        ? run.turnAdoptionLifecycle.onDropped(dropReason)
+        : run.turnAdoptionLifecycle?.onAbandoned?.();
     if (completion) {
       notification.completion = Promise.resolve(completion);
       void notification.completion.catch(() => {});
@@ -556,7 +575,7 @@ function notifySessionControllerSourceAbandonment(
 export function completeSessionControllerSourceLifecycle(
   run: Pick<FollowupRun, "turnAdoptionLifecycle" | "controllerInput" | "controllerClaim">,
   state: SessionControllerSourceCustody,
-  disposition?: "consumed",
+  disposition?: "consumed" | { kind: "dropped"; reason: FollowupQueueDisposition },
 ): void {
   if (state.completed) {
     return;
@@ -581,7 +600,11 @@ export function completeSessionControllerSourceLifecycle(
     try {
       abandonment =
         disposition !== "consumed" && !state.adopted
-          ? notifySessionControllerSourceAbandonment(run, state)
+          ? notifySessionControllerSourceAbandonment(
+              run,
+              state,
+              typeof disposition === "object" ? disposition.reason : undefined,
+            )
           : undefined;
     } catch (error) {
       return afterFailure(error);
@@ -599,6 +622,8 @@ export function completeSessionControllerSourceLifecycle(
       state.failure = error;
     }
     state.releaseAuthority = undefined;
+    state.releaseCallbacks?.();
+    state.releaseCallbacks = undefined;
     state.settling = undefined;
     const input = run.controllerInput;
     if (!run.controllerClaim && input && (!synchronous || !input.retirementRequested)) {

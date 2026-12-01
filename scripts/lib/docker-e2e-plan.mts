@@ -527,11 +527,7 @@ function expandUpgradeSurvivorBaselineLanes(
   const scenarioCells = (selectedScenarios: Array<string | undefined>) => [
     ...matrixBaselines.flatMap((baselineSpec) =>
       selectedScenarios
-        .filter(
-          (scenario) =>
-            !isPackageRecoveryScenario(scenario) &&
-            supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec),
-        )
+        .filter((scenario) => !isPackageRecoveryScenario(scenario))
         .map((scenario) => ({ baselineSpec, scenario })),
     ),
     ...selectedScenarios
@@ -541,9 +537,15 @@ function expandUpgradeSurvivorBaselineLanes(
       ),
   ];
   const omittedLaneNames = survivorLanes.flatMap((poolLane) =>
-    scenarioCells(unsupportedScenarios).map(({ baselineSpec, scenario }) =>
-      expandedUpgradeSurvivorLaneName(poolLane.name, baselineSpec, scenario),
-    ),
+    scenarioCells(requestedScenarios)
+      .filter(
+        ({ baselineSpec, scenario }) =>
+          (scenario !== undefined && !supportedScenarioSet.has(scenario)) ||
+          !supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec),
+      )
+      .map(({ baselineSpec, scenario }) =>
+        expandedUpgradeSurvivorLaneName(poolLane.name, baselineSpec, scenario),
+      ),
   );
   if (supportedScenarios.length === 0 && unsupportedScenarios.length > 0) {
     return {
@@ -563,7 +565,9 @@ function expandUpgradeSurvivorBaselineLanes(
         return [poolLane];
       }
       const matrixScenarios = scenarios.length > 0 ? scenarios : [undefined];
-      const cells = scenarioCells(matrixScenarios);
+      const cells = scenarioCells(matrixScenarios).filter(({ baselineSpec, scenario }) =>
+        supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec),
+      );
       return cells.map(({ baselineSpec, scenario }) => {
         const name = expandedUpgradeSurvivorLaneName(poolLane.name, baselineSpec, scenario);
         const suffix = name.slice(poolLane.name.length + 1);
@@ -571,6 +575,7 @@ function expandUpgradeSurvivorBaselineLanes(
           `OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR="$PWD/.artifacts/upgrade-survivor/${name}"`,
           baselineSpec ? `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC=${shellQuote(baselineSpec)}` : "",
           scenario ? `OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=${shellQuote(scenario)}` : "",
+          scenario === "git-release" ? "OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE=first-hop" : "",
         ]
           .filter(Boolean)
           .join(" ");
@@ -765,6 +770,7 @@ export function requiredPrepublishPluginPackagesForLanes(
       !scenario ||
       isPackageRecoveryScenario(scenario) ||
       scenario === "abandoned-update" ||
+      scenario === "release-update" ||
       scenario === "backup-schedule" ||
       scenario === "custom-plugin-siblings" ||
       scenario === "projects-doctor" ||
@@ -1024,7 +1030,9 @@ export function resolveDockerE2ePlan(options: DockerE2ePlanOptions) {
     });
   }
   if (omittedUnsupportedLaneNames.size > 0 && !options.allowFrozenTargetScenarioOmissions) {
-    throw new Error("unsupported frozen target lanes require authorized scenario omissions");
+    throw new Error(
+      `unsupported frozen target lanes require authorized scenario omissions: ${[...omittedUnsupportedLaneNames].join(", ")}; narrow the request or set allow_frozen_target_scenario_omissions=true`,
+    );
   }
   const configuredTailLanes =
     selectedLanes || releaseLanes || options.liveMode === "only"

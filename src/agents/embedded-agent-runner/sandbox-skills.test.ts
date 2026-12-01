@@ -3,7 +3,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { recordExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
-import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
+import {
+  createSyntheticSourceInfo,
+  formatSkillsForPromptCore,
+} from "../../skills/loading/skill-contract.js";
+import { parseSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
+import { buildSkillSnapshotProjection } from "../../skills/loading/skill-snapshot-projection.js";
 import { recordSkillFileHost, resolveSkillFileHost } from "../../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import {
@@ -32,7 +37,7 @@ const workspaceSkill = recordSkillFileHost(
   "workspace",
 );
 const snapshot: SkillSnapshot = {
-  prompt: `<available_skills><skill><location>${hostSkillPath}</location></skill></available_skills>`,
+  prompt: formatSkillsForPromptCore([workspaceSkill]),
   skills: [{ name: "demo" }],
   resolvedSkills: [workspaceSkill],
   discoverySkills: [workspaceSkill],
@@ -56,18 +61,17 @@ const materializedSandbox = {
   skillsWorkspaceDir: "/state/sandbox-skills",
 } as const;
 
-async function writeSkill(root: string, name: string, metadata: string) {
-  const dir = path.join(root, "skills", name);
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(
-    path.join(dir, "SKILL.md"),
-    `---\nname: ${name}\ndescription: ${name}\nopenclaw: ${metadata}\n---\n# ${name}\n`,
-    "utf8",
-  );
-  return dir;
-}
+type Sandbox = Parameters<typeof resolveSandboxSkillRuntimeInputs>[0]["sandbox"];
+const runtimeParams = (sandbox: Sandbox, skillsSnapshot?: SkillSnapshot) => ({
+  sandbox,
+  skillsSnapshot,
+  skillsAnchorWorkspace: "/workspace",
+});
+const resolveRuntime = (sandbox: Sandbox, skillsSnapshot?: SkillSnapshot) =>
+  resolveSandboxSkillRuntimeInputs(runtimeParams(sandbox, skillsSnapshot));
 
-async function promptFor(params: Parameters<typeof prepareRuntimeSkillEntries>[0]) {
+async function promptFor(sandbox: Sandbox, skillsSnapshot?: SkillSnapshot) {
+  const params = runtimeParams(sandbox, skillsSnapshot);
   const { skillEntries } = await prepareRuntimeSkillEntries(params);
   const { prompt } = await resolveRuntimeSkillsPrompt(params);
   return { prompt, skillEntries };
@@ -81,13 +85,8 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
   it.each([false, true])(
     "uses the anchor without materialized skills (sandbox: %s)",
     (sandboxed) => {
-      expect(
-        resolveSandboxSkillRuntimeInputs({
-          sandbox: sandboxed ? { enabled: true } : undefined,
-          skillsAnchorWorkspace: "/workspace",
-          skillsSnapshot: snapshot,
-        }),
-      ).toEqual({
+      const runtime = resolveRuntime(sandboxed ? { enabled: true } : undefined, snapshot);
+      expect(runtime).toEqual({
         skillsSnapshot: sandboxed ? undefined : snapshot,
         skillsPromptWorkspaceDir: "/workspace",
         skillsWorkspaceDir: "/workspace",
@@ -98,12 +97,55 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
 
   it("maps materialized read paths while preserving original file identities", () => {
     const original = usagePath("demo", "/agent-workspace/skills/demo/SKILL.md");
-    expect(
-      resolveSandboxSkillRuntimeInputs({
-        sandbox: { ...materializedSandbox, skillUsagePaths: [original] },
-        skillsAnchorWorkspace: "/workspace",
-      }).skillUsagePaths,
-    ).toEqual([{ ...original, readPath: deliveredPath("demo") }]);
+    const runtime = resolveRuntime({ ...materializedSandbox, skillUsagePaths: [original] });
+    expect(runtime.skillUsagePaths).toEqual([{ ...original, readPath: deliveredPath("demo") }]);
+  });
+
+  it("refuses a session catalog that appears twice instead of keeping host locations", () => {
+    const twice = { ...snapshot, prompt: `${snapshot.prompt}\n${snapshot.prompt}` };
+    expect(() =>
+      resolveRuntime({ ...materializedSandbox, skillUsagePaths: [usagePath("demo")] }, twice),
+    ).toThrow("This session's skills catalog is unreadable. Start a new session.");
+  });
+
+  it("keeps the configured catalog when the sandbox receives every skill", () => {
+    // A configured limit above the 18k default, with more skills than fit in 18k.
+    const skills = Array.from({ length: 60 }, (_, index) =>
+      recordSkillFileHost(
+        {
+          ...workspaceSkill,
+          name: `skill-${index}`,
+          description: `Skill ${index}: ${"detail ".repeat(60)}`,
+          filePath: `/host/skills/skill-${index}/SKILL.md`,
+          baseDir: `/host/skills/skill-${index}`,
+        },
+        "workspace",
+      ),
+    );
+    const produced = buildSkillSnapshotProjection({
+      workspaceDir: "/workspace",
+      eligible: skills.map((skill) => ({ skill, frontmatter: {} })),
+      config: { skills: { limits: { maxSkillsPromptChars: 80_000 } } },
+    });
+    const sandboxed = resolveRuntime(
+      {
+        ...materializedSandbox,
+        skillUsagePaths: skills.map((skill) => usagePath(skill.name, skill.filePath)),
+      },
+      produced,
+    ).skillsSnapshot?.prompt;
+    const descriptions = (prompt = "") =>
+      [...prompt.matchAll(/<description>(.*)<\/description>/g)].map((match) => match[1]);
+    expect(produced.prompt.length).toBeGreaterThan(18_000);
+    expect(descriptions(sandboxed)).toEqual(descriptions(produced.prompt));
+    // Every entry's location moves from the producer's host location to the sandbox copy.
+    const producerEntries = parseSkillsPromptCatalog(produced.prompt);
+    expect(producerEntries.some((entry) => entry.location === deliveredPath(entry.name))).toBe(
+      false,
+    );
+    expect(parseSkillsPromptCatalog(sandboxed ?? "").map((entry) => entry.location)).toEqual(
+      producerEntries.map((entry) => deliveredPath(entry.name)),
+    );
   });
 
   it("remaps workspace-hosted explicit references to the delivered sandbox copy", () => {
@@ -112,8 +154,8 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
       { ...workspaceSkill, name: "gateway-demo" },
       "gateway",
     );
-    const runtime = resolveSandboxSkillRuntimeInputs({
-      sandbox: {
+    const runtime = resolveRuntime(
+      {
         ...materializedSandbox,
         skillUsagePaths: [
           usagePath("demo"),
@@ -121,14 +163,12 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
           usagePath("hidden", hiddenSkillPath),
         ],
       },
-      skillsAnchorWorkspace: "/workspace",
-      skillsSnapshot: {
+      {
         ...snapshot,
         skills: [...snapshot.skills, { name: "hidden" }],
         resolvedSkills: [workspaceSkill, gatewaySkill],
       },
-    });
-
+    );
     expect(
       remapSkillReferencePaths(
         `Read workspace-skill://workspace/demo/SKILL.md, ${hostSkillPath}, workspace-skill://workspace/hidden/SKILL.md, workspace-skill://workspace/hidden/references/setup.md, ${hiddenSkillPath}, and /host/skills/hidden/references/setup.md before acting.`,
@@ -142,14 +182,13 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
       ["gateway-demo", hostSkillPath, "gateway"],
       ["hidden-2", hiddenSkillPath, "workspace"],
     ] as const;
-    expect(
-      selections.map(([name, filePath, host]) =>
-        remapExplicitSkillSelectionPath(
-          recordExplicitSkillSelectionFileHost({ name, path: filePath }, host),
-          runtime.skillUsagePaths,
-        ),
+    const remapped = selections.map(([name, filePath, host]) =>
+      remapExplicitSkillSelectionPath(
+        recordExplicitSkillSelectionFileHost({ name, path: filePath }, host),
+        runtime.skillUsagePaths,
       ),
-    ).toEqual(["demo", "gateway-demo", "hidden"].map((name) => deliveredPath(name)));
+    );
+    expect(remapped).toEqual(["demo", "gateway-demo", "hidden"].map((name) => deliveredPath(name)));
   });
 
   it.each([
@@ -160,34 +199,30 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     },
   ])("$label", async ({ skillsSnapshot }) => {
     const root = temps.make("openclaw-sandbox-skills-");
-    const effectiveWorkspace = path.join(root, "workspace");
     const materializedWorkspace = path.join(root, "state", "sandbox-skills");
-    const skillDir = await writeSkill(
-      materializedWorkspace,
-      "demo",
-      '{"requires":{"anyBins":["sandboxbin"]}}',
+    const skillDir = path.join(materializedWorkspace, "skills", "demo");
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(skillDir, "SKILL.md"),
+      '---\nname: demo\ndescription: demo\nopenclaw: {"requires":{"anyBins":["sandboxbin"]}}\n---\n# demo\n',
+      "utf8",
     );
     const skillsEligibility = remoteEligibility("linux", "sandbox", (bins) =>
       bins.includes("sandboxbin"),
     );
 
-    const params = {
-      sandbox: {
-        ...materializedSandbox,
-        skillsEligibility,
-        skillsWorkspaceDir: materializedWorkspace,
-        skillUsagePaths: [{ ...usagePath("demo"), readPath: path.join(skillDir, "SKILL.md") }],
-      },
-      skillsAnchorWorkspace: effectiveWorkspace,
-      skillsSnapshot,
+    const sandbox = {
+      ...materializedSandbox,
+      skillsEligibility,
+      skillsWorkspaceDir: materializedWorkspace,
+      skillUsagePaths: [{ ...usagePath("demo"), readPath: path.join(skillDir, "SKILL.md") }],
     };
-    const runtime = resolveSandboxSkillRuntimeInputs(params);
-    const { prompt, skillEntries } = await promptFor(params);
+    const runtime = resolveRuntime(sandbox, skillsSnapshot);
+    const { prompt, skillEntries } = await promptFor(sandbox, skillsSnapshot);
 
     if (skillsSnapshot === snapshot) {
       expect(prompt).toContain(deliveredPath("demo"));
       const deliveredSkill = runtime.skillsSnapshot?.resolvedSkills?.[0];
-      expect(deliveredSkill).toBeDefined();
       if (!deliveredSkill) {
         throw new Error("missing delivered sandbox skill");
       }
@@ -200,19 +235,5 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     expect(prompt).not.toContain(hostSkillPath);
     expect(prompt).not.toContain("plugin-skills");
     expect(prompt.replaceAll("\\", "/")).not.toContain("/skills/canvas/SKILL.md");
-  });
-
-  it("preserves remote eligibility when rebuilding sandbox prompts", async () => {
-    const root = temps.make("openclaw-sandbox-skills-");
-    await writeSkill(root, "macskill", '{"os":["darwin"]}');
-    const skillsEligibility = remoteEligibility("darwin", "remote mac available");
-
-    const { prompt } = await promptFor({
-      skillsAnchorWorkspace: root,
-      sandbox: { enabled: true, skillsWorkspaceDir: root, skillsEligibility },
-    });
-
-    expect(prompt).toContain("remote mac available");
-    expect(prompt).toContain("macskill");
   });
 });

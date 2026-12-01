@@ -8,7 +8,6 @@ import {
 } from "../agents/run-termination.js";
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type * as replyRunSettle from "../auto-reply/reply/reply-run-finalization-lease.js";
-import { createAbortError } from "../infra/abort-signal.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { markDiagnosticRunProgress } from "../logging/diagnostic-run-activity.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
@@ -62,6 +61,7 @@ import {
 import { backendReadyByOperation } from "./session-controller.storage.js";
 import { createTerminalProducerFenceRegistry } from "./session-controller.terminal-producer-fences.js";
 import { createReplyOperationToolAuthority } from "./session-controller.tool-authority.js";
+import { logReplyWatchdog } from "./session-controller.watchdog-step.js";
 import {
   createSessionControllerWatchdog,
   type SessionWatchdogWait,
@@ -87,6 +87,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   let terminalRecovery = false;
   let acceptedSteeredInboundAudio = false;
   let sourceReplyDelivered = false;
+  const sourceReplyListeners = new Set<() => void>();
   // A recorded yield ends the turn's work before settlement records it as the result.
   const ended = () => state.result !== null || state.phase === "yielded";
   const settledResult = (): ReplyOperationResult =>
@@ -287,9 +288,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   };
 
   const abortInternally = (reason?: unknown) => {
-    if (!controller.signal.aborted) {
-      controller.abort(reason);
-    }
+    controller.abort(reason);
   };
 
   const watchdog = createSessionControllerWatchdog({
@@ -298,12 +297,10 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     isCurrent: () => installed && !ownerSettled,
     readPhase: () =>
       ownerSettled ? "settled" : ended() ? "terminal" : state.abortFrozen ? "finishing" : "active",
+    readBackend: () => getAttachedBackend(operation),
     requestStop: (effect) => expireOwner(effect, false),
     expireCleanup: (effect) => expireOwner(effect, true),
-    onWarning: (decision) =>
-      diag.warn(
-        `reply watchdog: sessionKey=${currentSessionKey} action=${decision.action} reason=${decision.reason}`,
-      ),
+    onRecovery: (decision) => logReplyWatchdog(operation, decision),
   });
 
   const abortOperation = (
@@ -470,7 +467,14 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       sourceReplyDelivered = false;
     },
     markSourceReplyDelivered() {
-      sourceReplyDelivered = true;
+      if (!sourceReplyDelivered) {
+        sourceReplyDelivered = true;
+        sourceReplyListeners.forEach((listener) => listener());
+      }
+    },
+    onSourceReplyDelivered(listener) {
+      sourceReplyListeners.add(listener);
+      return () => sourceReplyListeners.delete(listener);
     },
     bindToolAuthoritySnapshot: toolAuthority.bindToolAuthoritySnapshot,
     bindToolAuthoritySnapshotAsync: toolAuthority.bindToolAuthoritySnapshotAsync,
@@ -527,7 +531,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       ) {
         return;
       }
-      const previousOwner = owner;
+      const previousOwner = { owner, sessionKey: currentSessionKey };
       const capturedTarget = mailboxClaim?.mailbox.owner.target ?? owner.target;
       const target = capturedTarget
         ? captureSessionTarget({
@@ -543,7 +547,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         mailboxClaim?.mailbox.owner ?? getSessionControllerEntry(update.sessionKey, target);
       backendReady.resolve();
       backendReady = createDeferredCore();
-      backendReadyByOperation.set(operation, backendReady.promise);
+      backendReadyByOperation.set(operation, backendReady);
       currentSessionKey = update.sessionKey;
       owner = nextOwner;
       adoptReplyOperationController(operation, previousOwner, owner, target, mailboxClaim);
@@ -584,7 +588,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         backendReady.resolve();
         if (!ended() && !state.abortFrozen && !state.cleared) {
           backendReady = createDeferredCore();
-          backendReadyByOperation.set(operation, backendReady.promise);
+          backendReadyByOperation.set(operation, backendReady);
         }
         attachment.backend = undefined;
         if (!("handle" in attachment) && attachment.projectSessionActive === undefined) {
@@ -633,22 +637,20 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       }
     },
     abort: (reason) => abortIfAbortable(() => reason ?? createAgentRunDirectAbortError()),
-    abortByUser: () => abortIfAbortable(createAgentRunDirectAbortError),
+    abortByUser: () => abortIfAbortable(() => createAgentRunDirectAbortError(true)),
     abortForRestart: () => abortIfAbortable(createAgentRunRestartAbortError),
     abortForStall() {
       if (!isReplyOperationAbortable(operation)) {
         return false;
       }
       const backend = getAttachedBackend(operation);
-      staleExpiryReason ??= "no_activity";
+      // Read before aborting: the abort closes the retry wait that explains the stop.
+      const stop = watchdog.describeStop();
+      staleExpiryReason ??= stop.staleReason;
       apply({ type: "freeze" });
       setResult({ kind: "failed", code: "run_stalled" });
       detachUpstreamAbort();
-      abortInternally(
-        Object.assign(createAbortError("Reply operation stalled"), {
-          code: "OPENCLAW_SESSION_WATCHDOG",
-        }),
-      );
+      abortInternally(stop.error);
       try {
         backend?.cancel("superseded");
       } finally {
@@ -699,7 +701,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     }
   });
 
-  backendReadyByOperation.set(operation, backendReady.promise);
+  backendReadyByOperation.set(operation, backendReady);
   installReplyOperationAdmission(operation, admitted, params.mailboxClaim);
   installed = true;
   watchdog.start();

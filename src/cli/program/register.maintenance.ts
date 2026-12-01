@@ -7,7 +7,7 @@ import { listExplicitOptionFlagsExcept } from "../command-options.js";
 import { isDoctorMachineOutput } from "../doctor-output-mode.js";
 import { formatCliJsonFailure } from "../failure-output.js";
 import { formatDocsHelp } from "../help-format.js";
-import { exitCliAfterOutput } from "../one-shot-exit.js";
+import { exitCliAfterOutput, requestOneShotSettledExitWatchdog } from "../one-shot-exit.js";
 import { hasCliProcessScope } from "../runtime-cleanup-scope.js";
 import { installCliDoctorSignalExitHandlers } from "../signal-exit-barrier.js";
 import type { ProgramContext } from "./context.js";
@@ -42,7 +42,7 @@ export function registerMaintenanceCommands(
     .addHelpText("after", () => formatDocsHelp("/cli/doctor"))
     .option("--no-workspace-suggestions", "Disable workspace memory system suggestions", true)
     .option("--yes", "Accept defaults without prompting", false)
-    .option("--repair", "Apply recommended repairs without prompting", false)
+    .option("--repair", "Apply recommended repairs", false)
     .option("--fix", "Apply recommended repairs (alias for --repair)", false)
     .option(
       "--force",
@@ -51,8 +51,8 @@ export function registerMaintenanceCommands(
     )
     .option("--non-interactive", "Run without prompts (safe migrations only)", false)
     .option(
-      "--client-credentials",
-      "Prepare only local client credentials (requires --repair --non-interactive)",
+      "--client-credentials [source]",
+      "Prepare local client credentials and runtime intent (requires --repair --non-interactive)",
       false,
     )
     .option("--generate-gateway-token", "Generate and configure a gateway token", false)
@@ -60,6 +60,12 @@ export function registerMaintenanceCommands(
       "--allow-exec",
       "Allow doctor to execute exec SecretRefs while verifying configured secrets",
       false,
+    )
+    .option(
+      "--replace-model <json>",
+      "With --fix: explicitly replace model refs using {from,to,accessProgram} (repeatable)",
+      collectOption,
+      [],
     )
     .option("--deep", "Scan system services for extra gateway installs", false)
     .option("--full-integrity-check", "Run full database integrity checks during migrations", false)
@@ -102,6 +108,7 @@ export function registerMaintenanceCommands(
     .action(async (opts, command) => {
       if (hasCliProcessScope()) {
         installCliDoctorSignalExitHandlers();
+        requestOneShotSettledExitWatchdog();
       }
       if (
         typeof opts.stateSqlite === "string" &&
@@ -113,7 +120,16 @@ export function registerMaintenanceCommands(
         );
       }
       if (
-        opts.clientCredentials === true &&
+        typeof opts.clientCredentials === "string" &&
+        opts.clientCredentials !== "macos-identity"
+      ) {
+        return exitDoctorError(
+          "Unknown --client-credentials source; expected macos-identity.",
+          opts.json === true,
+        );
+      }
+      if (
+        opts.clientCredentials &&
         (!(opts.repair === true || opts.fix === true) || opts.nonInteractive !== true)
       ) {
         return exitDoctorError(
@@ -122,7 +138,7 @@ export function registerMaintenanceCommands(
         );
       }
       if (
-        opts.clientCredentials === true &&
+        opts.clientCredentials &&
         listExplicitOptionFlagsExcept(command, CLIENT_CREDENTIALS_ALLOWED_OPTION_NAMES).length > 0
       ) {
         return exitDoctorError(
@@ -145,7 +161,7 @@ export function registerMaintenanceCommands(
       const jsonImpliesLint =
         opts.json === true &&
         opts.lint !== true &&
-        opts.clientCredentials !== true &&
+        !opts.clientCredentials &&
         opts.postUpgrade !== true &&
         typeof opts.stateSqlite !== "string" &&
         typeof opts.sessionSqlite !== "string";
@@ -208,11 +224,30 @@ export function registerMaintenanceCommands(
           opts.json === true,
         );
       }
+      if (opts.replaceModel.length > 0 && !(opts.fix || opts.repair)) {
+        return exitDoctorError(
+          "--replace-model requires --fix or --repair; run --lint first to preview affected references.",
+          opts.json === true,
+        );
+      }
       try {
-        if (opts.clientCredentials === true) {
-          const { prepareStartupClientCredentials } =
+        const modelReplacements = opts.replaceModel.length
+          ? (
+              await import("../../commands/doctor/shared/model-replacement.js")
+            ).parseDoctorModelReplacements(opts.replaceModel)
+          : [];
+        if (opts.clientCredentials) {
+          const { prepareStartupClientCredentials, prepareLegacyMacIdentityCredentials } =
             await import("../../commands/startup-client-credentials.js");
-          await prepareStartupClientCredentials({ env: process.env, runtime: defaultRuntime });
+          if (opts.clientCredentials === "macos-identity") {
+            await prepareLegacyMacIdentityCredentials(process.env, defaultRuntime);
+          } else {
+            await prepareStartupClientCredentials({
+              env: process.env,
+              runtime: defaultRuntime,
+              prepareRuntimePins: true,
+            });
+          }
           if (opts.json === true) {
             defaultRuntime.writeJson({ ok: true });
           }
@@ -236,6 +271,8 @@ export function registerMaintenanceCommands(
           await doctorCommand(
             defaultRuntime,
             {
+              watchExitAfterComplete: hasCliProcessScope(),
+              ...(modelReplacements.length ? { modelReplacements } : {}),
               workspaceSuggestions: opts.workspaceSuggestions,
               yes: Boolean(opts.yes),
               repair: Boolean(opts.repair) || Boolean(opts.fix),
@@ -295,6 +332,10 @@ export function registerMaintenanceCommands(
     )
     .option("--update-result <path>", "Include update-failure diagnostics from this JSON artifact")
     .action(async (opts) => {
+      // Triage runs Doctor's inspections; a closed terminal must still remove their copies.
+      if (hasCliProcessScope()) {
+        installCliDoctorSignalExitHandlers();
+      }
       if (opts.json === true && opts.run === true) {
         return exitDoctorError("triage --json cannot be combined with --run.", true);
       }
@@ -312,21 +353,17 @@ export function registerMaintenanceCommands(
           opts.json === true,
         );
       }
-      return await runCommandWithRuntime(
-        defaultRuntime,
-        async () => {
-          const { triageCommand } = await import("../../commands/triage.js");
-          await triageCommand(defaultRuntime, {
-            json: opts.json === true,
-            noExport: opts.export === false,
-            run: opts.run === true,
-            ...(opts.nonInteractive === true ? { nonInteractive: true } : {}),
-            ...(typeof opts.updateResult === "string" ? { updateResult: opts.updateResult } : {}),
-            ...(agent ? { agent } : {}),
-          });
-        },
-        opts.json ? (err: unknown) => exitDoctorError(formatError(err), true) : undefined,
-      );
+      return await runCommandWithRuntime(defaultRuntime, async () => {
+        const { triageCommand } = await import("../../commands/triage.js");
+        await triageCommand(defaultRuntime, {
+          json: opts.json === true,
+          noExport: opts.export === false,
+          run: opts.run === true,
+          ...(opts.nonInteractive === true ? { nonInteractive: true } : {}),
+          ...(typeof opts.updateResult === "string" ? { updateResult: opts.updateResult } : {}),
+          ...(agent ? { agent } : {}),
+        });
+      });
     });
 
   program

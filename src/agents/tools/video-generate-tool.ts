@@ -20,7 +20,10 @@ import type {
   VideoGenerationResolution,
   VideoGenerationSourceAsset,
 } from "../../video-generation/types.js";
-import type { AgentGeneratedAttachment } from "../generated-attachments.js";
+import {
+  sanitizeGeneratedMediaDisplayText,
+  type AgentGeneratedAttachment,
+} from "../generated-attachments.js";
 import { buildMediaGenerationRequestKey } from "../media-generation-task-status-shared.js";
 import { getCustomProviderApiKey } from "../model-auth.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
@@ -40,7 +43,7 @@ import {
 import {
   buildMediaGenerateToolExecutionResult,
   buildMediaGenerationDurationDetails,
-  buildMediaGenerationGeometryDetails,
+  buildVideoGenerationGeometryDetails,
   buildSavedMediaAttachment,
 } from "./media-generate-result-shared.js";
 import { createMediaGenerateExecute } from "./media-generate-tool-actions-shared.js";
@@ -132,7 +135,7 @@ function videoReferenceProperties(
   };
 }
 
-const VideoGenerateToolProperties = {
+const VideoGenerateToolSchema = Type.Object({
   action: Type.Optional(Type.String({ description: MEDIA_GENERATE_DESCRIPTIONS.action })),
   prompt: Type.Optional(Type.String({ description: "Video prompt." })),
   ...videoReferenceProperties(
@@ -199,7 +202,12 @@ const VideoGenerateToolProperties = {
       minimum: 1,
     }),
   ),
-} satisfies Record<string, TSchema>;
+});
+const VideoGenerateWithoutAudioToolSchema = Type.Omit(VideoGenerateToolSchema, [
+  "audioRef",
+  "audioRefs",
+  "audioRoles",
+]);
 
 export function createVideoGenerateTool(
   options?: MediaGenerateToolOptions,
@@ -216,9 +224,7 @@ export function createVideoGenerateTool(
   }
   const { cfg, preparedProviders, sandboxConfig, taskOptions } = context;
   const includeAudioReferences = (() => {
-    const agentDir = options?.agentDir;
     const authStore = options?.authProfileStore;
-    const authProfileStoreSource = options?.authProfileStoreSource;
     const workspaceDir = options?.workspaceDir;
     const snapshot = loadCapabilityMetadataSnapshot({
       config: cfg,
@@ -296,9 +302,7 @@ export function createVideoGenerateTool(
           provider: providerId,
           cfg,
           workspaceDir,
-          agentDir,
           authStore,
-          authProfileStoreSource,
         })
       ) {
         return true;
@@ -306,12 +310,6 @@ export function createVideoGenerateTool(
     }
     return false;
   })();
-  const properties: Record<string, TSchema> = { ...VideoGenerateToolProperties };
-  if (!includeAudioReferences) {
-    delete properties.audioRef;
-    delete properties.audioRefs;
-    delete properties.audioRoles;
-  }
 
   return {
     label: "Video Generation",
@@ -321,7 +319,9 @@ export function createVideoGenerateTool(
       "Create video, incl. image-to-video: image refs take first_frame/last_frame/reference_image roles; video refs condition style" +
       (includeAudioReferences ? "; audio refs condition sound" : "") +
       ". resolution up to 4K; audio/watermark toggles. action=list discovers providers/models. Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task. Duration may round to provider value.",
-    parameters: Type.Object(properties),
+    parameters: includeAudioReferences
+      ? VideoGenerateToolSchema
+      : VideoGenerateWithoutAudioToolSchema,
     execute: createMediaGenerateExecute({
       options,
       list: (auth) => createVideoGenerateListActionResult(cfg, auth),
@@ -335,7 +335,6 @@ export function createVideoGenerateTool(
           model,
           options,
           signal,
-          findDuplicate: createVideoGenerateDuplicateGuardResult,
           acquire: async (config) =>
             options?.preparedModelRuntime?.acquireMediaCapabilityProviders
               ? acquireMediaGenerationToolProviders("videoGenerationProviders", {
@@ -504,6 +503,8 @@ export function createVideoGenerateTool(
                   videoGenerationTaskLifecycle.recordTaskProgress({
                     handle: taskHandle,
                     progressSummary: "Saving generated video",
+                    provider: result.provider,
+                    model: result.model,
                   });
                   const remoteAttachment = (url: string, video: GeneratedVideoAsset) =>
                     ({
@@ -574,8 +575,7 @@ export function createVideoGenerateTool(
                             typeof entry === "number" && Number.isFinite(entry),
                         )
                       : undefined);
-                  const geometryDetails = buildMediaGenerationGeometryDetails(
-                    "video",
+                  const geometryDetails = buildVideoGenerationGeometryDetails(
                     result,
                     { size, aspectRatio, resolution },
                     ignoredOverrideKeys,
@@ -607,6 +607,13 @@ export function createVideoGenerateTool(
                       "path" in video ? (savedVideoMetadata[savedMetadataIndex++] ?? {}) : {},
                     ),
                   );
+                  const ratio = result.normalization?.aspectRatio;
+                  const ratioMessage =
+                    ratio?.requested && ratio.applied && ratio.requested !== ratio.applied
+                      ? sanitizeGeneratedMediaDisplayText(
+                          `Used ${ratio.applied} instead of the requested ${ratio.requested}.`,
+                        )
+                      : null;
                   const executionResult = await buildMediaGenerateToolExecutionResult({
                     kind: "video",
                     result,
@@ -614,7 +621,7 @@ export function createVideoGenerateTool(
                     mediaUrls: allMediaUrls,
                     sandbox: context.acquireOutputSandbox,
                     maxBytes: mediaMaxBytes,
-                    messages: [duration.message],
+                    messages: [duration.message, ratioMessage],
                     taskHandle,
                     details: {
                       ...buildMediaReferenceDetails(loadedReferenceImages, "image"),
