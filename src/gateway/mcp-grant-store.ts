@@ -59,6 +59,8 @@ export type McpLoopbackRequestContext = {
   /** Host-verified completion context; never read from MCP request headers. */
   trustedInternalHandoff?: Omit<TrustedSubagentCompletionHandoff, "settleBatch">;
   inputProvenance?: InputProvenance;
+  /** Factory metadata only; never a requester-policy input. */
+  recordedInputProvenance?: InputProvenance;
   sessionKey: string;
   runtimePolicySessionKey?: string;
   /** Agent whose execution policy applies when it differs from the durable session owner. */
@@ -103,6 +105,8 @@ export type McpLoopbackRequestContext = {
   toolsAllow?: string[];
   /** Host-minted search exclusion; independent of coding-tool authority in toolsAllow. */
   webSearchDisabled?: true;
+  /** Host-bound tool scope, such as a phone consult's active call; never read from headers. */
+  toolBindings?: Readonly<Record<string, unknown>>;
   /** Canonical observed native authority; null awaits this turn's initialization. */
   nativeCronCreatorToolAllowlist?: string[] | null;
   /**

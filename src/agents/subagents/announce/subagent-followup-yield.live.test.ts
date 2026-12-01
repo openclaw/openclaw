@@ -15,7 +15,6 @@ import {
   history,
   runWithLiveSubagentGateway,
   successfulYields,
-  until,
 } from "./subagent-challenges.live.test-support.js";
 
 const enabled = isLiveTestEnabled() && isTruthyEnvValue(process.env.OPENCLAW_LIVE_SUBAGENT_E2E);
@@ -24,10 +23,11 @@ const describeLive = enabled ? describe : describe.skip;
 describeLive("watched child follow-up yield", () => {
   it(
     "yields for a queued follow-up after the child's original completion was delivered",
-    async () => {
+    async (context) => {
       await runWithLiveSubagentGateway(
+        context,
         { additionalTools: ["sessions_send"] },
-        async ({ gateway, gates, start, waitForFinal, record }) => {
+        async ({ until, gateway, gates, start, waitForFinal, record }) => {
           const id = randomUUID();
           const parentKey = `agent:main:live-followup-yield:${id}`;
           const initialMarker = `INITIAL_RECEIVED_${id}`;

@@ -9,6 +9,7 @@ import type {
   ConnectParams,
   RequestFrame,
 } from "../../../packages/gateway-protocol/src/schema/frames.js";
+import type { AdmittedRunInvocationAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -331,6 +332,10 @@ type GatewayTransportContext = {
   ensureSandboxHostPort?: () => Promise<number>;
   broadcast: GatewayBroadcastFn;
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
+  captureChatHistoryEventSeq?: (
+    client: GatewayClient | null,
+    group?: AbortSignal,
+  ) => number | undefined;
   getClientConnIds?: (filter?: (client: GatewayClient) => boolean) => ReadonlySet<string>;
   nodeSendToSession: (
     sessionKey: string,
@@ -464,6 +469,17 @@ export type GatewayRequestContext = GatewayKernelContext &
     trackExecution: typeof import("../../shared/async-work-scope.js").trackAsyncWork;
     /** Local commands can dispatch methods without owning a Gateway server. */
     localEmbedded?: true;
+    /** Agent-turn admission facts; a host without a Gateway publication supplies its own. */
+    loadReplyDispatchRuntime?: (params: {
+      agentId: string;
+      abortSignal?: AbortSignal;
+      onRuntimeLease: (
+        lease: import("../../agents/prepared-model-runtime.types.js").PreparedModelRuntimeLease,
+      ) => void;
+    }) => Promise<
+      | import("../../agents/prepared-model-runtime.types.js").PreparedReplyDispatchRuntime
+      | undefined
+    >;
     /** Live instance routing only; never authorization or wire state. */
     resolveGatewayContext?: GatewayContextResolver;
     hostLifecycle?: import("../server-public.js").GatewayHostLifecycle;
@@ -516,12 +532,7 @@ export type SessionMutationAuthorization = {
   /** Retain these facts until a detached effect settles, independently of the request. */
   retain?: () => () => void;
   /** Retain published sharing facts for a run, independently of request and writer guards. */
-  retainForRun?: () => {
-    assertCurrent: () => void;
-    release: () => void;
-    participationAuthority?: import("../../agents/admitted-run-context.js").AdmittedRunOperatorAuthority;
-    participationCeiling?: import("../../agents/participation-ceiling.js").BoundParticipationCeiling;
-  };
+  retainForRun?: () => AdmittedRunInvocationAuthority & { release: () => void };
   /** Transfer retained facts to admitted work; request cleanup then leaves them with that owner. */
   takeRelease?: () => () => void;
   bindCreation?: (

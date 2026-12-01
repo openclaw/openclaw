@@ -160,16 +160,16 @@ async function executeAgentTurnInternalLoop(
       verboseLevel: params.resolvedVerboseLevel,
       isControlUiVisible: shouldSurfaceToControlUi,
       ...progressCardRefreshRunProjection(params.followupRun.run.inputProvenance),
-      // Scheduled checks must not replace foreground status; their authored results still publish.
-      ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance)
-        ? { projectSessionActive: false, projectSessionLifecycle: false }
-        : {}),
+      ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance) && {
+        preserveSessionActivity: true,
+      }),
       completionSource: params.completionSource,
       ...(params.opts?.onRestartResumeSaved &&
       params.opts.sourceReplyDeliveryMode !== "message_tool_only"
         ? { onRestartResumeSaved: AsyncLocalStorage.bind(params.opts.onRestartResumeSaved) }
         : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
+      sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }

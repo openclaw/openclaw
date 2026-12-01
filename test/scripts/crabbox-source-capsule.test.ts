@@ -156,6 +156,58 @@ function expectNoEmptyGitBatches() {
 }
 
 describe.skipIf(process.platform === "win32")("persistent Crabbox source capsules", () => {
+  it("keeps the ordinary sync delta small without changing the sealed source", () => {
+    const f = fixture();
+    const base = f.git(f.repository, "rev-parse", "HEAD");
+    mkdirSync(join(f.repository, "committed"));
+    for (let index = 0; index < 201; index++) {
+      writeFileSync(join(f.repository, "committed", `${index}.txt`), `committed ${index}\n`);
+    }
+    f.git(f.repository, "add", "committed");
+    f.git(f.repository, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "ahead");
+    const source = f.git(f.repository, "rev-parse", "HEAD");
+    writeFileSync(join(f.repository, "change.txt"), "dirty source\n");
+    const prepare = (syncMainFromSource: boolean, reuseMirror: boolean) =>
+      prepareCrabboxSourceCapsule({
+        repoRoot: f.repository,
+        syncRoot: f.syncRoot,
+        base,
+        reuseMirror,
+        syncMainFromSource,
+        syncPlan: { command: process.execPath, args: ["-e", selectSource] },
+      });
+    const original = prepare(false, true);
+    const bundle = readFileSync(original.bundlePath);
+    try {
+      expect(f.git(original.directory, "rev-parse", "main")).toBe(base);
+      expect(
+        f.git(original.directory, "diff", "--name-only", "main").split("\n").length,
+      ).toBeGreaterThan(200);
+    } finally {
+      original.cleanup();
+    }
+    for (const reuseMirror of [true, false]) {
+      const capsule = prepare(true, reuseMirror);
+      try {
+        expect(f.git(capsule.directory, "rev-parse", "main")).toBe(source);
+        expect(f.git(capsule.directory, "diff", "--name-only", "main").split("\n")).toEqual([
+          ".openclaw-crabbox-changed-gate.bundle",
+          "change.txt",
+        ]);
+        expect(capsule).toMatchObject({
+          sourceSha: source,
+          baseSha: base,
+          tree: original.tree,
+          carrier: original.carrier,
+          digest: original.digest,
+        });
+        expect(readFileSync(capsule.bundlePath)).toEqual(bundle);
+      } finally {
+        capsule.cleanup();
+      }
+    }
+  });
+
   it.each([
     [false, false],
     [false, true],
