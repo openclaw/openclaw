@@ -32,6 +32,7 @@ import { withSessionActorStorage } from "../config/sessions/session-actor-storag
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatErrorMessageForCaller } from "../infra/error-diagnostics.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
 import { isTestDefaultMemorySlotDisabled } from "../plugins/config-state.js";
@@ -646,7 +647,12 @@ async function invokeGatewayToolWithSignal(
     if (!params.signal?.aborted) {
       logWarn(`tools-invoke: tool execution failed: ${String(err)}`);
     }
-    return failure(500, "tool_error", "tool execution failed");
+    // Keep the operator-facing failure generic, but let an owner that opted a diagnostic into the
+    // caller-visible channel (`attachCallerErrorDiagnostic`) explain its own halt: a workflow
+    // rejection whose reason never reaches the caller is indistinguishable from an unexpected
+    // crash. A diagnostic on the display-only channel, or none at all, keeps the previous message
+    // byte for byte, so no internal detail leaks into the response.
+    return failure(500, "tool_error", formatErrorMessageForCaller(err, "tool execution failed"));
   }
 }
 
