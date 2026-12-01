@@ -720,6 +720,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,
           ...registerChatComposerEnglish.catalog.chat.composer,
+          ...registerChatDictationEnglish.catalog.chat.composer,
           ...registerChatWorktreeEnglish.catalog.chat.composer,
           menu: registerChatComposerMenuEnglish.catalog.chat.composer.menu,
         },

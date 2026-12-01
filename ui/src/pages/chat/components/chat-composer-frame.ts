@@ -333,36 +333,6 @@ export function createChatComposerContext(
     return true;
   };
 
-  const canSendVoiceClip = (draft: string) =>
-    nativeAudioCanSend(draft) && canSubmitDraft(draft, true);
-  const sendVoiceClip = (
-    event: MouseEvent,
-    prepare: (
-      draft: string,
-      clip: NonNullable<ComposerDictationOwner["voiceClip"]>,
-    ) => { attachment: ChatAttachment; message: string },
-  ) => {
-    const clip = voice.dictation.voiceClip;
-    const draft = skillMenuHost.getDraft();
-    if (
-      !clip ||
-      !canSendVoiceClip(draft) ||
-      !props.onAttachmentsChange ||
-      state.composerDraftScope !== draftScope
-    ) {
-      return;
-    }
-    const { attachment, message } = prepare(draft, clip);
-    if (props.onAttachmentsChange([...readAttachments(), attachment]) === false) {
-      return;
-    }
-    voice.dictation.dismissClip();
-    if (state.composerTextarea) {
-      state.composerTextarea.value = message;
-      adjustTextareaHeight(state.composerTextarea);
-    }
-    submitDraft(message, event);
-  };
   const queuedSubmit = createQueuedSubmit(props, state, visibleDraft, canSubmitDraft, submitDraft);
 
   const acceptPrediction = () => {
@@ -696,11 +666,12 @@ export function createChatComposerContext(
     dictation,
     dictationOptions,
     nativeAudioSupported,
-    canSendVoiceClip: canSendVoiceClip(visibleDraft),
-    sendVoiceClip,
+    nativeAudioCanSend,
+    canSubmitDraft,
+    submitDraft,
+    draftScope,
+    readAttachments,
     stagedVoiceClip,
-    discardStagedVoiceAudio: () =>
-      props.onAttachmentsChange?.(readAttachments().filter((item) => !isVoiceClip(item))),
     runControlsProps,
     menus,
     mentionMenuHost,

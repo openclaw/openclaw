@@ -42,9 +42,7 @@ export class ComposerDictationOwner extends EventTarget {
   // Created with the lazy capture module, before the first transcript exists.
   private commits: ComposerDictationCommits | undefined;
   private disposed = false;
-  private clipCapture = false;
-  private pendingClip = false;
-  private clipDraft: { dataUrl: string; transcript: string } | undefined;
+  private clip: "recording" | "preparing" | { dataUrl: string; transcript: string } | undefined;
 
   constructor(private options: ComposerDictationOwnerOptions) {
     super();
@@ -59,25 +57,26 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   get recordingClip(): boolean {
-    return this.clipCapture;
+    return this.clip === "recording";
   }
 
   get voiceClip() {
-    return this.clipDraft;
+    return typeof this.clip === "object" ? this.clip : undefined;
   }
 
   get preparingClip(): boolean {
-    return this.pendingClip;
+    return this.clip === "preparing";
   }
 
   dismissClip(): void {
-    this.clipDraft = undefined;
+    this.clip = undefined;
     this.dispatchEvent(new Event("change"));
   }
 
   useClipTranscript(): void {
-    if (this.clipDraft?.transcript) {
-      this.options.onCommit(this.clipDraft.transcript, true);
+    const transcript = this.voiceClip?.transcript;
+    if (transcript) {
+      this.options.onCommit(transcript, true);
       this.dismissClip();
     }
   }
@@ -121,12 +120,14 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   startDirect(): boolean {
-    if (this.phase !== "idle" || this.pendingClip || this.clipDraft || !this.canStart()) {
+    if (this.phase !== "idle" || this.clip || !this.canStart()) {
       return false;
     }
     // Enter the session start path directly so capture, errors, partials and
     // finalization stay canonical.
-    this.clipCapture = this.options.retainClip === true;
+    if (this.options.retainClip) {
+      this.clip = "recording";
+    }
     this.setPhase("starting");
     void this.start();
     return true;
@@ -139,7 +140,7 @@ export class ComposerDictationOwner extends EventTarget {
       this.options.draftKey !== options.draftKey
     ) {
       this.cancel();
-      if (this.clipDraft) {
+      if (this.voiceClip) {
         this.dismissClip();
       }
     }
@@ -166,7 +167,7 @@ export class ComposerDictationOwner extends EventTarget {
 
   dispose(): void {
     this.disposed = true;
-    this.clipDraft = undefined;
+    this.clip = undefined;
     this.cancel();
   }
 
@@ -174,7 +175,9 @@ export class ComposerDictationOwner extends EventTarget {
     this.playback.stop();
     if (this.commits?.size) {
       this.commits.retire();
-      this.pendingClip = false;
+      if (this.preparingClip) {
+        this.clip = undefined;
+      }
       this.pendingCommitsChanged();
     }
     void this.stop({ commit: false });
@@ -263,7 +266,7 @@ export class ComposerDictationOwner extends EventTarget {
             }
           },
         },
-        { sessionKey, retainClip: this.clipCapture },
+        { sessionKey, retainClip: this.recordingClip },
       );
       this.session = session;
       await session.start();
@@ -283,15 +286,17 @@ export class ComposerDictationOwner extends EventTarget {
       return Promise.resolve(false);
     }
     const wasActive = this.active;
-    const clipCapture = this.clipCapture;
+    const clipCapture = this.recordingClip;
     const session = this.session;
     if (!session) {
+      this.clip = undefined;
       this.setPhase("idle");
       this.releasePlayback();
       return Promise.resolve(false);
     }
     this.setPhase("stopping");
     this.session = null;
+    this.clip = options.commit && clipCapture ? "preparing" : undefined;
     this.setPhase("idle");
     if (!options.commit) {
       this.releasePlayback();
@@ -300,21 +305,15 @@ export class ComposerDictationOwner extends EventTarget {
     }
     // Capture and typing unlock immediately. Stopped recordings retain ownership
     // and commit in capture order, even when a later provider finishes first.
-    this.pendingClip = clipCapture;
     const committed = this.commits!.add(session, (lateTranscript) => {
       if (clipCapture) {
-        this.pendingClip = false;
         const dataUrl = session.takeClipDataUrl();
-        if (dataUrl && !this.disposed) {
-          this.clipDraft = { dataUrl, transcript: lateTranscript };
-        }
-        this.releasePlayback();
-        this.pendingCommitsChanged();
-        return false;
+        this.clip = dataUrl && !this.disposed ? { dataUrl, transcript: lateTranscript } : undefined;
       }
       this.releasePlayback();
       this.pendingCommitsChanged();
       if (
+        clipCapture ||
         !lateTranscript ||
         !wasActive ||
         this.disposed ||
