@@ -23,7 +23,7 @@ import {
 } from "./allocation.js";
 import * as checkout from "./checkout-materialize.js";
 import { evictManagedWorktree } from "./eviction.js";
-import { requireGit } from "./git.js";
+import { requireGit, runGitBuffered, runGitBytes } from "./git.js";
 import { readWorktreeSlotCount } from "./pending-slots.js";
 import * as registryReads from "./registry-read.js";
 import { updateRegistryWorktree } from "./registry.js";
@@ -402,34 +402,54 @@ describe("managed worktree cap eviction", () => {
     expect(registry(first.id)).toEqual(original);
   });
 
-  it("evicts the oldest idle checkout at the cap without waiting for Git ranking", async () => {
+  it("evicts the oldest idle checkout while real Git ranking holds the maintenance worker", async ({
+    signal,
+  }) => {
     config.worktreeMaxCount = 6;
     const records = await fixtures(Array.from({ length: 6 }, (_, index) => `rank-0${index}`));
-    await git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     await requireGit(records.at(-1)!.path, ["checkout", "--detach", "HEAD"]);
-    // Ranking thousands of candidates took hours in production while the create held
-    // its project source custody and session lifecycle.
-    const ranking = createDeferred();
-    const execute = gitWorker.runGitWorkerOperation;
-    vi.spyOn(gitWorker, "runGitWorkerOperation").mockImplementation((command, options) => {
-      if (command.type === "worktree.eviction-classify") {
-        ranking.resolve();
-        return new Promise(() => {});
-      }
-      return execute(command, options);
-    });
-    const created = await Promise.race([
-      create("at-cap"),
-      ranking.promise.then(() => {
-        throw new Error("create waited for Git ranking");
-      }),
-    ]);
+    const head = await git("rev-parse", "HEAD");
+    const entered = createDeferred();
+    const release = createDeferred();
+    const { id: victimId, branch } = records[0]!;
+    // Hold the real maintenance worker at its native Git reply, not at the host
+    // wrapper: routing the scan, snapshot, or purge to it would now block create.
+    const ranking = gitWorker.runGitWorkerOperation(
+      {
+        type: "worktree.eviction-classify",
+        input: { records: [{ id: victimId, repoRoot, branch, head, defaultHead: head }] },
+      },
+      {
+        signal,
+        git: {
+          text: async (...args) => {
+            const result = await runGitBytes(...args);
+            entered.resolve();
+            await release.promise;
+            return result;
+          },
+          buffered: runGitBuffered,
+        },
+      },
+    );
+    const rankingResult = Promise.allSettled([ranking]);
+    let creation: Promise<ManagedWorktreeRecord> | undefined;
+    let created: ManagedWorktreeRecord;
+    try {
+      await withinTest(entered.promise, signal);
+      creation = service.create({ repoRoot, name: "at-cap", baseRef: "HEAD", signal });
+      created = await withinTest(creation, signal);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([rankingResult, creation]);
+    }
+    expect(await ranking).toEqual([{ id: victimId, reason: "merged" }]);
     const survivors = [...records.slice(1), created];
     const current = await service.listRegistryRecords();
     const active = current.filter((record) => record.removedAt === undefined).map(({ id }) => id);
     const removed = current.filter(({ removedAt }) => removedAt !== undefined).map(({ id }) => id);
     expect(active.toSorted()).toEqual(survivors.map(({ id }) => id).toSorted());
-    expect(removed).toEqual([records[0]!.id]);
+    expect(removed).toEqual([victimId]);
     await absent(records[0]!.path);
     for (const record of survivors) {
       expect(await read(record.path)).toBe("base\n");

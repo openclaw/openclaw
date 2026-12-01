@@ -146,16 +146,16 @@ function poolFor(
   command: GitWorkerCommand,
   contentRead: boolean,
   interactive: boolean,
+  foregroundWorktreeEviction: boolean,
 ): GitPool {
   const owner = interactive
     ? "summary"
-    : command.type === "worktree.snapshot" ||
+    : (!foregroundWorktreeEviction &&
+          (command.type === "worktree.snapshot" || command.type === "worktree.eviction-purge")) ||
         command.type === "worktree.cleanup-inspection" ||
         command.type === "worktree.cleanup-fingerprint" ||
         command.type === "worktree.eviction-classify" ||
-        (command.type === "worktree.eviction-repositories" &&
-          command.input.includeHeads !== false) ||
-        command.type === "worktree.eviction-purge"
+        (command.type === "worktree.eviction-repositories" && command.input.includeHeads !== false)
       ? "worktreeMaintenance"
       : command.type.startsWith("worktree.") ||
           command.type === "github.profile-stage" ||
@@ -197,6 +197,8 @@ function poolFor(
 
 export type GitWorkerOperationOptions = {
   idleIoPriority?: boolean;
+  /** Snapshot and purge for slot admission must not wait behind maintenance ranking. */
+  foregroundWorktreeEviction?: boolean;
   diffTiming?: DiffReadTiming;
   inputBytes?: number;
   /** Move task-owned inputs at admission and again when the worker receives them. */
@@ -523,7 +525,13 @@ async function executeOperation(
           return command;
         }
       : command;
-    const reply = await poolFor(state, command, contentRead, interactive).run(input, {
+    const reply = await poolFor(
+      state,
+      command,
+      contentRead,
+      interactive,
+      options.foregroundWorktreeEviction === true,
+    ).run(input, {
       inputBytes: options.inputBytes,
       transferList: options.transferList,
       signal: options.signal,
