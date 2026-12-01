@@ -981,12 +981,13 @@ describePosix("correction-only workflow succession", () => {
   });
 });
 
+const proofBaseFixture = reuseBaselineFixture((root) => createBaselineFixture(root, 1));
+const blockerProofBaseFixture = reuseBaselineFixture((root) =>
+  createBaselineFixture(root, 1, "BLOCKER"),
+);
+
 function proofFixture(successor = false, baseline = false, resolvedBlocker = false) {
-  const f = createBaselineFixture(
-    temps.make("pr-proof-publication-"),
-    1,
-    resolvedBlocker ? "BLOCKER" : "IMPORTANT",
-  );
+  const f = resolvedBlocker ? blockerProofBaseFixture() : proofBaseFixture();
   if (baseline) {
     f.pass("prepare-baseline-refresh", f.manifest(f.advanceMain("proof baseline")));
     f.approve();
