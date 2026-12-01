@@ -23,6 +23,8 @@ import { createOpenAIRealtimeTestSupport } from "./realtime-voice-test-support.j
 const {
   parseSent,
   createNativeBridge,
+  beginBridgeConnection,
+  openSocket,
   connectReadyBridge,
   emitServerEvent,
   emitAssistantPlayback,
@@ -348,6 +350,49 @@ describe("OpenAI realtime voice bridge events", () => {
       itemId: "item_speech",
       detail: "speech decoder exploded",
     });
+  });
+
+  it("keeps the provider's error type and code when it rejects the session before ready", async () => {
+    const bridge = createNativeBridge({});
+    const { connecting, socket } = beginBridgeConnection(bridge);
+    openSocket(socket);
+
+    emitServerEvent(socket, {
+      type: "error",
+      error: {
+        type: "invalid_request_error",
+        code: "model_not_found",
+        message: "The model does not exist or you do not have access to it.",
+      },
+    });
+
+    const error = await connecting.catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      message: "The model does not exist or you do not have access to it.",
+      providerFailure: { type: "invalid_request_error", code: "model_not_found" },
+    });
+  });
+
+  it("keeps the provider's error type and code on a reported session error", async () => {
+    const { socket, onError } = await connectBridge({ onError: vi.fn() });
+
+    emitServerEvent(socket, {
+      type: "error",
+      error: {
+        type: "service_unavailable_error",
+        code: "usage_check_failed",
+        message: "Unable to verify usage availability.",
+      },
+    });
+    emitServerEvent(socket, { type: "error", error: { message: "no identifiers" } });
+
+    expect(onError.mock.calls.map(([error]) => [error.message, error.providerFailure])).toEqual([
+      [
+        "Unable to verify usage availability.",
+        { type: "service_unavailable_error", code: "usage_check_failed" },
+      ],
+      ["no identifiers", undefined],
+    ]);
   });
 
   it("preserves corrected final text from legacy realtime text events", async () => {

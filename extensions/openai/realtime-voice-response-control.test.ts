@@ -170,7 +170,11 @@ describe("OpenAI realtime voice response control", () => {
         },
         message: "OpenAI realtime voice response failed: Speech request rejected",
       });
-      expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("Speech request rejected"));
+      expect(onError).toHaveBeenCalledExactlyOnceWith(
+        Object.assign(new Error("Speech request rejected"), {
+          providerFailure: { type: "invalid_request_error", code: "invalid_value" },
+        }),
+      );
       const responseCreates = sentOfType(socket, "response.create");
       expect(responseCreates).toHaveLength(2);
       expect(responseCreates[1]?.event_id).not.toBe(rejected);
@@ -211,7 +215,11 @@ describe("OpenAI realtime voice response control", () => {
         message: "bad audio append",
       },
     });
-    expect(onError).toHaveBeenCalledWith(new Error("bad audio append"));
+    expect(onError).toHaveBeenCalledWith(
+      Object.assign(new Error("bad audio append"), {
+        providerFailure: { type: "invalid_request_error" },
+      }),
+    );
     expect(onResponseDone).not.toHaveBeenCalled();
     expect(sentOfType(socket, "session.update")).toHaveLength(sessionUpdatesBeforeError.length);
     emitServerEvent(socket, { type: "response.done" });
