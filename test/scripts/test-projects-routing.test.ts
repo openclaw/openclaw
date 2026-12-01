@@ -139,6 +139,8 @@ describe("test-projects args", () => {
 
   it.each([
     "src/cli/update-cli/update-command-post-update-repair.test.ts",
+    "src/cli/update-cli/update-command-migrated.test.ts",
+    "src/cli/update-cli/update-command-migrated-schema.test.ts",
     "src/infra/update-managed-service-handoff-lifecycle.test.ts",
   ])("uses compiled workers for %s while retaining packaged-runtime prerequisites", (repair) => {
     const recovery = "src/cli/update-cli/update-command-post-update-recovery.test.ts";
