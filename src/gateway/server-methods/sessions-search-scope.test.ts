@@ -191,8 +191,8 @@ test.each(["needle", "会"])(
   },
 );
 
-test.each(["route", "policy"] as const)(
-  "channel recall publishes only hits still readable after a %s change",
+test.each(["route", "policy", "archive", "identity"] as const)(
+  "channel recall applies admission-once authority and identity fences during %s mutation",
   async (change) => {
     await withSearchState(async () => {
       const owner = ensureProfileForEmail("channel-recall@example.test").id;
@@ -271,23 +271,50 @@ test.each(["route", "policy"] as const)(
               "channelneedle new sibling",
               route("channel:c111"),
             );
-          } else {
+          } else if (change === "policy") {
             cfg.tools = { sessions: { visibility: "self" } };
             setRuntimeConfigSnapshot(cfg);
+          } else if (change === "archive") {
+            await upsertSessionEntryCore(
+              { agentId: "main", sessionKey: sibling },
+              { archivedAt: Date.now() },
+            );
+          } else {
+            await replaceSessionEntry(
+              { agentId: "main", sessionKey: sibling },
+              {
+                sessionId: "replacement-generation",
+                updatedAt: Date.now(),
+                createdActor: { type: "human", source: "profile", id: owner },
+                visibility: "shared",
+                ...route("channel:c111"),
+              },
+            );
           }
           return { ...page, indexing: true, truncated: true, archivedTranscriptsExcluded: 7 };
         },
       );
       const updated = await search(context, client, params);
       expect(updated.ok, updated.error?.message).toBe(true);
-      expect(updated.payload).toEqual({
-        results: initial.payload!.results
-          .filter((hit) => hit.sessionKey === requester)
-          .map((hit) => ({ ...hit, score: expect.any(Number) })),
-      });
+      const retainedKeys =
+        change === "route" || change === "policy" ? [requester, sibling] : [requester];
+      const retainedResults = initial.payload!.results.filter((hit) =>
+        retainedKeys.includes(hit.sessionKey),
+      );
+      expect(updated.payload?.results).toHaveLength(retainedResults.length);
+      for (const [index, expected] of retainedResults.entries()) {
+        const { score: _score, ...expectedWithoutScore } = expected;
+        expect(updated.payload?.results[index]).toMatchObject(expectedWithoutScore);
+        expect(updated.payload?.results[index]?.score).toEqual(expect.any(Number));
+      }
+      expect(Object.keys(updated.payload ?? {})).toEqual(["results"]);
+      const next = await search(context, client, params);
+      const nextKeys = next.payload?.results.map((hit) => hit.sessionKey);
       if (laterSibling) {
-        const next = await search(context, client, params);
-        expect(next.payload?.results.map((hit) => hit.sessionKey)).toContain(laterSibling);
+        expect(nextKeys).toContain(laterSibling);
+        expect(nextKeys).not.toContain(sibling);
+      } else {
+        expect(nextKeys).toEqual([requester]);
       }
     });
   },

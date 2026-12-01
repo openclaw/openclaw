@@ -46,7 +46,7 @@ it("keeps standalone self reads and rejects async consumers and cross-session al
 });
 
 it.each(["channel", "self"] as const)(
-  "intersects the initial %s policy with current permission before returning transcript hits",
+  "retains the initial %s admission and applies policy changes to the next read",
   async (initialVisibility) => {
     const config: OpenClawConfig = {
       agents: { entries: { main: {} } },
@@ -91,7 +91,7 @@ it.each(["channel", "self"] as const)(
       sessions: { visibility: initialVisibility === "channel" ? "self" : "channel" },
     };
     expect(await owner.run(() => admitted.withCurrentAccess((visible) => [...visible]))).toEqual([
-      false,
+      initialVisibility === "channel",
     ]);
     const next = await prepare();
     expect(await owner.run(() => next.withCurrentAccess((visible) => [...visible]))).toEqual([

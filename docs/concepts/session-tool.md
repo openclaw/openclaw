@@ -72,9 +72,10 @@ Channel scope is retrieval-only: sibling send, status/model changes, and session
 controls remain denied. In channel mode, cross-session list, history, search, and
 transcript-backed memory recall require a Gateway-hosted agent; standalone
 RPC-only readers fail closed for those results. Self-only reads and ordinary
-memory/wiki retrieval retain their existing behavior. Cross-session history
-anchors must use the target's currently admitted session ID; older incarnations
-do not inherit its current route authorization.
+memory/wiki retrieval retain their existing behavior. Cross-session reads keep the route and policy decision made when they start; later
+changes apply to the next read. History anchors and other results still require the
+target's admitted session ID to remain current and unarchived, so older incarnations
+do not inherit its route authorization.
 
 For the same admitted run, create, fork, send, patch, reset, archive, restore,
 and delete results can queue attribution-only generic facts. The private facts

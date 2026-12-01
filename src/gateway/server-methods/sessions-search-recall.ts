@@ -197,13 +197,60 @@ export async function searchRecallSessionTranscripts(params: {
   const limit = params.limit ?? 10;
   const admission = await prepareTargets();
   const admittedSessionIds = new Map<string, string>();
+  const requesterRetained = (read: SessionRowReadView) => {
+    const row = read.describe({
+      agentId: recall.requesterAgentId,
+      key: recall.requesterSessionKey,
+    });
+    return (
+      row !== undefined &&
+      row.entry.sessionId === admission.requester?.sessionId &&
+      row.entry.archivedAt === undefined &&
+      !row.entry.incognito
+    );
+  };
+  const targetRetained = (
+    target: SessionStoreTarget,
+    key: string,
+    sessionId: string | undefined,
+    read: SessionRowReadView,
+  ) => {
+    const admittedSessionId = admittedSessionIds.get(targetIdentity(target, key));
+    const row = read.describe({ ...target, key });
+    return (
+      admittedSessionId !== undefined &&
+      sessionId === admittedSessionId &&
+      row?.entry.sessionId === admittedSessionId &&
+      row.entry.archivedAt === undefined &&
+      !row.entry.incognito
+    );
+  };
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { targets, revision, requester } = attempt === 0 ? admission : await prepareTargets();
+    const prepared =
+      recall.visibility === "channel" || attempt === 0 ? admission : await prepareTargets();
+    const { targets, requester } = prepared;
+    const revision =
+      recall.visibility === "channel" && attempt > 0
+        ? projection.sharingRevision
+        : prepared.revision;
     const filter = (target: SessionStoreTarget, keys: string[]) =>
       withReadySessionRows(
         projection,
         () => keys.map((key) => ({ ...target, key })),
         (read) => {
+          if (recall.visibility === "channel" && attempt > 0) {
+            // Sharing retries keep the initial authority; only identity and archive fences remain.
+            return requesterRetained(read)
+              ? keys.map((key) =>
+                  targetRetained(
+                    target,
+                    key,
+                    admittedSessionIds.get(targetIdentity(target, key)),
+                    read,
+                  ),
+                )
+              : keys.map(() => false);
+          }
           const allowed = authorize(target, keys, read, requester?.channelScope);
           if (recall.visibility === "channel") {
             for (const [index, key] of keys.entries()) {
@@ -211,15 +258,10 @@ export async function searchRecallSessionTranscripts(params: {
                 continue;
               }
               const row = read.describe({ ...target, key });
-              const identity = targetIdentity(target, key);
-              if (attempt === 0 && row) {
-                admittedSessionIds.set(identity, row.entry.sessionId);
+              if (row && row.entry.archivedAt === undefined && !row.entry.incognito) {
+                admittedSessionIds.set(targetIdentity(target, key), row.entry.sessionId);
               } else {
-                // A data retry can narrow the original read, never admit another session.
-                allowed[index] =
-                  row !== undefined &&
-                  requester?.sessionId === admission.requester?.sessionId &&
-                  admittedSessionIds.get(identity) === row.entry.sessionId;
+                allowed[index] = false;
               }
             }
           }
@@ -256,32 +298,20 @@ export async function searchRecallSessionTranscripts(params: {
         if (revision !== projection.sharingRevision) {
           return false;
         }
-        const liveRequester =
-          recall.visibility === "channel"
-            ? read.describe({ agentId: recall.requesterAgentId, key: recall.requesterSessionKey })
-            : undefined;
-        const requesterCurrent =
-          recall.visibility !== "channel" ||
-          (liveRequester !== undefined && liveRequester.entry.sessionId === requester?.sessionId);
+        const requesterCurrent = recall.visibility !== "channel" || requesterRetained(read);
         const current = requesterCurrent
           ? pages.flatMap(({ target, page }) => {
-              const visible = authorize(
-                target,
-                page.hits.map((hit) => hit.sessionKey),
-                read,
-                liveRequester && channelScopeFor(liveRequester),
-              );
               if (recall.visibility !== "channel") {
+                const visible = authorize(
+                  target,
+                  page.hits.map((hit) => hit.sessionKey),
+                  read,
+                );
                 return visible.every(Boolean) ? [{ page }] : [];
               }
-              const hits = page.hits.filter((hit, index) => {
-                const expected = admittedSessionIds.get(targetIdentity(target, hit.sessionKey));
-                return (
-                  visible[index] &&
-                  expected === hit.sessionId &&
-                  read.describe({ ...target, key: hit.sessionKey })?.entry.sessionId === expected
-                );
-              });
+              const hits = page.hits.filter((hit) =>
+                targetRetained(target, hit.sessionKey, hit.sessionId, read),
+              );
               // Counts and flags describe the whole worker page. Withhold them when rows drop.
               const authorizedPage: typeof page =
                 hits.length === page.hits.length
