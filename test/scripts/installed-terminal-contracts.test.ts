@@ -284,7 +284,9 @@ it("traverses the additional worker's real static closure under its verified pac
     fs.writeFileSync(path.join(root, relative), source);
     files[relative] = { size: Buffer.byteLength(source), sha256: hash(Buffer.from(source)) };
   };
-  for (const [relative, source] of Object.entries(sources)) put(relative, source);
+  for (const [relative, source] of Object.entries(sources)) {
+    put(relative, source);
+  }
   const identity = {
     version: "1.0.0",
     buildInfo: JSON.parse(sources["dist/build-info.json"]!),
@@ -323,6 +325,11 @@ it("traverses the additional worker's real static closure under its verified pac
   }
   fs.writeFileSync(path.join(root, "dist/logging/package.json"), '{"type":"commonjs"}');
   await expect(collect()).rejects.toThrow();
+  put("dist/logging/package.json", JSON.stringify({ type: "commonjs" }));
+  const worker = "dist/logging/logger-file.worker.js";
+  put(worker, "module.exports = require('./writer.js');\n");
+  contract.additionalRoots[worker] = files[worker]!.sha256;
+  await expect(collect()).rejects.toThrow("Package-local CommonJS requires are unsupported");
 });
 
 it("binds finite initialization metadata and refuses foreign, changed or oversized candidates", () => {

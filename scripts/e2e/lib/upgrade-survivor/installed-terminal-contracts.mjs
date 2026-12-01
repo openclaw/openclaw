@@ -365,6 +365,10 @@ export async function collectInstalledTerminalApplication(
         packageJsons: scopesFor(file),
         readText: read,
         onImportOccurrence(occurrence) {
+          assert(
+            occurrence.kind !== "require" || !occurrence.importedPath,
+            "Package-local CommonJS requires are unsupported in worker closures",
+          );
           const eager = ["static-import", "static-export"].includes(occurrence.kind);
           const selectedCall = calls?.imports.find(([start]) => start === occurrence.start);
           if (selectedCall) {
