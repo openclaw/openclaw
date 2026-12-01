@@ -121,6 +121,26 @@ export class CodexUsageLimitPromptError extends Error {
   }
 }
 
+export function buildCodexPromptErrorRuntime(
+  client: CodexAppServerClient,
+  params: { model: string; threadId?: string; turnId?: string },
+) {
+  const codexRuntime = readCodexRuntimeUpdateFacts(client);
+  return {
+    model: params.model,
+    ...codexRuntime,
+    codexRuntime,
+    ...(params.threadId ? { threadId: params.threadId } : {}),
+    ...(params.turnId ? { turnId: params.turnId } : {}),
+    hasLocalAuthorizationRefusal: (message: string) =>
+      hasCodexLocalAuthorizationRefusal(client, {
+        message,
+        ...(params.threadId ? { threadId: params.threadId } : {}),
+        ...(params.turnId ? { turnId: params.turnId } : {}),
+      }),
+  };
+}
+
 export function resolveCodexPromptError(
   source: Pick<CodexUsageLimitErrorSource, "message" | "codexErrorInfo" | "rateLimits">,
   runtime: {
@@ -455,12 +475,10 @@ export async function resolveCodexTurnStartError(params: {
   }
   // Startup RPC errors carry the same provider facts as terminal notifications.
   // Normalize them before the generic runner loses the native error envelope.
-  const promptError = resolveCodexPromptError(source, {
-    model: params.model,
-    ...readCodexRuntimeUpdateFacts(params.client),
-    hasLocalAuthorizationRefusal: (message) =>
-      hasCodexLocalAuthorizationRefusal(params.client, { message }),
-  });
+  const promptError = resolveCodexPromptError(
+    source,
+    buildCodexPromptErrorRuntime(params.client, { model: params.model }),
+  );
   return promptError instanceof Error ? { message: promptError.message, promptError } : undefined;
 }
 
