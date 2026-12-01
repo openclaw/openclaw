@@ -345,12 +345,18 @@ it("preserves a relabeled auth cooldown without keeping retired timeout windows"
     const auth = "openai:auth";
     const billing = "openai:billing";
     const timeout = "openai:timeout";
+    const scopedTimeout = "openai:scoped-timeout";
     const now = 1_700_000_000_000;
     const cooldownUntil = now + 30_000;
     const disable = { disabledReason: "billing", disabledUntil: now + 60_000 };
     saveAuthProfileStore(
       keyStore(
-        { [auth]: "fixture-a", [billing]: "fixture-b", [timeout]: "fixture-c" },
+        {
+          [auth]: "fixture-a",
+          [billing]: "fixture-b",
+          [timeout]: "fixture-c",
+          [scopedTimeout]: "fixture-d",
+        },
         { lastGood: { openai: auth } },
       ),
       agentDir,
@@ -371,6 +377,17 @@ it("preserves a relabeled auth cooldown without keeping retired timeout windows"
             failureCounts: { billing: 1, timeout: 1 },
           },
           [timeout]: { ...retired, failureCounts: { timeout: 1 } },
+          // Auth at +0s has expired. Billing at +1s keeps its count alive when A times out at +590s.
+          [scopedTimeout]: {
+            cooldownReason: "timeout",
+            cooldownModel: "model-a",
+            cooldownUntil: now + 890_000,
+            disabledReason: "billing",
+            disabledUntil: now + 601_000,
+            lastFailureAt: now + 590_000,
+            errorCount: 3,
+            failureCounts: { auth: 1, billing: 1, timeout: 1 },
+          },
         },
       }),
     );
@@ -394,6 +411,15 @@ it("preserves a relabeled auth cooldown without keeping retired timeout windows"
     expect(isProfileInCooldown(reloaded, billing, cooldownUntil, "sibling")).toBe(true);
     expect(isProfileInCooldown(reloaded, timeout, now, "sibling")).toBe(false);
     expect(reloaded.usageStats?.[timeout]).toBeUndefined();
+    expect(isProfileInCooldown(reloaded, scopedTimeout, now + 600_000, "model-c")).toBe(true);
+    expect(isProfileInCooldown(reloaded, scopedTimeout, now + 602_000, "model-c")).toBe(false);
+    expect(isProfileInCooldown(reloaded, scopedTimeout, now + 602_000, "model-a")).toBe(false);
+    expect(reloaded.usageStats?.[scopedTimeout]).toMatchObject({
+      disabledReason: "billing",
+      disabledUntil: now + 601_000,
+      errorCount: 1,
+    });
+    expect(reloaded.usageStats?.[scopedTimeout]?.failureCounts).toEqual({ billing: 1 });
   });
 });
 

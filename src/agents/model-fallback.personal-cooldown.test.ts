@@ -6,6 +6,7 @@ import {
 } from "../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { writePersistedAuthProfileStateRaw } from "./auth-profiles/sqlite.js";
 import { ensureAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { FailoverError } from "./failover-error.js";
 import { isFallbackSummaryError } from "./model-fallback-attempt.js";
@@ -21,7 +22,7 @@ import { createModelFallbackConfig } from "./test-helpers/model-fallback-config-
 describe("personal account fallback cooldown summaries", () => {
   it.each([
     { next: "subscription reset", mixed: false },
-    { next: "local timeout", mixed: true },
+    { next: "local auth hold", mixed: true },
   ])(
     "attributes only a provider reset when the only model is skipped ($next)",
     async ({ mixed }) => {
@@ -48,7 +49,7 @@ describe("personal account fallback cooldown summaries", () => {
           ? {
               "openai:a": quota,
               "openai:b": quota,
-              "openai:c": { cooldownReason: "timeout", cooldownUntil: now + 300_000 },
+              "openai:c": { cooldownReason: "auth", cooldownUntil: now + 300_000 },
             }
           : { "openai:a": quota };
         await state.writeAuthProfiles({
@@ -77,6 +78,40 @@ describe("personal account fallback cooldown summaries", () => {
       });
     },
   );
+
+  it("runs the requested model despite a persisted legacy timeout", async () => {
+    await withOpenClawTestState({ layout: "home", prefix: "retired-timeout-" }, async (state) => {
+      const profileId = "openai:fixture";
+      const now = Date.now();
+      const agentDir = state.agentDir();
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: { [profileId]: { type: "api_key", provider: "openai", key: "fixture" } },
+      });
+      // The current writer drops this legacy row; seed the SQLite payload directly.
+      writePersistedAuthProfileStateRaw(
+        {
+          version: 1,
+          usageStats: { [profileId]: { cooldownReason: "timeout", cooldownUntil: now + 300_000 } },
+        },
+        agentDir,
+      );
+      markProbeAttempt(now, resolveProbeThrottleKey("openai", agentDir));
+      const run = vi.fn(async () => "fixture reply");
+      await expect(
+        runWithModelFallback({
+          cfg: { plugins: { enabled: false }, auth: { order: { openai: [profileId] } } },
+          agentDir,
+          provider: "openai",
+          model: "gpt-5.5",
+          fallbacksOverride: [],
+          manifestPlugins: [],
+          run,
+        }),
+      ).resolves.toMatchObject({ outcome: "completed", model: "gpt-5.5", result: "fixture reply" });
+      expect(run).toHaveBeenCalledOnce();
+    });
+  });
 
   it("refreshes selected cooldown with authored order", async () => {
     await withOpenClawTestState(

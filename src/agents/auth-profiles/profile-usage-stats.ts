@@ -124,7 +124,7 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   const { cooldownModel: scopedModel, cooldownUntil: scalarUntil, rateLimitReset: reset } = stats;
   // The legacy writer could relabel an active account window with a later transient failure.
   const survivingCooldownReason =
-    retiredLocalCooldown && stats.failureCounts
+    retiredLocalCooldown && scopedModel === undefined && stats.failureCounts
       ? [...AUTH_PROFILE_FAILURE_REASONS].find(
           (reason) =>
             reason !== "billing" &&
