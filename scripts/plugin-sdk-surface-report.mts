@@ -342,7 +342,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: shipped reply session-init conflict classifier (#201363).
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
       // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
-      3922,
+      // +1: preserve the shipped Slack catalog loader on command-surface (#208316).
+      3923,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -408,7 +409,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: shipped reply session-init conflict classifier (#201363).
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
       // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
-      2257,
+      // +1: preserve the shipped Slack catalog loader on command-surface (#208316).
+      2258,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
