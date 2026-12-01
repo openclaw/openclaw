@@ -447,6 +447,15 @@ export async function sendGatewayCronFailureAlert(params: CronFailureAlertParams
   });
 }
 
+/** The owning conversation, when it belongs to the agent that sends this alert. */
+function ownerConversationKey(
+  job: CronFailureAlertParams["job"],
+  agentId: string,
+): string | undefined {
+  const ownerKey = job.owner?.sessionKey?.trim();
+  return ownerKey && parseAgentSessionKey(ownerKey)?.agentId === agentId ? ownerKey : undefined;
+}
+
 type FailureAlertTransportResult =
   | { kind: "settled"; outcome: CronFailureNotificationDelivery }
   | { kind: "failed"; error: unknown; outcome: CronFailureNotificationDelivery };
@@ -518,12 +527,12 @@ async function sendGatewayCronFailureAlertUnderAdmission(
         );
         if (!resolved.ok) {
           // Like its results, a conversation-bound job without an external route is
-          // notified in the conversation that created it.
-          if (
-            requiresExternalCronDelivery(route, resolved) ||
-            params.job.sessionTarget !== "current" ||
-            !sessionKey
-          ) {
+          // notified in the conversation that created it; an owned job, in its owner's.
+          const conversationKey =
+            params.job.sessionTarget === "current"
+              ? sessionKey
+              : ownerConversationKey(params.job, agentId);
+          if (requiresExternalCronDelivery(route, resolved) || !conversationKey) {
             throw resolved.error;
           }
           const committed = await commitCronConversationResult({
@@ -532,7 +541,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             jobId: params.job.id,
             runStartedAt: params.runAtMs ?? params.job.state.lastRunAtMs ?? Date.now(),
             idempotencyKey: `cron-failure-alert:${params.job.id}:${params.job.state.lastFailureNotificationId ?? params.runAtMs}`,
-            conversation: { sessionKey },
+            conversation: { sessionKey: conversationKey },
             payloads: [payload],
             signal: abortController.signal,
             deliveryAttemptFence: null,

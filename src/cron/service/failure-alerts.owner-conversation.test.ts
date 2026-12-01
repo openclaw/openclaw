@@ -103,6 +103,77 @@ it("notifies the owning conversation when a conversation-bound job's trigger fai
   });
 });
 
+it("notifies the owning conversation when an isolated job without a route fails", async () => {
+  // Regression: with several channels configured, the plain alert for an isolated,
+  // delivery-less job tried to pick a channel and failed instead of reaching the owner.
+  vi.useRealTimers(); // The previous case leaves its mocked system time behind.
+  await withOwnerConversation(async ({ storePath, cfg, transcript }) => {
+    let delivery: Promise<void> | undefined;
+    const cron = new CronService({
+      scheduler: createTestGatewayScheduler(),
+      nowMs: () => Date.now(),
+      storePath,
+      cronEnabled: true,
+      log: createNoopLogger(),
+      cronConfig: { triggers: { enabled: true } },
+      enqueueSystemEvent: vi.fn(),
+      enqueueSessionEvent: vi.fn(),
+      runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
+      evaluateCronTrigger: async () => ({
+        kind: "error",
+        code: "internal_error",
+        error: "ReferenceError: exec is not defined",
+      }),
+      sendCronFailureAlert: (params) => {
+        delivery = sendGatewayCronFailureAlert({
+          ...params,
+          deps: {} as never,
+          logger: createNoopLogger(),
+          resolveCronAgent: () => ({
+            agentId: "main",
+            cfg: {
+              ...cfg,
+              channels: {
+                telegram: { botToken: "t" },
+                discord: { token: "d" },
+              },
+            } as never,
+          }),
+        });
+        return delivery;
+      },
+    });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        name: "watcher",
+        enabled: true,
+        schedule: { kind: "every", everyMs: 60_000 },
+        trigger: { script: "exec('true'); json({ fire: false })" },
+        sessionTarget: "isolated",
+        owner: { agentId: "main", sessionKey },
+        agentId: "main",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "check", toolsAllow: ["read"] },
+        delivery: { mode: "none" },
+      });
+      vi.setSystemTime(job.state.nextRunAtMs!);
+      await cron.run(job.id, "due");
+      await vi.waitFor(() => expect(delivery).toBeDefined(), { timeout: 5_000 });
+      await delivery;
+
+      const stored = (await loadCronStore(storePath)).jobs.find(({ id }) => id === job.id);
+      expect(stored?.state).toMatchObject({
+        lastFailureNotificationDelivered: true,
+        lastFailureNotificationDeliveryStatus: "delivered",
+      });
+      expect(await transcript()).toContain('Automation \\"watcher\\" failed');
+    } finally {
+      cron.stop();
+    }
+  });
+});
+
 it("keeps an explicit failure recipient owed when no channel can be selected", async () => {
   await withOwnerConversation(async ({ cfg, transcript }) => {
     const onDeliverySettled = vi.fn(async () => {});
