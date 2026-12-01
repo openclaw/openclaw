@@ -406,7 +406,7 @@ export async function prepareModelsListResult({
     ) => {
       const accountCatalog = preparedProjectionOwner?.accountCatalog;
       const includeDetails = params.params.includeDetails;
-      const preserveUnknownAvailability = view === "provider-config" || includeDetails;
+      const preserveUnknownAvailability = view === "provider-config" || includeDetails === true;
       const projectionIsCurrent =
         view === "provider-config" ? isCurrent : () => isCurrent() && decisions.isCurrent();
       const fastMode = createModelSpeedPolicyResolver({

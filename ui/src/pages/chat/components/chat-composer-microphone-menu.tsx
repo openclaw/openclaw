@@ -116,6 +116,45 @@ export function MicrophoneMenu(props: {
           ),
         });
       };
+      if (props.picker.mode) {
+        entries.unshift(
+          {
+            kind: "content",
+            id: "mode-heading",
+            content: <MenuHeading label={t("chat.composer.microphoneMode")} />,
+          },
+          ...(
+            [
+              ["dictate", "chat.composer.dictateText"],
+              ["clip", "chat.composer.recordVoiceClip"],
+              ["talk", "chat.composer.realtimeVoice"],
+            ] as const
+          ).map(([mode, key]): MenuEntry => ({
+            id: `mode:${mode}`,
+            label: t(key),
+            type: "radio",
+            checked: props.picker.mode === mode,
+            disabled: props.picker.recording,
+          })),
+          {
+            kind: "content",
+            id: "gesture-heading",
+            content: <MenuHeading label={t("chat.composer.microphoneGesture")} />,
+          },
+          ...(
+            [
+              ["toggle", "chat.composer.microphoneToggle"],
+              ["hold", "chat.composer.microphoneHold"],
+            ] as const
+          ).map(([gesture, key]): MenuEntry => ({
+            id: `gesture:${gesture}`,
+            label: t(key),
+            type: "radio",
+            checked: (gesture === "hold") === props.picker.holdToRecord,
+            disabled: props.picker.recording || props.picker.mode === "talk",
+          })),
+        );
+      }
       const issue =
         !props.picker.loading && props.picker.devices.length === 0 ? props.picker.issue : null;
       if (issue) {
@@ -229,6 +268,10 @@ export function MicrophoneMenu(props: {
             </span>
           ) : undefined,
         });
+      }
+      if (props.picker.onOpenTalkSettings && props.picker.mode) {
+        separator("voice-settings-separator");
+        entries.push({ id: "voice-settings", label: t("chat.composer.voiceAndTalkSettings") });
       }
       return entries;
     },

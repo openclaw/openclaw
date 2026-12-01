@@ -48,6 +48,7 @@ export type ChatAttachment = {
   previewUrl?: string;
   mimeType: string;
   origin?: "paste" | "file";
+  inputMode?: "native";
   fileName?: string;
   sizeBytes?: number;
   /** UI-local context that must remain coupled to its annotated screenshot. */

@@ -38,6 +38,7 @@ export function buildChatApiAttachments(attachments?: readonly ChatAttachment[])
           mimeType: parsed.mimeType,
           fileName: attachment.fileName,
           ...(attachment.origin ? { origin: attachment.origin } : {}),
+          ...(attachment.inputMode ? { inputMode: attachment.inputMode } : {}),
           content: parsed.content,
         };
       })

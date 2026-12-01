@@ -9,6 +9,7 @@ import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import {
   floatToG711Ulaw,
+  floatToPcm16,
   measureRealtimeTalkAudioFrame,
   RealtimeTalkMediaStreamMeter,
   RealtimeTalkPcmInputPump,
@@ -37,6 +38,7 @@ type ComposerDictationSessionCallbacks = {
   onTranscriptChange: () => void;
   onReady: () => void;
   onSilence?: () => void;
+  onClipLimit?: () => void;
 };
 
 // Transcription relay events use the shared transcriptionSessionId envelope;
@@ -197,6 +199,8 @@ export class ComposerDictationSession {
   private resumeFinalDrain: (() => void) | null = null;
   private heardSpeech = false;
   private silentSamples = 0;
+  private readonly clipChunks: Uint8Array[] = [];
+  private clipBytes = 0;
 
   constructor(
     private readonly client: GatewayBrowserClient,
@@ -205,6 +209,7 @@ export class ComposerDictationSession {
       sessionKey?: string;
       inputDeviceId?: string;
       silenceTimeoutMs?: number;
+      retainClip?: boolean;
     },
   ) {}
 
@@ -302,9 +307,49 @@ export class ComposerDictationSession {
         return;
       }
       this.queueAudio(samples);
+      if (this.options?.retainClip) {
+        const limit = DICTATION_SAMPLE_RATE_HZ * 2 * 60;
+        const bytes = floatToPcm16(samples).subarray(0, limit - this.clipBytes);
+        this.clipChunks.push(bytes);
+        this.clipBytes += bytes.length;
+        if (this.clipBytes === limit) {
+          this.callbacks.onClipLimit?.();
+        }
+      }
       this.detectSilence(samples);
     });
     this.callbacks.onReady();
+  }
+
+  takeClipDataUrl(): string | undefined {
+    if (!this.clipBytes) {
+      return undefined;
+    }
+    const wav = new Uint8Array(44 + this.clipBytes);
+    const view = new DataView(wav.buffer);
+    const tag = (offset: number, value: string) => {
+      wav.set(new TextEncoder().encode(value), offset);
+    };
+    tag(0, "RIFF");
+    view.setUint32(4, wav.length - 8, true);
+    tag(8, "WAVEfmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, DICTATION_SAMPLE_RATE_HZ, true);
+    view.setUint32(28, DICTATION_SAMPLE_RATE_HZ * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    tag(36, "data");
+    view.setUint32(40, this.clipBytes, true);
+    let offset = 44;
+    for (const chunk of this.clipChunks) {
+      wav.set(chunk, offset);
+      offset += chunk.length;
+    }
+    this.clipChunks.length = 0;
+    this.clipBytes = 0;
+    return `data:audio/wav;base64,${bytesToBase64(wav)}`;
   }
 
   transcriptSnapshot(): string {

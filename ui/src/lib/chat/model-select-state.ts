@@ -224,6 +224,23 @@ export function resolveChatModelUnavailableReason(
   return reason;
 }
 
+export function selectedChatModelSupportsNativeAudio(
+  state: ChatModelSelectStateInput,
+  agentRuntime?: string,
+): boolean {
+  if (state.catalogRetired || state.catalogInitialized === false) {
+    return false;
+  }
+  const key = normalizeChatModelAvailabilityKey(
+    resolveChatModelOverrideValue(state) || resolveDefaultModelValue(state),
+  );
+  return state.chatModelCatalog.some(
+    (entry) =>
+      catalogModelAvailabilityKey(entry) === key &&
+      resolveModelRuntimeEntry(entry, agentRuntime)?.supportsNativeAudioInput === true,
+  );
+}
+
 export function hasChatModelCatalogSelection(
   model: string | null | undefined,
   provider: string | null | undefined,

@@ -2,6 +2,7 @@ import type { TalkCatalogResult, TalkConfigResult } from "@openclaw/gateway-prot
 import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import type { ComposerMicrophoneMode } from "../../app/settings-contract.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import {
   discoverRealtimeTalkInputs,
@@ -44,6 +45,11 @@ export type MicrophonePickerProps = {
   voiceActive: boolean;
   issue: RealtimeTalkDeviceIssue | null;
   showRealtimeCapability?: boolean;
+  mode?: ComposerMicrophoneMode;
+  holdToRecord?: boolean;
+  recording?: boolean;
+  onModeChange?: (mode: ComposerMicrophoneMode) => void;
+  onGestureChange?: (gesture: "toggle" | "hold") => void;
   realtimeStatus: ComposerTalkCapabilityStatus;
   dictationStatus: ComposerTalkCapabilityStatus;
   splitTalkMissing?: SplitTalkMissing;

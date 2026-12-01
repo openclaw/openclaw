@@ -445,6 +445,11 @@ export function loadUiPreferences(
       chatSendShortcut: normalizeChatSendShortcut(parsed.chatSendShortcut),
       chatFollowUpMode: normalizeChatFollowUpModeOverride(parsed.chatFollowUpMode),
       catalogOpenTarget: normalizeCatalogOpenTarget(parsed.catalogOpenTarget),
+      composerMicrophoneMode:
+        parsed.composerMicrophoneMode === "clip" || parsed.composerMicrophoneMode === "talk"
+          ? parsed.composerMicrophoneMode
+          : undefined,
+      composerMicrophoneGesture: parsed.composerMicrophoneGesture === "hold" ? "hold" : undefined,
       realtimeTalkInputDeviceId: normalizeOptionalString(parsed.realtimeTalkInputDeviceId),
       realtimeTalkVideoDeviceId: normalizeOptionalString(parsed.realtimeTalkVideoDeviceId),
       talkCameraAutoEnable:
@@ -605,6 +610,8 @@ export function saveSettings(
     chatSendShortcut: next.chatSendShortcut === "modifier-enter" ? "modifier-enter" : undefined,
     chatFollowUpMode: normalizeChatFollowUpModeOverride(next.chatFollowUpMode),
     catalogOpenTarget: next.catalogOpenTarget === "terminal" ? "terminal" : undefined,
+    composerMicrophoneMode: next.composerMicrophoneMode,
+    composerMicrophoneGesture: next.composerMicrophoneGesture === "hold" ? "hold" : undefined,
     realtimeTalkInputDeviceId: normalizeOptionalString(next.realtimeTalkInputDeviceId),
     realtimeTalkVideoDeviceId: normalizeOptionalString(next.realtimeTalkVideoDeviceId),
     talkCameraAutoEnable: next.talkCameraAutoEnable,

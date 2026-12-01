@@ -116,6 +116,7 @@ async function preparePayload(
           attachment.mimeType !== expected.mimeType ||
           attachment.fileName !== expected.fileName ||
           attachment.origin !== expected.origin ||
+          attachment.inputMode !== expected.inputMode ||
           attachment.sizeBytes !== expected.sizeBytes
         );
       })

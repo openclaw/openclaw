@@ -4,6 +4,7 @@ import type {
   ModelAuthStatusResult,
   ModelCatalogResult,
 } from "../../api/types.ts";
+import type { UiSettings } from "../../app/settings-contract.ts";
 import { t } from "../../i18n/index.ts";
 import {
   chatModelUnavailableMessage,
@@ -11,6 +12,7 @@ import {
   hasNoConnectedChatModel,
   resolveChatModelOverrideValue,
   resolveChatModelUnavailableReason,
+  selectedChatModelSupportsNativeAudio,
 } from "../../lib/chat/model-select-state.ts";
 import type { ChatModelCatalogState } from "../../lib/model-catalog-store.ts";
 import type { ChatComposerDisabledBanner } from "./components/chat-composer-types.ts";
@@ -85,12 +87,32 @@ export function resolveChatModelSetup(
   return {
     modelSetupRequired,
     modelUnavailableBanner,
+    supportsNativeAudioInput:
+      !state.catalog &&
+      selectedChatModelSupportsNativeAudio(
+        {
+          ...state,
+          agentDefaultModel: state.selectedAgent?.model?.primary,
+          catalogRetired: retired,
+          catalogInitialized: state.modelCatalogState.initialized,
+          modelSelectionPolicy: policy,
+        },
+        state.activeSession?.agentRuntime?.id,
+      ),
     requiredReason: modelSetupRequired
       ? t("modelSetup.required.body")
       : retired
         ? t("chat.modelControls.modelsUnavailable")
         : modelUnavailableBanner?.text,
   };
+}
+
+export function chatComposerMicrophonePreferences({
+  composerMicrophoneMode,
+  composerMicrophoneGesture,
+  realtimeTalkInputDeviceId,
+}: UiSettings) {
+  return { composerMicrophoneMode, composerMicrophoneGesture, realtimeTalkInputDeviceId };
 }
 
 export function requiresChatModelSetup(state: ChatModelSetupState): boolean {

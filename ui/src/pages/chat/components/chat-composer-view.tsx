@@ -61,6 +61,9 @@ const EmojiMenu = lazy(() => import("./chat-composer-emoji.tsx"), { export: "Emo
 const ReplyPreview = lazy(() => import("./chat-composer-reply-preview.tsx"), {
   export: "ComposerReplyPreview",
 });
+const ComposerVoiceClip = lazy(() => import("./chat-composer-voice-clip.tsx"), {
+  export: "ComposerVoiceClip",
+});
 const ChatGoal = lazy(() => import("./chat-composer-goal.tsx"), { export: "ChatGoal" });
 const ChatGoalRecoveryNotice = lazy(() => import("./chat-composer-goal.tsx"), {
   export: "ChatGoalRecoveryNotice",
@@ -456,6 +459,17 @@ export function renderChatComposerView(
                 <McpAppContextStrip sessionKey={props.sessionKey} agentId={props.currentAgentId} />
               )}
               <AttachmentPreview {...props} readRevision={context().attachmentReadRevision} />
+              <Show
+                when={
+                  context().dictation?.preparingClip ||
+                  context().dictation?.voiceClip ||
+                  context().stagedVoiceClip
+                }
+              >
+                <ChatLazyBoundary>
+                  <ComposerVoiceClip context={context()} />
+                </ChatLazyBoundary>
+              </Show>
               <AttachmentReadStatus
                 videoStatus={context().runControlsProps.videoPreparationStatus?.message}
                 pendingReads={

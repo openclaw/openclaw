@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { selectChatModel } from "../test-helpers/select-picker-e2e.ts";
 import {
   captureComposerProof,
   installTalkBrowserFixtures,
@@ -108,6 +109,92 @@ const expectDraft = async (textarea: Locator, value: string) => {
 };
 
 suite.define(() => {
+  it("keeps microphone mode and gesture independent, with an unsent clip and explicit text fallback", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+        agentModel: "google/gemini-3.1-flash-lite",
+        models: [
+          {
+            id: "gemini-3.1-flash-lite",
+            name: "Gemini Audio",
+            provider: "google",
+            available: true,
+            supportsNativeAudioInput: true,
+          },
+          { id: "text-only", name: "Text only", provider: "openai", available: true },
+        ],
+      });
+      const picker = button(page, "Microphone input", true);
+      const option = (name: string) => page.getByRole("menuitemradio", { name, exact: true });
+      await picker.click();
+      await expect.poll(() => option("Dictate text").getAttribute("aria-checked")).toBe("true");
+      expect(await page.getByRole("menuitem", { name: "Voice & Talk settings" }).isVisible()).toBe(
+        true,
+      );
+      expect(await page.locator('[data-chat-talk-capability="realtime"]').count()).toBe(0);
+      await captureFullPage(page, "mic-modes-menu");
+      await option("Hold to record").click();
+      await picker.click();
+      await option("Record a voice clip").click();
+      await page.reload();
+      await picker.click();
+      expect(await option("Hold to record").getAttribute("aria-checked")).toBe("true");
+      expect(await option("Record a voice clip").getAttribute("aria-checked")).toBe("true");
+      await page.keyboard.press("Escape");
+
+      const clipButton = button(page, "Record a voice clip", true);
+      await clipButton.hover();
+      await page.mouse.down();
+      await admit();
+      await page.locator(".agent-chat__dictation-phase--listening").waitFor();
+      await page.evaluate(() => {
+        const state = (
+          window as Window & {
+            openclawTalkE2eState?: {
+              inputProcessor?: {
+                onaudioprocess?: (event: {
+                  inputBuffer: { getChannelData: () => Float32Array };
+                }) => void;
+              };
+            };
+          }
+        ).openclawTalkE2eState;
+        const frame = Float32Array.from({ length: 4096 }, (_, i) => Math.sin(i / 16) * 0.25);
+        for (let i = 0; i < 24; i++) {
+          state?.inputProcessor?.onaudioprocess?.({ inputBuffer: { getChannelData: () => frame } });
+        }
+      });
+      await gateway.waitForRequest("talk.session.appendAudio");
+      await page.mouse.up();
+      await gateway.waitForRequest("talk.session.close");
+      await emit("This note is still a draft.", true);
+      await close();
+      const preview = page.getByRole("region", { name: "Voice clip preview" });
+      await preview.getByText("This note is still a draft.").waitFor();
+      expect(await preview.locator("audio").getAttribute("src")).toMatch(
+        /^data:audio\/wav;base64,UklGR/,
+      );
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      const nativeSend = preview.getByRole("button", { name: "Send audio and transcript" });
+      await nativeSend.waitFor();
+      const audio = preview.locator("audio");
+      await expect
+        .poll(() => audio.evaluate((player: HTMLAudioElement) => player.duration))
+        .toBeGreaterThan(1);
+      await captureFullPage(page, "mic-modes-native-preview");
+      await selectChatModel(page, "openai/text-only");
+      await nativeSend.waitFor({ state: "hidden" });
+      await preview
+        .getByRole("status")
+        .getByText(/cannot receive the audio clip/)
+        .waitFor();
+      await captureFullPage(page, "mic-modes-text-only-route");
+      await preview.getByRole("button", { name: "Use transcript only" }).click();
+      await expectDraft(textarea, "This note is still a draft.");
+      await captureFullPage(page, "mic-modes-unsent-draft");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    }));
+
   it.each([
     ["new", false],
     ["new", true],
@@ -822,9 +909,12 @@ suite.define(() => {
       expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
       expect(await button(page, "Tap to talk", true).count()).toBe(0);
       const unavailable = page.locator('[data-status="unavailable"]');
-      await expect.poll(() => unavailable.count()).toBe(2);
+      await expect.poll(() => unavailable.count()).toBe(1);
       const picker = page.locator(".chat-talk-input-picker");
-      await expect.poll(() => picker.getByRole("menuitem", { name: /Configure/ }).count()).toBe(2);
+      await expect.poll(() => picker.getByRole("menuitem", { name: /Configure/ }).count()).toBe(1);
+      expect(
+        await picker.getByRole("menuitem", { name: "Voice & Talk settings" }).isVisible(),
+      ).toBe(true);
       await captureComposer(page, "microphone-picker-capability-gating.png");
       await captureFullPage(page, "microphone-picker-capability-gating-full");
       await picker.locator('[data-chat-talk-capability="dictation"]').focus();
