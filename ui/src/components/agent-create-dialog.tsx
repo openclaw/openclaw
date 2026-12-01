@@ -139,7 +139,7 @@ export function AgentCreateDialog(props: {
           actions={
             props.onBrowseTemplates && (
               <a
-                class="agent-create-dialog__templates"
+                class="oc-icon-button oc-icon-button--28 oc-dialog__icon-button agent-create-dialog__templates"
                 href={pathForRoute("templates", props.context.basePath)}
                 onClick={(event) => handleNavigationClick(event, () => props.onBrowseTemplates?.())}
               >
