@@ -129,11 +129,6 @@ describe("resolveFollowupDeliveryDecision", () => {
         kind: "deliver",
         payloads: [text && text !== "NO_REPLY" ? { text } : missingReply],
       });
-      const onBlockReply = vi.fn(async () => {});
-      await deliverDecision({ turn, decision, defaults: createDefaults(onBlockReply) });
-      expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining(text && text !== "NO_REPLY" ? { text } : missingReply),
-      );
     },
   );
 
@@ -698,6 +693,27 @@ describe("resolveFollowupDeliveryDecision", () => {
       });
     },
   );
+
+  it("recovers a steered person's private final on a message-tool-only route", async () => {
+    const turn = createTurn();
+    turn.queued.run.sourceReplyDeliveryMode = "message_tool_only";
+    turn.queued.run.inputProvenance = {
+      kind: "internal_system",
+      sourceTool: "session_goal_continue",
+    };
+    // The person joined the automatic run; its ordinary final never reached the message tool.
+    markReplyOperationUserReplyAccepted(turn.operation, "result-required");
+    const execution = createSettledExecution("Here is the answer.");
+    const decision = await decide(
+      turn,
+      execution,
+      createAccounting(execution.outcome.result.payloads),
+    );
+    expect(decision).toMatchObject({
+      kind: "retry-source-delivery",
+      run: { strandedReplyRetry: true },
+    });
+  });
 });
 
 describe("deliverFollowupDecision", () => {

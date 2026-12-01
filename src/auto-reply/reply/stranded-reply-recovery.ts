@@ -4,6 +4,7 @@ import {
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, isReplyPayloadTerminalContent } from "../reply-payload.js";
@@ -22,6 +23,8 @@ type StrandedReplyRecovery =
 /** Resolve the one allowed recovery action for a final that missed source delivery. */
 export function resolveStrandedReplyRecovery(params: {
   base: FollowupRun;
+  /** The operation's accepted person reply survives the run that accepted it. */
+  replyOperation?: ReplyOperation;
   payloads: readonly ReplyPayload[];
   finalText: string;
   terminalReply?: AgentRunTerminalReplySnapshot;
@@ -36,6 +39,7 @@ export function resolveStrandedReplyRecovery(params: {
       ...params,
       replyExpectation: resolveReplyExpectation({
         ...params.base.run,
+        replyOperation: params.replyOperation,
         scheduledAutomation: params.base.run.scheduledAutomation !== undefined,
       }),
     }) ||

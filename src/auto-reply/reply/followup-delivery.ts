@@ -278,6 +278,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       ? ({ kind: "none" } as const)
       : resolveStrandedReplyRecovery({
           base: turn.queued,
+          replyOperation: turn.operation,
           payloads,
           finalText: assistantFinalText,
           terminalReply: result.meta?.terminalReply,
