@@ -13,17 +13,10 @@ import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { detectWorktreeFilesystemBackend } from "../../src/agents/worktrees/filesystem-backend.js";
-import { listTemplatesAsync } from "../../src/agents/worktrees/template-registry-async.js";
-import { closeStateDatabaseForTest } from "../../src/test-utils/database-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createMainRefreshFixture } from "./pr-main-refresh.test-support.js";
 
-const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterEach(async () => {
-    await closeStateDatabaseForTest();
-    cleanup();
-  }),
-);
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 
 function coldFixture(perWorktreeConfig = true, partialCloneFilter?: string) {
@@ -428,6 +421,11 @@ if (process.argv.includes('.git/worktrees/pr-42') && existsSync(marker) &&
   it.skipIf(process.platform !== "darwin")(
     "materializes full cold/warm PR siblings, then preserves native sparse transitions",
     async () => {
+      const { listTemplatesAsync } =
+        await import("../../src/agents/worktrees/template-registry-async.js");
+      const { closeStateDatabaseForTest } =
+        await import("../../src/test-utils/database-cleanup.js");
+      await using _database = { [Symbol.asyncDispose]: closeStateDatabaseForTest };
       const f = coldFixture(false);
       const first = f.run("review-init");
       expect(first.status, first.stderr).toBe(0);
