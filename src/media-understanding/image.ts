@@ -6,6 +6,8 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveOpenAIModelReasoningEfforts } from "../../packages/ai/src/providers/openai-reasoning-effort.js";
+import { resolveOpenAIRequestReasoning } from "../../packages/ai/src/providers/openai-request-reasoning.js";
 import { normalizeMediaProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
 import type {
   ImageDescriptionResult,
@@ -96,6 +98,41 @@ function hasImageReasoningOnlyResponse(message: AssistantMessage): boolean {
   });
 }
 
+function resolveOpenAICodexImageReasoningEffort(model: Model): string | undefined {
+  if (model.api !== "openai-chatgpt-responses" || model.reasoning === false) {
+    return undefined;
+  }
+  return resolveOpenAIRequestReasoning(
+    {
+      ...model,
+      reasoning: model.reasoning ?? true,
+    },
+    "low",
+  ).effort;
+}
+
+function resolveOpenAIImageRetryReasoningEffort(model: Model): string | undefined {
+  if (model.reasoning === false) {
+    return undefined;
+  }
+  const reasoningModel = {
+    ...model,
+    reasoning: model.reasoning ?? true,
+  };
+  const noneEffort = resolveOpenAIRequestReasoning(reasoningModel, "none").effort;
+  if (noneEffort !== undefined) {
+    return noneEffort;
+  }
+  const supported = resolveOpenAIModelReasoningEfforts(reasoningModel);
+  if (supported?.length === 0) {
+    return undefined;
+  }
+  if (supported === undefined && model.api !== "openai-chatgpt-responses") {
+    return "none";
+  }
+  return resolveOpenAIRequestReasoning(reasoningModel, "low").effort;
+}
+
 function disableReasoningForImageRetryPayload(payload: unknown, model: Model): unknown {
   // Empty-text image responses can be caused by reasoning-only payloads; retry
   // with reasoning stripped while preserving provider-specific Responses shape.
@@ -128,7 +165,10 @@ function disableReasoningForImageRetryPayload(payload: unknown, model: Model): u
       providerMetadataOwners: getModelProviderRequestRouteFacts(model)?.providerMetadataOwners,
     }).usesKnownNativeOpenAIRoute
   ) {
-    next.reasoning = { effort: "none" };
+    const retryEffort = resolveOpenAIImageRetryReasoningEffort(model);
+    if (retryEffort !== undefined) {
+      next.reasoning = { effort: retryEffort };
+    }
   }
   return next;
 }
@@ -485,12 +525,14 @@ export async function describeImagesWithModelPayloadTransformCore(
             }
           : onPayload;
         const timeoutMs = configuredTimeoutMs;
-        const streamOptions = {
+        const codexReasoningEffort = resolveOpenAICodexImageReasoningEffort(requestModel);
+        const streamOptions: ProviderStreamOptions & { reasoningEffort?: string } = {
           apiKey,
           maxTokens,
           signal: requestSignal,
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           ...(imageRequestHeaders ? { headers: imageRequestHeaders } : {}),
+          ...(codexReasoningEffort !== undefined ? { reasoningEffort: codexReasoningEffort } : {}),
           ...(payloadHandler ? { onPayload: payloadHandler } : {}),
         };
         const task: Promise<AssistantMessage> = trackAsyncWork(() => {

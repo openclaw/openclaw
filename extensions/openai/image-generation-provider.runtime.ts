@@ -30,6 +30,8 @@ import { isValidFlexibleOpenAIImageSize } from "./image-generation-models.js";
 import type { OpenAIImageModelAuth } from "./image-generation-provider.js";
 import {
   DEFAULT_OUTPUT_MIME,
+  isCodexModelUnavailableBody,
+  resolveCodexImageReasoningEffort,
   resolveOpenAIImageOptions,
   resolveOpenAIImageRequestModel,
   resolveOpenAIImageRequestSize,
@@ -321,24 +323,6 @@ async function resolveCodexImageRetryModels(cfg: OpenClawConfig = {}): Promise<s
   return [...retryModels];
 }
 
-function isCodexModelUnavailableBody(body: string | undefined, model: string): boolean {
-  if (!body) {
-    return false;
-  }
-  try {
-    const payload: unknown = JSON.parse(body);
-    return (
-      typeof payload === "object" &&
-      payload !== null &&
-      "detail" in payload &&
-      payload.detail ===
-        `The '${model}' model is not supported when using Codex with a ChatGPT account.`
-    );
-  } catch {
-    return false;
-  }
-}
-
 async function generateOpenAICodexImage(params: {
   req: ImageGenerationRequest;
   apiKey: string;
@@ -367,11 +351,13 @@ async function generateOpenAICodexImage(params: {
       sanitizeConfiguredModelProviderRequest,
     },
     { toImageDataUrl },
+    { resolveOpenAIRequestReasoning },
     { resolveClosestSize },
     { readCodexImageGenerationResponse },
   ] = await Promise.all([
     import("openclaw/plugin-sdk/provider-http"),
     import("openclaw/plugin-sdk/image-generation"),
+    import("openclaw/plugin-sdk/llm"),
     import("openclaw/plugin-sdk/media-generation-runtime"),
     import("./image-generation-codex-response.js"),
   ]);
@@ -414,6 +400,12 @@ async function generateOpenAICodexImage(params: {
     })),
   ];
   const requestImage = async (responsesModel: string): Promise<ImageGenerationResult> => {
+    const reasoningEffort = resolveCodexImageReasoningEffort({
+      responsesModel,
+      baseUrl,
+      providerConfig: codexProviderConfig ?? openAIProviderConfig,
+      resolveReasoning: resolveOpenAIRequestReasoning,
+    });
     const requestResult = await postJsonRequest({
       url: `${baseUrl}/responses`,
       headers,
@@ -426,6 +418,7 @@ async function generateOpenAICodexImage(params: {
           },
         ],
         instructions: OPENAI_CODEX_IMAGE_INSTRUCTIONS,
+        ...(reasoningEffort !== undefined ? { reasoning: { effort: reasoningEffort } } : {}),
         tools: [
           {
             type: "image_generation",
