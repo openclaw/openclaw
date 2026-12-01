@@ -28,7 +28,7 @@ export function planDeadlineItems(
       // A renewed grant gets a new notice; routine access-token renewal does not.
       const signature = JSON.stringify([provider.provider, profile.profileId, deadline]);
       const account = profile.email || profile.displayName || profile.profileId;
-      const label = provider.displayName;
+      const label = profile.planLabel || provider.displayName;
       entries.push({
         type: "attention",
         category: "system",

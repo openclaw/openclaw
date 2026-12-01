@@ -178,9 +178,12 @@ Check that you signed in with the right Google Account, upgrade at [Google AI pl
 
 ## Sign out or disconnect
 
-In **Models → Providers**, select the account and choose **Sign out**. This removes the sign-in from this Gateway only.
+In **Models → Providers**, select the account:
 
-To also remove OpenClaw's access at Google, remove OpenClaw at [Google Account Connections](https://myaccount.google.com/connections). A sign-in that is still saved notices this the next time it renews access and asks you to sign in again.
+- **Sign out on this device** removes the sign-in from this Gateway only.
+- **Disconnect Google Account** also asks Google to remove OpenClaw's access. If Google cannot do that right now, the sign-in stays saved and OpenClaw shows the error so you can try again.
+
+You can also remove OpenClaw at [Google Account Connections](https://myaccount.google.com/connections). OpenClaw notices the next time it renews access and asks you to sign in again.
 
 ## Privacy
 
@@ -213,6 +216,10 @@ To also remove OpenClaw's access at Google, remove OpenClaw at [Google Account C
 
   <Accordion title="This Google sign-in is not bound to this device">
     The sign-in was copied from another computer, or its device key is missing. Sign in again on this Gateway host.
+  </Accordion>
+
+  <Accordion title="Google could not revoke access right now">
+    The Gateway could not reach Google, so the sign-in stays saved. Select **Disconnect Google Account** again later, or remove OpenClaw at [Google Account Connections](https://myaccount.google.com/connections) and then select **Sign out on this device**.
   </Accordion>
 
   <Accordion title="A Gemini model is missing on the plan">

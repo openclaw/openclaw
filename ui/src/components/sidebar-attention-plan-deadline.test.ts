@@ -38,6 +38,7 @@ function setup(openClawIdStatus?: Promise<OpenClawIdStatusResult>, expiresInMs =
             profileId: "google:personal",
             type: "oauth",
             status: "ok",
+            planLabel: "Google AI Ultra",
             email: "alex@example.com",
             refreshExpiresAt: deadline,
           },
@@ -87,7 +88,7 @@ it("shows one Google plan notice in the last day without refreshing credential s
   expect(store?.entries).toEqual([
     expect.objectContaining({
       detail: expect.stringMatching(
-        /^Your Google sign-in for alex@example.com ends .+\. Sign in again to keep using it\.$/,
+        /^Your Google AI Ultra sign-in for alex@example.com ends .+\. Sign in again to keep using it\.$/,
       ),
       severity: "warning",
       inlineAction: { label: "Sign in", routeId: "model-providers" },
