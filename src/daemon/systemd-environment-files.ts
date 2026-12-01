@@ -15,6 +15,7 @@ import type {
 export type SystemdEnvironmentFileSpec = [pathname: string, optional: boolean];
 export type SystemdEnvironmentFilesParams = {
   environmentFileSpecs: SystemdEnvironmentFileSpec[];
+  managerVersion?: number;
   failOnUnavailable?: boolean;
   onUnavailable?: () => void;
 };
@@ -102,14 +103,25 @@ export function serializeSystemdEnvironmentFile(environment: Record<string, stri
     .join("\n");
 }
 
-export async function readSystemdEnvironmentFile(pathname: string) {
+export async function readSystemdEnvironmentFile(pathname: string, managerVersion?: number) {
   const environment: Record<string, string> = {};
   const literalShellReferenceKeys = new Set<string>();
   const content = await fs.readFile(pathname, "utf8");
   // A header starts a physical line; only the value parser knows which newline ends it.
-  const header = /(?:^|[\r\n])[ \t]*([^#;= \t\r\n][^=\r\n]*)=/gu;
+  const header = /(?:^|[\r\n])[ \t]*(?:([#;])|([^#;= \t\r\n][^=\r\n]*)=)/gu;
   for (let match = header.exec(content); match; match = header.exec(content)) {
-    const key = match[1]!.trimEnd();
+    if (match[1]) {
+      // Before systemd v254, COMMENT_ESCAPE consumed even a newline. Consume escaped
+      // characters in pairs so a literal backslash or the LF of CRLF still ends the line.
+      let pos = header.lastIndex;
+      while (pos < content.length && content[pos] !== "\n" && content[pos] !== "\r") {
+        pos +=
+          managerVersion !== undefined && managerVersion < 254 && content[pos] === "\\" ? 2 : 1;
+      }
+      header.lastIndex = pos;
+      continue;
+    }
+    const key = match[2]!.trimEnd();
     type ParseState =
       | "pre"
       | "unquoted"
@@ -224,7 +236,10 @@ export async function resolveSystemdEnvironmentFiles(
     }
     for (const filePath of pathnames) {
       try {
-        Object.assign(resolved, (await readSystemdEnvironmentFile(filePath)).environment);
+        Object.assign(
+          resolved,
+          (await readSystemdEnvironmentFile(filePath, params.managerVersion)).environment,
+        );
       } catch (error) {
         failIfUnavailable(error, optional);
         // Diagnostics skip unavailable files, including non-optional ones.
@@ -240,7 +255,6 @@ type SystemdCommandSnapshotParams = SystemdEnvironmentFilesParams & {
   workingDirectory: string;
   inlineEnvironment: Record<string, string>;
   unsetEnvironment: string[];
-  readInheritedEnvironment?: (explicit: Record<string, string>) => Promise<Record<string, string>>;
 };
 
 export async function buildSystemdCommandSnapshot(
@@ -254,10 +268,7 @@ export async function buildSystemdCommandSnapshot(
       params.onUnavailable?.();
     },
   });
-  const explicit = { ...params.inlineEnvironment, ...fileEnvironment };
-  const environment = params.readInheritedEnvironment
-    ? { ...(await params.readInheritedEnvironment(explicit)), ...explicit }
-    : explicit;
+  const environment = { ...params.inlineEnvironment, ...fileEnvironment };
   const environmentValueSources: Record<string, GatewayServiceEnvironmentValueSource> =
     Object.fromEntries(Object.keys(params.inlineEnvironment).map((key) => [key, "inline"]));
   for (const key of Object.keys(fileEnvironment)) {
@@ -265,18 +276,28 @@ export async function buildSystemdCommandSnapshot(
       ? "inline-and-file"
       : "file";
   }
-  for (const assignment of params.unsetEnvironment) {
-    const separator = assignment.indexOf("=");
-    const key = separator < 0 ? assignment : assignment.slice(0, separator);
-    if (separator < 0 || environment[key] === assignment.slice(separator + 1)) {
-      delete environment[key];
-      delete environmentValueSources[key];
-    }
-  }
+  applySystemdUnsetEnvironment(environment, params.unsetEnvironment, environmentValueSources);
   return {
     programArguments: params.programArguments,
     ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
     ...(Object.keys(environment).length > 0 ? { environment, environmentValueSources } : {}),
     ...(stateIdentityUnverified ? { stateIdentityUnverified: true } : {}),
   };
+}
+
+export function applySystemdUnsetEnvironment(
+  environment: Record<string, string>,
+  assignments: string[],
+  sources?: Record<string, GatewayServiceEnvironmentValueSource>,
+) {
+  for (const assignment of assignments) {
+    const separator = assignment.indexOf("=");
+    const key = separator < 0 ? assignment : assignment.slice(0, separator);
+    if (separator < 0 || environment[key] === assignment.slice(separator + 1)) {
+      delete environment[key];
+      if (sources) {
+        delete sources[key];
+      }
+    }
+  }
 }

@@ -169,6 +169,12 @@ only an exact match. The check runs after switching to the service account with
 util-linux's `runuser`; it does not start a temporary service. If a needed value
 comes from `PassEnvironment=`, manager defaults cannot establish what the service
 will inherit. Set it explicitly in the unit or unset it by name before retrying.
+For environment files the updater uses the running manager's comment rules: before
+systemd 254, a comment ending in an unpaired backslash could swallow the next
+line. A unit with an effective `PAMName=` is not eligible for this package-only
+update. Its PAM session can change the runtime environment after the unit and
+file settings have been applied. The updater leaves the service alone instead
+of opening the service's PAM session as root.
 
 The CLI checks that systemd reports the unit active and prints the commands to
 inspect the service. It does not assume HTTP when TLS is configured only in the

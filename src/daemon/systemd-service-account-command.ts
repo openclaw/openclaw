@@ -4,6 +4,11 @@ import { runCommandBuffered } from "../process/exec.js";
 import { execFileUtf8 } from "./exec-file.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import { decodeLegacyBusctlOutput } from "./systemd-busctl-legacy.js";
+import {
+  applySystemdUnsetEnvironment,
+  resolveSystemdEnvironmentFiles,
+  type SystemdEnvironmentFileSpec,
+} from "./systemd-environment-files.js";
 import { readSystemdAccountHome } from "./systemd-state-identity.js";
 
 /** util-linux installs runuser in one of these root-owned locations; PATH is never consulted. */
@@ -36,34 +41,19 @@ export const SYSTEMD_RUNTIME_ENV_KEYS = [
   "OPENCLAW_SQLITE_LIBRARY",
 ];
 
-export class UnresolvedSystemdPassEnvironmentError extends Error {
-  constructor(key: string) {
-    super(
-      `Cannot verify ${key} inherited through PassEnvironment=. Set it in the unit's Environment= or EnvironmentFile=, or unset it by name, then retry.`,
-    );
-  }
-}
+export class UnverifiedSystemdRuntimeEnvironmentError extends Error {}
 
-/** Manager defaults are not the executor's getenv() used by PassEnvironment. */
-export async function readSystemdManagerRuntimeEnvironment(params: {
+/** Reconstruct the runtime's inputs without running the service or its PAM stack as root. */
+export async function readSystemdServiceRuntimeEnvironment(params: {
   destination: string;
   unitPath: string;
   user: string;
   passed: string[];
   unset: string[];
-  explicit: Record<string, string>;
+  inlineEnvironment: Record<string, string>;
+  fileSpecs: SystemdEnvironmentFileSpec[];
   timeoutMs: number;
 }): Promise<Record<string, string>> {
-  const needed = SYSTEMD_RUNTIME_ENV_KEYS.filter(
-    (key) => !Object.hasOwn(params.explicit, key) && !params.unset.includes(key),
-  );
-  if (!needed.length) {
-    return {};
-  }
-  const passed = needed.find((key) => params.passed.includes(key));
-  if (passed) {
-    throw new UnresolvedSystemdPassEnvironmentError(passed);
-  }
   // The reply may contain secrets. Read it only after package identification, through a
   // private bounded pipe, never the CLI/logging path. Decoder and transport errors stay here.
   const unavailable = () => new Error("Could not inspect systemd's runtime environment.");
@@ -102,16 +92,45 @@ export async function readSystemdManagerRuntimeEnvironment(params: {
     );
   };
   try {
-    const environment: Record<string, string> = {};
-    const needsHome = needed.includes("HOME");
-    const needsPath = needed.includes("PATH");
-    let version = 0;
-    {
-      const [entries, release] = await read(
-        "/org/freedesktop/systemd1",
-        "org.freedesktop.systemd1.Manager",
-        { Environment: "as", ...((needsHome || needsPath) && { Version: "s" }) },
+    const service = "org.freedesktop.systemd1.Service";
+    const manager = "org.freedesktop.systemd1.Manager";
+    const managerPath = "/org/freedesktop/systemd1";
+    const [pamName] = await read(params.unitPath, service, { PAMName: "s" });
+    if (pamName !== "") {
+      throw new UnverifiedSystemdRuntimeEnvironmentError(
+        "Cannot verify the service runtime because PAMName= can override unit and file settings. Check the runtime in the service's PAM session before updating manually.",
       );
+    }
+    const implicit = (key: string) =>
+      !Object.hasOwn(params.inlineEnvironment, key) && !params.unset.includes(key);
+    let version = 0;
+    if (params.fileSpecs.length || implicit("HOME") || implicit("PATH")) {
+      const [release] = await read(managerPath, manager, { Version: "s" });
+      version = typeof release === "string" ? Number.parseInt(release, 10) : Number.NaN;
+      if (!Number.isFinite(version)) {
+        throw unavailable();
+      }
+    }
+    const environment = {
+      ...params.inlineEnvironment,
+      ...(await resolveSystemdEnvironmentFiles({
+        environmentFileSpecs: params.fileSpecs,
+        managerVersion: version,
+        failOnUnavailable: true,
+      })),
+    };
+    const needed = SYSTEMD_RUNTIME_ENV_KEYS.filter(
+      (key) => !Object.hasOwn(environment, key) && !params.unset.includes(key),
+    );
+    const passed = needed.find((key) => params.passed.includes(key));
+    if (passed) {
+      // Manager.Environment is not the executor's getenv() used by PassEnvironment.
+      throw new UnverifiedSystemdRuntimeEnvironmentError(
+        `Cannot verify ${passed} inherited through PassEnvironment=. Set it in the unit's Environment= or EnvironmentFile=, or unset it by name, then retry.`,
+      );
+    }
+    if (needed.length) {
+      const [entries] = await read(managerPath, manager, { Environment: "as" });
       if (!isStringArray(entries)) {
         throw unavailable();
       }
@@ -125,20 +144,16 @@ export async function readSystemdManagerRuntimeEnvironment(params: {
           environment[key] = entry.slice(split + 1);
         }
       }
-      if (needsHome || needsPath) {
-        version = typeof release === "string" ? Number.parseInt(release, 10) : Number.NaN;
-        if (!Number.isFinite(version)) {
-          throw unavailable();
-        }
-      }
     }
+    const needsHome = needed.includes("HOME");
+    const needsPath = needed.includes("PATH");
     // systemd overlays User='s login home and ExecSearchPath on manager defaults. These
     // properties did not exist on older managers; don't require them for an ordinary unit.
     const login = needsHome && version >= 255;
     const search = needsPath && version >= 250;
     let synthesizeHome = needsHome;
     if (login || search) {
-      const settings = await read(params.unitPath, "org.freedesktop.systemd1.Service", {
+      const settings = await read(params.unitPath, service, {
         ...(login && { SetLoginEnvironment: "b" }),
         ...(search && { ExecSearchPath: "as" }),
       });
@@ -164,8 +179,12 @@ export async function readSystemdManagerRuntimeEnvironment(params: {
         environment.HOME = home;
       }
     }
+    applySystemdUnsetEnvironment(environment, params.unset);
     return environment;
-  } catch {
+  } catch (error) {
+    if (error instanceof UnverifiedSystemdRuntimeEnvironmentError) {
+      throw error;
+    }
     throw unavailable();
   }
 }

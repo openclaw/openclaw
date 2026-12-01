@@ -21,7 +21,7 @@ import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection
 import { gatewayServiceCommandMatchesRoot } from "../daemon/service-layout.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
 import {
-  UnresolvedSystemdPassEnvironmentError,
+  UnverifiedSystemdRuntimeEnvironmentError,
   SYSTEMD_RUNTIME_ENV_KEYS,
   findRootOwnedRunuser,
   resolveServiceAccountName,
@@ -167,7 +167,7 @@ export async function updateSystemServicePackage(
   const environment = await unit
     .readEnvironment(Math.min(remaining(), 10_000))
     .catch((cause: unknown) => {
-      if (cause instanceof UnresolvedSystemdPassEnvironmentError) {
+      if (cause instanceof UnverifiedSystemdRuntimeEnvironmentError) {
         throw new Error(`${cause.message} The package was not changed.`);
       }
       throw new Error(

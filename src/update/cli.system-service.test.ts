@@ -10,7 +10,7 @@ import { registerUpdateCli } from "../cli/update-cli.js";
 import * as immutableUpdate from "../cli/update-cli/update-command-immutable.js";
 import { updateCommand } from "../cli/update-cli/update-command.js";
 import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-error.js";
-import { readSystemdManagerRuntimeEnvironment } from "../daemon/systemd-service-account-command.js";
+import { readSystemdServiceRuntimeEnvironment } from "../daemon/systemd-service-account-command.js";
 import * as installSource from "../infra/install-source-utils.js";
 import type * as registryTarget from "../infra/update-check-package-target.js";
 import { enableConsoleCapture } from "../logging/console.js";
@@ -30,6 +30,7 @@ const native = vi.hoisted(() => ({
   scope: vi.fn(),
   command: vi.fn(),
   probe: vi.fn(),
+  property: vi.fn(),
   restart: vi.fn(),
   active: vi.fn(),
   install: vi.fn(),
@@ -75,6 +76,7 @@ vi.mock("../process/exec.js", async (original) => {
   const actual = await original<typeof import("../process/exec.js")>();
   return {
     ...actual,
+    runCommandBuffered: native.property,
     runCommandWithTimeout: (...args: Parameters<typeof actual.runCommandWithTimeout>) =>
       args[0][0] === "/usr/sbin/runuser"
         ? native.probe(...args)
@@ -386,26 +388,42 @@ it("does not inspect activity until the blocking systemctl restart completes", a
   expect(native.active).toHaveBeenCalledOnce();
 });
 
-it.each(["LD_LIBRARY_PATH", "LD_PRELOAD"])(
-  "does not load a conditionally removed %s to inspect it",
+it.each(["LD_LIBRARY_PATH", "LD_PRELOAD", "PAMName"])(
+  "refuses an unverifiable %s before probing or replacing the package",
   async (key) => {
+    const pam = key === "PAMName";
+    native.property.mockResolvedValue({
+      stdout: Buffer.from(pam ? 's "private-pam-profile"' : 's ""'),
+      stderr: Buffer.alloc(0),
+      code: 0,
+      termination: "exit",
+    });
     const mismatch = serviceAccountMismatch();
     mismatch.mismatch.readEnvironment = (timeoutMs) =>
-      readSystemdManagerRuntimeEnvironment({
+      readSystemdServiceRuntimeEnvironment({
         destination: ":1.42",
         unitPath: "/org/freedesktop/systemd1/unit/test",
         user: "only-a-test-account",
-        passed: [key],
+        passed: pam ? [] : [key],
         unset: [key + "=/private/fixture"],
-        explicit: {},
+        inlineEnvironment: {
+          HOME: "/srv/test",
+          PATH: "/bin",
+          ...(pam ? { NODE_OPTIONS: "--trace-warnings" } : {}),
+        },
+        fileSpecs: [],
         timeoutMs,
       });
     native.command.mockRejectedValue(mismatch);
     const update = updateCommand({ yes: true });
     await expect(update).rejects.toThrow(
-      "Cannot verify " + key + " inherited through PassEnvironment=",
+      pam
+        ? "Cannot verify the service runtime because PAMName="
+        : "Cannot verify " + key + " inherited through PassEnvironment=",
     );
     await expect(update).rejects.not.toThrow("/private/fixture");
+    await expect(update).rejects.not.toThrow("private-pam-profile");
+    expect(native.property).toHaveBeenCalledTimes(1);
     expect(native.probe).not.toHaveBeenCalled();
     expect(native.install).not.toHaveBeenCalled();
     expect(native.restart).not.toHaveBeenCalled();

@@ -381,17 +381,20 @@ describe("system-scope effective command", () => {
       if (mode !== "absent") {
         entries.push("LD_LIBRARY_PATH=" + (mode === "different" ? "/other" : "/unit/lib"));
       }
-      defaultsProperty.mockResolvedValue(
-        privateReply(
-          "as " +
-            entries.length +
-            " " +
-            entries.map((entry) => JSON.stringify(entry)).join(" ") +
-            (mode === "malformed" ? " trailing" : ""),
-          mode === "denied" ? entries[0] : "",
-          mode === "denied" ? 1 : 0,
-        ),
-      );
+      defaultsProperty
+        .mockReset()
+        .mockResolvedValueOnce(privateReply('s ""'))
+        .mockResolvedValueOnce(
+          privateReply(
+            "as " +
+              entries.length +
+              " " +
+              entries.map((entry) => JSON.stringify(entry)).join(" ") +
+              (mode === "malformed" ? " trailing" : ""),
+            mode === "denied" ? entries[0] : "",
+            mode === "denied" ? 1 : 0,
+          ),
+        );
       state.serviceUser = "other";
       state.passed = ["NODE_OPTIONS"];
       state.assignments = ["HOME=/srv/other", "PATH=/unit/bin", "NODE_OPTIONS=--trace-warnings"];
@@ -443,9 +446,9 @@ describe("system-scope effective command", () => {
     vi.spyOn(stateIdentity, "readSystemdAccountHome").mockResolvedValue("/home/other");
     defaultsProperty
       .mockReset()
-      .mockResolvedValueOnce(
-        privateReply('as 2 "HOME=/manager" "PATH=/default/bin"\ns "' + version + '"'),
-      );
+      .mockResolvedValueOnce(privateReply('s ""'))
+      .mockResolvedValueOnce(privateReply('s "' + version + '"'))
+      .mockResolvedValueOnce(privateReply('as 2 "HOME=/manager" "PATH=/default/bin"'));
     if (version >= 255) {
       defaultsProperty.mockResolvedValueOnce(privateReply('b false\nas 2 "/one" "/two"'));
     }
@@ -458,8 +461,61 @@ describe("system-scope effective command", () => {
         ? { HOME: "/home/other", PATH: "/default/bin" }
         : { HOME: "/manager", PATH: "/one:/two" },
     );
-    expect(defaultsProperty).toHaveBeenCalledTimes(version === 245 ? 1 : 2);
+    expect(defaultsProperty).toHaveBeenCalledTimes(version === 245 ? 3 : 4);
   });
+
+  it.each([252, 254])(
+    "checks continued EnvironmentFile comments as systemd %i does",
+    async (version) => {
+      const file = path.join(path.dirname(target.unitPath), "loader.env");
+      const slash = "\\";
+      await fs.writeFile(
+        file,
+        [
+          "NODE_OPTIONS=--no-experimental-sqlite",
+          " # note" + slash,
+          "first ignored continuation" + slash,
+          "NODE_OPTIONS=--trace-warnings",
+          "; unescaped newline after two backslashes" + slash.repeat(2),
+          "NODE_PATH=/modules",
+          "; CRLF after escape" + slash + "\r",
+          "LD_LIBRARY_PATH=/lib",
+          'LITERAL="start',
+          "#quoted" + slash,
+          'end"',
+          "; comment" + slash,
+          "REMOVE=matched",
+        ].join("\n"),
+      );
+      state.serviceUser = "other";
+      state.fileSpecs = [[file, false]];
+      state.assignments = ["HOME=/srv/test", "PATH=/bin", "REMOVE=original"];
+      state.unset = ["REMOVE=matched"];
+      defaultsProperty
+        .mockReset()
+        .mockResolvedValueOnce(privateReply('s ""'))
+        .mockResolvedValueOnce(privateReply('s "' + version + '"'))
+        .mockResolvedValueOnce(privateReply("as 0"));
+      const mismatch = await readLoaded().catch(findSystemdServiceAccountMismatch);
+      if (!mismatch || !("readEnvironment" in mismatch)) {
+        throw new Error("Expected cross-account unit");
+      }
+      await expect(mismatch.readEnvironment(1_000)).resolves.toEqual({
+        HOME: "/srv/test",
+        PATH: "/bin",
+        NODE_PATH: "/modules",
+        LD_LIBRARY_PATH: "/lib",
+        LITERAL: "start\n#quotedend",
+        NODE_OPTIONS: version < 254 ? "--no-experimental-sqlite" : "--trace-warnings",
+        ...(version < 254 ? { REMOVE: "original" } : {}),
+      });
+      expect(defaultsProperty.mock.calls.map(([argv]) => argv.at(-1))).toEqual([
+        "PAMName",
+        "Version",
+        "Environment",
+      ]);
+    },
+  );
 
   it.each(["uid", "replacement"])("rejects an unverified system manager: %s", async (fault) => {
     state.managerUid = fault === "uid" ? 2001 : 0;
