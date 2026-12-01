@@ -10,12 +10,7 @@ import {
   openPicker,
   selectProvider,
 } from "./model-providers-page.login.test-support.ts";
-import {
-  appendPage,
-  clickLoginChoice,
-  createAuthStatus,
-  unmountPage,
-} from "./model-providers-page.test-support.tsx";
+import { appendPage, clickLoginChoice, unmountPage } from "./model-providers-page.test-support.tsx";
 
 afterEach(() => {
   document.body.replaceChildren();
