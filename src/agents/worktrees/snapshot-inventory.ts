@@ -228,6 +228,33 @@ async function inspectOtherPaths(
   );
 }
 
+async function hasMaterializedGitlink(
+  checkoutPath: string,
+  entries: readonly (GitIndexPath | GitTreePath)[],
+): Promise<boolean> {
+  for (const entry of entries) {
+    if (entry.mode !== "160000") {
+      continue;
+    }
+    const gitlinkPath = checkoutPathFromGitBytes(checkoutPath, entry.path);
+    const stat = await rawPathStat(gitlinkPath);
+    if (stat && !stat.isDirectory()) {
+      return true;
+    }
+    if (stat) {
+      const directory = await fs.opendir(gitlinkPath);
+      try {
+        if (await directory.read()) {
+          return true;
+        }
+      } finally {
+        await directory.close();
+      }
+    }
+  }
+  return false;
+}
+
 async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotInventory> {
   const head = await requireGit(input.checkoutPath, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const index = parseGitIndexPaths(
@@ -285,6 +312,7 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
   });
   if (
     otherNested ||
+    (await hasMaterializedGitlink(input.checkoutPath, index)) ||
     (await containsGitMarker(
       input.checkoutPath,
       index.map((entry) => entry.path),
@@ -299,17 +327,17 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
     type: "worktree.snapshot-inventory",
     input: { tracked: index.length, untracked },
   });
-  // Status uses Git's cached index once. Hidden flags and gitlinks require the
-  // full capture path; ignored provisioned bytes retain their separate owner.
+  // Status uses Git's cached index once. Hidden flags require the full capture
+  // path; empty gitlinks contain no local bytes to capture.
   if (
     !input.exactState &&
     status.length === 0 &&
     untracked === 0 &&
     paths.size === 0 &&
-    index.every((entry) => !entry.assumeUnchanged && !entry.skipWorktree && entry.mode !== "160000")
+    index.every((entry) => !entry.assumeUnchanged && !entry.skipWorktree)
   ) {
     if (input.provisionedPaths.length > 0) {
-      assertNoProvisionedTreePaths(index, input.provisionedPaths);
+      await assertNoProvisionedTreePaths(input.checkoutPath, index, input.provisionedPaths);
     }
     return { head, paths, changed: new Set() };
   }
@@ -476,18 +504,19 @@ async function prepareSnapshotIndex(
   return { paths, changed: paths.length > 0 };
 }
 
-function assertNoProvisionedTreePaths(
+async function assertNoProvisionedTreePaths(
+  checkoutPath: string,
   tree: readonly (GitTreePath | GitIndexPath)[],
   provisionedPaths: readonly string[],
 ) {
+  if (await hasMaterializedGitlink(checkoutPath, tree)) {
+    throw new WorktreePreservationError(
+      "nested-repository",
+      "nested git repositories cannot be snapshotted losslessly",
+    );
+  }
   const provisioned = new Set(provisionedPaths.map((entry) => gitPathKey(Buffer.from(entry))));
   for (const entry of tree) {
-    if (entry.mode === "160000") {
-      throw new WorktreePreservationError(
-        "nested-repository",
-        "nested git repositories cannot be snapshotted losslessly",
-      );
-    }
     for (let end = entry.path.length; end >= 0; end = entry.path.lastIndexOf(47, end - 1)) {
       const prefix = entry.path.subarray(0, end);
       if (provisioned.has(gitPathKey(prefix))) {
@@ -604,7 +633,7 @@ export async function snapshotWorktree(
       : parseGitTreePaths(
           await requireGitBuffer(input.checkoutPath, ["ls-tree", "-r", "-z", tree]),
         );
-    assertNoProvisionedTreePaths(treePaths, input.provisionedPaths);
+    await assertNoProvisionedTreePaths(input.checkoutPath, treePaths, input.provisionedPaths);
     // Cached trees can bypass write-tree's object checks even in a dirty snapshot.
     // Verify before publication; buffer replies because the complete batch is already supplied.
     const objects = await requireGitBuffer(
@@ -687,7 +716,7 @@ export async function inspectNestedRepository(checkoutPath: string): Promise<boo
   const index = parseGitIndexPaths(
     await requireGitBuffer(checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
   );
-  if (index.some((entry) => entry.mode === "160000")) {
+  if (await hasMaterializedGitlink(checkoutPath, index)) {
     return true;
   }
   return (
