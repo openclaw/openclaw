@@ -18,7 +18,9 @@ it("still ends the call when the owner's committed activity row cannot be adopte
       "adoptWorkerCommittedEntry",
     ).mockRejectedValue(new Error("view adoption failed"));
     const error = vi.spyOn(diagnosticLogger, "error").mockImplementation(() => {});
-    onTestFinished(() => vi.restoreAllMocks());
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
     const h = createSubscribedSessionHarness({ runId: "recording-committed" });
     onTestFinished(() => h.subscription.unsubscribe());
     await expect(
