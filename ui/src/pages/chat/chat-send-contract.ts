@@ -34,6 +34,8 @@ export type ChatHost = ToolStreamHost &
     chatSubmissions: ApplicationChatSubmissions;
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
+    /** Returns true when browser storage has a newer revision than the unchanged composer. */
+    refreshSavedComposerDraft?: () => Promise<boolean> | undefined;
     /** Captures this composer's identity while its presentation may hand ownership off. */
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;
     /** Captured once at submit; queued delivery never re-reads the current page. */

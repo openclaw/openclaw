@@ -166,7 +166,7 @@ export class ChatComposerPersistence {
         state.chatGoalDraftMode,
         state.chatReplyTarget,
       );
-    this.#synchronizeDurablePersistence();
+    void this.#synchronizeDurablePersistence();
   }
 
   stop() {
@@ -250,8 +250,22 @@ export class ChatComposerPersistence {
     if (this.#pending) {
       this.persistNow();
     }
-    this.#synchronizeDurablePersistence();
+    void this.#synchronizeDurablePersistence();
     this.persistNow();
+  }
+
+  refreshSavedDraft(): Promise<boolean> | undefined {
+    const state = this.#getState();
+    if (
+      state &&
+      !this.#pending &&
+      !this.#durableRestoreProtected &&
+      this.#isUnchanged(state) &&
+      this.#resolveDurableScope(state)
+    ) {
+      return this.#synchronizeDurablePersistence(true);
+    }
+    return undefined;
   }
 
   scopeForRouteSwitch(): StoredChatOutboxScope | null {
@@ -475,10 +489,10 @@ export class ChatComposerPersistence {
     }
   }
 
-  #synchronizeDurablePersistence() {
+  #synchronizeDurablePersistence(refresh = false): Promise<boolean> | undefined {
     const state = this.#getState();
     if (!this.#ready || !state || this.#publishing) {
-      return;
+      return undefined;
     }
     const scope = resolveChatComposerDurableScope(state);
     if (isIncognitoComposerScope(state, resolveUiConversationIdentity(state, state.sessionKey))) {
@@ -491,11 +505,11 @@ export class ChatComposerPersistence {
         }
         this.#retireDurableScope(scope, this.#latestDraftRevision);
       }
-      return;
+      return undefined;
     }
     this.#durableRetiredScopeKey = "";
     if (!scope) {
-      return;
+      return undefined;
     }
     const previousOwner = this.#durableOwner;
     // Draft writes notify panes synchronously. Publish the new owner before
@@ -531,9 +545,9 @@ export class ChatComposerPersistence {
       const snapshot = this.#snapshot(state, nextDraftRevision(this.#latestDraftRevision));
       this.#latestDraftRevision = snapshot.draftRevision;
       this.#persistSnapshot(state, snapshot);
-      return;
+      return undefined;
     }
-    this.#durablePersistence.restore(
+    return this.#durablePersistence.restore(
       scope,
       () => {
         const baseline = this.#snapshot(state);
@@ -617,6 +631,7 @@ export class ChatComposerPersistence {
         }
         this.#onRestored();
       },
+      refresh,
     );
   }
 }

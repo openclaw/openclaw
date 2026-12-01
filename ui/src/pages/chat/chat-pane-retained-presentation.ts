@@ -542,6 +542,12 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     return { onResolve: (confirmed: boolean) => this.settleResetConfirmation(confirmed) };
   }
 
+  protected refreshActiveComposerDraft(): void {
+    if (this.active && this.presented) {
+      void this.chatState.composerPersistence.refreshSavedDraft();
+    }
+  }
+
   protected override activeChanged(active: boolean): void {
     if (!this.isConnected) {
       return;
@@ -549,6 +555,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     this.syncActiveBindings();
     if (active) {
       this.activateComposerPresentation();
+      this.refreshActiveComposerDraft();
     }
     if (active && this.presented && this.state?.chatQueue.length) {
       void refreshCurrentChatSessionList(this.state).catch(() => undefined);
@@ -583,6 +590,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       this.resumeTranscriptReads();
       this.consumeSessionHandoff(this.sessionKey);
       this.activateComposerPresentation();
+      this.refreshActiveComposerDraft();
       this.syncActiveBindings();
       const state = this.state;
       if (state) {

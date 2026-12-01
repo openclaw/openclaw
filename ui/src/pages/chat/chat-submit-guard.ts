@@ -114,6 +114,7 @@ export async function withChatSubmitGuard<T>(
     action?: Event;
     attachments?: readonly ChatAttachment[];
     scope: StoredChatOutboxScope;
+    refreshSavedDraft?: boolean;
     isCurrent(): boolean;
   },
   run: (guard: ChatSubmitGuard) => Promise<T>,
@@ -154,6 +155,11 @@ export async function withChatSubmitGuard<T>(
     }
   };
   try {
+    // A click on an older draft may reveal a newer revision, but must not send either one.
+    const refresh = options.refreshSavedDraft ? host.refreshSavedComposerDraft?.() : undefined;
+    if (refresh && ((await refresh) || !options.isCurrent())) {
+      return undefined;
+    }
     return await run({
       releaseAttachments,
       canRetireAttachment: (attachment) => {

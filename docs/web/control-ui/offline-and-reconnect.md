@@ -838,6 +838,12 @@ the last selected conversation active, including when narrowing the window.
 A literal `global` conversation keeps its captured agent; an agent's main conversation stays
 separate unless the Gateway is configured with global session scope.
 
+When you return to a conversation or switch back to its browser tab, an unchanged
+composer picks up a newer draft saved in the same browser profile and Gateway
+credential scope. This includes an attachment removal or a draft cleared by sending
+it. If you try to send an older saved attachment draft, Chat refreshes the composer
+instead of sending it. Open tabs do not mirror every keystroke.
+
 Older browser state may have combined several destinations into one bucket. The Control UI uses
 metadata version 4 (`openclaw.control.chatComposer.v4:`), migrating version 1, 2, and 3 records
 directly when their destination is still identifiable. It verifies the new metadata before

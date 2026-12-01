@@ -322,6 +322,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       this.presented && document.visibilityState !== "hidden";
     const refreshPresentedReads = () => {
       if (pageState.chatMetadataIsPresented?.()) {
+        this.refreshActiveComposerDraft();
         this.resumeTranscriptReads();
         void refreshChatMetadata(pageState);
         this.resumeDeferredSessionHydration();

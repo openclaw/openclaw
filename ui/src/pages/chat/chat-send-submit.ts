@@ -48,7 +48,7 @@ import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
 import {
   canSendVolatileQueueItem,
   reconnectSafeQueuedSendState,
-  waitForPendingChatSettings,
+  waitForSubmittedRoute,
 } from "./chat-send-eligibility.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
@@ -88,14 +88,6 @@ import { scheduleChatScroll } from "./scroll.ts";
 
 registerChatGoalsEnglish();
 registerMcpEnglish();
-
-async function waitForSubmittedRoute(host: ChatHost, sessionKey: string): Promise<boolean> {
-  const pending = getPendingChatPickerPatch(host, sessionKey);
-  if (pending && !(await waitForPendingChatSettings(host, sessionKey, pending))) {
-    return false;
-  }
-  return host.sessionKey === sessionKey;
-}
 
 export async function handleSendChat(
   host: ChatHost,
@@ -737,6 +729,12 @@ export async function handleSendChat(
     {
       ...submitGuardOptions,
       action: submissionAction,
+      refreshSavedDraft:
+        messageOverride == null &&
+        !rawParsedCommand &&
+        !intent &&
+        !isInlineEditSubmission &&
+        deliveredAttachments.length > 0,
     },
     submitMessage,
   );

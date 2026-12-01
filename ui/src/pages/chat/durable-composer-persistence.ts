@@ -174,16 +174,19 @@ export class DurableChatComposerPersistence {
     },
     current: () => { scope: DurableComposerDraftScope | null; signature: string; revision: number },
     apply: (draft: RestoredDraft) => void,
-  ) {
+    refresh = false,
+  ): Promise<boolean> | undefined {
     const scopeIdentity = durableComposerScopeIdentity(scope);
-    if (this.restoredScopeKey === scopeIdentity) {
-      return;
+    const refreshing = this.restoredScopeKey === scopeIdentity;
+    if (refreshing && !refresh) {
+      return undefined;
     }
     // Capture edits before storage yields so a newer edit invalidates this baseline.
     const { onCurrentWins, ...prepared } = prepare();
     const baseline = { scope, ...prepared };
     this.restoredScopeKey = scopeIdentity;
-    const generation = ++this.restoreGeneration;
+    // A foreground refresh must not cancel the initial hydration of this same scope.
+    const generation = refreshing ? this.restoreGeneration : ++this.restoreGeneration;
     const isCurrent = () => {
       const active = current();
       return (
@@ -195,14 +198,14 @@ export class DurableChatComposerPersistence {
         active.revision === baseline.latestRevision
       );
     };
-    void (async () => {
+    return (async () => {
       const { readDurableComposerDraft, prepareDurableComposerRecovery } =
         await loadDurableComposerStore();
-      if (baseline.scope.scopeKey.startsWith("chat:v3:")) {
+      if (!refreshing && baseline.scope.scopeKey.startsWith("chat:v3:")) {
         const recovery = await prepareDurableComposerRecovery(baseline.scope);
         if (recovery.status === "storage-failed") {
           // The recovery panel reports this access failure. No draft write was attempted.
-          return;
+          return false;
         }
       }
       const result = await readDurableComposerDraft(baseline.scope);
@@ -210,9 +213,13 @@ export class DurableChatComposerPersistence {
         if (isCurrent()) {
           this.onStorageError("restore");
         }
-        return;
+        return false;
       }
       const revision = result.status === "found" ? result.draft.revision : result.revision;
+      const superseded = revision !== undefined && revision > baseline.latestRevision;
+      if (refreshing && !superseded) {
+        return false;
+      }
       const draft = result.status === "found" ? result.draft : undefined;
       const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
       // A synchronous caption can outlive its IDB write without changing the saved files.
@@ -224,7 +231,7 @@ export class DurableChatComposerPersistence {
         if (isCurrent()) {
           onCurrentWins(revision ?? 0);
         }
-        return;
+        return false;
       }
       let attachments: ChatAttachment[] = [];
       if (draft) {
@@ -234,11 +241,11 @@ export class DurableChatComposerPersistence {
           if (isCurrent()) {
             this.onStorageError("restore");
           }
-          return;
+          return superseded;
         }
       }
       if (!isCurrent()) {
-        return;
+        return superseded;
       }
       apply({
         revision,
@@ -249,6 +256,7 @@ export class DurableChatComposerPersistence {
         ...(draft?.replyTarget ? { replyTarget: draft.replyTarget } : {}),
         attachments,
       });
+      return superseded;
     })();
   }
 }
