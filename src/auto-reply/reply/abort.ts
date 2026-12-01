@@ -18,11 +18,13 @@ export function resolveAbortReplyOutcome(
   channelCancelled = 0,
 ): AbortReplyOutcome {
   const aborted = outcome.aborted || outcome.childCommandsCancelled;
+  // The count comes from a channel plugin: only a positive whole number is a count.
+  const dropped = Number.isInteger(channelCancelled) && channelCancelled > 0 ? channelCancelled : 0;
   return {
     aborted,
     ...(outcome.alreadyFinalizing && !aborted ? { rejectionReason: "finalizing" as const } : {}),
     ...(outcome.localModelMayStillBeFinishing ? { localModelMayStillBeFinishing: true } : {}),
-    queuedCancelled: outcome.queuedCancelled + channelCancelled,
+    queuedCancelled: outcome.queuedCancelled + dropped,
     stoppedSubagents: outcome.childrenStopped,
     failedSubagents: outcome.childFailures,
   };

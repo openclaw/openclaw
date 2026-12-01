@@ -202,3 +202,13 @@ it.each([
 ])("a Stop reply names what it stopped: $row", ({ outcome, text }) => {
   expect(formatAbortReplyText(resolveAbortReplyOutcome({ ...idle, ...outcome }))).toBe(text);
 });
+
+// The channel-dropped count is plugin input: anything but a positive whole number is no count.
+it.each([
+  { dropped: 1, text: "⚙️ Cancelled 1 queued message." },
+  { dropped: -1, text: "⚙️ Nothing was running." },
+  { dropped: Number.NaN, text: "⚙️ Nothing was running." },
+  { dropped: 1.5, text: "⚙️ Nothing was running." },
+])("a channel-dropped count of $dropped gives: $text", ({ dropped, text }) => {
+  expect(formatAbortReplyText(resolveAbortReplyOutcome(idle, dropped))).toBe(text);
+});
