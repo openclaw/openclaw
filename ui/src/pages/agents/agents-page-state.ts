@@ -287,7 +287,7 @@ export function createAgentsPageState(
       cronJobsReloadPending: false,
       cronJobsReloadPendingTableFilters: false,
       cronRunsLoadingMore: false,
-      cronBusy: false,
+      cronMutations: new Map(),
     };
   }
 
