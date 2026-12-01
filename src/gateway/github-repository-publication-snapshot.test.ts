@@ -340,3 +340,32 @@ it("rejects substituted checkpoint bytes and paths outside the normalized payloa
     await expect(f.blob(entry.sha!)).rejects.toThrow();
   }
 });
+
+it("names the Git path the snapshot worker could not resolve", async () => {
+  if (process.platform === "win32") return;
+  const f = await fixture();
+  // A Git build that cannot report a path prints nothing. `rev-parse` still exits 0, so only the
+  // empty answer distinguishes it, and resolving it would point at the workspace root.
+  const shim = temporary.make("git-shim-");
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  await fs.writeFile(
+    path.join(shim, "git"),
+    [
+      "#!/bin/sh",
+      'for arg in "$@"; do',
+      '  if [ "$arg" = "--git-path" ]; then exit 0; fi',
+      "done",
+      `exec "${realGit}" "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const env = { ...f.env, PATH: `${shim}${path.delimiter}${f.env.PATH ?? ""}` };
+  expect(() =>
+    execFileSync(
+      process.execPath,
+      ["-e", REMOTE_GITHUB_PUBLICATION_SNAPSHOT_JS, f.cwd, f.base, f.output],
+      { env, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
+    ),
+  ).toThrow(/Publication snapshot Git did not report the info\/grafts path/u);
+});

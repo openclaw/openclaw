@@ -27,9 +27,10 @@ export async function readOptionalAttributeFile(file: string): Promise<Buffer | 
 }
 
 /**
- * `git rev-parse --git-path <name>` result contract: a successful probe prints the path, and a
- * failed probe prints nothing, so the exit code is the only signal. Callers resolve the answer
- * through this probe instead of reading empty stdout as the working directory.
+ * `git rev-parse --git-path <name>` result contract: only a successful probe that printed a path
+ * names a file. A failure prints nothing and exits non-zero, and a build that cannot report the
+ * path prints nothing while still exiting zero, so both answers are rejections. Resolving an empty
+ * answer would return the workspace root, which is never the Git path a caller asked for.
  */
 export async function resolveGitPathProbe(
   run: (
@@ -40,10 +41,11 @@ export async function resolveGitPathProbe(
   name: string,
 ): Promise<string> {
   const result = await run(["git", "rev-parse", "--git-path", name], { cwd });
-  if (result.code !== 0) {
+  const reported = result.stdout.toString("utf8").trim();
+  if (result.code !== 0 || reported.length === 0) {
     throw new Error(`Git did not report the ${name} path.`);
   }
-  return path.resolve(cwd, result.stdout.toString("utf8").trim());
+  return path.resolve(cwd, reported);
 }
 
 export async function assertGitHubPublicationIndexHasNoFilters(

@@ -23,6 +23,7 @@ import {
   githubPublicationUpdateRefArgs,
   requireGitHubPublicationCommit,
   runPublicationCommand,
+  runPublicationCommand as realPublicationCommand,
 } from "./github-publication-git-transport.js";
 
 let testState: OpenClawTestState;
@@ -442,19 +443,17 @@ describe("GitHub publication index update", () => {
     await expect(fs.access(marker)).rejects.toThrow();
   });
 
-  it("fails the workspace check when Git does not report an attribute path", async () => {
-    // A failed `rev-parse --git-path` prints nothing, so the probe must not read that empty
-    // answer as the working directory and pass the attribute check.
-    const answers = (code: number) => ({
-      code,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-      termination: "exit" as const,
-    });
+  it("rejects a silent attribute probe instead of reading the workspace root as the path", async () => {
+    // `rev-parse --git-path` prints the path on success and nothing when it cannot answer, so an
+    // empty answer must never resolve to the workspace root. Every other command keeps answering
+    // normally, which is what separates this case from the exit-code check that already existed.
+    const probe = "git rev-parse --git-path info/attributes";
     const runPublicationCommand: Parameters<
       typeof assertGitHubPublicationIndexHasNoFilters
-    >[2] = async (argv) =>
-      argv.join(" ") === "git rev-parse --git-path info/attributes" ? answers(1) : answers(0);
+    >[2] = async (argv, options) =>
+      argv.join(" ") === probe
+        ? { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), termination: "exit" }
+        : await realPublicationCommand(argv, options);
 
     await expect(
       assertGitHubPublicationIndexHasNoFilters(
@@ -464,6 +463,24 @@ describe("GitHub publication index update", () => {
         64 * 1024,
       ),
     ).rejects.toThrow("GitHub publication workspace attributes could not be verified.");
+  });
+
+  it("rejects a silent graft probe instead of reading the workspace root as the path", async () => {
+    // The workspace root is not a file, so the old `readOptionalAttributeFile(cwd)` read either
+    // failed on the directory or, on a platform where it succeeds, inspected the wrong object.
+    const probe = "git rev-parse --git-path info/grafts";
+    const answers = { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    const runPublicationCommand: Parameters<typeof assertSafeGitPublicationWorkspace>[1] = async (
+      argv,
+      options,
+    ) =>
+      argv.join(" ") === probe
+        ? { ...answers, termination: "exit" as const }
+        : await realPublicationCommand(argv, options);
+
+    await expect(assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand)).rejects.toThrow(
+      "unsupported Git replacement metadata",
+    );
   });
 
   it("rejects global attribute filters when system attributes are disabled", async () => {
