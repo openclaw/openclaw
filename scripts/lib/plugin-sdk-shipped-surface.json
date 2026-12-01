@@ -1,5 +1,5 @@
 {
-  "commit": "d8f98b6c6bcc6296fef81a2347bf6121138738d6",
+  "commit": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -2606,6 +2606,7 @@
       "ExtractStructuredWithModelParams",
       "RunMediaUnderstandingFileParams",
       "RunMediaUnderstandingFileResult",
+      "createAudioInputBudgetReader",
       "createChannelPreflightAudio",
       "describeImageFile",
       "describeImageFileWithModel",
@@ -3206,6 +3207,7 @@
       "dispatchReplyWithDispatcher",
       "finalizeInboundContext",
       "generateConversationLabel",
+      "hasReplyRestartResume",
       "resolveChunkMode"
     ],
     "reply-history": [
@@ -4150,6 +4152,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.11.12",
+  "release": "v2026.11.13",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }
