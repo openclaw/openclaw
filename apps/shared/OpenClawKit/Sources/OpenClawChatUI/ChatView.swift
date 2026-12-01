@@ -44,6 +44,7 @@ public struct OpenClawChatView: View {
     @State private var fullMessageRequest: ChatFullMessageReaderRequest?
     @State private var reactionPickerMessage: OpenClawChatMessage?
     #if os(iOS)
+    @State private var completedMarkdown = ChatCompletedMarkdownCache()
     @State private var selectTextMessage: OpenClawChatMessage?
     @State private var selectedWork: ChatToolSheetSelection?
     #else
@@ -442,6 +443,7 @@ extension OpenClawChatView {
             .scrollContentBackground(.hidden)
             .modifier(ChatDraftIdentityPlacement())
             .environment(\.defaultMinListRowHeight, 0)
+            .environment(\.openClawCompletedMarkdownCache, self.completedMarkdown)
             .environment(\.openClawReadingPosition, self.scroll.readingPosition)
             .modifier(ChatWorkingLineExit(self.showsWorkingIndicator, answer: self.hasVisibleStreamingAssistantText))
             .chatOlderHistoryTrigger(
@@ -609,6 +611,7 @@ extension OpenClawChatView {
 
     private func resetTranscriptSession() {
         #if os(iOS)
+        self.completedMarkdown = ChatCompletedMarkdownCache()
         self.readerHistorySnapshot = nil
         self.olderHistory.reset()
         self.scroll.isKeyboardTransitioning = false

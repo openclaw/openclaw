@@ -250,7 +250,8 @@ struct ChatMarkdownRenderer: View {
             self.preparation.snapshot(
                 text: text,
                 isComplete: isComplete,
-                defaultDisclosureSummary: String(localized: "Details"))
+                defaultDisclosureSummary: String(localized: "Details"),
+                completed: self.environment.openClawCompletedMarkdownCache)
         case let .snapshot(snapshot):
             snapshot
         }
@@ -379,40 +380,6 @@ struct ChatMarkdownProseReveal {
     let blockIndex: Int
     let state: ChatStreamingRevealState
     let now: TimeInterval
-}
-
-/// One mounted renderer owns one prepared source, not a history of Markdown prefixes.
-/// This is intentionally not observable: preparation derives synchronously from the
-/// view's current input and must not schedule another render or show stale content.
-@MainActor
-final class ChatMarkdownPreparation {
-    private struct Input: Equatable {
-        let text: String
-        let isComplete: Bool
-        let defaultDisclosureSummary: String
-    }
-
-    private var prepared: (input: Input, snapshot: ChatMarkdownRenderSnapshot)?
-
-    func snapshot(
-        text: String,
-        isComplete: Bool,
-        defaultDisclosureSummary: String) -> ChatMarkdownRenderSnapshot
-    {
-        let input = Input(
-            text: text,
-            isComplete: isComplete,
-            defaultDisclosureSummary: defaultDisclosureSummary)
-        if let prepared = self.prepared, prepared.input == input {
-            return prepared.snapshot
-        }
-        let snapshot = ChatMarkdownRenderSnapshot(
-            text: text,
-            isComplete: isComplete,
-            defaultDisclosureSummary: defaultDisclosureSummary)
-        self.prepared = (input, snapshot)
-        return snapshot
-    }
 }
 
 @MainActor
