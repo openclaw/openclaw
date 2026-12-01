@@ -497,6 +497,10 @@ export async function prepareDoctorRuntimeChecks(
  * one `doctor --fix` converges. A config that is still invalid keeps refusing.
  */
 export async function retryDeferredDoctorDeletionJournal(
+  deferred: {
+    schemas: DoctorDatabasePreflight;
+    nocow: { paths: string[]; pending: DoctorMaintenancePending };
+  },
   preflightOptions: { preserveSourceArtifacts?: true },
   runtime: RuntimeEnv,
   options: DoctorOptions,
@@ -508,7 +512,37 @@ export async function retryDeferredDoctorDeletionJournal(
     () => prepareDoctorDatabasePreflight(preflightOptions),
     options.json !== true,
   );
-  return await repairDoctorDeletionJournal({ preflight, runtime, shouldRepair: true, options });
+  const retried = await repairDoctorDeletionJournal({
+    preflight,
+    runtime,
+    shouldRepair: true,
+    options,
+  });
+  // The deferred NOCOW inspection saw restored stores as unverified; inspect them now.
+  const { checkDoctorSqliteNoCowPending, inspectDoctorSqliteNoCow } =
+    await import("../commands/doctor-sqlite-nocow.js");
+  const inspected = new Set(
+    deferred.schemas.agentDatabaseMigrationDiscovery?.discovery.targets.map(({ path }) => path),
+  );
+  const added = inspectDoctorSqliteNoCow(
+    (retried.schemas.agentDatabaseMigrationDiscovery?.discovery.targets ?? [])
+      .map(({ path }) => path)
+      .filter((pathname) => !inspected.has(pathname)),
+  );
+  for (const message of added.notes) {
+    runtime.log(message);
+  }
+  const addedPending = checkDoctorSqliteNoCowPending(added);
+  return {
+    ...retried,
+    nocow: {
+      paths: [...deferred.nocow.paths, ...added.paths],
+      pending:
+        addedPending === "work" || deferred.nocow.pending === "none"
+          ? addedPending
+          : deferred.nocow.pending,
+    },
+  };
 }
 
 /**
