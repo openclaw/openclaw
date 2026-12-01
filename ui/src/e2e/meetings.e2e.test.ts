@@ -145,9 +145,16 @@ suite.define(() => {
       await gateway.waitForRequest("transcripts.get", {
         match: { selector: earlier.selector, includeUtterances: true },
       });
+      await gateway.resolveDeferred(
+        "transcripts.get",
+        { session: earlier, utterances: [], nextCursor: null },
+        { match: { includeUtterances: true } },
+      );
+      await expect.poll(() => download.isEnabled()).toBe(true);
       await gateway.rejectDeferred("transcripts.get", {
         code: "INVALID_REQUEST",
         message: "Meeting not found",
+        details: { type: "transcript_session_not_found" },
       });
       await reader.getByRole("alert").waitFor();
       await expectAbsent(reader.getByRole("heading", { name: earlier.title }));

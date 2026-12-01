@@ -11,7 +11,7 @@ type TranscriptReadState = {
   pages: TranscriptsGetResult[];
   read: () => void;
   loading: boolean;
-  // Authorization denial clears retained content; ordinary read failures flow through read.
+  // Archive denial and a missing meeting clear both pages; tab-specific errors flow through read.
   error: unknown;
 };
 

@@ -21,7 +21,7 @@ import {
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { hasOperatorReadAccess, hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
-import { isArchiveAccessDeniedError } from "../../lib/gateway-errors.ts";
+import { isArchiveAccessDeniedError, isMissingMeetingError } from "../../lib/gateway-errors.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -96,7 +96,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   const [list, setList] = createSignal<TranscriptsListResult | null>(null, { ownedWrite: true });
   const [librarySelection, setLibrarySelection] = createSignal<string | null>(null);
   const [listDenial, setListDenial] = createSignal<unknown>(null, { ownedWrite: true });
-  const [readerDenial, setReaderDenial] = createSignal<unknown>(null, { ownedWrite: true });
+  const [readerFailure, setReaderFailure] = createSignal<unknown>(null, { ownedWrite: true });
   let accessGeneration = 0;
   let readerCursor: string | null = null;
   let loadedReaderCursor: string | null = null;
@@ -178,7 +178,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       signal,
       current: () => selection().selector === selector,
       accept: (result, current) => {
-        setReaderDenial(null);
+        setReaderFailure(null);
         setSummary(result);
         onSettled(() => {
           focusCurrentTarget();
@@ -210,7 +210,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       current: () =>
         selection().selector === selector && selection().query === query && readerCursor === cursor,
       accept: (result, current) => {
-        setReaderDenial(null);
+        setReaderFailure(null);
         // A background read replaces the current page; only forward paging appends.
         setReaderPages((pages) => {
           if (!cursor) {
@@ -309,14 +309,20 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       if (!current()) {
         return;
       }
-      if (isArchiveAccessDeniedError(error)) {
-        // Archive access is shared across these RPCs. Retire every older request,
-        // but leave cursor intent alone: denial requires an explicit retry.
-        accessGeneration++;
+      const denied = isArchiveAccessDeniedError(error);
+      if (denied || isMissingMeetingError(error)) {
+        if (denied) {
+          // Archive denial retires every read, not just this selector.
+          accessGeneration++;
+          setListDenial(error);
+          setList(null);
+        } else {
+          // A missing meeting invalidates both pages, including an older sibling still in flight.
+          summaryTask.abort();
+          readerTask.abort();
+        }
         cancelSummaryGeneration();
-        setListDenial(error);
-        setReaderDenial(error);
-        setList(null);
+        setReaderFailure(error);
         setSummary(null);
         setReaderPages((pages) => {
           pages.length = 0;
@@ -332,7 +338,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     cancelSummaryGeneration();
     setList(null);
     setListDenial(null);
-    setReaderDenial(null);
+    setReaderFailure(null);
     setSummary(null);
     lastReaderRefresh = 0;
     listTask.abort();
@@ -375,7 +381,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       !client ||
       !selector ||
       !requestScope.scope ||
-      readerDenial() ||
+      readerFailure() ||
       !hasOperatorWriteAccess(requestScope.auth ?? null) ||
       !page ||
       page.summary ||
@@ -468,7 +474,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       !requestClient() ||
       document.visibilityState === "hidden" ||
       listDenial() ||
-      readerDenial()
+      isArchiveAccessDeniedError(readerFailure())
     ) {
       return;
     }
@@ -477,7 +483,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     if (!listTask.pending) {
       void listTask.run();
     }
-    if (!selection().selector) {
+    if (!selection().selector || readerFailure()) {
       return;
     }
     const session = summary()?.session ?? readerPages.at(-1)?.session;
@@ -579,6 +585,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       const listParams = JSON.stringify(transcriptListParams(search));
       const filtersChanged = previousListParams !== listParams;
       if (selectorChanged) {
+        setReaderFailure((failure: unknown) => (isMissingMeetingError(failure) ? null : failure));
         cancelSummaryGeneration();
         setSummary(null);
         lastReaderRefresh = 0;
@@ -668,7 +675,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         reader={{
           get preview() {
             const selector = selection().selector;
-            return selector && selector === librarySelection() && !readerDenial()
+            return selector && selector === librarySelection() && !readerFailure()
               ? list()?.sessions.find((entry) => entry.selector === selector)
               : undefined;
           },
@@ -683,7 +690,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
             return activeReaderTask().loading();
           },
           get error() {
-            return readerDenial();
+            return readerFailure();
           },
         }}
         readerTab={readerTab()}
@@ -701,6 +708,10 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         }}
         onRefresh={refresh}
         onReaderRetry={() => {
+          if (isMissingMeetingError(readerFailure())) {
+            refresh();
+            return;
+          }
           if (!readerPages.length) {
             resetReader();
           }

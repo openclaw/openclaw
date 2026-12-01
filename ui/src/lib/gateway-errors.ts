@@ -45,6 +45,14 @@ export function isMissingOperatorReadScopeError(err: unknown): boolean {
   return readMissingScopeError(err)?.missingScope === "operator.read";
 }
 
+export function isMissingMeetingError(error: unknown) {
+  return (
+    error instanceof GatewayProtocolRequestError &&
+    error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
+    asRecord(error.details)?.type === "transcript_session_not_found"
+  );
+}
+
 export function isArchiveAccessDeniedError(err: unknown): boolean {
   return (
     asRecord(err)?.gatewayCode === ErrorCodes.FORBIDDEN || isMissingOperatorReadScopeError(err)
