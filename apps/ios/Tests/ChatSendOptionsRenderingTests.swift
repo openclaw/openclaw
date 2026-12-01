@@ -36,6 +36,17 @@ final class ChatSendOptionsRenderingTests: XCTestCase {
         }
 
         try await self.checkDefaults(model: model, controller: controller)
+        model.sessions = try [JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
+            #"{"key":"main","effectiveQueueMode":"collect"}"#.utf8))]
+        model.defaultFollowUpMode = .steer
+        let preferredDefault = try await self.waitForRenderedText(in: controller.view) {
+            $0.contains("Default: Steer now.") && !$0.contains("Default: Collect.")
+        }
+        let preferredDefaultCapture = XCTAttachment(image: preferredDefault)
+        preferredDefaultCapture.name = "send-options-local-steer"
+        preferredDefaultCapture.lifetime = .keepAlways
+        self.add(preferredDefaultCapture)
+        XCTAssertEqual(model.sendModeChoices, [.followup])
         let draft = model.input
         for input in ["", "/new"] {
             model.input = input

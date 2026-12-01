@@ -1308,9 +1308,9 @@ extension OpenClawChatComposer {
     #if os(iOS)
     @ViewBuilder
     private var sendOptions: some View {
-        if self.viewModel.canChooseSendMode, self.canSendMessage {
-            ChatSendOptions(defaultQueueMode: self.viewModel.currentSessionEntry()?.effectiveQueueMode) {
-                ChatSendModeMenuItems(modes: self.inputModel?.sendModeChoices ?? []) {
+        if let inputModel = self.inputModel, inputModel.canChooseSendMode, self.canSendMessage {
+            ChatSendOptions(defaultQueueMode: inputModel.effectiveFollowUpMode) {
+                ChatSendModeMenuItems(modes: inputModel.sendModeChoices) {
                     self.sendPhoneDraft(queueMode: $0)
                 }
             }

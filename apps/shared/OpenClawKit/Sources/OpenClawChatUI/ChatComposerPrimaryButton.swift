@@ -141,8 +141,7 @@ extension OpenClawChatComposer {
 
     /// Sending during a reply queues or steers it, except in the Gateway's interrupt mode.
     private var sendKeepsReply: Bool {
-        (self.viewModel.defaultFollowUpMode?.rawValue ?? self.viewModel.currentSessionEntry()?.effectiveQueueMode)
-            != "interrupt"
+        self.viewModel.effectiveFollowUpMode != "interrupt"
     }
 
     /// Marks a send that will ask for a reply, so the button turns into Stop at the tap instead of
