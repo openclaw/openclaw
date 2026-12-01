@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readImageProbeFromHeader } from "../media/image-ops.js";
+import { clearProviderIconCacheForTest, REMOTE_CACHE_MS } from "./provider-icon-http.js";
 import { resolveProviderPresentation } from "./provider-presentation.js";
 import { AUTH_TOKEN, sendRequest, withGatewayServer } from "./server-http.test-harness.js";
 
@@ -39,6 +40,7 @@ function iconUrl(cfg: OpenClawConfig): string {
   return icon.url;
 }
 afterEach(() => {
+  clearProviderIconCacheForTest();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -170,5 +172,38 @@ describe("provider artwork through authenticated Gateway HTTP", () => {
         expect(network).not.toHaveBeenCalled();
       },
     });
+  });
+
+  it("keeps the remote icon cache valid across a wall-clock step", async () => {
+    const network = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(
+        async () => new Response(PNG, { headers: { "content-type": "image/png" } }),
+      );
+    // Only the wall clock is stepped. The monotonic clock (what the cache reads) keeps
+    // flowing in real time, so a barely-aged entry must stay valid across the step.
+    const wallClock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      const cfg = configuration({ source: "url", url: "https://1.1.1.1/provider-icon.png" });
+      await withGatewayServer({
+        prefix: "provider-remote-artwork-clock-",
+        resolvedAuth: AUTH_TOKEN,
+        overrides: { controlUiEnabled: true, controlUiBasePath: "", getRuntimeConfig: () => cfg },
+        run: async (server) => {
+          const url = iconUrl(cfg);
+          const first = await sendRequest(server, { path: url, authorization: AUTH });
+          expect(first.res.statusCode).toBe(200);
+          expect(network).toHaveBeenCalledOnce();
+          // Wall clock jumps forward far past REMOTE_CACHE_MS (NTP correction, wake from
+          // sleep) while the process has barely run: the cached icon must stay valid.
+          wallClock.mockReturnValue(1_000 + REMOTE_CACHE_MS * 4);
+          const cached = await sendRequest(server, { path: url, authorization: AUTH });
+          expect(cached.res.statusCode).toBe(200);
+          expect(network).toHaveBeenCalledOnce();
+        },
+      });
+    } finally {
+      wallClock.mockRestore();
+    }
   });
 });

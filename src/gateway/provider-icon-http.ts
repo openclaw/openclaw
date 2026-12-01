@@ -12,6 +12,7 @@ import { LruCache } from "../infra/lru-cache.js";
 import { readRemoteMediaBuffer } from "../media/fetch.js";
 import { readImageProbeFromHeader } from "../media/image-ops.js";
 import { createImageProcessorWithPixelLimits } from "../media/image-processor.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import { respondNotFound } from "./control-ui-http-utils.js";
 import { parseControlUiResourcePath } from "./control-ui-resource-routes.js";
 import { sendMethodNotAllowed } from "./http-common.js";
@@ -28,7 +29,7 @@ export const PROVIDER_ICON_MAX_BYTES = 2 * 1024 * 1024;
 export const PROVIDER_ICON_MAX_SIDE = 4096;
 const MAX_PIXELS = 16 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 5000;
-const REMOTE_CACHE_MS = 5 * 60 * 1000;
+export const REMOTE_CACHE_MS = 5 * 60 * 1000;
 const processor = createImageProcessorWithPixelLimits({
   inputPixels: MAX_PIXELS,
   outputPixels: 256 * 256,
@@ -118,17 +119,24 @@ function loadProviderIcon(
   }
   const key = providerId + ":" + providerIconFingerprint(icon);
   const cached = remoteIcons.get(key);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached && cached.expiresAt > monotonicNow()) {
     return cached.image;
   }
-  const entry = { expiresAt: Date.now() + REMOTE_CACHE_MS, image: loadLimit(() => loadIcon(icon)) };
+  const entry = {
+    expiresAt: monotonicNow() + REMOTE_CACHE_MS,
+    image: loadLimit(() => loadIcon(icon)),
+  };
   remoteIcons.set(key, entry);
   void entry.image.then((image) => {
     if (!image) {
-      entry.expiresAt = Date.now() + 30_000;
+      entry.expiresAt = monotonicNow() + 30_000;
     }
   });
   return entry.image;
+}
+
+export function clearProviderIconCacheForTest(): void {
+  remoteIcons.clear();
 }
 
 export async function handleProviderIconHttpRequest(
