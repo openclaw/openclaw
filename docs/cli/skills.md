@@ -226,8 +226,9 @@ file, line number, and target for each missing reference. Findings produce exit
 code 1. Linked skill files must resolve inside the working tree. Use `--json`
 for the same report in scripts.
 
-Relative Markdown links resolve from the skill directory. The linter also
-checks filenames in prose and inline code when they use `{baseDir}/` or `../`,
+The linter resolves relative Markdown links from the skill directory and skips
+destinations outside the Git working tree. It checks filenames in prose and
+inline code when they use `{baseDir}/` or `../`,
 name a subdirectory of the skill, or start with a source directory such as
 `src/`, `docs/`, or `scripts/`. In prose or inline code, `./scripts/run.sh`
 can refer to either the skill or the repository. Use `{baseDir}/scripts/run.sh`

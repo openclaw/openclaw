@@ -200,7 +200,7 @@ describe("skills cli commands", () => {
           "---",
           "[guide](references/existing%20file.md#setup) and [remote](https://example.org/help)",
           "[missing](references/missing.md#setup)",
-          "Use that directory's `scripts/external.py`, then inspect `scripts/helper.py` and src/present.ts.",
+          "Use **that directory's** `scripts/external.py`, then inspect `./scripts/check-build` and src/present.ts.",
           "See [appendix][notes].",
           "",
           "[notes]: ./appendix.md",
@@ -217,7 +217,7 @@ describe("skills cli commands", () => {
         skills: 1,
         findings: [
           { file, line: 5, target: "references/missing.md#setup" },
-          { file, line: 6, target: "scripts/helper.py" },
+          { file, line: 6, target: "./scripts/check-build" },
           { file, line: 9, target: "./appendix.md" },
           { file, line: 15, target: "{baseDir}/references/Makefile" },
           { file, line: 15, target: "../Dockerfile" },
@@ -225,7 +225,7 @@ describe("skills cli commands", () => {
         ],
       });
       await fs.writeFile(path.join(dir, "references", "missing.md"), "");
-      await fs.writeFile(path.join(root, "scripts", "helper.py"), "");
+      await fs.writeFile(path.join(root, "scripts", "check-build"), "");
       await fs.writeFile(path.join(dir, "appendix.md"), "");
       await fs.writeFile(path.join(dir, "references", "Makefile"), "");
       await fs.writeFile(path.join(dir, "..", "Dockerfile"), "");
