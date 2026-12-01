@@ -104,7 +104,12 @@ type ErrorVariant =
   | { type: "state-owner-contention"; databasePath: string }
   | { type: "ownership-metadata"; databasePath: string }
   | { type: "state-admission-pending"; databasePath: string; holderPid: number | undefined }
-  | { type: "state-offline-maintenance"; databasePath: string; holderPid: number | undefined }
+  | {
+      type: "state-offline-maintenance";
+      databasePath: string;
+      holderPid: number | undefined;
+      localHolder?: boolean;
+    }
   | { type: "external-ownership"; databasePath: string; managerId: string }
   | {
       type: "worktree-removal-contention";

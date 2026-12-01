@@ -278,16 +278,16 @@ describe("ensureConfigReady", () => {
     );
     const observed = Promise.withResolvers<void>();
     const service = services.resolveGatewayService();
-    using resolve = vi.spyOn(services, "resolveGatewayService").mockReturnValue({
+    using resolve = vi.spyOn(services, "resolveGatewayService");
+    resolve.mockReturnValue({
       ...service,
       readRuntime: async () => ({ status: "running", pid: 42 }),
     });
-    using admission = vi
-      .spyOn(owners, "assertStateDatabaseAccessAllowed")
-      .mockImplementation(() => {
-        observed.resolve();
-        throw held;
-      });
+    using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+    admission.mockImplementation(() => {
+      observed.resolve();
+      throw held;
+    });
     preflightMock.mockRejectedValueOnce(held);
     process.argv = ["node", "openclaw", "gateway", "start", "--json"];
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
