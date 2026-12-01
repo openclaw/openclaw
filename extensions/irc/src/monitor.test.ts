@@ -12,6 +12,11 @@ import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { resolveGroupToolPolicy } from "../../../src/agents/agent-tools.policy.js";
+import { resolveGroupSessionKey } from "../../../src/config/sessions/group.js";
+import { setActivePluginRegistry } from "../../../src/plugins/runtime.js";
+import { createTestRegistry } from "../../../src/test-utils/channel-plugins.js";
+import { ircPlugin } from "./channel.js";
 import { onIrcTestLine, startIrcTestServer } from "./irc-server.test-support.js";
 import { monitorIrcProvider } from "./monitor.js";
 import { getIrcRuntime, setIrcRuntime } from "./runtime.js";
@@ -595,6 +600,57 @@ describe("irc monitor inbound target", () => {
       const diagnostics = JSON.stringify(debug.mock.calls);
       expect(diagnostics).not.toContain("hello");
       expect(diagnostics).not.toContain(noticeText);
+    });
+  });
+
+  it("applies per-sender tool limits to turns that arrive through the monitor", async ({
+    signal,
+  }) => {
+    await withIngressQueue(async (ingressQueue, resources) => {
+      const core = installMonitorRuntime();
+      const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+      const server = await resources.server(startMonitorServer());
+      const config = monitorConfig(server.port, "bot", {
+        ...openInboundConfig,
+        groups: {
+          "#openclaw": {
+            requireMention: false,
+            tools: { deny: ["browser"] },
+            toolsBySender: {
+              "*": { deny: ["canary__*"] },
+              "id:owner!ident@example.org": { deny: ["gateway"] },
+            },
+          },
+        },
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "irc", plugin: ircPlugin, source: "test" }]),
+      );
+      await resources.monitor({ config });
+
+      const policies: Record<string, unknown> = {};
+      for (const nick of ["member", "owner"]) {
+        const completed = observeIngressCompletion(ingressQueue);
+        server.sendInbound("#openclaw", false, nick);
+        await withinTest(completed, signal);
+        const ctx = dispatch.mock.calls.at(-1)?.[0].ctx;
+        expect(ctx).toMatchObject({ SenderName: nick, SenderId: `${nick}!ident@example.org` });
+        // Mirror the dispatcher's policy lookup with the sender facts the monitor produced.
+        const groupResolution = resolveGroupSessionKey(ctx as never);
+        policies[nick] = resolveGroupToolPolicy({
+          config: config as never,
+          sessionKey: ctx?.SessionKey,
+          messageProvider: "irc",
+          groupId: groupResolution?.id,
+          senderId: ctx?.SenderId,
+          senderName: ctx?.SenderName,
+        });
+      }
+
+      expect(policies).toEqual({
+        member: { deny: ["canary__*"] },
+        owner: { deny: ["gateway"] },
+      });
     });
   });
 
