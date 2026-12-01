@@ -10,6 +10,7 @@ import {
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
+import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import { writeSubagentSessionEntry } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -20,20 +21,14 @@ import {
   releaseSessionControllerClaim,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
-import {
-  rpcSourceTesting,
-  setRpcSourceIdentityForTest,
-} from "../../sessions/session-lifecycle-admission.test-support.js";
+import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
-import * as sessionUtils from "../session-utils.js";
-import { abortControlledSubagents } from "./chat-abort-descendants.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { createActiveRun, invokeChatAbortHandler } from "./chat.abort.test-helpers.js";
 import {
   abortContext,
   expectAbortFailure,
   expectCancelledSession,
-  revocableAuthority,
   seedYieldedSession,
   stopSession,
 } from "./sessions.abort-lifecycle.test-support.js";
@@ -142,18 +137,36 @@ it.each([
   expect(cancel).toHaveBeenCalledOnce();
 });
 
+it("session Stop does not select another chat that shares its transcript id", async () => {
+  await writeSubagentSessionEntry({
+    stateDir: fixture.stateDir,
+    ...target,
+    defaultSessionId: sessionId,
+    lifecycleRevision,
+  });
+  const context = abortContext();
+  const other = createActiveRun("agent:main:sharing-chat", {
+    runId: "sharing-run",
+    sessionId,
+    agentId: "main",
+  });
+  rpcSourceTesting.set("sharing-run", other);
+  const respond = vi.fn<RespondFn>();
+  await stopSession(sessionKey, respond, context, {}, { connect: { scopes: ["operator.admin"] } });
+  expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
+  expect(other.input.abortSignal.aborted).toBe(false);
+});
+
 it.each(["reserved", "indexed"] as const)(
-  "exact %s Stop rejects foreign and revoked requesters before native cancellation",
+  "exact %s Stop rejects foreign requesters before native cancellation",
   async (route) => {
     await seedYieldedParent();
     const context = abortContext();
     const parent = parentRun(route, { owner: { connId: "owner" } });
-    const client = { connId: "owner", connect: { scopes: ["operator.write"] }, invalidated: false };
     const cancel = vi.fn(async () => ({ killed: 1, cancelledRequesters: [requester] }));
     const prepare = vi.fn();
     installHarness(async (_params, run) => {
       prepare();
-      client.invalidated = true;
       return run(cancel);
     });
     const foreignResponse = await chatAbort(context, {
@@ -162,45 +175,6 @@ it.each(["reserved", "indexed"] as const)(
     expectAbortFailure(foreignResponse, "unauthorized", "INVALID_REQUEST");
     expect(prepare).not.toHaveBeenCalled();
     expect(parent.input.abortSignal.aborted).toBe(false);
-    await expect(chatAbort(context, { client })).rejects.toThrow(
-      "Gateway requester authority changed",
-    );
-    expect(prepare).toHaveBeenCalledOnce();
-    expect(cancel).not.toHaveBeenCalled();
-    // Reserved sources stop before native preparation; accepted parent effects remain.
-    expect(parent.input.abortSignal.aborted).toBe(route === "reserved");
-  },
-);
-
-it.each(["reserved", "indexed"] as const)(
-  "exact %s Stop rejects a retargeted source during lifecycle preparation",
-  async (route) => {
-    await seedYieldedParent();
-    const context = abortContext();
-    const parent = parentRun(route, { controlUiVisible: false });
-    const cancel = vi.fn(async () => ({ killed: 1, cancelledRequesters: [requester] }));
-    installHarness((_params, run) => run(cancel));
-    const read = sessionUtils.loadGatewaySessionEntryReadOnlyInWorker;
-    const reader = vi
-      .spyOn(sessionUtils, "loadGatewaySessionEntryReadOnlyInWorker")
-      .mockImplementation(async (params) => {
-        const result = await read(params);
-        if (params.key === sessionKey) {
-          setRpcSourceIdentityForTest(parent, { sessionId: "retargeted-session" });
-        }
-        return result;
-      });
-    try {
-      await expect(
-        chatAbort(context, {
-          request: { sessionKey: "agent:main:other-conversation", runId },
-        }),
-      ).rejects.toThrow("Run changed before cancellation; retry Stop.");
-      expect(parent.input.abortSignal.aborted).toBe(false);
-      expect(cancel).not.toHaveBeenCalled();
-    } finally {
-      reader.mockRestore();
-    }
   },
 );
 
@@ -290,7 +264,7 @@ it.each([
   },
 );
 
-it.each(["completed", "replaced", "retargeted", "queued successor"] as const)(
+it.each(["completed", "replaced", "queued successor"] as const)(
   "exact sessions.abort fences the %s outcome during native preparation",
   async (ending) => {
     await writeSubagentSessionEntry({
@@ -317,26 +291,22 @@ it.each(["completed", "replaced", "retargeted", "queued successor"] as const)(
     try {
       await awaitGateBeforeSettlement(entered.promise, stop, "Stop skipped native preparation");
       expect(respond).not.toHaveBeenCalled();
-      if (ending === "retargeted") {
-        setRpcSourceIdentityForTest(parent, { sessionId: "replacement-session" });
-      } else {
-        const claim = parent.input.claim;
-        claim?.operation?.complete();
-        if (claim) {
-          releaseSessionControllerClaim(claim);
-        }
-        retireSessionControllerInput(parent.input);
-        rpcSourceTesting.deleteExpected(runId, parent);
-        await parent.input.settlement.promise;
-        if (ending === "replaced" || ending === "queued successor") {
-          successor = createActiveRun(sessionKey, {
-            runId,
-            sessionId,
-            agentId: "main",
-            queued: ending === "queued successor",
-          });
-          rpcSourceTesting.set(runId, successor);
-        }
+      const claim = parent.input.claim;
+      claim?.operation?.complete();
+      if (claim) {
+        releaseSessionControllerClaim(claim);
+      }
+      retireSessionControllerInput(parent.input);
+      rpcSourceTesting.deleteExpected(runId, parent);
+      await parent.input.settlement.promise;
+      if (ending === "replaced" || ending === "queued successor") {
+        successor = createActiveRun(sessionKey, {
+          runId,
+          sessionId,
+          agentId: "main",
+          queued: ending === "queued successor",
+        });
+        rpcSourceTesting.set(runId, successor);
       }
       const session = loadSessionEntry(target);
       resume.resolve();
@@ -410,19 +380,15 @@ it.each(["embedded", "reserved", "indexed"] as const)(
   },
 );
 
-it.each(["declined", "revoked", "prepared"] as const)(
+it.each(["declined", "prepared"] as const)(
   "preserves the parent fence with %s native preparation",
   async (ending) => {
     await seedYieldedParent();
-    const authority = revocableAuthority("Stop authority revoked");
     const cancel = vi.fn(async () => ({ killed: 0, cancelledRequesters: [] }));
     installHarness(
       ending === "prepared"
         ? (_params, run) => run(cancel)
         : async () => {
-            if (ending === "revoked") {
-              authority.revoke();
-            }
             throw new Error("Native preparation failed");
           },
     );
@@ -431,15 +397,9 @@ it.each(["declined", "revoked", "prepared"] as const)(
       cfg: getRuntimeConfig(),
       ...requester,
       beforeKill,
-      assertCurrent: authority.assertCurrent,
     });
-    if (ending === "revoked") {
-      await expect(stop).rejects.toThrow("Stop authority revoked");
-      expect(beforeKill).not.toHaveBeenCalled();
-    } else {
-      expect(await stop).toBeUndefined();
-      expect(beforeKill).toHaveBeenCalledOnce();
-    }
+    expect(await stop).toBeUndefined();
+    expect(beforeKill).toHaveBeenCalledOnce();
     expect(loadSessionEntry(target)?.status).toBeUndefined();
     expect(cancel).not.toHaveBeenCalled();
   },

@@ -958,12 +958,12 @@ export function spawnWatchedVitestProcess({
   });
   const unhandledErrors = createVitestUnhandledErrorDetector();
   const forwardedOutput = Promise.all([
-    forwardVitestOutput(child.stdout, process.stdout, undefined, unhandledErrors.observe),
+    forwardVitestOutput(child.stdout, process.stdout, undefined, unhandledErrors.observeLine),
     forwardVitestOutput(
       child.stderr,
       process.stderr,
       shouldSuppressVitestStderrLine,
-      unhandledErrors.observe,
+      unhandledErrors.observeLine,
     ),
   ]);
 
@@ -1123,7 +1123,7 @@ export async function runVitest(
   if (canonicalSelection && relativeConfig) {
     const code = await prepareVitestRuntime(
       invocations.flatMap((cliArgs) =>
-        resolveVitestRuntimeCliSelections(relativeConfig, cliArgs, invocationEnv),
+        resolveVitestRuntimeCliSelections(relativeConfig, cliArgs, invocationEnv, sourceMode),
       ),
       invocationEnv,
     );

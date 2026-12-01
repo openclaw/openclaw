@@ -1,3 +1,4 @@
+import { hasSetupAutoEnableRelevantConfig } from "../config/plugin-auto-enable.shared.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { withActivatedPluginIds } from "./activation-context.js";
 import {
@@ -5,11 +6,17 @@ import {
   registryContainsRuntimePluginIds,
 } from "./active-runtime-registry.js";
 import { normalizePluginId } from "./config-state.js";
-import { isPluginRegistryLoadInFlight, loadOpenClawPlugins } from "./loader.js";
+import {
+  isAsyncPluginRegistryLoadBlocked,
+  isPluginRegistryLoadInFlight,
+  loadOpenClawPlugins,
+  loadOpenClawPluginsAsync,
+} from "./loader.js";
 import type { PluginLoadOptions } from "./loader.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { hasCompletedPluginRuntimeRegistration } from "./plugin-runtime-artifact-binding.js";
 import { hasExplicitPluginIdScope, normalizePluginIdScope } from "./plugin-scope.js";
+import { withPreparedPluginSetupRead } from "./plugin-setup-module.js";
 import type { PluginRegistry } from "./registry.js";
 import { getActivePluginRegistryWorkspaceDir } from "./runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
@@ -91,6 +98,46 @@ export function resolvePluginWebProviders<TEntry>(
   params: ResolvePluginWebProvidersParams,
   deps: WebProviderRuntimeResolution<TEntry>,
 ): TEntry[] {
+  return resolvePluginWebProvidersWithLoader(
+    params,
+    deps,
+    loadOpenClawPlugins,
+    (registry, select) => select(registry),
+  );
+}
+
+export async function resolvePluginWebProvidersAsync<TEntry>(
+  params: ResolveRuntimeWebProvidersParams,
+  deps: WebProviderRuntimeResolution<TEntry>,
+): Promise<TEntry[]> {
+  // Only auto-enable consults setup hooks. Keep runtime registration outside setup source custody.
+  let resolution = deps;
+  if (params.config && hasSetupAutoEnableRelevantConfig(params.config)) {
+    const activation = await withPreparedPluginSetupRead(() =>
+      deps.resolveBundledResolutionConfig({
+        ...params,
+        env: params.env ?? process.env,
+        workspaceDir: params.workspaceDir ?? getActivePluginRegistryWorkspaceDir(),
+      }),
+    );
+    resolution = { ...deps, resolveBundledResolutionConfig: () => activation };
+  }
+  return resolvePluginWebProvidersWithLoader(
+    params,
+    resolution,
+    loadOpenClawPluginsAsync,
+    async (registry, select) => select(await registry),
+    isAsyncPluginRegistryLoadBlocked,
+  );
+}
+
+function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
+  params: ResolvePluginWebProvidersParams,
+  deps: WebProviderRuntimeResolution<TEntry>,
+  loadRegistry: (options: PluginLoadOptions) => TLoaded,
+  selectLoaded: (loaded: TLoaded, select: (registry: PluginRegistry) => TEntry[]) => TResult,
+  isLoadBlocked: (options: PluginLoadOptions) => boolean = isPluginRegistryLoadInFlight,
+): TEntry[] | TResult {
   const env = params.env ?? process.env;
   const workspaceDir = params.workspaceDir ?? getActivePluginRegistryWorkspaceDir();
   if (params.mode === "setup") {
@@ -117,7 +164,7 @@ export function resolvePluginWebProviders<TEntry>(
     if (bundledArtifactProviders) {
       return bundledArtifactProviders;
     }
-    const registry = loadOpenClawPlugins(
+    const loaded = loadRegistry(
       buildPluginRuntimeLoadOptions(
         {
           config: withActivatedPluginIds({
@@ -142,7 +189,9 @@ export function resolvePluginWebProviders<TEntry>(
         },
       ),
     );
-    return deps.mapRegistryProviders({ registry, onlyPluginIds: pluginIds });
+    return selectLoaded(loaded, (registry) =>
+      deps.mapRegistryProviders({ registry, onlyPluginIds: pluginIds }),
+    );
   }
 
   const shouldFilterProviders =
@@ -246,7 +295,7 @@ export function resolvePluginWebProviders<TEntry>(
       return providers;
     }
   }
-  if (isPluginRegistryLoadInFlight(loadOptions)) {
+  if (isLoadBlocked(loadOptions)) {
     return [];
   }
   if (hasExplicitEmptyScope) {
@@ -291,39 +340,40 @@ export function resolvePluginWebProviders<TEntry>(
       preferBuiltPluginArtifacts: current.loadContext.preferBuiltPluginArtifacts,
       expectedSourceDigests: current.loadContext.expectedSourceDigests,
     };
-    const supplemental = missingPluginIds.length
+    const supplementalLoad = missingPluginIds.length
       ? current.inspection.withSupplementalCache(() =>
-          isPluginRegistryLoadInFlight(supplementalOptions)
-            ? undefined
-            : loadOpenClawPlugins(supplementalOptions),
+          isLoadBlocked(supplementalOptions) ? undefined : loadRegistry(supplementalOptions),
         )
       : undefined;
-    current.inspection.assertCurrent();
-    // Registration order, not inspection selection order, decides duplicate provider ids.
-    const registry: PluginRegistry = {
-      ...current.registry,
-      plugins: [
-        ...current.registry.plugins.filter((plugin) => retainedPluginIds.has(plugin.id)),
-        ...(supplemental?.plugins ?? []),
-      ],
-      webSearchProviders: mergeInspectedProviderEntries(
-        inspectedManifests,
-        retainedPluginIds,
-        current.registry.webSearchProviders,
-        supplemental?.webSearchProviders ?? [],
-      ),
-      webFetchProviders: mergeInspectedProviderEntries(
-        inspectedManifests,
-        retainedPluginIds,
-        current.registry.webFetchProviders,
-        supplemental?.webFetchProviders ?? [],
-      ),
+    const selectInspected = (supplemental?: PluginRegistry) => {
+      current.inspection.assertCurrent();
+      // Registration order, not inspection selection order, decides duplicate provider ids.
+      const registry: PluginRegistry = {
+        ...current.registry,
+        plugins: [
+          ...current.registry.plugins.filter((plugin) => retainedPluginIds.has(plugin.id)),
+          ...(supplemental?.plugins ?? []),
+        ],
+        webSearchProviders: mergeInspectedProviderEntries(
+          inspectedManifests,
+          retainedPluginIds,
+          current.registry.webSearchProviders,
+          supplemental?.webSearchProviders ?? [],
+        ),
+        webFetchProviders: mergeInspectedProviderEntries(
+          inspectedManifests,
+          retainedPluginIds,
+          current.registry.webFetchProviders,
+          supplemental?.webFetchProviders ?? [],
+        ),
+      };
+      return deps.mapRegistryProviders({ registry, onlyPluginIds });
     };
-    return deps.mapRegistryProviders({ registry, onlyPluginIds });
+    return supplementalLoad === undefined
+      ? selectInspected()
+      : selectLoaded(supplementalLoad, selectInspected);
   }
-  const registry = loadOpenClawPlugins(loadOptions);
-  return deps.mapRegistryProviders({
-    registry,
-    onlyPluginIds,
-  });
+  return selectLoaded(loadRegistry(loadOptions), (registry) =>
+    deps.mapRegistryProviders({ registry, onlyPluginIds }),
+  );
 }

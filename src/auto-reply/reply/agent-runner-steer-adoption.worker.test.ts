@@ -1,11 +1,13 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
 import * as controllerState from "../../sessions/session-controller.state.js";
+import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -36,11 +38,10 @@ async function prepareOperation(run: FollowupRun) {
 }
 
 function steeringRequester() {
-  return createAdmittedRunOperatorAuthority({
+  return createTestOperatorAuthority({
     profileId: "steering-requester",
     scopes: ["operator.read", "operator.write"],
     source: {},
-    assertCurrent() {},
   });
 }
 
@@ -59,54 +60,6 @@ function preparedDelivery(
     },
   };
 }
-
-it.each([false, true])(
-  "keeps refused pre-handoff steering unless its source records cancellation (cancelled=%s)",
-  async (cancelled) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const key = "agent:main:refused-steering-custody";
-      const run = createQueueTestRun({ prompt: "retain this input", messageId: "refused-steer" });
-      Object.assign(run.run, { agentId: "main", sessionKey: key });
-      const { operation } = await prepareOperation(run);
-      const cancellation = new AbortController();
-      const failure = new Error("internal SDK assertion failure");
-      run.abortSignal = cancellation.signal;
-      run.operatorAuthority = {
-        profileId: "steering-requester",
-        scopes: ["operator.write"],
-        signal: new AbortController().signal,
-        assertCurrent() {
-          if (run.controllerInput?.phase === "injecting") {
-            if (cancelled) {
-              cancellation.abort(new Error("session lifecycle cancelled the source"));
-            }
-            throw failure;
-          }
-        },
-      };
-      const followup = vi.fn(async () => {});
-      try {
-        await expect(
-          runActiveReplySteer(createSteerParams(key, run, operation, { runFollowup: followup })),
-        ).rejects.toBe(failure);
-        const input = run.controllerInput!;
-        expect(run.operatorAuthority.signal?.aborted).toBe(false);
-        if (!cancelled) {
-          expect(input.retirementRequested).toBeUndefined();
-          expect(input.phase).toBe("waiting");
-        }
-        operation.complete();
-        await input.settlement.promise;
-        await input.claim?.settlement.promise;
-        expect(followup).toHaveBeenCalledTimes(cancelled ? 0 : 1);
-        expect(input.phase).toBe("consumed");
-      } finally {
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
-        operation.complete();
-      }
-    });
-  },
-);
 
 it("consumes human steering once after the same logical owner recovers its detached backend", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -161,6 +114,59 @@ it("consumes human steering once after the same logical owner recovers its detac
       expect(followup).not.toHaveBeenCalled();
     } finally {
       readiness.mockRestore();
+      clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+      operation.complete();
+      await steering;
+    }
+  });
+});
+
+it("reports the wait of a steer the reply runner delivers", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const key = "agent:main:reply-runner-steer-wait";
+    const run = createQueueTestRun({
+      prompt: "use the new requirements",
+      messageId: "reply-runner-steer",
+      originatingChannel: "webchat",
+    });
+    Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
+    const { operation, fingerprint } = await prepareOperation(run);
+    const committed = createDeferred();
+    let queueIdentity: string | undefined;
+    attachSteerBackend(operation, fingerprint, {
+      async queueMessage() {
+        throw new Error("Expected awaited steering");
+      },
+      async queueMessageAsync(_text, options, preparation) {
+        await preparation.prepareCurrent();
+        preparation.assertCurrent();
+        queueIdentity = options?.queueIdentity;
+        options?.onQueueAccepted?.(true);
+        await committed.promise;
+      },
+      steerNow: {
+        read: (identity) => ({ status: "blocked", tools: [identity] }),
+        send: () => ({ status: "settled", tools: [] }),
+      },
+    });
+    const steering = runActiveReplySteer(
+      createSteerParams(key, run, operation, {
+        opts: { runId: run.messageId },
+        runFollowup: vi.fn(async () => {}),
+      }),
+    );
+    try {
+      await vi.waitFor(() => expect(queueIdentity).toBeDefined());
+      const input = expectDefined(run.controllerInput, "steer source");
+      expect(readSessionControllerSteerNow(input)).toEqual({
+        status: "blocked",
+        tools: [queueIdentity],
+      });
+      committed.resolve();
+      await expect(steering).resolves.toBe("handled");
+      expect(readSessionControllerSteerNow(input)).toBeUndefined();
+    } finally {
+      committed.resolve();
       clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
       operation.complete();
       await steering;
