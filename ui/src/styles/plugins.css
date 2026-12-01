@@ -1968,6 +1968,12 @@
   color: var(--warn);
 }
 
+.settings-page.oc-app-surface
+  .plugin-catalog-results--rows
+  .btn.plugin-catalog-card__install.plugin-install-action__button--retry {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
 .plugin-catalog-results--rows .plugin-catalog-card__status {
   margin: 0 11px;
 }

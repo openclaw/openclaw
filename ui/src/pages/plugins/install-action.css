@@ -11,6 +11,25 @@ openclaw-plugin-install-action {
   align-items: center;
   gap: 8px;
 }
+.plugin-install-action__touch-details {
+  display: none;
+}
+@media (any-pointer: coarse) {
+  .plugin-install-action {
+    flex-direction: column;
+    align-items: end;
+  }
+  .plugin-install-action__touch-details {
+    display: block;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 12px;
+    text-decoration: underline;
+  }
+}
 .plugin-install-action__button > svg {
   width: 14px;
   height: 14px;
@@ -65,12 +84,14 @@ openclaw-plugin-install-action {
   font-variant-numeric: tabular-nums;
 }
 .plugin-install-progress__recovery,
+.plugin-install-progress__error,
 .plugin-install-progress__failure {
   margin: 16px 0 0;
   font-size: 13px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+.plugin-install-progress__error,
 .plugin-install-progress__failure > p {
   white-space: pre-wrap;
 }
