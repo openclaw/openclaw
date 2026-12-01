@@ -7,7 +7,6 @@ import {
   USERS_SECTION_PLUGIN_PAGES,
   sidebarSectionForRoute,
   parseSidebarEntry,
-  serializeSidebarEntry,
   titleForRoute,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
@@ -53,27 +52,6 @@ type RailPinTouchPress = {
   timer?: ReturnType<typeof setTimeout>;
   opened: boolean;
 };
-
-/**
- * Before a rail or menu destination opens. The page decides the sidebar, so choosing a section
- * only opens a sidebar the user had closed. Choosing the section already open returns to its
- * start: Automations and Dashboards forget the page they would otherwise reopen.
- */
-function revealDestination(host: AppSidebarRenderHost, entry: SidebarZoneEntry) {
-  if (host.onExitSettings) {
-    return;
-  }
-  const section = entry.type === "route" ? sidebarSectionForRoute(entry.route) : undefined;
-  if (!section) {
-    return;
-  }
-  if (host.navigationView === section && section === "automations") {
-    forgetSectionLocation(section);
-  }
-  if (!isMobileNavLayout() && sidebarCollapsedByChoice(host)) {
-    host.onToggleSidebar?.();
-  }
-}
 
 const PEEK_DELAY_MS = 300;
 
@@ -170,6 +148,24 @@ function attachRailPeek(host: AppSidebarRenderHost, rail: HTMLElement): () => vo
 }
 
 export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
+  // An explicit section choice reopens a collapsed sidebar. Choosing Automations again
+  // clears its remembered page before navigation.
+  function revealDestination(entry: SidebarZoneEntry | null) {
+    if (host.onExitSettings) {
+      return;
+    }
+    const section = entry?.type === "route" ? sidebarSectionForRoute(entry.route) : undefined;
+    if (!section) {
+      return;
+    }
+    if (host.navigationView === section && section === "automations") {
+      forgetSectionLocation(section);
+    }
+    if (!isMobileNavLayout() && sidebarCollapsedByChoice(host)) {
+      host.onToggleSidebar?.();
+    }
+  }
+
   const zone = createMemo(() => host.reconciledSidebarZone());
   const pins = createMemo(() =>
     zone().sidebarEntries.filter((entry) => !entry.startsWith("session:")),
@@ -303,6 +299,7 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
   });
   const standsForSection = (key: string) =>
     !openChildren().some((child) => child.parentKey === key);
+  const renderPin = (key: string) => renderRailPin(host, key, zone, standsForSection, current);
   return [
     <nav
       ref={elementRef((element: HTMLElement) => attachRailPeek(host, element))}
@@ -325,19 +322,13 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
         // Capture runs before the pin's own link navigates.
         ref={sidebarNavigationClick(
           "a[href], button:not([disabled], [data-navigation-view])",
-          (entry) => {
-            if (entry) {
-              revealDestination(host, entry);
-            }
-          },
+          revealDestination,
         )}
         onDragOver={(event) => host.sessionOrganizer.handleSidebarZoneDragOver(event)}
         onDragLeave={(event) => host.sessionOrganizer.handleSidebarZoneDragLeave(event)}
         onDrop={(event) => host.sessionOrganizer.handleSidebarZoneDrop(event)}
       >
-        <For each={sectionPins()}>
-          {(key) => renderRailPin(host, parseSidebarEntry(key)!, zone, standsForSection, current)}
-        </For>
+        <For each={sectionPins()}>{renderPin}</For>
         <openclaw-tooltip prop:content={t("nav.pages")}>
           <button
             ref={(element) => (moreButton = element)}
@@ -360,9 +351,7 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
         <Show when={otherPins().length > 0}>
           <span class="sidebar-rail__separator" aria-hidden="true" />
         </Show>
-        <For each={otherPins()}>
-          {(key) => renderRailPin(host, parseSidebarEntry(key)!, zone, standsForSection, current)}
-        </For>
+        <For each={otherPins()}>{renderPin}</For>
       </div>
       <div class="sidebar-rail__bottom">{renderAppSidebarFooterBar(host)}</div>
     </nav>,
@@ -386,9 +375,7 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
         current={current}
         onNavigate={(entry) => {
           pagesMenu?.hide();
-          if (entry) {
-            revealDestination(host, entry);
-          }
+          revealDestination(entry);
         }}
       />
     </Popover>,
@@ -397,12 +384,12 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
 
 function renderRailPin(
   host: AppSidebarRenderHost,
-  entry: SidebarZoneEntry,
+  serialized: string,
   zone: () => SidebarZone,
   standsForSection: (key: string) => boolean,
   isCurrent: (key: string, section: boolean) => boolean,
 ): JSX.Element {
-  const serialized = serializeSidebarEntry(entry);
+  const entry = parseSidebarEntry(serialized)!;
   const session = () => (entry.type === "session" ? zone().sessionRows.get(entry.key) : undefined);
   const owner = () =>
     entry.type === "person"
