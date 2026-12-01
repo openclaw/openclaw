@@ -137,7 +137,7 @@ const skippedUnit: SystemdServiceAccountMismatch = {
   serviceUser: "openclaw",
   programArguments: ["/usr/bin/node", "/usr/lib/node_modules/openclaw/dist/index.js", "gateway"],
   workingDirectory: "",
-  withRuntimeFilesystem: (_options, probe) => probe(),
+  withRuntimeFilesystem: (_options, probe) => probe(["/test/drop-privileges"]),
   readEnvironment: async () => ({}),
 };
 it.each([

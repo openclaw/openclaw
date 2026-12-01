@@ -20,12 +20,11 @@ import { parseDaemonRuntimeProbeOutput } from "../daemon/runtime-paths.js";
 import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import { gatewayServiceCommandMatchesRoot } from "../daemon/service-layout.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
+import type { preStartLoader } from "../daemon/systemd-pre-start-loader.js";
 import {
   UnverifiedSystemdRuntimeEnvironmentError,
   SYSTEMD_RUNTIME_ENV_KEYS,
-  findRootOwnedRunuser,
   resolveServiceAccountName,
-  serviceAccountArgv,
 } from "../daemon/systemd-service-account-command.js";
 import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
@@ -144,12 +143,6 @@ export async function updateSystemServicePackage(
   const executable = unit.programArguments[0] ?? "";
   const bun = isBunRuntime(executable);
   const nextStep = `Select a compatible runtime in ${unit.unitName}'s ExecStart, check its runtime flags and loader settings as ${unit.serviceUser}, then retry. The package was not changed.`;
-  const runuser = await findRootOwnedRunuser();
-  if (!runuser) {
-    throw new Error(
-      "No root-owned runuser was found. Install util-linux's runuser and retry. The package was not changed.",
-    );
-  }
   if (!path.isAbsolute(executable) || (!bun && !isNodeRuntime(executable))) {
     throw new Error(
       `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. ${nextStep}`,
@@ -165,8 +158,11 @@ export async function updateSystemServicePackage(
   if (typeof script !== "number" || !entry) {
     throw new Error(`The recorded runtime flags could not be identified. ${nextStep}`);
   }
+  let preLoader: ReturnType<typeof preStartLoader> = null;
   const environment = await unit
-    .readEnvironment(Math.min(remaining(), 10_000))
+    .readEnvironment(Math.min(remaining(), 10_000), (loader) => {
+      preLoader = loader;
+    })
     .catch((cause: unknown) => {
       if (cause instanceof UnverifiedSystemdRuntimeEnvironmentError) {
         throw new Error(`${cause.message} The package was not changed.`);
@@ -175,7 +171,7 @@ export async function updateSystemServicePackage(
         `Could not establish the runtime environment of ${unit.unitName}. Check the system manager and the unit's environment files. The package was not changed.`,
       );
     });
-  // Keep loader assignments off the command line and out of the privileged runuser environment.
+  // Keep loader assignments off the command line and out of the privileged setup environment.
   // Keep the unit's flags, but replace the application, so the probe opens only an in-memory DB.
   const input = [
     '[ "$(/usr/bin/id -u)" -gt 0 ] || exit 126',
@@ -206,24 +202,20 @@ export async function updateSystemServicePackage(
     {
       root,
       account,
+      preLoader,
       probePath,
       entry,
       timeoutMs: Math.min(remaining(), 10_000),
     },
     (prefix) =>
-      runCommandWithTimeout(
-        prefix
-          ? [...prefix, ...probeArguments]
-          : serviceAccountArgv({ runuser, account, argv: probeArguments }),
-        {
-          baseEnv: {},
-          env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
-          cwd: "/",
-          input,
-          timeoutMs: Math.min(remaining(), 10_000),
-          killProcessTree: true,
-        },
-      ).catch((cause: unknown) => {
+      runCommandWithTimeout([...prefix, ...probeArguments], {
+        baseEnv: {},
+        env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
+        cwd: "/",
+        input,
+        timeoutMs: Math.min(remaining(), 10_000),
+        killProcessTree: true,
+      }).catch((cause: unknown) => {
         const code = extractErrorCode(cause);
         throw new Error(
           `Service runtime check could not start${code ? ` (${code})` : ""}. ${nextStep}`,

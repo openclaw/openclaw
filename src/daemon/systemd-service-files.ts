@@ -297,12 +297,12 @@ async function readSystemdManagerCommand(
                     ...options,
                     destination,
                     unitPath,
-                    launchPid: execution[7],
+                    programArguments,
                     executable: execution[0],
                   },
                   probe,
                 ),
-              readEnvironment: (timeoutMs) =>
+              readEnvironment: (timeoutMs, observeLoader) =>
                 readSystemdServiceRuntimeEnvironment({
                   destination,
                   unitPath,
@@ -311,6 +311,7 @@ async function readSystemdManagerCommand(
                   unset,
                   inlineEnvironment,
                   fileSpecs,
+                  observeLoader,
                   timeoutMs,
                 }),
               workingDirectory: workingDirectory.replace(/^!/, ""),

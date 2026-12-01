@@ -167,12 +167,17 @@ If that check fails or Node does not satisfy the target package's engine range,
 the CLI leaves the package and running unit alone. It reads systemd's manager defaults
 in memory, keeps only the settings needed for the runtime check, and applies the
 unit's assignments, environment files and final unsets. An unset with a value removes
-only an exact match. With a shared filesystem the check uses util-linux's `runuser`.
-For a running launcher with a private mount view, the updater can check a single
-read-only file bind at the configured runtime path. It uses host `setpriv` and
-`nsenter` to drop privileges before executing anything from that view. It does
-not start a temporary service. If the launcher is stopped, the package is
-separately mounted, or the mount or account cannot be verified, it refuses
+only an exact match. For an ordinary shared filesystem or supported `PrivateTmp=yes` unit, the updater
+checks the configured next start, not the running process. It uses the system
+manager's root and the service account; a private probe gets fresh temporary
+directories, not the host's or the running service's files. It does not start
+a temporary service or run the unit's hooks. Unknown setup commands, mounts,
+or credentials prevent the package-only update. A plain `/usr/bin/true` pre-start
+is supported when its system executable and loader can be verified.
+A single read-only file bind at the runtime path still needs an identifiable
+running launcher. The updater verifies its bind source and drops privileges
+before executing anything in that mount namespace. If the unit is stopped,
+the package is separately mounted, or the view cannot be proved, it refuses
 before replacing anything. If a needed value
 comes from `PassEnvironment=`, manager defaults cannot establish what the service
 will inherit. Set it explicitly in the unit or unset it by name before retrying.

@@ -9,26 +9,14 @@ import {
   resolveSystemdEnvironmentFiles,
   type SystemdEnvironmentFileSpec,
 } from "./systemd-environment-files.js";
+import { preStartLoader } from "./systemd-pre-start-loader.js";
 import { readSystemdAccountHome } from "./systemd-state-identity.js";
-
-/** util-linux installs runuser in one of these root-owned locations; PATH is never consulted. */
-const RUNUSER_PATHS = ["/usr/sbin/runuser", "/sbin/runuser"] as const;
 
 export async function isRootOwnedSystemExecutable(candidate: string): Promise<boolean> {
   const info = await fs.stat(candidate).catch(() => null);
   return Boolean(
     info?.isFile() && info.uid === 0 && (info.mode & 0o022) === 0 && (info.mode & 0o100) !== 0,
   );
-}
-
-/** A runuser executable that only root can replace, or nothing when this host has none. */
-export async function findRootOwnedRunuser(): Promise<string | undefined> {
-  for (const candidate of RUNUSER_PATHS) {
-    if (await isRootOwnedSystemExecutable(candidate)) {
-      return candidate;
-    }
-  }
-  return undefined;
 }
 
 export const SYSTEMD_RUNTIME_ENV_KEYS = [
@@ -107,6 +95,7 @@ export async function readSystemdServiceRuntimeEnvironment(params: {
   unset: string[];
   inlineEnvironment: Record<string, string>;
   fileSpecs: SystemdEnvironmentFileSpec[];
+  observeLoader?: (loader: ReturnType<typeof preStartLoader>) => void;
   timeoutMs: number;
 }): Promise<Record<string, string>> {
   const read = createSystemdRuntimePropertyReader(params.destination, params.timeoutMs);
@@ -144,11 +133,12 @@ export async function readSystemdServiceRuntimeEnvironment(params: {
         `Cannot verify ${passed} inherited through PassEnvironment=. Set it in the unit's Environment= or EnvironmentFile=, or unset it by name, then retry.`,
       );
     }
-    if (needed.length) {
+    if (needed.length || params.observeLoader) {
       const [entries] = await read(managerPath, manager, { Environment: "as" });
       if (!isStringArray(entries)) {
         throw unavailable();
       }
+      params.observeLoader?.(preStartLoader(entries, environment, params.passed, params.unset));
       for (const entry of entries) {
         const split = entry.indexOf("=");
         if (split < 1) {
@@ -204,7 +194,7 @@ export async function readSystemdServiceRuntimeEnvironment(params: {
   }
 }
 
-/** runuser takes a login name, while systemd's User= also accepts a numeric UID. */
+/** Resolve the login name for an explicit systemd User= UID. */
 export async function resolveServiceAccountName(account: string): Promise<string> {
   if (!/^\d+$/u.test(account)) {
     return account;
@@ -224,17 +214,4 @@ export async function resolveServiceAccountName(account: string): Promise<string
     );
   }
   return name;
-}
-
-/**
- * Root runs `argv` as a systemd unit's account, so privilege only goes down. runuser resets
- * HOME, SHELL, USER and LOGNAME for the account; callers pass a trusted environment and apply
- * anything the unit defines only after the switch.
- */
-export function serviceAccountArgv(params: {
-  runuser: string;
-  account: string;
-  argv: readonly string[];
-}): string[] {
-  return [params.runuser, "-u", params.account, "--", ...params.argv];
 }

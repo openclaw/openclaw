@@ -10,7 +10,6 @@ import { registerUpdateCli } from "../cli/update-cli.js";
 import * as immutableUpdate from "../cli/update-cli/update-command-immutable.js";
 import { updateCommand } from "../cli/update-cli/update-command.js";
 import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-error.js";
-import { withSystemdRuntimeFilesystem } from "../daemon/systemd-runtime-filesystem.js";
 import { readSystemdServiceRuntimeEnvironment } from "../daemon/systemd-service-account-command.js";
 import * as installSource from "../infra/install-source-utils.js";
 import type * as registryTarget from "../infra/update-check-package-target.js";
@@ -61,10 +60,6 @@ vi.mock("../daemon/systemd-service-files.js", async (original) => ({
   ...(await original<typeof import("../daemon/systemd-service-files.js")>()),
   readSystemdServiceExecStart: native.command,
 }));
-vi.mock("../daemon/systemd-service-account-command.js", async (original) => ({
-  ...(await original<typeof import("../daemon/systemd-service-account-command.js")>()),
-  findRootOwnedRunuser: async () => "/usr/sbin/runuser",
-}));
 vi.mock("../daemon/exec-file.js", async (original) => {
   const actual = await original<typeof import("../daemon/exec-file.js")>();
   return {
@@ -82,7 +77,7 @@ vi.mock("../process/exec.js", async (original) => {
         ? native.property(...args)
         : actual.runCommandBuffered(...args),
     runCommandWithTimeout: (...args: Parameters<typeof actual.runCommandWithTimeout>) =>
-      args[0][0] === "/usr/sbin/runuser"
+      args[0][0] === "/test/drop-privileges"
         ? native.probe(...args)
         : actual.runCommandWithTimeout(...args),
   };
@@ -144,7 +139,7 @@ function serviceAccountMismatch(account = "openclaw") {
       "gateway",
     ],
     workingDirectory: "/srv/openclaw",
-    withRuntimeFilesystem: (_options, probe) => probe(),
+    withRuntimeFilesystem: (_options, probe) => probe(["/test/drop-privileges"]),
     readEnvironment: async () => ({
       NODE_OPTIONS: "--require=./loader.cjs",
       LD_LIBRARY_PATH: "/srv/lib",
@@ -233,10 +228,7 @@ it.each([
     expect(native.restart).toHaveBeenCalledOnce();
     expect(native.probe).toHaveBeenCalledWith(
       [
-        "/usr/sbin/runuser",
-        "-u",
-        "openclaw",
-        "--",
+        "/test/drop-privileges",
         "/bin/sh",
         "-s",
         "--",
@@ -435,28 +427,13 @@ it.each(["LD_LIBRARY_PATH", "LD_PRELOAD", "PAMName"])(
   },
 );
 
-it("does not probe a substituted main PID", async () => {
+it("does not stage or restart when the configured service view is unknown", async () => {
   const refused = serviceAccountMismatch();
-  native.property.mockResolvedValueOnce({
-    code: 0,
-    termination: "exit",
-    stdout: Buffer.from('u 42\ns "/system.slice/test.service"\na(ssbt) 0\na(ssbt) 0\ns ""\ns ""'),
-    stderr: Buffer.alloc(0),
-  });
-  refused.mismatch.withRuntimeFilesystem = (options, probe) =>
-    withSystemdRuntimeFilesystem(
-      {
-        ...options,
-        destination: ":1.5",
-        unitPath: "/org/freedesktop/systemd1/unit/test",
-        launchPid: 41,
-        executable: serviceNode,
-      },
-      probe,
-    );
+  refused.mismatch.withRuntimeFilesystem = async () => {
+    throw new Error("Cannot verify the service's filesystem view.");
+  };
   native.command.mockRejectedValue(refused);
   await expect(updateCommand({ yes: true })).rejects.toThrow("filesystem view");
-  expect(native.property).toHaveBeenCalledOnce();
   expect(native.probe).not.toHaveBeenCalled();
   expect(native.install).not.toHaveBeenCalled();
   expect(native.restart).not.toHaveBeenCalled();

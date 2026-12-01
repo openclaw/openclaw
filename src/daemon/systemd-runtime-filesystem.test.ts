@@ -1,52 +1,93 @@
-import fs from "node:fs/promises";
-import path from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  assertSystemdReloadedLauncher,
-  matchesSystemdRuntimeImage,
-} from "./systemd-runtime-filesystem.js";
+import { expect, it, vi } from "vitest";
+import { decodeLegacyBusctlOutput } from "./systemd-busctl-legacy.js";
+import { readSystemdNextLaunchProfile } from "./systemd-next-launch-profile.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+vi.mock("./exec-file.js", () => ({
+  execFileUtf8: async (cmd: string, args: string[]) => ({
+    code: 0,
+    termination: "exit",
+    stdout:
+      cmd === "/usr/bin/id"
+        ? args[0] === "-gn"
+          ? "service"
+          : "999"
+        : args.includes("passwd")
+          ? "service:x:999:999::/srv:/bin/false"
+          : "service:x:999:",
+  }),
+}));
 
-it.skipIf(process.platform !== "linux")(
-  "recognizes an unlinked image only at the recorded replaceable path",
-  async () => {
-    const dir = tempDirs.make("service-live-image-");
-    const node = path.join(dir, "node");
-    const other = path.join(dir, "other");
-    await fs.writeFile(node, "old");
-    await fs.writeFile(other, "unrelated");
-    await using open = await fs.open(node, "r");
-    const live = `/proc/self/fd/${open.fd}`;
-    await fs.writeFile(node + ".next", "new");
-    await fs.rename(node + ".next", node);
-    await expect(matchesSystemdRuntimeImage(live, node, node)).resolves.toBe(true);
-    await expect(matchesSystemdRuntimeImage(live, other, other)).resolves.toBe(false);
-    await expect(matchesSystemdRuntimeImage(live, node)).resolves.toBe(false);
+const unit = {
+  unitPath: "/unit",
+  account: "service",
+  executable: "/opt/node",
+  programArguments: ["/opt/node"],
+};
+const ex = "a(sasasttttuii)";
+const command = (path: string, pid: number) =>
+  ex + ' 1 "' + path + '" 1 "' + path + '" 0 0 0 0 0 ' + pid + " 0 0";
+function properties(overrides: Record<string, string>) {
+  const values: Record<string, string> = {
+    Version: 's "252.39"',
+    Id: 's "test.service"',
+    User: 's "service"',
+    PrivateTmp: "b false",
+    BindReadOnlyPaths: "a(ssbt) 0",
+    ExecStartEx: command("/opt/node", 0),
+    ExecStartPreEx: ex + " 0",
+    MountFlags: "t 0",
+    StandardInput: 's "null"',
+    StandardOutput: 's "journal"',
+    StandardError: 's "inherit"',
+    ...overrides,
+  };
+  return vi.fn(async (_unit: string, _interface: string, fields: Record<string, string>) =>
+    decodeLegacyBusctlOutput(
+      Object.entries(fields)
+        .map(([k, v]) => values[k] ?? v.slice(1))
+        .join("\n"),
+      Object.values(fields),
+      false,
+    ),
+  );
+}
+
+it.each([false, true])(
+  "uses the configured view after reload, independent of MainPID (PrivateTmp=%s)",
+  async (priv) => {
+    const read = properties({
+      PrivateTmp: "b " + priv,
+      ExecStartPreEx: command("/usr/bin/true", 0),
+    });
+    const verifyNoopPreStart = vi.fn(async () => true);
+    const profile = await readSystemdNextLaunchProfile({ ...unit, verifyNoopPreStart }, read);
+    expect(profile.kind).toBe(priv ? "private-tmp" : "shared");
+    expect(verifyNoopPreStart).toHaveBeenCalledOnce();
+    expect(read.mock.calls.flatMap(([, , fields]) => Object.keys(fields))).not.toContain("MainPID");
+    await expect(
+      readSystemdNextLaunchProfile({ ...unit, verifyNoopPreStart: async () => false }, read),
+    ).rejects.toThrow("next-start");
   },
 );
-
-it("accepts a pre-activation legacy PID assignment, not an equal or later replacement or missing modern handoff", async () => {
-  const unit = "/org/freedesktop/systemd1/unit/fixture";
-  const inspect = (legacy: boolean, assigned: number) =>
-    assertSystemdReloadedLauncher(
-      async (_path, _iface, properties) => {
-        if ("InactiveExitTimestampMonotonic" in properties) {
-          return [100];
-        }
-        if ("ExecMainStartTimestampMonotonic" in properties) {
-          return [42, assigned];
-        }
-        return [42, 0];
-      },
+it("requires an authenticated launcher for a runtime bind, not a substituted PID", async () => {
+  const bound = {
+    BindReadOnlyPaths: 'a(ssbt) 1 "/opt/bound" "/opt/node" false 16384',
+    ControlGroup: 's "/system.slice/test.service"',
+    MainPID: "u 52",
+  };
+  await expect(readSystemdNextLaunchProfile(unit, properties(bound))).rejects.toThrow(
+    "authenticated launcher",
+  );
+  await expect(
+    readSystemdNextLaunchProfile(
       unit,
-      42,
-      legacy,
-    );
-  await expect(inspect(true, 99)).resolves.toBeUndefined();
-  for (const timestamp of [100, 101]) {
-    await expect(inspect(true, timestamp)).rejects.toThrow("filesystem view");
-  }
-  await expect(inspect(false, 99)).rejects.toThrow("filesystem view");
+      properties({ ...bound, ExecStartEx: command("/opt/node", 51) }),
+    ),
+  ).rejects.toThrow("authenticated launcher");
+  await expect(
+    readSystemdNextLaunchProfile(
+      unit,
+      properties({ ...bound, ExecStartEx: command("/opt/node", 52) }),
+    ),
+  ).resolves.toMatchObject({ kind: "verified-live", pid: 52 });
 });
