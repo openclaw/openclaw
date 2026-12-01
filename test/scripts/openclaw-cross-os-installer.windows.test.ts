@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { setImmediate as nextCheckPhase } from "node:timers/promises";
 import { afterEach, expect, it } from "vitest";
 import type { LaneState } from "../../scripts/lib/cross-os-release-checks/config.ts";
 import {
@@ -12,6 +13,7 @@ import {
   verifyFreshShellCommand,
 } from "../../scripts/lib/cross-os-release-checks/installed.ts";
 import { closeHttpServer, listenLoopback } from "../helpers/gateway-integration-fixtures.js";
+import { isProcessAlive } from "../helpers/process-wait.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.ts";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -112,6 +114,34 @@ it("buffers installers before execution and cleans up timed-out downloads", asyn
     await closeHttpServer(server);
   }
 }, 15_000);
+
+it.runIf(windows)(
+  "keeps the real command result when exit delivery is late",
+  async () => {
+    const dir = tempDirs.make("openclaw-command-late-exit-");
+    // Hold the check phase until the child is gone: timers run before the next I/O poll.
+    await nextCheckPhase();
+    const result = runCommand(
+      process.execPath,
+      [
+        "-e",
+        "require('node:fs').writeFileSync(String(process.pid), ''); console.error('done'); process.exitCode = 28",
+      ],
+      { cwd: dir, logPath: join(dir, "command.log"), check: false, timeoutMs: 1 },
+    );
+    const wait = new Int32Array(new SharedArrayBuffer(4));
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const pid = Number(readdirSync(dir).find((name) => /^\d+$/u.test(name)));
+      if (pid && !isProcessAlive(pid)) {
+        break;
+      }
+      Atomics.wait(wait, 0, 0, 10);
+    }
+    await expect(result).resolves.toEqual({ exitCode: 28, stdout: "", stderr: "done\n" });
+  },
+  15_000,
+);
 
 it.runIf(!windows)(
   "preserves the provisioned Node PATH for installation but still verifies a fresh login shell",

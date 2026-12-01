@@ -315,7 +315,6 @@ export function bootstrapApplication(
     agentSelection,
     agents,
     overlays,
-    scopeUpgrade,
     connectionBootstrap,
   });
   const stopConfigWriteSuspension = bindUpdateConfigWriteInterlock(overlays, runtimeConfig);
@@ -632,7 +631,7 @@ export function bootstrapApplication(
             ? {
                 redirect: () =>
                   history.replace({
-                    ...locationForRoute("model-setup", basePath),
+                    ...locationForRoute("model-providers", basePath),
                     search: "?firstRun=1",
                   }),
                 onInitialDecision: () => resolveInitialFirstRunDecision?.(),

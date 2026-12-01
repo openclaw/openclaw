@@ -377,12 +377,12 @@ export async function prepareGatewayOperatorRunAuthority(
         operatorRoleSubject(assertProfileCurrent()),
       ),
     );
-  const assertCurrent = () => {
+  const assertCurrent = (assert = params.invocationAuthority?.assertFenceCurrent) => {
     if (references === 0) {
       throw createOperatorAuthorityInactiveError("closure-released", "before-sources", capturedAt);
     }
     params.invocationAuthority?.signal?.throwIfAborted();
-    params.invocationAuthority?.assertCurrent();
+    assert?.();
     params.invocationAuthority?.signal?.throwIfAborted();
     if (references === 0) {
       throw createOperatorAuthorityInactiveError("closure-released", "after-sources", capturedAt);
@@ -436,7 +436,7 @@ export async function prepareGatewayOperatorRunAuthority(
     }
   };
   try {
-    assertCurrent();
+    assertCurrent(params.invocationAuthority?.assertCurrent);
     assertAdmissionCurrent();
     preparedProfile = await prepareUserProfileIdentity(profileId);
     for (const authority of sourceAuthorities) {
@@ -497,7 +497,7 @@ export async function prepareGatewayOperatorRunAuthority(
       identity: preparedProfile,
       config: getConfig(),
     });
-    assertCurrent();
+    assertCurrent(params.invocationAuthority?.assertCurrent);
     assertAdmissionCurrent();
     const authority = createAdmittedRunOperatorAuthority({
       ...admission,
