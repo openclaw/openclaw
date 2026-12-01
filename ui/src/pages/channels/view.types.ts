@@ -20,7 +20,7 @@ export type ChannelPairingPrompt = {
   linkProfileId: string | null;
 };
 
-export type ChannelPairingPromptPatch = Partial<
+type ChannelPairingPromptPatch = Partial<
   Pick<ChannelPairingPrompt, "notify" | "bootstrapCommandOwner" | "linkProfileId">
 >;
 

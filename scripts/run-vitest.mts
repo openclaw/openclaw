@@ -1123,7 +1123,7 @@ export async function runVitest(
   if (canonicalSelection && relativeConfig) {
     const code = await prepareVitestRuntime(
       invocations.flatMap((cliArgs) =>
-        resolveVitestRuntimeCliSelections(relativeConfig, cliArgs, invocationEnv),
+        resolveVitestRuntimeCliSelections(relativeConfig, cliArgs, invocationEnv, sourceMode),
       ),
       invocationEnv,
     );

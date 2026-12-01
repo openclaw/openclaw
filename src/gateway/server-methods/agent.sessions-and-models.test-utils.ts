@@ -698,7 +698,7 @@ describe("gateway agent handler", () => {
     mocks.agentCommand.mockImplementationOnce(() => {
       const source = rpcSourceTesting.get(runId);
       if (source) {
-        requestRpcSourceCancellation(source);
+        requestRpcSourceCancellation(source, undefined);
       }
       return Promise.reject(abortError);
     });

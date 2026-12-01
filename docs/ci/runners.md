@@ -617,6 +617,8 @@ release runner groups and keeps its two-worker limit, preparation, and original
 job deadline; the test's 30-second child limit is unchanged.
 
 Boat uses store-only dependency setup. Code warming stays on hosted Ubuntu.
+Hosted code warming reuses completed compiled-worker generations between its
+collection commands and publishes the source-only worker seed for test shards.
 The dependency warmer also publishes Blacksmith's separate pnpm store for
 Testboxes, without exact dependency archives, Bun, or Chromium. This adds one
 2-class Blacksmith job per admitted warmer run, including the hourly schedule,

@@ -105,8 +105,8 @@ struct StaleGatewayServiceReplacement {
                     runtime: runtime,
                     port: GatewayEnvironment.gatewayPort(),
                     allowUnconfigured: allowUnconfigured,
-                    environment: try? GatewayProcessManager.shared.appHostedEnvironment(
-                        runtime: runtime, capturedServiceEnvironment: previous.environment),
+                    environment: try? GatewayProcessManager.shared.bundledGatewayEnvironment(
+                        runtime: runtime, hosting: .service, capturedServiceEnvironment: previous.environment),
                     expectedServiceAuthority: authority,
                     checkCurrent: checkCurrent)
             })

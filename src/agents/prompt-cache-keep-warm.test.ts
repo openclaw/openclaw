@@ -2,6 +2,7 @@ import os from "node:os";
 import { describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../config/config.js";
 import * as sessionTargets from "../config/sessions/targets-runtime.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { promptCacheKeepWarmState } from "./prompt-cache-keep-warm-candidates.js";
 import {
@@ -11,6 +12,14 @@ import {
   runPromptCacheKeepWarm,
 } from "./prompt-cache-keep-warm.js";
 import type { SessionEntry as TranscriptEntry } from "./sessions/session-manager.js";
+
+const modelRuntime = vi.hoisted(() => ({ loaded: false }));
+
+// mock-isolation: Observe cold module evaluation while preserving the resolver's exports.
+vi.mock(import("./embedded-agent-runner/model.js"), async (load) => {
+  modelRuntime.loaded = true;
+  return load();
+});
 
 const route = { provider: "anthropic", model: "claude-opus-5-5" };
 let nextId = 0;
@@ -120,6 +129,26 @@ describe("readStoredPromptCacheKeepWarm", () => {
       readStoredPromptCacheKeepWarm(entry(5_000), "reply-1", { ...route, model: "other" }).pingedAt,
     ).toBe(0);
   });
+});
+
+it("recovers an empty prompt cache without loading the model resolver", async () => {
+  const recovered = promptCacheKeepWarmState.recovered;
+  promptCacheKeepWarmState.recovered = false;
+  resetGatewayWorkAdmission();
+  const targets = vi
+    .spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync")
+    .mockResolvedValue([]);
+  vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({});
+  vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  try {
+    await expect(runPromptCacheKeepWarm(new AbortController().signal)).resolves.toBe(Infinity);
+    expect(targets).toHaveBeenCalledOnce();
+    expect(modelRuntime.loaded).toBe(false);
+  } finally {
+    promptCacheKeepWarmState.recovered = recovered;
+    vi.restoreAllMocks();
+    resetGatewayWorkAdmission();
+  }
 });
 
 it.skipIf(Boolean(process.versions.bun))(

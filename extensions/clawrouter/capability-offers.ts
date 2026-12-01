@@ -27,6 +27,7 @@ export type ClawRouterCapabilityOffer = {
   responseFormat: string;
   permittedServiceTiers?: string[];
   model?: Record<string, unknown>;
+  hostedToolAdmission?: Record<string, unknown>;
 };
 
 // A declared format only enables routes whose wire contract the consumer implements.
@@ -177,6 +178,7 @@ export function readClawRouterCapabilityOffers(
           ? { permittedServiceTiers: normalizeTrimmedStringList(offer.permittedServiceTiers) }
           : {}),
         ...(model ? { model } : {}),
+        hostedToolAdmission: asOptionalRecord(offer.hostedToolAdmission),
       });
     }
   }

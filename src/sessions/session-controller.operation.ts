@@ -44,6 +44,7 @@ import {
   type CreateReplyOperationParams,
 } from "./session-controller.operation-admission.js";
 import { createReplyOperationRecovery } from "./session-controller.operation-recovery.js";
+import { noteSteeredReplyInput } from "./session-controller.original-reply.js";
 import {
   clearReplyRunState,
   evictReplyOperationByOperation,
@@ -61,6 +62,7 @@ import {
 import { backendReadyByOperation } from "./session-controller.storage.js";
 import { createTerminalProducerFenceRegistry } from "./session-controller.terminal-producer-fences.js";
 import { createReplyOperationToolAuthority } from "./session-controller.tool-authority.js";
+import { logReplyWatchdog } from "./session-controller.watchdog-step.js";
 import {
   createSessionControllerWatchdog,
   type SessionWatchdogWait,
@@ -299,10 +301,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     readBackend: () => getAttachedBackend(operation),
     requestStop: (effect) => expireOwner(effect, false),
     expireCleanup: (effect) => expireOwner(effect, true),
-    onBlocked: (decision) =>
-      diag.warn(
-        `reply watchdog: sessionKey=${currentSessionKey} action=${decision.action} reason=${decision.reason}`,
-      ),
+    onRecovery: (decision) => logReplyWatchdog(operation, decision),
   });
 
   const abortOperation = (
@@ -465,6 +464,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       terminalRecovery = true;
     },
     markSteeredInputAccepted({ inboundAudio }) {
+      noteSteeredReplyInput(operation);
       acceptedSteeredInboundAudio ||= inboundAudio;
       sourceReplyDelivered = false;
     },
@@ -638,8 +638,8 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         setResult({ kind: "failed", code, cause });
       }
     },
-    abort: (reason) => abortIfAbortable(() => reason ?? createAgentRunDirectAbortError()),
-    abortByUser: () => abortIfAbortable(() => createAgentRunDirectAbortError(true)),
+    abort: (reason) => abortIfAbortable(() => reason),
+    abortByUser: () => abortIfAbortable(() => createAgentRunDirectAbortError("user-stop")),
     abortForRestart: () => abortIfAbortable(createAgentRunRestartAbortError),
     abortForStall() {
       if (!isReplyOperationAbortable(operation)) {

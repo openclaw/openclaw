@@ -485,7 +485,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           defaultAgentId: stableTargetOwner,
           runId: requestedRunId,
           stopReason: "rpc",
-          userInitiated: p.userInitiated,
+          diagnosticReason: p.userInitiated ? "user-stop" : "rpc",
           requester,
           stopSource: requestedRunId ? "client-run" : "client-session",
           hookContext: stopHookContext,
