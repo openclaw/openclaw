@@ -209,6 +209,7 @@ export class EmbeddedAgentSubscribeState {
 
   messagingToolSentTexts: string[] = [];
   currentSourceMessagingToolSentTextsNormalized: string[] = [];
+  currentSourceMessagingToolSentMediaUrls: string[] = [];
   currentSourceMessagingToolHeldPartial?: string = undefined;
   messagingToolSentTargets: MessagingToolSend[] = [];
   messagingToolSentMediaUrls: string[] = [];
