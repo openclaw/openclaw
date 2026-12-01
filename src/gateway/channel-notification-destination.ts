@@ -38,6 +38,7 @@ import { readNotificationSessionLabel } from "./event-web-push.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import {
   canNotificationRecipientReceive,
+  isNotificationSessionInScope,
   currentNotificationRecipientProfileId,
   readNotificationAgentName,
   resolveNotificationPath,
@@ -69,6 +70,7 @@ type ChannelNotificationCandidate = {
   identity: UserChannelIdentity;
   target: ChannelDirectTarget;
   detailLevel: ReturnType<typeof resolveEffectiveChannelNotificationPreferences>["detailLevel"];
+  sessionScope: ReturnType<typeof resolveEffectiveChannelNotificationPreferences>["sessionScope"];
 };
 
 type ApprovalDelivery = {
@@ -238,6 +240,7 @@ export function createChannelNotificationDestination(params: {
           identity,
           target: resolution,
           detailLevel: preferences.detailLevel,
+          sessionScope: preferences.sessionScope,
         });
       }
     }
@@ -283,7 +286,10 @@ export function createChannelNotificationDestination(params: {
           if (intent.recipient && !recipientProfileId) {
             return undefined;
           }
-          const origin = sessionOrigin(intent, snapshot);
+          // A finished run skips only the conversation its own reply went to; other intents
+          // skip the account the session's conversation is happening in.
+          const origin =
+            intent.category === "agent-finished" ? undefined : sessionOrigin(intent, snapshot);
           const viewedSessionKey =
             intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
           let sessionLabel: { value: string | undefined } | undefined;
@@ -306,6 +312,15 @@ export function createChannelNotificationDestination(params: {
             if (routeMatches(origin, candidate.identity)) {
               continue;
             }
+            const replied = intent.replyOrigin;
+            if (
+              replied &&
+              routeMatches(replied, candidate.identity) &&
+              (!replied.to ||
+                forwardTargetMatches(replied.to, candidate.target, candidate.identity.senderId))
+            ) {
+              continue;
+            }
             if (
               viewedSessionKey !== undefined &&
               params.isViewedByProfile?.(profile.profileId, viewedSessionKey) === true
@@ -319,6 +334,24 @@ export function createChannelNotificationDestination(params: {
               ...(intent.visibilityScopes ? { visibilityScopes: intent.visibilityScopes } : {}),
             });
             if (!client || !canNotificationRecipientReceive(intent, snapshot, client)) {
+              continue;
+            }
+            if (
+              !isNotificationSessionInScope({
+                intent,
+                snapshot,
+                profileId: profile.profileId,
+                scope: candidate.sessionScope,
+                readProjection: () => params.getSessionRowProjection?.(),
+                readProfileId: (id) => {
+                  try {
+                    return catalog.readCurrentIdentity(id)?.profileId;
+                  } catch {
+                    return undefined;
+                  }
+                },
+              })
+            ) {
               continue;
             }
             if (candidate.detailLevel !== "private") {

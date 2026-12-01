@@ -57,6 +57,15 @@ By default, approval request and resolution notifications and [OpenClaw ID accou
 
 Selecting an attention notification opens its question, conversation, or automation run on the Gateway that produced it. **Agent finished** waits for completion. A parent waiting for child agents does not count as finished. The device currently showing that conversation does not receive its **Agent finished** push; other subscribed devices still do. Hiding the conversation or opening another one restores normal notification delivery for that device. Automation failures use **Scheduled task failures**, without also generating a **Background task failures** alert for the same run.
 
+**Agent finished** is sent only when an agent actually replied. A message addressed only to people doesn't start the agent, so it sends a mention but no **Agent finished**. An injected message doesn't send it either.
+
+**Sessions** chooses which sessions' **Agent finished** and agent question notifications reach you:
+
+- **Sessions involving me** (default): sessions you own, have prompted, or were mentioned in. This is the sidebar's [Involving me](/concepts/multi-user) filter for your signed-in profile, including **Hide from Involving me** and **Show in Involving me**.
+- **All sessions**: every session you can see.
+
+Either way, the Gateway rechecks that you can still see the session before it sends. Mentions and approvals that ask you personally always reach you, whatever **Sessions** is set to. Account security and **Scheduled task failures** aren't about one session, so **Sessions** doesn't apply to them. **Sessions** is an account default shared by browsers and chat apps; an installed app or a linked chat account can override it.
+
 Automation runs never send **Agent finished**, in browsers or chat apps. That covers runs in an automation's own session and runs an automation starts in an existing conversation. When you send a message into that run, its reply counts as an ordinary reply and notifies normally. A failed automation still alerts through **Scheduled task failures**.
 
 The detail levels are:
@@ -167,6 +176,7 @@ Before every message, the Gateway rechecks that the link still exists, that your
 Some notifications are skipped because you already see them:
 
 - The chat account the conversation is happening in. A mention inside a Slack thread does not also arrive as a Slack DM on that workspace account.
+- For **Agent finished**, the chat conversation the run's reply went to. A turn you start from a Slack DM already answers you there, so it sends no extra Slack DM; a turn you start from the Control UI in the same session still does, and so does a turn answered in a Slack channel. Browser notifications are unaffected.
 - Any session you are currently viewing in the Control UI.
 - Approvals that [approval forwarding](/tools/exec-approvals-advanced) already sends to that direct message, or that a channel account's native approval handler delivers.
 

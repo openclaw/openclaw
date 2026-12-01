@@ -1980,6 +1980,12 @@ const enSettings = {
       accountSecurity: "Account security",
       lockScreenDetail: "Lock-screen detail",
       lockScreenDetailHint: "Private hides names; detailed content is sanitized.",
+      sessionScope: "Sessions",
+      sessionScopeHint:
+        "Which sessions' agent replies and questions notify you. Mentions and approvals for you always do.",
+      sessionScopeInvolvingMe: "Sessions involving me",
+      sessionScopeAll: "All sessions",
+      inheritSessionScope: "Use account sessions setting",
       private: "Private",
       namesOnly: "Names only",
       detailed: "Detailed",
