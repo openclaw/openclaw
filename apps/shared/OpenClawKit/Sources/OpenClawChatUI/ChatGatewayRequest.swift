@@ -139,10 +139,12 @@ public enum OpenClawChatGatewayRequests {
     public static func artifactDownload(
         sessionKey: String,
         agentID: String?,
-        artifactId: String) -> OpenClawChatGatewayRequest
+        artifactId: String,
+        previewWidth: Int? = nil) -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["artifactId"] = AnyCodable(artifactId)
+        if let previewWidth { params["previewWidth"] = AnyCodable(previewWidth) }
         return OpenClawChatGatewayRequest(
             method: "artifacts.download",
             params: params,
@@ -726,6 +728,7 @@ public enum OpenClawChatGatewayRequests {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
+        useTalkSettings: Bool = false,
         runTimeoutMs: Int? = nil,
         requestTimeoutMs: Int? = nil) -> OpenClawChatGatewayRequest
     {
@@ -740,6 +743,7 @@ public enum OpenClawChatGatewayRequests {
             to: &params,
             key: "expectedSessionRoutingContract")
         self.add(thinking, to: &params, key: "thinking")
+        if useTalkSettings { params["useTalkSettings"] = AnyCodable(true) }
         self.add(queueMode?.rawValue, to: &params, key: "queueMode")
         if supportsSessionSettingsCAS, let expectedSessionSettings {
             params["expectedPermissionMode"] = expectedSessionSettings.permissionMode

@@ -146,6 +146,7 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
   const { runtimeInfo, reactionGuidance, messageToolHints } = await resolveAgentRuntimePrompt({
     config: params.cfg,
     agentId: sessionAgentId,
+    sandboxed,
     workspaceDir,
     cwd: process.cwd(),
     sessionKey: params.sessionKey,

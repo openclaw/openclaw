@@ -20,6 +20,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
 
   return {
     workerThreadLoader: loaderFreeEntrypoint("infra/runtime-worker-loader"),
+    launchAgentOperatorDisable: runtimeProcessEntrypoint("daemon/launchd-operator-disable.worker"),
     daemonRuntimeProbe: runtimeProcessEntrypoint("infra/daemon-runtime-probe.entry"),
     pluginToolsServe: runtimeProcessEntrypoint("mcp/plugin-tools-serve"),
     openclawToolsServe: runtimeProcessEntrypoint("mcp/openclaw-tools-serve"),
@@ -502,6 +503,7 @@ export const runtimeProcessDeployManifest = {
     split: false,
   },
   "image-processor.worker": { source: "src/worker/worker-deploy-image-processor.ts", split: false },
+  "session-transcript.worker": { source: "src/worker/worker-deploy-transcript.ts", split: true },
   "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: false },
   "sqlite-source-revision.worker": {
     source: "src/worker/worker-deploy-sqlite-source-revision.ts",
@@ -550,6 +552,7 @@ export const runtimeProcessSealedManifest = {
       ["githubExec", "github-exec-launcher"],
       ["imageProcessor", "image-processor.worker"],
       ["serviceChildRelay", "service-child-relay"],
+      ["sessionTranscript", "session-transcript.worker"],
       ["sqliteSourceRevision", "sqlite-source-revision.worker"],
       ["sqliteStore", "sqlite-store.worker"],
       ["sharedStateStore", "sqlite-store.worker"],

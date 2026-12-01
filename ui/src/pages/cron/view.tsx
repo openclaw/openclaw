@@ -25,7 +25,16 @@ export function CronView(props: CronProps) {
   const sidebarListsJobs = () => sectionListsItems("automations");
   return (
     <>
-      {mode() === "overview" && props.activityOpen ? (
+      {mode() === "overview" && props.unresolvedJob && props.connected && !props.listError ? (
+        <SettingsPage>
+          <BackRow {...props} />
+          {props.error ? (
+            <ErrorBanner error={props.error} />
+          ) : (
+            <p role="status">{t("common.loading")}</p>
+          )}
+        </SettingsPage>
+      ) : mode() === "overview" && props.activityOpen ? (
         <ActivityView {...props} />
       ) : mode() === "overview" && props.listsJobs ? (
         <>

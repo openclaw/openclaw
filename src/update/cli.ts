@@ -346,13 +346,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   }
   requireUpdateBudget(deadline);
   if (channel) {
-    await mutateConfigFileWithRetry({
-      base: "source",
-      afterWrite: { mode: "auto" },
-      mutate: (next) => {
-        next.update = { ...next.update, channel };
-      },
-    });
+    await writeUpdateChannel(channel);
   }
   // The protocol names the tracked upstream with the commit; the install status already reads it.
   const upstreamRef = opts.sha
@@ -376,21 +370,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     record = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
       : await updateWithoutGateway(opts, deadline);
-    if (
-      request &&
-      !request.supportsConsent &&
-      opts.acceptCapabilities &&
-      (record?.status === "succeeded" || record?.status === "skipped")
-    ) {
-      // Shipped Gateways reject unknown fields. Update once with the old request, then
-      // apply consent through the now-new Gateway's existing already-current/plugin path.
-      const retry = await requestGatewayUpdate(target, opts, deadline, record);
-      if (retry) {
-        // Consent starts another run; failed observation must not report the old ID.
-        request = retry;
-        record = await followRun(retry.runId, retry.connection, opts.json, deadline);
-      }
-    }
     if (opts.tag && opts.restart && record && isPendingActivation(record)) {
       const connection = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
         // Publication already succeeded; its pending trial remains valid for the
@@ -409,6 +388,25 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         }
       }
     }
+    // A later consent failure does not undo a successful core update.
+    if (channel && (record?.status === "failed" || record?.status === "rolled-back")) {
+      await writeUpdateChannel(opts.storedChannel);
+    }
+    if (
+      request &&
+      !request.supportsConsent &&
+      opts.acceptCapabilities &&
+      (record?.status === "succeeded" || record?.status === "skipped")
+    ) {
+      // Shipped Gateways reject unknown fields. Update once with the old request, then
+      // apply consent through the now-new Gateway's existing already-current/plugin path.
+      const retry = await requestGatewayUpdate(target, opts, deadline, record);
+      if (retry) {
+        // Consent starts another run; failed observation must not report the old ID.
+        request = retry;
+        record = await followRun(retry.runId, retry.connection, opts.json, deadline);
+      }
+    }
   } catch (error) {
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
@@ -418,6 +416,16 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     record?.status === "succeeded" || record?.status === "skipped" || isPendingActivation(record)
       ? 0
       : 1;
+}
+
+function writeUpdateChannel(channel: UpdateChannel | undefined) {
+  return mutateConfigFileWithRetry({
+    base: "source",
+    afterWrite: { mode: "auto" },
+    mutate: (next) => {
+      next.update = { ...next.update, channel };
+    },
+  });
 }
 
 async function requestLocalGatewayRestart(
@@ -482,7 +490,6 @@ async function requestGatewayUpdate(
     const response = await callGatewayBeforeDeadline<{
       runId: string | null;
       ok: boolean;
-      code?: string;
       message?: string;
     }>(requestDeadline, {
       ...connection,
@@ -511,12 +518,10 @@ async function requestGatewayUpdate(
       timeoutMs: 30_000,
     });
     if (!response.runId) {
-      // update.run reads the saved channel, so --channel was written before the Gateway refused.
-      const savedChannel =
-        response.code === "installation-mismatch" && opts.channel
-          ? ` Only the requested update channel was saved: update.channel is now "${opts.channel}" for this state directory. Run \`openclaw config set update.channel <previous channel>\` to restore it.`
-          : "";
-      throw new Error(`${response.message ?? "The Gateway refused the update."}${savedChannel}`);
+      if (opts.channel && !consentRetry) {
+        await writeUpdateChannel(opts.storedChannel);
+      }
+      throw new Error(response.message ?? "The Gateway refused the update.");
     }
     if (!opts.json) {
       defaultRuntime.log(`Update run: ${response.runId}`);

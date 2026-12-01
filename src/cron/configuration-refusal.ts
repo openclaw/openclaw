@@ -8,25 +8,37 @@ import {
   CRON_INFERENCE_ACCOUNT_RETIRED_CODE,
   isCronAccountRefusalBypassed,
 } from "./inference-binding.js";
-import type { CronRunOutcome } from "./types.js";
+import type { CronRunErrorClassification, CronRunOutcome } from "./types.js";
 
 /**
- * True when the run's only way to execute was its recorded account, and that account is gone or
- * replaced. A fallback summary keeps each attempt's code but only the last attempt's error, so
- * it decides by its attempts; a surfaced refusal decides by whether a fallback on another
- * provider also ran, since that fallback may still recover.
+ * A retired primary account and an unavailable fallback model need an account repair, but only
+ * a chain refused entirely by that account is permanently unable to run. Other failures keep
+ * their own classification and retry policy.
  */
-function isRetiredAccountRefusal(error: unknown): boolean {
+function classifyRetiredAccount(error: unknown): CronRunErrorClassification | undefined {
   const attempts = findErrorProperty(error, (candidate) =>
     isFailoverError(candidate) && candidate.attempts?.length ? candidate.attempts : undefined,
   );
   if (attempts) {
-    return attempts.every((attempt) => attempt.code === CRON_INFERENCE_ACCOUNT_RETIRED_CODE);
+    if (attempts[0]?.code !== CRON_INFERENCE_ACCOUNT_RETIRED_CODE) {
+      return undefined;
+    }
+    const fallbacks = attempts.filter(
+      (attempt) => attempt.code !== CRON_INFERENCE_ACCOUNT_RETIRED_CODE,
+    );
+    if (!fallbacks.length) {
+      return { kind: "permanent" };
+    }
+    return fallbacks.every((attempt) => attempt.reason === "model_not_found")
+      ? { kind: "reason", reason: "auth_permanent" }
+      : undefined;
   }
   const refusal = findErrorProperty(error, (candidate) =>
     readDirectErrorCode(candidate) === CRON_INFERENCE_ACCOUNT_RETIRED_CODE ? candidate : undefined,
   );
-  return refusal !== undefined && !isCronAccountRefusalBypassed(refusal);
+  return refusal !== undefined && !isCronAccountRefusalBypassed(refusal)
+    ? { kind: "permanent" }
+    : undefined;
 }
 
 /** Classifies deterministic setup refusals that no retry of the same job can change. */
@@ -39,9 +51,10 @@ export function resolveCronConfigurationRefusal(
       failureNotificationDetail: { kind: "inference-account-unrecorded" },
     };
   }
-  return isRetiredAccountRefusal(error)
+  const errorClassification = classifyRetiredAccount(error);
+  return errorClassification
     ? {
-        errorClassification: { kind: "permanent" },
+        errorClassification,
         failureNotificationDetail: { kind: "inference-account-retired" },
       }
     : undefined;

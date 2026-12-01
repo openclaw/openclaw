@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { realpathSync, writeFileSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  assertNativeSystemRefusal,
+  assertNativeRootPackageOnly,
   assertNativeUnit,
   assertNativeUpdate,
-  observeNativeAdmissionGuidance,
+  measureNativeDowntime,
   planNativeUpgradeSurvivor,
   prepareNativeRuntimePath,
 } from "../../scripts/e2e/lib/upgrade-survivor/native-systemd-contract.mjs";
@@ -43,66 +43,43 @@ describe("native upgrade survivor", () => {
     expect(() => planNativeUpgradeSurvivor({ baselines: ["latest"] })).toThrow("exact published");
   });
 
-  it("records nested service-account admission guidance omitted by the published driver", () => {
-    const directory = tempDirs.make("survivor-native-admission-");
-    const nextAction =
-      "This installed updater cannot safely update another account's state. Follow the manual package replacement and ownership-repair instructions at https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account.";
-    writeFileSync(
-      path.join(directory, "admission-7310.stdout"),
-      JSON.stringify({
-        protocol: 1,
-        verdict: "refuse",
-        reasons: [{ code: "service-account-mismatch", nextAction }],
-        warnings: [],
-      }),
-    );
-    const receipt = observeNativeAdmissionGuidance(
-      directory,
-      '{"reason":"service-account-mismatch"}',
-    );
-    expect(receipt.candidateNextActions).toHaveLength(1);
-    expect(receipt.candidateNextActions[0]).toContain(
-      "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account",
-    );
-    expect(receipt.candidateNextActionPrinted).toBe(false);
-    expect(
-      observeNativeAdmissionGuidance(directory, JSON.stringify({ nextAction }))
-        .candidateNextActionPrinted,
-    ).toBe(true);
+  it("measures each completed outage and flags a Gateway that never recovered", () => {
+    const samples = [
+      { at: 100, ok: true },
+      { at: 200, ok: false },
+      { at: 400, ok: true },
+      { at: 500, ok: false },
+      { at: 700, ok: true },
+    ];
+    expect(measureNativeDowntime(samples)).toEqual({
+      downtimeMs: 600,
+      outageOngoing: false,
+      samples: 5,
+    });
+    expect(measureNativeDowntime(samples.slice(0, -1))).toEqual({
+      downtimeMs: 400,
+      outageOngoing: true,
+      samples: 4,
+    });
+    expect(() => measureNativeDowntime([])).toThrow("no evidence");
+    expect(() => measureNativeDowntime(samples.slice(1))).toThrow("healthy predecessor");
   });
 
-  it("requires a cross-account refusal to preserve the published package service", () => {
-    const baseline = { version: "2026.11.11", buildId: "published-build" };
-    const unit = { MainPID: "5101" };
-    const result = {
-      status: "error",
-      reason: "service-account-mismatch",
-      failedStep: {
-        failureFacts: [{ check: "candidate-admission", code: "service-account-mismatch" }],
-      },
-    };
-    const evidence = {
-      result,
-      exitCode: 1,
-      before: unit,
-      after: unit,
-      rpc: { rpc: { ok: true, server: baseline } },
-      baseline,
-    };
-    expect(() => assertNativeSystemRefusal(evidence)).not.toThrow();
-    expect(() => assertNativeSystemRefusal({ ...evidence, exitCode: 0 })).toThrow("must refuse");
-    expect(() => assertNativeSystemRefusal({ ...evidence, after: { MainPID: "5102" } })).toThrow(
-      "restarted the service",
-    );
+  it("rejects root database access or maintenance while allowing package replacement", () => {
+    const state = "/home/openclaw/.openclaw";
     expect(() =>
-      assertNativeSystemRefusal({ ...evidence, result: { ...result, failedStep: {} } }),
-    ).toThrow("candidate admission");
-    expect(() =>
-      assertNativeSystemRefusal({
-        ...evidence,
-        rpc: { rpc: { ok: true, server: { ...baseline, buildId: "candidate-build" } } },
-      }),
-    ).toThrow("changed the serving build");
+      assertNativeRootPackageOnly(
+        '123 openat(AT_FDCWD, "/tmp/global/lib/node_modules/openclaw/package.json", O_RDONLY) = 3',
+        state,
+      ),
+    ).not.toThrow();
+    for (const trace of [
+      `123 openat(AT_FDCWD, "${state}/state/openclaw.sqlite", O_RDONLY) = 3`,
+      `123 openat(AT_FDCWD, "${state}/agents/main/agent/openclaw-agent.sqlite-wal", O_RDWR) = 3`,
+      '123 execve("/tmp/global/bin/openclaw", ["openclaw", "doctor", "--fix"], []) = 0',
+    ]) {
+      expect(() => assertNativeRootPackageOnly(trace, state)).toThrow("performed state work");
+    }
   });
 
   it("rejects manual starts and failed updates even when candidate RPC is healthy", () => {

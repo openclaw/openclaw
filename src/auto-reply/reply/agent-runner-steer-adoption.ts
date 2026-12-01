@@ -361,6 +361,8 @@ export async function runActiveReplySteer(
       }
     };
     const text = followupRun.prompt;
+    const queueIdentity = resolveAcceptedSteerRunId(params);
+    const steerNow = { target: injectionTarget, queueIdentity };
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
       currentInboundContext: followupRun.currentInboundContext,
       inboundAudio: followupRun.currentInboundAudio === true,
@@ -405,9 +407,9 @@ export async function runActiveReplySteer(
       ...(followupRun.imageOrder?.length ? { imageOrder: followupRun.imageOrder } : {}),
       ...(followupRun.media?.length ? { media: followupRun.media } : {}),
       waitForTranscriptCommit: true,
-      queueIdentity: resolveAcceptedSteerRunId(params),
+      queueIdentity,
       abortSignal: resolveFollowupAbortSignal(followupRun),
-      onQueueAccepted: parked.accepted,
+      onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
       ...(followupRun.run.sourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode }

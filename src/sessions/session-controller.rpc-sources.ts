@@ -162,22 +162,15 @@ export function hasRpcSource(runId: string): boolean {
 /** Reports whether an indexed source can still own the matching protocol attempt. */
 export function hasUnretiredRpcSource(
   runId: string,
-  scope: Partial<RpcSourceIdentity>,
   resolveGatewayContext: GatewayContextResolver | undefined,
 ): boolean {
   const ref = getRpcSourceForGateway(runId, resolveGatewayContext);
-  if (!ref) {
-    return false;
-  }
-  const identity = getRpcSourceIdentity(ref);
   return (
+    ref !== undefined &&
     ref.input.phase !== "consumed" &&
     !ref.input.retirementRequested &&
     !ref.input.custody.cancellationRetired &&
-    !ref.input.abortSignal.aborted &&
-    (scope.sessionId === undefined || identity.sessionId === scope.sessionId) &&
-    (scope.sessionKey === undefined || identity.sessionKey === scope.sessionKey) &&
-    (scope.agentId === undefined || identity.agentId === scope.agentId)
+    !ref.input.abortSignal.aborted
   );
 }
 

@@ -180,6 +180,9 @@ async function main() {
           }
           afterCutoff ||= Date.parse(job.completed_at) > Date.parse(upper);
           const compactJob = /^checks-node-(?:changed-(?:config-)?)?compact-/u.test(job.name);
+          const directJob = /^checks-node-changed(?:-[1-9]\d*)?(?: \((?:node|bun)\))?$/u.test(
+            job.name,
+          );
           const extensionJob =
             /^checks-node-changed-extensions-(?:bundle-\d+|config(?:-\d+)?)(?: \(node\)| \(bun\))?$/u.test(
               job.name,
@@ -196,14 +199,18 @@ async function main() {
                   ? "repoE2e"
                   : undefined
                 : source === "tooling"
-                  ? compactJob
-                    ? "tooling"
-                    : undefined
+                  ? directJob
+                    ? "direct"
+                    : compactJob
+                      ? "tooling"
+                      : undefined
                   : source === "main" && job.name.startsWith("checks-ui-e2e (")
                     ? "uiE2e"
                     : compactJob || extensionJob
                       ? "compact"
-                      : undefined;
+                      : source === "pull-request" && directJob
+                        ? "direct"
+                        : undefined;
           if (kind) {
             timingJobs.push({ ...job, kind });
           }
@@ -363,12 +370,10 @@ async function main() {
           if (source === "packed-release") {
             packedReleaseRunIds.add(run.id);
           }
-        }
-        if (source === "release" || contributes) {
           sampled += 1;
-        }
-        if (sampled === count) {
-          return;
+          if (sampled === count) {
+            return;
+          }
         }
       }
       if (listed.size === payload.total_count) {
@@ -472,10 +477,10 @@ async function main() {
     `Independent PR compact contributors: ${new Set([...blacksmith, ...github, ...boat].filter((id) => prRunIds.has(id))).size}; merge-ref samples never prune absent timings.\n`,
   );
   console.log(
-    `Independent packed release contributors: ${github.filter((id) => packedReleaseRunIds.has(id)).length}; partial inventories never prune absent timings.\n`,
+    `Independent packed release contributors: ${new Set([...blacksmith, ...github, ...boat].filter((id) => packedReleaseRunIds.has(id))).size}; partial inventories never prune absent timings.\n`,
   );
   console.log(
-    `Independent PR tooling contributors: ${new Set([...toolingBlacksmith, ...toolingGithub, ...toolingBoat]).size} (Blacksmith: ${toolingBlacksmith.length}; GitHub: ${toolingGithub.length}; Boat: ${toolingBoat.length}).${seedTooling ? " Explicit tooling seed; single-run measurements allowed." : ""}\n`,
+    `Independent tooling contributors: ${new Set([...toolingBlacksmith, ...toolingGithub, ...toolingBoat]).size} (Blacksmith: ${toolingBlacksmith.length}; GitHub: ${toolingGithub.length}; Boat: ${toolingBoat.length}).${seedTooling ? " Explicit tooling seed; single-run measurements allowed." : ""}\n`,
   );
   ciTestTimingsSchema.parse(timings);
   for (const profile of CI_TIMING_PROFILES) {

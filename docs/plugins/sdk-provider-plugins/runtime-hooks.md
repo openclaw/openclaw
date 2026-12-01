@@ -228,6 +228,9 @@ OAuth refresh settlement remains owned by the OAuth manager.
     `ctx.configuredCliBackends` lists the plugin's CLI backends that config routes
     agent turns through; a configured backend also admits the hook without an
     OpenClaw credential, so read a backend's own login only when it is listed.
+    When `ctx.requiredAuthProfileId` is set, the caller wants quota for that saved
+    account. `resolveOAuthToken` considers only that profile. Neither hook should
+    substitute a host-wide credential; return no usage if the account cannot report it.
 
     Declare the provider id in `contracts.usageProviders`. When that manifest
     contract and **both** hooks are present, OpenClaw automatically includes

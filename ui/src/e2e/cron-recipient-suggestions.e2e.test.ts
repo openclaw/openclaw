@@ -53,21 +53,17 @@ suite.define(() => {
         agentId: "main",
       });
       expect(await page.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
-      const detailCopy = (await alert.textContent())?.trim();
+      const expected = `Couldn’t load recipient suggestions. In the editor, fill in Recipient next to Send results. Details: ${details}`;
+      expect((await alert.textContent())?.trim()).toBe(expected);
       await page.getByRole("button", { name: "Edit", exact: true }).click();
       await page.locator("fieldset.cron-editor").waitFor();
-      const errorCopy = (await alert.textContent())?.trim();
+      expect((await alert.textContent())?.trim()).toBe(expected);
 
-      const advanced = page
-        .locator("details.cron-advanced > summary")
-        .filter({ hasText: "Advanced" });
-      const results = page.locator("details.cron-advanced .settings-section").filter({
-        has: page.getByRole("heading", { name: "Results", exact: true }),
+      const deliveryFields = page.getByRole("group").filter({
+        has: page.getByText("Send results", { exact: true }),
       });
-      const recipient = results.locator("input#cron-delivery-to");
-      expect(await recipient.isVisible()).toBe(false);
-      await advanced.click();
-      await results.getByText("Recipient", { exact: true }).waitFor();
+      const recipient = deliveryFields.getByLabel(/^Recipient/);
+      await recipient.waitFor({ state: "visible" });
       await recipient.fill(newRecipient);
       expect(await gateway.getRequests("cron.update")).toHaveLength(0);
       const updateCount = await gateway.deferNext("cron.update");
@@ -90,10 +86,7 @@ suite.define(() => {
       await page.locator('.cron-page[data-view="detail"]').waitFor();
       await page.reload();
       await editAutomation(page, job.id);
-      await advanced.click();
       expect(await recipient.inputValue()).toBe(newRecipient);
-      const expected = `Couldn’t load recipient suggestions. You can enter the recipient in the editor under Advanced → Results. Details: ${details}`;
-      expect([detailCopy, errorCopy]).toEqual([expected, expected]);
     });
   });
 });

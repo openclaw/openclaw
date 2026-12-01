@@ -144,6 +144,9 @@ export async function prepareReplySourceInput(
     adapter: {
       signal,
       authority: options?.operatorAuthority,
+      // The retained person (a scheduled job's captured source, a linked channel sender) may stop
+      // this turn. Hook and session-principal turns carry no operatorAuthority at reservation.
+      initiatingPersonalOperator: options?.operatorAuthority,
     },
   });
   prepared.abortSignal = input.abortSignal;

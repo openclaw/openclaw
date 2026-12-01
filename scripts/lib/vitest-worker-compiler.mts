@@ -143,6 +143,7 @@ async function compileVitestWorkerArtifacts(
       ? [
           "scripts/lib/vitest-batch-runner.mts",
           "scripts/test-projects.mts",
+          "scripts/ci-failed-tests.mts",
           "scripts/ci-refit-test-timings.mts",
         ]
       : preset === "runtime"
@@ -221,6 +222,10 @@ async function compileVitestWorkerArtifacts(
     ].map((workerEntry) =>
       path.normalize(fs.realpathSync(path.join(root, workerEntry.sourceModulePath))),
     ),
+  );
+  // The private handoff fixture also loads configured plugins from the source host.
+  sourceHostWorkerEntries.add(
+    path.normalize(fs.realpathSync(path.join(root, "src/cli/daemon-cli.ts"))),
   );
   const fixtureModuleBoundaries = new Map([
     [path.join(root, "src/daemon/service.ts"), "triage-maintenance/service.js"],

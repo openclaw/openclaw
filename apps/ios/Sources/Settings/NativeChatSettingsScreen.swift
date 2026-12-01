@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
@@ -9,6 +10,7 @@ struct NativeChatSettingsScreen: View {
     @AppStorage(ChatPreferences.keepsCommentaryKey) private var keepsCommentary = true
     @AppStorage(ChatPreferences.wrapCodeLinesKey) private var wrapsCodeLines = false
     @AppStorage(ChatPreferences.followUpModeKey) private var followUpMode = ""
+    @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
 
     @State private var snapshot: VerbositySnapshot?
     @State private var verbosity = "off"
@@ -63,26 +65,32 @@ struct NativeChatSettingsScreen: View {
                     Text("Reasoning")
                         .font(SettingsType.label)
                 }
-                .tint(OpenClawBrand.ok)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("chat-show-reasoning-toggle")
                 Toggle(isOn: self.binding(ChatPreferences.showsToolCallsKey)) {
                     Text("Tool calls")
                         .font(SettingsType.label)
                 }
-                .tint(OpenClawBrand.ok)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("chat-show-tool-calls-toggle")
                 Toggle(isOn: self.binding(ChatPreferences.keepsCommentaryKey)) {
                     Text("Keep commentary")
                         .font(SettingsType.label)
                 }
-                .tint(OpenClawBrand.ok)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("chat-keep-commentary-toggle")
                 Toggle(isOn: self.$wrapsCodeLines) {
                     Text("Wrap code lines")
                         .font(SettingsType.label)
                 }
-                .tint(OpenClawBrand.ok)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("chat-wrap-code-lines")
+                Toggle(isOn: self.$showsTaskProgress) {
+                    Text("Task progress")
+                        .font(SettingsType.label)
+                }
+                .tint(OpenClawBrand.switchOn)
+                .accessibilityIdentifier("chat-show-task-progress")
             } header: {
                 SettingsSectionTitle("Display")
             }
