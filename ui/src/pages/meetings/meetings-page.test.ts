@@ -123,6 +123,45 @@ describe("meeting transcript library", () => {
     );
   });
 
+  it("keeps the selected notes and speech pages while Refresh updates the current page", async () => {
+    const pending = deferred<typeof meetingPage>();
+    let refreshing = false;
+    const request = vi.fn(
+      async (method: string, params: { includeUtterances?: boolean; cursor?: string }) => {
+        if (method === "transcripts.list") {
+          return { sessions: [meetingEntry], nextCursor: null };
+        }
+        if (refreshing) {
+          return pending.promise;
+        }
+        if (params.cursor) {
+          return { ...meetingPage, utterances: [{ sequence: 1, text: "Last speech page" }] };
+        }
+        return { ...meetingPage, nextCursor: params.includeUtterances ? "more" : null };
+      },
+    );
+    const { page } = mount(request, "?selector=meeting&tab=transcript");
+    await waitForSolid(() => expect(page.textContent).toContain("Last speech page"));
+    const heading = page.querySelector(".transcripts-reader__header");
+    refreshing = true;
+    button(page, "Refresh").click();
+    flush();
+    expect(page.querySelector(".transcripts-reader__header")).toBe(heading);
+    expect(page.textContent).toContain("Keep the reader quiet and readable.");
+    expect(page.textContent).toContain("Last speech page");
+    expect(request).toHaveBeenLastCalledWith(
+      "transcripts.get",
+      expect.objectContaining({ cursor: "more" }),
+      expect.anything(),
+    );
+    selectTab(page, "summary");
+    await waitForSolid(() => expect(page.textContent).toContain("Reader layout discussed."));
+    pending.resolve(meetingPage);
+    await waitForSolid(() =>
+      expect(page.querySelector(".transcripts-reader")?.getAttribute("aria-busy")).toBe("false"),
+    );
+  });
+
   it("pauses background reads when hidden, catches up on return, and stops on archive denial", async () => {
     vi.useFakeTimers();
     let denied = false;
@@ -277,10 +316,8 @@ describe("meeting transcript library", () => {
     const request = vi.fn(() => pending.promise);
     const { page, setSearch } = mount(request);
     await waitForSolid(() => expect(request).toHaveBeenCalledOnce());
-    const filters = page.querySelector<HTMLDetailsElement>(".transcripts-filters details")!;
-    expect(filters).not.toBeNull();
-    expect(filters.open).toBe(false);
-    filters.open = true;
+    page.querySelector<HTMLButtonElement>(".transcripts-filters__trigger")!.click();
+    flush();
     const drafts = {
       query: "unsaved title",
       providerId: "caption",
@@ -296,7 +333,6 @@ describe("meeting transcript library", () => {
     }
     pending.resolve({ sessions: [meetingEntry], nextCursor: null });
     await waitForSolid(() => expect(page.textContent).toContain("Design review"));
-    expect(filters.open).toBe(true);
     for (const [key, value] of Object.entries(drafts)) {
       expect(page.querySelector<HTMLInputElement>(`input[name="${key}"]`)!.value).toBe(value);
     }
@@ -311,10 +347,10 @@ describe("meeting transcript library", () => {
     flush();
     expect(page.querySelector<HTMLInputElement>('input[name="query"]')!.value).toBe("from-history");
     expect(page.querySelector<HTMLInputElement>('input[name="accountId"]')!.value).toBe("other");
-    expect(filters.open).toBe(true);
+    expect(page.querySelector(".transcripts-filters__trigger")?.classList).toContain("active");
     button(page, "Clear filters").click();
     flush();
-    expect(filters.open).toBe(false);
+    expect(page.querySelector<HTMLInputElement>('input[name="accountId"]')!.value).toBe("");
   });
 
   it("preserves reader search through pagination, tabs, and export updates, then submits and clears it", async () => {

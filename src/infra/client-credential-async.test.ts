@@ -7,6 +7,7 @@ import net from "node:net";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
+import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareStartupClientCredentials } from "../commands/startup-client-credentials.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
@@ -26,6 +27,7 @@ import {
 } from "./device-identity-material.js";
 import type { ExecApprovalsSnapshot } from "./exec-approvals-core.js";
 import { attachExecApprovalsSocket } from "./exec-approvals-socket.js";
+import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import * as workerCpu from "./worker-cpu.js";
 
@@ -142,6 +144,51 @@ it("serializes first creation, preserves the winner and cancels queued writes wi
   ).toEqual({ kind: "token", token: null });
   expect(fs.existsSync(path.join(root, "state"))).toBe(false);
 });
+
+it("reads the committed CLI identity and token while another connection holds the write lock", async () => {
+  const { env } = fixture();
+  const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity());
+  runClientCredentialOperation(env, { kind: "identity.create", identity });
+  const { key, token } = replaceToken(identity.device_id, "committed-token");
+  runClientCredentialOperation(env, { kind: "token.replace", key, token });
+
+  using writer = openNodeSqliteDatabase(resolveClientCredentialStorePath(env));
+  writer.exec("BEGIN IMMEDIATE; UPDATE device_auth_tokens SET token = 'uncommitted-token'");
+
+  await expect(runClientCredentialOperationAsync(env, identityRead)).resolves.toEqual({
+    kind: "identity",
+    identity,
+  });
+  await expect(
+    runClientCredentialOperationAsync(env, { kind: "token.read", key }),
+  ).resolves.toEqual({
+    kind: "token",
+    token,
+  });
+});
+
+// The fixture needs a native SIGKILL to leave a hot journal.
+it.skipIf(process.platform === "win32")(
+  "recovers a hot rollback journal before returning the committed CLI token",
+  async () => {
+    const { env } = fixture();
+    const { key, token } = replaceToken("fixture-device", "committed-token");
+    runClientCredentialOperation(env, { kind: "token.replace", key, token });
+    const pathname = resolveClientCredentialStorePath(env);
+    createHotSqliteRollbackJournal({
+      path: pathname,
+      mutationSql: "UPDATE device_auth_tokens SET token = 'uncommitted-token'",
+    });
+
+    await expect(
+      runClientCredentialOperationAsync(env, { kind: "token.read", key }),
+    ).resolves.toEqual({
+      kind: "token",
+      token,
+    });
+    expect(fs.existsSync(`${pathname}-journal`)).toBe(false);
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "keeps credential authority bound to the current root alias",

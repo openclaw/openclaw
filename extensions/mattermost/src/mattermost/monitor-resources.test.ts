@@ -1,5 +1,6 @@
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createMattermostClient } from "./client.js";
 import {
   createMattermostMonitorResources,
   formatMattermostInboundMediaText,
@@ -228,15 +229,59 @@ it("caches channel and user lookups and falls back to empty picker props", async
   });
 });
 
-it("retries a failed user lookup on the next event instead of caching the failure", async () => {
-  fetchMattermostUser
-    .mockRejectedValueOnce(new Error("mattermost api unavailable"))
-    .mockResolvedValueOnce({ id: "user-1" });
-  const resources = createResources();
-  await expect(resources.resolveUserInfo("user-1")).resolves.toBeNull();
-  await expect(resources.resolveUserInfo("user-1")).resolves.toEqual({ id: "user-1" });
-  expect(fetchMattermostUser).toHaveBeenCalledTimes(2);
-});
+it.each(
+  (["channel", "user", "post"] as const).flatMap((kind) =>
+    [0, 1, 2, 3].flatMap((failuresA) =>
+      [0, 1, 2, 3].map((failuresB) => ({ kind, failuresA, failuresB })),
+    ),
+  ),
+)(
+  "recovers $kind lookups independently after $failuresA/$failuresB failures",
+  async ({ kind, failuresA, failuresB }) => {
+    // Keep every lookup inside the TTL: recovery must come from a retry, not expiration.
+    vi.spyOn(Date, "now").mockReturnValue(10_000);
+    const client = createMattermostClient({
+      baseUrl: "https://chat.example.com",
+      botToken: "test-token",
+    });
+    const request = vi.spyOn(client, "request").mockRejectedValue(new Error("unexpected lookup"));
+    const fetchResource =
+      kind === "channel" ? fetchMattermostChannel : kind === "user" ? fetchMattermostUser : request;
+    const records = [{ id: "resource-a" }, { id: "resource-b" }];
+    const failures = [failuresA, failuresB];
+    const expectedRequests: string[] = [];
+    for (let round = 0; round < 4; round++) {
+      for (const [index, record] of records.entries()) {
+        if (round > failures[index]!) {
+          continue;
+        }
+        expectedRequests.push(kind === "post" ? `/posts/${record.id}` : record.id);
+        if (round < failures[index]!) {
+          fetchResource.mockRejectedValueOnce(new Error("mattermost api unavailable"));
+        } else {
+          fetchResource.mockResolvedValueOnce(record);
+        }
+      }
+    }
+    const resources = createResources({ client });
+    const lookup = {
+      channel: resources.resolveChannelInfo,
+      user: resources.resolveUserInfo,
+      post: resources.resolvePostInfo,
+    }[kind];
+    for (let round = 0; round < 4; round++) {
+      for (const [index, record] of records.entries()) {
+        await expect(lookup(record.id)).resolves.toEqual(round < failures[index]! ? null : record);
+      }
+    }
+    for (const record of records.toReversed()) {
+      await expect(lookup(record.id)).resolves.toEqual(record);
+    }
+    expect(fetchResource.mock.calls.map((call) => call[kind === "post" ? 0 : 1])).toEqual(
+      expectedRequests,
+    );
+  },
+);
 
 it("bounds the channel cache without refreshing insertion order on reads", async () => {
   fetchMattermostChannel.mockImplementation(async (_client, id: string) => ({ id }));

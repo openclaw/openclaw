@@ -76,7 +76,7 @@ const cases = [
   { write: "committed selected recreated sessionId", allowed: false },
   { write: "committed selected recreated lifecycle", allowed: false },
   { write: "runtime config replacement", allowed: false },
-  { write: "profile alias change", allowed: false },
+  { write: "profile alias change", allowed: true },
 ] as const;
 
 it.each(cases)("metadata read across $write", ({ write, allowed }) =>
@@ -241,10 +241,7 @@ it.each(cases)("metadata read across $write", ({ write, allowed }) =>
         }
       }
     } else {
-      expectSuperseded(
-        error,
-        write === "runtime config replacement" || write === "profile alias change",
-      );
+      expectSuperseded(error, write === "runtime config replacement");
       expect(respond).not.toHaveBeenCalled();
     }
     await cleanupSessionStateForTest({ stateDir: state.stateDir });

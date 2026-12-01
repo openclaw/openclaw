@@ -286,7 +286,8 @@ export function repairStaleAgentModelRefs(
   };
   const makeStaleChecker = (available: ReadonlySet<string>, agentId?: string) => (ref: string) => {
     const provider = providerFromModelRef(ref);
-    if (!provider || available.has(provider)) {
+    // Remaining pilot refs are deferred by the auth migration owner, not stale selections.
+    if (!provider || provider === "gemini" || available.has(provider)) {
       return undefined;
     }
     const runtime = resolveModelRuntimePolicy({

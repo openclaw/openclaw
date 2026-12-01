@@ -45,6 +45,103 @@ async function fixture() {
   return { ...f, service, owner, page, remember, record };
 }
 
+it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
+  const f = await fixture();
+  const input = {
+    sessionKey: "agent:main:readable",
+    through: 1_800_000_000_000,
+    lessons: [
+      {
+        excerpt: "We chose glass because it is legible underwater.",
+        text: "The team chose glass for underwater legibility.",
+        kind: "decision" as const,
+      },
+    ],
+  };
+  const legacy = { sessionKey: "agent:main:legacy", updatedAt: input.through - 100 };
+  await f.service.save_page(
+    {
+      requestId: randomUUID(),
+      type: "note",
+      title: "Knowledge scribe checkpoint · Learn from conversations",
+      body: "- Session `" + legacy.sessionKey + "` — " + new Date(legacy.updatedAt).toISOString(),
+    },
+    f.owner,
+  );
+  const updatedAt = input.through + 46;
+  const sources = [{ sessionKey: input.sessionKey, updatedAt }];
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
+  expect(await f.service.plan_conversations({ sources: [...sources, legacy] }, f.owner)).toEqual({
+    pending: [input.sessionKey],
+    covered: [{ ...legacy, through: legacy.updatedAt }],
+  });
+  const result = await f.service.finish_conversation(input, f.owner);
+  expect(await f.service.plan_conversations({ sources }, f.owner)).toEqual({
+    pending: [],
+    covered: [
+      {
+        sessionKey: input.sessionKey,
+        through: input.through,
+        updatedAt,
+        requestId: result.requestId,
+      },
+    ],
+  });
+  expect(result.state).toBe("published");
+  expect(result.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
+  expect(
+    await f.service.plan_conversations(
+      { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] },
+      f.owner,
+    ),
+  ).toEqual({
+    pending: [input.sessionKey],
+    covered: [],
+    previousCursors: [{ sessionKey: input.sessionKey, through: input.through }],
+  });
+  // A fresh interpretation of the same window can find nothing new. Recovery returns only the original publication.
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
+  const reopened = createKnowledgeService(f.api);
+  const again = await reopened.finish_conversation({ ...input, lessons: [] }, f.owner);
+  expect(again).toEqual({ ...result, alreadyPublished: true });
+  await expect(
+    f.remember([{ kind: "fact", text: "A different claim." }], { requestId: result.requestId }),
+  ).rejects.toThrow("different payload");
+  expect(
+    await reopened.plan_conversations(
+      { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] },
+      f.owner,
+    ),
+  ).toEqual({
+    pending: [],
+    covered: [
+      {
+        sessionKey: input.sessionKey,
+        through: input.through,
+        updatedAt: updatedAt + 1,
+        requestId: result.requestId,
+      },
+    ],
+  });
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => "covered" };
+  expect(await reopened.finish_conversation(input, f.owner)).toEqual(again);
+  await expect(
+    reopened.finish_conversation({ ...input, through: input.through + 1 }, f.owner),
+  ).rejects.toThrow("No published receipt");
+  f.owner.tool.toolBindings = {};
+  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(1);
+  const checkpointId = result.items![0]!.id;
+  expect((await f.record(checkpointId)).record?.body).toContain(input.sessionKey);
+  const next = await f.service.finish_conversation(
+    { ...input, sessionKey: "agent:main:quiet", lessons: [] },
+    f.owner,
+  );
+  expect(next.items?.map((item) => item.key)).toEqual(["checkpoint"]);
+  const checkpoint = (await f.record(checkpointId)).record!.body;
+  expect(checkpoint).toContain(input.sessionKey);
+  expect(checkpoint).toContain("agent:main:quiet");
+});
+
 it("remember links a claim to a uniquely matching page and cites the retained excerpt", async () => {
   const f = await fixture();
   const project = await f.page("Garden Pilot", { aliases: ["pilot"] });

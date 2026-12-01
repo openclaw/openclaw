@@ -165,6 +165,23 @@ it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
   expectFields(job, fields);
 });
 
+it("reports migrated Gemini pilot cron model refs", () => {
+  const { job, result } = normalizeOneJob(
+    codexJob({
+      payload: agentPayload({
+        model: "gemini/gemini-4-neon@gemini:pilot",
+        fallbacks: ["gemini/gemini-4-carbon"],
+      }),
+    }),
+    { authProfileIdMap: new Map([["gemini:pilot", "google:pilot"]]) },
+  );
+  expect(result).toMatchObject({ mutated: true, issues: { legacyPayloadGeminiModel: 1 } });
+  expect(job?.payload).toMatchObject({
+    model: "google/gemini-4-neon@google:pilot",
+    fallbacks: ["google/gemini-4-carbon"],
+  });
+});
+
 it("rewrites shipped codex model refs in cron payloads", () => {
   const { job, result } = normalizeOneJob(
     codexJob({

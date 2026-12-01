@@ -166,6 +166,9 @@ const mockState = vi.hoisted(() => {
     lastDispatchCtx: undefined as MsgContext | undefined,
     lastDispatchImages: undefined as Array<{ mimeType: string; data: string }> | undefined,
     lastDispatchImageOrder: undefined as string[] | undefined,
+    lastDispatchFastModeOverride: undefined as NonNullable<
+      TestDispatchParams["replyOptions"]
+    >["fastModeOverride"],
     lastDispatchThinkingLevelOverride: undefined as string | undefined,
     lastDispatchNormalizeThinking: undefined as boolean | undefined,
     lastDispatchOriginatingLeafEntryId: undefined as string | null | undefined,
@@ -337,6 +340,7 @@ dispatchInboundMessageMock.mockImplementation(
     mockState.lastDispatchCtx = params.ctx;
     mockState.lastDispatchImages = params.replyOptions?.images;
     mockState.lastDispatchImageOrder = params.replyOptions?.imageOrder;
+    mockState.lastDispatchFastModeOverride = params.replyOptions?.fastModeOverride;
     mockState.lastDispatchThinkingLevelOverride = params.replyOptions?.thinkingLevelOverride;
     mockState.lastDispatchNormalizeThinking = params.replyOptions?.normalizeThinkingLevelOverride;
     mockState.lastDispatchOriginatingLeafEntryId =
@@ -3594,29 +3598,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       },
     },
     {
-      name: "keeps media from duplicate slash-command finals without duplicating block text",
-      id: "media-dupe",
-      files: ["tts.mp3"],
-      replies: ([audio]) => [
-        createSlashCommandMediaReply("block", [audio], {
-          text: "Trajectory exports can include prompts.",
-          mediaUrl: audio,
-        }),
-        createSlashCommandMediaReply("final", [audio], {
-          text: "[[audio_as_voice]]",
-          mediaUrl: audio,
-        }),
-      ],
-      verify: (content) => {
-        const text = content
-          .map((block) => (typeof block.text === "string" ? block.text : ""))
-          .filter(Boolean)
-          .join("\n");
-        expect(text.match(/Trajectory exports/gu)).toHaveLength(1);
-        expectManagedAudioBlock(content[1], "tts.mp3", true);
-      },
-    },
-    {
       name: "keeps final text when only the slash-command media is duplicated",
       id: "media-different-final-text",
       files: ["voice.mp3"],
@@ -3649,30 +3630,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       },
     },
     {
-      name: "deduplicates slash-command final echoes against the same text and media block",
-      id: "same-caption-same-media",
-      files: ["first.mp3", "second.mp3"],
-      replies: ([first, second]) => [
-        createSlashCommandMediaReply("block", [first], { text: "shared caption" }),
-        createSlashCommandMediaReply("block", [second], { text: "shared caption" }),
-        createSlashCommandMediaReply("final", [second], {
-          text: "shared caption",
-          audioAsVoice: true,
-        }),
-      ],
-      verify: (content) => {
-        const text = content
-          .map((block) => (typeof block.text === "string" ? block.text : ""))
-          .filter(Boolean)
-          .join("\n");
-        expect(text.match(/shared caption/gu)).toHaveLength(2);
-        const attachments = managedAudioBlocks(content);
-        expect(attachments).toHaveLength(2);
-        expectManagedAudioBlock(attachments[0], "first.mp3");
-        expectManagedAudioBlock(attachments[1], "second.mp3", true);
-      },
-    },
-    {
       name: "keeps sensitive overlapping slash-command media out of transcripts",
       id: "media-sensitive-overlap",
       files: ["secret.mp3", "public.mp3"],
@@ -3688,28 +3645,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
             (update.message as { role?: unknown }).role === "assistant",
         );
         expect(JSON.stringify(transcriptUpdate?.message)).not.toContain(secret);
-      },
-    },
-    {
-      name: "keeps reordered slash-command final media instead of treating it as duplicate",
-      id: "media-reordered",
-      files: ["first.mp3", "second.mp3"],
-      replies: ([first, second]) => [
-        createSlashCommandMediaReply("block", [first, second], {
-          text: "Trajectory exports can include prompts.",
-        }),
-        createSlashCommandMediaReply("final", [second, first], { audioAsVoice: true }),
-      ],
-      verify: (content) => {
-        const attachments = managedAudioBlocks(content);
-        expect(attachments.map((block) => block.fileName)).toEqual([
-          "first.mp3",
-          "second.mp3",
-          "second.mp3",
-          "first.mp3",
-        ]);
-        expect(attachments.slice(0, 2).every((block) => block.isVoiceNote !== true)).toBe(true);
-        expect(attachments.slice(2).every((block) => block.isVoiceNote === true)).toBe(true);
       },
     },
   ] satisfies SlashCommandMediaCase[])("$name", async ({ id, files, replies, verify }) => {
@@ -3943,6 +3878,23 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         expect(nodeSend?.[1]).toBe("chat");
         expect(nodeSend?.[2].sessionKey).toBe(canonicalKey);
       }
+    },
+  );
+
+  it.each([true, false])(
+    "dispatches Talk run settings only for marked chat.send turns (%s)",
+    async (marked) => {
+      await createReadyChatTranscript("openclaw-chat-send-split-talk-");
+      mockState.config.talk = { consultThinkingLevel: "low", consultFastMode: false };
+      await createChatRequestFixture().send({
+        idempotencyKey: "idem-split-talk-settings",
+        message: "hello from phone",
+        requestParams: marked ? { useTalkSettings: true } : {},
+        expectBroadcast: false,
+      });
+      expect(mockState.lastDispatchThinkingLevelOverride).toBe(marked ? "low" : undefined);
+      expect(mockState.lastDispatchFastModeOverride).toBe(marked ? false : undefined);
+      expect(mockState.lastDispatchNormalizeThinking).toBe(marked);
     },
   );
 

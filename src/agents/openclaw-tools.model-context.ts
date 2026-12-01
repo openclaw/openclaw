@@ -22,6 +22,8 @@ export type ModelAwareToolContext = {
   webSearchModelSelection?: WebSearchProviderToolExecutionContext["modelSelection"];
   /** Effective context ceiling for selected-model model-visible projections. */
   modelContextWindowTokens?: number;
+  /** A native reader may have a smaller UTF-8 output budget than the model context. */
+  getToolResultMaxBytes?: () => number | Promise<number>;
   /** Explicit agent ID override for cron and hook sessions. */
   requesterAgentIdOverride?: string;
 };
