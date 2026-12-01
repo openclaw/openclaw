@@ -29,6 +29,8 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 | `MiniMax-H3-Image`           | Image generation | Text-to-image and multi-image editing      |
 | `MiniMax-H3-Image-Highspeed` | Image generation | Faster H3 tier with the same parameters    |
 | `music-2.6`                  | Music generation | Default music model                        |
+| `music-3.0`                  | Music generation | MiniMax Music 3.0 model                    |
+| `music-3.0-free`             | Music generation | MiniMax Music 3.0 free-tier model id       |
 | `MiniMax-Hailuo-2.3`         | Video generation | Text-to-video and image-to-video flows     |
 
 Model refs follow the auth path: `minimax/<model>` for API-key setups, `minimax-portal/<model>` for OAuth setups.
@@ -246,10 +248,14 @@ The bundled MiniMax plugin registers music generation through the shared `music_
 Music and video generation use the origin of the selected provider's `baseUrl`, dropping chat path suffixes such as `/anthropic`. An omitted or blank URL uses `https://api.minimax.io`; an invalid nonempty URL fails before a request is sent instead of silently switching hosts.
 
 - Default music model: `minimax/music-2.6` (OAuth: `minimax-portal/music-2.6`)
-- Also supports `music-2.6-free`, `music-cover`, and `music-cover-free`
+- Also supports `music-2.6-free`, `music-3.0`, `music-3.0-free`, `music-cover`, and `music-cover-free`
 - Prompt controls: `lyrics`, `instrumental`
 - Output format: `mp3`
 - Session-backed runs detach through the shared task/status flow, including `action: "status"`
+
+<Note>
+As of August 20, 2026, MiniMax restricts paid Music API access to existing paying users and has discontinued the free tier (`-free` model ids remain listed for compatibility).
+</Note>
 
 ```json5
 {
