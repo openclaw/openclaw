@@ -310,8 +310,8 @@ an absent service remains a successful no-op.
 
 On Linux, status and cleanup use the selected systemd manager's comment rules
 when reading `EnvironmentFile=`. If a continued comment is ambiguous and the
-manager version cannot be verified, cleanup leaves the file untouched rather
-than rewriting an operator setting with the wrong value.
+manager version cannot be verified, uninstall stops before disabling the service
+or removing its definition or backup. It leaves the environment file untouched.
 
 Profile node commands leave conflicting Gateway service definitions unchanged.
 On Linux, a profile's node name can match another profile's legacy Gateway name

@@ -5,6 +5,7 @@ import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path
 import { execFileUtf8 } from "./exec-file.js";
 import {
   createSystemdRuntimePropertyReader,
+  readSystemdRuntimeManagerVersion,
   isRootOwnedSystemExecutable,
 } from "./systemd-service-account-command.js";
 
@@ -13,12 +14,71 @@ const unavailable = () =>
     "Cannot verify the service's filesystem view. Check that its configured launcher is running and its runtime bind still matches; otherwise update manually as the deployment owner. The package was not changed.",
   );
 
+async function rootMountId(root: string): Promise<string> {
+  await using directory = await fs.open(root, "r");
+  const info = await fs.readFile(`/proc/self/fdinfo/${directory.fd}`, "utf8");
+  const id = /^mnt_id:\s+(\d+)$/m.exec(info)?.[1];
+  if (!id) {
+    throw unavailable();
+  }
+  return id;
+}
+
 async function sameFile(a: string, b: string): Promise<boolean> {
   const [left, right] = await Promise.all([
     fs.stat(a, { bigint: true }),
     fs.stat(b, { bigint: true }),
   ]);
   return sameFileIdentity(left, right);
+}
+
+/** A manager reload discards ExecStart's per-command PID. MAINPID= alone is not proof of launch. */
+export async function assertSystemdReloadedLauncher(
+  read: ReturnType<typeof createSystemdRuntimePropertyReader>,
+  unit: string,
+  pid: number,
+  legacyShared: boolean,
+): Promise<void> {
+  const stamp = legacyShared
+    ? "ExecMainStartTimestampMonotonic"
+    : "ExecMainHandoffTimestampMonotonic";
+  const [assignedPid, time] = await read(unit, "org.freedesktop.systemd1.Service", {
+    ExecMainPID: "u",
+    [stamp]: "t",
+  });
+  if (assignedPid !== pid || typeof time !== "number" || time <= 0) {
+    throw unavailable();
+  }
+  if (legacyShared) {
+    // Before v256, a MAINPID= replacement was stamped at assignment, after the unit left inactive.
+    // Newer executors can stamp the process birth time instead; require their actual handoff.
+    const [leftInactive] = await read(unit, "org.freedesktop.systemd1.Unit", {
+      InactiveExitTimestampMonotonic: "t",
+    });
+    if (typeof leftInactive !== "number" || time >= leftInactive) {
+      throw unavailable();
+    }
+  }
+}
+
+/** Linux labels an unlinked executable by its old path; a still-linked namesake is not a witness. */
+export async function matchesSystemdRuntimeImage(
+  image: string,
+  selected: string,
+  replaceablePath?: string,
+): Promise<boolean> {
+  if (await sameFile(image, selected)) {
+    return true;
+  }
+  if (!replaceablePath) {
+    return false;
+  }
+  const old = await fs.stat(image);
+  return (
+    old.isFile() &&
+    old.nlink === 0 &&
+    (await fs.readlink(image)) === `${await fs.realpath(replaceablePath)} (deleted)`
+  );
 }
 
 /** Run the existing probe in the selected launcher's mount view, never a helper's or a guessed PID's. */
@@ -71,18 +131,6 @@ export async function withSystemdRuntimeFilesystem<T>(
     ) {
       throw unavailable();
     }
-    // daemon-reload can clear ExecStart's per-command PID without stopping the service.
-    // The executor's credentialled handoff survives that reload, but is reset on MAINPID= replacement.
-    // Older managers without this evidence must not treat a reported main PID alone as the launcher.
-    if (params.launchPid === 0) {
-      const [execPid, handoff] = await read(params.unitPath, "org.freedesktop.systemd1.Service", {
-        ExecMainPID: "u",
-        ExecMainHandoffTimestampMonotonic: "t",
-      });
-      if (execPid !== pid || typeof handoff !== "number" || handoff <= 0) {
-        throw unavailable();
-      }
-    }
     const proc = await pin(`/proc/${pid}`);
     const root = await pin(`${proc}/root`);
     const mount = await pin(`${proc}/ns/mnt`);
@@ -97,6 +145,22 @@ export async function withSystemdRuntimeFilesystem<T>(
       throw unavailable();
     }
     const separate = !(await sameFile(mount, "/proc/self/ns/mnt"));
+    if (params.launchPid === 0) {
+      const shared = !separate && readOnly.length === 0;
+      const legacyShared = shared && (await readSystemdRuntimeManagerVersion(read)) < 256;
+      await assertSystemdReloadedLauncher(read, params.unitPath, pid, legacyShared);
+      if (legacyShared) {
+        // A bind of the root directory can share its inode, but not its mount ID or submounts.
+        const host = await rootMountId("/");
+        if (
+          (await rootMountId(root)) !== host ||
+          (await rootMountId("/proc/1/root")) !== host ||
+          !(await matchesSystemdRuntimeImage(`${proc}/exe`, params.executable, params.executable))
+        ) {
+          throw unavailable();
+        }
+      }
+    }
     if (separate || readOnly.length) {
       // A package bind can pin yesterday's directory across npm's rename. Accept only a
       // read-only file bind of the recorded executable, and compare its current source.
@@ -143,7 +207,13 @@ export async function withSystemdRuntimeFilesystem<T>(
       } else if (!(await sameFile(params.executable, root + params.executable))) {
         throw unavailable();
       }
-      if (!(await sameFile(`${proc}/exe`, root + params.executable))) {
+      if (
+        !(await matchesSystemdRuntimeImage(
+          `${proc}/exe`,
+          root + params.executable,
+          readOnly.length ? undefined : params.executable,
+        ))
+      ) {
         throw unavailable();
       }
       if (

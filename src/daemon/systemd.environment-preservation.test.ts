@@ -156,7 +156,14 @@ it.skipIf(process.platform === "win32").each([252, 259, undefined])(
     const remove = () => uninstallSystemdService({ env, stdout: new PassThrough() });
     if (version === undefined) {
       await expect(inspect()).rejects.toThrow(/manager's version/);
+      const definition = await fs.readFile(unit);
+      await fs.writeFile(`${unit}.bak`, "previous definition");
       await expect(remove()).rejects.toThrow(/manager's version/);
+      expect(vi.mocked(execFileUtf8).mock.calls.some(([, args]) => args.includes("disable"))).toBe(
+        false,
+      );
+      expect(await fs.readFile(unit)).toEqual(definition);
+      expect(await fs.readFile(`${unit}.bak`, "utf8")).toBe("previous definition");
       expect(await fs.readFile(file, "utf8")).toBe(content);
       return;
     }

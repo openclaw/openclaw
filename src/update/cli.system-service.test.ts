@@ -435,33 +435,28 @@ it.each(["LD_LIBRARY_PATH", "LD_PRELOAD", "PAMName"])(
   },
 );
 
-it("does not trust a main PID without a launcher or executor handoff", async () => {
+it("does not probe a substituted main PID", async () => {
   const refused = serviceAccountMismatch();
-  const property = (stdout: string) => ({
+  native.property.mockResolvedValueOnce({
     code: 0,
     termination: "exit",
-    stdout: Buffer.from(stdout),
+    stdout: Buffer.from('u 42\ns "/system.slice/test.service"\na(ssbt) 0\na(ssbt) 0\ns ""\ns ""'),
     stderr: Buffer.alloc(0),
   });
-  native.property
-    .mockResolvedValueOnce(
-      property('u 42\ns "/system.slice/test.service"\na(ssbt) 0\na(ssbt) 0\ns ""\ns ""'),
-    )
-    .mockResolvedValueOnce(property("u 42\nt 0"));
   refused.mismatch.withRuntimeFilesystem = (options, probe) =>
     withSystemdRuntimeFilesystem(
       {
         ...options,
         destination: ":1.5",
         unitPath: "/org/freedesktop/systemd1/unit/test",
-        launchPid: 0,
+        launchPid: 41,
         executable: serviceNode,
       },
       probe,
     );
   native.command.mockRejectedValue(refused);
   await expect(updateCommand({ yes: true })).rejects.toThrow("filesystem view");
-  expect(native.property).toHaveBeenCalledTimes(2);
+  expect(native.property).toHaveBeenCalledOnce();
   expect(native.probe).not.toHaveBeenCalled();
   expect(native.install).not.toHaveBeenCalled();
   expect(native.restart).not.toHaveBeenCalled();

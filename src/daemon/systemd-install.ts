@@ -514,7 +514,9 @@ async function readSystemdGatewayEnvironmentFiles(
   return { existing, literalShellReferenceKeys };
 }
 
-async function removeNodeSystemdManagedEnvironmentKeys(env: GatewayServiceEnv): Promise<void> {
+async function prepareNodeSystemdEnvironmentCleanup(
+  env: GatewayServiceEnv,
+): Promise<(() => Promise<void>) | undefined> {
   if (!isNodeSystemdEnvironment(env)) {
     return;
   }
@@ -542,11 +544,10 @@ async function removeNodeSystemdManagedEnvironmentKeys(env: GatewayServiceEnv): 
     }),
   );
   if (Object.keys(remaining).length === 0) {
-    await fs.rm(envFilePath, { force: true });
-    return;
+    return () => fs.rm(envFilePath, { force: true });
   }
-  const content = serializeSystemdEnvironmentFile(remaining);
-  await publishServiceFile({ filePath: envFilePath, contents: `${content}\n`, mode: 0o600 });
+  const contents = `${serializeSystemdEnvironmentFile(remaining)}\n`;
+  return () => publishServiceFile({ filePath: envFilePath, contents, mode: 0o600 });
 }
 
 function reportSystemdServicePublication(
@@ -641,6 +642,7 @@ export async function uninstallSystemdService({
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
   const unitName = `${resolveSystemdServiceName(env)}.service`;
+  const cleanEnvironment = await prepareNodeSystemdEnvironmentCleanup(env);
   await disableSystemdUserUnitForRemoval(env, unitName);
 
   const unitPath = resolveSystemdUnitPath(env);
@@ -655,7 +657,7 @@ export async function uninstallSystemdService({
     // Unit file was already absent; still clean generated node env state below.
   }
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
-  await removeNodeSystemdManagedEnvironmentKeys(env);
+  await cleanEnvironment?.();
   if (removed) {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     // The manager keeps a deleted unit loaded until it reloads. A retry after a

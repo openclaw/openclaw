@@ -1747,18 +1747,19 @@ describe("systemd service install and uninstall", () => {
         await expect(operation).rejects.toThrow("systemctl daemon-reload failed: Bus unavailable");
         await expect(fs.access(unitPath)).rejects.toMatchObject({ code: "ENOENT" });
         await expect(fs.readFile(nodeEnvFilePath, "utf8")).resolves.toBe(retained);
-      } else if (scenario === "unlink-refused") {
-        await expect(operation).rejects.toThrow("EACCES: permission denied");
+      } else if (scenario === "unlink-refused" || scenario === "read-refused") {
+        if (scenario === "unlink-refused") {
+          await expect(operation).rejects.toThrow("EACCES: permission denied");
+          await expect(fs.readFile(nodeEnvFilePath, "utf8")).resolves.toBe(previous);
+        } else {
+          await expect(operation).rejects.toMatchObject({ code: "EISDIR" });
+          expect((await fs.stat(nodeEnvFilePath)).isDirectory()).toBe(true);
+          expect(write).not.toHaveBeenCalled();
+        }
         await expect(fs.readFile(unitPath, "utf8")).resolves.toContain("OpenClaw Node");
         await expect(fs.readFile(`${unitPath}.bak`, "utf8")).resolves.toContain(
           "Previous OpenClaw Node",
         );
-        await expect(fs.readFile(nodeEnvFilePath, "utf8")).resolves.toBe(previous);
-      } else if (scenario === "read-refused") {
-        await expect(operation).rejects.toMatchObject({ code: "EISDIR" });
-        await expectFiles({ [unitPath]: null, [`${unitPath}.bak`]: null });
-        expect((await fs.stat(nodeEnvFilePath)).isDirectory()).toBe(true);
-        expect(write).not.toHaveBeenCalled();
       } else {
         await operation;
         await expectFiles({ [unitPath]: null, [`${unitPath}.bak`]: null });
@@ -1769,12 +1770,11 @@ describe("systemd service install and uninstall", () => {
           expect(requireFirstWrite(write)).toContain("Removed systemd service");
         }
       }
-      expect(execFileMock).toHaveBeenCalledTimes(
-        scenario === "unlink-refused" || scenario === "read-refused" ? 2 : 3,
-      );
-      if (scenario !== "unlink-refused" && scenario !== "read-refused") {
-        expectActions("status", "disable", "daemon-reload");
-      }
+      const actions = ["status"];
+      if (scenario !== "read-refused") actions.push("disable");
+      if (scenario !== "read-refused" && scenario !== "unlink-refused")
+        actions.push("daemon-reload");
+      expectActions(...actions);
     },
   );
 });

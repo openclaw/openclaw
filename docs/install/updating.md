@@ -160,7 +160,9 @@ The unit's environment, profile, state selectors, and file ownership stay unchan
 
 Before replacing the package, the CLI checks the runtime in the unit's `ExecStart`
 as the service account, with its runtime flags, working directory, and loader settings.
-It opens an in-memory database to check the SQLite binding the service actually loads.
+It opens an in-memory database with the runtime configured for the **next** start.
+When that executable was atomically replaced, the serving process can still hold
+the old inode. The check runs the replacement, not the deleted image.
 If that check fails or Node does not satisfy the target package's engine range,
 the CLI leaves the package and running unit alone. It reads systemd's manager defaults
 in memory, keeps only the settings needed for the runtime check, and applies the

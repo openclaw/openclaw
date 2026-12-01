@@ -85,6 +85,19 @@ export function createSystemdRuntimePropertyReader(destination: string, budgetMs
   };
 }
 
+export async function readSystemdRuntimeManagerVersion(
+  read: ReturnType<typeof createSystemdRuntimePropertyReader>,
+): Promise<number> {
+  const [release] = await read("/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", {
+    Version: "s",
+  });
+  const version = typeof release === "string" ? Number.parseInt(release, 10) : Number.NaN;
+  if (!Number.isSafeInteger(version) || version <= 0) {
+    throw unavailable();
+  }
+  return version;
+}
+
 /** Reconstruct the runtime's inputs without running the service or its PAM stack as root. */
 export async function readSystemdServiceRuntimeEnvironment(params: {
   destination: string;
@@ -111,11 +124,7 @@ export async function readSystemdServiceRuntimeEnvironment(params: {
       !Object.hasOwn(params.inlineEnvironment, key) && !params.unset.includes(key);
     let version = 0;
     if (params.fileSpecs.length || implicit("HOME") || implicit("PATH")) {
-      const [release] = await read(managerPath, manager, { Version: "s" });
-      version = typeof release === "string" ? Number.parseInt(release, 10) : Number.NaN;
-      if (!Number.isFinite(version)) {
-        throw unavailable();
-      }
+      version = await readSystemdRuntimeManagerVersion(read);
     }
     const environment = {
       ...params.inlineEnvironment,
