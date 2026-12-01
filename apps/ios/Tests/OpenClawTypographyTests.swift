@@ -7,7 +7,10 @@ import UIKit
 struct OpenClawTypographyTests {
     @Test func `group header controls use branded typography`() throws {
         let source = try String(contentsOf: Self.sourceURL("Design/CommandSessionGroupHeader.swift"), encoding: .utf8)
-        #expect(source.contains(".font(OpenClawType.caption2Bold)"))
+        // The fold control is the shared section header, the same one as Needs you, Working, Pinned and Recent.
+        let header = try String(contentsOf: Self.sourceURL("Design/SessionSectionHeader.swift"), encoding: .utf8)
+        #expect(source.contains("SessionSectionHeader("))
+        #expect(header.contains(".font(OpenClawType.captionMedium)"))
         #expect(source.contains(".font(OpenClawType.subhead)"))
         #expect(source.contains(".font(OpenClawType.body)"))
         #expect(!source.contains(".font(."))
@@ -164,6 +167,26 @@ struct OpenClawTypographyTests {
         #expect(offenders[6].contains(".font(.headline)"))
     }
 
+    @Test func `font boundary scanner recognizes only the TipKit image parameter`() {
+        for (parameter, body, expected) in [
+            ("configuration", "configuration.image?.font(.title2)", 0),
+            ("value", "value.image?.font(.title2)", 0),
+            ("configuration", "configuration.title.font(.body)", 1),
+            ("configuration", "configuration.message?.font(.body)", 1),
+            ("configuration", "other.image?.font(.body)", 1),
+            ("configuration", "let configuration = other; configuration.image?.font(.body)", 1),
+        ] {
+            let source = """
+            struct Example: TipViewStyle {
+                func makeBody(\(parameter): Configuration) -> some View { \(body) }
+            }
+            """
+            #expect(Self.unbrandedTextCallOffenders(in: source, relativePath: "Sample.swift").count == expected)
+        }
+        let unrelated = "struct Example: View { var body: some View { configuration.image?.font(.body) } }"
+        #expect(Self.unbrandedTextCallOffenders(in: unrelated, relativePath: "Sample.swift").count == 1)
+    }
+
     @Test func `secure fields do not use platform placeholder text`() throws {
         let offenders = try Self.swiftSourcesForTypographyAudit().flatMap { url -> [String] in
             let source = try String(contentsOf: url, encoding: .utf8)
@@ -248,11 +271,12 @@ struct OpenClawTypographyTests {
         let sourceBytes = Array(source.utf8)
         let code = self.maskedSwiftCode(source)
         guard !self.isCompleteMacOSSourceEnvelope(code) else { return [] }
-        let imageFontRanges = Set(self.directImageFontModifierRanges(in: code))
+        let imageFontRanges = Set(
+            self.directImageFontModifierRanges(in: code) + self.tipImageFontModifierRanges(in: code))
         var offenders: [String] = []
 
         for fontRange in self.fontModifierRanges(in: code) {
-            let fontCall = String(decoding: sourceBytes[fontRange], as: UTF8.self)
+            guard let fontCall = String(bytes: sourceBytes[fontRange], encoding: .utf8) else { continue }
             let hasBrandedFont = fontTokens.contains { fontCall.contains($0) }
                 || self.hasAllowedBrandedFontParameter(fontCall, relativePath: relativePath, code: code)
             guard !hasBrandedFont, !imageFontRanges.contains(fontRange) else { continue }
@@ -413,6 +437,67 @@ struct OpenClawTypographyTests {
             else { return nil }
             return fontStart..<(fontClosing + 1)
         }
+    }
+
+    private static func tipImageFontModifierRanges(in code: [UInt8]) -> [Range<Int>] {
+        // TipKit supplies a typed Image? even when its symbol is constructed outside the style.
+        guard let source = String(bytes: code, encoding: .utf8) else { return [] }
+        let declarationPattern = #"\b(?:struct|extension)\s+\w+\s*:\s*TipViewStyle\s*\{"#
+        let methodPattern = #"\bfunc\s+makeBody\s*\(\s*\w+\s*:\s*Configuration\s*\)\s*->\s*some\s+View\s*\{"#
+        let imageToken = Array(".image?".utf8)
+        let fontToken = Array(".font".utf8)
+        var searchStart = source.startIndex
+        var ranges: [Range<Int>] = []
+        while let declaration = source.range(
+            of: declarationPattern, options: .regularExpression, range: searchStart..<source.endIndex)
+        {
+            let ownerOpening = source.utf8.distance(from: source.startIndex, to: declaration.upperBound) - 1
+            guard let ownerClosing = self.matchingDelimiter(
+                in: code, openingAt: ownerOpening, opening: 123, closing: 125)
+            else { break }
+            searchStart = source.utf8.index(source.startIndex, offsetBy: ownerClosing + 1)
+            let ownerEnd = source.utf8.index(source.startIndex, offsetBy: ownerClosing)
+            guard let method = source.range(
+                of: methodPattern, options: .regularExpression, range: declaration.upperBound..<ownerEnd)
+            else { continue }
+            let parameter = source[method]
+                .drop(while: { $0 != "(" }).dropFirst().prefix(while: { $0 != ":" })
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let opening = source.utf8.distance(from: source.startIndex, to: method.upperBound) - 1
+            guard let closing = self.matchingDelimiter(in: code, openingAt: opening, opening: 123, closing: 125),
+                  closing < ownerClosing
+            else { continue }
+            let bodyEnd = source.utf8.index(source.startIndex, offsetBy: closing)
+            let bodyStart = method.upperBound
+            let parameterPattern = #"\b"# + NSRegularExpression.escapedPattern(for: parameter) + #"\b"#
+            var cursor = bodyStart
+            var candidates: [Range<Int>] = []
+            var ambiguous = false
+            while let use = source.range(
+                of: parameterPattern, options: .regularExpression, range: cursor..<bodyEnd)
+            {
+                cursor = use.upperBound
+                if source[bodyStart..<use.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(".") {
+                    continue
+                }
+                let offset = source.utf8.distance(from: source.startIndex, to: use.upperBound)
+                let member = self.skippingWhitespace(in: code, from: offset)
+                // Rebinding or other unqualified uses leave the parameter's identity ambiguous.
+                guard member < closing, code[member] == 46 else {
+                    ambiguous = true
+                    break
+                }
+                guard code[member..<closing].starts(with: imageToken) else { continue }
+                let fontStart = self.skippingWhitespace(in: code, from: member + imageToken.count)
+                guard let fontOpening = self.callOpeningParenthesis(after: fontToken, at: fontStart, in: code),
+                      let fontClosing = self.matchingParenthesis(in: code, openingAt: fontOpening),
+                      fontClosing < closing
+                else { continue }
+                candidates.append(fontStart..<(fontClosing + 1))
+            }
+            if !ambiguous { ranges.append(contentsOf: candidates) }
+        }
+        return ranges
     }
 
     private static func skippingWhitespace(in code: [UInt8], from offset: Int) -> Int {

@@ -153,6 +153,30 @@ timing weights, process boundaries, runner requirements, and admission limits
 remain authoritative. If compaction cannot fit the complete inventory, preflight
 fails instead of dropping work or increasing either cap.
 
+GitHub-hosted and hybrid compact plans retain their usual short split targets when they fit.
+If newly measured work still exceeds the row cap after normal packing retries,
+the planner rebuilds from the same owners with a larger non-tooling time target.
+It tries a scale based on the excess row count, then at most an eightfold scale.
+GitHub-hosted plans cap the composite target at 1,680 seconds, below half the ordinary 60-minute
+deadline. These are planning targets, not wall-time guarantees. Tooling file
+partitions, incident-backed file ceilings, distinct-family rules, worker limits,
+prerequisite ownership, row caps, and execution deadlines remain in force.
+Every resulting job must fit its existing deadline, or admission still fails.
+Hybrid recovery changes only the split targets: native bin budgets stay fixed.
+The same split owner retains a separate hosted retry estimate, including complete
+timing generations and worker-specific observations. Each recovered hybrid job
+must also fit its existing deadline after adding hosted preparation once.
+
+Hosted tooling packing searches exchanges only for incoming tooling units.
+Other owner groups remain separate anchors that can receive tooling; moving an
+anchor into another bin is never admitted. Skipping those impossible exchanges
+preserves the same placement order, inventory, and capacity checks.
+
+Pure Blacksmith partitioning uses its native timing history, file costs, and
+preparation budget. GitHub-only measurements cannot add native partitions.
+GitHub and hybrid plans retain hosted costs; hybrid must still fit its hosted
+retry path. Native worker limits, file coverage, and packing budgets are unchanged.
+
 The approved row-cap increase raises compact plans from 80 to 90 rows and final Node matrices from 64/120 to 70/130 push/PR rows. It reserves room for the measured isolated Gateway-server family and measured plugin-envelope packing. At the limits, each run can admit six more Node registrations on push or ten more on PR; compact rows are already included in that total. Across the retained four-main/21-PR arrival envelope, the increase is `4 × 6 + 21 × 10 = 234`, taking the conservative ceiling from 4,776 to 5,010. Runner classes, workers, matrix concurrency and timeouts retain their existing policies. The cap increase alone does not establish a runtime improvement.
 
 Full manual Node plans split the Gateway isolated/database-worker cohort with
@@ -621,8 +645,8 @@ partitioned changed-Node planner proof use 150 seconds in both initial packing
 and measured rebalancing; both reserve 60 seconds for job setup.
 
 Hourly hybrid main validation carries the complete tooling family, so its ordinary
-tooling rows use 420 test seconds plus 60 seconds of setup in both initial packing
-and measured rebalancing. Planner-proof rows keep 150 seconds; PR, push, release,
+tooling rows use 420 test seconds plus 60 seconds of setup in initial packing,
+measured rebalancing, and final capacity packing. Planner-proof rows keep 150 seconds; PR, push, release,
 and hosted plans keep their budgets and emit identical matrices. A 480-second row
 stays within the eight-minute objective and below main's existing 500-second
 parallel rows. On the October 14, 2026 inventory, main's first packing pass planned
@@ -845,6 +869,9 @@ even if reporters duplicate their summaries. Multiple processes and older
 verbose-only logs retain the existing summary or summed-case fallback.
 Those case costs exclude import/setup and can exceed wall time for concurrent
 cases, so they are packing weights rather than claims of per-file wall time.
+Direct-target jobs contribute complete single-config process spans, bound to
+the declared target/config pairs and the job's completion receipt. Missing or
+ambiguous evidence is ignored; direct-target samples never create compact-group prices.
 Retries contribute one median per file, profile and run. Ordinary refits require
 two independent runs and retain the 15% write threshold. Partial PR plans do not
 prove that absent files disappeared, so tooling maps retain unobserved files.
@@ -1014,7 +1041,10 @@ completeness or fold a selected subset into an unqualified family weight.
 The `CI Test Timings Refit` workflow runs daily at 09:43 UTC and supports manual
 dispatch on `main`. When weights change, it updates the single
 `ci/test-timings-refit` branch and PR with bounded sampled run IDs and a link to
-the complete report artifact, retained for 30 days. The full changed-entry table
+the complete report and generated JSON artifact, retained for 30 days. The JSON
+is captured after successful collection, before planner admission or publication,
+so rejected or deferred candidates remain available for diagnosis. Failed
+collection retains only the report. The full changed-entry table
 stays in that file instead of step outputs or the publisher's environment;
 invalid or oversized run-ID summaries fail publication without truncating the
 report. It never pushes to `main`; unchanged weights produce no commit or PR

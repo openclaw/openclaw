@@ -6,6 +6,33 @@
 - Scope component styles to its host tag and follow the stylesheet policy in `ui/AGENTS.md`.
 - Keep components small: props in, projections and `useApplication()` for state, JSX out. Extract domain logic to its owner.
 
+## Component skeleton
+
+An illustrative component (the tag is an example): it renders its host tag, reads an owner through a projection, and derives instead of copying state.
+
+```tsx
+import { createMemo, Show } from "solid-js";
+import { useApplication } from "../lib/reactive/context.ts";
+import { projectAgents } from "../lib/reactive/domain-capabilities.ts";
+
+export function AgentCount(props: { compact?: boolean }) {
+  const app = useApplication();
+  // Reads through to the synchronous owner; disposed with this component's owner.
+  const agents = projectAgents(app.agents);
+  // Never destructure props: reads must stay reactive.
+  const count = createMemo(() => agents.read().agentsList?.agents.length ?? 0);
+  return (
+    <openclaw-agent-count class={["agent-count", { "agent-count--compact": props.compact }]}>
+      <Show when={count() > 0} fallback={<span class="muted">—</span>}>
+        <span>{count()}</span>
+      </Show>
+    </openclaw-agent-count>
+  );
+}
+```
+
+Use `jsxImportSource: "@solidjs/web"` and its JSX types, not Solid 1's `solid-js/web`.
+
 ## Native custom-element hosts
 
 `defineSolidBridge(tag, content, spec)` in `ui/src/lib/solid-bridge.ts`

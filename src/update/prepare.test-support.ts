@@ -7,6 +7,7 @@ import { afterEach, beforeEach, vi } from "vitest";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
+import type { CheckReleaseResult } from "./check-release.js";
 
 const exec = promisify(execFile);
 export let root: string;
@@ -56,9 +57,9 @@ afterEach(async () => {
 export async function repository(
   failBuild = false,
   engine = ">=1",
-  releaseAware = false,
+  releaseAware: boolean | CheckReleaseResult = false,
   schemaVersions?: OpenClawSchemaVersions,
-  pluginCommand = "console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{warnings:[],errors:[]},npm:{outcomes:[]}}));",
+  pluginCommand = "console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));",
   version = "2026.11.21",
 ) {
   const source = path.join(root, "source");
@@ -80,16 +81,18 @@ export async function repository(
     }),
   );
   await fs.writeFile(path.join(source, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  await fs.writeFile(path.join(source, "pnpm-workspace.yaml"), "packages: [.]\n");
   if (releaseAware) {
     await fs.mkdir(path.join(source, "src", "update"), { recursive: true });
     await fs.writeFile(path.join(source, "src", "update", "check-release.ts"), "");
   }
+  const check = typeof releaseAware === "object" ? releaseAware : { ok: true, surfaces: [] };
   await fs.writeFile(
     path.join(source, "openclaw.mjs"),
     `import { spawnSync } from 'node:child_process';
     import fs from 'node:fs';
     if (process.argv[3] === 'check-release') {
-      ${releaseAware ? "console.log(JSON.stringify({ok:true,surfaces:[]}));" : "throw new Error('unsupported command');"}
+      ${releaseAware ? `console.log(JSON.stringify(${JSON.stringify(check)})); process.exitCode = ${check.ok ? 0 : 1};` : "throw new Error('unsupported command');"}
     } else { ${pluginCommand} }`,
   );
   await fs.writeFile(
@@ -114,6 +117,7 @@ const fs = require('node:fs');
 const cp = require('node:child_process');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('10.0.0'); process.exit(0); }
+if (args[0] === 'config' && args[1] === 'get') { console.log('undefined'); process.exit(0); }
 fs.appendFileSync('steps.txt', args.join(' ') + '\\n');
 if (args[0] === 'install') {
   if (args.join(' ') !== 'install --frozen-lockfile') process.exit(9);

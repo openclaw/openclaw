@@ -204,6 +204,39 @@ it.each(["source", "compiled"])("dispatches missing-path stages with the %s fixt
   expect(run("unavailable")).toContain("Removed loaded baseline plugin source before update:");
   expect(existsSync(pluginRoot)).toBe(false);
   expect(readFileSync(configPath, "utf8")).toBe(seededConfig);
+  if (loading === "source") {
+    const updatePath = path.join(artifactRoot, "update.json");
+    const warning = {
+      code: "configured-plugin-path-unavailable",
+      message: `Configured plugin load path is unavailable: ${pluginRoot}. Uninspected plugin configuration is preserved. Restore access to the path, then run \`openclaw doctor --fix\`.`,
+    };
+    writeJson(updatePath, {
+      runId: "first-hop",
+      phase: "activating",
+      status: "running",
+      origin: { releaseAdmission: { warnings: [warning] } },
+    });
+    const originalReceipt = readFileSync(updatePath);
+    writeJson(`${updatePath}.settled`, {
+      runId: "other-update",
+      phase: "finished",
+      status: "succeeded",
+    });
+    expect(() => run("post-update")).toThrow("Activation settled a different update");
+    writeJson(`${updatePath}.settled`, {
+      runId: "first-hop",
+      phase: "activating",
+      status: "running",
+    });
+    expect(() => run("post-update")).toThrow("expected finished/succeeded");
+    writeJson(`${updatePath}.settled`, {
+      runId: "first-hop",
+      phase: "finished",
+      status: "succeeded",
+    });
+    expect(run("post-update")).toContain("Configuration bytes preserved");
+    expect(readFileSync(updatePath)).toEqual(originalReceipt);
+  }
 });
 
 const convergenceRestartMessage =

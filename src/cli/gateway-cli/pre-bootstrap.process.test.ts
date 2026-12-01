@@ -149,7 +149,11 @@ describe("Gateway config selection before migration admission", () => {
     const { pathname } = readResult(seeded) as { pathname: string };
     const before = fs.readFileSync(pathname);
     await expect(
-      runIsolatedModuleScript(cliEnv(root, env), gatewayRunCliScript(["--port", "18736"]), options),
+      runIsolatedModuleScript(
+        { ...cliEnv(root, env), OPENCLAW_DEBUG_PROXY_ENABLED: "1" },
+        gatewayRunCliScript(["--port", "18736"]),
+        options,
+      ),
     ).rejects.toMatchObject({
       code: 78,
       stderr: expect.stringContaining("UNIQUE constraint failed: legacy_parents.parent_key"),

@@ -23,13 +23,31 @@ import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
 import { isNativeMobileHost } from "./native-web-chrome.ts";
 import { hasOperatorWriteAccess } from "./operator-access.ts";
-import { profilePreferencesState } from "./server-prefs-profile.ts";
+import {
+  profilePreferencesState,
+  resolveProfileAppearanceProfileId,
+} from "./server-prefs-profile.ts";
 import { flushServerUiPrefs, resetServerUiPrefsSync } from "./server-prefs.ts";
 import { capturePlacementStartupConnection } from "./session-placement-startup.ts";
 import { invalidateUserPreferences } from "./user-prefs-cache.ts";
 
 const AGENT_ROSTER_REFRESH_DEBOUNCE_MS = 100;
 const PROFILE_APPEARANCE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
+
+// The authenticated document named this viewer's profile, and users.self has not
+// confirmed it yet. Adopting a profileless scope now would repaint the operator
+// appearance until the profile arrives. A failed identity read reports lastError
+// without retrying, so the wait ends there and preferences reconcile without it.
+function awaitsDocumentProfile(
+  snapshot: ApplicationContext["gateway"]["snapshot"],
+  scope: string,
+): boolean {
+  return (
+    snapshot.selfUser === undefined &&
+    !snapshot.lastError &&
+    resolveProfileAppearanceProfileId(scope) !== null
+  );
+}
 
 export type StoredOutboxScopeHost = {
   client: GatewayBrowserClient | null;
@@ -175,6 +193,9 @@ export class ShellGatewayOwner {
       return;
     }
     const scope = context.gateway.connection.gatewayUrl;
+    if (awaitsDocumentProfile(context.gateway.snapshot, scope)) {
+      return;
+    }
     const sourceClient = runtimeConfig.state.client;
     const generation = this.preferenceGeneration;
     const remainsCurrent = () =>
@@ -497,6 +518,11 @@ export class ShellGatewayOwner {
       globalThis.clearTimeout(this.profileAppearanceSource?.retryTimer);
       this.profileAppearanceSource = null;
       return Promise.resolve();
+    }
+    if (awaitsDocumentProfile(snapshot, runtimeConfig.state.client?.gatewayUrl ?? "")) {
+      return runtimeConfig.state.bootstrapConfig
+        ? Promise.resolve()
+        : runtimeConfig.ensureDisplayLoaded();
     }
     const profileId = snapshot.selfUser?.id ?? null;
     if (

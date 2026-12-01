@@ -87,25 +87,25 @@ suite.define(() => {
             locale === "fr" ? "Modifier le tableau" : "Edit board",
           ).click();
           const form = page.locator(".workboard-board-draft");
-          const column = form.locator('[data-column-id="working"]');
-          await column.waitFor();
-          expect(
-            await named(column, "combobox", locale === "fr" ? "Couleur" : "Color").count(),
-          ).toBe(1);
-          expect(await form.textContent()).not.toContain("workboard.boardColor");
+          const row = form.locator('[data-column-id="working"]');
+          const name = form.locator(".workboard-board-draft__name input");
           await named(form, "button", locale === "fr" ? "Annuler" : "Cancel").waitFor();
           if (locale === "fr") {
-            const name = form.locator(".workboard-board-draft__name input");
             await name.fill("Unsaved locale draft");
-            // Exercise the real host locale owner while the compiled plugin remains mounted.
+          }
+          await row.click();
+          await named(form, "combobox", locale === "fr" ? "Couleur" : "Color").waitFor();
+          expect(await form.textContent()).not.toContain("workboard.boardColor");
+          if (locale === "fr") {
             await gateway.setMethodResponse(
               "config.get",
               configResponse({ locale: "en" }, "workboard-locale-en"),
             );
             await gateway.emitGatewayEvent("config.changed", { hash: "workboard-locale-en" });
+            await named(form, "combobox", "Color").waitFor();
+            await named(form, "button", "Back").click();
             await named(form, "button", "Cancel").waitFor();
             expect(await name.inputValue()).toBe("Unsaved locale draft");
-            expect(await named(column, "combobox", "Color").count()).toBe(1);
           }
         },
       );

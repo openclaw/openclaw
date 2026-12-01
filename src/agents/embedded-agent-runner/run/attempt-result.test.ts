@@ -17,9 +17,10 @@ import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
 import { completeEmbeddedAttemptResult } from "./attempt-result.js";
 import { createSubscriptionMock } from "./attempt-spawn-workspace.subscription-mock.test-support.js";
 import { createSettledStreamResult } from "./attempt-stream.test-helpers.js";
-import { resolveSettledToolTerminalContinuation } from "./incomplete-turn-recovery.js";
+import { resolveSettledTurnFinalizationRequest } from "./incomplete-turn-recovery.js";
 import { buildPayloads } from "./payloads.test-helpers.js";
 import { normalizeEmbeddedRunAttemptResult } from "./run-attempt-result.js";
+import { makeTerminalInput } from "./terminal-resolution.test-support.js";
 import type { EmbeddedRunAttemptResult, EmbeddedRunAttemptTrajectoryRecorder } from "./types.js";
 
 const TEST_OPERATIONAL_RUN_INSTANCE = { runId: "run-1" };
@@ -541,7 +542,7 @@ describe("trailing source progress at runtime settlement", () => {
     baseUrl: "https://example.test",
   });
   // Native-async calls run while the provider streams; each settles before the next fragment.
-  type ModelCall = { tools?: Array<"progress" | "read">; async?: true };
+  type ModelCall = { tools?: Array<"progress" | "read">; async?: true; text?: string };
 
   async function settleRealLoop(calls: ModelCall[]) {
     const sessionManager = {};
@@ -607,7 +608,7 @@ describe("trailing source progress at runtime settlement", () => {
           api: testModel.api,
           provider: testModel.provider,
           model: testModel.id,
-          content: [...toolCalls, { type: "text", text: "" }],
+          content: [...toolCalls, { type: "text", text: call.text ?? "" }],
           stopReason: toolCalls.length > 0 && !call.async ? "toolUse" : "stop",
           errorMessage: undefined,
         });
@@ -656,35 +657,41 @@ describe("trailing source progress at runtime settlement", () => {
     fixture.settled.currentAttemptAssistant = terminalAssistant as never;
     const result = completeFixture(fixture);
     subscription.unsubscribe();
+    const terminal = makeTerminalInput({
+      attempt: result,
+      runParams: { terminalReplyExpectation: "required" },
+    });
     return {
       result,
-      finalizerInstruction: resolveSettledToolTerminalContinuation({
-        executionContract: "strict-agentic",
-        allowEmptyStopContinuation: true,
-        replyDeliveryState: result.sourceReplyDeliveryState ?? "missing",
-        payloadCount: 0,
-        aborted: false,
-        timedOut: false,
-        attempt: result,
+      finalizerInstruction: resolveSettledTurnFinalizationRequest({
+        ...terminal,
+        payloadsWithToolMedia: terminal.prepared.payloadsWithToolMedia,
+        replyDeliveryState: result.sourceReplyDeliveryState,
+        settledTurnFinalizationAvailable: true,
+        hasTerminalToolPresentation: false,
       }),
     };
   }
 
-  it.each<[string, ModelCall[], boolean]>([
-    ["last tool batch", [{ tools: ["progress"] }, {}], true],
-    ["later work", [{ tools: ["progress"], async: true }, { tools: ["read"] }, {}], false],
-    ["shared provider response", [{ tools: ["read", "progress"], async: true }, {}], false],
-  ])("settles source progress with %s", async (_name, calls, delivered) => {
+  it.each<[string, ModelCall[]]>([
+    ["last tool batch", [{ tools: ["progress"] }, {}]],
+    ["later work", [{ tools: ["progress"], async: true }, { tools: ["read"] }, {}]],
+    ["shared provider response", [{ tools: ["read", "progress"], async: true }, {}]],
+  ])("keeps a sent update non-final with %s", async (_name, calls) => {
     const { result, finalizerInstruction } = await settleRealLoop(calls);
-    expect(result.sourceReplyDeliveryState).toBe(delivered ? "delivered" : "missing");
-    expect(result.messagingToolSentTargets?.map((send) => send.sourceReplyFinal)).toEqual([
-      delivered,
+    expect(result.sourceReplyDeliveryState).toBe("missing");
+    expect(result.messagingToolSentTargets).toMatchObject([{ sourceReplyFinal: false }]);
+    expect(result.messagingToolSentTexts).toEqual(["Started the run, I will report back."]);
+    expect(finalizerInstruction).toContain("Do not call tools in this step.");
+    expect(finalizerInstruction).toContain("answer exactly NO_REPLY");
+  });
+
+  it("honors deliberate silence without promoting a progress send", async () => {
+    const { result, finalizerInstruction } = await settleRealLoop([
+      { tools: ["progress"] },
+      { text: "NO_REPLY" },
     ]);
-    if (delivered) {
-      expect(finalizerInstruction).toBeNull();
-    } else {
-      expect(finalizerInstruction?.instruction).toContain("Your turn ended without a final reply.");
-      expect(finalizerInstruction?.instruction).toContain("answer exactly NO_REPLY");
-    }
+    expect(result.sourceReplyDeliveryState).toBe("missing");
+    expect(finalizerInstruction).toBeNull();
   });
 });

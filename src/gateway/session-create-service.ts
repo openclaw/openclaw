@@ -68,7 +68,7 @@ import {
   isStandaloneSessionCreate,
   prepareSessionCreateParent,
   resolveSessionCreateInheritance,
-  resolveSessionCreateSpawnPolicy,
+  resolveSpawnPolicy,
 } from "./session-create-inheritance.js";
 import {
   resolveSessionCreateTrustedOwners,
@@ -426,7 +426,7 @@ async function createGatewaySessionInScope(
     params.emitCommandHooks === true ||
     params.fork === true ||
     params.authorizedPluginId !== undefined;
-  const spawnToolPolicy = resolveSessionCreateSpawnPolicy(params, canonicalParentSessionKey);
+  const spawnToolPolicy = resolveSpawnPolicy(params, canonicalParentSessionKey, parentSessionEntry);
   const createChildSession = async (): Promise<GatewaySessionCommitResult> => {
     commitGuard?.();
     if (preparedCreation) {

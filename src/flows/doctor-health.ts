@@ -396,7 +396,7 @@ async function runDoctorHealthFlowWithResult(
         discovery.preparedTranscriptArchives = preparedArchiveDiscovery?.preparedTranscriptArchives;
       }
       const { loadAndMaybeMigrateDoctorConfig } = await import("../commands/doctor-config-flow.js");
-      await tracePending("config-flow");
+      await startup.traceDoctorConfigFlowPending(tracePending, options, schemas);
       const configResult = await measure("doctor.config-flow", () =>
         loadAndMaybeMigrateDoctorConfig({
           options,
@@ -530,27 +530,16 @@ async function runDoctorHealthFlowWithResult(
       failure = error;
       throw error;
     } finally {
-      const activeMaintenance = maintenance;
-      if (activeMaintenance) {
-        const completed = ctx;
+      if (maintenance) {
         const { finishDoctorMaintenanceThenDiagnose } =
           await import("./doctor-health-maintenance-steps.js");
         await finishDoctorMaintenanceThenDiagnose({
+          maintenance,
+          completed: ctx,
           ctx: healthContext,
+          interactiveRepair,
           measure,
-          failed: failure !== undefined,
-          finish: () =>
-            activeMaintenance.finish(
-              completed?.cfg,
-              completed
-                ? async (nextConfig) => {
-                    const { writeDoctorGatewayConfig } =
-                      await import("./doctor-health-contribution-runners.gateway.js");
-                    return writeDoctorGatewayConfig(completed, nextConfig);
-                  }
-                : undefined,
-              failure,
-            ),
+          failure,
         });
       }
     }

@@ -1,0 +1,10 @@
+# Exact net growth above 400: the setting ID check's own contract (core list, published IDs, plugin manifests), browser flows that open every drawn Settings row and a plugin row from their links, the arrival owner's unit contract, and plugin manifest validation for declared setting IDs.
+# Covers MCP links with colliding server names, prior switch bookmarks, collapsible advanced fields and manual selection after a server disappears.
+# Includes late-render browser cases for MCP switches and editors, agent tools, command allowlists and provider priority.
+# Covers Cloud draft links and cancellation, and audits sections through the router after each Settings page's cold entry.
+# Verify the painted viewport after reconnect so a delayed second scroll cannot pass.
+# Keep the live Appearance preview active while verifying its lazy renderer.
+# Audit the populated Roles editor, including conditional fields and late-rendered scope checkboxes.
+# Verify built Chat assets exclude Settings-only plugins while retaining ordinary activation identities.
+# Includes keyboard focus and cancellation, late field arrival, channel Back, and cold Search/Nostr field links with no credential or profile writes.
+927

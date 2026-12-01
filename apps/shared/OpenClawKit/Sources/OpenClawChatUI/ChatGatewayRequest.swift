@@ -139,10 +139,12 @@ public enum OpenClawChatGatewayRequests {
     public static func artifactDownload(
         sessionKey: String,
         agentID: String?,
-        artifactId: String) -> OpenClawChatGatewayRequest
+        artifactId: String,
+        previewWidth: Int? = nil) -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["artifactId"] = AnyCodable(artifactId)
+        if let previewWidth { params["previewWidth"] = AnyCodable(previewWidth) }
         return OpenClawChatGatewayRequest(
             method: "artifacts.download",
             params: params,
@@ -582,6 +584,13 @@ public enum OpenClawChatGatewayRequests {
             timeoutMs: self.compactionTimeoutMs)
     }
 
+    public static func sessionPreview(sessionKey: String) -> OpenClawChatGatewayRequest {
+        OpenClawChatGatewayRequest(
+            method: "sessions.preview",
+            params: ["keys": AnyCodable([sessionKey]), "limit": AnyCodable(6), "maxChars": AnyCodable(1200)],
+            timeoutMs: 4000)
+    }
+
     public static func history(
         sessionKey: String,
         agentID: String?,
@@ -627,6 +636,14 @@ public enum OpenClawChatGatewayRequests {
         return OpenClawChatGatewayRequest(
             method: "session.reactions.set",
             params: params,
+            timeoutMs: self.defaultTimeoutMs)
+    }
+
+    /// Replaces the set of sessions whose PRs this connection watches (src/gateway/server-methods/control-ui.ts).
+    public static func sessionPullRequestsSubscribe(sessionKeys: [String]) -> OpenClawChatGatewayRequest {
+        OpenClawChatGatewayRequest(
+            method: "controlUi.sessionPullRequests.subscribe",
+            params: ["sessionKeys": AnyCodable(sessionKeys)],
             timeoutMs: self.defaultTimeoutMs)
     }
 
@@ -711,6 +728,7 @@ public enum OpenClawChatGatewayRequests {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
+        useTalkSettings: Bool = false,
         runTimeoutMs: Int? = nil,
         requestTimeoutMs: Int? = nil) -> OpenClawChatGatewayRequest
     {
@@ -725,6 +743,7 @@ public enum OpenClawChatGatewayRequests {
             to: &params,
             key: "expectedSessionRoutingContract")
         self.add(thinking, to: &params, key: "thinking")
+        if useTalkSettings { params["useTalkSettings"] = AnyCodable(true) }
         self.add(queueMode?.rawValue, to: &params, key: "queueMode")
         if supportsSessionSettingsCAS, let expectedSessionSettings {
             params["expectedPermissionMode"] = expectedSessionSettings.permissionMode

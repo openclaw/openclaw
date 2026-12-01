@@ -27,6 +27,8 @@ import { escapeTelegramHtml } from "./format-html.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 
 const TELEGRAM_CONTROL_ONLY_FALLBACK = "Choose an option.";
+/** ASCII punctuation, backslash-escaped so CommonMark reads it literally. */
+const MARKDOWN_PUNCTUATION = /[!-/:-@[-`{-~]/gu;
 
 const TELEGRAM_PRESENTATION_CAPABILITIES = {
   supported: true,
@@ -37,6 +39,7 @@ const TELEGRAM_PRESENTATION_CAPABILITIES = {
   // Native table blocks require the account's Bot API 10.3 rich-message path;
   // per-account capability resolution flips this on when richMessages is enabled.
   tables: false,
+  titleLinks: true,
   limits: {
     actions: {
       maxActions: 100,
@@ -252,10 +255,23 @@ export function canonicalizeTelegramPresentationPayload(
   );
   const buttons = existingButtons ?? presentationButtons;
 
-  const fallbackPresentation = { ...presentation, blocks: fallbackBlocks };
-  const fallbackText = richTables
-    ? renderTelegramRichFallbackText(fallbackPresentation)
-    : renderMessagePresentationFallbackText({ presentation: fallbackPresentation });
+  // A linked title is a bold Markdown link; the title stays literal text inside it.
+  const { title, titleUrl, ...untitled } = presentation;
+  const linkedTitle =
+    title && titleUrl
+      ? `**[${title.replace(MARKDOWN_PUNCTUATION, "\\$&")}](<${titleUrl.replace(/[<>\s]/gu, encodeURIComponent)}>)**`
+      : undefined;
+  const fallbackPresentation = linkedTitle
+    ? { ...untitled, blocks: fallbackBlocks }
+    : { ...presentation, blocks: fallbackBlocks };
+  const fallbackText = [
+    linkedTitle,
+    richTables
+      ? renderTelegramRichFallbackText(fallbackPresentation)
+      : renderMessagePresentationFallbackText({ presentation: fallbackPresentation }),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const currentText =
     resolveLegacyInteractiveTextFallback({ text: payload.text, interactive })?.trim() ?? "";
   const textIsFallback = payload.presentationTextMode === "fallback";

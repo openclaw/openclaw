@@ -123,6 +123,7 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
 export function createSessionsListTool(opts?: {
   agentSessionKey?: string;
   sessionReadAgentOnly?: boolean;
+  excludeSessionKey?: string;
   requesterAgentIdOverride?: string;
   sandboxed?: boolean;
   config?: OpenClawConfig;
@@ -304,7 +305,7 @@ export function createSessionsListTool(opts?: {
           const entry = pageSessions[index]!;
           const key =
             entry && typeof entry === "object" && typeof entry.key === "string" ? entry.key : "";
-          if (!key) {
+          if (!key || key === opts?.excludeSessionKey) {
             continue;
           }
           // Cross-session tool output is copied into durable transcripts, so exposing

@@ -154,6 +154,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
     if (entry?.worktree) {
       const prepared = await resolveSessionWorktree({
         binding: entry.worktree,
+        label: entry.label ?? entry.displayName,
         sessionKey,
         assertCurrent,
         turn: true,
