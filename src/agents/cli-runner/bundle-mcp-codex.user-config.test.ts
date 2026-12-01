@@ -59,7 +59,7 @@ describe("buildCodexUserMcpServersThreadConfigPatchForRuntime", () => {
         toolFilter: { include: ["read"] },
       }),
       inventory: { command: "inventory-mcp", codex: { startupReadiness: "connection" } },
-      default: http(url),
+      default: http(url, {}),
     });
     expectProjection(patch, {
       docs: { url, enabled_tools: ["read"], startup_readiness: "catalog" },
