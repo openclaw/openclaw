@@ -402,6 +402,9 @@ describe("unit-fast vitest lane", () => {
       .map((entry) => entry.file);
     expect(unitFastTimerTestFiles.length).toBeGreaterThan(0);
     expect(unitFastTimerTestFiles).toEqual(fakeTimerFiles);
+    expect(unitFastTimerTestFiles).toContain(
+      "src/agents/tools/web-search.clawrouter-perplexity.test.ts",
+    );
     for (const file of unitFastTimerTestFiles) {
       expect(paths.isUnitFastTimerTestFile(file)).toBe(true);
       expect(paths.resolveUnitFastTestIncludePattern(file)).toBeNull();

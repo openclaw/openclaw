@@ -10,7 +10,7 @@ import {
 } from "./evidence-files.js";
 import { readText, parseYaml, safeRoot } from "./files.js";
 import { RECORD_MAX_BYTES, AUXILIARY_MAX_BYTES } from "./limits.js";
-import { carryLinkExtraction, resolveLinks } from "./markdown-links.js";
+import { carryLinkExtraction } from "./markdown-links.js";
 import { linkTargets, mergeProblem } from "./merge.js";
 import {
   approvedRecall,
@@ -27,6 +27,7 @@ import {
   inferType,
   type OntologySource,
 } from "./ontology.js";
+import { documentLinkReader } from "./page-citations.js";
 import { sampleVaultRoot } from "./plugin-files.js";
 import { eligible } from "./retrieval.js";
 import { digest, MAX_ENTRIES } from "./scan-primitives.js";
@@ -606,14 +607,14 @@ export class VaultScanner {
     if (!overlay) {
       this.observe?.(records, this.scope, evidence);
     }
-    const navigable = eligible(
-      { records, recall, ontology, sources, issues, checkedAt: "" },
-      undefined,
-      false,
+    const data = { records, recall, ontology, sources, issues, checkedAt: "" };
+    const navigable = eligible(data, undefined, false);
+    const readLinks = documentLinkReader(
+      linkTargets(records, navigable),
+      overlay ? undefined : data,
     );
-    const targets = linkTargets(records, navigable);
     for (const r of navigable) {
-      for (const link of resolveLinks(r, targets.candidates, targets.canonical)) {
+      for (const link of readLinks(r)) {
         if (link.status !== "resolved") {
           add(r.path, `${link.status}-link`, `Document link is ${link.status}: ${link.href}`);
         }
@@ -628,7 +629,7 @@ export class VaultScanner {
       }
     }
     return {
-      data: { records, recall, ontology, sources, issues, checkedAt: new Date().toISOString() },
+      data: { ...data, checkedAt: new Date().toISOString() },
       evidence,
     };
   }

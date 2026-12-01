@@ -50,6 +50,7 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { parseClawRouterPool, type ClawRouterPoolResult } from "./pool.js";
 import {
   buildClawRouterProviderConfig,
+  CLAWROUTER_MODEL_NOT_OFFERED_CODE,
   decisionCapabilities,
   CLAWROUTER_REASONING_EFFORT_LEVELS,
   normalizeClawRouterReasoningEfforts,
@@ -213,7 +214,7 @@ function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
     if (dispatchKey) {
       headers.Authorization = `Bearer ${dispatchKey}`;
     }
-    const tiers = resolveClawRouterServiceTiers(model);
+    const tiers = resolveClawRouterServiceTiers(model, ctx.fallbackActive ? "permitted" : "direct");
     const preference = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
     // Reuse the native tier/Auto precedence only for catalog-qualified routes.
     const stream = tiers
@@ -245,6 +246,14 @@ function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
               const fast = normalizeFastMode(
                 typeof preference === "function" ? preference() : preference,
               );
+              if (ctx.fallbackActive && fast === "ultrafast" && !tiers.includes("ultrafast")) {
+                if (tiers.includes("priority")) {
+                  return true;
+                }
+                if (tiers.includes("default")) {
+                  return false;
+                }
+              }
               return fast === true && !tiers.includes("priority") ? undefined : fast;
             },
           },
@@ -567,13 +576,18 @@ export default defineSingleProviderPluginEntry({
     return {
       label: "ClawRouter",
       docsPath: "/providers/clawrouter",
-      // The session's empty upstream grant cannot recover by retrying the shared router key.
-      classifyFailoverReason: ({ provider, status, errorMessage }) =>
-        provider?.trim().toLowerCase() === PROVIDER_ID &&
-        status === 400 &&
-        /\bcredit balance is too low\b/i.test(errorMessage)
+      classifyFailoverReason: ({ provider, status, code, errorMessage }) => {
+        // The key's catalog can't serve this model; other models and fallbacks still can.
+        if (code === CLAWROUTER_MODEL_NOT_OFFERED_CODE) {
+          return "model_not_found";
+        }
+        // The session's empty upstream grant cannot recover by retrying the shared router key.
+        return provider?.trim().toLowerCase() === PROVIDER_ID &&
+          status === 400 &&
+          /\bcredit balance is too low\b/i.test(errorMessage)
           ? "route_unavailable"
-          : undefined,
+          : undefined;
+      },
       manifestAuth: {
         hint: "Credential-scoped access to approved models and budgets",
         noteTitle: "ClawRouter",
@@ -700,10 +714,9 @@ export default defineSingleProviderPluginEntry({
         ctx.modelApi === "google-generative-ai"
           ? googleReplay.sanitizeReplayHistoryAsync?.(ctx)
           : undefined,
-      resolveReasoningOutputMode: (ctx) =>
-        ctx.modelApi === "google-generative-ai"
-          ? googleReplay.resolveReasoningOutputMode?.(ctx)
-          : undefined,
+      // GenerateContent already separates native thought Parts from answer text.
+      resolveReasoningOutputMode: ({ modelApi }) =>
+        modelApi === "google-generative-ai" ? "native" : undefined,
       resolveThinkingProfile: resolveClawRouterThinkingProfile,
       normalizeToolSchemas: (ctx) => resolveToolFamily(ctx.modelId ?? "").normalizeToolSchemas(ctx),
       inspectToolSchemas: (ctx) => resolveToolFamily(ctx.modelId ?? "").inspectToolSchemas(ctx),

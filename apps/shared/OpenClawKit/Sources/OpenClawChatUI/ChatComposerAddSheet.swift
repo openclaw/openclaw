@@ -461,62 +461,64 @@ private struct ChatComposerPhotoRow: View {
     private func photoTile(_ asset: PHAsset) -> some View {
         let id = asset.localIdentifier
         let number = self.selection.number(of: id)
-        return Button { self.onAttach(id) } label: {
-            ChatRecentPhotoThumbnail(asset: asset, manager: self.library.imageManager, side: self.side)
-                .frame(width: self.side, height: self.side)
-                .clipShape(Self.tileShape)
-                .overlay(alignment: .bottomTrailing) {
-                    if asset.mediaType == .video {
-                        ChatVideoDurationLabel(seconds: asset.duration).padding(5)
+        return ChatPhotoTileButton(
+            menuTitle: self.library.addLabel(for: self.selection.attaching(id)),
+            onAttach: { self.onAttach(id) },
+            preview: { Self.preview(asset, manager: self.library.imageManager) })
+            .frame(width: self.side, height: self.side)
+            .background {
+                ChatRecentPhotoThumbnail(asset: asset, manager: self.library.imageManager, side: self.side)
+                    .frame(width: self.side, height: self.side)
+                    .clipShape(Self.tileShape)
+                    .overlay(alignment: .bottomTrailing) {
+                        if asset.mediaType == .video {
+                            ChatVideoDurationLabel(seconds: asset.duration).padding(5)
+                        }
                     }
-                }
-                .overlay {
-                    // A hairline keeps a light photo apart from the sheet; marked, a heavier ring.
-                    Self.tileShape.strokeBorder(
-                        number == nil ? Color.primary.opacity(0.12) : Color.primary,
-                        lineWidth: number == nil ? 0.5 : 3)
-                }
-                .contentShape(Self.tileShape)
-        }
-        .buttonStyle(.plain)
-        // Touch and hold previews the photo; the menu offers only what the tap does.
-        .contextMenu {
-            Button { self.onAttach(id) } label: {
-                Label(self.library.addLabel(for: self.selection.attaching(id)), systemImage: "plus")
+                    .overlay {
+                        // A hairline keeps a light photo apart from the sheet; marked, a heavier ring.
+                        Self.tileShape.strokeBorder(
+                            number == nil ? Color.primary.opacity(0.12) : Color.primary,
+                            lineWidth: number == nil ? 0.5 : 3)
+                    }
+                    .accessibilityHidden(true)
             }
-        } preview: {
-            Self.preview(asset, manager: self.library.imageManager)
-        }
-        .overlay(alignment: .topTrailing) {
-            // The mark's own target: the photo's top-trailing 44 pt.
-            Button { self.selection.toggle(id) } label: {
-                ChatRecentPhotoMark(number: number)
-                    .padding(6)
-                    .frame(width: 44, height: 44, alignment: .topTrailing)
-                    .contentShape(Rectangle())
+            .overlay(alignment: .topTrailing) {
+                // The mark's own target: the photo's top-trailing 44 pt.
+                Button { self.selection.toggle(id) } label: {
+                    ChatRecentPhotoMark(number: number)
+                        .padding(6)
+                        .frame(width: 44, height: 44, alignment: .topTrailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .accessibilityHidden(true)
-        }
-        .accessibilityLabel(Self.photoLabel(asset))
-        .accessibilityAddTraits(number != nil ? .isSelected : [])
-        .accessibilityValue(number.map { Text(verbatim: String(format: String(localized: "Number %lld"), $0)) }
-            ?? Text(verbatim: ""))
-        .accessibilityHint(asset
-            .mediaType == .video ? Text("Add") : Text("Adds this photo. To add several, use Select."))
-        .accessibilityAction(named: number == nil ? Text("Select") : Text("Deselect")) {
-            self.selection.toggle(id)
-        }
-        .accessibilityIdentifier("chat-composer-add-photo-\(self.library.assets.firstIndex(of: asset) ?? 0)")
+            .accessibilityLabel(Self.photoLabel(asset))
+            .accessibilityAddTraits(number != nil ? .isSelected : [])
+            .accessibilityValue(number.map { Text(verbatim: String(format: String(localized: "Number %lld"), $0)) }
+                ?? Text(verbatim: ""))
+            .accessibilityHint(asset
+                .mediaType == .video ? Text("Add") : Text("Adds this photo. To add several, use Select."))
+            .accessibilityAction(named: number == nil ? Text("Select") : Text("Deselect")) {
+                self.selection.toggle(id)
+            }
+            .accessibilityIdentifier("chat-composer-add-photo-\(self.library.assets.firstIndex(of: asset) ?? 0)")
     }
 
     /// The whole photo, fitted to a 360 by 480 pt box.
-    private static func preview(_ asset: PHAsset, manager: PHCachingImageManager) -> some View {
+    private static func preview(_ asset: PHAsset, manager: PHCachingImageManager) -> UIViewController {
         let width = CGFloat(max(asset.pixelWidth, 1))
         let height = CGFloat(max(asset.pixelHeight, 1))
         let scale = min(360 / width, 480 / height)
-        return ChatRecentPhotoThumbnail(asset: asset, manager: manager, side: max(width, height) * scale)
-            .frame(width: width * scale, height: height * scale)
+        let size = CGSize(width: width * scale, height: height * scale)
+        let controller = UIHostingController(rootView: ChatRecentPhotoThumbnail(
+            asset: asset, manager: manager, side: max(size.width, size.height))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Self.photoLabel(asset))
+            .accessibilityIdentifier("chat-composer-recent-photo-preview"))
+        controller.preferredContentSize = size
+        return controller
     }
 
     private func card(
@@ -565,6 +567,55 @@ private struct ChatComposerPhotoRow: View {
         return Text(verbatim: String(
             format: String(localized: "Photo, %@"),
             date.formatted(date: .abbreviated, time: .shortened)))
+    }
+}
+
+/// SwiftUI promotes a thumbnail's context menu to the enclosing List row. A native button
+/// keeps both its tap action and its touch-and-hold preview on the thumbnail that received the touch.
+private struct ChatPhotoTileButton: UIViewRepresentable {
+    let menuTitle: String
+    let onAttach: () -> Void
+    let preview: () -> UIViewController
+
+    final class Coordinator: NSObject, UIContextMenuInteractionDelegate {
+        var tile: ChatPhotoTileButton
+
+        init(_ tile: ChatPhotoTileButton) {
+            self.tile = tile
+        }
+
+        @objc func attach() {
+            self.tile.onAttach()
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration?
+        {
+            guard let button = interaction.view as? UIButton, button.isEnabled else { return nil }
+            let tile = self.tile
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: tile.preview) { _ in
+                UIMenu(children: [UIAction(title: tile.menuTitle, image: UIImage(systemName: "plus")) { _ in
+                    tile.onAttach()
+                }])
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .custom)
+        button.addTarget(context.coordinator, action: #selector(Coordinator.attach), for: .primaryActionTriggered)
+        button.addInteraction(UIContextMenuInteraction(delegate: context.coordinator))
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.tile = self
+        button.isEnabled = context.environment.isEnabled
     }
 }
 
@@ -1079,9 +1130,13 @@ private struct ChatComposerNoResults: View {
 private struct ChatComposerProminentToolbarButton: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.buttonStyle(.glassProminent).tint(OpenClawChatTheme.accent)
+            content.buttonStyle(.glassProminent)
+                .tint(OpenClawChatTheme.prominentFill)
+                .foregroundStyle(OpenClawChatTheme.prominentForeground)
         } else {
-            content.buttonStyle(.borderedProminent).tint(OpenClawChatTheme.accent)
+            content.buttonStyle(.borderedProminent)
+                .tint(OpenClawChatTheme.prominentFill)
+                .foregroundStyle(OpenClawChatTheme.prominentForeground)
         }
     }
 }

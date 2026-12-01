@@ -361,6 +361,8 @@ struct ChatGatewayResources: Equatable {
         OpenClawChatMediaKind,
         OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
 
+    var loadImageThumbnail: @MainActor @Sendable (String) async throws -> OpenClawChatMediaData? = { _ in nil }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.owner == rhs.owner
     }
@@ -464,6 +466,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     /// render gate, so a phase left out of it would keep a confirmed message dimmed.
     var userBubbleAccessories: ChatUserBubbleAccessories?
     @Environment(\.chatInlineVideos) private var inlineVideos
+    @Environment(\.openClawReadingPosition) private var readingPosition
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var timeZone
 
@@ -729,13 +732,20 @@ extension ChatMessageBubble {
     private func messageContent(text: String, textColor: Color) -> some View {
         #if os(iOS)
         // A user's attachments sit above the bubble; the bubble keeps only the text.
-        let attachments = self.isUser ? [] : self.visibleInlineAttachments
-        let omittedImageAttachmentCount = self.isUser ? 0 : self.omittedImageAttachmentCount
+        let album = self.isUser ? nil : ChatMessagePhotoAlbum(self.inlineAttachments, sentPhotos: false)
+        let attachments = self.isUser ? [] : album == nil ? self.visibleInlineAttachments : self.inlineAttachments
+            .filter {
+                !AttachmentRow.rendersImage($0, sentPhotos: false)
+            }
+        let omittedImageAttachmentCount = self.isUser || album != nil ? 0 : self.omittedImageAttachmentCount
         #else
         let attachments = self.visibleInlineAttachments
         let omittedImageAttachmentCount = self.omittedImageAttachmentCount
         #endif
         return VStack(alignment: .leading, spacing: 10) {
+            #if os(iOS)
+            if let album { self.photoStack(album) }
+            #endif
             if self.isUser {
                 VStack(alignment: .leading, spacing: 4) {
                     self.userMessageText(text: text, textColor: textColor)
@@ -809,9 +819,17 @@ extension ChatMessageBubble {
 
         if preview != nil {
             Button {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    self.onToggleUserMessageExpanded()
+                #if os(iOS)
+                // Growing the row should not skip the visible paragraphs. When shrinking it,
+                // let the list clamp to its new end instead of holding a now-removed paragraph.
+                let position = self.userMessageExpanded ? nil : self.readingPosition
+                position?.disclosureWillToggle()
+                ChatScrollSignpost.disclosureToggle(nil, self.onToggleUserMessageExpanded) {
+                    position?.disclosureDidSettle()
                 }
+                #else
+                withAnimation(.easeOut(duration: 0.16), self.onToggleUserMessageExpanded)
+                #endif
             } label: {
                 // Grow the tap target, not the visible gap or the bubble's bottom inset.
                 HStack(spacing: 2) {
@@ -975,11 +993,18 @@ extension ChatMessageBubble {
     }
 
     private var userAttachmentGroup: some View {
-        let attachments = self.visibleInlineAttachments
+        let album = ChatMessagePhotoAlbum(self.inlineAttachments, sentPhotos: true)
+        let attachments = album == nil ? self.visibleInlineAttachments : self.inlineAttachments
         let images = attachments.filter(self.rendersUserImage)
         let others = attachments.filter { !self.rendersUserImage($0) }
         return VStack(alignment: .trailing, spacing: ChatUIConstants.userBlockSpacing) {
-            if images.count == 1 {
+            if let album {
+                self.photoStack(album)
+                    .opacity(self.userBubbleAccessories?.send?.isPending == true ? ChatUIConstants.pendingOpacity : 1)
+                    .overlay {
+                        if let send = self.userBubbleAccessories?.send { ChatAttachmentSendOverlay(send: send) }
+                    }
+            } else if images.count == 1 {
                 self.userAttachmentRow(images[0])
             } else if images.count > 1 {
                 self.userImageTiles(images)
@@ -991,12 +1016,17 @@ extension ChatMessageBubble {
                 self.userAttachmentRow(att, localVideo: local)
                     .frame(maxWidth: isVideo ? nil : self.column.bubbleAndMediaMaxWidth, alignment: .trailing)
             }
-            if self.omittedImageAttachmentCount > 0 {
+            if album == nil, self.omittedImageAttachmentCount > 0 {
                 Text(ChatUIConstants.imagesNotShown(self.omittedImageAttachmentCount))
                     .font(OpenClawChatTypography.footnote)
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func photoStack(_ album: ChatMessagePhotoAlbum) -> some View {
+        ChatMessagePhotoStack(album: album)
+            .id(album.pages.map(\.item.artifactId))
     }
 
     private func sentVideo(in attachments: [OpenClawChatMessageContent], at index: Int) -> OpenClawPendingAttachment? {
@@ -1077,9 +1107,9 @@ private struct AttachmentRow: View {
 
     /// Whether a user's attachment draws as an image (a managed artifact, or a sent photo) rather
     /// than a card.
-    static func rendersImage(_ att: OpenClawChatMessageContent) -> Bool {
+    static func rendersImage(_ att: OpenClawChatMessageContent, sentPhotos: Bool = true) -> Bool {
         #if os(iOS)
-        if ChatUserImageSource.isRenderable(att) { return true }
+        if sentPhotos, ChatUserImageSource.isRenderable(att) { return true }
         #endif
         return att.mediaKind == .image && self.fetchableArtifactId(att) != nil
     }
@@ -1190,7 +1220,8 @@ private struct AttachmentRow: View {
                     maxWidth: self.column.bubbleAndMediaMaxWidth,
                     resolverReady: resolverReady,
                     gallery: self.imageGallery,
-                    load: { try await self.loadMedia($0, .image, nil) })
+                    load: { try await self.loadMedia($0, .image, nil) },
+                    viewerLoad: { try await self.loadMedia($0, .image, .native) })
             case .audio:
                 // A busy Gateway inspector can omit playback metadata. Let its
                 // playback route inspect on demand rather than assume native support.

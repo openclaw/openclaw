@@ -122,7 +122,7 @@ export function isSessionsHubRoute(routeId: NavigationRouteId): boolean {
   return routeId === "sessions" || routeId === "projects" || routeId === "worktrees";
 }
 
-export type PersistedSidebarRoute = (typeof SIDEBAR_NAV_ROUTES)[number];
+type PersistedSidebarRoute = (typeof SIDEBAR_NAV_ROUTES)[number];
 
 function isPersistedSidebarRoute(value: unknown): value is PersistedSidebarRoute {
   return SIDEBAR_NAV_ROUTES.includes(value as PersistedSidebarRoute);
@@ -164,14 +164,6 @@ export function parseSidebarEntry(value: unknown): SidebarZoneEntry | null {
     }
     return { type: "person", profileId };
   }
-  if (value.startsWith("session-rail:")) {
-    const key = parseSidebarSessionReference(value);
-    return key ? { type: "session", key, rail: true } : null;
-  }
-  if (value.startsWith("session:")) {
-    const key = parseSidebarSessionReference(value);
-    return key ? { type: "session", key } : null;
-  }
   if (value.startsWith("workboard:")) {
     const boardId = value.slice("workboard:".length).trim();
     // Normalize the shipped Workboard pin format at the preference boundary.
@@ -186,19 +178,20 @@ export function parseSidebarEntry(value: unknown): SidebarZoneEntry | null {
     const separator = key.indexOf("/");
     return separator > 0 && separator < key.length - 1 ? { type: "plugin", key } : null;
   }
-  return null;
+  const key = parseSidebarSessionReference(value);
+  if (!key) {
+    return null;
+  }
+  return value.startsWith("session-rail:")
+    ? { type: "session", key, rail: true }
+    : { type: "session", key };
 }
 
 export function serializeSidebarEntry(entry: SidebarZoneEntry): string {
-  if (entry.type === "route") {
-    return `route:${entry.route}`;
-  }
-  if (entry.type === "person") {
-    return `person:${entry.profileId}`;
-  }
-  return entry.type === "plugin"
-    ? `plugin:${entry.key}`
-    : `${entry.rail ? "session-rail" : "session"}:${entry.key}`;
+  const prefix = entry.type === "session" && entry.rail ? "session-rail" : entry.type;
+  const key =
+    entry.type === "route" ? entry.route : entry.type === "person" ? entry.profileId : entry.key;
+  return `${prefix}:${key}`;
 }
 
 /**
@@ -219,18 +212,18 @@ export function normalizeSidebarEntries(value: unknown): string[] | null {
   if (!Array.isArray(value)) {
     return null;
   }
-  const normalized: string[] = [];
-  for (const valueEntry of value) {
-    const parsed = parseSidebarEntry(valueEntry);
-    if (!parsed) {
-      continue;
-    }
-    const entry = serializeSidebarEntry(parsed);
-    if (!normalized.includes(entry)) {
-      normalized.push(entry);
+  return [...sidebarEntriesByKey(value).keys()];
+}
+
+export function sidebarEntriesByKey(values: readonly unknown[]): Map<string, SidebarZoneEntry> {
+  const entries = new Map<string, SidebarZoneEntry>();
+  for (const value of values) {
+    const entry = parseSidebarEntry(value);
+    if (entry) {
+      entries.set(serializeSidebarEntry(entry), entry);
     }
   }
-  return normalized;
+  return entries;
 }
 
 type SettingsNavigationGroup = {

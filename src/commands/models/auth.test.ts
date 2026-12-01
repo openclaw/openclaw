@@ -40,7 +40,6 @@ const mocks = vi.hoisted(() => ({
   openUrl: vi.fn(),
   isRemoteEnvironment: vi.fn(() => false),
   validateAnthropicSetupToken: vi.fn<() => string | undefined>(() => undefined),
-  promoteAuthProfileInOrder: vi.fn(),
   tryImportProviderCredential: vi.fn(),
   callGateway: vi.fn(),
   hasMultipleSessionSharingIdentities: vi.fn(),
@@ -56,8 +55,8 @@ vi.mock("../../state/user-profile-list.js", async (importOriginal) => ({
   prepareUserProfileCatalog: mocks.prepareUserProfileCatalog,
 }));
 
-vi.mock("../../agents/auth-profiles/profiles.js", () => ({
-  promoteAuthProfileInOrder: mocks.promoteAuthProfileInOrder,
+vi.mock("../../agents/auth-profiles/profiles.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/auth-profiles/profiles.js")>()),
   removeProviderAuthProfilesWithLock: mocks.removeProviderAuthProfilesWithLock,
   upsertAuthProfile: mocks.upsertAuthProfile,
   upsertAuthProfileWithLock: mocks.upsertAuthProfileWithLock,
@@ -303,10 +302,6 @@ beforeEach(() => {
   mocks.persistProviderAuthProfilesAfterLogin
     .mockReset()
     .mockImplementation(async (params: PersistProviderAuthCall) => params.profiles ?? []);
-  mocks.promoteAuthProfileInOrder.mockReset().mockResolvedValue({
-    ok: true,
-    value: { version: 1, profiles: {} },
-  });
   mocks.tryImportProviderCredential.mockReset().mockResolvedValue(undefined);
   mocks.removeProviderAuthProfilesWithLock
     .mockReset()
@@ -382,7 +377,7 @@ describe("model auth effect authority", () => {
   const ended = () => new Error("Login authority ended.");
   const reject = (
     authority: AbortController,
-    options: Partial<Parameters<typeof runModelsAuthLoginFlowCore>[0]> = {},
+    options: Partial<Parameters<typeof runModelsAuthLoginFlowCore>[0]>,
   ) =>
     expect(
       loginFlow({
@@ -411,22 +406,20 @@ describe("model auth effect authority", () => {
     },
   );
 
-  it.each(["beforeWrite", "assertCurrent", "beforeCommit", "writeAuthority"] as const)(
+  it.each(["beforeWrite", "beforeCommit", "writeAuthority"] as const)(
     "does not publish after authority ends at %s",
     async (gate) => {
       const authority = new AbortController();
       let published = false;
-      const credentialGate = gate === "beforeWrite" || gate === "assertCurrent";
+      const credentialGate = gate === "beforeWrite";
       if (credentialGate) {
-        const effect =
-          gate === "beforeWrite"
-            ? mocks.persistProviderAuthProfilesAfterLogin
-            : mocks.promoteAuthProfileInOrder;
-        effect.mockImplementationOnce(async (params: PreparedEffect) => {
-          authority.abort(ended());
-          params[gate]?.();
-          published = true;
-        });
+        mocks.persistProviderAuthProfilesAfterLogin.mockImplementationOnce(
+          async (params: PreparedEffect) => {
+            authority.abort(ended());
+            params[gate]?.();
+            published = true;
+          },
+        );
       } else {
         const credential = { type: "api_key" as const, provider: "openai", key: "fixture-key" };
         runProviderAuth.mockResolvedValueOnce({
@@ -553,9 +546,6 @@ it.each([
         profiles: [{ profileId: profileId ?? "openai:first", credential }],
       }),
     );
-    expect(mocks.promoteAuthProfileInOrder).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: "openai", profileId: profileId ?? "openai:first" }),
-    );
   },
 );
 
@@ -570,15 +560,10 @@ it("rejects a named login with multiple returned profiles before persisting", as
   await expect(loginCommand({ provider: "openai", profileId: "openai:work" })).rejects.toThrow(
     "--profile-id requires exactly one returned auth profile",
   );
-  expectNoCalls(
-    mocks.persistProviderAuthProfilesAfterLogin,
-    mocks.promoteAuthProfileInOrder,
-    mocks.updateConfig,
-    mocks.callGateway,
-  );
+  expectNoCalls(mocks.persistProviderAuthProfilesAfterLogin, mocks.updateConfig, mocks.callGateway);
 });
 
-it("does not promote a login profile when protected storage rejects", async () => {
+it("stops a login when protected storage rejects", async () => {
   runProviderAuth.mockResolvedValueOnce({
     profiles: [
       {
@@ -597,7 +582,7 @@ it("does not promote a login profile when protected storage rejects", async () =
   );
 
   expect(mocks.persistProviderAuthProfilesAfterLogin).toHaveBeenCalledOnce();
-  expectNoCalls(mocks.promoteAuthProfileInOrder, mocks.updateConfig, mocks.callGateway);
+  expectNoCalls(mocks.updateConfig, mocks.callGateway);
 });
 
 it.each([
@@ -693,27 +678,6 @@ it("keeps the settings failure when a hosted refresh ends with a cancelled login
     ProviderAuthConfigApplyError,
   );
   expect(refreshAfterLogin).toHaveBeenCalledOnce();
-});
-
-it("creates store order for relogin when configured profiles would shadow the new profile", async () => {
-  currentConfig = {
-    auth: {
-      profiles: {
-        "openai:old-login": { provider: "openai", mode: "oauth" },
-      },
-    },
-  };
-
-  await loginCommand();
-
-  expect(mocks.updateConfig).not.toHaveBeenCalled();
-  expect(mocks.promoteAuthProfileInOrder).toHaveBeenCalledWith({
-    agentDir: "/tmp/openclaw/agents/main",
-    provider: "openai",
-    profileId: "openai:user@example.com",
-    createIfMissing: true,
-    createFromOrder: ["openai:old-login"],
-  });
 });
 
 it("defaults OpenAI login to ChatGPT OAuth when API key is also available", async () => {
@@ -830,7 +794,6 @@ it("does not persist credentials returned after app-owned cancellation", async (
     mocks.removeProviderAuthProfilesWithLock,
     mocks.upsertAuthProfileWithLock,
     mocks.persistProviderAuthProfilesAfterLogin,
-    mocks.promoteAuthProfileInOrder,
     mocks.updateConfig,
   );
 });

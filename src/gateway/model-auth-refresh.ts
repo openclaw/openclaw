@@ -1,5 +1,5 @@
 import { listAgentIds, resolveAgentDir } from "../agents/agent-scope.js";
-import { reloadSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { reloadSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { resolveSharedMainAuthLoginTarget } from "../agents/auth-profiles/shared-login-target.js";
 import { prepareModelRuntimeSnapshot } from "../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";

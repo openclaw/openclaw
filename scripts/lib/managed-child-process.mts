@@ -371,7 +371,7 @@ export function terminateManagedChild(
   return termination;
 }
 
-function hasManagedChildExited(child: ManagedProcessGroupChild): boolean {
+export function hasManagedChildExited(child: ManagedProcessGroupChild): boolean {
   // Leader facts only retire PID signaling authority; they never certify the tree.
   if (child.exitCode != null || child.signalCode != null) {
     return true;

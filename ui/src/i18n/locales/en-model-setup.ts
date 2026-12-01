@@ -9,9 +9,7 @@ const enModelSetup = {
         "Find saved accounts or set up a local model for {agent}. This changes only this agent’s model, not the defaults for other agents.",
       useForAgent: "Test & use for this agent",
       connectForAgent: "Add account for this agent",
-      connectProvider: "Add account",
       returnToModels: "Back to Models",
-      otherSoftware: "Other detected software",
     },
     heading: "Set up a model",
     loading: "Loading models…",
@@ -64,10 +62,6 @@ const enModelSetup = {
       intro:
         "Use a local model service or set up a private GGUF model on the computer running OpenClaw.",
       ollamaButton: "Check & set up",
-      ollamaLabel: "Ollama",
-      ollamaHint:
-        "Use Ollama on the computer running OpenClaw to set up a model that supports tools",
-      llamaCppLabel: "llama.cpp",
       providerNotReady:
         "Couldn’t find a usable local model from {provider}. Review the setup result, then try again.",
     },
@@ -147,7 +141,7 @@ const enModelSetup = {
       copyCode: "Copy code",
       copyLink: "Copy link",
       pasteDescription:
-        "Approve access in your browser. It then opens a page that may not load: copy that page’s address and paste it here.",
+        "Approve access in your browser. It then opens a page that may not load. That is expected: copy that page’s address and paste it here.",
       openSignInPage: "Open sign-in page",
       pasteLabel: "Address of the page your browser opened",
       finishSignIn: "Finish sign-in",

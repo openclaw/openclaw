@@ -31,6 +31,7 @@ import {
 import type { SessionCatalogGroupsParams } from "./app-sidebar-session-render-types.ts";
 import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
 import { renderSidebarSessionSectionHeader as SessionSectionHeader } from "./app-sidebar-session-section-header.tsx";
+import { canWriteSidebarGroups } from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { hasProviderBrandIcon } from "./provider-icon-data.ts";
 import { Icon } from "./solid/icon.tsx";
@@ -41,6 +42,8 @@ import {
   SessionRowBadges,
   sessionRunVisibility,
 } from "./solid/session-presentation.tsx";
+// Rendering and applying a cursor page share the catalog's lazy entry. Its data owner stays usable on its own.
+export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
   memoizedSidebarCatalogRows,
   revealSidebarCatalogSelection,
@@ -448,12 +451,7 @@ function renderCatalogGroup(
   params: SessionCatalogGroupsParams,
 ) {
   const newSessionAccess = createMemo(() => params.host.readNewSessionAccess());
-  const groupWriteAccess = createMemo(() =>
-    params.host.readSessionMutationAccess({
-      method: "sessions.groups.put",
-      requiredScope: "operator.write",
-    }),
-  );
+  const canWriteGroups = createMemo(() => canWriteSidebarGroups(params.host));
   const sectionId = createMemo(() => `catalog:${readCatalog().id}`);
   const collapsed = createMemo(() => params.host.collapsedSessionSections.has(sectionId()));
   const rows = createMemo(() => readCatalog().visibleHosts.flatMap((host) => host.sessions));
@@ -481,6 +479,11 @@ function renderCatalogGroup(
       error: errorMessage(),
     }),
   );
+  const sectionDrag = (event: DragEvent) => {
+    if (canWriteGroups()) {
+      params.host.sessionOrganizer.sectionDrag(event, sectionId());
+    }
+  };
   return (
     <div
       class={[
@@ -494,21 +497,9 @@ function renderCatalogGroup(
         },
       ]}
       data-session-section={sectionId()}
-      onDragOver={(event: DragEvent) => {
-        if (groupWriteAccess().allowed) {
-          params.host.sessionOrganizer.sectionDragOver(event, sectionId());
-        }
-      }}
-      onDragLeave={(event: DragEvent) => {
-        if (groupWriteAccess().allowed) {
-          params.host.sessionOrganizer.sectionDragLeave(event, sectionId());
-        }
-      }}
-      onDrop={(event: DragEvent) => {
-        if (groupWriteAccess().allowed) {
-          params.host.sessionOrganizer.sectionDrop(event, sectionId());
-        }
-      }}
+      onDragOver={sectionDrag}
+      onDragLeave={(event) => params.host.sessionOrganizer.sectionDragLeave(event, sectionId())}
+      onDrop={sectionDrag}
     >
       <SessionSectionHeader
         sectionId={sectionId()}
@@ -532,7 +523,7 @@ function renderCatalogGroup(
               }
             : undefined
         }
-        draggable={groupWriteAccess().allowed}
+        draggable={canWriteGroups()}
         onStartDrag={(id) => params.host.sessionOrganizer.startSidebarSectionDrag(id)}
         onFinishDrag={() => params.host.sessionOrganizer.finishSidebarSectionDrag()}
         onContextMenu={(event) => {

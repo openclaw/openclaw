@@ -465,7 +465,6 @@ async function migrateWithExclusiveStateOwnership(params: {
   stateRoot: Root;
   stateDir: string;
   env: NodeJS.ProcessEnv;
-  allowRetainedConflict?: boolean;
 }): Promise<MigrationMessages> {
   const sourcePath = params.detected.sourcePath;
   const source = new LegacyMigrationSourceClaim<LegacySourceSnapshot>({
@@ -563,8 +562,9 @@ async function migrateWithExclusiveStateOwnership(params: {
       warnings: [
         `${result.message}${restoreError ? ` Claim restore failed: ${restoreError}` : ""}`,
       ],
-      // Startup can serve canonical policy once the conflicting source is safely retained.
-      ...(params.allowRetainedConflict && !restoreError && result.decision === "canonical-preserved"
+      // Canonical SQLite policy stays in force and the source is retained, so
+      // this conflict cannot block startup or later independent repairs.
+      ...(!restoreError && result.decision === "canonical-preserved"
         ? { warningDisposition: "recoverable" as const }
         : {}),
     };
@@ -607,7 +607,6 @@ async function migrateWithExclusiveStateOwnership(params: {
 /** Import or retire the old file under exclusive state ownership. */
 export async function migrateLegacyExecApprovals(params: {
   detected?: LegacyExecApprovalsDetection;
-  allowRetainedConflict?: boolean;
   stateDir: string;
   env?: NodeJS.ProcessEnv;
 }): Promise<MigrationMessages> {

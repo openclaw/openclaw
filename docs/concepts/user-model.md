@@ -354,6 +354,19 @@ All three Gateway methods require `operator.admin`:
 | `users.listChannelIdentities` | `profileId`             | `links` for that profile                  |
 | `users.unlinkChannelIdentity` | `profileId`, `identity` | `removed`                                 |
 
+Administrators can also create these links without calling the methods directly:
+
+- Approving a DM access request in **Settings → Channels → DM access requests**
+  with **Link to person** set to **This is me** or another person. The sender
+  proved control of the account by sending the DM. See
+  [Approve from the Control UI](/channels/pairing#approve-from-the-control-ui).
+- Choosing **Set up my operator account** during Control UI channel setup while
+  signed in with an administrator profile, then confirming the link to that
+  profile. See
+  [Set up an owner without DM pairing](/channels/pairing#set-up-an-owner-without-dm-pairing).
+
+DM allowlists never create links.
+
 For example, the `identity` object for a Discord user is:
 
 ```json
@@ -365,6 +378,8 @@ For example, the `identity` object for a Discord user is:
 ```
 
 Use the exact configured account ID and immutable sender ID. An identical sender ID on another account is a different binding. Repeating the same link is safe. A link already owned by another profile must first be explicitly unlinked from that profile. Unlinking also checks the expected profile, so a stale request cannot remove someone else's binding. The shared **Owner** profile is not a person and cannot receive these links.
+
+A linked person can opt in to receive Control UI notifications as direct messages on that account. Each account stays off until they turn it on under **Settings → Notifications → Chat apps**, and every message rechecks the link, the person's current role, and their session access first. See [chat app notifications](/web/notifications#receive-notifications-in-chat-apps).
 
 Links follow explicit profile merges and the surviving profile's current role. Linking does not rename or merge people, rewrite transcript attribution, assign session ownership, or change session visibility. Permission resolution separately checks the trusted incoming sender and the linked person's current authority.
 
@@ -488,6 +503,8 @@ The requesting turn retains its original permission ceiling and current-access c
 The composer shows either unpublished branch changes or PR rows. New changes replace earlier PR history, including changes made after merging on the same branch. The account arrow appears only while publication is idle and the account selection is unlocked. Publication recovery stays inside an unpublished branch row. When PR rows are visible, recovery appears separately because a session publication attempt does not necessarily belong to any listed PR. Failed attempts use a collapsed **Publication attempt failed** disclosure; expand it to inspect the original account, error, and recovery actions. When OpenClaw verifies that a failed shared attempt’s accepted changes are already published in the matching PR, it stops offering that obsolete failure as recovery—even after reloading or starting later work. The historical receipt remains unchanged and can still be read explicitly. Unpublished or unverified changes retain their failure; refreshing a receipt never retries publication. Pending status and confirmation details remain expanded. Successful publication shows a compact PR link until GitHub metadata supplies the normal PR row; it does not add a separate publication card.
 
 If the Gateway rejects the selected account before accepting the first publication request, choose **Refresh publication**, review the current account, then explicitly publish again. An unknown outcome keeps the original account and request locked. For shared publication, **Refresh publication** looks up the receipt using the original invocation key; finding no receipt does not prove that the request never ran. **Retry publication** replays that same request without duplicating its effects. It does not switch accounts or start a new publication.
+
+When Git rejects a push and OpenClaw verifies that the remote branch stayed unchanged, the receipt explains recognized reasons, such as a missing release note or a protected branch. If a remote hook rejects a push for an unknown reason, the receipt directs you to the repository’s push requirements. OpenClaw does not copy Git output or hook messages into these receipts.
 
 Publication state survives navigation between chats, including when an inactive chat pane is unloaded. Split panes showing the same chat share its publication progress and retry. The page retains up to 32 publication attempts within the current authenticated Gateway connection. At capacity, existing retries remain available. Dismiss a completed PR row, or select **Choose a new publication** after a failed attempt, before starting another. Read-only operators can dismiss an observed completed result without publishing or confirming anything.
 

@@ -5,10 +5,13 @@ import {
   unwrapToolCallForDisplay,
   unwrapToolResultTextForDisplay,
 } from "../../../../../src/agents/tool-display-call.js";
+import { resolveWebSearchDetail } from "../../../../../src/agents/tool-display-common.js";
+import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
 import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-truncate.js";
 import type { IconName } from "../../../components/icon-data.ts";
 import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat-tool-operations.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
+import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerChatToolOperationsEnglish);
@@ -17,7 +20,6 @@ const catalog: Readonly<Record<string, object>> =
   registerChatToolOperationsEnglish.catalog.chat.toolCards.operationLabels;
 
 const operationIcons = new Map<string, IconName>([
-  ["automations", "calendarClock"],
   ["openclaw", "settings"],
   ["structured_output", "braces"],
   ["dispatch_action", "zap"],
@@ -171,8 +173,10 @@ const operationIcons = new Map<string, IconName>([
   ["qa_restart_unsafe_probe", "bug"],
   ["decision_evaluate", "scale"],
   ["sessions_create", "messageSquarePlus"],
-  ["sessions_history", "messageSquare"],
-  ["conversations_turn", "messageSquare"],
+  ["sessions_list", "messageCircle"],
+  ["sessions_history", "messageCircle"],
+  ["conversations_list", "messageCircle"],
+  ["conversations_turn", "messageCircle"],
   ["github_identity_status", "github"],
   ["session_project", "folder"],
   ["sessions_yield", "clock"],
@@ -191,6 +195,18 @@ const operationIcons = new Map<string, IconName>([
 
 export function catalogToolIcon(name: string): IconName | undefined {
   return operationIcons.get(name.trim().toLowerCase());
+}
+
+/** A prepared history row may keep the tool's identity but no recorded action. */
+export function preparedAutomationLabel(
+  name: string | undefined,
+  title: string,
+): string | undefined {
+  const normalizedTitle = title.trim().toLowerCase();
+  return name?.trim().toLowerCase() === AUTOMATIONS_TOOL_NAME &&
+    (!normalizedTitle || normalizedTitle === AUTOMATIONS_TOOL_NAME)
+    ? t("chat.toolCards.operationLabels.automations.default.action")
+    : undefined;
 }
 
 function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
@@ -263,6 +279,32 @@ function completedMediaGenerationPhase(card: ToolCard, kind: string) {
     : "action";
 }
 
+function completedCrabboxPhase(card: ToolCard, operation: "create" | "stop") {
+  const details = asNullableRecord(card.details);
+  const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+  if (operation === "create" && typeof receipt?.reused === "boolean") {
+    return receipt.reused ? "reused" : "done";
+  }
+  if (operation === "stop" && receipt?.stopped === true && asNullableRecord(receipt.environment)) {
+    return "done";
+  }
+  // History can omit structured details but retain the tool's result sentence.
+  const output = unwrapToolResultTextForDisplay(card.outputText ?? "");
+  if (operation === "create") {
+    if (/^Reusing Crabbox \S+\.(?:\r?\n|$)/u.test(output)) {
+      return "reused";
+    }
+    return /^Created Crabbox \S+\.(?:\r?\n|$)/u.test(output) ? "done" : "action";
+  }
+  if (/^Crabbox \S+ is detached from this conversation\.(?:\r?\n|$)/u.test(output)) {
+    return "done";
+  }
+  return receipt?.stopped === true ||
+    output.trim() === "No Crabbox is attached to this conversation. Nothing to stop."
+    ? "nothingToStop"
+    : "action";
+}
+
 // These labels describe the publication, not merely a successful tool call.
 const knowledgePublicationTools = new Set([
   "knowledge_annotate",
@@ -312,10 +354,14 @@ export function catalogToolOperation(
   card: ToolCard,
   outcome: ToolCardOutcome,
   addressed?: { name?: string },
-): { label: string; showOutcome?: true } | undefined {
+): { label: string; hasTarget?: boolean; showOutcome?: true } | undefined {
   const call = unwrapToolCallForDisplay(card);
   const name = call.name.trim().toLowerCase();
-  const args = asNullableRecord(call.args);
+  const args = asNullableRecord(
+    name === AUTOMATIONS_TOOL_NAME && typeof call.args === "string"
+      ? safeParseJsonRecord(call.args)
+      : call.args,
+  );
   const mediaGenerator =
     name === "image_generate" || name === "music_generate" || name === "video_generate";
   if (name === "toolsearch" || name === "tool_search") {
@@ -341,6 +387,18 @@ export function catalogToolOperation(
       label: t(
         `chat.toolCards.${outcome === "running" ? "listingChats" : outcome === "succeeded" ? "listedChats" : "listChats"}`,
       ),
+    };
+  }
+  const model = name === "session_status" ? normalizeOptionalString(args?.model) : undefined;
+  if (model) {
+    // This overload can set an override. A status label would imply a read-only call.
+    return {
+      label: t("chat.toolCards.namedOperation", {
+        action: resolveToolDisplayIdentity(call.name).label,
+        name: model,
+      }),
+      hasTarget: true,
+      showOutcome: true,
     };
   }
   // A completed tool call is not a delivery receipt. A turn can also finish without a reply.
@@ -410,6 +468,13 @@ export function catalogToolOperation(
             ? action?.trim().toLowerCase() || "generate"
             : action?.replaceAll(".", "_");
   let operation = key && Object.hasOwn(labels, key) ? key : "default";
+  if (name === "browser" && operation === "navigate" && outcome === "succeeded") {
+    const details = asNullableRecord(card.details);
+    const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+    if (receipt?.browserDownload === true || asNullableRecord(receipt?.download)) {
+      operation = "download";
+    }
+  }
   if (name === "knowledge_attach" && args?.final === true) {
     operation = "final";
   } else if (
@@ -424,14 +489,19 @@ export function catalogToolOperation(
     return undefined;
   }
   let qualifier: ReturnType<typeof knowledgePublicationQualifier>;
-  let phase =
-    outcome === "running"
+  const preview = args?.dryRun === true && operation !== "preview";
+  let phase = preview
+    ? "action"
+    : outcome === "running"
       ? "running"
-      : outcome === "succeeded" && !(name === "message" && args?.dryRun === true)
+      : outcome === "succeeded"
         ? "done"
         : "action";
   if (mediaGenerator && operation === "generate" && phase === "done") {
     phase = completedMediaGenerationPhase(card, name.slice(0, -"_generate".length));
+  }
+  if (name === "crabbox" && phase === "done" && (operation === "create" || operation === "stop")) {
+    phase = completedCrabboxPhase(card, operation);
   }
   if (name === "message" && operation === "reply" && phase === "done") {
     const receipt = readMessageReceipt(card);
@@ -498,8 +568,12 @@ export function catalogToolOperation(
     }
   }
   // Searches and page reads stay distinguishable by what they looked for.
+  const queryBatch =
+    name === "web_search" && Array.isArray(args?.queries) && args.queries.length > 1;
   const input =
-    (name === "web_search" || name === "memory_search") && typeof args?.query === "string"
+    !queryBatch &&
+    (name === "web_search" || name === "memory_search") &&
+    typeof args?.query === "string"
       ? args.query
       : name === "wiki_get" && typeof args?.lookup === "string"
         ? args.lookup
@@ -508,19 +582,24 @@ export function catalogToolOperation(
     ? truncateUtf16WithEllipsis(input.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim(), 120) ||
       undefined
     : undefined;
-  const label = t(
+  const actionLabel = t(
     `chat.toolCards.operationLabels.${name}.${operation}.${phase}${query ? "WithQuery" : ""}`,
     query ? { query } : undefined,
   );
-  const target =
-    name === "nodes" && operation === "describe"
+  const label = preview
+    ? t("chat.toolCards.operationPreview", { action: actionLabel })
+    : actionLabel;
+  const target = queryBatch
+    ? resolveWebSearchDetail(args)
+    : name === "nodes" && operation === "describe"
       ? describedNodeName(args?.node, card.details)
       : addressed?.name;
   const named = target
     ? t("chat.toolCards.namedOperation", { action: label, name: target })
     : label;
+  const hasTarget = Boolean(query || target);
   // A publication receipt qualifies a completed call; the row's outcome slot covers the rest.
   return qualifier
-    ? { label: t(`chat.toolCards.${qualifier}`, { action: named }) }
-    : { label: named, showOutcome: true };
+    ? { label: t(`chat.toolCards.${qualifier}`, { action: named }), hasTarget }
+    : { label: named, hasTarget, showOutcome: true };
 }
