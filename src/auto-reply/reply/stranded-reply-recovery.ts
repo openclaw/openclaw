@@ -5,6 +5,10 @@ import {
 } from "../../agents/reply-completion.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import {
+  markReplyOperationUserReplyAccepted,
+  readReplyOperationAcceptedUserReply,
+} from "../../sessions/session-controller.storage.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, isReplyPayloadTerminalContent } from "../reply-payload.js";
@@ -57,6 +61,8 @@ export function resolveStrandedReplyRecovery(params: {
       payload: createMissingReplyNotice(),
     };
   }
+  const acceptedUserReply = readReplyOperationAcceptedUserReply(params.replyOperation);
+  const onOperationAdmitted = params.base.run.onOperationAdmitted;
   return {
     kind: "retry",
     run: {
@@ -83,6 +89,15 @@ export function resolveStrandedReplyRecovery(params: {
           params.base.run.skillLibraryAuthoring,
           "Skill authoring is unavailable while retrying an undelivered reply. Send a fresh message requesting the change.",
         ),
+        // The retry runs in a new operation; it still owes the person who joined this one.
+        ...(acceptedUserReply
+          ? {
+              onOperationAdmitted: (operation: ReplyOperation) => {
+                onOperationAdmitted?.(operation);
+                markReplyOperationUserReplyAccepted(operation, acceptedUserReply);
+              },
+            }
+          : {}),
       },
     },
   };
