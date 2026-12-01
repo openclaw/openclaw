@@ -650,15 +650,12 @@ extension OnboardingAISetupModel {
             guard self.isCurrentAttempt(context) else { return }
             self.applySetupOptions(result, lease: lease, prepareAvailable: prepareAvailable)
             self.recommendedInstalls = result.recommendedInstalls ?? []
-            let providerAuthReconciliationPending = self.providerAuthReconciliationPending
+            let pendingAuth = self.providerAuthReconciliationPending
             self.providerAuthReconciliationPending = nil
-            if Self.canAcceptProviderAuthReconciliation(
-                pending: providerAuthReconciliationPending,
-                state: result.persistedActivationState)
-            {
+            if Self.canAcceptProviderAuthReconciliation(pending: pendingAuth, state: result.persistedActivationState) {
                 finishConnected(
                     kind: "provider-auth",
-                    handoff: Self.activationHandoff(modelTarget: providerAuthReconciliationPending?.modelTarget))
+                    handoff: Self.activationHandoff(modelTarget: pendingAuth?.modelTarget))
                 return
             }
             self.candidates = result.candidates
