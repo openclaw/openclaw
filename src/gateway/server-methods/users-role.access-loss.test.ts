@@ -26,6 +26,8 @@ const cfg: OpenClawConfig = {
           invitedTools: ["read", "exec"],
         }),
         reader: role({ others: "view" }, ["operator.read"]),
+        viewerSend: role({ others: "view", maxInvitedAccess: "send" }),
+        viewerRead: role({ others: "view", maxInvitedAccess: "read" }),
       },
     },
   },
@@ -52,8 +54,15 @@ it.each([
   ["viewer", "viewer", false],
   ["viewer", "none", true],
   ["invitedSend", "invitedRead", true],
+  // Outside two invited roles, gaining or losing a ceiling changes what membership grants.
   ["invitedSend", "viewer", true],
   ["viewer", "reader", true],
+  ["invitedSend", "viewerSend", false],
+  ["viewerSend", "writer", false],
+  ["viewerSend", "viewer", true],
+  ["viewerSend", "invitedSend", true],
+  ["viewerSend", "viewerRead", true],
+  ["viewer", "viewerSend", true],
 ])("%s -> %s loses access: %s", (previousRole, newRole, expected) => {
   expect(loses(previousRole, newRole)).toBe(expected);
 });

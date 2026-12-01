@@ -178,8 +178,7 @@ export function projectSessionMemberPermissions(params: {
       profile.githubLogin ?? null,
       operatorRoleSubject(profile),
     );
-    const ceiling =
-      policy?.sessions.others === "invited" ? policy.sessions.maxInvitedAccess : undefined;
+    const ceiling = policy?.sessions.maxInvitedAccess;
     if (ceiling) {
       const levels = ["read", "suggest", "send"] as const;
       const member = params.members.find((value) => value.identityId === profile.profileId);
