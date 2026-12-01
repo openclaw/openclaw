@@ -1,0 +1,2 @@
+# Talk redesign: all supported modes, active/inactive layout, retained values and save/reload, catalog states, inactive streaming-provider choices, multiline realtime instructions, and the transcription-provider text fallback when the catalog fails. Browser chimes are excluded.
+527

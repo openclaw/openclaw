@@ -46,24 +46,14 @@ export function resolveDiscordMessageMentionDocuments(message: Message): string[
   return componentDocuments;
 }
 
-export function resolveDiscordMessageBatch(last: Message, preceding: readonly Message[]): Message {
-  if (preceding.length === 0) {
-    return last;
-  }
-  const content = [...preceding, last]
-    .map((message) => resolveDiscordMessageText(message, { includeForwarded: false }))
+export function resolveDiscordMessageBatchText(
+  messages: readonly Message[],
+  options: { includeForwarded: boolean },
+): string {
+  return messages
+    .map((message) => resolveDiscordMessageText(message, options))
     .filter(Boolean)
     .join("\n");
-  return Object.create(Object.getPrototypeOf(last), {
-    ...Object.getOwnPropertyDescriptors(last),
-    content: { value: content, enumerable: true, configurable: true },
-    attachments: { value: [], enumerable: true, configurable: true },
-    rawData: {
-      value: { ...last.rawData },
-      enumerable: true,
-      configurable: true,
-    },
-  }) as Message; // SAFETY: The prototype and own fields retain the Message contract.
 }
 
 /** Adds native media text only for history surfaces that cannot carry structured facts. */
@@ -71,7 +61,10 @@ export function resolveDiscordMessageHistoryText(
   message: Message,
   options?: { includeForwarded?: boolean },
 ): string {
-  const text = resolveDiscordMessageText(message, options);
+  return formatDiscordMessageHistoryText(message, resolveDiscordMessageText(message, options));
+}
+
+export function formatDiscordMessageHistoryText(message: Message, text: string): string {
   const mediaText = formatDiscordMediaText({
     attachments: message.attachments,
     stickers: resolveDiscordMessageStickers(message),

@@ -4,7 +4,7 @@ import "./system-agent-transcript.mocks.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
@@ -90,11 +90,7 @@ describe("Full Access delegated chat", () => {
     manager: ExecApprovalManager<SystemAgentApprovalRequestPayload>;
     databasePath: string;
   }> = [];
-  let pluginMetadataSnapshot: SystemAgentPluginMetadataTestSnapshot | undefined;
-
-  beforeAll(() => {
-    pluginMetadataSnapshot = createSystemAgentPluginMetadataTestSnapshot(verifiedConfig);
-  });
+  let preparedInventory: SystemAgentPluginMetadataTestSnapshot | undefined;
 
   afterEach(async () => {
     for (const { manager, databasePath } of approvalManagers.splice(0)) {
@@ -120,7 +116,10 @@ describe("Full Access delegated chat", () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
     fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(verifiedConfig));
 
-    const fixture = await pluginMetadataSnapshot!.run(() =>
+    // Discover plugins once, under fixture state rather than the shared worker home.
+    const metadata = (preparedInventory ??=
+      createSystemAgentPluginMetadataTestSnapshot(verifiedConfig));
+    const fixture = await metadata.run(() =>
       createSystemAgentVerifiedInferenceTestFixture(verifiedConfig),
     );
     setupInferenceMocks.resolvePersistentApplyInference.mockResolvedValue(
@@ -214,7 +213,7 @@ describe("Full Access delegated chat", () => {
     const invokeChat = async (message: string) => {
       const respond = vi.fn<(ok: boolean, payload?: unknown, error?: unknown) => void>();
       const handler = expectDefined(systemAgentHandlers["openclaw.chat"], "chat handler");
-      await pluginMetadataSnapshot!.run(() =>
+      await metadata.run(() =>
         handler({
           params: { sessionId: "delegate-full", message, delegation },
           respond,

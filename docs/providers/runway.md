@@ -39,13 +39,13 @@ OpenClaw ships a bundled `runway` provider for hosted video generation, enabled 
 
 ## Supported modes and models
 
-The provider exposes seven Runway models split across three modes. The same model id can serve more than one mode (for example `gen4.5` works for both text-to-video and image-to-video).
+The provider exposes six Runway models split across three modes. The same model id can serve more than one mode (for example `gen4.5` works for both text-to-video and image-to-video).
 
-| Mode           | Models                                                                 | Reference input         |
-| -------------- | ---------------------------------------------------------------------- | ----------------------- |
-| Text-to-video  | `gen4.5` (default), `veo3.1`, `veo3.1_fast`, `veo3`                    | None                    |
-| Image-to-video | `gen4.5`, `gen4_turbo`, `gen3a_turbo`, `veo3.1`, `veo3.1_fast`, `veo3` | 1 local or remote image |
-| Video-to-video | `gen4_aleph`                                                           | 1 local or remote video |
+| Mode           | Models                                                  | Reference input         |
+| -------------- | ------------------------------------------------------- | ----------------------- |
+| Text-to-video  | `gen4.5` (default), `veo3.1`, `veo3.1_fast`, `veo3`     | None                    |
+| Image-to-video | `gen4.5`, `gen4_turbo`, `veo3.1`, `veo3.1_fast`, `veo3` | 1 local or remote image |
+| Video-to-video | `aleph2`                                                | 1 local or remote video |
 
 Local image and video references are supported via data URIs.
 
@@ -57,18 +57,19 @@ OpenClaw also recognizes the legacy `veo3` setting, which defaults to 8 seconds
 and accepts only 8. For new requests, use a model in
 [Runway's current catalog](https://docs.dev.runwayml.com/guides/models/).
 
-| Aspect ratios         | Allowed values                              |
-| --------------------- | ------------------------------------------- |
-| Text-to-video         | `16:9`, `9:16`                              |
-| Image and video edits | `1:1`, `16:9`, `9:16`, `3:4`, `4:3`, `21:9` |
+| Aspect ratios                        | Allowed values                                            |
+| ------------------------------------ | --------------------------------------------------------- |
+| Text-to-video and Veo image-to-video | `16:9`, `9:16`                                            |
+| Other image-to-video                 | `1:1`, `16:9`, `9:16`, `3:4`, `4:3`, `21:9`               |
+| Aleph video edits                    | `1:1`, `16:9`, `9:16`, `3:4`, `4:3`, `21:9`, `3:2`, `2:3` |
 
-<Warning>
-  Video-to-video currently requires `runway/gen4_aleph`. Other Runway model ids reject video reference inputs.
-</Warning>
+For a square image-to-video output, use `runway/gen4.5` or `runway/gen4_turbo`.
+With Veo, `video_generate` normalizes a square hint to a supported ratio instead.
+See [Runway's request schema](https://docs.dev.runwayml.com/openapi.json) and the
+[legacy Veo 3 schema](https://github.com/runwayml/sdk-python/blob/3ae44e965e8a82d5044deb89e9747b392e47bbe2/src/runwayml/types/image_to_video_create_params.py#L412-L425)
+(checked November 29, 2026).
 
-<Note>
-  Picking a Runway model id from the wrong column produces an explicit error before the API request leaves OpenClaw. The provider validates `model` against the mode's allowlist (`TEXT_ONLY_MODELS`, `IMAGE_MODELS`, `VIDEO_MODELS`) in `extensions/runway/index.ts`.
-</Note>
+Runway [retired `gen4_aleph` and `gen3a_turbo`](https://docs.dev.runwayml.com/changelog/#gen-3-alpha-turbo-and-gen-4-aleph-sunset) on July 30, 2026. Select `runway/aleph2` for video edits or `runway/gen4.5` or `runway/gen4_turbo` for image animation. For Aleph edits, omit the aspect ratio to keep the input framing or set one of the target ratios above ([request schema](https://docs.dev.runwayml.com/openapi.json), checked November 30, 2026).
 
 ## Configuration
 

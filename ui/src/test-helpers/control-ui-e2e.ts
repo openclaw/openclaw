@@ -1826,6 +1826,14 @@ function installControlUiMockGateway(
         return groupsPayload();
       case "sessions.groups.defaults":
         return groupDefaultsPayload();
+      case "sessions.groups.create": {
+        groupsState.names = normalizedGroupNames([
+          ...groupsState.names,
+          isRecord(params) ? params.name : undefined,
+        ]);
+        persistGroupsState();
+        return { ok: true, ...groupsPayload() };
+      }
       case "sessions.groups.put": {
         groupsState.names = normalizedGroupNames(isRecord(params) ? params.names : undefined);
         if (isRecord(params) && Array.isArray(params.sectionOrder)) {

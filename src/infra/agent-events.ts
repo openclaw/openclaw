@@ -46,6 +46,7 @@ export type {
 const AGENT_EVENT_ROUTING_FIELDS = [
   ["controlUiVisible", "isControlUiVisible"],
   ["projectSessionLifecycle", "projectSessionLifecycle"],
+  ["preserveSessionActivity", "preserveSessionActivity"],
   ["projectSessionMessages", "projectSessionMessages"],
   ["mainSessionRestartRecovery", "mainSessionRestartRecovery"],
   ["verboseLevel", "verboseLevel"],

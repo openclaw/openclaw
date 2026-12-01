@@ -13,10 +13,7 @@ import {
   assertTelegramProviderThread,
   resolveTelegramProviderObservedThreadId,
 } from "./provider-thread-proof.js";
-import {
-  buildTelegramThreadReplyParams,
-  resolveTelegramSendThreadSpec,
-} from "./reply-parameters.js";
+import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
 import {
   createRequestWithChatNotFound,
   createTelegramNonIdempotentRequestWithDiag,
@@ -34,6 +31,7 @@ import type {
 } from "./send-message-types.js";
 import { recordSentMessage } from "./sent-message-cache.js";
 import { parseTelegramTarget, resolveTelegramTargetChatType } from "./targets.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
 type PreparedTelegramOutbound = {
   chatId: string;
@@ -164,6 +162,8 @@ export async function prepareTelegramOutbound(params: {
     directMessagesTopicId?: number;
     replyToMessageId?: number;
     replyQuoteText?: string;
+    replyQuotePosition?: number;
+    replyQuoteEntities?: unknown[];
     useReplyIdAsQuoteSource?: boolean;
   };
   useApiErrorLogging?: boolean;
@@ -188,10 +188,8 @@ export async function prepareTelegramOutbound(params: {
     gatewayClientScopes: params.opts.gatewayClientScopes,
   });
   const threadParams = buildTelegramThreadReplyParams({
+    ...params.thread,
     thread: threadSpec,
-    replyToMessageId: params.thread?.replyToMessageId,
-    replyQuoteText: params.thread?.replyQuoteText,
-    useReplyIdAsQuoteSource: params.thread?.useReplyIdAsQuoteSource,
   });
   const requestWithDiag = createTelegramNonIdempotentRequestWithDiag({
     cfg,

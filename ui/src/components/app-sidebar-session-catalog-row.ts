@@ -1,10 +1,10 @@
 import type { SessionCatalogSession } from "../../../packages/gateway-protocol/src/index.ts";
 import type { CatalogSessionKey } from "../lib/sessions/catalog-key.ts";
+import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import {
   groupCatalogSessionsByPerson,
   groupCatalogSessionsByProject,
-  type CatalogProjectGrouping,
-} from "../lib/sessions/catalog-project-grouping.ts";
+} from "../lib/sessions/catalog-session-groups.ts";
 import { projectSidebarSessionReference } from "./app-sidebar-agent-session-rows.ts";
 import type {
   CatalogBackingSessionDisplay,
