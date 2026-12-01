@@ -88,14 +88,15 @@ export function createShellCallAdmission(
     const channel = normalizeMessageChannel(source?.originatingChannel);
     const event = source?.run.internalEventExecution;
     const provenance = source?.run.inputProvenance;
-    // A delivering restart continuation answers the interrupted request on its admitted
-    // route, so its own shell calls keep that route and anchor for a later restart.
+    // A delivering restart continuation admitted on the interrupted requester's saved route
+    // answers that request, so its own shell calls keep the route and anchor for a later restart.
     const restart =
       claim.sources.length === 1 &&
-      event !== undefined &&
-      event.deliver !== false &&
+      event?.deliver !== false &&
       provenance?.kind === "internal_system" &&
-      provenance.sourceTool === "restart";
+      provenance.sourceTool === "restart"
+        ? event?.restartRequester
+        : undefined;
     if (
       !source?.originatingTo ||
       (!restart && (event || provenance?.kind === "internal_system")) ||
@@ -136,7 +137,7 @@ export function createShellCallAdmission(
       accountId: source.originatingAccountId,
       threadId: source.originatingThreadId,
       // The synthetic restart event has no message of its own to answer.
-      replyToId: restart ? event.restartReplyToId : resolveFollowupReplyAnchor(source),
+      replyToId: restart ? restart.replyToId : resolveFollowupReplyAnchor(source),
       operatorSource: captureQueuedOperatorRecoverySource(
         readRunOperatorAuthority({ admittedRunContext }),
       ),

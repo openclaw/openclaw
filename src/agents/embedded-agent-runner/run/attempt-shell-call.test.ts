@@ -23,7 +23,7 @@ afterEach(() => controllerTesting.resetSessionControllerForTest());
 const route = { originatingChannel: "telegram", originatingTo: "123" };
 const userTurn = { ...route, originatingReplyToId: "10", run: {} };
 const restartTurn = (
-  execution: { deliver?: false; restartReplyToId?: string } | undefined,
+  execution: { deliver?: false; restartRequester?: { replyToId?: string } } | undefined,
   sourceTool = "restart",
 ) => ({
   ...route,
@@ -75,16 +75,23 @@ it.each([
     notice: { channel: "telegram", to: "123", replyToId: "10" },
   },
   {
-    name: "a delivering restart continuation",
-    sources: [restartTurn({ restartReplyToId: "10" })],
+    name: "a delivering restart continuation on the requester's saved route",
+    sources: [restartTurn({ restartRequester: { replyToId: "10" } })],
     notice: { channel: "telegram", to: "123", replyToId: "10" },
   },
-  { name: "a silent restart continuation", sources: [restartTurn({ deliver: false })] },
+  { name: "a restart continuation on the session's latest route", sources: [restartTurn({})] },
+  {
+    name: "a silent restart continuation",
+    sources: [restartTurn({ deliver: false, restartRequester: {} })],
+  },
   { name: "restart provenance without a host event", sources: [restartTurn(undefined)] },
-  { name: "a restart continuation collected with input", sources: [restartTurn({}), userTurn] },
+  {
+    name: "a restart continuation collected with input",
+    sources: [restartTurn({ restartRequester: {} }), userTurn],
+  },
   ...["exec", "cron", "heartbeat", "tool_handoff"].map((sourceTool) => ({
     name: `the ${sourceTool} event`,
-    sources: [restartTurn({}, sourceTool)],
+    sources: [restartTurn({ restartRequester: {} }, sourceTool)],
   })),
 ])("saves the reply route only for its own requester: $name", ({ sources, notice }) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
