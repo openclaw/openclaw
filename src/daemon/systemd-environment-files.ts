@@ -6,6 +6,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir } from "./paths.js";
+import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
 import type {
   GatewayServiceCommandSnapshot,
   GatewayServiceEnv,
@@ -15,7 +16,7 @@ import type {
 export type SystemdEnvironmentFileSpec = [pathname: string, optional: boolean];
 export type SystemdEnvironmentFilesParams = {
   environmentFileSpecs: SystemdEnvironmentFileSpec[];
-  managerVersion?: number;
+  managerVersion?: number | (() => Promise<number>);
   failOnUnavailable?: boolean;
   onUnavailable?: () => void;
 };
@@ -103,7 +104,35 @@ export function serializeSystemdEnvironmentFile(environment: Record<string, stri
     .join("\n");
 }
 
-export async function readSystemdEnvironmentFile(pathname: string, managerVersion?: number) {
+class UnknownSystemdCommentSyntax extends Error {
+  constructor() {
+    super(
+      "Cannot interpret a continued EnvironmentFile comment without the selected systemd manager's version.",
+    );
+  }
+}
+
+export function createSystemdManagerVersionReader(read: () => Promise<unknown>) {
+  let version: Promise<number> | undefined;
+  return () =>
+    (version ??= read()
+      .catch((error: unknown) => {
+        assertServiceInspectionFallbackAllowed(error);
+        return undefined;
+      })
+      .then((release) => {
+        const major = typeof release === "string" ? Number.parseInt(release, 10) : Number.NaN;
+        if (!Number.isFinite(major)) {
+          throw new UnknownSystemdCommentSyntax();
+        }
+        return major;
+      }));
+}
+
+export async function readSystemdEnvironmentFile(
+  pathname: string,
+  managerVersion?: SystemdEnvironmentFilesParams["managerVersion"],
+) {
   const environment: Record<string, string> = {};
   const literalShellReferenceKeys = new Set<string>();
   const content = await fs.readFile(pathname, "utf8");
@@ -115,8 +144,29 @@ export async function readSystemdEnvironmentFile(pathname: string, managerVersio
       // characters in pairs so a literal backslash or the LF of CRLF still ends the line.
       let pos = header.lastIndex;
       while (pos < content.length && content[pos] !== "\n" && content[pos] !== "\r") {
-        pos +=
-          managerVersion !== undefined && managerVersion < 254 && content[pos] === "\\" ? 2 : 1;
+        if (content[pos++] !== "\\") {
+          continue;
+        }
+        const escaped = content[pos];
+        if (escaped === "\n" || escaped === "\r") {
+          if (
+            pos + 1 === content.length ||
+            content[pos + 1] === "\n" ||
+            content[pos + 1] === "\r"
+          ) {
+            break;
+          }
+          if (managerVersion === undefined) {
+            throw new UnknownSystemdCommentSyntax();
+          }
+          if (typeof managerVersion !== "number") {
+            managerVersion = await managerVersion();
+          }
+          if (managerVersion >= 254) {
+            break;
+          }
+        }
+        pos++;
       }
       header.lastIndex = pos;
       continue;
@@ -215,10 +265,11 @@ export async function resolveSystemdEnvironmentFiles(
 ): Promise<Record<string, string>> {
   const resolved: Record<string, string> = {};
   const failIfUnavailable = (error: unknown, optional: boolean) => {
+    assertServiceInspectionFallbackAllowed(error);
     if (!optional || !hasErrnoCode(error, "ENOENT")) {
       params.onUnavailable?.();
     }
-    if (params.failOnUnavailable && !optional) {
+    if (params.failOnUnavailable && (!optional || error instanceof UnknownSystemdCommentSyntax)) {
       throw error;
     }
   };

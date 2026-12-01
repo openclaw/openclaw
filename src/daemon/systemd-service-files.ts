@@ -12,6 +12,7 @@ import { normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { withServiceInspectionBudget } from "./service-inspection-budget.js";
 import {
+  assertServiceInspectionFallbackAllowed,
   ServiceDefinitionInspectionError,
   ServiceStartRefusalError,
   ServiceOwnershipRefusalError,
@@ -31,6 +32,7 @@ import { createSystemdCommandQuery } from "./systemd-command-query.js";
 import { readSystemdDropInOverrides } from "./systemd-drop-in-overrides.js";
 import {
   buildSystemdCommandSnapshot,
+  createSystemdManagerVersionReader,
   expandSystemdSpecifier,
   parseSystemdEnvironmentFileSpec,
   type SystemdEnvironmentFileSpec,
@@ -90,7 +92,11 @@ const UNKNOWN_SYSTEMD_OVERRIDES = {
 
 async function readSystemdManagerCommand(
   env: GatewayServiceEnv,
-  localDefinition: GatewayServiceCommandSnapshot | null,
+  readLocalDefinition:
+    | ((
+        managerVersion?: () => Promise<number>,
+      ) => GatewayServiceCommandSnapshot | Promise<GatewayServiceCommandSnapshot>)
+    | null,
   managedUnsetEnvironment: string[],
   opts?: GatewayServiceReadOptions,
   locationOnly = false,
@@ -125,7 +131,7 @@ async function readSystemdManagerCommand(
       if (refusal) {
         throw new ServiceStartRefusalError(refusal);
       }
-      if (fileState !== null || localDefinition) {
+      if (fileState !== null || readLocalDefinition) {
         throw unavailable();
       }
       return null;
@@ -313,9 +319,24 @@ async function readSystemdManagerCommand(
         sourcePath,
       };
     }
+    const managerVersion = createSystemdManagerVersionReader(
+      async () =>
+        (
+          await query(
+            [
+              "get-property",
+              destination,
+              "/org/freedesktop/systemd1",
+              `${manager}.Manager`,
+              "Version",
+            ],
+            ["s"],
+          )
+        )?.[0],
+    );
     const managedDefinition =
       !systemScope && sourcePath === (target?.unitPath ?? resolveSystemdUnitPath(env))
-        ? localDefinition
+        ? await readLocalDefinition?.(managerVersion)
         : null;
     const managedOverrides =
       !reloadPending && managedDefinition
@@ -324,13 +345,18 @@ async function readSystemdManagerCommand(
             managedUnsetEnvironment,
             env,
             fileSpecs,
-          ).catch(() => UNKNOWN_SYSTEMD_OVERRIDES)
+            managerVersion,
+          ).catch((error: unknown) => {
+            assertServiceInspectionFallbackAllowed(error);
+            return UNKNOWN_SYSTEMD_OVERRIDES;
+          })
         : UNKNOWN_SYSTEMD_OVERRIDES;
     const snapshot = await buildSystemdCommandSnapshot({
       programArguments,
       workingDirectory: workingDirectory.replace(/^!/, ""),
       inlineEnvironment,
       environmentFileSpecs: fileSpecs,
+      managerVersion,
       unsetEnvironment: unset,
       failOnUnavailable: opts?.requireEffective,
     });
@@ -490,7 +516,7 @@ async function readSystemdServiceCommand(
     if (target?.scope === "system") {
       const command = await readSystemdManagerCommand(
         env,
-        content === null ? null : { programArguments: [] },
+        content === null ? null : () => ({ programArguments: [] }),
         [],
         opts,
         locationOnly,
@@ -544,25 +570,29 @@ async function readSystemdServiceCommand(
     const programArguments = parseSystemdExecStart(execStart).map((argument) =>
       expandSystemdSpecifier(argument, env),
     );
-    const managedDefinition = locationOnly
-      ? { programArguments, workingDirectory }
-      : await buildSystemdCommandSnapshot({
-          programArguments,
-          workingDirectory,
-          inlineEnvironment,
-          environmentFileSpecs,
-          unsetEnvironment,
-        });
-    const localDefinition = content === null ? null : managedDefinition;
+    const readLocalDefinition =
+      content === null
+        ? null
+        : (managerVersion?: () => Promise<number>) =>
+            buildSystemdCommandSnapshot({
+              programArguments,
+              workingDirectory,
+              inlineEnvironment,
+              environmentFileSpecs,
+              unsetEnvironment,
+              managerVersion,
+            });
     const manager = await readSystemdManagerCommand(
       env,
-      localDefinition,
+      readLocalDefinition,
       unsetEnvironment,
       opts,
       locationOnly,
     )
       .then((command) => {
-        opts?.onCommandInspection?.({ kind: command || localDefinition ? "present" : "absent" });
+        opts?.onCommandInspection?.({
+          kind: command || readLocalDefinition ? "present" : "absent",
+        });
         return command;
       })
       .catch((error: unknown) => {
@@ -576,9 +606,10 @@ async function readSystemdServiceCommand(
         opts?.onCommandInspection?.({ kind: "unavailable", error });
         return null;
       });
-    if (manager || opts?.requireEffective || !managedDefinition.programArguments.length) {
+    if (manager || opts?.requireEffective || !readLocalDefinition || !programArguments.length) {
       return manager;
     }
+    const managedDefinition = await readLocalDefinition();
     return {
       ...managedDefinition,
       managedDefinition,

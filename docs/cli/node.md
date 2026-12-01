@@ -308,6 +308,11 @@ Service commands accept `--json` for machine-readable output.
 managed node service is installed; run `openclaw node install` first. Stopping
 an absent service remains a successful no-op.
 
+On Linux, status and cleanup use the selected systemd manager's comment rules
+when reading `EnvironmentFile=`. If a continued comment is ambiguous and the
+manager version cannot be verified, cleanup leaves the file untouched rather
+than rewriting an operator setting with the wrong value.
+
 Profile node commands leave conflicting Gateway service definitions unchanged.
 On Linux, a profile's node name can match another profile's legacy Gateway name
 (for example, profile `work` uses `openclaw-node-work.service`). If a command

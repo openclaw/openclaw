@@ -36,6 +36,7 @@ import {
 } from "./service-update-authority.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import {
+  createSystemdManagerVersionReader,
   readSystemdEnvironmentFile,
   serializeSystemdEnvironmentFile,
 } from "./systemd-environment-files.js";
@@ -351,7 +352,11 @@ async function writeSystemdUnit(
             inlineManagedKeys.add(key);
           }
         }
-        const existingEnvironment = await readSystemdGatewayEnvironmentFiles(stateDir, environment);
+        const existingEnvironment = await readSystemdGatewayEnvironmentFiles(
+          env,
+          stateDir,
+          environment,
+        );
 
         const backupSource = existingUnit ?? existingBackup;
         if (backupSource) {
@@ -469,10 +474,19 @@ async function writeSystemdUnit(
   );
 }
 
+function userManagerVersion(env: GatewayServiceEnv) {
+  return createSystemdManagerVersionReader(async () => {
+    const result = await execSystemctlUser(env, ["show", "--property=Version", "--value"], 5000);
+    return result.code === 0 && result.termination === "exit" ? result.stdout.trim() : undefined;
+  });
+}
+
 async function readSystemdGatewayEnvironmentFiles(
+  env: GatewayServiceEnv,
   stateDir: string,
   environment?: GatewayServiceEnv,
 ) {
+  const managerVersion = userManagerVersion(env);
   const existing: Record<string, string> = {};
   const literalShellReferenceKeys = new Set<string>();
   for (const sourcePath of [
@@ -483,7 +497,7 @@ async function readSystemdGatewayEnvironmentFiles(
       continue;
     }
     try {
-      const fromFile = await readSystemdEnvironmentFile(sourcePath);
+      const fromFile = await readSystemdEnvironmentFile(sourcePath, managerVersion);
       for (const [key, value] of Object.entries(fromFile.environment)) {
         existing[key] = value;
         literalShellReferenceKeys.delete(key);
@@ -511,7 +525,7 @@ async function removeNodeSystemdManagedEnvironmentKeys(env: GatewayServiceEnv): 
   });
   let existingFile: Awaited<ReturnType<typeof readSystemdEnvironmentFile>>;
   try {
-    existingFile = await readSystemdEnvironmentFile(envFilePath);
+    existingFile = await readSystemdEnvironmentFile(envFilePath, userManagerVersion(env));
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) {
       throw error;

@@ -12,6 +12,7 @@ import {
 import type { GatewayServiceEnv, SystemdServiceReadBinding } from "./service-types.js";
 import {
   isSystemdManagerUid,
+  isSystemdManagerVersionQuery,
   readSystemdBusCall,
   readSystemdBusOwner,
   readSystemdUnitObjectPath,
@@ -188,13 +189,18 @@ export async function admitSystemdServiceReadBinding(
               if (ownedLoad) {
                 runServiceInspectionGuard(inspection!.assertCurrent);
               }
-            } else if (
-              args[0] !== "get-property" ||
-              !unitPath ||
-              args[2] !== unitPath ||
-              ![`${MANAGER}.Unit`, `${MANAGER}.Service`].includes(args[3] ?? "")
-            ) {
-              throw unavailable();
+            } else {
+              // EnvironmentFile grammar belongs to this manager, not the installed client.
+              const unitProperties =
+                args[2] === unitPath &&
+                [`${MANAGER}.Unit`, `${MANAGER}.Service`].includes(args[3] ?? "");
+              if (
+                args[0] !== "get-property" ||
+                !unitPath ||
+                (!unitProperties && !isSystemdManagerVersionQuery(args, signatures))
+              ) {
+                throw unavailable();
+              }
             }
             const assertCurrent =
               args[4] === "LoadUnit"

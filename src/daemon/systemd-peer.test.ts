@@ -96,6 +96,29 @@ it("pins the broker despite ambient selector changes", async () => {
   await binding?.close();
 });
 
+it("reads only the original manager's Version for a loaded unit", async () => {
+  const binding = await admit();
+  if (!binding) {
+    throw new Error("Expected a retained manager");
+  }
+  const manager = "/org/freedesktop/systemd1";
+  const iface = "org.freedesktop.systemd1.Manager";
+  const until = performance.now() + 1000;
+  const property = ["get-property", binding.destination, manager, iface, "Version"];
+  await expect(binding.query(property, ["s"], until)).rejects.toThrow();
+  query.mockResolvedValueOnce([[manager + "/unit/test"]]);
+  await binding.query(
+    ["call", binding.destination, manager, iface, "GetUnit", "s", binding.unit],
+    ["o"],
+    until,
+  );
+  query.mockResolvedValueOnce(["252.39"]);
+  await expect(binding.query(property, ["s"], until)).resolves.toEqual(["252.39"]);
+  await expect(binding.query([...property, "Environment"], ["s", "as"], until)).rejects.toThrow();
+  await expect(binding.query(property, ["as"], until)).rejects.toThrow();
+  await binding.close();
+});
+
 it("does not admit another route when the authored broker is unavailable", async () => {
   vi.mocked(openSystemdBroker).mockRejectedValue(new Error("broker unavailable"));
   expect(await admitSystemdServiceReadBinding(env, performance.now() + 1000)).toBeUndefined();
