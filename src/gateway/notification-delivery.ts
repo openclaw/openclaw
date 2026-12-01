@@ -34,6 +34,7 @@ export function createNotificationDelivery(destinations: readonly NotificationDe
     }
   };
   return {
+    deliver,
     handleEvent(event: string, payload: unknown, opts?: GatewayBroadcastOpts): void {
       const intent = resolveEventNotificationIntent(event, payload, opts);
       if (intent) {
