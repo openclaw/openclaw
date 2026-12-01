@@ -515,6 +515,38 @@ describe("CI timing sampler provenance", () => {
     expect(result.stdout).toContain("| 2/2 | 320 | 420 |");
     expect(result.stdout.match(/\| 1\/3 \| 999 \| — \|/gu)).toHaveLength(2);
   });
+  it("skips release runs without timing evidence before filling the sample quota", () => {
+    const emptyRuns = [10, 11, 12, 13, 14];
+    const releaseFile = "test/release.e2e.test.ts";
+    const fixture = makeFixture({
+      releaseRuns: samplerRuns([...emptyRuns, 15, 16], { event: "workflow_dispatch" }),
+      jobs: [
+        ...pair().jobs,
+        ...emptyRuns.map((id) =>
+          samplerJob(id * 10, id, { name: "Gateway E2E", conclusion: "skipped" }),
+        ),
+        samplerJob(101, 10, { name: "Docker E2E targeted lanes", log: "unrelated success" }),
+        samplerJob(111, 11, { name: "Repo E2E (Gateway 1/4)", log: "No completed tests" }),
+        ...[15, 16].map((id, index) =>
+          samplerJob(id * 10, id, {
+            name: "Repo E2E (Gateway 1/4)",
+            log: `✓ ${releaseFile} (1 test) ${(40 + index * 20) * 1000}ms\nDuration 60s`,
+          }),
+        ),
+      ],
+    });
+    const result = invoke(fixture);
+    expect(readTimings(fixture).repoE2eFileSeconds).toEqual({ [releaseFile]: 50 });
+    expect(result.stdout).toContain("Release Gateway contributors: 2");
+    const requests = fixture.requestUrls();
+    for (const id of [111, 150, 160]) {
+      expect(requests.some((url) => url.endsWith(`/jobs/${id}/logs`))).toBe(true);
+    }
+    for (const id of [100, 101, 110, 120, 130, 140]) {
+      expect(requests.some((url) => url.endsWith(`/jobs/${id}/logs`))).toBe(false);
+    }
+  });
+
   it("counts qualified Boat main contributors through the sampler and preserves old prices", () => {
     const fixture = makeFixture({
       jobs: [1, 2].map((id) =>
@@ -574,6 +606,28 @@ describe("CI timing sampler provenance", () => {
       requests.some((url) => url.includes("ci.yml/runs?event=workflow_dispatch&status=completed")),
     ).toBe(true);
     expect(requests.some((url) => url.endsWith("/jobs/111/logs"))).toBe(false);
+  });
+
+  it("counts packed release contributors across profiles only once per run", () => {
+    const fixture = makeFixture({
+      packedReleaseRuns: samplerRuns([11, 12], { event: "workflow_dispatch" }),
+      jobs: [
+        ...pair().jobs,
+        ...[11, 12].map((id) => samplerJob(id * 10, id, { log: compactLog(id === 11 ? 40 : 60) })),
+        samplerJob(121, 12, { labels: ["ubuntu-24.04"], log: compactLog(80) }),
+        samplerJob(122, 12, { labels: ["boat-xlarge"], log: boatLog(compactLog(100)) }),
+      ],
+    });
+    const result = invoke(fixture);
+    expect(result.stdout).toContain("Independent packed release contributors: 2;");
+    expect(result.stdout).toContain(
+      "Independent main compact contributors: 2 (Blacksmith: 2; GitHub: 0; Boat: 0).",
+    );
+    expect(readTimings(fixture).compactGroupSeconds).toEqual({
+      blacksmith: { "core-unit-src-security-2": 30 },
+      github: {},
+      boat: {},
+    });
   });
 
   it("collects full-dispatch compact runtime spans without repricing single-run or failed siblings", () => {

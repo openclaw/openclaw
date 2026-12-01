@@ -15,6 +15,7 @@ import {
 import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import {
   createNodeTestShardBundles,
+  createNodeTestShards,
   createSelectedNodeTestShardBundles,
   type CompactNodeTestShard,
   type NodeTestShard,
@@ -1564,17 +1565,32 @@ describe("CI changed Node test plan", () => {
         expectedTargets.toSorted(),
       );
       expectCanonicalGroupedConcurrency(shards, runnerBackend);
-      const full = fullOwnerPlan(runnerBackend, changedPaths);
-      const canonical = full.flatMap((shard) => shard.groups);
+      const canonical = createNodeTestShards({
+        compactMode: "pull-request",
+        runnerBackend,
+        changedPaths,
+        includeReleaseOnlyPluginShards: false,
+        includeReleaseOnlyToolingShards: true,
+      });
       for (const group of tooling) {
-        const owner = canonical.find((candidate) => candidate.shard_name === group.shard_name);
-        expect(owner).toBeDefined();
+        // Capacity fitting can repartition hosted children. Their ordinal names
+        // do not replace the canonical parent as the file owner.
+        expect(group.shard_name).toMatch(/^core-tooling-\d+(?:-hosted-\d+)?$/u);
+        const parentName = group.shard_name.replace(/-hosted-\d+$/u, "");
+        const owners = canonical.filter(
+          (candidate) =>
+            candidate.shardName === parentName &&
+            candidate.configs.includes("test/vitest/vitest.tooling.config.ts"),
+        );
+        expect(owners).toHaveLength(1);
+        const owner = expectDefined(owners[0], "canonical tooling parent");
+        expect(owner.includePatterns).toBeDefined();
         expect(group.configs).toEqual(["test/vitest/vitest.tooling.config.ts"]);
         expect(group.env).toEqual({ ...owner?.env, OPENCLAW_VITEST_MAX_WORKERS: "2" });
         expect(group.pretestBuildMode).toBeUndefined();
         // Capacity for an excluded compiler fixture must not transfer to these files.
         expect(group.runner).toBe("blacksmith-4vcpu-ubuntu-2404");
-        expect(group.timing_key).not.toBe(owner?.timing_key ?? owner?.shard_name);
+        expect(group.timing_key).not.toBe(owner.shardName);
         expect(group.timing_key).toContain("#selector-");
         expect(group.includePatterns?.every((file) => owner?.includePatterns?.includes(file))).toBe(
           true,
