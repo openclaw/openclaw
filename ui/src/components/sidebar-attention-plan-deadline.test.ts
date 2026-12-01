@@ -90,7 +90,7 @@ it("shows one Google plan notice in the last day without refreshing credential s
         /^Your Google sign-in for alex@example.com ends .+\. Sign in again to keep using it\.$/,
       ),
       severity: "warning",
-      inlineAction: { label: "Sign in", routeId: "model-providers", agentId: "main" },
+      inlineAction: { label: "Sign in", routeId: "model-providers" },
       action: { kind: "navigate", routeId: "model-providers" },
     }),
   ]);
