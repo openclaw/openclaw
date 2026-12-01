@@ -17,10 +17,10 @@ registerChatMessageMetadataEnglish();
 
 export function showChatSelectionToolbar(
   threadRoot: HTMLElement,
-  range: Range,
-  text: string,
+  selection: Selection,
   actions: ChatSelectionPopupActions,
 ) {
+  const range = selection.getRangeAt(0);
   const container = range.commonAncestorContainer;
   const selectionElement = container instanceof Element ? container : container.parentElement;
   const bubble = selectionElement?.closest<HTMLElement>(".chat-bubble");
@@ -28,24 +28,35 @@ export function showChatSelectionToolbar(
   if (!bubble || !threadRoot.contains(bubble)) {
     return;
   }
-  const prefix = range.cloneRange();
-  prefix.selectNodeContents(bubble);
-  prefix.setEnd(range.startContainer, range.startOffset);
-  const start = prefix.toString().length;
-  prefix.setEnd(range.endContainer, range.endOffset);
-  const source: ChatSelectionSource = {
-    text,
-    start,
-    end: prefix.toString().length,
-    ...(bubble.dataset.messageId ? { messageId: bubble.dataset.messageId } : {}),
-    ...(bubble.dataset.entryId ? { entryId: bubble.dataset.entryId } : {}),
+  const currentRange = () => {
+    const current = selection.rangeCount === 1 ? selection.getRangeAt(0) : null;
+    return current && !current.collapsed && bubble.contains(current.commonAncestorContainer)
+      ? current
+      : null;
   };
   const anchor = range.getBoundingClientRect();
   let popup!: HTMLDivElement;
-  const activate = (action: () => void) => {
+  const activate = (action?: (source: ChatSelectionSource, anchor: DOMRect) => void) => {
+    const current = currentRange();
+    const text = selection.toString();
     removeChatSelectionPopup();
-    window.getSelection()?.removeAllRanges();
-    action();
+    if (!current || !text.trim()) {
+      return;
+    }
+    const prefix = current.cloneRange();
+    prefix.selectNodeContents(bubble);
+    prefix.setEnd(current.startContainer, current.startOffset);
+    const start = prefix.toString().length;
+    const source = {
+      text,
+      start,
+      end: start + current.toString().length,
+      ...(bubble.dataset.messageId ? { messageId: bubble.dataset.messageId } : {}),
+      ...(bubble.dataset.entryId ? { entryId: bubble.dataset.entryId } : {}),
+    };
+    const rect = current.getBoundingClientRect();
+    selection.removeAllRanges();
+    action?.(source, rect);
   };
   const dispose = render(
     () => (
@@ -63,7 +74,7 @@ export function showChatSelectionToolbar(
             <button
               type="button"
               aria-label={t("chat.messages.addToChat")}
-              onClick={() => activate(() => actions.onAddToChat?.(source, anchor))}
+              onClick={() => activate(actions.onAddToChat)}
             >
               {t("chat.messages.addToChat")}
             </button>
@@ -71,22 +82,19 @@ export function showChatSelectionToolbar(
           {actions.onAddToHomeAgent ? (
             <button
               type="button"
-              onClick={() => activate(() => actions.onAddToHomeAgent?.(source))}
+              onClick={() => activate((source) => actions.onAddToHomeAgent?.(source))}
             >
               {t("chat.messages.addToHomeAgent")}
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => activate(() => actions.onAskSideChat(source, anchor))}
-            >
+            <button type="button" onClick={() => activate(actions.onAskSideChat)}>
               {t("chat.messages.askInSideChat")}
             </button>
           )}
           <button
             type="button"
             aria-label={t("chat.messages.askInNewSession")}
-            onClick={() => activate(() => actions.onAskNewSession(source))}
+            onClick={() => activate((source) => actions.onAskNewSession(source))}
           >
             {t("chat.messages.newSessionOption")}
           </button>
@@ -105,8 +113,7 @@ export function showChatSelectionToolbar(
     document,
     "selectionchange",
     () => {
-      const currentSelection = window.getSelection();
-      if (!currentSelection || currentSelection.isCollapsed) {
+      if (!currentRange()) {
         removeChatSelectionPopup();
       }
     },
