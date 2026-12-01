@@ -126,6 +126,7 @@ export function readWorktreeSourceDependencies(
 
 export async function prepareWorktreeEvictionRepositories(
   repoRoots: string[],
+  includeHeads = true,
 ): Promise<GitWorktreeOperations["worktree.eviction-repositories"]["output"]> {
   const repositories: GitWorktreeOperations["worktree.eviction-repositories"]["output"] = [];
   for (const repoRoot of repoRoots) {
@@ -134,18 +135,20 @@ export async function prepareWorktreeEvictionRepositories(
       commonDir: readGitMetadataDirectories(repoRoot)?.commonDir,
       heads: {},
     };
-    try {
-      repository.defaultHead = await defaultBranchHead(repoRoot);
-      if (repository.defaultHead) {
-        // Native inventory resolves symbolic and reftable HEADs once per repository.
-        for (const checkout of await listGitWorktrees(repoRoot, gitOptions(repoRoot))) {
-          if (checkout.head && !/^0+$/u.test(checkout.head)) {
-            repository.heads[path.resolve(checkout.path)] = checkout.head;
+    if (includeHeads) {
+      try {
+        repository.defaultHead = await defaultBranchHead(repoRoot);
+        if (repository.defaultHead) {
+          // Native inventory resolves symbolic and reftable HEADs once per repository.
+          for (const checkout of await listGitWorktrees(repoRoot, gitOptions(repoRoot))) {
+            if (checkout.head && !/^0+$/u.test(checkout.head)) {
+              repository.heads[path.resolve(checkout.path)] = checkout.head;
+            }
           }
         }
+      } catch {
+        await requestGitWorkerEffect({ type: "worktree.assert-current", input: {} });
       }
-    } catch {
-      await requestGitWorkerEffect({ type: "worktree.assert-current", input: {} });
     }
     repositories.push(repository);
   }

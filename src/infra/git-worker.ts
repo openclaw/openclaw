@@ -153,7 +153,8 @@ function poolFor(
         command.type === "worktree.cleanup-inspection" ||
         command.type === "worktree.cleanup-fingerprint" ||
         command.type === "worktree.eviction-classify" ||
-        command.type === "worktree.eviction-repositories" ||
+        (command.type === "worktree.eviction-repositories" &&
+          command.input.includeHeads !== false) ||
         command.type === "worktree.eviction-purge"
       ? "worktreeMaintenance"
       : command.type.startsWith("worktree.") ||
