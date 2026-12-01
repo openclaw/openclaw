@@ -514,6 +514,8 @@ extension OpenClawSnapshotUITests {
         let attachment = app.staticTexts.matching(NSPredicate(
             format: "label BEGINSWITH %@", "pasted-image-1")).firstMatch
         XCTAssertTrue(attachment.waitForExistence(timeout: 5), "PASTED_IMAGE_MISSING")
+        XCTAssertTrue(app.buttons["chat-send-message"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["chat-realtime-control"].exists, "An attachment-only draft uses Send, not Talk")
         self.attachScreenshot(named: "chat-composer-paste-image")
     }
 
