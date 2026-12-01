@@ -130,6 +130,7 @@ const runtimeOnlyUnitFiles = new Set([
 
 // These selections need only source tooling and compiled harness entries.
 const toolingOnlyUnitFiles = new Set([
+  "test/scripts/check-runtime-process-lifecycle.test.ts",
   "src/infra/boundary-path.test.ts",
   "src/infra/git-root.test.ts",
   "src/infra/home-dir.test.ts",
