@@ -285,18 +285,16 @@ describe("channel notification destination", () => {
     await deliver(
       finishedIntent({ replyOrigin: { channel: "slack", accountId: "work", to: "channel:C1" } }),
     );
-    expect(mocks.send.mock.calls.map(([call]) => call.channel).toSorted()).toEqual([
-      "slack",
-      "telegram",
-    ]);
+    expect(
+      mocks.send.mock.calls.map(([call]) => call.channel).toSorted((a, b) => a.localeCompare(b)),
+    ).toEqual(["slack", "telegram"]);
 
     // A Control UI turn in the same session reaches Slack too.
     mocks.send.mockClear();
     await deliver(finishedIntent());
-    expect(mocks.send.mock.calls.map(([call]) => call.channel).toSorted()).toEqual([
-      "slack",
-      "telegram",
-    ]);
+    expect(
+      mocks.send.mock.calls.map(([call]) => call.channel).toSorted((a, b) => a.localeCompare(b)),
+    ).toEqual(["slack", "telegram"]);
   });
 
   it("skips a person who is viewing the session", async () => {
@@ -394,10 +392,9 @@ describe("channel notification destination", () => {
       [TELEGRAM, { enabled: true, sessionScope: "all", categories: { agentFinished: true } }],
     ]);
     await deliver(finishedIntent({ sessionScoped: true }));
-    expect(mocks.send.mock.calls.map(([call]) => call.channel).toSorted()).toEqual([
-      "slack",
-      "telegram",
-    ]);
+    expect(
+      mocks.send.mock.calls.map(([call]) => call.channel).toSorted((a, b) => a.localeCompare(b)),
+    ).toEqual(["slack", "telegram"]);
 
     // A mention of Bob reaches him whatever his scope.
     mocks.send.mockClear();

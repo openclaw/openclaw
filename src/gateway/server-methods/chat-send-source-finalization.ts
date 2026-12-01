@@ -95,8 +95,8 @@ export function createChatSendLateReplyFinalizer(
     // run's own reply payloads still show that it answered.
     const replied = payloads.some((payload) => {
       const metadata = getReplyPayloadMetadata(payload);
-      return Boolean(
-        metadata?.assistantTranscriptOwned || metadata?.assistantMessageIndex !== undefined,
+      return (
+        metadata?.assistantTranscriptOwned === true || metadata?.assistantMessageIndex !== undefined
       );
     });
     const notificationRun =
