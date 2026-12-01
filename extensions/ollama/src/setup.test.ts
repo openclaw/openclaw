@@ -619,6 +619,27 @@ describe("Ollama non-interactive onboarding", () => {
     );
   });
 
+  it("checks unadvertised capabilities before resetting a signed-out host", async () => {
+    const { runtime } = startNonInteractive({
+      tagModels: [
+        { name: "gemma4:latest", remote_host: "https://ollama.com" },
+        { name: "local-embed" },
+      ],
+      capabilities: { "local-embed": ["embedding"] },
+      meResponse: new Response(null, { status: 401 }),
+    });
+    await expect(
+      validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts: {},
+        runtime,
+        resolveApiKey: async () => null,
+      }),
+    ).rejects.toThrow("No Ollama chat models");
+  });
+
   it.each(["gpt-oss:120b-cloud", "team-model"])(
     "rejects the requested Ollama Cloud model %s on a signed-out daemon",
     async (customModelId) => {

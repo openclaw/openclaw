@@ -397,7 +397,19 @@ export async function validateOllamaNonInteractive(
         `Ollama model ${availableName} only supports embeddings. Choose a chat model instead.`,
       );
     }
-  } else if (models.every(isOllamaEmbeddingOnlyModel)) {
+  } else {
+    for (const model of models) {
+      // Older daemons can omit capabilities from /api/tags. After excluding Cloud
+      // models, don't reset on the strength of an embedding-only fallback.
+      const capabilities =
+        model.capabilities ??
+        (models.length < discovery.models.length
+          ? (await queryOllamaModelShowInfo(baseUrl, model.name)).capabilities
+          : undefined);
+      if (!isOllamaEmbeddingOnlyModel({ ...model, capabilities })) {
+        return true;
+      }
+    }
     throw new Error(
       `No Ollama chat models are available at ${baseUrl}.\nPull a chat model first, then re-run setup.`,
     );
