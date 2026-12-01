@@ -131,7 +131,7 @@ it("rejects a native clip on a changed route and keeps the admitted clip out of 
   const saved = await attachments.persistInboundImagesForTranscript({
     images: [],
     offloadedRefs: result.value.offloadedRefs,
-    log: { warn: vi.fn(), error: vi.fn() },
+    log: { warn: vi.fn() },
     logContext: "test",
   });
   expect(saved.entries[0]?.fact).toMatchObject({
