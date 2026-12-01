@@ -140,7 +140,7 @@ enum CLIInstaller {
     enum Status: Equatable {
         case ready(location: String, version: String)
         case missing(location: String)
-        case unusable(location: String, legacyRepairVersion: String? = nil)
+        case unusable(location: String)
         case incompatible(location: String, found: String, required: String)
 
         var isReady: Bool {
@@ -152,7 +152,7 @@ enum CLIInstaller {
             switch self {
             case let .ready(location, _),
                  let .missing(location),
-                 let .unusable(location, _),
+                 let .unusable(location),
                  let .incompatible(location, _, _):
                 location
             }
@@ -293,7 +293,8 @@ enum CLIInstaller {
         location: String,
         node: String? = nil,
         expectedVersion: String?,
-        preferredPaths: [String]) async -> Status
+        preferredPaths: [String],
+        versionTimeout: TimeInterval = 5) async -> Status
     {
         let environment = self.probeEnvironment(
             location: node ?? location,
@@ -303,7 +304,8 @@ enum CLIInstaller {
             prefix: node.map { [$0, location] } ?? [location],
             environment: environment,
             expectedVersion: expectedVersion,
-            timeout: CommandResolver.versionProbeTimeout)
+            timeout: CommandResolver.versionProbeTimeout,
+            versionTimeout: versionTimeout)
     }
 
     static func installedServiceVersion(
@@ -330,19 +332,25 @@ enum CLIInstaller {
         prefix: [String],
         environment: [String: String],
         expectedVersion: String?,
-        timeout: TimeInterval) async -> Status
+        timeout: TimeInterval,
+        versionTimeout: TimeInterval? = nil,
+        exactPackage: Bool = false) async -> Status
     {
-        let version = await self.installedVersion(prefix: prefix, environment: environment, timeout: timeout)
+        let version = await self.installedVersion(
+            prefix: prefix, environment: environment, timeout: versionTimeout ?? timeout)
+        if exactPackage, let expectedVersion, let version, version != expectedVersion {
+            return .incompatible(location: location, found: version, required: expectedVersion)
+        }
         let versionStatus = self.classifyVersion(
             location: location, output: version, expectedVersion: expectedVersion)
         guard versionStatus.isReady else { return versionStatus }
 
-        // Older CLIs report supported=true even on SQLite 3.53. Require the loaded-library projection,
-        // not just the version diagnostic or an unrelated Node from PATH.
+        // A diagnostic --version can succeed even when the selected CLI cannot run the Gateway.
         struct Projection: Decodable {
             struct CLI: Decodable {
                 struct Runtime: Decodable {
                     let kind: String?
+                    let execPath: String?
                     let supported: Bool
                     let sqliteVersion: String?
                 }
@@ -362,10 +370,30 @@ enum CLIInstaller {
               let cli = try? JSONDecoder().decode(Projection.self, from: Data(response.stdout.utf8)).cli,
               cli.version == version, cli.runtime.supported
         else { return .unusable(location: location) }
-        guard let sqliteVersion = cli.runtime.sqliteVersion else {
-            return .unusable(location: location, legacyRepairVersion: cli.runtime.kind == "node" ? cli.version : nil)
+        if let sqliteVersion = cli.runtime.sqliteVersion {
+            return sqliteVersion.isEmpty ? .unusable(location: location) : versionStatus
         }
-        return sqliteVersion.isEmpty ? .unusable(location: location) : versionStatus
+
+        // A published CLI can report supported on an unsafe SQLite. Only a concrete Node command
+        // lets the app check its own policy under the selected interpreter, flags, and environment.
+        guard prefix.count >= 2, cli.runtime.kind == "node", let executable = cli.runtime.execPath,
+              URL(fileURLWithPath: executable).resolvingSymlinksInPath().path ==
+              URL(fileURLWithPath: prefix[0]).resolvingSymlinksInPath().path,
+              let runtime = try? BundledRuntime.resolve(bundle: .main)
+        else { return .unusable(location: location) }
+        let policy = runtime.packageRoot.appendingPathComponent("node-sqlite.mjs")
+        let probe = """
+        const { detectCurrentSqliteCapabilities, nodeRuntimeFailure } = await import(process.argv[1]);
+        const failure = nodeRuntimeFailure(process.versions.node, await detectCurrentSqliteCapabilities());
+        if (failure === null) process.stdout.write("supported");
+        else { console.error(failure); process.exitCode = 1; }
+        """
+        let checked = await ShellExecutor.runDetailed(
+            command: prefix.dropLast() + ["--input-type=module", "--eval", probe, policy.absoluteString],
+            cwd: nil,
+            env: environment,
+            timeout: timeout)
+        return checked.success && checked.stdout == "supported" ? versionStatus : .unusable(location: location)
     }
 
     static func classifyVersion(

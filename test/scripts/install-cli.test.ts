@@ -126,13 +126,13 @@ describe("install-cli.sh", () => {
     "rejects invalid methods without switching the active runtime (%s)",
     (args) => {
       const f = makeFixture("invalid-method");
-      f.runtime("prefix/tools/node-v24.22.3/bin");
+      f.runtime("prefix/tools/node-v24.22.1/bin");
       f.runtime("prefix/tools/previous/bin");
       const activeNode = join(f.root, "prefix/tools/node");
       symlinkSync("previous", activeNode);
       const result = f.run(
         `
-        main --json --node-version 24.22.3 --prefix "$ROOT/prefix" ${args}
+        main --json --node-version 24.22.1 --prefix "$ROOT/prefix" ${args}
         `,
         { OPENCLAW_INSTALL_METHOD: "npn" },
       );

@@ -612,7 +612,7 @@ struct CLIInstallerTests {
             preferredPaths: [root.path])
         let expected: CLIInstaller.Status = supported
             ? .ready(location: executable.path, version: "2026.7.3")
-            : .unusable(location: executable.path, legacyRepairVersion: runtime == "old-policy" ? "2026.7.3" : nil)
+            : .unusable(location: executable.path)
         #expect(status == expected)
         if runtime == "legacy" {
             let outdated = await CLIInstaller.status(

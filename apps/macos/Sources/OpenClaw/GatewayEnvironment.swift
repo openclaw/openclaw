@@ -283,7 +283,11 @@ enum GatewayEnvironment {
             }
         }
         let status = await CLIInstaller.status(
-            location: gateway, node: runtime?.path, expectedVersion: expected, preferredPaths: searchPaths)
+            location: gateway,
+            node: runtime?.path,
+            expectedVersion: expected,
+            preferredPaths: searchPaths,
+            versionTimeout: CommandResolver.versionProbeTimeout)
         let nodeVersion = runtime?.version.description
         switch status {
         case let .ready(_, found):

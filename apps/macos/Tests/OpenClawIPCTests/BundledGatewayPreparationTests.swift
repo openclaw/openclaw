@@ -113,6 +113,21 @@ struct BundledGatewayPreparationTests {
         }
     }
 
+    @Test(arguments: [AppState.ConnectionMode.local, .remote])
+    func `unbundled recovery never reinstalls an unverified selected service`(mode: AppState.ConnectionMode) async {
+        let cli = GatewayLaunchAgentManager.InstalledServiceCLI(
+            prefix: ["/managed/node", "/managed/openclaw.mjs"], sqliteLibrary: nil)
+        let resolution = await PostUpdateController.resolveGatewayAction(
+            context: .init(
+                connectionMode: mode, bundledApp: false, usesSeededGateway: false,
+                hasService: true, installedCLI: cli, ownsManagedRuntime: true),
+            receipt: .init(
+                fromVersion: "2026.11.10", toVersion: "2026.11.12", recordedAt: .distantPast,
+                gatewayUpdateIncomplete: true, coreUpdate: mode == .local ? .gateway : .node))
+        { .unusable(location: "/managed/openclaw.mjs") }
+        #expect(resolution.action == .managedRuntimeUnavailable)
+    }
+
     @Test(arguments: ["dispatch", "migration-failure", "incomplete", "setup"], [false, true])
     func `silent recovery transforms the new checkpoint without changing its CAS expectation`(
         operation: String, foreign: Bool) throws
@@ -1415,7 +1430,9 @@ extension AppStateIsolationTests {
             let superseded = scenario == "newer-package" || scenario == "newer-incompatible" || selectedUpdate
             try "\(version)\n".write(
                 to: fixture.root.appendingPathComponent("version"), atomically: true, encoding: .utf8)
-            if scenario == "legacy-unverified" { try Data().write(to: fixture.root.appendingPathComponent("legacy")) }
+            if scenario == "legacy-unverified" || scenario == "newer-package" {
+                try Data().write(to: fixture.root.appendingPathComponent("legacy"))
+            }
             if scenario == "core-failure" { try Data().write(to: fixture.root.appendingPathComponent("fail")) }
             let serviceBefore = try Data(contentsOf: fixture.plist)
             let previousRoot = ProcessInfo.processInfo.environment["OPENCLAW_PREPARATION_FIXTURE_ROOT"]

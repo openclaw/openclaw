@@ -11,31 +11,13 @@ extension CLIInstaller {
 
         @MainActor
         func packageStatus(targetVersion: String) async -> CLIInstaller.Status {
-            let status = await CLIInstaller.probeStatus(
+            await CLIInstaller.probeStatus(
                 location: self.executable.path,
                 prefix: self.cli.prefix,
                 environment: self.environment,
                 expectedVersion: targetVersion,
-                timeout: 15)
-            guard case let .unusable(_, version?) = status, version == targetVersion,
-                  let runtime = try? BundledRuntime.resolve(bundle: .main) else { return status }
-
-            // An unchanged release cannot report the new policy. Check its captured Node with the
-            // app's policy, not the stale CLI's supported flag. This qualifies only package repair.
-            let policy = runtime.packageRoot.appendingPathComponent("node-sqlite.mjs")
-            let probe = """
-            const { detectCurrentSqliteCapabilities, nodeRuntimeFailure } = await import(process.argv[1]);
-            const failure = nodeRuntimeFailure(process.versions.node, await detectCurrentSqliteCapabilities());
-            if (failure === null) process.stdout.write("supported");
-            else { console.error(failure); process.exitCode = 1; }
-            """
-            let response = await ShellExecutor.runDetailed(
-                command: [self.cli.prefix[0], "--input-type=module", "--eval", probe, policy.absoluteString],
-                cwd: nil,
-                env: self.environment,
-                timeout: 15)
-            return response.success && response.stdout == "supported"
-                ? .ready(location: self.executable.path, version: version) : status
+                timeout: 15,
+                exactPackage: true)
         }
 
         nonisolated func currentError() -> String? {
@@ -148,14 +130,13 @@ extension CLIInstaller {
         case let .incompatible(_, found, _) where
             CLIInstallPrompter.isManagedUpgrade(found: found, required: receipt.toVersion):
             repair = false
-        case let .ready(_, found) where
-            CLIInstallPrompter.isManagedUpgrade(found: receipt.toVersion, required: found):
-            return .superseded(receipt, installedVersion: found, compatible: true)
         case let .incompatible(_, found, _) where
             CLIInstallPrompter.isManagedUpgrade(found: receipt.toVersion, required: found):
-            // A newer but incompatible install is not declared ready. Its selected
-            // runtime's compatibility owner still decides what can run; never downgrade it.
-            return .superseded(receipt, installedVersion: found, compatible: false)
+            // A newer package supersedes this exact target, not the selected service's health check.
+            return .superseded(
+                receipt,
+                installedVersion: found,
+                compatible: Semver.satisfiesExpectedGatewayVersion(installed: found, expected: receipt.toVersion))
         default:
             throw GatewayHostingError(message: status.message)
         }

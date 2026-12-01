@@ -106,16 +106,10 @@ export async function readSystemdEnvironmentFile(pathname: string) {
   const environment: Record<string, string> = {};
   const literalShellReferenceKeys = new Set<string>();
   const content = await fs.readFile(pathname, "utf8");
-  for (const rawLine of content.split(/\r?\n/)) {
-    const trimmedStart = rawLine.trimStart();
-    if (!trimmedStart || trimmedStart.startsWith("#") || trimmedStart.startsWith(";")) {
-      continue;
-    }
-    const eq = trimmedStart.indexOf("=");
-    if (eq <= 0) {
-      continue;
-    }
-    const key = trimmedStart.slice(0, eq).trim();
+  // A header starts a physical line; only the value parser knows which newline ends it.
+  const header = /(?:^|[\r\n])[ \t]*([^#;= \t\r\n][^=\r\n]*)=/gu;
+  for (let match = header.exec(content); match; match = header.exec(content)) {
+    const key = match[1]!.trimEnd();
     type ParseState =
       | "pre"
       | "unquoted"
@@ -129,7 +123,13 @@ export async function readSystemdEnvironmentFile(pathname: string) {
     let decoded = "";
     let literalDollar = false;
     let trailingWhitespaceStart: number | undefined;
-    for (const char of trimmedStart.slice(eq + 1)) {
+    let pos = header.lastIndex;
+    for (; pos < content.length; pos++) {
+      const char = content[pos]!;
+      const newline = char === "\r" || char === "\n";
+      if (newline && (state === "pre" || state === "unquoted")) {
+        break;
+      }
       const whitespace = char === " " || char === "\t" || char === "\r";
       if (state === "pre") {
         if (whitespace) {
@@ -175,12 +175,16 @@ export async function readSystemdEnvironmentFile(pathname: string) {
       }
       const doubleQuoted: boolean = state === "double-quoted-escape";
       state = doubleQuoted ? "double-quoted" : "unquoted";
+      if (doubleQuoted ? char === "\n" : newline) {
+        continue;
+      }
       if (doubleQuoted && !['"', "\\", "`", "$"].includes(char)) {
         decoded += "\\";
       }
       literalDollar ||= char === "$";
       decoded += char;
     }
+    header.lastIndex = pos;
     if (state === "unquoted" && trailingWhitespaceStart !== undefined) {
       decoded = decoded.slice(0, trailingWhitespaceStart);
     }

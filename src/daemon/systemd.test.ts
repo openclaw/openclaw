@@ -949,11 +949,11 @@ describe("readSystemdServiceExecStart", () => {
           "UnsetEnvironment=REMOVE_NAME REMOVE_EXACT=matching KEEP_EXACT=wrong",
         ].join("\n"),
         [effectiveEnvironmentFile]: [
-          "SHARED=file",
-          "FILE_ONLY=file",
+          "SHARED=fi\\\nle",
+          'FILE_ONLY="fi\\\nle"',
           "REMOVE_NAME=file",
           "REMOVE_EXACT=matching",
-          "KEEP_EXACT=actual",
+          "KEEP_EXACT='actual\nline'",
         ].join("\n"),
       },
     );
@@ -984,7 +984,7 @@ describe("readSystemdServiceExecStart", () => {
         INLINE: ["inline", "inline"],
         SHARED: ["file", "inline-and-file"],
         FILE_ONLY: ["file", "file"],
-        KEEP_EXACT: ["actual", "file"],
+        KEEP_EXACT: ["actual\nline", "file"],
       }),
       managedDefinition: {
         programArguments: gatewayArguments,

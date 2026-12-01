@@ -69,7 +69,7 @@ and subvolume qualification:
 node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-checkpoint-measure.ts \
   --mode reconcile --reconcile-target canonical --reconcile-changed-files 20000 \
   --native-turns --sandbox-backend podman \
-  --guest-image docker.io/library/node:24.22.3-trixie \
+  --guest-image docker.io/library/node:24.22.1-trixie \
   --output /owned-btrfs/reconcile --reuse-fixture --files 62000 --file-bytes 17742 \
   --transcript-mib 12288 --requests 1 --burst 1 --report export-A1.json
 ```
@@ -98,7 +98,7 @@ Seed once using the baseline source:
 ```sh
 node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-checkpoint-measure.ts \
   --mode turn-loop --native-turns --sandbox-backend podman \
-  --guest-image docker.io/library/node:24.22.3-trixie --all-mutating \
+  --guest-image docker.io/library/node:24.22.1-trixie --all-mutating \
   --output /owned-btrfs/checkpoint --files 62000 --file-bytes 17742 \
   --transcript-mib 12288 --requests 1 --burst 1 --report seed.json
 ```
@@ -330,7 +330,7 @@ podman run --detach --name checkpoint-subvolume-probe \
   --cap-drop ALL --security-opt no-new-privileges --network none \
   --mount type=bind,source=/owned-probe/mount/source,target=/workspace \
   --mount type=bind,source=/usr,target=/host-usr,ro \
-  docker.io/library/node:24.22.3-trixie sleep infinity
+  docker.io/library/node:24.22.1-trixie sleep infinity
 podman exec checkpoint-subvolume-probe /host-usr/lib/ld-linux-aarch64.so.1 \
   --library-path /host-usr/lib/aarch64-linux-gnu /host-usr/bin/btrfs \
   subvolume create /workspace/nested

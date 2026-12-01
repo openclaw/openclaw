@@ -220,18 +220,18 @@ it("replaces Node with affected SQLite only from the pinned archive", () => {
 it("resolves a repository .nvmrc=24 declaration and gives session commands its PATH", async () => {
   const f = fixture(
     Object.fromEntries(
-      ["node", "npm", "npx", "corepack"].map((name) => [name, "#!/bin/sh\necho v24.22.3\n"]),
+      ["node", "npm", "npx", "corepack"].map((name) => [name, "#!/bin/sh\necho v24.22.1\n"]),
     ),
   );
   const fetchUrls: string[] = [];
   const { home } = f;
-  const prepare = f.checkout("24\n", ["26.12.1", "24.21.0", "24.22.3"], undefined, fetchUrls);
+  const prepare = f.checkout("24\n", ["26.12.1", "24.21.0", "24.22.1"], undefined, fetchUrls);
   const setupPath = await prepare();
   expect(fetchUrls).toEqual([
     "https://nodejs.org/dist/index.json",
-    "https://nodejs.org/dist/v24.22.3/SHASUMS256.txt",
+    "https://nodejs.org/dist/v24.22.1/SHASUMS256.txt",
   ]);
-  expect(run("node", ["--version"], { PATH: setupPath })).toBe("v24.22.3");
+  expect(run("node", ["--version"], { PATH: setupPath })).toBe("v24.22.1");
   expect(process.execPath).not.toBe(fs.realpathSync(path.join(home, ".local", "bin", "node")));
   const session = snapshotNodeWorkerEnv({ PATH: "/runtime/bin" }, home);
   expect(session.HOME).toBe(home);

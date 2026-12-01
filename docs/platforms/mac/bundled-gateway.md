@@ -283,13 +283,12 @@ warnings remain visible.
 
 ### Legacy and remote installations
 
-Existing app-managed Node services update through their installed CLI and retain
-their runtime pin. If an update was interrupted, the app can ask the original
-managed CLI to repair that exact version. If the CLI is too old to report its
-SQLite version, the app checks the managed Node binary against the app’s
-current SQLite requirements before and after repair. A completed package repair
-does not mark the selected Gateway ready. If verification fails, the app offers
-a retry instead of replacing the installation.
+An interrupted app-managed Gateway or Mac node update is repaired through the
+installed CLI. For an older CLI that cannot report its SQLite version, the app
+checks the service’s actual Node executable, flags, and environment against its
+current SQLite requirements. If the original managed CLI is already newer than
+a pending update, the app does not replay the obsolete update or downgrade it.
+Finishing package repair does not mark the service healthy.
 
 With a remote primary, a legacy Mac node service and the local companion Gateway
 update separately. Both must be healthy before the update completes. The
@@ -380,8 +379,8 @@ development builds check the external CLI against their install policy. When
 using a source checkout instead, the app checks the checkout entry point with
 the selected Node runtime; a readable package version alone does not establish
 that the Gateway can start. An attached Gateway uses connection and health
-checks instead of local CLI
-installation diagnostics. Use **Retry setup** after failed setup, or open
+checks instead of local CLI installation diagnostics. Use **Retry setup** after
+failed setup, or open
 **Connection… → Connection** from the menu bar and choose
 **Recheck** after repairing it. The Connection window remains available when
 the Dashboard cannot reach the Gateway.

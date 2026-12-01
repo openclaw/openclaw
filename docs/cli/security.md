@@ -20,7 +20,7 @@ openclaw security audit --fix
 openclaw security audit --json
 ```
 
-The `runtime.node_security_patch` warning reports when the **Node running the audit** is below the recommended 24.22.1/26.12.1 security patch levels. It appears in normal and JSON reports without a deep probe, does not block compatible Node from running or updating OpenClaw, and does not apply to Bun. Use Node 24.22.3+ on 24.x or 26.12.1+ to meet the runtime minimum and get the security patch. If your Gateway runs under another executable, upgrade and refresh that service separately; this local finding is not a remote Gateway runtime inventory.
+The `runtime.node_security_patch` warning reports when the **Node running the audit** is below the recommended 24.22.1/26.12.1 security patch levels. It appears in normal and JSON reports without a deep probe, does not block compatible Node from running or updating OpenClaw, and does not apply to Bun. If your Gateway runs under another executable, upgrade and refresh that service separately; this local finding is not a remote Gateway runtime inventory.
 
 ## Audit modes
 
