@@ -402,19 +402,22 @@ Reload debounce and in-flight operation deferral are no longer configurable and 
   On Linux, Node.js can account for both CPU affinity and the cgroup CPU quota.
 - Changing the setting requires a Gateway restart.
 
-`standard` keeps the existing worker layout. `lean` runs the first worker of each core
-kind (SQLite store per carrier class, session transcript, state reader and plugin model
-catalog reader) as a logical endpoint inside one shared host worker. The endpoints load
-their common code once but keep their own ports, queues and task state; extra workers of
-the same kind, CPU-heavy kinds, external databases, Postgres-engine installs and plugins
-such as Knowledge keep their own workers. Runtimes where closing a SQLite database is not
-qualified to release its native resources (such as Bun on Windows) also keep dedicated
-workers, because their cleanup relies on worker exit. A failed, cancelled or timed-out hosted task
-replaces the whole shared host: every hosted endpoint's in-flight work fails with an
-explicit error, and the next request starts a new host. Neither profile is a memory cap or
-OOM guarantee. One-shot CLI commands outside the Gateway, such as `openclaw agent --local`,
-always run every worker of these core kinds, not only the first, in the shared host, whatever
-this setting is.
+`standard` keeps the existing worker layout. `lean` runs the workers of each core kind
+(SQLite store, session transcript, state reader and plugin model catalog reader) as logical
+endpoints inside one shared host worker. The endpoints load their common code once but keep
+their own ports, queues and task state. Every lane of a hosted worker pool is an endpoint;
+SQLite store carriers get one endpoint per carrier class, and further carriers of a class
+keep their own workers. CPU-heavy kinds, external databases, Postgres-engine installs and
+plugins such as Knowledge also keep their own workers. Runtimes where closing a SQLite
+database is not qualified to release its native resources (such as Bun on Windows) keep
+dedicated workers too, because their cleanup relies on worker exit.
+
+Hosted endpoints share one thread and one failure boundary. Their work runs in turn, so a
+long transcript read delays other hosted work until it finishes. A failed, cancelled or
+timed-out hosted task replaces the whole shared host: every hosted endpoint's in-flight work
+fails with an explicit error, and the next request starts a new host. Neither profile is a
+memory cap or OOM guarantee. One-shot CLI commands outside the Gateway, such as
+`openclaw agent --local`, use the shared host the same way, whatever this setting is.
 
 ### Lean startup
 
@@ -476,6 +479,9 @@ restart.
   budget. Otherwise the task waits in the same pool queue for an existing worker. It
   is never dropped; existing deadlines and cancellation still apply.
 - **Nested pools** created inside worker threads stay at their floor in lean.
+- **Hosted lanes are not charged.** A lane of a pool that runs in the shared host adds an
+  endpoint, not a worker thread, so it reserves no memory of its own. The shared host is
+  charged once. Hosted lanes still stop growing while memory use is at the budget.
 - **Measurement.** Inside a cgroup v2 limit, memory use is the limiting cgroup's
   `memory.current` minus `inactive_file`. Active file cache still counts, so this can
   overstate process memory. Without a cgroup limit, it is the Gateway process RSS,
