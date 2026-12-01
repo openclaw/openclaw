@@ -32,12 +32,12 @@ function minimaxCatalog(
   routeKind: "native" | "manifest" = "native",
 ) {
   const routes = modes.map((m) => {
-    const suffix = m === "edit" ? "edits" : "generations";
+    const s = m === "edit" ? "edits" : "generations";
     return {
-      endpoint: `images_${suffix}`,
-      path: `/v1/images/${suffix}`,
+      endpoint: `images_${s}`,
+      path: `/v1/images/${s}`,
       methods: ["POST"],
-      requestFormat: `minimax.h3_images_${suffix}`,
+      requestFormat: `minimax.h3_images_${s}`,
       responseFormat: "minimax.h3_images",
     };
   });
@@ -109,27 +109,22 @@ async function fixture(
           res.setHeader("content-type", "application/json");
           if (req.url === "/v1/catalog") {
             res.end(JSON.stringify(catalog));
-            return;
+          } else {
+            respond(res);
           }
-          respond(res);
         })
         .catch((e: unknown) => res.destroy(e instanceof Error ? e : new Error(String(e))));
     },
     async (baseUrl) => {
       const unused = { baseUrl: "https://api.minimax.io/v1", apiKey: "unused", models: [] };
+      const cr = {
+        baseUrl,
+        apiKey: "synthetic-router",
+        models: [],
+        request: { allowPrivateNetwork: true },
+      };
       const cfg: OpenClawConfig = {
-        models: {
-          providers: {
-            clawrouter: {
-              baseUrl,
-              apiKey: "synthetic-router",
-              models: [],
-              request: { allowPrivateNetwork: true },
-            },
-            minimax: unused,
-            "minimax-portal": unused,
-          },
-        },
+        models: { providers: { clawrouter: cr, minimax: unused, "minimax-portal": unused } },
       };
       const auth = () => ({
         apiKey: "synthetic-router",
@@ -137,6 +132,13 @@ async function fixture(
         mode: "api_key" as const,
         source: "env" as const,
       });
+      const baseReq = { cfg, prompt: "Synthetic blue square", timeoutMs: 10_000 };
+      const providers = captured.imageGenerationProviders;
+      const deps = {
+        getProvider: (id?: string) => providers.find((e) => e.id === id),
+        listProviders: () => providers,
+        log: { warn() {} },
+      };
       await run({
         cfg,
         catalog,
@@ -144,28 +146,15 @@ async function fixture(
         generate: (o = {}) =>
           generateImage(
             {
-              cfg,
-              prompt: "Synthetic blue square",
+              ...baseReq,
               modelOverride: `clawrouter/${STD_MODEL}`,
               autoProviderFallback: false,
-              timeoutMs: 10_000,
               ...o,
             },
-            {
-              getProvider: (id) => captured.imageGenerationProviders.find((e) => e.id === id),
-              listProviders: () => captured.imageGenerationProviders,
-              log: { warn() {} },
-            },
+            deps,
           ),
         direct: (o = {}) =>
-          provider.generateImage({
-            provider: "clawrouter",
-            model: STD_MODEL,
-            cfg,
-            prompt: "Synthetic blue square",
-            timeoutMs: 10_000,
-            ...o,
-          }),
+          provider.generateImage({ provider: "clawrouter", model: STD_MODEL, ...baseReq, ...o }),
         listCatalog: async () =>
           captured.modelCatalogProviders.find((e) => e.kinds.includes("image_generation"))!
             .liveCatalog!({
@@ -238,33 +227,27 @@ describe("ClawRouter MiniMax H3 image consumer", () => {
 
   it("discovers modes independently, prefers native, and withdraws revoked offers", async () => {
     await fixture(async ({ catalog, calls, listCatalog, generate }) => {
+      const row = (modes: string[], edit: unknown) => [
+        expect.objectContaining({
+          model: STD_MODEL,
+          modes,
+          capabilities: expect.objectContaining({ edit }),
+        }),
+      ];
       Object.assign(catalog, minimaxCatalog([STD], ["generate"], "manifest"));
-      expect(await listCatalog()).toEqual([
-        expect.objectContaining({
-          model: STD_MODEL,
-          modes: ["generate"],
-          capabilities: expect.objectContaining({ edit: { enabled: false } }),
-        }),
-      ]);
+      expect(await listCatalog()).toEqual(row(["generate"], { enabled: false }));
       const full = minimaxCatalog([STD], ["generate", "edit"], "native");
-      const manifestGen = minimaxCatalog([STD], ["generate"], "manifest").providers[0]!.offers[0]!;
-      full.providers[0]!.offers.unshift(manifestGen);
+      full.providers[0]!.offers.unshift(
+        minimaxCatalog([STD], ["generate"], "manifest").providers[0]!.offers[0]!,
+      );
       Object.assign(catalog, full);
-      expect(await listCatalog()).toEqual([
-        expect.objectContaining({
-          model: STD_MODEL,
-          modes: ["generate", "edit"],
-          capabilities: expect.objectContaining({
-            edit: expect.objectContaining({ enabled: true, maxInputImages: 16 }),
-          }),
-        }),
-      ]);
+      expect(await listCatalog()).toEqual(
+        row(["generate", "edit"], expect.objectContaining({ enabled: true, maxInputImages: 16 })),
+      );
       calls.length = 0;
       await generate();
       expect(calls[1]!.url).toBe("/v1/native/minimax/v1/images/generations");
-      for (const o of catalog.providers[0]!.offers) {
-        o.eligible = false;
-      }
+      catalog.providers[0]!.offers.forEach((o) => (o.eligible = false));
       expect(await listCatalog()).toEqual([]);
     });
   });
@@ -290,42 +273,41 @@ describe("ClawRouter MiniMax H3 image consumer", () => {
     });
   });
 
-  type BadReq = {
-    name: string;
-    req?: Partial<ImageGenerationRequest>;
-    cfg?: (c: OpenClawConfig) => void;
-  };
-  it.each<BadReq>([
-    { name: "missingKey", cfg: (c) => delete c.models!.providers!.clawrouter!.apiKey },
-    {
-      name: "authMode",
-      cfg: (c) =>
-        (c.models!.providers!.clawrouter!.request = {
+  it.each<readonly [string, Partial<ImageGenerationRequest> | ((c: OpenClawConfig) => void)]>([
+    ["missingKey", (c) => delete c.models!.providers!.clawrouter!.apiKey],
+    [
+      "authMode",
+      (c) =>
+        void (c.models!.providers!.clawrouter!.request = {
           allowPrivateNetwork: true,
           auth: { mode: "authorization-bearer", token: "x" },
         }),
-    },
-    {
-      name: "headerOverride",
-      cfg: (c) => (c.models!.providers!.clawrouter!.headers = { "x-api-key": "x" }),
-    },
-    { name: "sizeWithResolution", req: { size: "1024x1024", resolution: "2K" } },
-    { name: "sizeTooSmall", req: { size: "512x512" } },
-    { name: "sizeRatio", req: { size: "3001x1000" } },
-    { name: "badAspectRatio", req: { aspectRatio: "4:1" } },
-    { name: "over16Refs", req: { inputImages: Array.from({ length: 17 }, () => ref()) } },
-    { name: "over4MiBRef", req: { inputImages: [ref(4 * 1024 * 1024)] } },
-    { name: "badMimeRef", req: { inputImages: [ref(0, "image/jpeg")] } },
-    { name: "over8MiBEdit", req: { inputImages: Array.from({ length: 3 }, () => ref(2_500_000)) } },
-    { name: "quality", req: { quality: "high" } },
-    { name: "background", req: { background: "transparent" } },
-    { name: "providerOptions", req: { providerOptions: { openai: { user: "u" } } } },
-    { name: "badCount", req: { count: 11 } },
-    { name: "longPrompt", req: { prompt: "a".repeat(32_001) } },
-  ])("rejects invalid $name before any network egress", async ({ req, cfg: mutateCfg }) => {
+    ],
+    [
+      "headerOverride",
+      (c) => void (c.models!.providers!.clawrouter!.headers = { "x-api-key": "x" }),
+    ],
+    ["sizeWithResolution", { size: "1024x1024", resolution: "2K" }],
+    ["sizeTooSmall", { size: "512x512" }],
+    ["sizeRatio", { size: "3001x1000" }],
+    ["badAspectRatio", { aspectRatio: "4:1" }],
+    ["over16Refs", { inputImages: Array.from({ length: 17 }, () => ref()) }],
+    ["over4MiBRef", { inputImages: [ref(4 * 1024 * 1024)] }],
+    ["badMimeRef", { inputImages: [ref(0, "image/jpeg")] }],
+    ["over8MiBEdit", { inputImages: Array.from({ length: 3 }, () => ref(2_500_000)) }],
+    ["quality", { quality: "high" }],
+    ["background", { background: "transparent" }],
+    ["providerOptions", { providerOptions: { openai: { user: "u" } } }],
+    ["badCount", { count: 11 }],
+    ["longPrompt", { prompt: "a".repeat(32_001) }],
+  ])("rejects invalid %s before any network egress", async (_name, caseInput) => {
     await fixture(async ({ cfg, calls, direct }) => {
-      mutateCfg?.(cfg);
-      await expect(direct(req)).rejects.toThrow();
+      if (typeof caseInput === "function") {
+        caseInput(cfg);
+      }
+      await expect(
+        direct(typeof caseInput === "function" ? undefined : caseInput),
+      ).rejects.toThrow();
       expect(calls).toHaveLength(0);
     });
   });
@@ -357,18 +339,16 @@ describe("ClawRouter MiniMax H3 image consumer", () => {
         redirected += 1;
         res.end(JSON.stringify(h3Payload()));
       },
-      async (otherOrigin) => {
-        await fixture(
+      async (otherOrigin) =>
+        fixture(
           async ({ calls, generate }) => {
-            const err = await generate().catch((caught: unknown) => caught);
-            expect(String(err)).not.toContain("synthetic-router");
-            expect(String(err)).toMatch(/redirect|fetch/i);
-            expect(calls).toHaveLength(2);
-            expect(redirected).toBe(0);
+            const err = String(await generate().catch((c: unknown) => c));
+            expect(err).not.toContain("synthetic-router");
+            expect(err).toMatch(/redirect|fetch/i);
+            expect([calls.length, redirected]).toEqual([2, 0]);
           },
           (res) => res.writeHead(307, { location: `${otherOrigin}/target` }).end(),
-        );
-      },
+        ),
     );
     const [started, closed] = [createDeferred(), createDeferred()];
     await fixture(
@@ -378,8 +358,7 @@ describe("ClawRouter MiniMax H3 image consumer", () => {
         const rejected = expect(pending).rejects.toThrow(/abort|cancel/i);
         await Promise.race([started.promise, pending]);
         controller.abort();
-        await rejected;
-        await closed.promise;
+        await Promise.all([rejected, closed.promise]);
         expect(calls).toHaveLength(2);
       },
       (res) => {

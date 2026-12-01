@@ -22,7 +22,7 @@ export function buildClawRouterImageGenerationProvider(): ImageGenerationProvide
   return {
     id: "clawrouter",
     label: "ClawRouter",
-    defaultTimeoutMs: CLAWROUTER_IMAGE_TIMEOUT_MS,
+    // Omit provider-wide defaultTimeoutMs so shared runtime preserves model-specific defaults (180s vs 610s H3).
     // No credential-independent models/default: callers select an entitled live row.
     models: [],
     capabilities: CLAWROUTER_IMAGE_CAPABILITIES,
