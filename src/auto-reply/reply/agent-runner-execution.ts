@@ -8,6 +8,7 @@ import {
   type PreparedAgentRunAdmission,
 } from "../../agents/admitted-run-context.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
+import { sanitizeUserFacingText } from "../../agents/embedded-agent-helpers/sanitize-user-facing-text.js";
 import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
@@ -514,7 +515,9 @@ async function executeAgentTurnInternalLoop(
         ? renderRateLimitOrOverloadedCopy({
             reason: candidateReason,
             raw: errorCandidate,
+            provider: fallbackProvider,
             rateLimitRetriesExhausted: providerFailure?.rateLimitRetriesExhausted,
+            sanitizeText: (text) => sanitizeUserFacingText(text, { errorContext: true }),
           })
         : undefined;
     if (formattedErrorCandidate) {

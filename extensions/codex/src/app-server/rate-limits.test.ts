@@ -53,6 +53,37 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       rejected: /could not determine a reset time/,
     },
     {
+      name: "prefers Codex's retry time over a stale unexhausted window",
+      options: {
+        message: "You've hit your usage limit. Try again at Dec 2nd, 2026 12:50 AM.",
+        rateLimits: {
+          rateLimits: bucket({
+            primary: window(13, nowSeconds + 4 * 3600),
+            secondary: window(97, nowSeconds + 38 * 3600, 10_080),
+            rateLimitReachedType: "rate_limit_reached",
+          }),
+        },
+        nowMs,
+      },
+      expected: /Codex says to try again at Dec 2nd, 2026 12:50 AM/,
+      rejected: /Next reset/,
+    },
+    {
+      name: "names the exhausted window whose reset it reports",
+      options: {
+        message: "You've hit your usage limit. Try again at Dec 2nd, 2026 12:50 AM.",
+        rateLimits: {
+          rateLimits: bucket({
+            primary: window(13, nowSeconds + 4 * 3600),
+            secondary: window(100, nowSeconds + 38 * 3600, 10_080),
+          }),
+        },
+        nowMs,
+      },
+      expected: /Your weekly Codex usage limit is reached\. Next reset in 2 days,/,
+      rejected: /Next reset in 4 hours|Codex says to try again/,
+    },
+    {
       name: "does not borrow a sibling bucket's reset",
       options: {
         rateLimits: byLimitId(bucket({ primary: window(100, null) }), {

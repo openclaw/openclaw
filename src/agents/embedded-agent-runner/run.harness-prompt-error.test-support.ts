@@ -94,4 +94,37 @@ describe("harness prompt failure presentation", () => {
       }
     },
   );
+
+  it("names a used-up Codex quota instead of a short break", async () => {
+    const error = Object.assign(
+      new Error(
+        "Codex reported a usage or quota limit. You've hit your usage limit. Try again at Dec 2nd, 2026 12:50 AM. Wait until the retry time, use another Codex account if available, or switch to another configured model/provider.",
+      ),
+      { status: 429 },
+    );
+    registerAgentHarness({
+      id: "usage-limit-fixture",
+      label: "Usage limit fixture",
+      supports: () => ({ supported: true }),
+      runAttempt: async () =>
+        session.makeAttemptResult({
+          terminal: { kind: "failed", source: "prompt", error },
+          assistantTexts: [],
+          replayMetadata: { replaySafe: false, hadPotentialSideEffects: true },
+        }),
+    });
+
+    const result = await runEmbeddedAgent({
+      ...session.runParams,
+      provider: "openai",
+      model: "gpt-5.5",
+      agentHarnessId: "usage-limit-fixture",
+      terminalReplyExpectation: "result-required",
+    });
+
+    const text = result.payloads?.[0]?.text;
+    expect(text).toContain("Try again at Dec 2nd, 2026 12:50 AM.");
+    expect(text).toContain("some tool actions may have already been executed");
+    expect(text).not.toContain("short break");
+  });
 });

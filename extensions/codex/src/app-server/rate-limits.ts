@@ -137,13 +137,24 @@ export function formatCodexUsageLimitErrorMessage(params: {
       : undefined);
   const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX, ...(message ? [message] : [])];
   let recoveryAction = "Check the active account's usage and billing details";
-  if (nextReset) {
+  const codexRetryHint = extractCodexRetryHint(message);
+  // A window below 100% is only the soonest reset of a possibly stale snapshot;
+  // Codex's own retry time then names the reset of the limit that is used up.
+  const resetIsExhausted = nextReset?.usedPercent !== undefined && nextReset.usedPercent >= 100;
+  if (nextReset && (resetIsExhausted || !codexRetryHint)) {
+    if (
+      resetIsExhausted &&
+      blockingSnapshot &&
+      isCodexLimitSnapshot(blockingSnapshot) &&
+      usageSummary?.blockingPeriod
+    ) {
+      parts.push(`Your ${usageSummary.blockingReason}.`);
+    }
     parts.push(
       `Next reset in ${formatRelativeDuration(nextReset.resetsAtMs - nowMs)}, ${formatCalendarResetTime(nextReset.resetsAtMs, nowMs)}.`,
     );
     recoveryAction = "Wait until the reset time";
   } else {
-    const codexRetryHint = extractCodexRetryHint(message);
     if (codexRetryHint) {
       parts.push(`Codex says to try again ${codexRetryHint}.`);
       recoveryAction = "Wait until the retry time";

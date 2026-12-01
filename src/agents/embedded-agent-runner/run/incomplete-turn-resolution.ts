@@ -14,12 +14,16 @@ import {
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import type { AuthProfileFailureReason } from "../../auth-profiles.js";
 import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
+import { sanitizeUserFacingText } from "../../embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
 import type { MessagingToolSend } from "../../embedded-agent-messaging.types.js";
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
-import { renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
+import {
+  renderAuthProfileFailoverCopy,
+  renderProviderUsageLimitCopy,
+} from "../../failover/user-copy.js";
 import { buildProviderAuthRecoveryHint } from "../../provider-auth-recovery-hint.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
@@ -203,6 +207,13 @@ export function resolveIncompleteTurnPayloadText(params: {
     (failureFacts
       ? (failureFacts.requestFailureText ??
         failureFacts.providerRequestError?.userMessage ??
+        renderProviderUsageLimitCopy({
+          message: formatErrorMessage(promptError),
+          reason: failureFacts.reason,
+          provider: failureFacts.provider ?? params.terminalFailure?.provider,
+          code: failureFacts.code,
+          sanitizeText: (text) => sanitizeUserFacingText(text, { errorContext: true }),
+        }) ??
         renderAssistantRequestFailureCopy({
           reason: failureFacts.reason,
           status: failureFacts.status,

@@ -192,6 +192,7 @@ export function renderRateLimitOrOverloadedCopy(
     reason: Extract<FailoverReason, "rate_limit" | "overloaded">;
     raw?: string;
     rateLimitRetriesExhausted?: number;
+    sanitizeText?: (text: string) => string;
   },
 ): string {
   const resetCopy = params.reason === "rate_limit" ? renderRateLimitResetCopy(params) : undefined;
@@ -222,7 +223,48 @@ export function renderRateLimitOrOverloadedCopy(
       return fromLeg;
     }
   }
-  return extractProviderRateLimitMessage(raw) ?? RATE_LIMIT_ERROR_USER_MESSAGE;
+  return (
+    extractProviderRateLimitMessage(raw) ??
+    renderProviderUsageLimitCopy({ ...params, message: raw }) ??
+    RATE_LIMIT_ERROR_USER_MESSAGE
+  );
+}
+
+/**
+ * OpenAI/Codex and periodic usage-limit text names the used-up quota and its reset;
+ * generic "short break" copy would hide both.
+ */
+export function renderProviderUsageLimitCopy(params: {
+  message: string;
+  reason?: FailoverReason;
+  provider?: string;
+  code?: string;
+  sanitizeText?: (text: string) => string;
+}): string | undefined {
+  return params.reason === "rate_limit" &&
+    params.code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+    (params.provider === "openai" || isPeriodicUsageLimitErrorMessage(params.message))
+    ? renderProviderUsageLimitText(params.message, params.sanitizeText)
+    : undefined;
+}
+
+function renderProviderUsageLimitText(
+  text: string,
+  sanitizeText?: (text: string) => string,
+): string | undefined {
+  const message = renderSanitizedUserFacingText(sanitizeText?.(text) ?? text, {
+    errorContext: true,
+  })
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+  if (!message) {
+    return undefined;
+  }
+  const truncated = message.length > 500 ? `${truncateUtf16Safe(message, 497)}...` : message;
+  return truncated.startsWith("⚠️") ? truncated : `⚠️ ${truncated}`;
 }
 
 export function formatDiskSpaceErrorCopy(raw: string): string | undefined {
@@ -503,19 +545,9 @@ export function renderRateLimitReplyCopy(
   const text =
     usageAttempt?.error ??
     (directProvider === "openai" && directReason === "rate_limit" ? providerMessage : undefined);
-  if (text) {
-    const message = renderSanitizedUserFacingText(sanitizeText?.(text) ?? text, {
-      errorContext: true,
-    })
-      .split(/\r?\n/u)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .join(" ")
-      .trim();
-    if (message) {
-      const truncated = message.length > 500 ? `${truncateUtf16Safe(message, 497)}...` : message;
-      return truncated.startsWith("⚠️") ? truncated : `⚠️ ${truncated}`;
-    }
+  const usageLimitCopy = text ? renderProviderUsageLimitText(text, sanitizeText) : undefined;
+  if (usageLimitCopy) {
+    return usageLimitCopy;
   }
 
   if (attempts.some((attempt) => attempt.reason === "billing") || params.reason === "billing") {
