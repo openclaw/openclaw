@@ -25,24 +25,25 @@ describe("getSoonestCooldownExpiry", () => {
     ).toBe(now - 1_000);
   });
 
-  it("waits for the latest matching model rate limit", () => {
+  it("uses the earliest credential deadline across legacy scalars and model maps", () => {
     expect(
       expiry(
         {
-          first: {
-            cooldownUntil: now + 10_000,
+          longLegacy: {
+            cooldownUntil: now + 1_200_000,
             cooldownReason: "rate_limit",
             cooldownModel: "model",
           },
-          last: {
-            cooldownUntil: now + 30_000,
+          mapped: { modelCooldowns: { model: now + 600_000 } },
+          shortLegacy: {
+            cooldownUntil: now + 120_000,
             cooldownReason: "rate_limit",
             cooldownModel: "model",
           },
         },
         "model",
       ),
-    ).toBe(now + 30_000);
+    ).toBe(now + 120_000);
   });
 
   it("uses the earliest non-rate-limit cooldown for the requested model", () => {

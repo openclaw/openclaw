@@ -270,7 +270,6 @@ export function getSoonestCooldownExpiry(
   const ts = options?.now ?? Date.now();
   const model = options?.forModel;
   let soonest: number | null = null;
-  let latestLegacyModelCooldown: number | null = null;
   for (const id of profileIds) {
     const stats = readAuthProfileUsageStats(store, id);
     if (!stats) {
@@ -281,31 +280,11 @@ export function getSoonestCooldownExpiry(
       continue;
     }
     const until = resolveProfileUnusableUntil(stats, model);
-    if (until === null) {
-      continue;
-    }
-    // Keep the legacy scalar aggregation, not a shared delay for independent map entries.
-    if (
-      model &&
-      modelUntil === undefined &&
-      stats.cooldownReason === "rate_limit" &&
-      stats.cooldownModel === model &&
-      !isBlockedWindowActiveForModel(stats, ts, model) &&
-      !isActiveUnusableWindow(stats.disabledUntil, ts)
-    ) {
-      latestLegacyModelCooldown = Math.max(latestLegacyModelCooldown ?? 0, until);
-      continue;
-    }
-    if (soonest === null || until < soonest) {
+    if (until !== null && (soonest === null || until < soonest)) {
       soonest = until;
     }
   }
-  if (soonest === null) {
-    return latestLegacyModelCooldown;
-  }
-  return latestLegacyModelCooldown === null
-    ? soonest
-    : Math.min(soonest, latestLegacyModelCooldown);
+  return soonest;
 }
 
 /** Returns the next usable deadline only when its account recorded a rate limit for this model. */
