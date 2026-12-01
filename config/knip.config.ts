@@ -879,6 +879,8 @@ const rootEntries = [
   "src/agents/subagents/registry/subagent-registry.runtime.ts!",
   // Reply dispatch and Gateway startup consume this namespace through loadGetReplyFromConfigRuntime.
   "src/auto-reply/reply/get-reply-from-config.runtime.ts!",
+  // Reply dispatch consumes this namespace through loadAbortRuntime (fast /stop).
+  "src/auto-reply/reply/abort.runtime.ts!",
   // Command attempts consume this namespace through runtime-loaders.ts's Promise.all preload.
   "src/agents/command/attempt-execution.runtime.ts!",
   // Human plugin listing lazily loads its formatter to keep JSON startup lean.
