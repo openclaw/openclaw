@@ -58,6 +58,9 @@ export type SessionWatchdogEffect = {
   recoverExecutionDeadline?: () => Promise<boolean>;
 };
 export type SessionWatchdogEffectResult = "settled" | "blocked" | "resumed" | "model_recovery";
+export type SessionWatchdogEffectHandler = (
+  effect: SessionWatchdogEffect,
+) => SessionWatchdogEffectResult | Promise<SessionWatchdogEffectResult>;
 export type SessionControllerWatchdog = {
   start(): void;
   close(): void;
@@ -74,6 +77,7 @@ export type SessionControllerWatchdog = {
   describeStop(): { staleReason: "no_activity" | "rate_limited"; error: Error };
   beginFinalization(): void;
   beginTerminal(deadlineAtMs?: number): void;
+  beginRecoveryCompactionWindow(timeoutMs: number): () => void;
   beginExecution(
     getDeadlineAtMs?: () => number | undefined,
     recoverDeadline?: () => Promise<boolean>,
