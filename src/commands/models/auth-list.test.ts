@@ -146,7 +146,25 @@ describe("modelsAuthListCommand", () => {
     expect(json).toMatchObject({ authStatePath: "/tmp/café\x1b[31m\nstore.sqlite" });
   });
 
-  it("reports live model deadlines without marking the whole account unavailable", async () => {
+  it("keeps the legacy JSON deadline and identifies a single cooled model", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    setOAuthProfile("openai:scoped", "openai", {
+      modelCooldowns: { a: NOW + 60_000, expired: NOW },
+    });
+    const { text, json } = await listBoth();
+    expectProfile(json, {
+      cooldownUntil: "2026-08-30T00:01:00.000Z",
+      cooldownReason: "rate_limit",
+      cooldownScope: "model",
+      cooldownModel: "a",
+      modelCooldowns: { a: "2026-08-30T00:01:00.000Z" },
+      recoveryHint: "Wait for cooldown or switch provider.",
+    });
+    expect(text.at(-1)).toContain("cooldown:rate_limit for model a until");
+    expect(text.at(-1)).not.toContain("cooldown:rate_limit until");
+  });
+
+  it("reports the latest model deadline without marking the whole account unavailable", async () => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
     const model = "model-a\x1b[2J\nforged";
     setOAuthProfile("openai:scoped", "openai", {
@@ -154,6 +172,9 @@ describe("modelsAuthListCommand", () => {
     });
     const { text, json } = await listBoth();
     expectProfile(json, {
+      cooldownUntil: "2026-08-30T00:01:30.000Z",
+      cooldownReason: "rate_limit",
+      cooldownScope: "model",
       modelCooldowns: {
         [model]: "2026-08-30T00:00:30.000Z",
         "model-b": "2026-08-30T00:01:30.000Z",
@@ -162,7 +183,29 @@ describe("modelsAuthListCommand", () => {
     expect(text.at(-1)).toContain("model-a\\nforged until 2026-08-30T00:00:30.000Z");
     expect(text.at(-1)).toContain("model-b until 2026-08-30T00:01:30.000Z");
     expect(text.at(-1)).not.toContain("expired");
+    expect(text.at(-1)).not.toContain("cooldown:rate_limit until");
+    expect((json as { profiles: unknown[] }).profiles[0]).not.toHaveProperty("cooldownModel");
     expect(listUnavailableAuthProfiles(mocks.ensureAuthProfileStore())).toEqual([]);
+  });
+
+  it("reports and renders the scope of a retained legacy scalar hold", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    setOAuthProfile("openai:legacy", "openai", {
+      cooldownUntil: NOW + 60_000,
+      cooldownReason: "timeout",
+      cooldownModel: "a",
+      modelCooldowns: { b: NOW + 90_000 },
+    });
+    const { text, json } = await listBoth();
+    expectProfile(json, {
+      cooldownUntil: "2026-08-30T00:01:00.000Z",
+      cooldownReason: "timeout",
+      cooldownScope: "model",
+      cooldownModel: "a",
+      modelCooldowns: { b: "2026-08-30T00:01:30.000Z" },
+    });
+    expect(text.at(-1)).toContain("cooldown:timeout for model a until 2026-08-30T00:01:00.000Z");
+    expect(text.at(-1)).toContain("cooldown:rate_limit for model b until 2026-08-30T00:01:30.000Z");
   });
 
   it.each([false, true])(
@@ -225,10 +268,12 @@ describe("modelsAuthListCommand", () => {
     expect(text.at(-1)).toContain("openclaw models auth login --provider openai");
     expectProfile(json, {
       cooldownReason: "auth",
+      cooldownScope: "profile",
       cooldownClassification: "wham_token_expired",
       recoveryHint:
         "Re-authenticate with `openclaw models auth login --provider openai --profile-id 'openai:expired'`.",
     });
+    expect((json as { profiles: unknown[] }).profiles[0]).not.toHaveProperty("cooldownModel");
   });
 
   it("projects only active subscription blocks in text and JSON", async () => {

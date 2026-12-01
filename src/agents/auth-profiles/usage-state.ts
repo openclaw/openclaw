@@ -192,7 +192,7 @@ export function resolveAccountBackoffUntil(
   // Legacy scalar cooldowns can own counters, even when scoped to a model.
   return resolveProfileUnusableUntil({
     ...stats,
-    blockedUntil: stats.blockedScope === "model" ? undefined : stats.blockedUntil,
+    blockedUntil: isBlockScopedToDifferentModel(stats, null) ? undefined : stats.blockedUntil,
     modelCooldowns: undefined,
   });
 }

@@ -202,6 +202,7 @@ it.each([
   ["timed model cooldown", { modelCooldowns: { a: later } }, false],
   ["model subscription block", modelBlock, false],
   ["legacy account subscription block", { ...modelBlock, blockedScope: undefined }, true],
+  ["legacy subscription block without a model", { ...modelBlock, blockedModel: undefined }, true],
   ["account disable", billingDisable, true],
 ] as const)("resets expired auth counters unless a %s governs them", (_window, hold, keep) => {
   const saved: Stats = {
