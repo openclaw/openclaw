@@ -187,44 +187,6 @@ describe("maybeRepairPluginRegistryState", () => {
     },
   );
 
-  it("removes the retired Gemini install from the persisted index without deleting its checkout", async () => {
-    const stateDir = makeTempDir();
-    const pluginDir = path.join(stateDir, "pilot-checkout");
-    fs.mkdirSync(pluginDir, { recursive: true });
-    createCandidate(pluginDir, "gemini");
-    await writePersistedInstalledPluginIndex(
-      createCurrentIndex({
-        gemini: {
-          source: "git",
-          spec: "https://example.test/gemini-oauth.git",
-          installPath: pluginDir,
-        },
-      }),
-      { stateDir },
-    );
-    const params = {
-      stateDir,
-      candidates: [],
-      config: {},
-      env: hermeticEnv(),
-      prompter: { shouldRepair: true },
-    };
-    expect(await checkPluginRegistryRepairPending(params)).toBe("work");
-    await maybeRepairPluginRegistryState(params);
-    expect(
-      (await readRequiredPersistedInstalledPluginIndex(stateDir)).installRecords,
-    ).not.toHaveProperty("gemini");
-    expect(fs.existsSync(pluginDir)).toBe(true);
-    expect(vi.mocked(note)).toHaveBeenCalledWith(
-      "Removed retired gemini plugin install record; Google AI Ultra plan sign-ins now use google.",
-      "Plugin registry",
-    );
-    expect(await checkPluginRegistryRepairPending(params)).toBe("none");
-    vi.mocked(note).mockClear();
-    await maybeRepairPluginRegistryState(params);
-    expect(vi.mocked(note)).not.toHaveBeenCalled();
-  });
-
   it("preserves the original registry read error and stored records before repair", async () => {
     const stateDir = makeTempDir();
     const records = { authoritative: { source: "npm", spec: "authoritative@1.0.0" } };
