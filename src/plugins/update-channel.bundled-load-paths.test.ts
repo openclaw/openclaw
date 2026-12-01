@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +28,9 @@ describe("plugin sync bundled load paths", () => {
     { channel: "dev", source: "npm" },
     { channel: "dev", source: "previous" },
     { channel: "stable", source: "previous" },
+    { channel: "stable", source: "deleted" },
+    { channel: "beta", source: "deleted" },
+    { channel: "stable", source: "linked-deleted" },
     { channel: "dev", source: "linked" },
     { channel: "stable", source: "npm" },
   ] as const)(
@@ -42,11 +46,15 @@ describe("plugin sync bundled load paths", () => {
         vi.stubGlobal("__openclawStandaloneRootUrl", pathToFileURL(`${current}/`).href);
         const bundledPath = path.join(current, "dist", "extensions", "brave");
         const previousPath = path.join(previous, "dist", "extensions", "brave");
+        if (source.endsWith("deleted")) {
+          fs.rmSync(previous, { recursive: true });
+        }
+        const linked = source.startsWith("linked");
         bundledSources.set("brave", { pluginId: "brave", localPath: bundledPath });
         const config: OpenClawConfig = {
           plugins: {
             load: {
-              paths: [source === "linked" ? previousPath : state.path("linked-plugin")],
+              paths: [linked ? previousPath : state.path("linked-plugin")],
             },
             entries: { brave: { enabled: true, config: { marker: "keep" } } },
             allow: ["brave"],
@@ -66,7 +74,8 @@ describe("plugin sync bundled load paths", () => {
 
         const result = await syncPluginsForUpdateChannel({ channel, config, env: state.env });
 
-        const retained = source === "linked" || (channel === "stable" && source !== "previous");
+        const retained =
+          linked || (channel === "stable" && source !== "previous" && source !== "deleted");
         expect(result.changed).toBe(!retained);
         expect(result.config.plugins?.load).toEqual(config.plugins?.load);
         expect(result.config.plugins?.entries).toEqual({
@@ -94,7 +103,7 @@ describe("plugin sync bundled load paths", () => {
             createInstalledPluginOwnershipResolver(index, state.env).resolveReload("brave"),
           ).toEqual({ ok: true, value: { kind: "discovered", pluginIds: ["brave"] } });
         }
-        if (source !== "linked") {
+        if (!linked) {
           expect(maybeRepairBundledPluginLoadPaths(result.config, state.env).changes).toEqual([]);
         }
       });
