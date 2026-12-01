@@ -23,7 +23,6 @@ import {
   prepareSystemAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
-import { reconcileAuthProfileQuotaBlocks } from "./auth-profiles/usage.js";
 import { resolveCliBackendConfig } from "./cli-backends.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
@@ -37,6 +36,7 @@ import {
   observeIsolatedCompletionUsage,
   type IsolatedCompletionDiagnostics,
 } from "./isolated-completion-diagnostics.js";
+import { prepareIsolatedHarnessAuth } from "./isolated-completion-harness-auth.js";
 import {
   createIsolatedCompletionModelAuthority,
   prepareIsolatedHostAuthorization,
@@ -56,13 +56,7 @@ import {
   resolveIsolatedCompletionRoute,
 } from "./isolated-completion-route.js";
 import type { RunIsolatedCompletionParams } from "./isolated-completion-types.js";
-import { ensureAuthProfileStoreAsync } from "./model-auth.js";
-import {
-  createModelCatalogSnapshotView,
-  listModelCatalogObservedRoutes,
-} from "./model-catalog-view.js";
 import type { ModelRef } from "./model-ref-shared.js";
-import { readAdmittedPublishedModelCatalog } from "./prepared-model-runtime.capture.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
@@ -70,7 +64,6 @@ import {
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
 import {
   canRunPreparedAgentRuntimeAuthAttempt,
-  prepareAgentRuntimeAuth,
   preparedAgentRuntimeProfileAttemptHasCandidate,
 } from "./runtime-plan/prepare-auth.js";
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
@@ -475,74 +468,18 @@ async function runIsolatedCompletionOwned(
       };
       let result: AgentHarnessIsolatedCompletionResult | undefined;
       if (harness.runIsolatedCompletionV2) {
-        let harnessAuth:
-          | {
-              model: Model;
-              store: Awaited<ReturnType<typeof ensureAuthProfileStoreAsync>>;
-              attempts: readonly PreparedAgentRuntimeAuthAttempt[];
-            }
-          | undefined;
-        if (harness.authBootstrap === "harness") {
-          const resolution = await resolveAuthorizedModel(
-            provider,
-            request.model,
-            agentDir,
-            config,
-            {
-              abortSignal: request.abortSignal,
-              assertCurrent,
-              selectedModelStores: true,
-              preparedModelRuntime: lease.snapshot,
-              workspaceDir,
-              authProfileId: request.authProfileId,
-              skipAgentDiscovery: true,
-              allowBundledStaticCatalogFallback: true,
-              preferBundledStaticCatalogTransport: true,
-            },
-          );
-          if (!resolution.model) {
-            throw new IsolatedCompletionError(
-              "runtime-unavailable",
-              resolution.error ?? `Unknown isolated completion model ${provider}/${request.model}.`,
-            );
-          }
-          const runtimeModel = resolution.model;
-          assertCurrent();
-          const authProfileStore = await ensureAuthProfileStoreAsync(agentDir, {
-            profileId: request.authProfileId,
-            readOnly: true,
-            allowKeychainPrompt: false,
-            config,
-          });
-          const catalog =
-            readAdmittedPublishedModelCatalog(lease.snapshot) ?? lease.snapshot.modelCatalog;
-          const variants =
-            catalog &&
-            createModelCatalogSnapshotView(config, catalog).variantsOf({
-              provider: runtimeModel.provider,
-              id: runtimeModel.id,
-            });
-          const authParams = {
-            provider: runtimeModel.provider,
-            modelId: runtimeModel.id,
-            ...(variants
-              ? { observedRoutes: listModelCatalogObservedRoutes(variants) }
-              : { modelApi: runtimeModel.api, modelBaseUrl: runtimeModel.baseUrl }),
-            ...context,
-            env: process.env,
-            authProfileStore,
-            sessionAuthProfileId: request.authProfileId,
-            sessionAuthProfileSource: request.authProfileId ? "user" : undefined,
-            ...(request.authProfileId ? { allowAuthProfileFallback: false } : {}),
-            harnessId: harness.id,
-            harnessRuntime: harness.id,
-            harnessAuthBootstrap: harness.authBootstrap,
-          } satisfies Parameters<typeof prepareAgentRuntimeAuth>[0];
-          await reconcileAuthProfileQuotaBlocks(authParams);
-          assertCurrent();
-          const authAttempts = prepareAgentRuntimeAuth(authParams).attempts;
-          harnessAuth = { model: runtimeModel, store: authProfileStore, attempts: authAttempts };
-        }
+        const harnessAuth =
+          harness.authBootstrap === "harness"
+            ? await prepareIsolatedHarnessAuth({
+                harness,
+                provider,
+                request,
+                context,
+                snapshot: lease.snapshot,
+                resolveAuthorizedModel,
+                assertCurrent,
+              })
+            : undefined;
         const hasAuthCandidate = (attempt: PreparedAgentRuntimeAuthAttempt | undefined) =>
           attempt?.kind !== "profile" ||
           !harnessAuth ||
