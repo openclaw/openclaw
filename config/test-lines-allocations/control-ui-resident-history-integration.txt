@@ -17,4 +17,6 @@
 # Add 118 LF for native packaged-UI preparation parity, revision-local workspace
 # and environment isolation, and preparation failure/cleanup regressions:
 # 7432 + 118 = 7550.
-7550
+# Add 8 LF for guarded native preparation under an aliased temporary parent:
+# 7550 + 8 = 7558.
+7558

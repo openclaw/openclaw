@@ -152,7 +152,10 @@ async function main(): Promise<void> {
     `Control UI comparison: working-tree head ${head}; base ${base}; Node ${process.version}; Vite ${viteVersion}; Pako ${pakoVersion}`,
   );
 
-  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-ui-performance-base-"));
+  // Native direct-run guards compare canonical module paths with argv paths.
+  const temporaryRoot = fs.mkdtempSync(
+    path.join(fs.realpathSync(os.tmpdir()), "openclaw-ui-performance-base-"),
+  );
   try {
     const baseRoot = path.join(temporaryRoot, "source");
     const archive = path.join(temporaryRoot, "source.tar.gz");

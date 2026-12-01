@@ -984,6 +984,8 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { message } from "../packages/styles/native.mjs";
+import { isDirectRunUrl } from "./lib/direct-run.mjs";
+if (isDirectRunUrl(process.argv[1], import.meta.url)) {
 if (process.argv[2] !== "sourcePerformance" || process.env.OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS !== "1") throw new Error("unqualified native preparation");
 const root = path.resolve(import.meta.dirname, "..");
 const settings = spawnSync(process.execPath, ["--import", path.join(root, "scripts/tsx.mjs"), path.join(root, "scripts/build-plugin-control-ui.mts"), "--prepare-settings", root], { env: process.env, stdio: "inherit" });
@@ -993,6 +995,7 @@ const output = path.join(root, "dist/extensions/fixture/dist/control-ui");
 fs.mkdirSync(output, { recursive: true });
 fs.writeFileSync(path.join(output, "runtime.js"), "globalThis.nativeDistribution = " + JSON.stringify({ packageVersion, workspace: message }) + ";");
 fs.appendFileSync(process.env.OPENCLAW_TEST_BUILD_IDENTITY_CAPTURE, JSON.stringify({ phase: "prepare", packageVersion, workspace: message, sourceRootMatches: process.env.OPENCLAW_DEV_SOURCE_ROOT === root }) + "\\n");
+}
 `,
       "packages/styles/main.js":
         'import "sizing-library/style.css"; export { message } from "fixture-workspace-value";',
@@ -1094,13 +1097,13 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
         ["--import", tsxImport, at("scripts/check-control-ui-performance-base.mts"), baseRef],
         {
           ...env,
-          ...extraEnv,
           GITHUB_ACTIONS: "",
           GITHUB_STEP_SUMMARY: "",
           OPENCLAW_TEST_BUILD_IDENTITY_CAPTURE: identityCapture,
           TMPDIR: scratch,
           TMP: scratch,
           TEMP: scratch,
+          ...extraEnv,
         },
       );
       const output = `${result.stdout}${result.stderr}`;
@@ -1205,8 +1208,13 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
     "prepares both native distributions from their own workspace before Vite",
     {},
     async (repo) => {
+      const scratchAlias = path.join(repo.temporaryRoot, "scratch-alias");
+      fs.symlinkSync(path.join(repo.temporaryRoot, "scratch"), scratchAlias, "junction");
       const { output } = await repo.runComparison(repo.base, 0, {
         OPENCLAW_DEV_SOURCE_ROOT: repo.root,
+        TMPDIR: scratchAlias,
+        TMP: scratchAlias,
+        TEMP: scratchAlias,
       });
       expect(output).not.toContain("absolute budgets without a differential comparison");
       expect(repo.readIdentityEvents()).toMatchObject([
