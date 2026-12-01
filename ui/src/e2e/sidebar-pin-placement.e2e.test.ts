@@ -17,7 +17,7 @@ suite.define(() => {
     { scope: "operator.sessions.read", offPage: false },
     { scope: "operator.sessions.read", offPage: true },
   ])(
-    "reorders personal pins without changing rail shortcuts or shared groups ($scope; off-page: $offPage)",
+    "moves personal pins without changing rail shortcuts or shared groups ($scope; off-page: $offPage)",
     async ({ scope, offPage }) => {
       await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
         const keys = [key, "agent:main:release", "agent:main:research"];
@@ -82,6 +82,12 @@ suite.define(() => {
         expect(await pinOrder()).toEqual(expected);
         await page.reload();
         await expect.poll(pinOrder).toEqual(expected);
+        if (offPage) {
+          await row(key).dragTo(
+            sidebar.locator('[data-session-section="ungrouped"] .sidebar-recent-sessions__head'),
+          );
+          await expect.poll(pinOrder).toEqual([keys[2], keys[1]]);
+        }
         expect(await shortcut.count()).toBe(1);
         expect(await gateway.getRequests("sessions.patch")).toEqual([]);
         expect(await gateway.getRequests("sessions.groups.put")).toEqual([]);

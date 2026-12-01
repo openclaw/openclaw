@@ -49,6 +49,25 @@ type AgentSessionRowsHost = {
   readonly sessionInvolvingMeFilterActive: boolean;
 };
 
+export function sidebarSessionVisibilityOptions(
+  host: Pick<
+    AgentSessionRowsHost,
+    "sessionsShowCron" | "sessionsShowSystem" | "sessionsStatusFilter"
+  >,
+  agentId: string,
+  defaultAgentId = agentId,
+  filterByAgent = false,
+) {
+  return {
+    agentId,
+    defaultAgentId,
+    filterByAgent,
+    showCron: host.sessionsShowCron,
+    showSystem: host.sessionsShowSystem,
+    archivedFilter: host.sessionsStatusFilter,
+  };
+}
+
 export function projectSidebarAgentSessionRows({
   host,
   navigationState,
@@ -84,14 +103,12 @@ export function projectSidebarAgentSessionRows({
     : null;
   const loadedAgentId = normalizeAgentId(host.sessionData.sessionsAgentId ?? "");
   const routeAgentId = normalizeAgentId(navigationState.selectedAgentId);
-  const visibilityOptions = {
-    agentId: selected,
+  const visibilityOptions = sidebarSessionVisibilityOptions(
+    host,
+    selected,
     defaultAgentId,
-    filterByAgent: !allAgents,
-    showCron: host.sessionsShowCron,
-    showSystem: host.sessionsShowSystem,
-    archivedFilter: host.sessionsStatusFilter,
-  } as const;
+    !allAgents,
+  );
   const visibility = projectSidebarArchiveVisibility({
     sessionData: host.sessionData,
     sourceRows: (grouped ? result : host.sessionData.resultForAgent(selected))?.sessions ?? [],

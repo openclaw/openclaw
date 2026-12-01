@@ -96,14 +96,15 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     return this.narration?.read().observerDigests ?? this.emptyObserverDigests;
   }
 
-  personalPinReturnsToOther(key: string): boolean {
-    // Use the roots before personal pins are lifted out. Home and catalog-only rows aren't in Other.
-    const row = this.selectedAgentSessionRows(this.getSessionNavigationState()).find(
-      (session) => session.key === key,
-    );
-    return (
-      row !== undefined &&
-      sidebarReturnSection(row, this.effectiveSessionsGrouping(), true) === "ungrouped"
+  personalPinReturnsToOther(pin: SidebarRecentSession): boolean {
+    if (sidebarReturnSection(pin, this.effectiveSessionsGrouping(), true) !== "ungrouped") {
+      return false;
+    }
+    if (pin.offPageRoot) {
+      return !this.catalogOnlySessionKeys()?.has(pin.key);
+    }
+    return this.selectedAgentSessionRows(this.getSessionNavigationState()).some(
+      (row) => row.key === pin.key,
     );
   }
 

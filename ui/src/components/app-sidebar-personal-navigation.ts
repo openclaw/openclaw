@@ -8,6 +8,7 @@ import {
   childSessionListQuery,
   fetchChildSessionRows,
 } from "../lib/sessions/child-session-data.ts";
+import { sessionMatchesVisibleSessionScope } from "../lib/sessions/navigation.ts";
 import type { SessionConnectionScope } from "../lib/sessions/session-capability.ts";
 import { areUiSessionKeysEquivalent, isPinnableUiSessionRow } from "../lib/sessions/session-key.ts";
 import {
@@ -16,6 +17,7 @@ import {
 } from "../lib/sessions/session-row-reconcile.ts";
 import {
   projectSidebarSessionReference,
+  sidebarSessionVisibilityOptions,
   type SidebarReferenceMemo,
 } from "./app-sidebar-agent-session-rows.ts";
 import {
@@ -54,6 +56,7 @@ type PersonalNavigationHost = {
   readonly sessionOwnerFilterId: string | null;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
   readonly sessionsShowSystem: boolean;
+  readonly sessionsShowCron: boolean;
   readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   readonly gatewayPinTime?: number;
   readonly sessionInvolvingMeFilterActive: boolean;
@@ -487,8 +490,8 @@ function resolvePinnedSession(
     }
     // Root metadata can come from a descriptor; only scoped lists own child membership.
     const result = scopedResultFor(agentId);
-    const reference = (involvedChildren?: readonly GatewaySessionRow[]) =>
-      projectSidebarSessionReference({
+    const reference = (involvedChildren?: readonly GatewaySessionRow[]) => {
+      const projected = projectSidebarSessionReference({
         host,
         row,
         agentId,
@@ -499,6 +502,17 @@ function resolvePinnedSession(
         result,
         involvedChildren,
       });
+      // A descriptor can qualify for the ordinary list without adding it to the current page.
+      if (
+        !resolved &&
+        !projected.visibility.isSessionHidden(row) &&
+        !(involvingMe && row.hiddenFromInvolvingMe) &&
+        sessionMatchesVisibleSessionScope(row, sidebarSessionVisibilityOptions(host, agentId))
+      ) {
+        projected.session = { ...projected.session, offPageRoot: true };
+      }
+      return projected;
+    };
     const session =
       sidebarPin && involvingMe && row.archived !== true && personalSessionMatchesAgent(host, key)
         ? host.pinnedSessions.projectInvolvedBranch(key, result, reference, (pin) =>

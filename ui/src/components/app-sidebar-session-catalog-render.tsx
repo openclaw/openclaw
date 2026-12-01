@@ -19,10 +19,10 @@ import {
   CATALOG_SESSION_GROUP_LIMIT,
   catalogSessionGroups,
   createCatalogSessionRowRef,
+  formatSidebarTimestamp,
 } from "./app-sidebar-session-catalog-row.ts";
 import {
   catalogErrorMessages,
-  formatSidebarTimestamp,
   type CatalogSessionMenuRequest,
   type CatalogRowControls,
   catalogSessionActivity,

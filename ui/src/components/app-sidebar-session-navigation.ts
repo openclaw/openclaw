@@ -684,13 +684,14 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
             navigationState,
           ).filter((row) => this.gatewayTimeForSavedPin(row) === undefined),
         );
-        if (roster) {
-          return rows;
-        }
-        const adopted = adoptedCatalogSessionKeys(this.visibleSessionCatalogs());
-        return rows.filter((row) => !adopted.has(row.key));
+        const adopted = this.catalogOnlySessionKeys(roster);
+        return adopted ? rows.filter((row) => !adopted.has(row.key)) : rows;
       },
     );
+  }
+
+  protected catalogOnlySessionKeys(roster = this.rosterSessionSource) {
+    return roster ? null : adoptedCatalogSessionKeys(this.visibleSessionCatalogs());
   }
 
   private selectedAgentSessionResult(agentId = this.expandedAgentId()): SessionsListResult | null {

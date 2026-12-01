@@ -134,6 +134,7 @@ export type SidebarRecentSession = Readonly<{
   kind?: string;
   pinned: boolean;
   pinnable: boolean;
+  offPageRoot?: boolean;
   sidebarRoot?: boolean;
   snoozedUntil?: number;
   archived?: boolean;

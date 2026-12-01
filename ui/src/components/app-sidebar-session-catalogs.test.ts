@@ -6,9 +6,9 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { projectSidebarArchiveVisibility } from "./app-sidebar-session-archive-visibility.ts";
+import { formatSidebarTimestamp } from "./app-sidebar-session-catalog-row.ts";
 import {
   findCatalogSessionHovercardRow,
-  formatSidebarTimestamp,
   projectSidebarSessionCatalogs,
 } from "./app-sidebar-session-catalogs.ts";
 
