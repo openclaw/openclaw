@@ -178,7 +178,10 @@ export class FaceTimeHelperSocketServer {
   }
 
   async startTransmission(callUUID: string): Promise<HelperActionResult> {
-    return await this.#sendActionToAll("start-transmission", { callUUID });
+    // The call daemon exits when idle. On the first call after it starts again, FaceTime
+    // spends five seconds in this step and then completes it; half a second is usual. The
+    // route to the paired microphone is verified before this point, so waiting is safe.
+    return await this.#sendActionToAll("start-transmission", { callUUID }, 15_000);
   }
 
   async inspectCall(
