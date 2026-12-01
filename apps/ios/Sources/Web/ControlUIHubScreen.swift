@@ -19,17 +19,28 @@ enum ControlUIHubPage {
         }
     }
 
-    var unavailableTitle: Text {
+    /// What the page is for, said when no Gateway was ever added.
+    var firstSetupMessage: String {
         switch self {
-        case .desktop: Text("Desktop needs a connected gateway")
-        case .terminal: Text("Terminal needs a connected gateway")
+        case .desktop: String(
+                localized: "Desktop shows the computer screen your agent is using. Connect your Gateway to view it.")
+        case .terminal: String(
+                localized: "Terminal opens a shell in your agent’s workspace. Connect your Gateway to use it.")
         }
     }
 
-    var unavailableDetail: Text {
+    func offlineMessage(host: String) -> String {
         switch self {
-        case .desktop: Text("Connect to your gateway to view an observable machine.")
-        case .terminal: Text("Connect to your gateway to open a shell in the agent workspace.")
+        case .desktop: String(format: String(localized: "Desktop is available when %@ is back online."), host)
+        case .terminal: String(format: String(localized: "Terminal is available when %@ is back online."), host)
+        }
+    }
+
+    /// Connected, but the page itself didn't open.
+    var failedTitle: String {
+        switch self {
+        case .desktop: String(localized: "Couldn’t open Desktop")
+        case .terminal: String(localized: "Couldn’t open Terminal")
         }
     }
 
@@ -86,11 +97,11 @@ enum ControlUIHubPage {
 /// and the offline fallback; the page owns its route and reload identity.
 struct ControlUIHubScreen: View {
     @Environment(NodeAppModel.self) private var appModel
+    @Environment(\.gatewayPageRecovery) private var recovery
     @State private var failedAccessBoundaryIdentity: Int?
     let page: ControlUIHubPage
     var headerSidebarAction: OpenClawSidebarHeaderAction?
     var usesNativeNavigationChrome = false
-    var gatewayAction: (() -> Void)?
 
     var body: some View {
         let config = self.appModel.activeGatewayConnectConfig
@@ -154,23 +165,25 @@ struct ControlUIHubScreen: View {
         }
     }
 
-    private var unavailableCard: some View {
-        VStack(spacing: 12) {
-            ProIconBadge(systemName: self.page.symbol, color: OpenClawBrand.accent)
-            self.page.unavailableTitle
-                .font(OpenClawType.subheadSemiBold)
-            self.page.unavailableDetail
-                .font(OpenClawType.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            if let gatewayAction {
-                Button(action: gatewayAction) {
-                    Text("Open Gateway Settings")
-                        .font(OpenClawType.subheadSemiBold)
-                }
-                .openClawProminentButton()
-            }
+    @ViewBuilder private var unavailableCard: some View {
+        if GatewayStatusBuilder.buildChat(appModel: self.appModel) == .connected {
+            OpenClawUnavailableView(
+                systemImage: self.page.symbol,
+                title: self.page.failedTitle,
+                message: String(localized: "Your Gateway didn’t allow it to open."),
+                primary: .init(
+                    title: String(localized: "Try Again"),
+                    accessibilityIdentifier: "ControlUIHub.TryAgain",
+                    perform: { self.failedAccessBoundaryIdentity = nil }),
+                secondary: self.recovery.openConnectionSettings.map {
+                    .init(title: String(localized: "Connection Settings"), perform: $0)
+                })
+        } else {
+            GatewayUnavailableView(
+                systemImage: self.page.symbol,
+                firstSetupMessage: self.page.firstSetupMessage,
+                offlineMessage: { self.page.offlineMessage(host: $0) },
+                reload: { self.failedAccessBoundaryIdentity = nil })
         }
-        .padding(24)
     }
 }

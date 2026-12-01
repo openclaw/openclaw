@@ -105,17 +105,29 @@ struct SessionDashboardScreen: View {
         }
     }
 
-    private var unavailableCard: some View {
-        VStack(spacing: 12) {
-            ProIconBadge(systemName: "rectangle.grid.2x2", color: OpenClawBrand.accent)
-            Text("Dashboard needs a connected gateway")
-                .font(OpenClawType.subheadSemiBold)
-            Text("Connect to your gateway to open this session dashboard.")
-                .font(OpenClawType.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+    private static var firstSetupMessage: String {
+        String(localized: "A session dashboard shows what your agent is working on. Connect your Gateway to view it.")
+    }
+
+    @ViewBuilder private var unavailableCard: some View {
+        if GatewayStatusBuilder.buildChat(appModel: self.appModel) == .connected {
+            OpenClawUnavailableView(
+                systemImage: "rectangle.grid.2x2",
+                title: String(localized: "Couldn’t open this dashboard"),
+                message: String(localized: "Your Gateway didn’t allow it to open."),
+                primary: .init(
+                    title: String(localized: "Try Again"),
+                    accessibilityIdentifier: "SessionDashboard.TryAgain",
+                    perform: { self.failedAccessBoundaryIdentity = nil }))
+        } else {
+            GatewayUnavailableView(
+                systemImage: "rectangle.grid.2x2",
+                firstSetupMessage: Self.firstSetupMessage,
+                offlineMessage: {
+                    String(format: String(localized: "This dashboard is available when %@ is back online."), $0)
+                },
+                reload: { self.failedAccessBoundaryIdentity = nil })
         }
-        .padding(24)
     }
 
     /// Converts the active gateway WebSocket endpoint into the shell-free
