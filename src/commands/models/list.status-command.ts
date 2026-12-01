@@ -1264,16 +1264,19 @@ async function runModelsStatusCommand(
 
       if (dedupedModelRouteIssues.length > 0) {
         logSection("Model route issues");
-        for (const issue of dedupedModelRouteIssues) {
+        const lines = dedupedModelRouteIssues.map((issue) => {
           const modelRef = `${issue.provider}/${issue.model}`;
           const requirement =
             issue.kind === "missing-auth"
               ? `requires ${issue.authRequirement} auth:`
               : `[${issue.kind === "incompatible" ? issue.code : "indeterminate"}]`;
-          runtime.log(
+          return (
             `- ${theme.heading(terminalText`${modelRef}`)}` +
-              terminalText` ${requirement} ${issue.message}`,
+            terminalText` ${requirement} ${issue.message}`
           );
+        });
+        for (const line of new Set(lines)) {
+          runtime.log(line);
         }
       }
 
@@ -1365,6 +1368,11 @@ async function runModelsStatusCommand(
           for (const profile of profiles) {
             const labelText = profile.label || profile.profileId;
             const labelLocal = colorize(rich, theme.accent, terminalText`${labelText}`);
+            if (profile.reasonCode === "refresh_failed") {
+              const message = colorize(rich, theme.error, "OAuth refresh failed. Sign in again.");
+              runtime.log(`  - ${labelLocal} ${message}`);
+              continue;
+            }
             const status =
               statusLabels.get(profile.status) ?? colorize(rich, theme.error, "expired");
             const expiry =

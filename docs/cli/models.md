@@ -78,6 +78,8 @@ These sections answer different questions:
 | **Model route issues** / `auth.modelRouteIssues` | Incompatible routes, missing route credentials, or readiness that could not be confirmed. |
 | **Runtime auth** / `auth.runtimeAuthRoutes`      | Authentication and runtime availability for routes that use a separate agent runtime.     |
 
+If an OAuth refresh fails and requires a new sign-in, **OAuth/token status** tells you to sign in again. The JSON profile reports `refresh_failed` and omits the expiry time.
+
 A stored profile or `static` health entry does not prove that its credential can
 be used now. For example, a stored `file` or `exec` SecretRef (a reference to a
 secret) can appear in the overview while its route remains `indeterminate`.
