@@ -9,7 +9,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as turns from "../../gateway/message-action-turn-capability.js";
 import * as messageActionRunner from "../../infra/outbound/message-action-runner.js";
 import * as plugins from "../../plugins/runtime.js";
-import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import * as fixtures from "../../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
@@ -103,51 +102,6 @@ it.each([true, false])(
     }
   },
 );
-
-it("advertises only history reads from the named Discord bot when a dashboard creator account is disabled", async () => {
-  const config: OpenClawConfig = {
-    channels: {
-      discord: {
-        enabled: true,
-        defaultAccount: "watch",
-        accounts: {
-          default: { enabled: false },
-          watch: { enabled: true, token: "fixture-discord-watch" },
-        },
-      },
-    },
-  };
-  const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
-    pluginId: "discord",
-    artifactBasename: "api.js",
-  });
-  const options = {
-    ...toolOptions(config, undefined),
-    scheduledToolPolicy: {
-      version: 1 as const,
-      mode: "account" as const,
-      ownerSessionKey: "agent:main:dashboard:watch",
-      ownerAccountId: "default",
-      ownerOrigin: { kind: "local" as const },
-    },
-    preparedMessageToolCatalog: catalog([
-      {
-        id: "discord",
-        reconcilesUnknownSend: false,
-        actions: discordPlugin.actions,
-      },
-    ]),
-  };
-  const tool = await createMessageToolAsync(options);
-  expect(tool.parameters).toHaveProperty(
-    "properties.action.enum",
-    expect.arrayContaining(["read"]),
-  );
-  expect(tool.parameters).not.toHaveProperty(
-    "properties.action.enum",
-    expect.arrayContaining(["delete"]),
-  );
-});
 
 it.each([
   ["delivery", "async"],
@@ -281,77 +235,82 @@ it("separates generic sends, source reads, and simulated writes", async () => {
 });
 
 it.each([
-  ["edit", "ops"],
-  ["send", "delivery"],
-  ["read", "delivery"],
-] as const)("selects the scheduled %s account %s", async (action, account) => {
-  const capability = grant({
-    policy: {
-      version: 1,
-      mode: "account",
-      ownerSessionKey:
-        action === "read" ? "agent:main:dashboard:watch" : "agent:main:discord:channel:creator",
-      ownerAccountId: action === "read" ? "default" : "ops",
-      ownerOrigin:
-        action === "read" ? { kind: "unknown" } : { kind: "external", channel: "discord" },
-    },
-    ...(action === "read"
-      ? {
-          readDestination: {
-            channel: "discord",
-            accountId: "delivery",
-            channelId: "100000000000000001",
-          },
-        }
-      : {}),
-    assertCurrent() {},
-  });
-  registerDiscord(["send", "edit", "read"], {
-    listAccountIds: (cfg) => Object.keys(cfg.channels?.discord?.accounts ?? {}),
-    resolveAccount: (cfg, id) => cfg.channels?.discord?.accounts?.[id ?? "delivery"],
-  });
-  const discord: NonNullable<OpenClawConfig["channels"]>["discord"] = {
-    enabled: true,
-    defaultAccount: "delivery",
-    accounts: {
-      ops: { token: { source: "env", provider: "default", id: "OPS_TOKEN" } },
-      delivery: { token: { source: "env", provider: "default", id: "DELIVERY_TOKEN" } },
-    },
-  };
-  const config: OpenClawConfig = { channels: { discord } };
-  const secretScopes: Array<ReadonlySet<string> | undefined> = [];
-  const defaultAccounts: Array<string | undefined> = [];
-  const outboundBoundary = new Error("account selection observed at the outbound boundary");
-  vi.spyOn(commandSecretGateway, "resolveCommandSecretRefsViaGateway").mockImplementation(
-    async ({ config: resolvedConfig, allowedPaths }) => {
-      secretScopes.push(allowedPaths);
-      return resolvedMessageSecrets(resolvedConfig);
-    },
-  );
-  vi.spyOn(messageActionRunner, "runMessageAction").mockImplementation(
-    async ({ defaultAccountId }) => {
-      defaultAccounts.push(defaultAccountId);
-      throw outboundBoundary;
-    },
-  );
-  const tool = createMessageTool({
-    ...toolOptions(config, capability),
-    agentAccountId: "delivery",
-  });
+  ["edit", "ops", "discord"],
+  ["send", "delivery", "discord"],
+  ["read", "delivery", "discord"],
+  ["read", "delivery", undefined],
+  ["read", "delivery", " Discord "],
+] as const)(
+  "selects the scheduled %s account %s for channel %s",
+  async (action, account, channel) => {
+    const capability = grant({
+      policy: {
+        version: 1,
+        mode: "account",
+        ownerSessionKey:
+          action === "read" ? "agent:main:dashboard:watch" : "agent:main:discord:channel:creator",
+        ownerAccountId: action === "read" ? "default" : "ops",
+        ownerOrigin:
+          action === "read" ? { kind: "unknown" } : { kind: "external", channel: "discord" },
+      },
+      ...(action === "read"
+        ? {
+            readDestination: {
+              channel: "discord",
+              accountId: "delivery",
+              channelId: "100000000000000001",
+            },
+          }
+        : {}),
+      assertCurrent() {},
+    });
+    registerDiscord(["send", "edit", "read"], {
+      listAccountIds: (cfg) => Object.keys(cfg.channels?.discord?.accounts ?? {}),
+      resolveAccount: (cfg, id) => cfg.channels?.discord?.accounts?.[id ?? "delivery"],
+    });
+    const discord: NonNullable<OpenClawConfig["channels"]>["discord"] = {
+      enabled: true,
+      defaultAccount: "delivery",
+      accounts: {
+        ops: { token: { source: "env", provider: "default", id: "OPS_TOKEN" } },
+        delivery: { token: { source: "env", provider: "default", id: "DELIVERY_TOKEN" } },
+      },
+    };
+    const config: OpenClawConfig = { channels: { discord } };
+    const secretScopes: Array<ReadonlySet<string> | undefined> = [];
+    const defaultAccounts: Array<string | undefined> = [];
+    const outboundBoundary = new Error("account selection observed at the outbound boundary");
+    vi.spyOn(commandSecretGateway, "resolveCommandSecretRefsViaGateway").mockImplementation(
+      async ({ config: resolvedConfig, allowedPaths }) => {
+        secretScopes.push(allowedPaths);
+        return resolvedMessageSecrets(resolvedConfig);
+      },
+    );
+    vi.spyOn(messageActionRunner, "runMessageAction").mockImplementation(
+      async ({ defaultAccountId }) => {
+        defaultAccounts.push(defaultAccountId);
+        throw outboundBoundary;
+      },
+    );
+    const tool = createMessageTool({
+      ...toolOptions(config, capability),
+      agentAccountId: "delivery",
+    });
 
-  await expect(
-    tool.execute("scheduled-write-account", {
-      action,
-      channel: "discord",
-      target,
-      ...(action === "send" ? {} : { messageId: "100000000000000002" }),
-      message: "Updated scheduled message",
-    }),
-  ).rejects.toBe(outboundBoundary);
-  expect({ secretScopes, defaultAccounts }).toEqual({
-    secretScopes: [
-      new Set(["channels.discord.token", `channels.discord.accounts.${account}.token`]),
-    ],
-    defaultAccounts: [account],
-  });
-});
+    await expect(
+      tool.execute("scheduled-write-account", {
+        action,
+        ...(channel === undefined ? {} : { channel }),
+        target,
+        ...(action === "send" ? {} : { messageId: "100000000000000002" }),
+        message: "Updated scheduled message",
+      }),
+    ).rejects.toBe(outboundBoundary);
+    expect({ secretScopes, defaultAccounts }).toEqual({
+      secretScopes: [
+        new Set(["channels.discord.token", `channels.discord.accounts.${account}.token`]),
+      ],
+      defaultAccounts: [account],
+    });
+  },
+);

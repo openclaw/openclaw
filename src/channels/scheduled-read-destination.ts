@@ -1,6 +1,7 @@
 import type { CronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { normalizeMessageChannel } from "../utils/message-channel-normalize.js";
 
 /** The dashboard has no native account. This stable shape is not a read grant. */
 export function isDashboardReadPolicy(policy?: CronScheduledToolPolicy): boolean {
@@ -26,7 +27,8 @@ export function scheduledDestinationReadAccount(
 ): string | undefined {
   return destination &&
     action === "read" &&
-    channel === destination.channel &&
+    typeof channel === "string" &&
+    normalizeMessageChannel(channel) === destination.channel &&
     (target === destination.channelId || target === `channel:${destination.channelId}`)
     ? destination.accountId
     : undefined;

@@ -16,7 +16,6 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import * as turnCapability from "../../gateway/message-action-turn-capability.js";
-import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import {
   resolveMessageBroadcastAccountPlan,
   validateExplicitMessageAccountSelection,
@@ -70,7 +69,7 @@ import {
 } from "./message-tool-idempotency.js";
 import {
   projectScheduledMessageActionPartialResult,
-  resolveScheduledActionAccount,
+  prepareMessageActionAccount,
   shouldRevalidateCompletedMessageAction,
 } from "./message-tool-scheduled-execution.js";
 import { MessageToolSchema } from "./message-tool-schema.js";
@@ -284,7 +283,6 @@ function* createMessageToolSteps(
       const scopedGrant =
         scheduledRead ??
         (isScheduledMessageWriteAction(action) ? messageActionAuthorization.scheduled : undefined);
-      const scheduledAccountId = resolveScheduledActionAccount(scopedGrant, params);
       if (normalizeOptionalString(options?.messageActionTurnCapability) && !trustedTurnContext) {
         decisions.recordTurnCapabilityInactive();
         throw new Error("message action turn capability is no longer active");
@@ -424,16 +422,15 @@ function* createMessageToolSteps(
           checkResolvedAccount: false,
         }),
       );
-      if (action === "broadcast" && requestedChannel && requestedChannel !== "all") {
-        // Authorize and execute the same canonical provider. Otherwise an unavailable
-        // hint can fall back to the current provider only after account authorization.
-        const selection = await resolveMessageChannelSelection({
-          cfg: rawConfig,
-          channel: requestedChannel,
-          fallbackChannel: effectiveCurrentChannel.currentChannelProvider,
-        });
-        params.channel = selection.channel;
-      }
+      const scheduledAccountId = await prepareMessageActionAccount({
+        grant: scopedGrant,
+        cfg: rawConfig,
+        params,
+        action,
+        requestedChannel,
+        fallbackChannel: effectiveCurrentChannel.currentChannelProvider,
+        agentId: resolvedAgentId,
+      });
       const scope = resolveMessageSecretScope({
         channel: params.channel,
         target: params.target,

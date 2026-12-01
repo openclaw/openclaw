@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { withTestTimeout } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import type { ScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
+import { createMessageToolAsync } from "../../agents/tools/message-tool-execution.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -177,6 +178,7 @@ async function createFixture(state: OpenClawTestState) {
       accountId?: string;
       paramsAccountId?: string;
       targetChannelId?: string;
+      channel?: string;
       client?: GatewayClient;
     },
   ): Promise<Parameters<RespondFn>> => {
@@ -184,7 +186,7 @@ async function createFixture(state: OpenClawTestState) {
     await messageActionHandler({
       req: { type: "req", id: `scheduled-${action}`, method: "message.action" },
       params: {
-        channel: "discord",
+        channel: options.channel ?? "discord",
         action,
         params: {
           channelId: options.targetChannelId ?? channelId,
@@ -284,6 +286,39 @@ async function createFixture(state: OpenClawTestState) {
           callerOrigin: { kind: "local" },
         },
       };
+      // Use the already loaded installed plugin: discovery is stable, not proof of authorization.
+      const discord = {
+        id: "discord",
+        reconcilesUnknownSend: false,
+        actions: discordPlugin.actions,
+      };
+      const tool = await createMessageToolAsync({
+        config: {
+          ...cfg,
+          channels: {
+            discord: {
+              ...cfg.channels?.discord,
+              accounts: { ...cfg.channels?.discord?.accounts, default: { enabled: false } },
+            },
+          },
+        },
+        agentId: "main",
+        agentSessionKey: sessionKey,
+        scheduledToolPolicy: resolveCronJobToolPolicyContext(job, tools),
+        preparedMessageToolCatalog: {
+          version: 1,
+          channels: [discord],
+          getChannel: (id) => (id === "discord" ? discord : undefined),
+        },
+      });
+      expect(tool.parameters).toHaveProperty(
+        "properties.action.enum",
+        expect.arrayContaining(["read"]),
+      );
+      expect(tool.parameters).not.toHaveProperty(
+        "properties.action.enum",
+        expect.arrayContaining(["delete"]),
+      );
       const occurrence = await admitScheduledOccurrence({
         job,
         cfg,
@@ -517,6 +552,14 @@ describe("Gateway scheduled message actions through an installed Discord plugin"
       await fixture.withDashboardWatch(async (client) => {
         expectRead(await fixture.read({ client }), "fresh-1");
         expectRead(await fixture.read({ client, accountId: "creator" }), "fresh-2");
+        expectRead(
+          await fixture.invokeAction("read", {
+            client,
+            channel: " Discord ",
+            idempotencyKey: "normalized-read",
+          }),
+          "fresh-3",
+        );
         expect(
           fixture.httpRequests.every((request) => request.authorization === creatorAuthorization),
         ).toBe(true);
