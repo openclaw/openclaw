@@ -98,7 +98,9 @@ function hasImageReasoningOnlyResponse(message: AssistantMessage): boolean {
   });
 }
 
-function resolveOpenAICodexImageReasoningEffort(model: Model): string | undefined {
+type ImageReasoningModel = Omit<Model, "reasoning"> & { reasoning?: boolean };
+
+function resolveOpenAICodexImageReasoningEffort(model: ImageReasoningModel): string | undefined {
   if (model.api !== "openai-chatgpt-responses" || model.reasoning === false) {
     return undefined;
   }
@@ -111,7 +113,7 @@ function resolveOpenAICodexImageReasoningEffort(model: Model): string | undefine
   ).effort;
 }
 
-function resolveOpenAIImageRetryReasoningEffort(model: Model): string | undefined {
+function resolveOpenAIImageRetryReasoningEffort(model: ImageReasoningModel): string | undefined {
   if (model.reasoning === false) {
     return undefined;
   }
