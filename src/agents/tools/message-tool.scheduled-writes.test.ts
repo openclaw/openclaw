@@ -250,7 +250,12 @@ it.each([
       ownerOrigin:
         action === "read" ? { kind: "control-ui" } : { kind: "external", channel: "discord" },
     },
-    ...(action === "read" ? { discordReadAccountFor: () => "ops" } : {}),
+    ...(action === "read"
+      ? {
+          discordReadAccountFor: (boundTarget: string) =>
+            boundTarget === target ? "ops" : "delivery",
+        }
+      : {}),
     assertCurrent() {},
   });
   registerDiscord(["send", "edit", "read"], {
@@ -291,6 +296,8 @@ it.each([
       action,
       ...(channel ? { channel } : {}),
       target,
+      // A canonical target overrides a contradictory legacy alias when routing the message.
+      ...(action === "read" && channel === undefined ? { channelId: "100000000000000004" } : {}),
       ...(action === "send" ? {} : { messageId: "100000000000000002" }),
       message: "Updated scheduled message",
     }),

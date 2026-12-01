@@ -1,12 +1,10 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveOutboundChannelPlugin } from "../infra/outbound/channel-resolution.js";
-import { resolveMessageAgentBinding } from "../infra/outbound/message-agent-binding.js";
-import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../routing/account-id.js";
+import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
-import { normalizeMessageChannel } from "../utils/message-channel-normalize.js";
-import { resolveChannelDefaultAccountId } from "./plugins/helpers.js";
 
 export type DiscordReadAccountFor = (target: string) => string | undefined;
 
@@ -30,33 +28,6 @@ export function isDashboardDiscordRead(
   );
 }
 
-/** Capture the run's selected agent and config, not an account chosen by a prompt or by an announcement. */
-export function bindDashboardDiscordRead(
-  cfg: OpenClawConfig,
-  agentId: string,
-  policy: ScheduledToolPolicyContext,
-  restoredDashboard = false,
-): DiscordReadAccountFor | undefined {
-  if (!isDashboardDiscordRead(policy, restoredDashboard)) {
-    return undefined;
-  }
-  return (target) => {
-    const plugin = resolveOutboundChannelPlugin({
-      cfg,
-      agentId,
-      channel: "discord",
-      allowBootstrap: true,
-    });
-    if (!plugin) {
-      return undefined;
-    }
-    return normalizeOptionalAccountId(
-      resolveMessageAgentBinding(cfg, agentId, "discord", plugin, target) ??
-        resolveChannelDefaultAccountId({ cfg, plugin }),
-    );
-  };
-}
-
 /** Use Discord's history target precedence. All other actions retain their original account policy. */
 export function scheduledDiscordReadAccount(
   grant: { discordReadAccountFor?: DiscordReadAccountFor } | undefined,
@@ -67,15 +38,10 @@ export function scheduledDiscordReadAccount(
   if (
     !grant?.discordReadAccountFor ||
     action !== "read" ||
-    typeof channel !== "string" ||
-    normalizeMessageChannel(channel) !== "discord"
+    normalizeOptionalLowercaseString(channel) !== "discord"
   ) {
     return undefined;
   }
-  const target =
-    normalizeOptionalString(params.channelId) ??
-    normalizeOptionalString(params.to) ??
-    normalizeOptionalString(params.target) ??
-    normalizeOptionalString(params.threadId);
+  const target = normalizeOptionalString(params.channelId) ?? normalizeOptionalString(params.to);
   return target ? grant.discordReadAccountFor(target) : undefined;
 }

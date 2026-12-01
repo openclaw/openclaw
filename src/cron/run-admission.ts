@@ -8,7 +8,6 @@ import {
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { withPostAdmissionExecutionOwnerBinding } from "../audit/execution-owner-binding.js";
-import { bindDashboardDiscordRead } from "../channels/scheduled-discord-read.js";
 import {
   bindSessionMcpStoreOwner,
   inheritSessionMcpStoreOwner,
@@ -31,6 +30,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
+import { bindDashboardDiscordRead } from "./discord-read-account.js";
 import { resolveScheduledSenderBit } from "./execution-context-registry.js";
 import type { MintedScheduledExecution } from "./scheduled-occurrence.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
