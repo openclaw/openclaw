@@ -51,8 +51,9 @@ import {
 import { createMobileSheetScrollFades } from "./chat-mobile-scroll-fades.ts";
 import { createChatPaneDiscussionState } from "./chat-pane-discussion-state.ts";
 import { createChatPanePresence } from "./chat-pane-presence.ts";
+import type { ContinueInTerminalDialogState } from "./chat-pane-session-menu-contract.ts";
 import type { PendingSessionPanelToggle } from "./chat-pane-session-panel-toggle.ts";
-import type { ChatPaneConnectionScope, PaneSessionChangeOptions } from "./chat-pane-shared.ts";
+import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
 import { SessionParticipationTracker } from "./chat-pane-state.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { createChatState } from "./chat-state-controller.ts";
@@ -375,12 +376,17 @@ export abstract class ChatPaneStateOwner {
     replacementSessionKey: string,
     preserveDraft?: boolean,
   ) => void = undefined;
-  narrow = false;
-  mergedChrome = false;
-  navDrawerOpen = false;
-  gatewayStatus: GatewayStatusProps | null = null;
+  viewport?: {
+    readonly narrow?: boolean;
+    readonly mergedChrome?: boolean;
+    readonly onOpenSplitView?: () => void;
+    readonly navDrawerOpen?: boolean;
+    readonly gatewayStatus?: GatewayStatusProps | null;
+  } = undefined;
+  get mergedChrome(): boolean {
+    return this.viewport?.mergedChrome === true;
+  }
   onboarding = false;
-  onOpenSplitView?: () => void = undefined;
   onSplitDown?: (paneId: string) => void = undefined;
   onSplitRight?: (paneId: string) => void = undefined;
   onClosePane?: (paneId: string) => void = undefined;
@@ -547,12 +553,7 @@ export abstract class ChatPaneStateOwner {
     renameSession: Pick<GatewaySessionRow, "key" | "sessionId" | "label"> | null;
     platform: string | null;
     copiedAction: ChatPaneHeaderAction | null;
-    continueInTerminalDialog: {
-      qualifiedSessionKey: string;
-      selectedGatewayUrl: string;
-      clientGatewayUrl: string;
-      scope: ChatPaneConnectionScope;
-    } | null;
+    continueInTerminalDialog: ContinueInTerminalDialogState | null;
     placementMovingKey: string | null;
     placementReclaimingKey: string | null;
     placementRestartingKey: string | null;
@@ -585,7 +586,7 @@ export abstract class ChatPaneStateOwner {
     suggestions: SessionSuggestion[];
     liveResolutions: Map<string, boolean>;
     role: SessionSharingRole | undefined;
-    busyIds: Set<string>;
+    resolutions: Map<string, { hideRow: boolean }>;
     addOperation: symbol | undefined;
     editOperation: symbol | undefined;
     typingViews: ChatTypingActorView[];
@@ -596,7 +597,7 @@ export abstract class ChatPaneStateOwner {
     suggestions: [],
     liveResolutions: new Map(),
     role: undefined,
-    busyIds: new Set(),
+    resolutions: new Map(),
     addOperation: undefined,
     editOperation: undefined,
     typingViews: [],

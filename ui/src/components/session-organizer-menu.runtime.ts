@@ -16,12 +16,7 @@ import type { SessionOrganizer } from "./session-organizer.ts";
 type SidebarSessionAction = Exclude<
   SessionMenuAction,
   {
-    kind:
-      | "open-pr"
-      | Parameters<typeof runSessionNavigationAction>[0]
-      | "open-in"
-      | "move-session"
-      | "plugin";
+    kind: Parameters<typeof runSessionNavigationAction>[0] | "open-in" | "move-session" | "plugin";
   }
 >;
 
@@ -81,10 +76,7 @@ export async function runSessionAction(
         true,
       );
     case "toggle-pin":
-      return organizer.setPersonalSessionPin(
-        session.key,
-        !organizer.isPersonalSessionPin(session.key),
-      );
+      return organizer.setPersonalSessionPin(session.key);
     case "toggle-unread":
       return session.subagentSummary?.unreadHiddenRuns?.length
         ? runBatchSessionAction(organizer, action, [session], true)
