@@ -608,6 +608,13 @@ export const googlePlanAuthMethod: ProviderAuthMethod = {
   hint: "Use your Google AI Ultra plan",
   kind: "oauth",
   run: signIn,
+  // A sign-in to the same Google account (`sub`) keeps the account's saved name.
+  matchesSharedAccount: (credential, existing) =>
+    credential.type === "oauth" &&
+    existing.type === "oauth" &&
+    credential.provider === "google" &&
+    existing.provider === "google" &&
+    Boolean(credential.accountId?.trim() && credential.accountId === existing.accountId),
   revoke,
   disconnectLabel: "Disconnect Google Account",
   accountManagementUrl: GOOGLE_PLAN_CONNECTIONS_URL,
