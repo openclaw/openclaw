@@ -8,6 +8,7 @@ import {
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { withPostAdmissionExecutionOwnerBinding } from "../audit/execution-owner-binding.js";
+import { bindDashboardDiscordRead } from "../channels/scheduled-discord-read.js";
 import {
   bindSessionMcpStoreOwner,
   inheritSessionMcpStoreOwner,
@@ -142,6 +143,12 @@ export function prepareCronRunAdmission(params: {
           ? {
               scheduled: {
                 policy: scheduledToolPolicy,
+                discordReadAccountFor: bindDashboardDiscordRead(
+                  params.cfg,
+                  params.agentId,
+                  scheduledToolPolicy,
+                  params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
+                ),
                 assertCurrent: assertRunCurrent,
                 assertSourceCurrent: assertRunCurrent,
                 ...(params.channelRequester ? { channelRequester: params.channelRequester } : {}),

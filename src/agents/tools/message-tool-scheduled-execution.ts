@@ -1,8 +1,39 @@
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
+import { scheduledDiscordReadAccount } from "../../channels/scheduled-discord-read.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
+import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
 import { projectMessageActionPartialDelivery } from "../../infra/outbound/message-action-execution.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { readToolStringParam } from "./common.js";
+
+/** Select one provider for scoped secret resolution and the adapter. */
+export async function prepareMessageActionAccount(input: {
+  grant?: MessageActionAuthorization["scheduled"];
+  cfg: OpenClawConfig;
+  params: Record<string, unknown>;
+  action: ChannelMessageActionName;
+  requestedChannel?: string;
+  fallbackChannel?: string;
+  agentId?: string;
+}): Promise<string | undefined> {
+  const { grant, cfg, params, action, requestedChannel, fallbackChannel, agentId } = input;
+  const routedRead = action === "read" && grant?.discordReadAccountFor !== undefined;
+  if (routedRead || (action === "broadcast" && requestedChannel && requestedChannel !== "all")) {
+    const selection = await resolveMessageChannelSelection({
+      cfg,
+      channel: requestedChannel,
+      fallbackChannel: routedRead && requestedChannel ? undefined : fallbackChannel,
+      ...(routedRead ? { agentId, accountResolution: "read_only" as const } : {}),
+    });
+    params.channel = selection.channel;
+  }
+  return grant?.policy.mode === "account"
+    ? (scheduledDiscordReadAccount(grant, action, params.channel, params) ??
+        grant.policy.ownerAccountId)
+    : undefined;
+}
 
 export function projectScheduledMessageActionPartialResult(params: {
   error: unknown;
