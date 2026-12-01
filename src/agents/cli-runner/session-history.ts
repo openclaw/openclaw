@@ -519,6 +519,7 @@ function renderCliPreservedTurns(
     params.sessionId,
     replies.findLast((reply) => reply.kind === "ordinary")?.index,
     eligible,
+    params.forkRequesterUserEntryId,
   );
   const background = new Set(
     replies.filter((reply) => reply.kind === "background").map((reply) => entries[reply.index]),
@@ -576,6 +577,7 @@ export async function loadCliSessionPromptContext(
     sessionId?: string;
     /** The native handle already accepted by the CLI reuse owner, never a fresh handle. */
     nativeSessionId?: string;
+    forkRequesterUserEntryId?: string;
     provider?: string;
     runId?: string;
     cliSessionBinding?: CliSessionBinding;

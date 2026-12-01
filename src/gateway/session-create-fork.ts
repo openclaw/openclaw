@@ -1,3 +1,4 @@
+import { readGatewayToolCallerUserEntryId } from "../agents/tools/gateway-caller-context.js";
 import { prepareSessionForkFromParent } from "../auto-reply/reply/session-fork.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { runWithSessionEntryCreationPublication } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
@@ -77,14 +78,14 @@ export async function prepareGatewaySessionFork(params: {
   if (fork.status !== "prepared") {
     return unavailableSessionRequest("failed to fork parent chat history");
   }
-  return {
-    ok: true as const,
-    transcriptEvents: fork.events,
-    entry: buildForkedGatewaySessionEntry(
-      params.entry,
-      fork.transcript,
-      { sessionKey: parent.target.canonicalKey, entry: parent.entry },
-      params.existingEntry,
-    ),
-  };
+  const entry = buildForkedGatewaySessionEntry(
+    params.entry,
+    fork.transcript,
+    { sessionKey: parent.target.canonicalKey, entry: parent.entry },
+    params.existingEntry,
+  );
+  if (request.creation?.via === "spawn") {
+    entry.forkRequesterUserEntryId = readGatewayToolCallerUserEntryId(parent.target.canonicalKey);
+  }
+  return { ok: true as const, transcriptEvents: fork.events, entry };
 }

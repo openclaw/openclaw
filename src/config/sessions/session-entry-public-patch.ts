@@ -14,6 +14,9 @@ function generationValidPrivateFieldsForSameSession(
     return undefined;
   }
   const state: Partial<InternalSessionEntry> = {
+    ...(existingEntry.forkRequesterUserEntryId
+      ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
+      : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }

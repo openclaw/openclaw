@@ -313,6 +313,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   turnSourceThreadId: requestContext.currentThreadTs,
                 })
               : undefined;
+            if (callerIdentity && boundClientGrant?.userTurnEntryId) {
+              callerIdentity.userTurnEntryId = boundClientGrant.userTurnEntryId;
+            }
             if (callerIdentity && boundClientGrant?.personalToolParticipants) {
               callerIdentity.personalToolParticipants = boundClientGrant.personalToolParticipants;
             }

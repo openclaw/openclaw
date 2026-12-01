@@ -8,7 +8,7 @@ import type {
 } from "./session-accessor.types.js";
 import type { SessionEntryPatchReceipt } from "./session-entry-patch.types.js";
 import type { SessionMessageCutIntent } from "./session-message-cut.types.js";
-import type { SessionEntry } from "./types.js";
+import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 /** Data-only patches applied to the current child row by its writer. */
 export type ParentForkEntryPatch = {
@@ -16,7 +16,7 @@ export type ParentForkEntryPatch = {
   preserveVisibility?: boolean;
   skipExisting?: boolean;
   skipped?: Partial<SessionEntry>;
-  forked?: Partial<SessionEntry>;
+  forked?: Partial<SessionEntry> & Pick<InternalSessionEntry, "forkRequesterUserEntryId">;
 };
 export type ParentForkEntryParams = Omit<ForkSessionEntryFromParentTargetParams, "commitGuard">;
 export type ParentForkEntryPreparation = {
