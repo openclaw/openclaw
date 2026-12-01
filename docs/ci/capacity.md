@@ -1032,7 +1032,10 @@ completeness or fold a selected subset into an unqualified family weight.
 The `CI Test Timings Refit` workflow runs daily at 09:43 UTC and supports manual
 dispatch on `main`. When weights change, it updates the single
 `ci/test-timings-refit` branch and PR with bounded sampled run IDs and a link to
-the complete report artifact, retained for 30 days. The full changed-entry table
+the complete report and generated JSON artifact, retained for 30 days. The JSON
+is captured after successful collection, before planner admission or publication,
+so rejected or deferred candidates remain available for diagnosis. Failed
+collection retains only the report. The full changed-entry table
 stays in that file instead of step outputs or the publisher's environment;
 invalid or oversized run-ID summaries fail publication without truncating the
 report. It never pushes to `main`; unchanged weights produce no commit or PR
