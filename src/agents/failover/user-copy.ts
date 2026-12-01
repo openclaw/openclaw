@@ -84,7 +84,10 @@ const NON_ERROR_PROVIDER_PAYLOAD_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_PREFIX_RE = /^codex\s*error(?:\s+\d{3})?[:\s-]+/i;
 
 function extractProviderRateLimitMessage(raw: string): string | undefined {
-  const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
+  const withoutPrefix = raw
+    .replace(/^⚠️\s*/u, "")
+    .replace(ERROR_PREFIX_RE, "")
+    .trim();
   const info = parseApiErrorInfo(raw) ?? parseApiErrorInfo(withoutPrefix);
   const candidate =
     info?.message ?? (extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix);

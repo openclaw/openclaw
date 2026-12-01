@@ -43,6 +43,14 @@ describe("failover user copy", () => {
     ).toBe(`⚠️ ${message}`);
   });
 
+  it("keeps rendered reset guidance unchanged when rendered again", () => {
+    const copy = rate(
+      "Your weekly usage limit is reached. Next reset in 2 days, Dec 2 at 12:50 AM.",
+    );
+    expect(rate(copy)).toBe(copy);
+    expect(sanitizedCopy(copy, { errorContext: true })).toBe(copy);
+  });
+
   it("renders only the allowlisted selected-profile code", () => {
     expect(codeCopy("model_chat_unsupported")).toBe(
       "This model doesn't support chat; pick another model.",
