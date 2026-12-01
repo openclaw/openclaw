@@ -1,3 +1,4 @@
+import { isUpdateCheckOnStartEnabled } from "../config/default-on-resolvers.js";
 import { resolveConfigPath, resolveIsNixMode } from "../config/paths.js";
 import { isTruthyEnvValue } from "./env.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
@@ -24,7 +25,7 @@ export async function readUpdateResultPolicy(
     // Loaded lazily so update writers and their recovery entries stay light.
     const { readCurrentConfigForPolicyCheck } = await import("../config/io.js");
     const config = readCurrentConfigForPolicyCheck({ configPath: resolveConfigPath(env), env });
-    return config.update?.checkOnStart !== false;
+    return isUpdateCheckOnStartEnabled(config);
   } catch {
     return false;
   }

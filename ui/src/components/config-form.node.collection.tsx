@@ -25,13 +25,16 @@ import { configLabelInContext } from "./config-form.label-context.ts";
 import { ConfigMapField } from "./config-form.node.collection-map.tsx";
 import { collectLiftedHelp, resolveConfigObjectFields } from "./config-form.node.collection.ts";
 import {
+  canResetConfigField,
   configChildRenderOptions,
   createCollectionFocus,
   getSensitiveRenderState,
   CollectionRemoveButton,
   ConfigFieldHelp,
+  ConfigFieldOverride,
   configRowCopy,
   FieldRow,
+  resetConfigField,
   schemaDefaultValueText,
   type CollectionRowFocus,
   type ConfigNodeRenderer,
@@ -222,6 +225,8 @@ function resolveArrayContent(
   }
 
   const inherited = value === undefined && Array.isArray(schema.default);
+  const explicit = Array.isArray(value);
+  const canReset = showHeaderMeta && showLabel && canResetConfigField(params);
   const arraySource = Array.isArray(value)
     ? value
     : Array.isArray(schema.default)
@@ -336,6 +341,8 @@ function resolveArrayContent(
   return {
     arrayValue,
     inherited,
+    explicit,
+    canReset,
     label,
     help,
     showLabel,
@@ -532,6 +539,15 @@ export function ConfigArray(props: CollectionProps): JSX.Element {
                       defaultValue={current().defaultText}
                     />
                   </Show>
+                </span>
+              </Show>
+              <Show when={current().canReset && current().explicit}>
+                <span class="settings-row__desc config-field__override">
+                  <ConfigFieldOverride
+                    label={current().label}
+                    emptyList={current().arrayValue.length === 0}
+                    onReset={() => resetConfigField(props.params)}
+                  />
                 </span>
               </Show>
             </div>

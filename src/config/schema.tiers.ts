@@ -1,6 +1,7 @@
 import type { ConfigUiHint, ConfigUiHints } from "../shared/config-ui-hints-types.js";
 import { isPluginOwnedChannelConfigPath } from "./channel-config-keys.js";
 import { asSchemaObject, type ConfigJsonSchemaObject } from "./schema.shared.js";
+import { resolveConfigValueUnit } from "./schema.units.js";
 
 const ROOT_TIER_PATHS = `
 accessGroups acp agents approvals attachments auth bindings broadcast browser channels
@@ -357,10 +358,14 @@ export function applyResolvedConfigTierHints(
   });
   const matchTier = createTierMatcher(next);
 
-  visitSchemaNodes(schema, true, (_node, path, inheritedTier) => {
+  visitSchemaNodes(schema, true, (node, path, inheritedTier) => {
     const advanced = path ? (matchTier(path) ?? inheritedTier) : inheritedTier;
     if (path) {
       mergeTierHint(next, path, advanced, matchHint(path));
+      const unit = resolveConfigValueUnit(node, path);
+      if (unit && !next[path]?.unit) {
+        next[path] = { ...next[path], unit };
+      }
     }
     return advanced;
   });

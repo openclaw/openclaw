@@ -240,8 +240,14 @@ describe("config form integrity", () => {
       container.querySelector<HTMLButtonElement>("button[aria-label='Retry budget: +2']"),
       "button[aria-label='Retry budget: +2']",
     );
-    increment.click();
-    expect(onPatch).toHaveBeenCalledWith(["laboratory", "retryBudget"], 8);
+    expect(increment.disabled).toBe(true);
+    const decrement = expectElement(
+      container.querySelector<HTMLButtonElement>("button[aria-label='Retry budget: -2']"),
+      "button[aria-label='Retry budget: -2']",
+    );
+    expect(decrement.disabled).toBe(false);
+    decrement.click();
+    expect(onPatch).toHaveBeenCalledWith(["laboratory", "retryBudget"], 6);
 
     const addButton = button(
       expectElement(weightInput.closest(".cfg-array"), "bounded array"),

@@ -10,7 +10,8 @@ import type {
   StoredSecretSources,
 } from "../lib/config/config-secret-fields.ts";
 import { formatUnknownText } from "../lib/format.ts";
-import { isSupportedConfigValueValid } from "./config-form.constraints.ts";
+import { configValuesEqual, isSupportedConfigValueValid } from "./config-form.constraints.ts";
+import { summarizeConfigHelp } from "./config-form.help.ts";
 import { configLabelInContext } from "./config-form.label-context.ts";
 import { humanizeConfigEnumValue } from "./config-form.labels.ts";
 import { formatConfigFormNumber } from "./config-form.numeric.ts";
@@ -110,6 +111,7 @@ export function configChildRenderOptions(params: ConfigNodeRenderParams) {
 export function resolveConfigFieldPresentation(params: ConfigNodeRenderParams) {
   const { label, help } = resolveConfigFieldMeta(params.path, params.schema, params.hints);
   const showLabel = params.showLabel ?? true;
+  const summary = showLabel ? summarizeConfigHelp(help, "beside", label).summary : "";
   return {
     label,
     title: configLabelInContext(label, params.contextLabel),
@@ -125,8 +127,49 @@ export function resolveConfigFieldPresentation(params: ConfigNodeRenderParams) {
     required: configFieldRequiresInput(params),
     helpId:
       params.descriptionId ??
-      (showLabel && help ? configFieldId(params.path, "description") : undefined),
+      (showLabel && summary ? configFieldId(params.path, "description") : undefined),
   };
+}
+
+export function canResetConfigField(params: ConfigNodeRenderParams): boolean {
+  if (params.disabled || params.value === undefined) {
+    return false;
+  }
+  if (!params.isRequired) {
+    return true;
+  }
+  return (
+    params.schema.default !== undefined &&
+    isSupportedConfigValueValid(params.schema, params.schema.default) &&
+    !configValuesEqual(params.value, params.schema.default)
+  );
+}
+
+export function resetConfigField(params: ConfigNodeRenderParams): boolean | void {
+  if (params.disabled) {
+    return false;
+  }
+  if (params.isRequired && params.schema.default !== undefined) {
+    return params.onPatch(params.path, structuredClone(params.schema.default));
+  }
+  return params.onRemove ? params.onRemove(params.path) : params.onPatch(params.path, undefined);
+}
+
+export function inlineDefaultValueText(schema: JsonSchema): string | undefined {
+  if (
+    schema.default === undefined ||
+    (typeof schema.default === "object" && schema.default !== null)
+  ) {
+    return undefined;
+  }
+  if (schema.enum) {
+    return configEnumOptionLabel(schema.default, schema.enum);
+  }
+  if (typeof schema.default === "boolean") {
+    return schema.default ? t("configForm.enumOn") : t("configForm.enumOff");
+  }
+  const text = formatConfigValueText(schema.default);
+  return text.length > 0 && text.length <= 40 ? text : undefined;
 }
 
 export function configFieldRequiresInput(

@@ -720,6 +720,12 @@ openclaw-appearance-background .settings-background-preview .session-background_
   -webkit-line-clamp: 1;
 }
 
+.config-field__override {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.35em;
+}
+
 @media (max-width: 640px) {
   .config-field__summary {
     -webkit-line-clamp: 2;
@@ -1160,6 +1166,12 @@ textarea.settings-input {
   resize: vertical;
   font-family: var(--mono);
   font-size: var(--control-ui-text-sm);
+}
+
+/* Prompts and templates read as prose. */
+textarea.settings-input[data-prose] {
+  min-height: 8rem;
+  font-family: inherit;
 }
 
 .settings-status {
@@ -2534,6 +2546,17 @@ openclaw-settings-save-indicator:empty {
 }
 
 /* A number and its step buttons are one control, on the input's own surface. */
+.cfg-stepper-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cfg-unit {
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+}
+
 .cfg-stepper {
   display: inline-flex;
   align-items: stretch;
@@ -2550,9 +2573,9 @@ openclaw-settings-save-indicator:empty {
 
 .settings-row .cfg-stepper > .settings-input,
 .settings-row .cfg-stepper > input[type="number"].settings-input {
-  flex: 0 1 72px;
-  width: 72px;
-  min-width: 0;
+  flex: 0 1 auto;
+  min-width: 72px;
+  width: clamp(72px, calc(var(--cfg-stepper-chars, 5) * 1ch + 24px), 220px);
   min-height: 0;
   height: auto;
   padding-inline: var(--space-1);

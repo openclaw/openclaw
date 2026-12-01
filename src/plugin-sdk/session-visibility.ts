@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "../../packages/normalization-core/src/string-coerce.js";
 import { listAgentEntries } from "../agents/agent-roster.js";
+import { isAgentToAgentConfigEnabled } from "../config/default-on-resolvers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../gateway/call.js";
 import { matchesStarSegments } from "../shared/star-pattern.js";
@@ -210,7 +211,7 @@ export function createAgentToAgentPolicy(
   cfg: OpenClawConfig,
   options?: { sandboxed?: boolean },
 ): AgentToAgentPolicy {
-  const enabled = cfg.tools?.agentToAgent?.enabled !== false;
+  const enabled = isAgentToAgentConfigEnabled(cfg);
   const allow = cfg.tools?.agentToAgent?.allow;
   // The shipped global empty list is unrestricted; explicit per-agent [] instead denies sends.
   const matchesAllow = allow?.length ? compileAgentAllowMatcher(allow) : () => true;

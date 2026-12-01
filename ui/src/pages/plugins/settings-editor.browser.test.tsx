@@ -413,6 +413,17 @@ describe("grouped plugin settings", () => {
         false,
       );
       vi.mocked(model.onConfigPatch).mockClear();
+      vi.mocked(model.onConfigRemove).mockClear();
+      row.querySelector<HTMLButtonElement>('button[aria-label="Reset Enabled"]')!.click();
+      expect(model.onConfigRemove).toHaveBeenCalledExactlyOnceWith([
+        "plugins",
+        "entries",
+        "fixture",
+        "config",
+        "enabled",
+      ]);
+      expect(model.onConfigPatch).not.toHaveBeenCalled();
+      vi.mocked(model.onConfigRemove).mockClear();
       await update({ model: { ...model, canEditConfig: false } });
       row.click();
       expect(model.onConfigPatch).not.toHaveBeenCalled();

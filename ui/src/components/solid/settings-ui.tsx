@@ -66,6 +66,8 @@ export type SettingsRowIdentity = {
 type SettingsRowProps = SettingsRowIdentity & {
   title: JSX.Element;
   description?: JSX.Element;
+  descriptionId?: string;
+  override?: JSX.Element;
   control?: JSX.Element;
   /** Preserve the control box while an initial read has no accepted value. */
   controlPending?: boolean;
@@ -238,7 +240,12 @@ export function SettingsGroup(props: { children?: JSX.Element; carapace?: boolea
 }
 
 function SettingsRowText(
-  props: Pick<SettingsRowProps, "title" | "description" | "carapace"> & { id?: string },
+  props: Pick<
+    SettingsRowProps,
+    "title" | "description" | "descriptionId" | "override" | "carapace"
+  > & {
+    id?: string;
+  },
 ) {
   return (
     <div class={["settings-row__text", { "oc-settings-row-content": props.carapace }]}>
@@ -249,9 +256,15 @@ function SettingsRowText(
         {props.title}
       </span>
       <Show when={props.description}>
-        <span class={["settings-row__desc", { "oc-settings-row-description": props.carapace }]}>
+        <span
+          id={props.descriptionId}
+          class={["settings-row__desc", { "oc-settings-row-description": props.carapace }]}
+        >
           {props.description}
         </span>
+      </Show>
+      <Show when={props.override}>
+        <span class="settings-row__desc config-field__override">{props.override}</span>
       </Show>
     </div>
   );
@@ -279,6 +292,8 @@ export function SettingsRow(props: SettingsRowProps & { role?: "alert" | "status
         id={props.setting && `${props.setting}-title`}
         title={props.title}
         description={props.description}
+        descriptionId={props.descriptionId}
+        override={props.override}
         carapace={props.carapace}
       />
       <Show when={control() !== undefined && control() !== null && control() !== false}>
@@ -341,6 +356,8 @@ export function SettingsToggleRow(
       title: JSX.Element;
       ariaLabel?: JSX.Element;
       description?: JSX.Element;
+      descriptionId?: string;
+      override?: JSX.Element;
       /** Secondary actions beside the switch, such as opening related settings. */
       actions?: JSX.Element;
       controlClass?: string;
@@ -355,10 +372,12 @@ export function SettingsToggleRow(
       data-settings-info={props.info ? "" : undefined}
       class="settings-row settings-row--toggle"
       onClick={(event) => {
-        // Links, buttons, and fields own their clicks; plain row areas toggle the input.
+        // Links, buttons, help popovers, reset actions, and fields own their clicks; plain row areas toggle the input.
         if (
           event.target instanceof Element &&
-          event.target.closest(".settings-toggle, a, button, input, select, textarea")
+          event.target.closest(
+            ".settings-toggle, a, button, input, select, textarea, .config-field-help, .settings-row__desc-action, .config-field__override, openclaw-tooltip, [role='dialog']",
+          )
         ) {
           return;
         }
@@ -369,12 +388,19 @@ export function SettingsToggleRow(
       }}
     >
       {props.icon}
-      <SettingsRowText id={titleId()} title={props.title} description={props.description} />
+      <SettingsRowText
+        id={titleId()}
+        title={props.title}
+        description={props.description}
+        descriptionId={props.descriptionId}
+        override={props.override}
+      />
       <div class={["settings-row__control", props.controlClass]}>
         {props.actions}
         <Switch
           {...props}
           ariaLabel={undefined}
+          ariaDescribedBy={props.description ? props.descriptionId : undefined}
           inputRef={(element) => (input = element)}
           label={props.ariaLabel}
           ariaLabelledBy={props.ariaLabel == null ? titleId() : undefined}

@@ -242,7 +242,7 @@ function ConfigBody(props: {
               showModeToggle={false}
               showSectionDocs={false}
               embeddedEditor
-              navRootLabel="MCP"
+              navRootLabel={t("tabs.mcp")}
               sectionTitle={t("mcpPage.settings")}
               sectionPrelude={
                 <SettingsToggleRow

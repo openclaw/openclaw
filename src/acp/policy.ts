@@ -1,3 +1,4 @@
+import { isAcpDispatchConfigEnabled } from "../config/default-on-resolvers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { AcpRuntimeError } from "./runtime/errors.js";
@@ -14,7 +15,7 @@ export function resolveAcpDispatchPolicyMessage(cfg: OpenClawConfig): string | n
   if (!isAcpEnabledByPolicy(cfg)) {
     return ACP_DISABLED_MESSAGE;
   }
-  return cfg.acp?.dispatch?.enabled === false ? ACP_DISPATCH_DISABLED_MESSAGE : null;
+  return isAcpDispatchConfigEnabled(cfg) ? null : ACP_DISPATCH_DISABLED_MESSAGE;
 }
 
 export function resolveAcpDispatchPolicyError(cfg: OpenClawConfig): AcpRuntimeError | null {

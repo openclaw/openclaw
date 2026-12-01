@@ -1,3 +1,4 @@
+import { isTranscriptsConfigEnabled } from "../config/default-on-resolvers.js";
 import type { OpenClawPluginApi } from "../plugins/plugin-api.types.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
 import {
@@ -33,7 +34,7 @@ export function registerMeetingPluginRuntime<
     transcriptSource?: { id: string; name: string; aliases?: readonly string[] };
   },
 ): () => Promise<Runtime> {
-  let enabled = api.config.transcripts?.enabled !== false;
+  let enabled = isTranscriptsConfigEnabled(api.config);
   let runtime: Runtime | undefined;
   let policy: Promise<void> | undefined;
   const reconcile = (next: boolean) => {
