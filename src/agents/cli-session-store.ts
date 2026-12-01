@@ -12,6 +12,7 @@ import { prepareSessionTranscriptHydration } from "../config/sessions/session-tr
 import { formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { isStoppedPartialMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { appendAgentRunFailure, hasCommittedCliFinalReply } from "./agent-run-result.js";
 import {
   applyCliSessionBindingResult,
@@ -226,7 +227,13 @@ export async function persistCliCompactionCheckpoint(
         sessionKey: params.sessionKey,
         storePath: params.storePath,
       });
-      const [last] = await reader.readRecentActiveEvents(1);
+      const tail = await reader.readRecentActiveEvents(2);
+      const tip = tail.at(-1);
+      // Stop saves the streamed answer locally. Native compaction can cover its input alone.
+      const last =
+        isIndexedSessionEntry(tip) && tip.type === "message" && isStoppedPartialMessage(tip.message)
+          ? tail.at(-2)
+          : tip;
       if (isIndexedSessionEntry(last)) {
         compactionAnchor = { checkpointId, entryId: last.id };
       }
