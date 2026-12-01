@@ -125,7 +125,15 @@ function parseCombinedCommandFlag(
     return null;
   }
   const optionChars = token.slice(1);
-  const commandFlagIndex = optionChars.indexOf("c");
+  // For shells with attached option names, everything after an o is the name (-oxtrace),
+  // not further flags, so a c inside it is not the command flag.
+  const attachedNameIndex = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell)
+    ? optionChars.indexOf("o")
+    : -1;
+  const commandFlagIndex =
+    attachedNameIndex === -1
+      ? optionChars.indexOf("c")
+      : optionChars.slice(0, attachedNameIndex + 1).indexOf("c");
   if (commandFlagIndex === -1 || optionChars.includes("-")) {
     return null;
   }

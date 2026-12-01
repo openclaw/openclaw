@@ -539,6 +539,19 @@ it.each([
   },
 );
 
+it.each(["zsh -oxtrace true", "zsh +oxtrace true", "mksh +oxtrace true", "ksh -oxtrace true"])(
+  "does not read c inside an attached option name as an inline command for %s",
+  async (command) => {
+    const f = fixture();
+    f.exe(command.split(" ")[0] ?? "");
+    f.write("true", "#!/bin/sh\necho script\n", true);
+    await f.reject(command, []);
+    const argv = command.split(" ");
+    const analysis = await f.analyze(argv);
+    expect(await f.allowed(analysis, [{ pattern: "/bin/true" }])).toBe(false);
+  },
+);
+
 it("persists the script zsh runs after an attached -o option value", async () => {
   const f = fixture();
   f.exe("zsh");
