@@ -25,6 +25,7 @@ import {
   completeMcpOAuthAuthorization,
   countMcpOAuthPrincipals,
   readMcpOAuthCredentialsStatus,
+  readMcpOAuthCredentialsStatuses,
   resolveMcpOAuthAccessToken as resolveToken,
   startMcpOAuthAuthorization,
 } from "./mcp-oauth.js";
@@ -483,6 +484,9 @@ describe("MCP OAuth provider", () => {
     await expect(readMcpOAuthCredentialsStatus(REMOTE_IDENTITY)).resolves.toEqual({
       state: "unauthenticated",
     });
+    await expect(readMcpOAuthCredentialsStatuses([REMOTE_IDENTITY])).resolves.toEqual([
+      { state: "unauthenticated" },
+    ]);
     expect(await countMcpOAuthPrincipals(REMOTE_IDENTITY)).toBe(0);
     await expect(fs.stat(resolveOpenClawStateSqlitePath())).rejects.toMatchObject({
       code: "ENOENT",
@@ -493,6 +497,24 @@ describe("MCP OAuth provider", () => {
     expect(
       database.prepare("SELECT name FROM sqlite_schema WHERE name = ?").get("mcp_oauth_stores"),
     ).toBeUndefined();
+  });
+
+  it("requires a new sign-in at actual expiry only when the grant cannot refresh", async () => {
+    const tokens = { access_token: "fixture-access", token_type: "Bearer" };
+    const tokenExpiresAt = 10_000;
+    using now = vi.spyOn(Date, "now").mockReturnValue(tokenExpiresAt - 1);
+    const status = (refresh_token?: string) =>
+      readMcpOAuthCredentialsStatus(REMOTE_IDENTITY, {
+        tokens: { ...tokens, refresh_token },
+        tokenExpiresAt,
+      });
+    await expect(status()).resolves.toEqual({ state: "authorized", expiresAt: tokenExpiresAt });
+    now.mockReturnValue(tokenExpiresAt);
+    await expect(status()).resolves.toEqual({ state: "requires-authorization" });
+    await expect(status("fixture-refresh")).resolves.toEqual({
+      state: "authorized",
+      expiresAt: tokenExpiresAt,
+    });
   });
 
   itWithHome("fails closed when canonical token expiry has no token state", async () => {

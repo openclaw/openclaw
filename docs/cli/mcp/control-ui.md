@@ -15,6 +15,8 @@ The browser Control UI includes a dedicated MCP settings page at `/settings/mcp`
 
 For a shorter setup walkthrough covering Settings, the composer path (**+** → **Plugins** → **Add MCP server…**) and its **This session** / **Everywhere** scopes, CLI, and direct config, see [Connect MCP servers](/tools/mcp).
 
+For shared OAuth servers, **Signed in** means OpenClaw has a saved grant. It does not mean this session has listed tools. If the server needs a new grant, an administrator can select **Sign in**.
+
 Use the page for operator edits and quick inventory. Use `openclaw mcp doctor --probe` or `openclaw mcp probe` when you need live server proof.
 
 Enabled plugin detail pages show **Accounts** for their declared HTTP MCP servers
