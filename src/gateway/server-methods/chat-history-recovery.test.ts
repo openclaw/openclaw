@@ -93,7 +93,6 @@ it("names the running announce turn, not a follow-up queued behind it", async ()
       storePath,
       requestedSessionKey: sessionKey,
       canonicalSessionKey: sessionKey,
-      sessionId,
       agentId: "main",
     });
     expect(cut(undefined)).toMatchObject({ runId: "announce:v1:helper", sessionAbortable: true });
