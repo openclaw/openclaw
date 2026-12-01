@@ -154,6 +154,17 @@ To help group policies resolve context, you can optionally set:
 | `429`  | Auth rate-limited (`Retry-After` set)                                                          |
 | `500`  | `{ ok: false, error: { type, message } }` (unexpected tool execution error; sanitized message) |
 
+A `500` keeps the generic `tool execution failed` message. When the failing tool's owner explicitly
+opted a diagnostic into the caller-visible channel (`attachCallerErrorDiagnostic`), the response
+appends it after a newline. That lets a deliberate halt, such as a rejected Lobster
+`decision.evaluate`, read differently from an unexpected crash. The diagnostics owner masks only
+credential shapes — `key=value` pairs, environment assignments, JSON secret keys, auth/cookie
+headers, and token/PEM patterns — and truncates to 2,048 characters. It does **not** redact paths,
+free text, user text, or model output, so a tool must keep anything the caller may not read out of
+the diagnostic. A Lobster rejection reason is bounded to 400 characters before attachment and can
+carry foreign text, the model-chosen `choice` label, and the question id. Treat the whole string as
+opaque display text.
+
 ## Example
 
 ```bash

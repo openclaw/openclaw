@@ -54,8 +54,10 @@ export function createLobsterTool(api: OpenClawPluginApi, toolContext?: OpenClaw
   // The bridge refuses to guess an owner: an empty agent id makes the command throw.
   const boundAgentId = typeof toolContext?.agentId === "string" ? toolContext.agentId.trim() : "";
   const runner = createEmbeddedLobsterRunner({
-    // Rebuilt per run from the loaded core, so no invocation retains another's registry.
-    createRegistry: () => {
+    // Rebuilt per run from the loaded core, so no invocation retains another's registry. The
+    // runner hands over a per-run sink for a terminal decision rejection: a workflow file drops
+    // the halted item, so without it the reason would never reach the runner.
+    createRegistry: (onRejection) => {
       const core = loadedLobsterCore();
       if (typeof core.createDefaultRegistry !== "function") {
         throw new Error("lobster core runtime is missing createDefaultRegistry");
@@ -64,6 +66,7 @@ export function createLobsterTool(api: OpenClawPluginApi, toolContext?: OpenClaw
         evaluate: resolveDecisionEvaluator(api),
         agentId: boundAgentId,
         purpose: "lobster.decision_bridge",
+        onRejection,
       });
     },
   });

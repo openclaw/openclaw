@@ -2,13 +2,19 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
+  attachCallerErrorDiagnostic,
   extractErrorCode,
   toErrorObject as toLintErrorObject,
 } from "openclaw/plugin-sdk/error-runtime";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import {
+  DECISION_REJECTION_MARKER,
+  type DecisionRejection,
+  type DecisionRejectionSink,
+  type LobsterRegistry,
+} from "./decision-bridge.js";
 import type { LobsterSchemaCompiler } from "./lobster-schema-compiler.js";
-import { DECISION_REJECTION_MARKER, type LobsterRegistry } from "./decision-bridge.js";
 
 type LobsterInputRequest = {
   type?: "input_request";
@@ -160,12 +166,28 @@ function createLimitedSink(maxBytes: number, label: "stdout" | "stderr") {
   return { stream, failure: () => failure };
 }
 
+function rejectionDiagnostic(rejection: DecisionRejection): string {
+  return `${rejection.stage} rejected the decision: ${rejection.reason.trim() || "no reason provided"}`;
+}
+
 function normalizeEnvelope(
   envelope: EmbeddedToolEnvelope,
   maxStdoutBytes: number,
+  decisionRejection: DecisionRejection | undefined,
 ): LobsterEnvelope {
   if (!envelope.ok) {
-    throw new Error(envelope.error?.message ?? "lobster runtime failed");
+    const baseMessage = envelope.error?.message ?? "lobster runtime failed";
+    if (!decisionRejection) {
+      throw new Error(baseMessage);
+    }
+    // Inside a workflow file the engine reports a halted stage as a failed envelope and drops the
+    // halted item, so the bridge's per-run record is the only source of the reason here. The
+    // engine's own message names the halted stage but not the reason, so append the record: the
+    // agent-visible `err.message` then names both, exactly as the inline path already does. The
+    // same text is the caller-visible diagnostic, which the gateway appends to its generic
+    // message; that channel masks and truncates it.
+    const diagnostic = rejectionDiagnostic(decisionRejection);
+    throw attachCallerErrorDiagnostic(new Error(`${baseMessage}\n${diagnostic}`), diagnostic);
   }
   // A bridge rejection is terminal: inside a workflow file a halted stage makes the engine
   // throw, but on the inline-pipeline path the engine reports a non-approval halt as `ok` with
@@ -180,7 +202,14 @@ function normalizeEnvelope(
   ) as { reason?: unknown } | undefined;
   if (rejection) {
     const reason = typeof rejection.reason === "string" ? rejection.reason : "";
-    throw new Error(`decision.evaluate rejected the decision: ${reason}`);
+    // The gateway replaces a thrown tool error with a generic message, so an unreported reason
+    // makes a rejected decision indistinguishable from a crash. The diagnostic carries the stage
+    // and the reason the bridge already bounded; `attachCallerErrorDiagnostic` redacts and
+    // truncates it.
+    throw attachCallerErrorDiagnostic(
+      new Error(`decision.evaluate rejected the decision: ${reason}`),
+      rejectionDiagnostic({ stage: "decision.evaluate", reason }),
+    );
   }
   if (envelope.status === "needs_input" && !envelope.requiresInput?.resumeToken) {
     throw new Error("Lobster input request is missing its resume token");
@@ -258,9 +287,11 @@ export function createEmbeddedLobsterRunner(options?: {
   /**
    * Builds the command registry for one run. Called per `run()` invocation, inside the
    * call, so a provider never retains another invocation's authority. Returning undefined
-   * keeps the core default registry.
+   * keeps the core default registry. The runner passes a per-run sink the bridge reports a
+   * terminal decision rejection to; a workflow file drops the halted item, so the sink is how
+   * the rejection still reaches this runner.
    */
-  createRegistry?: () => LobsterRegistry | undefined;
+  createRegistry?: (onRejection: DecisionRejectionSink) => LobsterRegistry | undefined;
 }) {
   const loadRuntime = options?.loadRuntime ?? loadEmbeddedToolRuntimeFromPackage;
   const createRegistry = options?.createRegistry;
@@ -269,8 +300,12 @@ export function createEmbeddedLobsterRunner(options?: {
     async run(params: LobsterRunnerParams) {
       runtimePromise ??= loadRuntime();
       const runtime = await runtimePromise;
-      // Evaluate the provider here, after the core module is loaded but before any work.
-      const registry = createRegistry?.();
+      // Evaluate the provider here, after the core module is loaded but before any work. The
+      // rejection record lasts only for this invocation, like the registry that fills it.
+      let decisionRejection: DecisionRejection | undefined;
+      const registry = createRegistry?.((rejection) => {
+        decisionRejection = rejection;
+      });
       const controller = new AbortController();
       return await raceWithTimeout(
         async () => {
@@ -352,7 +387,7 @@ export function createEmbeddedLobsterRunner(options?: {
             });
           }
           assertSinksWithinBounds();
-          return normalizeEnvelope(envelope, maxStdoutBytes);
+          return normalizeEnvelope(envelope, maxStdoutBytes, decisionRejection);
         },
         Math.max(200, params.timeoutMs),
         () => {
