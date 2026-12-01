@@ -204,7 +204,7 @@ describe("queued chat input withdrawal", () => {
     ["admitted", "timeout", "timeout", false],
     ["queued", "stop", "stop", false],
     ["queued", "restart", "restart", false],
-    ["signal", undefined, "aborted", false],
+    ["signal", undefined, "external_signal", false],
     ["consumed", "rpc", undefined, false],
     ["queued", "rpc", "rpc", true],
   ] as const)(
@@ -244,12 +244,7 @@ describe("queued chat input withdrawal", () => {
           const params = {
             runId,
             stopReason,
-            diagnosticReason:
-              stopReason === "timeout"
-                ? ("timeout" as const)
-                : stopReason === "restart"
-                  ? ("restart" as const)
-                  : ("rpc" as const),
+            diagnosticReason: stopReason ?? "rpc",
           };
           const result = abortChatRunById(createChatAbortOps(context), params);
           expect(result.aborted).toBe(true);

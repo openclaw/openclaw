@@ -412,6 +412,7 @@ export async function handleChatAbortRequestWithLifecycle(
       );
       if (inputWithdrawn) {
         active.adapter.abortStopReason = "rpc";
+        active.adapter.abortDiagnosticReason = params.userInitiated ? "user-stop" : "rpc";
         inputWithdrawn = hold.commit("rpc");
         if (inputWithdrawn) {
           emitSessionsChanged(

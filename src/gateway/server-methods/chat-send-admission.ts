@@ -3,6 +3,7 @@ import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coe
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
+  createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
 } from "../../agents/run-termination.js";
@@ -565,7 +566,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     if (admittedRunAbort.entry) {
       admittedRunAbort.entry.adapter.abortStopReason = "restart";
     }
-    admittedRunAbort.controller.abort();
+    admittedRunAbort.controller.abort(createAgentRunDirectAbortError("restart"));
     admittedRunAbort.cleanup();
     releaseAdmissionOwners();
     if (!readChatSendDedupeResponse(context.dedupe, clientRunId)) {
