@@ -40,9 +40,12 @@ export function ChatAppNotifications() {
   const disabled = () => view.read().busy || view.read().loading;
   const AccountRows = (props: { account: ChatAppAccount }) => {
     const settings = () => view.read().settingsFor(props.account);
+    const item = () =>
+      `${props.account.channelId}.${props.account.accountId}.${props.account.senderId}`;
     return (
       <>
         <SettingsToggleRow
+          setting={`notifications.chatApps.enabled.${item()}`}
           disabled={disabled()}
           title={`${props.account.channelLabel} · ${props.account.senderId}`}
           description={t("configView.notifications.chatAppsAccountHint", {
@@ -54,6 +57,7 @@ export function ChatAppNotifications() {
         <Show when={settings().enabled === true}>
           <div class="settings-subrows">
             <SettingsSelectRow
+              setting={`notifications.chatApps.detailLevel.${item()}`}
               disabled={disabled()}
               title={t("configView.notifications.chatAppsDetail")}
               value={settings().detailLevel ?? "private"}
@@ -69,6 +73,7 @@ export function ChatAppNotifications() {
             <For each={CHAT_APP_CATEGORIES}>
               {(category) => (
                 <SettingsSelectRow
+                  setting={`notifications.chatApps.categories.${item()}.${category}`}
                   disabled={disabled()}
                   title={t(`configView.notifications.${category}`)}
                   value={
@@ -109,6 +114,7 @@ export function ChatAppNotifications() {
           <Show when={view.read().prompt}>
             {(prompt) => (
               <SettingsRow
+                info
                 title={t("configView.notifications.chatAppsLinkPrompt", {
                   entry: prompt().senderId,
                   channel: prompt().channelLabel,
@@ -140,6 +146,7 @@ export function ChatAppNotifications() {
             fallback={
               <Show when={!view.read().loading && !view.read().prompt}>
                 <SettingsRow
+                  info
                   title={t("configView.notifications.chatAppsNone")}
                   description={t("configView.notifications.chatAppsNoneHint")}
                 />
@@ -151,7 +158,7 @@ export function ChatAppNotifications() {
             </For>
           </Show>
           <Show when={view.read().error}>
-            {(error) => <SettingsRow title={error()} role="alert" />}
+            {(error) => <SettingsRow info title={error()} role="alert" />}
           </Show>
         </div>
       </section>
