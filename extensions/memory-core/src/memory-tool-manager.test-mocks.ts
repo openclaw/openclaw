@@ -84,13 +84,10 @@ const readAgentMemoryFileMock = vi.fn(
   async (params: MemoryReadParams) => await readFileImpl(params),
 );
 
-// mock-isolation: Exercise memory tool behavior without loading the real search manager or workspace reader.
 vi.mock("./tools.runtime.js", () => ({
   resolveMemoryBackendConfig: () => ({ backend: "builtin" as const }),
   getMemorySearchManager: getMemorySearchManagerMock,
-  readAgentMemoryFileForRecall: async (params: MemoryReadParams) => ({
-    result: await readAgentMemoryFileMock(params),
-  }),
+  readAgentMemoryFile: readAgentMemoryFileMock,
 }));
 
 export function setMemoryWorkspaceDir(next: string): void {

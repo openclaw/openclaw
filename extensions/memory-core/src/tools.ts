@@ -506,29 +506,27 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     outsideSearchMs: Math.max(0, elapsed - memoryValue.debug.searchMs),
                   }
                 : undefined;
+              const response = {
+                results: results.map((result) => presentation.get(result) ?? result),
+                provider: memoryValue?.provider,
+                model: memoryValue?.model,
+                fallback: memoryValue?.fallback,
+                citations: citationsMode,
+                mode: memoryValue?.mode,
+                ...staleness,
+                ...(attempts.length > 0 || memoryValue?.automaticRebuildWarning ? metadata : {}),
+                ...(memory?.outcome === "partial" ? { partial: true } : {}),
+                // Another corpus can succeed while primary memory still needs repair.
+                ...(recovery?.action ? { action: recovery.action } : {}),
+                debug,
+              };
               const untrusted = recalled.some(
                 (hit) =>
                   hit.source === "memory" &&
                   hit.provenance?.originClass === "untrusted" &&
                   normalizeMemoryArtifactRelativePath(hit.path),
               );
-              return memoryRecallResult(
-                {
-                  results: results.map((result) => presentation.get(result) ?? result),
-                  provider: memoryValue?.provider,
-                  model: memoryValue?.model,
-                  fallback: memoryValue?.fallback,
-                  citations: citationsMode,
-                  mode: memoryValue?.mode,
-                  ...staleness,
-                  ...(attempts.length > 0 || memoryValue?.automaticRebuildWarning ? metadata : {}),
-                  ...(memory?.outcome === "partial" ? { partial: true } : {}),
-                  // Another corpus can succeed while primary memory still needs repair.
-                  ...(recovery?.action ? { action: recovery.action } : {}),
-                  debug,
-                },
-                untrusted,
-              );
+              return memoryRecallResult(response, untrusted);
             },
           });
         } catch (error) {
@@ -573,7 +571,7 @@ export function createMemoryGetTool(options: MemoryToolOptions) {
         const from = readPositiveIntegerParam(rawParams, "from");
         const lines = readPositiveIntegerParam(rawParams, "lines");
         const requestedCorpus = readCorpusParam(rawParams, ["memory", "wiki", "all"]);
-        const { readAgentMemoryFileForRecall } = await loadMemoryToolRuntime();
+        const { readAgentMemoryFile } = await loadMemoryToolRuntime();
         return await executeMemoryReadResult({
           relPath,
           from: from ?? undefined,
@@ -584,7 +582,7 @@ export function createMemoryGetTool(options: MemoryToolOptions) {
           requestedCorpus,
           signal: callerSignal,
           read: async () =>
-            await readAgentMemoryFileForRecall({
+            await readAgentMemoryFile({
               cfg,
               agentId,
               relPath,

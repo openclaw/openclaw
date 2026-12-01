@@ -17,7 +17,6 @@ import {
   asCompleteAttemptResult,
   asFinalizationAttempt,
   createCopilotAgentHarness,
-  makeCopilotHarnessPool,
   makeSessionStoreMock,
 } from "./harness.test-support.js";
 import { resolvePoolAcquire } from "./src/attempt-config.js";
@@ -27,7 +26,7 @@ import {
   createCopilotIsolatedHarnessFixture,
   createCopilotIsolatedCompletionParams,
 } from "./src/isolated-completion.test-support.js";
-import type { PoolKey } from "./src/runtime.js";
+import type { CopilotClientPool, PoolKey } from "./src/runtime.js";
 
 type IsolatedParams = Parameters<NonNullable<AgentHarness["runIsolatedCompletionV2"]>>[0];
 type Store = ReturnType<typeof makeSessionStoreMock>;
@@ -78,8 +77,16 @@ function params(overrides: Record<string, unknown> = {}): any {
     ...overrides,
   };
 }
+function poolMock() {
+  return {
+    acquire: vi.fn(),
+    release: vi.fn(),
+    dispose: vi.fn().mockResolvedValue([]),
+    size: vi.fn().mockReturnValue(0),
+  } satisfies CopilotClientPool;
+}
 function fixture(store?: Store, owned = false, overrides: Record<string, unknown> = {}) {
-  const pool = makeCopilotHarnessPool();
+  const pool = poolMock();
   if (owned) {
     mocks.pool.mockReturnValue(pool);
   }
@@ -172,7 +179,7 @@ describe("Copilot harness", () => {
     mocks.attempt.mockReset().mockResolvedValue(RESULT);
     mocks.acquire.mockReset().mockImplementation(resolvePoolAcquire);
     mocks.proxy.mockReset().mockResolvedValue(undefined);
-    mocks.pool.mockReset().mockImplementation(makeCopilotHarnessPool);
+    mocks.pool.mockReset().mockImplementation(poolMock);
   });
   afterEach(resetGlobalHookRunner);
 
@@ -224,22 +231,17 @@ describe("Copilot harness", () => {
       content: [{ type: "text" as const, text: "final answer" }],
       stopReason: "stop" as const,
     };
+    const marked = { ...assistant, __openclaw: { turnTainted: true } };
+    const reply = { assistantTexts: ["final answer"], currentAttemptCompletedAssistant: assistant };
     nextSession("sdk");
-    mocks.attempt.mockResolvedValueOnce(
-      asCompleteAttemptResult({
-        assistantTexts: ["final answer"],
-        currentAttemptCompletedAssistant: assistant,
-      }),
-    );
+    mocks.attempt.mockResolvedValueOnce(asCompleteAttemptResult(reply));
     await f.harness.runAttempt(input);
     await expect(
       f.harness.finalizeSettledTurn?.({
         attempt: asFinalizationAttempt(input),
-        settledAttempt: asCompleteAttemptResult({
-          messagesSnapshot: [{ ...assistant, __openclaw: { turnTainted: true } }],
-        }),
+        settledAttempt: asCompleteAttemptResult({ messagesSnapshot: [marked] }),
       }),
-    ).resolves.toMatchObject({ assistant: { ...assistant, __openclaw: { turnTainted: true } } });
+    ).resolves.toMatchObject({ assistant: marked });
     expect(mocks.attempt.mock.calls[1]?.[0]?.isTurnTainted()).toBe(true);
     expect(replay(1)).toEqual({ sdkSessionId: "sdk" });
     expect(mocks.attempt.mock.calls[1]?.[0]?.sessionId).toBe("oc");
@@ -751,7 +753,7 @@ describe("Copilot harness", () => {
       await close();
       clear();
       currentStore = open<CopilotSessionBinding>("copilot", options);
-      const secondPool = makeCopilotHarnessPool();
+      const secondPool = poolMock();
       const second = createCopilotAgentHarness({ pool: secondPool, sessionStore: currentStore });
       await expect(second.compact?.(params())).resolves.toEqual(failed("missing_thread_binding"));
       expect(secondPool.acquire).not.toHaveBeenCalled();

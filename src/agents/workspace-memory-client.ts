@@ -147,7 +147,7 @@ export function createWorkspaceMemoryFileClient(options: {
         source?: { relativePath: string; fileHash: string };
       }>({ operation: "readForRecall", params: read });
       if (source) {
-        observe(source);
+        observe({ ...source, workspaceDir });
       }
       return result;
     },

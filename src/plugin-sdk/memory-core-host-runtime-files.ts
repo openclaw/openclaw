@@ -1,7 +1,6 @@
 /**
  * Public SDK subpath for memory host runtime file path helpers.
  */
-export { readAgentMemoryFileForRecall } from "../../packages/memory-host-sdk/src/host/read-file.js";
 export {
   readAgentMemoryFile,
   resolveMemoryBackendConfig,

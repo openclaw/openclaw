@@ -109,13 +109,13 @@ private struct AutomationList: View {
     @AppStorage("automations.didIntroduceScheduling") private var introduced = false
 
     var body: some View {
-        List {
+        OpenClawPageList {
             if !self.introduced, self.gateway.canManage, !self.jobs.isEmpty {
                 Section {
                     // The system tip view owns the layout and the close button; closing it is remembered.
                     TipView(AutomationSchedulingTip())
                         .tipViewStyle(AutomationTipStyle())
-                        .tipBackground(Color(.secondarySystemGroupedBackground))
+                        .tipBackground(OpenClawBrand.pageRow)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                         .accessibilityIdentifier("automation-scheduling-tip")

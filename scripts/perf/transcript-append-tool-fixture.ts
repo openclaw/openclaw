@@ -4,7 +4,7 @@ import {
   CodeModeOutputState,
 } from "../../src/agents/code-mode-json.js";
 import { projectMcpCallToolResult } from "../../src/agents/mcp-content.js";
-import { formatToolSearchControlResult } from "../../src/agents/tool-search-control-format.js";
+import { formatToolSearchControlResult } from "../../src/agents/tool-search-runtime.js";
 import { snapshotToolSearchTargetTranscriptResult } from "../../src/agents/tool-search-transcript.js";
 import { failText, jsonResult } from "../../src/agents/tools/tool-results.js";
 import type { Message } from "../../src/llm/types.js";

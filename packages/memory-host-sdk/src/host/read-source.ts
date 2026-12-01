@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { MemoryReadResult } from "./types.js";
 
-type MemoryReadSource = { relativePath: string; fileHash: string };
+type MemoryReadSource = { workspaceDir: string; relativePath: string; fileHash: string };
 const observedRead = new AsyncLocalStorage<(source: MemoryReadSource) => void>();
 
 export function currentMemoryReadObserver() {

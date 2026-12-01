@@ -7,7 +7,8 @@ import {
   registerAgentWorkspaceAccess,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { readAgentMemoryFileForRecall } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
+import { captureMemoryReadSource } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
+import { readAgentMemoryFile } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { expect, it, vi } from "vitest";
 import { MemoryFileWatcher } from "../memory/file-watcher.js";
 import { MemoryWatchPolicy } from "../memory/watch-policy.js";
@@ -40,22 +41,22 @@ it("binds a remote recall excerpt to the opened file but the Gateway workspace's
       return String(output.read());
     },
   });
-  const unavailable = async () => {
-    throw new Error("Unexpected Gateway read");
-  };
+  const unavailable = vi.fn().mockRejectedValue(new Error("Unexpected Gateway read"));
   fixture.cleanup(
     registerAgentWorkspaceAccess(gateway, {
       memoryFiles: files,
       bridge: { readFile: unavailable, writeFile: unavailable, stat: unavailable },
     }),
   );
-  const { result, source } = await readAgentMemoryFileForRecall({
-    cfg: { agents: { entries: { main: { workspace: gateway } } } },
-    agentId: "main",
-    relPath: "memory/note.md",
-    from: 2,
-    lines: 1,
-  });
+  const { result, source } = await captureMemoryReadSource(() =>
+    readAgentMemoryFile({
+      cfg: { agents: { entries: { main: { workspace: gateway } } } },
+      agentId: "main",
+      relPath: "memory/note.md",
+      from: 2,
+      lines: 1,
+    }),
+  );
   expect(result).toEqual({
     status: "ok",
     path: "memory/note.md",

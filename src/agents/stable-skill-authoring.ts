@@ -1,8 +1,6 @@
 import type { InternalSessionEntry } from "../config/sessions/types.js";
-import type {
-  SkillLibraryAuthoringCapability,
-  SkillLibraryAuthoringPresentation,
-} from "../skills/library/authoring.js";
+import type { SkillLibraryAuthoringPresentation } from "../skills/library/authoring-presentation.js";
+import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import { SkillLibraryError } from "../skills/skill-library-error.js";
 
 const MAX_REMEMBERED_SESSIONS = 512;

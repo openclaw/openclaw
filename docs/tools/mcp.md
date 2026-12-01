@@ -42,13 +42,16 @@ openclaw mcp doctor <name> --probe
 Saving a definition proves nothing about reachability — the check does. With Gateway hot reload enabled, changed or removed servers retire immediately and the next turn's discovery uses the new definition. Unchanged servers keep their connections and cached tools, including for runs already in progress. Requester sign-in tools refresh on the next message after runtime replacement.
 
 For a server configuration and authentication scope already listed in this Gateway,
-a new session uses the last successfully listed catalog while its own connection
-refreshes in the background. Later turns receive the refreshed catalog. Only
-first-time discovery waits for listing, with the existing 10-second default
-catalog deadline (or the server’s explicit request timeout). If it fails, the
-turn receives a server-unavailable notice with a recovery step, and the tool
-inventory shows the diagnostic. Catalogs are bounded in memory and survive reload
-for unchanged server identities; Gateway restart clears them. They never grant execution access.
+a new session uses the last successfully listed catalog. For a remote server, the
+session's own connection refreshes it in the background. A stdio server starts a
+session's own process only on that session's first call; until then, when the shared
+catalog is older than 10 minutes, one short-lived process refreshes it in the
+background. Later turns receive the refreshed catalog. Only first-time discovery
+waits for listing, with the existing 10-second default catalog deadline (or the
+server’s explicit request timeout). If it fails, the turn receives a
+server-unavailable notice with a recovery step, and the tool inventory shows the
+diagnostic. Catalogs are bounded in memory and survive reload for unchanged server
+identities; Gateway restart clears them. They never grant execution access.
 
 If a connected server exits or its connection must be replaced, OpenClaw keeps
 its last successfully listed tools and utilities in the session's model-facing
@@ -229,7 +232,7 @@ To sign out of a plugin-declared server, open the plugin's page and select **Acc
 
 ### A stdio server needs a new sign-in
 
-A server that manages its own credentials, such as a local stdio server, can ask for a new sign-in through MCP URL-mode elicitation. OpenClaw declares URL mode on every connection. When a tool call sends a URL request, or fails with a URL elicitation error (`-32042`), the owner sees a sign-in button for that address in a direct chat: **Sign in** on a card below the reply in the Control UI, with the destination domain shown on the card, or a `Connect <server>` button on the reply in other channels. OpenClaw never opens the address itself, and the address stays out of the model's text. The request is answered `cancel` at once because the button arrives with the reply. After signing in, ask again. Group chats, other senders, and turns that have handled untrusted content get no link. Form-mode requests still need the [MCP Apps host](/cli/mcp/apps).
+A server that manages its own credentials, such as a local stdio server, can ask for a new sign-in through MCP URL-mode elicitation. OpenClaw declares URL mode on every connection. When a tool call sends a URL request, or fails with a URL elicitation error (`-32042`), the owner sees a sign-in button for that address in a direct chat: **Sign in** on a card below the reply in the Control UI, with the destination domain shown on the card, or a `Connect <server>` button on the reply in other channels. OpenClaw never opens the address itself, and the address stays out of the model's text. The request is answered `cancel` at once because the button arrives with the reply. After signing in, ask again. Group chats, other senders, and turns that have handled untrusted content get no link. Form-mode requests still need the [MCP Apps host](/cli/mcp/apps). When you receive a form, the question card shows the server’s message above the fields so you can see what your answer applies to.
 
 ### Changes do not reach an active agent
 

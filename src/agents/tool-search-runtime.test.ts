@@ -24,13 +24,16 @@ import {
   addClientToolsToToolCatalog,
   compactToolSearchCatalogEntry,
 } from "./tool-search-catalog.js";
-import { formatToolSearchControlResult } from "./tool-search-control-format.js";
 import {
   singleToolCallStreamFn as createSingleToolCallStreamFn,
   toolSearchTestModel as model,
 } from "./tool-search-loop.test-support.js";
 import { readToolSearchCallArgs } from "./tool-search-request.js";
-import { formatToolSearchControlError, ToolSearchRuntime } from "./tool-search-runtime.js";
+import {
+  formatToolSearchControlError,
+  formatToolSearchControlResult,
+  ToolSearchRuntime,
+} from "./tool-search-runtime.js";
 import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
 import {
   createToolSearchCatalogRef,

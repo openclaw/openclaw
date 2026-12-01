@@ -25,7 +25,6 @@ import {
   selectDirectMcpToolNames,
 } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
-import { formatToolSearchControlResult } from "./tool-search-control-format.js";
 import {
   renderToolSearchControlText,
   toolSearchCallPayload,
@@ -48,7 +47,11 @@ import {
   readToolSearchId,
   readToolSearchRequest,
 } from "./tool-search-request.js";
-import { formatToolSearchControlError, ToolSearchRuntime } from "./tool-search-runtime.js";
+import {
+  formatToolSearchControlError,
+  formatToolSearchControlResult,
+  ToolSearchRuntime,
+} from "./tool-search-runtime.js";
 import type { ToolSearchCatalogRef, ToolSearchToolContext } from "./tool-search-types.js";
 import { textResult, ToolInputError, type AnyAgentTool } from "./tools/common.js";
 

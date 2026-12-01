@@ -73,7 +73,7 @@ it("keeps each forward with its own caption and media in a debounced DM", async 
       data: { channel_id: channelId, author: last.author, message: last },
     }),
     allowFrom: [author.id],
-    precedingMessages: [first],
+    batch: [{ message: first }, { message: last }],
   });
   expect(result).toMatchObject({
     baseText: "First note\nSecond note",

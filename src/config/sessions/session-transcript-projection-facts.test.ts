@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { captureTranscriptSql } from "../../../test/helpers/transcript-plan-stats.js";
-import { buildExecForegroundResult } from "../../agents/bash-tools.exec-support.js";
 import {
   readSqliteDatabaseScopedWriteToken,
   sqliteSessionIdWriteScope,
@@ -405,26 +404,14 @@ function accountingEvents(olderCount: number, textSuffix = "", repeat = 256) {
   const call = {
     type: "toolCall",
     id: "synthetic-tool",
-    name: "exec",
-    arguments: { command: "cat output" },
+    name: "read",
+    arguments: { path: "output.txt" },
   };
   const trailing = {
     role: "toolResult",
     toolCallId: call.id,
     toolName: call.name,
-    ...buildExecForegroundResult({
-      cwd: "/workspace",
-      outcome: {
-        status: "completed",
-        exitCode: 0,
-        exitSignal: null,
-        exitReason: "exit",
-        durationMs: 1,
-        aggregated: "output ".repeat(repeat) + textSuffix,
-        timedOut: false,
-        noOutputTimedOut: false,
-      },
-    }),
+    content: [{ type: "text", text: "tool result ".repeat(repeat) + textSuffix }],
     isError: false,
     timestamp: 1,
   };

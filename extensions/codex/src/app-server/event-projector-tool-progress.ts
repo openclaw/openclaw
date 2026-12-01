@@ -84,19 +84,6 @@ export type ToolTranscriptResultInput = {
   resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
 };
 
-export type CodexDynamicToolProjection = {
-  callId: string;
-  tool: string;
-  asyncStarted?: boolean;
-  terminalResolution?: ReturnType<NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]>>;
-  success: boolean;
-  terminalType?: "blocked" | "completed" | "error";
-  sideEffectEvidence?: boolean;
-  contentItems: CodexDynamicToolCallOutputContentItem[];
-  details?: unknown;
-  resultContentSource?: ToolTranscriptResultInput["resultContentSource"];
-};
-
 type ToolProgressRawSignature = { length: number; prefix: string };
 type NativeToolStatus = ReturnType<typeof itemStatus>;
 type ToolProgressEchoState = {
@@ -189,7 +176,18 @@ export class CodexToolProgressProjection {
         : error);
   }
 
-  recordDynamicToolResult(params: CodexDynamicToolProjection): void {
+  recordDynamicToolResult(params: {
+    callId: string;
+    tool: string;
+    asyncStarted?: boolean;
+    terminalResolution?: ReturnType<NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]>>;
+    success: boolean;
+    terminalType?: "blocked" | "completed" | "error";
+    sideEffectEvidence?: boolean;
+    contentItems: CodexDynamicToolCallOutputContentItem[];
+    details?: unknown;
+    resultContentSource?: ToolTranscriptResultInput["resultContentSource"];
+  }): void {
     const resultText = collectDynamicToolContentText(params.contentItems);
     const existing = this.metas.get(params.callId);
     this.metas.set(params.callId, {

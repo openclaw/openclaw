@@ -173,9 +173,13 @@ export async function serveMemoryFiles(options: {
         result = await readMemoryFile({ ...request.params, workspaceDir: workspace });
         break;
       case "readForRecall": {
-        result = await captureMemoryReadSource(() =>
+        const { result: excerpt, source } = await captureMemoryReadSource(() =>
           readMemoryFile({ ...request.params, workspaceDir: workspace }),
         );
+        result = {
+          result: excerpt,
+          source: source && { relativePath: source.relativePath, fileHash: source.fileHash },
+        };
         break;
       }
       case "readForIndexing": {

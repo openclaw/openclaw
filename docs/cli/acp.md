@@ -91,7 +91,11 @@ through Gateway session creation, so later prompts execute in that directory.
 The directory is on the Gateway host and follows its existing workspace and
 `operator.admin` policy. Sessions selected by key or label retain their existing
 Gateway-owned directory. `--no-prefix-cwd` only controls the prompt's directory
-hint.
+hint. Text-only commands registered on the Gateway, such as `/compact` or an
+active plugin’s `/pair qr`, go through without the hint. The Gateway also
+recognizes `/ pair qr` and `/pair: status`. With an explicit `--session` key,
+the first prompt can be a command; `--require-existing` still requires the
+session to exist. Ordinary text such as `/etc contains the defaults` keeps the hint.
 
 ## ACP client (debug)
 

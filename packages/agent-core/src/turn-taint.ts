@@ -17,26 +17,24 @@ export function messageTaintsTurn(message: AgentMessage): boolean {
   );
 }
 
-function mayCarryMemoryRecall(name: string): boolean {
-  return (
-    name === "memory_get" ||
-    name === "memory_search" ||
-    name === "dispatch_action" ||
-    name === "tool_call" ||
-    name === "exec" ||
-    name === "wait"
-  );
-}
+const memoryRecallTools = new Set([
+  "memory_get",
+  "memory_search",
+  "dispatch_action",
+  "tool_call",
+  "exec",
+  "wait",
+]);
 
 function unresolvedRecall(message: ToolResultMessage): boolean {
-  if (!mayCarryMemoryRecall(message.toolName) || isKnownCleanToolResult(message)) {
+  if (!memoryRecallTools.has(message.toolName) || isKnownCleanToolResult(message)) {
     return false;
   }
   const details = asOptionalRecord(message.details);
   if (message.toolName === "dispatch_action" || message.toolName === "tool_call") {
     // The dispatcher records the resolved target, unlike the model's requested id.
     const target = asOptionalRecord(details?.tool)?.name;
-    return typeof target !== "string" || mayCarryMemoryRecall(target);
+    return typeof target !== "string" || memoryRecallTools.has(target);
   }
   if (message.toolName === "exec" || message.toolName === "wait") {
     // Shell exec and Code Mode share a name. Shell receipts and Code Mode's
@@ -133,7 +131,7 @@ export function withToolResultContentSource<T extends ToolResultMessage>(
   source: ObservedToolResultContentSource | undefined,
 ): T {
   if (!source) {
-    return mayCarryMemoryRecall(message.toolName)
+    return memoryRecallTools.has(message.toolName)
       ? attachInternalToolResultContentSource(message, "clean")
       : message;
   }

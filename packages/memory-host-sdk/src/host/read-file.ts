@@ -17,7 +17,7 @@ import {
 import { getAgentWorkspaceAccess } from "./openclaw-runtime-workspace.js";
 import { buildMemoryReadResult, type MemoryReadResult } from "./read-file-shared.js";
 import { retryTransientMemoryRead } from "./read-retry.js";
-import { captureMemoryReadSource, currentMemoryReadObserver } from "./read-source.js";
+import { currentMemoryReadObserver } from "./read-source.js";
 import type { MemoryExtraPath } from "./types.js";
 
 // Secure markdown memory-file reader for workspace and configured extra paths.
@@ -102,6 +102,7 @@ export async function readMemoryFile(params: {
         ? filesystem.rootReal
         : await fs.realpath(params.workspaceDir);
       observe({
+        workspaceDir: params.workspaceDir,
         relativePath: path.relative(workspaceRoot, read.realPath).replaceAll(path.sep, "/"),
         fileHash: sha256Hex(read.buffer),
       });
@@ -170,18 +171,6 @@ export async function readAgentMemoryFile(params: {
   from?: number;
   lines?: number;
 }): Promise<MemoryReadResult> {
-  return await resolveAgentMemoryRead(params).read();
-}
-
-export async function readAgentMemoryFileForRecall(
-  params: Parameters<typeof readAgentMemoryFile>[0],
-) {
-  const { workspaceDir, read } = resolveAgentMemoryRead(params);
-  const { result, source } = await captureMemoryReadSource(read);
-  return { result, source: source && { ...source, workspaceDir } };
-}
-
-function resolveAgentMemoryRead(params: Parameters<typeof readAgentMemoryFile>[0]) {
   const settings = resolveMemoryHostSearchPathConfig(params.cfg, params.agentId);
   if (!settings) {
     throw new Error("memory search disabled");
@@ -189,16 +178,12 @@ function resolveAgentMemoryRead(params: Parameters<typeof readAgentMemoryFile>[0
   const contextLimits = resolveMemoryHostAgentContextLimits(params.cfg, params.agentId);
   const workspaceDir = resolveMemoryHostAgentWorkspaceDir(params.cfg, params.agentId);
   const access = getAgentWorkspaceAccess(workspaceDir, "memoryFiles");
-  return {
+  return await (access?.memoryFiles?.readFile ?? readMemoryFile)({
     workspaceDir,
-    read: () =>
-      (access?.memoryFiles?.readFile ?? readMemoryFile)({
-        workspaceDir,
-        extraPaths: settings.extraPaths,
-        relPath: params.relPath,
-        from: params.from,
-        lines: params.lines,
-        maxChars: contextLimits?.memoryGetMaxChars,
-      }),
-  };
+    extraPaths: settings.extraPaths,
+    relPath: params.relPath,
+    from: params.from,
+    lines: params.lines,
+    maxChars: contextLimits?.memoryGetMaxChars,
+  });
 }

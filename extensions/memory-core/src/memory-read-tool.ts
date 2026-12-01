@@ -1,10 +1,11 @@
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import type { MemoryReadResult } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import {
+  captureMemoryReadSource,
   jsonResult,
   memoryRecallResult,
   readMemoryArtifactProvenance,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
-import type { readAgentMemoryFileForRecall } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import {
   attemptMemoryCorpus,
   composeMemoryCorpusMetadata,
@@ -29,11 +30,11 @@ function attemptValue<T>(attempt: MemoryCorpusAttempt<T> | null): T | null {
 }
 
 export async function executeMemoryReadResult(
-  params: MemoryReadRequest & { read: () => ReturnType<typeof readAgentMemoryFileForRecall> },
+  params: MemoryReadRequest & { read: () => Promise<MemoryReadResult> },
 ) {
   const read = async () => {
-    const { result, source: readSource } = await params.read();
-    const record = readSource && (await readMemoryArtifactProvenance(readSource));
+    const { result, source } = await captureMemoryReadSource(params.read);
+    const record = source && (await readMemoryArtifactProvenance(source));
     return {
       result,
       untrusted: record?.originClass === "untrusted",

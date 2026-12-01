@@ -30,35 +30,24 @@ describe("Copilot caller-owned transcript", () => {
     const { manager, journal, session, bridge } = await memoryFixture();
     await journal.persistInitialUser();
     session.emit(event("user.message", "initial-user", { content: "inspect both files" }));
-    const assistant = (
-      id: string,
-      toolRequests?: Array<{ name: string; toolCallId: string; arguments: object }>,
-    ) =>
-      session.emit(
-        event("assistant.message", id, { messageId: id, content: "note", toolRequests }),
-      );
-    assistant("call", [{ name: "memory_get", toolCallId: "recall", arguments: {} }]);
+    const tool = { toolCallId: "recall", toolName: "memory_get", arguments: {} };
     session.emit(
-      event("tool.execution_start", "start", {
-        toolCallId: "recall",
-        toolName: "memory_get",
-        arguments: {},
+      event("assistant.message", "call", {
+        messageId: "call",
+        content: "note",
+        toolRequests: [{ ...tool, name: tool.toolName }],
       }),
     );
-    bridge.completeTool({
-      toolCallId: "recall",
-      toolName: "memory_get",
-      isError: false,
-      resultContentSource: "untrusted-memory",
-    });
+    session.emit(event("tool.execution_start", "start", tool));
+    bridge.completeTool({ ...tool, isError: false, resultContentSource: "untrusted-memory" });
     session.emit(
       event("tool.execution_complete", "result", {
-        toolCallId: "recall",
+        toolCallId: tool.toolCallId,
         success: true,
         result: { content: "note" },
       }),
     );
-    assistant("after");
+    session.emit(event("assistant.message", "after", { messageId: "after", content: "note" }));
     bridge.flushTranscriptProjection();
     await journal.barrier("recall answer");
     const rows = transcriptMessages(manager.getEntries()).map(({ message }) => message);
