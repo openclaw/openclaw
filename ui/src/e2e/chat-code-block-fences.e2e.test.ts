@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BrowserContextOptions, Page } from "playwright";
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { chatMessage } from "./chat-flow.test-support.ts";
@@ -40,6 +41,112 @@ async function setThemeMode(page: Page, mode: "dark" | "light"): Promise<void> {
 }
 
 suite.define(() => {
+  it("remembers the signed-in viewer’s chat code wrap choice", async () => {
+    await suite.withPage(desktop, async ({ page, context }) => {
+      const url = suite.server.baseUrl + "chat";
+      const setup = (viewer: Page, id: string) =>
+        installMockGateway(viewer, {
+          operatorScopes: ["operator.sessions.read"],
+          presenceUsers: [{ id, name: id, self: true }],
+          historyMessages: [
+            chatMessage("assistant", wideFence, {
+              __openclaw: { id: "wrap-preference-fence", seq: 1 },
+            }),
+          ],
+        });
+      const preference = "ui.chatCodeBlockWrap";
+      const stored = (viewer: Page) =>
+        evaluateControlUiContext(
+          viewer,
+          (app, key) => app.gateway.snapshot.client!.request("users.prefs.get", { keys: [key] }),
+          preference,
+        );
+      const gateway = await setup(page, "profile-morgan");
+      await page.goto(url);
+      const block = page.locator('[data-entry-id="wrap-preference-fence"] .code-block-wrapper');
+      const enable = block.getByRole("button", { name: "Enable word wrap", exact: true });
+      const disable = block.getByRole("button", { name: "Disable word wrap", exact: true });
+      await block.getByRole("button", { name: "Copy code", exact: true }).waitFor();
+      await enable.click();
+      await disable.waitFor();
+      await expect
+        .poll(() => stored(page))
+        .toEqual({ status: "ok", entries: { [preference]: true } });
+      await page.reload();
+      await disable.waitFor();
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        const frame = await takeControlUiScreenshotFrame(page, block, [block.locator("pre code")], {
+          animations: "disabled",
+          elements: [block],
+        });
+        await writeFile(
+          path.join(suite.artifactDir, "word-wrap-after.png"),
+          frame.elements[0]!.png,
+        );
+      }
+      await page.goto(url + "/main/dashboard/another-wrap-chat");
+      await disable.waitFor();
+
+      // The same browser context and origin share browser-local settings, but not the account.
+      const other = await context.newPage();
+      await setup(other, "profile-casey");
+      await other.goto(url);
+      await other
+        .locator('[data-entry-id="wrap-preference-fence"]')
+        .getByRole("button", { name: "Enable word wrap", exact: true })
+        .waitFor();
+      await expect.poll(() => stored(other)).toEqual({ status: "ok", entries: {} });
+
+      await page.goto(url);
+      await disable.click();
+      await expect
+        .poll(() => stored(page))
+        .toEqual({ status: "ok", entries: { [preference]: false } });
+      await page.reload();
+      await enable.waitFor();
+      await expect
+        .poll(() => stored(page))
+        .toEqual({ status: "ok", entries: { [preference]: false } });
+      await page.goto(url + "/main/dashboard/another-wrap-chat");
+      await enable.waitFor();
+      expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+    });
+  });
+
+  it("keeps collapsed previews and aligned art unwrapped with a saved wrap choice", async () => {
+    await suite.withPage(desktop, async ({ page }) => {
+      const art = "██  ██  ".repeat(45);
+      const lines = ["echo " + "long_argument ".repeat(30), ...Array<string>(7).fill("echo next")];
+      await installMockGateway(page, {
+        presenceUsers: [{ id: "profile-morgan", name: "Morgan", self: true }],
+        methodResponses: {
+          "users.prefs.get": { status: "ok", entries: { "ui.chatCodeBlockWrap": true } },
+        },
+        historyMessages: [
+          chatMessage(
+            "assistant",
+            "```bash\n" + lines.join("\n") + "\n```\n\n```\n" + art + "\n" + art + "\n```",
+          ),
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const preview = page.locator(".code-block-wrapper.is-collapsible");
+      const code = preview.locator("pre code");
+      // The saved choice has arrived, but the hidden count still refers to source lines.
+      await expect
+        .poll(() => preview.evaluate((el) => el.classList.contains("is-wrapped")))
+        .toBe(true);
+      expect(await code.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("pre");
+      const reveal = preview.locator(".code-block-expand");
+      expect(await reveal.textContent()).toContain("1 hidden line");
+      await reveal.click();
+      await preview.getByRole("button", { name: "Disable word wrap", exact: true }).waitFor();
+      expect(await code.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("pre-wrap");
+      const artCode = page.locator("code.markdown-block-art");
+      expect(await artCode.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("pre");
+    });
+  });
+
   it.each([
     { width: 1180, theme: "dark" },
     { width: 390, theme: "light" },

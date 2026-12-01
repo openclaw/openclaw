@@ -68,6 +68,32 @@ async function resetProfile(
 
 installServerPrefsStorage(scope);
 
+it("leaves unrelated pending preferences queued when a session reader saves wrap", async () => {
+  const pendingKey = `openclaw.control.serverPrefs.pending.v1:${scope}:profile:${profileId}`;
+  const pending = { background: null, chatCodeBlockWrap: false };
+  localStorage.setItem(pendingKey, JSON.stringify(pending));
+  const request = vi.fn(async (_method: string) => ({ status: "ok", entries: {} }));
+  const writer = createWriter(request, false);
+  flushServerUiPrefs(writer, {
+    profileId,
+    profile: {
+      hello: {
+        type: "hello-ok",
+        protocol: 3,
+        auth: { role: "operator", scopes: ["operator.sessions.read"] },
+      },
+    },
+  });
+  await waitForFast(() =>
+    expect(request).toHaveBeenCalledWith("users.prefs.set", {
+      entries: { "ui.chatCodeBlockWrap": false },
+    }),
+  );
+  await waitForFast(() =>
+    expect(JSON.parse(localStorage.getItem(pendingKey) ?? "{}")).toEqual({ background: null }),
+  );
+});
+
 it.each([
   ["same", { theme: "knot", themeMode: "dark" }],
   ["missing", null],
@@ -376,6 +402,7 @@ it("restores profile appearance across identity switches and a reload during a p
             "ui.accent": "#123456",
             "ui.fontUi": "geist",
             "ui.tabIcon": tabIcon,
+            "ui.chatCodeBlockWrap": true,
           },
     ),
   );
@@ -386,6 +413,7 @@ it("restores profile appearance across identity switches and a reload during a p
     await refreshPrefs(options(activeProfile));
     const expectedIcon = activeProfile === "profile-a" ? tabIcon : undefined;
     expect(loadSettings().tabIcon).toBe(expectedIcon);
+    expect(loadSettings().chatCodeBlockWrap).toBe(activeProfile === "profile-a" ? true : undefined);
     expect(profileState(config, "tabIcon", { profileId: activeProfile })).toMatchObject({
       provenance: expectedIcon ? "profile" : "default",
       value: expectedIcon,
@@ -395,6 +423,7 @@ it("restores profile appearance across identity switches and a reload during a p
   expect(loadSettings().theme).toBe("rose");
   activeProfile = "profile-b";
   applyServerUiPrefs(config, options(activeProfile));
+  expect(loadSettings().chatCodeBlockWrap).toBeUndefined();
   resetServerUiPrefsSync();
   applyServerUiPrefs(config, options(activeProfile));
   await refreshPrefs(options(activeProfile));

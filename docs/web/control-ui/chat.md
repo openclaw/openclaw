@@ -876,6 +876,10 @@ large numbers, and escape sequences. Raw keeps the usual long-code preview,
 reveal control, and word wrapping. Chat find matches both the original source
 and key/value pairs as shown in Tree, such as `"status": "ready"`.
 
+In assistant messages, the word wrap toggle next to **Copy** saves the choice
+to your signed-in profile. It applies across chats without changing how other
+people see the same messages. Until you choose, long lines scroll horizontally.
+
 Unfinished streaming fences, invalid JSON, and JSON beyond the tree rendering
 budget stay readable as source. User-message fences remain plain code that wraps
 long lines; when a line wraps, a toggle in the block's corner switches to

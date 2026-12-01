@@ -77,12 +77,15 @@ export function readMarkdownCodeBlockCopyText(button: HTMLElement): string {
  * in the same markup, so one entry point keeps a host from wiring part of it and
  * leaving the rest of the block inert.
  */
-export function handleMarkdownCodeBlockClick(event: Event): void {
+export function handleMarkdownCodeBlockClick(
+  event: Event,
+  onWrapChange?: (wrapped: boolean) => void,
+): void {
   const target = event.target;
   if (!(target instanceof Element)) {
     return;
   }
-  handleCodeBlockDisclosure(target);
+  handleCodeBlockDisclosure(target, onWrapChange);
   const button = target.closest<HTMLElement>(".code-block-copy");
   if (!button) {
     return;
@@ -105,7 +108,10 @@ export function handleMarkdownCodeBlockClick(event: Event): void {
   );
 }
 
-function handleCodeBlockDisclosure(target: Element): void {
+function handleCodeBlockDisclosure(
+  target: Element,
+  onWrapChange?: (wrapped: boolean) => void,
+): void {
   const wrapper = target.closest<HTMLElement>(".code-block-wrapper");
   if (!wrapper) {
     return;
@@ -115,6 +121,9 @@ function handleCodeBlockDisclosure(target: Element): void {
     const transferFocus = expandButton.matches(":focus-visible");
     wrapper.classList.add("is-expanded");
     expandButton.setAttribute("aria-expanded", "true");
+    if (wrapper.classList.contains("is-wrapped")) {
+      updateCodeBlockWidthOverflow(wrapper);
+    }
     // Revealing hides this one-way control. Keep keyboard readers on the code
     // without moving pointer focus or scrolling the transcript to the block's start.
     if (transferFocus) {
@@ -139,12 +148,41 @@ function handleCodeBlockDisclosure(target: Element): void {
   if (!wrapButton) {
     return;
   }
-  const wrapped = wrapper.classList.toggle("is-wrapped");
+  const wrapped = !wrapper.classList.contains("is-wrapped");
+  setMarkdownCodeBlockWrap(wrapper, wrapButton, wrapped);
+  if (isProfileWrapButton(wrapper, wrapButton)) {
+    onWrapChange?.(wrapped);
+  }
+}
+
+function isProfileWrapButton(wrapper: HTMLElement, button: HTMLButtonElement): boolean {
+  return (
+    button.nextElementSibling?.classList.contains("code-block-copy") === true &&
+    !wrapper.querySelector(".code-block-viewport code.markdown-block-art")
+  );
+}
+
+function setMarkdownCodeBlockWrap(
+  wrapper: HTMLElement,
+  wrapButton: HTMLButtonElement,
+  wrapped: boolean,
+): void {
+  wrapper.classList.toggle("is-wrapped", wrapped);
   const label = t(wrapped ? "chat.codeBlock.disableWrap" : "chat.codeBlock.enableWrap");
   wrapButton.setAttribute("aria-pressed", String(wrapped));
   wrapButton.setAttribute("aria-label", label);
   wrapButton.title = label;
   updateCodeBlockWidthOverflow(wrapper);
+}
+
+export function applyMarkdownCodeBlockWrap(wrapper: HTMLElement, wrapped: boolean): void {
+  if (wrapper.classList.contains("is-wrapped") === wrapped) {
+    return;
+  }
+  const button = wrapper.querySelector<HTMLButtonElement>(".code-block-wrap");
+  if (button && isProfileWrapButton(wrapper, button)) {
+    setMarkdownCodeBlockWrap(wrapper, button, wrapped);
+  }
 }
 
 function updateCodeBlockWidthOverflow(wrapper: HTMLElement): void {
@@ -153,16 +191,19 @@ function updateCodeBlockWidthOverflow(wrapper: HTMLElement): void {
 
 /** Read geometry before applying overflow chrome. */
 export function measureCodeBlockWidthOverflow(wrapper: HTMLElement): (() => void) | undefined {
-  const viewport = wrapper.querySelector<HTMLElement>(".code-block-viewport");
-  const code = viewport?.querySelector<HTMLElement>("code");
+  const code = wrapper.querySelector<HTMLElement>(".code-block-viewport code");
+  const viewport = code?.closest<HTMLElement>(".code-block-viewport");
   if (!viewport || !code) {
     return undefined;
   }
-  // Human fences start wrapped, so their toggle matters only while a row soft-wraps.
-  // Unwrapped, their rows scroll with the padding that clears the toggle.
+  // Keep the control hidden for short fences, including with a saved wrap choice.
+  // Unwrapped human fences scroll with the padding that clears the toggle.
   const wrapOnly = wrapper.classList.contains("code-block-wrapper--wrap-only");
-  const overflowing = wrapper.classList.contains("is-wrapped")
-    ? wrapOnly && softWraps(code)
+  const wrapped =
+    wrapper.classList.contains("is-wrapped") &&
+    !wrapper.matches(".is-collapsible:not(.is-expanded)");
+  const overflowing = wrapped
+    ? softWraps(code)
     : (wrapOnly ? viewport : code).scrollWidth > viewport.clientWidth + 1;
   return () => {
     wrapper.classList.toggle("has-horizontal-overflow", overflowing);

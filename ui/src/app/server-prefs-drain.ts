@@ -19,6 +19,7 @@ import {
   SYNCED_PREFS,
   prefValuesEqual,
   isAppearancePref,
+  isProfilePref,
   clearSidebarEntriesMetadata,
   type ServerUiPrefs,
 } from "./server-prefs-state.ts";
@@ -48,14 +49,24 @@ export async function drainPendingPrefs(
     if (!sync.pendingPrefs) {
       return;
     }
-    const localOnlyKeys = SYNCED_PREF_KEYS.filter(
+    // This personal write may run on a session-reader connection. Leave intent
+    // queued for wider access instead of retiring it as device-local.
+    const wrapOnly = writer.canPatch === false && !sync.pushCanWrite;
+    if (
+      wrapOnly &&
+      (!sync.canWriteProfilePref("chatCodeBlockWrap") ||
+        sync.pendingPrefs.chatCodeBlockWrap === undefined)
+    ) {
+      return;
+    }
+    const localOnlyKeys = (wrapOnly ? [] : SYNCED_PREF_KEYS).filter(
       (key) =>
         sync.pendingPrefs?.[key] !== undefined &&
         (SYNCED_PREFS[key].configSync === false ||
           (key === "theme" &&
             typeof sync.pendingPrefs.theme === "string" &&
             sync.pendingPrefs.theme.includes("/"))) &&
-        !(sync.pushProfileId && sync.pushCanWrite),
+        !sync.canWriteProfilePref(key),
     );
     if (localOnlyKeys.length) {
       if (!writer.state.connected) {
@@ -68,7 +79,7 @@ export async function drainPendingPrefs(
       sync.pushAfterCommit?.({ needsRefresh: false, retainedLocal: true });
       continue;
     }
-    if (sync.pushProfileId && sync.pendingPrefs.theme === "custom") {
+    if (!wrapOnly && sync.pushProfileId && sync.pendingPrefs.theme === "custom") {
       // Offline-queued custom theme reaching a profile connection: browser-local
       // by contract, so retain it here instead of syncing it to the profile.
       sync.cancelPendingKeys(sync.pendingScope, ["theme"]);
@@ -76,7 +87,12 @@ export async function drainPendingPrefs(
       continue;
     }
     const profileBatch =
-      sync.pushProfileId && sync.pushCanWrite ? selectProfileUiPrefs(sync.pendingPrefs) : {};
+      sync.pushCanWrite && sync.pushProfileId
+        ? selectProfileUiPrefs(sync.pendingPrefs)
+        : sync.canWriteProfilePref("chatCodeBlockWrap") &&
+            sync.pendingPrefs.chatCodeBlockWrap !== undefined
+          ? { chatCodeBlockWrap: sync.pendingPrefs.chatCodeBlockWrap }
+          : {};
     const useProfile = Object.keys(profileBatch).length > 0;
     let batch = useProfile ? profileBatch : { ...sync.pendingPrefs };
     if (!useProfile) {
@@ -192,7 +208,12 @@ export async function drainPendingPrefs(
                   writer.state.client,
                   batch,
                   () => {
-                    if (!profileIsCurrent() || !sync.pushCanWrite) {
+                    if (
+                      !profileIsCurrent() ||
+                      Object.keys(batch).some(
+                        (key) => isProfilePref(key) && !sync.canWriteProfilePref(key),
+                      )
+                    ) {
                       return false;
                     }
                     sync.reconcilePersistedPendingPrefs();

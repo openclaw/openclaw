@@ -4,7 +4,10 @@ import { registerCodeBlocksEnglish } from "../i18n/locales/en-code-blocks.ts";
 import { cancelLayout, scheduleLayout } from "../lib/layout-frame.ts";
 import { subscribeDocumentVisibility } from "../lib/reactive/platform.ts";
 import { isMarkdownBlockParked } from "./markdown-block-presentation.ts";
-import { measureCodeBlockWidthOverflow } from "./markdown-code-blocks.ts";
+import {
+  applyMarkdownCodeBlockWrap,
+  measureCodeBlockWidthOverflow,
+} from "./markdown-code-blocks.ts";
 import { MarkdownCodeHighlights } from "./markdown-code-highlight.ts";
 import { enhanceMarkdownTables, releaseMarkdownTables } from "./markdown-tables.ts";
 
@@ -21,6 +24,7 @@ export class MarkdownBlocks {
   #active = false;
   #disposed = false;
   #codeHighlights: MarkdownCodeHighlights | undefined;
+  #codeBlockWrap: boolean | undefined;
 
   readonly #stopVisibility: () => void;
 
@@ -121,6 +125,21 @@ export class MarkdownBlocks {
     this.#collectBlocks(this.#root, fileLinkSelector);
   }
 
+  setCodeBlockWrap(wrapped: boolean | undefined): void {
+    if (this.#codeBlockWrap === wrapped) {
+      return;
+    }
+    this.#codeBlockWrap = wrapped;
+    this.#collectBlocks(this.#root, blockSelector);
+    if (wrapped === undefined) {
+      // Clear the departing profile's presentation, including parked rows.
+      for (const block of this.#pendingBlocks) {
+        applyMarkdownCodeBlockWrap(block, false);
+      }
+    }
+    this.#scheduleScan();
+  }
+
   update(presented: boolean): void {
     // Every caller, including attachment previews, shares this gate. Keep pane
     // intent separate so revealing the browser tab cannot reactivate a hidden pane.
@@ -218,6 +237,9 @@ export class MarkdownBlocks {
       const code = viewport?.querySelector<HTMLElement>("code");
       if (!viewport || !code) {
         continue;
+      }
+      if (this.#codeBlockWrap !== undefined) {
+        applyMarkdownCodeBlockWrap(wrapper, this.#codeBlockWrap);
       }
       if (code.hasAttribute("data-code-highlight")) {
         (this.#codeHighlights ??= new MarkdownCodeHighlights(root)).sync(wrapper, viewport, code);

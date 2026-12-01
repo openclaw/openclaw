@@ -193,6 +193,7 @@ export type UiSettings = {
   fontUi?: TypefaceId;
   fontChat?: TypefaceId;
   tabIcon?: TabIconPreference;
+  chatCodeBlockWrap?: boolean;
   // Device-local: custom terminal faces must be installed on the browser computer.
   terminalFontFamily?: string;
   // Personal metadata uses its identity-scoped mirror, never the general settings record.

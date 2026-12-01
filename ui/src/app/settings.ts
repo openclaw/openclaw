@@ -23,7 +23,11 @@ import { normalizeChatSplitLayout } from "../pages/chat/split-layout-persistence
 import { resolveControlUiPaths } from "./browser.ts";
 import { parseImportedCustomTheme } from "./custom-theme.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
-import { resolveProfileAppearanceProfileId } from "./server-prefs-profile.ts";
+import {
+  patchProfileChatCodeBlockWrap,
+  readProfileChatCodeBlockWrap,
+  resolveProfileAppearanceProfileId,
+} from "./server-prefs-profile.ts";
 import {
   loadBackgroundPreference,
   saveBackgroundPreference,
@@ -84,6 +88,7 @@ type PersistedUiSettings = Omit<
   | "navCollapsed"
   | "sidebarEntries"
   | "background"
+  | "chatCodeBlockWrap"
 > &
   Partial<ProfileNavigation> & {
     token?: never;
@@ -402,7 +407,14 @@ export function loadUiPreferences(
       (selectedGatewayUrl ? readSettingsForGateway(storage, selectedGatewayUrl) : null) ??
       (targetGatewayUrl ? null : readSettingsForGateway(storage, defaultUrl));
     if (!source) {
-      return { ...defaults, background: loadBackgroundPreference(defaults.gatewayUrl) };
+      return {
+        ...defaults,
+        background: loadBackgroundPreference(defaults.gatewayUrl),
+        chatCodeBlockWrap: readProfileChatCodeBlockWrap(
+          defaults.gatewayUrl,
+          resolveProfileAppearanceProfileId(defaults.gatewayUrl),
+        ),
+      };
     }
     const parsed = source.parsed;
     const parsedGatewayUrl = source.gatewayUrl;
@@ -431,6 +443,7 @@ export function loadUiPreferences(
       fontChat: normalizeTypefaceOverride(parsed.fontChat),
       background: loadBackgroundPreference(gatewayUrl),
       tabIcon: normalizeTabIconPreference(parsed.tabIcon),
+      chatCodeBlockWrap: readProfileChatCodeBlockWrap(gatewayUrl, profileId),
       terminalFontFamily: normalizeTerminalFontFamily(parsed.terminalFontFamily),
       chatShowThinking: booleanSetting("chatShowThinking"),
       chatShowToolCalls: booleanSetting("chatShowToolCalls"),
@@ -509,6 +522,9 @@ export function patchSettings(
 ): UiSettings {
   const previous = loadSettings(patch.gatewayUrl);
   const next = { ...previous, ...patch };
+  if (Object.hasOwn(patch, "chatCodeBlockWrap")) {
+    patchProfileChatCodeBlockWrap(next.gatewayUrl, next.chatCodeBlockWrap);
+  }
   saveSettings(next, {
     selectGateway: options.selectGateway ?? patch.gatewayUrl !== undefined,
     writeShortcuts: Object.hasOwn(patch, "sidebarEntries"),

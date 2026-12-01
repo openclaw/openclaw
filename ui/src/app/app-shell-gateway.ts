@@ -22,7 +22,6 @@ import { handleShellMetadataEvent } from "./app-shell-metadata.ts";
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
 import { isNativeMobileHost } from "./native-web-chrome.ts";
-import { hasOperatorWriteAccess } from "./operator-access.ts";
 import {
   profilePreferencesState,
   resolveProfileAppearanceProfileId,
@@ -543,8 +542,7 @@ export class ShellGatewayOwner {
     this.runtimeConfigSource = runtimeConfig;
     this.runtimeConfigProfileId = profileId;
     flushServerUiPrefs(runtimeConfig, {
-      profileId,
-      canWrite: hasOperatorWriteAccess(snapshot.hello?.auth ?? null),
+      profile: snapshot,
       afterCommit: ({ needsRefresh, retainedLocal }) => {
         void this.reconcileCommittedServerUiPrefs(runtimeConfig, needsRefresh, retainedLocal);
       },

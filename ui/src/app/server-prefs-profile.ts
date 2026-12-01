@@ -29,6 +29,20 @@ export const profilePreferencesState: ProfilePreferencesState = {
 
 // Eager identity updates and the deferred reader share this owner and request generation.
 const state = profilePreferencesState;
+// The rendered wrap choice is never mirrored into the browser-wide settings blob.
+let chatCodeBlockWrap: boolean | undefined;
+
+export function readProfileChatCodeBlockWrap(scope: string, profileId?: string | null) {
+  return profileId && resolveProfileAppearanceProfileId(scope) === profileId
+    ? chatCodeBlockWrap
+    : undefined;
+}
+
+export function patchProfileChatCodeBlockWrap(scope: string, value: boolean | undefined): void {
+  if (resolveProfileAppearanceProfileId(scope)) {
+    chatCodeBlockWrap = value;
+  }
+}
 
 export function resolveProfilePreferenceScope(scope: string, profileId?: string | null): string {
   return profileId ? `${scope}:profile:${profileId}` : scope;
@@ -53,6 +67,7 @@ export function rememberProfileAppearanceIdentity(
 ): boolean {
   if (state.identity?.scope !== scope || state.identity.profileId !== profileId) {
     invalidateProfileAppearanceReads(true);
+    chatCodeBlockWrap = undefined;
   }
   state.identity = profileId ? { scope, profileId } : null;
   return setBackgroundPreferenceIdentity(scope, profileId);
@@ -91,6 +106,7 @@ export function recordProfileAppearanceCommit(
 export function resetProfileAppearancePrefs(): void {
   invalidateProfileAppearanceReads(true);
   state.identity = null;
+  chatCodeBlockWrap = undefined;
   clearBackgroundPreferenceIdentity();
 }
 

@@ -51,7 +51,7 @@ type SyncedPrefSpec<T> = {
 const prefSpec = <T>(specification: SyncedPrefSpec<T>) => specification;
 
 const optionalPrefSpec = <
-  K extends "accent" | "fontUi" | "fontChat" | "tabIcon" | "chatFollowUpMode",
+  K extends "accent" | "fontUi" | "fontChat" | "tabIcon" | "chatCodeBlockWrap" | "chatFollowUpMode",
 >(
   key: K,
   normalize: (value: unknown) => UiSettings[K],
@@ -92,6 +92,11 @@ export const SYNCED_PREFS = {
   fontUi: optionalPrefSpec("fontUi", normalizeTypefaceOverride, false),
   fontChat: optionalPrefSpec("fontChat", normalizeTypefaceOverride, false),
   tabIcon: optionalPrefSpec("tabIcon", normalizeTabIconPreference, false),
+  chatCodeBlockWrap: optionalPrefSpec(
+    "chatCodeBlockWrap",
+    (value) => normalizeUiAppearancePreference("ui.chatCodeBlockWrap", value),
+    false,
+  ),
   background: prefSpec<BackgroundPreference>({
     configSync: false,
     extract: normalizeBackgroundPreference,

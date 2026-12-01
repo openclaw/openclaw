@@ -17,6 +17,75 @@ import {
 
 installGatewayTestHooks({ scope: "suite" });
 
+test("session readers keep their code wrap choice on a fresh authenticated connection", async () => {
+  const origin = "https://preferences.example.test";
+  const scopes: OperatorScope[] = ["operator.sessions.read"];
+  const auth = browserProxyAuth();
+  const controlUi = { allowedOrigins: [origin] };
+  testState.gatewayAuth = auth;
+  testState.gatewayControlUi = controlUi;
+  await writeConfigFile({
+    gateway: {
+      auth,
+      trustedProxies: ["127.0.0.1"],
+      controlUi,
+      roles: {
+        default: "reader",
+        definitions: { reader: { agents: "*", scopes, sessions: { others: "none" } } },
+      },
+    },
+  });
+  await withGatewayServer(async ({ port }) => {
+    const key = "ui.chatCodeBlockWrap";
+    const reader = "wrap-reader@example.test";
+    const withReader = async (
+      email: string,
+      run: (ws: Awaited<ReturnType<typeof openWs>>) => Promise<void>,
+    ) => {
+      const ws = await openWs(port, {
+        origin,
+        "x-forwarded-for": "203.0.113.50",
+        "x-forwarded-proto": "https",
+        "x-forwarded-user": email,
+      });
+      try {
+        const connected = await connectReq(ws, {
+          skipDefaultAuth: true,
+          client: CONTROL_UI_CLIENT,
+          prePairDevice: true,
+          scopes,
+          browserOrigin: origin,
+        });
+        expect(connected, JSON.stringify(connected.error)).toMatchObject({
+          ok: true,
+          payload: { auth: { method: "trusted-proxy", scopes } },
+        });
+        await run(ws);
+      } finally {
+        ws.close();
+      }
+    };
+    const read = async (
+      ws: Awaited<ReturnType<typeof openWs>>,
+      entries: Record<string, boolean>,
+    ) => {
+      const result = await rpcReq(ws, "users.prefs.get", { keys: [key] });
+      expect(result.ok, JSON.stringify(result.error)).toBe(true);
+      expect(result.payload).toEqual({ status: "ok", entries });
+    };
+    for (const wrapped of [true, false]) {
+      await withReader(reader, async (ws) => {
+        expect(await rpcReq(ws, "users.prefs.set", { entries: { [key]: wrapped } })).toMatchObject({
+          ok: true,
+          payload: { status: "ok" },
+        });
+      });
+      await withReader(reader, (ws) => read(ws, { [key]: wrapped }));
+      await withReader("other-reader@example.test", (ws) => read(ws, {}));
+    }
+  });
+});
+
 test("named preferences stay profile-scoped over authenticated multi-agent Gateway RPC", async () => {
   const origin = "https://preferences.example.test";
   const scopes: OperatorScope[] = ["operator.read", "operator.write"];

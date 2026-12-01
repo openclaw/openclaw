@@ -374,6 +374,7 @@ function ChatThreadContent(
     () => input.props.transcriptVisible ?? true,
     (links) => input.props.onWorkspaceFileLinks?.(links),
     () => input.props.workspaceFileLinkScope,
+    () => input.props.codeBlockWrap,
   );
   // The supplement takes the header only once the transcript has no earlier page,
   // so its controls never stack under the history boundary.
@@ -532,7 +533,7 @@ function ChatThreadContent(
         onTouchEnd={(event) => input.props.onHistoryIntent?.(event)}
         onTouchCancel={(event) => input.props.onHistoryIntent?.(event)}
         onClick={(event) => {
-          handleMarkdownCodeBlockClick(event);
+          handleMarkdownCodeBlockClick(event, input.props.onCodeBlockWrapChange);
           handleMarkdownTableInteraction(event);
           const navigation = shouldHandleNavigationClick(event);
           if (
