@@ -1,27 +1,16 @@
 import {
   DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
   gatewayCredentialScope,
-  type ConnectParams,
 } from "@openclaw/gateway-client/browser";
-import {
-  normalizeGatewayClientId,
-  normalizeGatewayClientMode,
-} from "@openclaw/gateway-protocol/client-info";
-import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../i18n/index.ts";
-import { formatUiError } from "../lib/format-error.ts";
+import { formatConnectionError, formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { generateUUID } from "../lib/uuid.ts";
-
-export type NativeGatewayAuthorization = {
-  client: ConnectParams["client"];
-  scopes: string[];
-  auth:
-    | { deviceToken: string; token?: never; password?: never }
-    | { token: string; deviceToken?: never; password?: never }
-    | { password: string; token?: never; deviceToken?: never };
-  device: NonNullable<ConnectParams["device"]>;
-};
+import type {
+  ChallengeMessage,
+  NativeGatewayAuthorization,
+} from "./native-gateway-authorization.runtime.ts";
 
 export type NativeGatewayConnectAuth = (challenge: {
   gatewayUrl: string;
@@ -29,8 +18,6 @@ export type NativeGatewayConnectAuth = (challenge: {
   signedAt: number;
   signal: AbortSignal;
 }) => Promise<NativeGatewayAuthorization>;
-
-type ChallengeMessage = { id: string; nonce: string; signedAt: number };
 
 // A current native grant can become available again after the app reconnects.
 // Retry through that same owner; malformed proofs and route violations stay terminal.
@@ -48,69 +35,6 @@ type NativeAuthHost = Window & {
   };
 };
 
-function readNativeCredential(value: Record<string, unknown>): NativeGatewayAuthorization["auth"] {
-  // Preserve the accepted native method. In particular, role-configured Gateways
-  // distinguish shared-owner token/password auth from device-token authentication.
-  if (Object.keys(value).length === 1) {
-    if (typeof value.deviceToken === "string" && value.deviceToken) {
-      return { deviceToken: value.deviceToken };
-    }
-    if (typeof value.token === "string" && value.token) {
-      return { token: value.token };
-    }
-    if (typeof value.password === "string" && value.password) {
-      return { password: value.password };
-    }
-  }
-  throw new Error(t("runtimeErrors.nativeCredential"));
-}
-
-function readAuthorization(
-  value: unknown,
-  challenge: ChallengeMessage,
-): NativeGatewayAuthorization {
-  const result = isRecord(value) ? value : {};
-  const client = isRecord(result.client) ? result.client : {};
-  const device = isRecord(result.device) ? result.device : {};
-  const auth = isRecord(result.auth) ? result.auth : {};
-  const id = normalizeGatewayClientId(typeof client.id === "string" ? client.id : undefined);
-  const mode = normalizeGatewayClientMode(
-    typeof client.mode === "string" ? client.mode : undefined,
-  );
-  if (
-    !id ||
-    !mode ||
-    typeof client.version !== "string" ||
-    typeof client.platform !== "string" ||
-    !isStringArray(result.scopes) ||
-    typeof device.id !== "string" ||
-    typeof device.publicKey !== "string" ||
-    typeof device.signature !== "string" ||
-    device.nonce !== challenge.nonce ||
-    device.signedAt !== challenge.signedAt
-  ) {
-    throw new Error(t("runtimeErrors.nativeAuthorization"));
-  }
-  return {
-    client: {
-      id,
-      mode,
-      version: client.version,
-      platform: client.platform,
-      ...(typeof client.deviceFamily === "string" ? { deviceFamily: client.deviceFamily } : {}),
-      ...(typeof client.instanceId === "string" ? { instanceId: client.instanceId } : {}),
-    },
-    scopes: result.scopes,
-    auth: readNativeCredential(auth),
-    device: {
-      id: device.id,
-      publicKey: device.publicKey,
-      signature: device.signature,
-      nonce: challenge.nonce,
-      signedAt: challenge.signedAt,
-    },
-  };
-}
 /** Adapts native challenge signing; the app remains the sole credential and grant owner. */
 export function createNativeGatewayConnectAuth(
   gatewayUrl: string,
@@ -181,7 +105,7 @@ export function createNativeGatewayConnectAuth(
           // MessagePort has a fixed peer, not a Window target origin.
           port.postMessage(message);
         } catch (error) {
-          accept({ id, error: formatUiError(error) });
+          void formatConnectionError(error).then((detail) => accept({ id, error: detail }));
         }
       }
       waitingForPort.clear();
@@ -205,7 +129,10 @@ export function createNativeGatewayConnectAuth(
   }
 
   return async ({ gatewayUrl: target, nonce, signedAt, signal }) => {
-    const { registerLocalErrorsEnglish } = await import("../i18n/locales/en-local-errors.ts");
+    const [{ registerLocalErrorsEnglish }, { readAuthorization }] = await Promise.all([
+      import("../i18n/locales/en-local-errors.ts"),
+      import("./native-gateway-authorization.runtime.ts"),
+    ]);
     // This owner publishes resolved error text after registration, not reactive catalog reads.
     registerLocalErrorsEnglish();
     if (gatewayCredentialScope(target) !== gatewayCredentialScope(gatewayUrl)) {
@@ -241,9 +168,17 @@ export function createNativeGatewayConnectAuth(
           resolve(authorization);
         }
       };
+      const failBridge = (error: unknown) =>
+        formatConnectionError(error).then((message) =>
+          finish(new NativeGatewayAuthUnavailableError(message, { cause: error })),
+        );
       const abort = () =>
         finish(
-          new Error(formatUiError(signal.reason ?? "Native Gateway authorization cancelled.")),
+          new Error(
+            formatConnectionErrorSummary(
+              signal.reason ?? "Native Gateway authorization cancelled.",
+            ),
+          ),
         );
       const timer = setTimeout(
         () => finish(new NativeGatewayAuthUnavailableError(t("runtimeErrors.nativeTimeout"))),
@@ -257,7 +192,7 @@ export function createNativeGatewayConnectAuth(
           }
           finish(undefined, readAuthorization(reply.result, request));
         } catch (error) {
-          finish(error instanceof Error ? error : new Error(formatUiError(error)));
+          finish(error instanceof Error ? error : new Error(formatConnectionErrorSummary(error)));
         }
       });
       const stopAbort = listen(signal, "abort", abort, { once: true });
@@ -276,12 +211,10 @@ export function createNativeGatewayConnectAuth(
           waitingForPort.set(request.id, JSON.stringify(request));
         }
         if (result) {
-          void result.then(accept, (error: unknown) =>
-            finish(new NativeGatewayAuthUnavailableError(formatUiError(error))),
-          );
+          void result.then(accept, failBridge);
         }
       } catch (error) {
-        finish(new NativeGatewayAuthUnavailableError(formatUiError(error)));
+        void failBridge(error);
       }
     });
   };

@@ -1,10 +1,18 @@
+import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { accountSessionGoalUsage } from "../../config/sessions/goals-transitions.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { shouldWake } from "../../sessions/owed.js";
+import {
+  hasSessionControllerQueuedTurn,
+  withSessionControllerSource,
+} from "../../sessions/session-controller.context.js";
 import {
   runAfterReplyOperationClear,
   type ReplyOperation,
@@ -17,15 +25,17 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { transferCommandOwnerAuthorityToSuccessor } from "../command-owner-authority.js";
-import { createGoalContinuationReturnScope } from "./goal-continuation-return.js";
+import {
+  createGoalContinuationReturnScope,
+  deferGoalContinuation,
+  isNativeGoalBarrier,
+} from "./goal-continuation-return.js";
 import type { GoalContinuation } from "./goal-continuation.types.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { scheduleFollowupDrain } from "./queue/drain.js";
-import { enqueueFollowupRun, getFollowupQueueDepth } from "./queue/enqueue.js";
+import { enqueueFollowupRun } from "./queue/enqueue.js";
 import { isFollowupRunAborted, type FollowupRun, type QueueSettings } from "./queue/types.js";
 import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
-
-export type { GoalContinuation } from "./goal-continuation.types.js";
 
 /** Selects supported Codex placement facts; execution still acquires a fresh turn claim. */
 async function resolveCodexGoalPlacement(params: {
@@ -71,18 +81,25 @@ async function resolveCodexGoalPlacement(params: {
   }
 }
 
+function isGoalActive(continuation: GoalContinuation, entry: SessionEntry | undefined): boolean {
+  const goal = entry && accountSessionGoalUsage(entry, Date.now());
+  return Boolean(
+    entry &&
+    goal?.id === continuation.goalId &&
+    goal.status === "active" &&
+    !entry.abortedLastRun &&
+    (!continuation.nativeReturn ||
+      matchesSessionGeneration({ ...continuation, exact: "transcript" }, entry)),
+  );
+}
+
 export function isGoalContinuationCurrent(
   continuation: GoalContinuation,
   entry: SessionEntry | undefined,
 ): boolean {
-  const goal = entry && accountSessionGoalUsage(entry, Date.now());
   return Boolean(
     entry &&
-    entry.sessionId === continuation.sessionId &&
-    entry.lifecycleRevision === continuation.lifecycleRevision &&
-    goal?.id === continuation.goalId &&
-    goal.status === "active" &&
-    !entry.abortedLastRun &&
+    isGoalActive(continuation, entry) &&
     (entry.agentHarnessId === undefined ||
       entry.agentHarnessId === "openclaw" ||
       (entry.agentHarnessId === "codex" &&
@@ -102,7 +119,9 @@ export async function isGoalContinuationPlacementCurrent(params: {
   if (!continuation.workerGoal && !continuation.localCodexGoal) {
     return true;
   }
-  if (!params.hasOperatorAuthority) {
+  // Local continuations reuse the admitted source, just like built-in turns.
+  // Only remote execution needs a Gateway operator capability for placement.
+  if (continuation.workerGoal && !params.hasOperatorAuthority) {
     return false;
   }
   if (continuation.localCodexGoal && params.requiresWorker) {
@@ -120,14 +139,19 @@ export async function isGoalContinuationPlacementCurrent(params: {
 function isGoalContinuationOutcome(result: EmbeddedAgentRunResult): boolean {
   const meta = result.meta;
   return (
-    (meta.stopReason === "end_turn" || meta.stopReason === "stop") &&
+    (meta.stopReason === "end_turn" ||
+      meta.stopReason === "stop" ||
+      (meta.stopReason === undefined &&
+        meta.completion?.stopReason === "completed" &&
+        meta.completion.finishReason === "stop")) &&
+    !meta.completion?.refusal &&
     !meta.aborted &&
     !meta.error &&
     !meta.timeoutPhase &&
     !meta.yielded &&
     !meta.continuationPending &&
     !meta.pendingToolCalls?.length &&
-    !result.acceptedSessionSpawns?.length &&
+    !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns) &&
     !result.didSendDeterministicApprovalPrompt &&
     !result.payloads?.some((payload) => payload.isError)
   );
@@ -151,7 +175,25 @@ type GoalContinuationParams = {
   runFollowup: (run: FollowupRun) => Promise<void>;
 };
 
+function hasIndependentGoalSource(base: FollowupRun): boolean {
+  // A completion can retain its originating scheduled requester without the job metadata.
+  // A scheduled occurrence can work on the Goal, but the scheduler owns the next occurrence.
+  return (
+    !base.run.scheduledAutomation &&
+    !base.run.internalEventExecution?.scheduledOrigin &&
+    base.operatorAuthority?.originStartGrant !== "operator.cron"
+  );
+}
+
 export async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<boolean> {
+  const native = new Set<SessionControllerInput>();
+  const deferNative = (input: SessionControllerInput) => {
+    if (!isNativeGoalBarrier(input)) {
+      return false;
+    }
+    native.add(input);
+    return true;
+  };
   const eligible = () =>
     params.isCurrent?.() !== false &&
     !params.controllerInput?.abortSignal.aborted &&
@@ -159,8 +201,17 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
     params.operation.result?.kind !== "failed" &&
     params.operation.result?.kind !== "aborted" &&
     !isFollowupRunAborted(params.base) &&
-    getFollowupQueueDepth(params.queueKey) === 0;
-  if (!isGoalContinuationOutcome(params.result) || !eligible()) {
+    !hasSessionControllerQueuedTurn(
+      params.storePath,
+      [params.sessionKey, params.expectedSession.sessionId],
+      params.base.run.agentId,
+      deferNative,
+    );
+  if (
+    !hasIndependentGoalSource(params.base) ||
+    !isGoalContinuationOutcome(params.result) ||
+    !eligible()
+  ) {
     return false;
   }
   const { listUnsettledRequesterChildren } =
@@ -172,17 +223,25 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
   if (children.length > 0 || !eligible()) {
     return false;
   }
+  // An owed result (for example an exec completion) wakes its own turn, which continues the Goal.
+  const chat = chatRef({
+    agentId: params.base.run.agentId,
+    storePath: params.storePath,
+    sessionKey: params.sessionKey,
+  });
+  if ((await shouldWake(chat)) || !eligible()) {
+    return false;
+  }
   const entry = await readSessionEntryReadOnlyInWorker(
     { storePath: params.storePath, sessionKey: params.sessionKey },
     undefined,
     params.reader,
   );
-  params.base.operatorAuthority?.assertCurrent();
   if (!eligible() || !entry?.goal) {
     return false;
   }
   const codexPlacement =
-    entry.agentHarnessId === "codex" && params.base.operatorAuthority
+    entry.agentHarnessId === "codex"
       ? await resolveCodexGoalPlacement({
           agentId: params.base.run.agentId,
           sessionKey: params.sessionKey,
@@ -190,10 +249,12 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
           requiresWorker: Boolean(params.base.run.config?.cloudWorkers?.requiredProfile),
         })
       : undefined;
-  if (entry.agentHarnessId === "codex" && !codexPlacement) {
+  if (
+    entry.agentHarnessId === "codex" &&
+    (!codexPlacement || (codexPlacement === "worker" && !params.base.operatorAuthority))
+  ) {
     return false;
   }
-  params.base.operatorAuthority?.assertCurrent();
   if (!eligible()) {
     return false;
   }
@@ -204,6 +265,17 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
     ...(codexPlacement === "local" ? { localCodexGoal: true as const } : {}),
   };
   if (!isGoalContinuationCurrent(continuation, entry)) {
+    return false;
+  }
+  if (native.size) {
+    if (params.initialGoalId) {
+      deferGoalContinuation(
+        native,
+        goalReturnParams(params),
+        continuation,
+        isGoalContinuationOutcome,
+      );
+    }
     return false;
   }
   const source = params.base.queuedFollowupReplyDisposition;
@@ -277,14 +349,20 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
   return enqueued;
 }
 
-/** The queue owner retains only the return from an admitted built-in chat Goal. */
+/** Child results can carry Goal context. Automatic successors still require eligible placement. */
 export function createGoalContinuationReturn(
   params: Omit<GoalContinuationParams, "result" | "sourceRunId"> | undefined,
 ): <T>(run: () => T) => T {
-  if (!params) {
+  if (!params || !hasIndependentGoalSource(params.base)) {
     return (run) => run();
   }
-  return createGoalContinuationReturnScope({
+  return createGoalContinuationReturnScope(goalReturnParams(params));
+}
+
+function goalReturnParams(
+  params: Omit<GoalContinuationParams, "result" | "sourceRunId">,
+): Parameters<typeof createGoalContinuationReturnScope>[0] {
+  return {
     base: params.base,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
@@ -295,9 +373,7 @@ export function createGoalContinuationReturn(
     initialGoalId: params.initialGoalId,
     operation: params.operation,
     context: (continuation, entry, existing) =>
-      isGoalContinuationCurrent(continuation, entry)
-        ? refreshActiveGoalContext(existing, entry)
-        : undefined,
+      isGoalActive(continuation, entry) ? refreshActiveGoalContext(existing, entry) : undefined,
     async resume({ continuation, base, runId, result, isCurrent }) {
       // The controller sees this pending input before admission reads yield to Stop.
       const input = reserveSessionControllerSource(params.queueKey, {
@@ -316,17 +392,19 @@ export function createGoalContinuationReturn(
       });
       let enqueued = false;
       try {
-        enqueued = await enqueueGoalContinuation({
-          ...params,
-          base,
-          result,
-          sourceRunId: runId,
-          expectedSession: continuation,
-          initialGoalId: continuation.goalId,
-          reader: undefined,
-          controllerInput: input,
-          isCurrent,
-        });
+        enqueued = await withSessionControllerSource(input, () =>
+          enqueueGoalContinuation({
+            ...params,
+            base,
+            result,
+            sourceRunId: runId,
+            expectedSession: continuation,
+            initialGoalId: continuation.goalId,
+            reader: undefined,
+            controllerInput: input,
+            isCurrent,
+          }),
+        );
         if (enqueued) {
           scheduleFollowupDrain(params.queueKey, params.runFollowup);
         }
@@ -336,5 +414,5 @@ export function createGoalContinuationReturn(
         }
       }
     },
-  });
+  };
 }

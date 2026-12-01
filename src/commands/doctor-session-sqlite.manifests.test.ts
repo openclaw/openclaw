@@ -56,50 +56,73 @@ function archiveFile(sessionsDir: string, name: string) {
   return path.join(path.dirname(sessionsDir), "session-sqlite-import-archive", name);
 }
 
-it("archives long Matrix thread keys with bounded names and restores their original bytes", async () => {
-  const store = createLegacyStore({ transcriptLines: RECOVERY_TRANSCRIPT_LINES });
-  const sessionKey = `agent:main:matrix:channel:${"room".repeat(32)}:thread:${"event".repeat(32)}`;
-  const transcriptPath = path.join(store.sessionDir, `${"session".repeat(24)}-é.jsonl`);
-  const trajectoryPath = transcriptPath.replace(/\.jsonl$/, ".trajectory.jsonl");
-  fs.renameSync(store.transcriptPath, transcriptPath);
-  fs.renameSync(store.trajectoryPath, trajectoryPath);
-  writeJson(store.storePath, {
-    [sessionKey]: { sessionId: "session-1", updatedAt: 2000, sessionFile: transcriptPath },
-  });
-  const originals = new Map(
-    [transcriptPath, trajectoryPath, store.storePath].map((file) => [
-      canonicalTestPath(file),
-      fs.readFileSync(file, "utf8"),
-    ]),
-  );
-
-  const { imported, manifestPath, target } = await importManifest(store);
-
-  expect(imported.targets[0]?.issues).toEqual([]);
-  for (const [sourcePath, bytes] of originals) {
-    const move = expectDefined(
-      target.completedMoves.find((candidate) => candidate.sourcePath === sourcePath),
-      "archived original",
+it.each(
+  [70, 71, 72, 73].flatMap((keyLength) => [
+    { keyLength, kind: "ascii", basename: `${"a".repeat(153)}.jsonl` },
+    { keyLength, kind: "collision", basename: `${"a".repeat(159)}é.jsonl` },
+  ]),
+)("preserves archive byte bounds: $kind, key=$keyLength", async ({ keyLength, kind, basename }) => {
+  const importedAt = 1788844747943;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(importedAt);
+  try {
+    const store = createLegacyStore({ transcriptLines: RECOVERY_TRANSCRIPT_LINES });
+    const prefix = "agent:main:matrix:channel:";
+    const keyTail = "r".repeat(keyLength - prefix.length);
+    const sessionKey = `${prefix}${keyTail}`;
+    expect(sessionKey).toHaveLength(keyLength);
+    const transcriptPath = path.join(store.sessionDir, basename);
+    const trajectoryPath = transcriptPath.replace(/\.jsonl$/, ".trajectory.jsonl");
+    fs.renameSync(store.transcriptPath, transcriptPath);
+    fs.renameSync(store.trajectoryPath, trajectoryPath);
+    writeJson(store.storePath, {
+      [sessionKey]: { sessionId: "session-1", updatedAt: 2000, sessionFile: transcriptPath },
+    });
+    const canonicalTranscriptPath = canonicalTestPath(transcriptPath);
+    const originals = new Map(
+      [transcriptPath, trajectoryPath, store.storePath].map((file) => [
+        canonicalTestPath(file),
+        fs.readFileSync(file),
+      ]),
     );
-    expect(Buffer.byteLength(path.basename(move.archivePath), "utf8")).toBeLessThanOrEqual(255);
-    expectFiles(bytes, move.archivePath);
-  }
-  expect(new Set(target.completedMoves.map((move) => move.archivePath)).size).toBe(
-    target.completedMoves.length,
-  );
-  expect(target.completedMoves.filter((move) => move.sessionKey === sessionKey)).toHaveLength(2);
-  const artifactNames = target.completedMoves
-    .filter((move) => move.sessionKey === sessionKey)
-    .map((move) => path.basename(move.archivePath));
-  expect(artifactNames.every((name) => /\.[a-f0-9]{16}\.imported-/.test(name))).toBe(true);
-  expect((await importLegacyStore(store)).totals.importedTranscriptEvents).toBe(0);
-  const restored = await restoreRun({
-    manifestPath,
-    trustedTargets: [trustedMigrationTarget(store)],
-  });
-  expect(restored.conflicts).toEqual([]);
-  for (const [file, bytes] of originals) {
-    expectFiles(bytes, file);
+
+    const { imported, manifestPath, target } = await importManifest(store);
+
+    expect(imported.targets[0]?.issues).toEqual([]);
+    for (const [sourcePath, bytes] of originals) {
+      const moves = target.completedMoves.filter(
+        (candidate) => candidate.sourcePath === sourcePath,
+      );
+      expect(moves).toHaveLength(1);
+      const move = expectDefined(moves[0], "archived original");
+      expect(fs.readFileSync(move.archivePath)).toEqual(bytes);
+    }
+    for (const move of target.completedMoves) {
+      expect(Buffer.byteLength(path.basename(move.archivePath), "utf8")).toBeLessThanOrEqual(255);
+    }
+    expect(new Set(target.completedMoves.map((move) => move.archivePath)).size).toBe(
+      target.completedMoves.length,
+    );
+    expect(target.completedMoves.filter((move) => move.sessionKey === sessionKey)).toHaveLength(2);
+    if (kind === "ascii" && keyLength <= 72) {
+      const transcript = expectDefined(
+        target.completedMoves.find((move) => move.sourcePath === canonicalTranscriptPath),
+        "short transcript archive",
+      );
+      expect(path.basename(transcript.archivePath)).toBe(
+        `agent_main_matrix_channel_${keyTail}.${basename}.imported-${importedAt}`,
+      );
+    }
+    expect((await importLegacyStore(store)).totals.importedTranscriptEvents).toBe(0);
+    const restored = await restoreRun({
+      manifestPath,
+      trustedTargets: [trustedMigrationTarget(store)],
+    });
+    expect(restored.conflicts).toEqual([]);
+    for (const [file, bytes] of originals) {
+      expect(fs.readFileSync(file)).toEqual(bytes);
+    }
+  } finally {
+    clock.mockRestore();
   }
 });
 

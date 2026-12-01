@@ -1,11 +1,11 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
-import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
+import { SettingsStatus, type SettingIdentifier } from "../../components/solid/settings-ui.tsx";
 import { formatList } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
@@ -151,6 +151,9 @@ export function MetaLine(props: { parts: readonly string[]; plain?: boolean }) {
 
 /** One expandable row: what it is at a glance, everything else on demand. */
 export function DeviceDisclosure(props: {
+  setting: SettingIdentifier;
+  /** A link names a setting inside, so the body renders for the link to open it. */
+  revealed?: boolean;
   deviceId?: string;
   name: string;
   meta: readonly string[];
@@ -158,9 +161,34 @@ export function DeviceDisclosure(props: {
   status?: JSX.Element;
   children: JSX.Element;
 }) {
+  // Keep drafts and nested disclosures alive after first open. Unopened bodies
+  // intentionally do not participate in browser find-in-page.
+  const [hasOpened, setHasOpened] = createSignal(false);
+  let details: HTMLDetailsElement;
+  onSettled(() => {
+    // Native toggle can arrive after the first expanded paint. Attribute
+    // delivery also covers programmatic opening, before the next frame.
+    const observer = new MutationObserver(() => {
+      if (details.open) {
+        setHasOpened(true);
+        observer.disconnect();
+      }
+    });
+    observer.observe(details, { attributes: true, attributeFilter: ["open"] });
+    return () => observer.disconnect();
+  });
   return (
-    <details class="device-entry" data-device-id={props.deviceId}>
-      <summary class="settings-row settings-row--nav device-entry__summary">
+    <details
+      ref={(element) => (details = element)}
+      class="device-entry"
+      data-device-id={props.deviceId}
+      onToggle={(event) => {
+        if (event.currentTarget.open) {
+          setHasOpened(true);
+        }
+      }}
+    >
+      <summary id={props.setting} class="settings-row settings-row--nav device-entry__summary">
         <span class="settings-row__text">
           <span class="settings-row__title">{props.name}</span>
           <span class="device-entry__line">
@@ -177,7 +205,9 @@ export function DeviceDisclosure(props: {
           </span>
         </span>
       </summary>
-      <div class="device-entry__body">{props.children}</div>
+      <Show when={hasOpened() || props.revealed}>
+        <div class="device-entry__body">{props.children}</div>
+      </Show>
     </details>
   );
 }
@@ -190,7 +220,7 @@ export function PolicyActionRow(props: {
   children?: JSX.Element;
 }) {
   return (
-    <div class={["settings-row", "device-policy__action", props.class]}>
+    <div class={["settings-row", "device-policy__action", props.class]} data-settings-info>
       <div class="settings-row__text">
         <Show when={props.title}>
           <span class="settings-row__title">{props.title}</span>

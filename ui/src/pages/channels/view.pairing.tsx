@@ -1,11 +1,12 @@
-import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, For, Loading, Show } from "solid-js";
 // DM sender access request queue shared by the Channels hub and detail panels.
 import type { ChannelsPairingAccount, ChannelsPairingRequest } from "../../api/types.ts";
 import { Picker } from "../../components/select-picker.ts";
 import "../../components/modal-dialog.tsx";
 import { ChannelPicker } from "../../components/solid/channel-picker.tsx";
+import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import {
   SettingsEmpty,
@@ -83,7 +84,10 @@ function PairingRequest(props: ChannelsProps & { request: ChannelsPairingRequest
   const request = () => props.request;
   const metadata = createMemo(() => Object.entries(request().metadata ?? {}));
   return (
-    <div class="settings-row settings-row--stacked channels-pairing-request">
+    <div
+      class="settings-row settings-row--stacked channels-pairing-request"
+      id={`channelsPage.pairingRequests.${request().requestId}`}
+    >
       <div class="channels-pairing-request__main">
         <div class="settings-row__text">
           <span class="settings-row__title">{request().senderId}</span>
@@ -148,54 +152,43 @@ function PairingRequest(props: ChannelsProps & { request: ChannelsPairingRequest
   );
 }
 
-function PairingReadSettled(props: { receipt: ChannelRead; children: JSX.Element }) {
-  const ready = createMemo(async () => {
+function PairingReadCompletion(props: { receipt: ChannelRead }) {
+  const complete = createMemo(async () => {
     const error = await props.receipt.completion;
     if (error !== null) {
       throw new Error(error);
     }
-    return true;
+    return null;
   });
-  return <Show when={ready()}>{props.children}</Show>;
+  return <>{complete()}</>;
 }
 
 function PairingReadFeedback(props: { channels: ChannelsState; prompt?: boolean }) {
-  const empty = () => !props.prompt && !props.channels.pairingSnapshot;
-  const emptyMessage = () => <SettingsEmpty message={t("channels.pairing.noAccounts")} />;
   return (
     // Only stateless feedback is replaced; filters, request rows and dialogs keep their owners.
-    <Show
-      when={props.channels.pairingRead}
-      keyed
-      fallback={<Show when={empty()}>{emptyMessage()}</Show>}
-    >
+    <Show when={props.channels.pairingRead} keyed>
       {(receipt) => (
         <Errored
-          fallback={(error) => (
-            <>
-              {props.prompt ? (
-                <div class="callout danger" role="alert">
-                  {formatUiError(error())}
-                </div>
-              ) : (
-                <div class="settings-row channels-pairing-feedback" role="alert">
-                  <SettingsStatus kind="danger" label={formatUiError(error())} />
-                </div>
-              )}
-              <Show when={empty()}>{emptyMessage()}</Show>
-            </>
-          )}
+          fallback={(error) =>
+            props.prompt ? (
+              <InlineAlert tone="danger" role="alert">
+                {formatUiError(error())}
+              </InlineAlert>
+            ) : (
+              <div class="settings-row channels-pairing-feedback" role="alert" data-settings-info>
+                <SettingsStatus kind="danger" label={formatUiError(error())} />
+              </div>
+            )
+          }
         >
           <Loading
             fallback={
-              <Show when={empty()}>
+              <Show when={!props.prompt && !props.channels.pairingSnapshot}>
                 <SettingsLoadingSkeleton rows={2} />
               </Show>
             }
           >
-            <PairingReadSettled receipt={receipt}>
-              <Show when={empty()}>{emptyMessage()}</Show>
-            </PairingReadSettled>
+            <PairingReadCompletion receipt={receipt} />
           </Loading>
         </Errored>
       )}
@@ -230,14 +223,14 @@ export function renderChannelPairingQueue(props: ChannelsProps) {
         }
       >
         {!props.canManagePairing ? (
-          <div class="settings-row channels-pairing-feedback">
+          <div class="settings-row channels-pairing-feedback" data-settings-info>
             <SettingsStatus kind={"warn"} label={t("channels.pairing.missingPermission")} />
           </div>
         ) : (
           <>
             <Show when={props.channels.pairingError}>
               {(label) => (
-                <div class="settings-row channels-pairing-feedback" role="alert">
+                <div class="settings-row channels-pairing-feedback" role="alert" data-settings-info>
                   <SettingsStatus kind="danger" label={label()} />
                 </div>
               )}
@@ -245,7 +238,11 @@ export function renderChannelPairingQueue(props: ChannelsProps) {
             <PairingReadFeedback channels={props.channels} />
             <Show when={props.pairingNotice}>
               {(label) => (
-                <div class="settings-row channels-pairing-feedback" role="status">
+                <div
+                  class="settings-row channels-pairing-feedback"
+                  role="status"
+                  data-settings-info
+                >
                   <SettingsStatus kind="ok" label={label()} />
                 </div>
               )}
@@ -298,7 +295,7 @@ export function renderChannelPairingDetail(channelId: string, props: ChannelsPro
   );
   return (
     <Show when={props.canManagePairing && accounts().length > 0}>
-      <SettingsDisclosure title={t("channels.pairing.detailTitle")} open={waiting() > 0}>
+      <SettingsDisclosure info title={t("channels.pairing.detailTitle")} open={waiting() > 0}>
         <p class="channels-pairing-help">{t("channels.pairing.detailSubtitle")}</p>
         <For each={accounts()} keyed={(account) => account.accountId}>
           {(account) => {
@@ -312,6 +309,7 @@ export function renderChannelPairingDetail(channelId: string, props: ChannelsPro
             );
             return (
               <SettingsRow
+                info
                 title={accountName(account())}
                 description={
                   accountName(account()) === account().accountId ? undefined : account().accountId
@@ -368,8 +366,7 @@ function PairingPromptContent(params: {
   const dialogTitle = () => t(`channels.pairing.${params.prompt.kind}DialogTitle`);
   const option = (field: "notify" | "bootstrapCommandOwner", label: string) => (
     <label class="channels-pairing-dialog__option">
-      <input
-        type="checkbox"
+      <Checkbox
         checked={params.prompt[field]}
         onChange={(event) =>
           params.props.onPairingPromptChange({ [field]: event.currentTarget.checked })
@@ -396,13 +393,13 @@ function PairingPromptContent(params: {
           onClose={() => params.props.onPairingPromptCancel()}
         />
         <div class="oc-dialog__body">
-          <div class={["callout", { info: approving(), warn: !approving() }]}>
+          <InlineAlert tone={approving() ? "info" : "warning"} role="none">
             {t(`channels.pairing.${params.prompt.kind}Explanation`)}
-          </div>
+          </InlineAlert>
           {params.props.channels.pairingError ? (
-            <div class="callout danger" role="alert">
+            <InlineAlert tone="danger" role="alert">
               {params.props.channels.pairingError}
-            </div>
+            </InlineAlert>
           ) : undefined}
           <PairingReadFeedback channels={params.props.channels} prompt />
           {approving() && request().notifySupported
@@ -415,7 +412,7 @@ function PairingPromptContent(params: {
             </>
           ) : undefined}
           {approving() && ownerMissing() && !params.props.canAdmin ? (
-            <div class="callout warn">{t("channels.pairing.commandOwnerNeedsAdmin")}</div>
+            <InlineAlert tone="warning">{t("channels.pairing.commandOwnerNeedsAdmin")}</InlineAlert>
           ) : undefined}
         </div>
         <openclaw-modal-actions class="oc-dialog__footer">

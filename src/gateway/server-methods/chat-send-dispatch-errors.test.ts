@@ -183,6 +183,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
   it.each([
     { missingProfile: false, policyFailure: false, sessionChanged: false },
     { unstarted: true },
+    { unstarted: true, stateContention: true, flattenedStartup: true },
     { stateContention: true },
     { restartFailure: true },
     { missingProfile: true, policyFailure: false, sessionChanged: false },
@@ -197,6 +198,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       stateContention,
       restartFailure,
       unstarted,
+      flattenedStartup,
     }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         setRuntimeConfigSnapshot({});
@@ -299,6 +301,27 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           markGatewayRestartDraining();
         }
         try {
+          if (flattenedStartup) {
+            const diagnostic =
+              "Wrapped startup cleanup failed | database is locked | ERR_SQLITE_ERROR";
+            expect(() => lifecycle.captureUnstartedFailure(failure)).toThrow(failure);
+            await lifecycle.recordUnstartedFailure({ error: diagnostic });
+            const notices = (await loadTranscriptEvents(target)).filter(
+              (entry) => isRecord(entry) && entry.type === "custom_message",
+            );
+            expect(notices).toEqual([
+              expect.objectContaining({
+                content: "Your request couldn't be completed.",
+                details: {
+                  runId,
+                  error: diagnostic,
+                  desktopNotice: "The request was interrupted because OpenClaw storage is busy.",
+                },
+              }),
+            ]);
+            await lifecycle.finalize();
+            return;
+          }
           await lifecycle.handleError(failure);
           expect(previewGroup?.signal.aborted).toBe(false);
           await lifecycle.finalize();
@@ -516,7 +539,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
               broadcast,
               nodeSendToSession: vi.fn(),
             },
-            { runId, sessionKey },
+            { runId },
           ),
         ).toEqual({ aborted: true });
 
@@ -775,6 +798,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     });
     const cleanupAdmittedRun = vi.fn(work.release);
     const activeRunCleanup = vi.fn(registration.cleanup);
+    const recordFailureNotice = vi.fn();
     const broadcast = vi.fn(() => getTerminalSessionWorkAdmissionRelease(target));
     const dedupe = new Map();
     rpcSourceTesting.set(
@@ -791,6 +815,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           activeRunAbort: { ...registration, cleanup: activeRunCleanup },
           cleanupAdmittedRun,
           lifecycleGeneration: "test-generation",
+          recordFailureNotice,
         },
         context: {
           agentRunSeq: new Map(),
@@ -835,6 +860,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           lifecycleRevision: undefined,
         },
         assertCommitAllowed: expect.any(Function),
+        onFailureNoticeRecorded: expect.any(Function),
         event: expect.objectContaining({
           runId: clientRunId,
           sessionId: "sess-ops",
@@ -842,8 +868,12 @@ describe("createChatSendDispatchErrorLifecycle", () => {
         }),
       });
       expect(cleanupAdmittedRun).not.toHaveBeenCalled();
+      expect(recordFailureNotice).not.toHaveBeenCalled();
       releasePersistence.resolve();
       await finalization;
+      expect(recordFailureNotice).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ runId: clientRunId, error: "Error: dispatch rejected" }),
+      );
       expect(dedupe.get(`chat:${clientRunId}`)).toMatchObject({
         ok: false,
         payload: { runId: clientRunId, status: "error" },

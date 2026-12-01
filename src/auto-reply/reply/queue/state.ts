@@ -12,7 +12,6 @@ import {
   getExistingSessionControllerMailbox,
   sessionControllerMailboxes,
   clearSessionControllerMailbox,
-  retireSessionControllerInput,
   type SessionControllerMailbox,
 } from "../../../sessions/session-controller.mailbox.js";
 import {
@@ -34,17 +33,10 @@ export const followupSourceRunners = new WeakMap<
 >();
 
 export function* followupQueueSources(
-  queue: Pick<SessionControllerMailbox, "items" | "summaryEntries" | "summaryElisions">,
+  queue: Pick<SessionControllerMailbox, "items" | "summarySources">,
 ): Generator<FollowupRun> {
   yield* queue.items;
-  for (const entry of queue.summaryEntries) {
-    yield entry.source;
-  }
-  for (const entry of queue.summaryElisions) {
-    for (const summary of entry.entries) {
-      yield summary.source;
-    }
-  }
+  yield* queue.summarySources;
 }
 
 export function getExistingFollowupQueue(
@@ -90,52 +82,6 @@ export function hasPendingFollowupQueueWork(
   return false;
 }
 
-type SummaryElisionCapState = Pick<
-  SessionControllerMailbox,
-  "activeSummarySources" | "cap" | "summaryElisions" | "droppedCount"
->;
-
-export function trimSummaryElisionsToCap(queue: SummaryElisionCapState): void {
-  let sourceCount = queue.summaryElisions.reduce(
-    (count, entry) =>
-      count + entry.entries.filter(({ source }) => !queue.activeSummarySources.has(source)).length,
-    0,
-  );
-  while (sourceCount > queue.cap) {
-    let evicted = false;
-    for (const [entryIndex, entry] of queue.summaryElisions.entries()) {
-      const sourceIndex = entry.entries.findIndex(
-        ({ source }) => !queue.activeSummarySources.has(source),
-      );
-      if (sourceIndex < 0) {
-        continue;
-      }
-      const source = entry.entries.splice(sourceIndex, 1)[0]!.source;
-      queue.droppedCount = Math.max(0, queue.droppedCount - 1);
-      for (const [original, compact] of entry.sourceRefs) {
-        if (compact === source) {
-          entry.sourceRefs.delete(original);
-        }
-      }
-      sourceCount -= 1;
-      source.onQueueDisposition?.("queue-cap-old");
-      // Eviction closes selection synchronously; callback completion is asynchronous.
-      if (source.controllerInput) {
-        retireSessionControllerInput(source.controllerInput);
-      }
-      if (entry.entries.length === 0) {
-        queue.summaryElisions.splice(entryIndex, 1);
-      }
-      evicted = true;
-      break;
-    }
-    if (!evicted) {
-      // A deferred delivery temporarily retains at most one queue-cap-sized active set.
-      return;
-    }
-  }
-}
-
 export function getFollowupQueue(
   key: string,
   settings: QueueSettings,
@@ -148,7 +94,6 @@ export function getFollowupQueue(
   mailbox.cap =
     typeof settings.cap === "number" && settings.cap > 0 ? Math.floor(settings.cap) : mailbox.cap;
   mailbox.dropPolicy = settings.dropPolicy ?? mailbox.dropPolicy;
-  trimSummaryElisionsToCap(mailbox);
   return mailbox;
 }
 

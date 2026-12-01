@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { firstCronActiveTimeInRange, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { coerceFiniteScheduleNumber } from "../schedule-number.js";
 import { computeNextRunAtMs, computePreviousRunAtMs } from "../schedule.js";
@@ -24,7 +25,7 @@ import {
   resolveForcePreservedOneShotAtMs,
 } from "./one-shot-schedule.js";
 import type { CronJobPolicyContext, CronServiceState, DeferredCronNotifications } from "./state.js";
-import { MIN_REFIRE_GAP_MS } from "./timer-constants.js";
+import { cronTimerWakeAtMs, MIN_REFIRE_GAP_MS } from "./timer-constants.js";
 import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
 
 /** A new timer receipt owns continuation; never reopen the interrupted occurrence. */
@@ -119,7 +120,6 @@ export function resolveNextRunAtMsOrDisable(params: {
   }
   autoDisableCronJob({
     job: params.job,
-    reason: "schedule-errors",
     atMs: params.state.deps.nowMs(),
     consecutiveErrors: 1,
     deferredNotifications: params.deferredNotifications,
@@ -132,16 +132,27 @@ export function resolveJobLastRunStatus(job: Pick<CronJob, "state">) {
   return job.state.lastRunStatus ?? job.state.lastStatus;
 }
 
+function lastRunAtMsForSchedule(job: CronJob): number | undefined {
+  // Recovery retains the edit marker until the next launch. The interrupted run is
+  // still visible in history, but it cannot anchor or delay the replacement cadence.
+  return job.schedule.kind === "every" &&
+    job.state.runningAtMs === undefined &&
+    job.state.runningScheduleChangeId
+    ? undefined
+    : job.state.lastRunAtMs;
+}
+
 /** Resolves run end using the same persisted duration semantics as retry backoff. */
-export function resolveJobLastRunEndedAtMs(job: Pick<CronJob, "state">): number | undefined {
-  if (!isFiniteTimestamp(job.state.lastRunAtMs)) {
+export function resolveJobLastRunEndedAtMs(job: CronJob): number | undefined {
+  const lastRunAtMs = lastRunAtMsForSchedule(job);
+  if (!isFiniteTimestamp(lastRunAtMs)) {
     return undefined;
   }
   const lastDurationMs =
     typeof job.state.lastDurationMs === "number" && Number.isFinite(job.state.lastDurationMs)
       ? Math.max(0, Math.floor(job.state.lastDurationMs))
       : 0;
-  return job.state.lastRunAtMs + lastDurationMs;
+  return lastRunAtMs + lastDurationMs;
 }
 
 /** Resolves the retry backoff delay for a one-based consecutive error count. */
@@ -400,7 +411,7 @@ export function computeJobNextRunAtMs(
       fallbackAnchorMs,
     });
     // A retry must not become a new anchor for the authored interval.
-    const lastRunAtMs = opts?.preserveEveryAnchor ? undefined : job.state.lastRunAtMs;
+    const lastRunAtMs = opts?.preserveEveryAnchor ? undefined : lastRunAtMsForSchedule(job);
     if (isFiniteTimestamp(lastRunAtMs) && lastRunAtMs >= anchorMs) {
       const nextFromLastRun = Math.floor(lastRunAtMs) + everyMs;
       if (!isFiniteTimestamp(nextFromLastRun)) {
@@ -453,7 +464,6 @@ export function recordScheduleComputeError(params: {
   if (errorCount >= MAX_SCHEDULE_ERRORS) {
     autoDisableCronJob({
       job,
-      reason: "schedule-errors",
       atMs: state.deps.nowMs(),
       consecutiveErrors: errorCount,
       deferredNotifications: params.deferredNotifications,
@@ -602,6 +612,7 @@ function isExpiredCronScheduleRepairCandidate(
   active: boolean,
 ): boolean {
   const nextRunAtMs = job.state.nextRunAtMs;
+  const lastRunAtMs = lastRunAtMsForSchedule(job);
   const backoffUntilMs = resolveJobErrorBackoffUntilMs(job, DEFAULT_ERROR_BACKOFF_SCHEDULE_MS);
   return (
     hasScheduledNextRunAtMs(nextRunAtMs) &&
@@ -611,9 +622,36 @@ function isExpiredCronScheduleRepairCandidate(
     !active &&
     job.state.startupCatchupAtMs !== nextRunAtMs &&
     job.state.forcePreservedNextRunAtMs !== nextRunAtMs &&
-    ((isFiniteTimestamp(job.state.lastRunAtMs) && job.state.lastRunAtMs >= nextRunAtMs) ||
+    ((isFiniteTimestamp(lastRunAtMs) && lastRunAtMs >= nextRunAtMs) ||
       (backoffUntilMs !== undefined && nowMs < backoffUntilMs && nextRunAtMs < backoffUntilMs))
   );
+}
+
+function earlierUserWindowRetry(
+  job: CronJob,
+  now: number,
+  userTimezone: string | null | undefined,
+) {
+  const deferred = job.state.admissionDeferred;
+  if (
+    userTimezone === undefined ||
+    job.schedule.kind !== "at" ||
+    !job.activeHours ||
+    (job.activeHours.timezone ?? "user") !== "user" ||
+    deferred?.reason !== OUTSIDE_CRON_ACTIVE_HOURS ||
+    deferred.retryAtMs <= now
+  ) {
+    return undefined;
+  }
+  const opening = firstCronActiveTimeInRange(
+    job.activeHours,
+    now,
+    deferred.retryAtMs - 1,
+    userTimezone ?? undefined,
+  );
+  return opening !== undefined && cronTimerWakeAtMs(opening, now) < deferred.retryAtMs
+    ? opening
+    : undefined;
 }
 
 /** Avoid acquiring the writer when the persisted schedules need no repair. */
@@ -635,6 +673,7 @@ export function needsCronTimerMaintenance(
     );
   }
   return (
+    earlierUserWindowRetry(job, nowMs, options?.activeHoursUserTimezone) !== undefined ||
     (options?.recomputeExpired !== false &&
       isExpiredCronScheduleRepairCandidate(job, nowMs, false)) ||
     (options?.repairFutureCronNextRunAtMs !== false && isStaleFutureCronSlot(job, nowMs)) ||
@@ -653,6 +692,11 @@ export function recomputeSingleJobForMaintenance(
   let changed = tick.changed;
   if (tick.skip) {
     return changed;
+  }
+  const retry = earlierUserWindowRetry(job, now, opts.activeHoursUserTimezone);
+  if (retry !== undefined && job.state.admissionDeferred) {
+    job.state.admissionDeferred.retryAtMs = retry;
+    changed = true;
   }
   const recomputeExpired = opts.recomputeExpired ?? false;
   const repairFutureCronNextRunAtMs = opts.repairFutureCronNextRunAtMs ?? true;
@@ -717,7 +761,10 @@ export function nextWakeAtMs(state: CronServiceState): number | undefined {
       isTimeScheduledJob(job) &&
       hasScheduledNextRunAtMs(job.state.nextRunAtMs)
     ) {
-      nextWake = Math.min(nextWake ?? Infinity, job.state.nextRunAtMs);
+      nextWake = Math.min(
+        nextWake ?? Infinity,
+        Math.max(job.state.nextRunAtMs, job.state.admissionDeferred?.retryAtMs ?? 0),
+      );
     }
   }
   return nextWake;

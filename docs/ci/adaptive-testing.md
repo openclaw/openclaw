@@ -42,6 +42,13 @@ can be rebased onto repository-relative identities. Global setup dependencies
 apply to every file. A cache shared across incompatible runtime or pool
 identities is treated as missing.
 
+Dependencies under `.artifacts/vitest-workers/` describe generated modules,
+not their complete source inputs. Any file that reaches one of these modules
+keeps its execution outcome but exports `null` dependencies. Historical graphs
+with these paths are also treated as unknown by selection and dependency-based
+model features. This keeps affected files in the shadow candidate set until a
+compiler-owned source projection is available.
+
 The export contains repository-relative source identities, counts, outcomes,
 durations, and dependencies. It does not copy test titles, errors, or log text.
 
@@ -53,6 +60,22 @@ Frozen targets and other events retain their existing execution. Runtime
 partitioning finishes before the reporter and dependency-recording options are
 added. Native Bun tests retain their existing command and are not represented by
 Vitest observations. The pilot never skips a test or changes a required check.
+
+Scheduled canonical CI also rotates one separate audit capture across eligible
+CLI-process and Bun Gateway invocations. The Gateway allowlist covers
+`gateway-methods` and `gateway-database-workers`, alone or in their existing
+ordered pairs with `gateway-methods-isolated` and `gateway-server-isolated`,
+respectively. Only the methods or database-workers configuration writes the
+capture; its companion still executes normally. Other mixed commands are
+ineligible. Runtime-generated Node exclusions stay intact; caller-supplied
+Vitest overrides remain ineligible. One combined capture budget applies across both families and all
+runtimes, independently of ordinary `unit-fast` collection.
+
+These audit exports keep the existing `ci-test-observations-audit-cli-*` artifact
+namespace for compatibility, seven-day retention, and payload limits. They do
+not record dependencies or contribute prior snapshots, graph decisions, or model
+scores. An audit capture alone does not establish a full-versus-selected failure
+recall denominator.
 
 Each observed invocation uses a fresh Vite cache directory. This prevents native
 dependency records from leaking between configurations or runtimes, but also
@@ -152,23 +175,34 @@ The producer must have completed and published before the current run began.
 Restore has a shared ten-second deadline and does not retry requests. Missing
 history or unavailable APIs produce an empty bundle and preserve full execution.
 
+Within each eligible run, restore prefers larger archives, breaking ties by
+publication time and artifact ID. Compressed size is a coverage heuristic, not a
+guarantee of file count, complete results or compatible inputs. Invalid sizes and
+archives above the download limit are ineligible. Larger transfers can consume
+more of the same restore deadline; this preference does not change test execution.
+
 The bundle is shared through a same-run artifact. Test jobs download it without
 additional token permissions. Each bundle binds the current workflow run,
 attempt and actual checkout commit/tree; the reporter also freezes the bundle
 hash. Preflight obtains the exact prior-to-current comparison from GitHub once
 per prior revision, including removed paths and both ends of renames. It verifies
 the prior is an ancestor. When GitHub's comparison reaches its 300-file cap,
-preflight compares one recursive prior tree with the checked-out current tree.
-The tree response must be complete and fit within 32 MiB; comparisons with 600 or
-more changed paths remain ineligible. This uses the same ten-second restore
-deadline and includes removed paths, rename endpoints, and file-mode changes.
+preflight compares the prior root tree with the checked-out current tree.
+Identical top-level subtrees need no download. Only changed prior subtrees are
+expanded recursively, at most two requests at a time, avoiding the full-repository
+tree truncation limit. Every
+response must be complete, and the tree responses share a 32 MiB budget;
+comparisons with 600 or more changed paths remain ineligible. This uses the same
+ten-second restore deadline and includes removed paths, rename endpoints, and file-mode changes.
 The native inventory callback consumes this
 bound comparison; it does not substitute the launch record's comparison base.
 
 Exact configuration, lock, environment and runtime identities must match. The
 test checkout can remain shallow; no test process fetches history or calls GitHub.
 Unknown source, dirty checkout, stale bundle or incompatible inputs
-produce an explicit fallback. Different shard membership can still prevent a
+produce an explicit fallback. Context incompatibility is reported before
+decoding the prior graph; compatible contexts still require valid graph data.
+Different shard membership can still prevent a
 match; graph-input comparability alone does not relax the selector.
 
 The frozen decision records prior provenance, changed paths, graph candidates
@@ -204,12 +238,30 @@ The first readout compares usable-data coverage, native-Bun gaps, observed
 failures, fallback causes, and paired total job costs. Learned selection and
 automatic omission require a separate evaluation and rollout decision.
 
-A passed or failed file is complete only after a terminal run receipt and all
-its cases complete without skips or pending cases. Interrupted, filtered,
-unhandled-error, and missing-result runs remain unknown. Failure-tail replays
-are ignored; conflicting receipts are rejected.
+A passed or failed file is complete only after a valid terminal run receipt and
+all its cases complete without skips or pending cases. Skipped, filtered, or
+missing file results remain unknown without discarding complete sibling files
+from graph proposals or model inputs. Interrupted runs, missing terminal receipts,
+unhandled errors, or terminal inventory-count mismatches make every file unknown.
+Failure-tail replays are ignored; conflicting receipts are rejected.
 
 ## Current coverage
+
+PR canonical plans can carry optional `volume` provenance. The planner captures
+each supported config's eligible file inventory using the original PR flags and
+changed paths, before projecting selected files. It records counts and SHA-256
+digests only. The runner emits `[shard:volume]` records for the scheduled config,
+runtime, engine and timing profile; these describe planned files, not outcomes.
+
+Count a shared `full.id` once across split shards. Node and Bun copies have
+different identities. Named worker, memory and watchdog settings do not change
+this logical identity. Scenario variables still do. The runner separately
+records `admittedProfile` after environment merging and worker fallback; a
+semantic environment or argument mismatch leaves the denominator unknown.
+Missing ownership, eligibility context or a matching runtime/profile also
+remains unknown (`full: null`); it is never a zero denominator.
+These are file counts for scheduled configurations, not case counts or a
+whole-repository inventory. They establish neither failure recall nor savings.
 
 Resource-reporter users receive the additional versioned inventory and case
 counts. This includes existing UI and diagnostic lanes. Ordinary Node shard CI
@@ -217,8 +269,48 @@ enables collection only for the sampled `unit-fast` invocations described above.
 Other configs and native Bun-test execution do not emit these pilot exports.
 Missing observations must never be interpreted as passing or irrelevant tests.
 
-Keep rollout in shadow mode until representative full-run audits establish
+Keep historical graph and learned selection in shadow mode until representative full-run audits establish
 failure recall, graph completeness, and net savings including collection cost.
+
+### Qualified Markdown skipping pilot
+
+Canonical pull requests in aggressive selection mode can omit nine qualified
+Markdown tests from the conventional directory fallback. This applies only when
+the change includes a Markdown source module and otherwise contains only test
+budget allocations, regular JavaScript/TypeScript production sources under
+`src`, `extensions` or `packages`, or companion tests with a verified separate CI process.
+Companion tests must have one explicit, complete canonical owner outside the
+shared Markdown worker. Same-worker tests, unknown owners, helpers, fixtures,
+missing or symlinked companion sources, and tooling/configuration changes retain
+full coverage. A changed production companion that affects a qualified test's
+input fingerprint retains that test. Independently checked docs
+keep their existing selection rules. Explicit owners, changed tests,
+import consumers, policy checks and smoke tests retain their existing selection.
+The stateful table test is outside this pilot. Scheduled, main and release runs
+retain their existing full coverage.
+
+Ten pure Markdown test files run in the dedicated `core-markdown` owner. It
+shares Node worker policy, hermetic environment setup, output redaction and
+resource controls with other lanes, without their application transforms or
+custom cleanup runner. The table test keeps its existing unit owner. New tests
+keep the ordinary ownership rules until explicitly moved into this lane.
+
+`config/ci-adaptive-markdown.json` records reviewed input fingerprints. The
+selector uses its existing import graph to hash each test's current transitive
+workspace inputs, plus the shared test configuration and dependency lock inputs.
+Missing, changed or symlinked inputs retain the test. A new import changes the
+importing module's fingerprint; an unqualified test is never omitted. This is
+unchanged-input reuse, not a learned prediction or historical graph fallback.
+
+The PR summary lists actual omissions after all selection rules are combined.
+Set repository variable `OPENCLAW_CI_NODE_SELECTION=full` to disable the pilot
+along with aggressive selection. Refresh fingerprints only after reviewing the
+changed input closure and repeating full-versus-selected Node/Bun proof, including
+an injected regression. A successful provider call does not qualify a test.
+
+The Markdown worker reads Node execution flags independently of the test watchdog
+and its other-lane inventories. Updating an unrelated lane's test list does not
+invalidate Markdown qualification. Changes to the Node flag policy still do.
 
 ## Plan in shadow mode
 
@@ -330,3 +422,36 @@ scenario inputs, not invoice predictions; credits, discounts, minimums and
 storage charges need separate accounting. Workflow critical-path savings stay
 unknown until a dependency timeline is available. Do not label summed job time
 as developer wait time.
+
+## Declared file inputs
+
+Prefer module imports for JSON fixtures so Vitest records their dependencies
+without additional rules. Binary fixtures read through `node:fs` use the exact
+test-to-input mapping in `test/vitest/vitest.declared-inputs.ts`. The shared Vite
+plugin registers these inputs with native dependency recording and related-test
+selection. It does not intercept file reads or change the scheduled inventory.
+Undeclared file reads remain a graph coverage gap.
+
+## Optional Jev ranking experiment
+
+`node scripts/ci-adaptive-jev.mjs --request selection-request.json --output jev-ranking.json`
+accepts the existing selector request fields `version`, `context`, `files`, and
+`changedFiles`. Supply `TYPESAFE_API_KEY` only to this trusted command. Without
+it, the command writes null scores and keeps every scheduled file without making
+a request. Ordinary CI does not invoke this command or receive this credential.
+
+With a key, the command sends only changed paths and test identities to the
+[TypeSafe System One endpoint](https://docs.typesafe.ai/api/system-one), using
+the pinned `jev-1.14.0` model. It does not send source, outcomes, logs, environment
+values or conversation history. Each batch contains at most 25 opaque question
+IDs; requests and streamed responses are limited to 64 KiB, with a single
+ten-second deadline and no retries or redirects. At most 1,000 tests and 600
+changed paths are accepted. Invalid or incomplete responses discard all scores
+and preserve the full inventory.
+
+These are path-only experimental scores, not calibrated regression probabilities.
+The artifact records its actual inference time, input hash and reported token
+usage. A failed request can leave total usage unknown; `usage.complete` makes
+that explicit. Keep this artifact separate from frozen pre-execution decisions:
+a later replay must never be presented as a prospective prediction. Live model
+quality and billing need a key-backed experiment before any scheduling decision.

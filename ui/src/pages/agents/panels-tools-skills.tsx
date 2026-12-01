@@ -7,26 +7,19 @@ import {
   createMemo,
   createSignal,
   isPending,
+  latest,
   onSettled,
 } from "solid-js";
-import {
-  createRuntimeToolMatcher,
-  createToolPolicyMatcher,
-} from "../../../../src/agents/tool-policy-match.js";
-import {
-  normalizeToolList,
-  normalizeToolPolicyName,
-  resolveToolProfilePolicy,
-} from "../../../../src/agents/tool-policy-shared.js";
 import type { ToolsCatalogResult } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
   SettingsSection,
   SettingsRow,
   SettingsSegmented,
-  SettingsToggle,
   SettingsLoadingSkeleton,
 } from "../../components/solid/settings-ui.tsx";
+import { Switch } from "../../components/solid/switch.tsx";
 import { GitHubIdentity } from "../../features/github-connections/github-identity-view.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { resolveAgentConfig } from "../../lib/agents/display.ts";
@@ -35,8 +28,11 @@ import {
   resolveToolSections,
   type AgentToolEntry,
 } from "../../lib/agents/tool-catalog.ts";
+import { agentToolSettingsPolicy } from "../../lib/agents/tool-settings-policy.ts";
 import { resolveAgentConfigEntryTarget } from "../../lib/config/config-state-model.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
+import { createSettingsTargetId } from "../../lib/reactive/settings-target-arrival.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { AgentPanelAction, renderAgentPanelFacts, type AgentConfigState } from "./panel-ui.tsx";
@@ -59,46 +55,31 @@ export function AgentTools(
     Pick<AgentsPageView, "readData"> & {
       agentId: string;
       configForm: Record<string, unknown> | null;
+      canReadConfig: boolean;
     },
 ) {
-  const toolGroups = new Map<
-    HTMLDetailsElement,
-    { readonly tools: AgentToolEntry[]; open: () => void }
-  >();
-  const toolTargets = new Map<
-    HTMLElement,
+  const targetId = createSettingsTargetId();
+  const linkedTool = createMemo(() => {
+    const target = targetId();
+    return target?.startsWith("agent.tools.access.")
+      ? target.slice("agent.tools.access.".length)
+      : undefined;
+  });
+  const [toolGroups, setToolGroups] = createSignal<
+    { readonly tools: AgentToolEntry[]; reveal: (anchorId: string) => void }[]
+  >([]);
+  const groupForAnchor = (anchorId: string) =>
+    toolGroups().find((entry) => entry.tools.some((tool) => toToolAnchorId(tool.id) === anchorId));
+  createPendingFocus(
+    () => {
+      const id = params.targetAnchorId;
+      return { id, group: id ? groupForAnchor(id) : undefined };
+    },
     {
-      anchorId: () => string;
-      details: HTMLDetailsElement;
-      summary: HTMLElement;
-      group: HTMLDetailsElement;
-    }
-  >();
-  const jumpToTool = (event: Event, anchorId: string) => {
-    // Closed groups have no rows yet. Open the matching live group before resolving its row.
-    const group = Array.from(toolGroups).find(
-      ([element, entry]) =>
-        element.isConnected && entry.tools.some((tool) => toToolAnchorId(tool.id) === anchorId),
-    );
-    if (!group) {
-      return;
-    }
-    event.preventDefault();
-    group[1].open();
-    const nextUrl = new URL(window.location.href);
-    nextUrl.hash = anchorId;
-    window.history.replaceState(null, "", nextUrl);
-    onSettled(() => {
-      const target = Array.from(toolTargets.values()).find(
-        (entry) => entry.anchorId() === anchorId && entry.group === group[0],
-      );
-      if (target?.details.isConnected) {
-        target.details.open = true;
-        target.details.scrollIntoView?.({ block: "center", behavior: resolveScrollBehavior() });
-        target.summary.focus();
-      }
-    });
-  };
+      requested: (next, prev) => next.id !== prev?.id || next.group !== prev?.group,
+      focus: ({ id, group }) => group?.reveal(id),
+    },
+  );
   const config = createMemo(() => resolveAgentConfig(params.configForm, params.agentId));
   const agentTools = () => config().entry?.tools ?? {};
   const globalTools = () => config().globalTools ?? {};
@@ -117,49 +98,34 @@ export function AgentTools(
     const tools = globalTools();
     return Array.isArray(tools.allow) && tools.allow.length > 0;
   };
-  const editable = () =>
-    params.canUpdateConfig &&
-    Boolean(params.configForm) &&
-    !params.configLoading &&
-    !params.configSaving &&
-    !hasAgentAllow();
-  const alsoAllow = createMemo(() => {
-    const tools = agentTools();
-    return hasAgentAllow() ? [] : Array.isArray(tools.alsoAllow) ? tools.alsoAllow : [];
-  });
-  const configuredDeny = createMemo(() => {
-    const tools = agentTools();
-    return Array.isArray(tools.deny) ? tools.deny : [];
-  });
-  const deny = () => (hasAgentAllow() ? [] : configuredDeny());
-  const basePolicy = createMemo(() =>
-    hasAgentAllow()
-      ? { allow: agentTools().allow ?? [], deny: configuredDeny() }
-      : resolveToolProfilePolicy(profile()),
+  const hasConfig = () => params.canReadConfig && params.configForm !== null;
+  const canEdit = () =>
+    hasConfig() && params.canUpdateConfig && !hasAgentAllow() && !params.rawDraftPending;
+  const editable = () => canEdit() && !params.configLoading && !params.configSaving;
+  const catalogPolicy = (catalog: ToolsCatalogResult | null) =>
+    agentToolSettingsPolicy(globalTools(), agentTools(), catalog);
+  // Admission and retirement must not wait behind the async preview they replace.
+  const effectiveScope = createMemo(() =>
+    latest(() => params.effectiveRequest?.scope ?? params.agentId),
   );
-  const matchesBase = createMemo(() => createToolPolicyMatcher(basePolicy()));
-  const matchesAllow = createMemo(() => createRuntimeToolMatcher(alsoAllow()));
-  // Write implies patch access only in allow lists; denials match the named tool.
-  const matchesDeny = createMemo(() => createRuntimeToolMatcher(deny(), false));
+  const effectivePreviewTools = createMemo(() =>
+    resolvePreviewTools(latest(() => params.effectivePreview)),
+  );
 
-  const resolveAllowed = (toolId: string) => {
-    const baseAllowed = matchesBase()(toolId);
-    const extraAllowed = matchesAllow()(toolId);
-    const denied = matchesDeny()(toolId);
-    const allowed = (baseAllowed || extraAllowed) && !denied;
-    return {
-      allowed,
-      baseAllowed,
-      denied,
-    };
-  };
-  const effectivePreviewTools = createMemo(() => resolvePreviewTools(params.readEffective()));
-
-  function EffectiveBoundary(props: { children: (preview: EffectivePreview) => JSX.Element }) {
-    const ready = (): EffectivePreview => {
-      const result = params.readEffective();
-      if (isPending(() => params.readEffective())) {
-        return { result: null, status: "previewLoading", empty: "loadingPreview" };
+  function EffectiveBoundary(props: {
+    children: (preview: () => EffectivePreview) => JSX.Element;
+  }) {
+    const ready = createMemo((): EffectivePreview => {
+      const readEffective = params.readEffective.bind(params);
+      readEffective();
+      const result = latest(() => params.effectivePreview);
+      if (isPending(readEffective)) {
+        return {
+          result,
+          facts: effectivePreviewTools(),
+          status: "previewLoading",
+          empty: "loadingPreview",
+        };
       }
       return {
         result,
@@ -167,31 +133,35 @@ export function AgentTools(
         status: result ? null : "previewNotLoaded",
         empty: result ? null : "previewNotLoaded",
       };
-    };
+    });
     return (
       <Show
         when={params.runtimeSessionMatchesSelectedAgent}
-        fallback={props.children({ status: "otherAgent", empty: "switchAgent", result: null })}
+        fallback={props.children(() => ({
+          status: "otherAgent",
+          empty: "switchAgent",
+          result: null,
+        }))}
       >
-        <Show when={params.effectiveRequest ?? params.agentId} keyed>
+        <Show when={effectiveScope()} keyed>
           <Errored
             fallback={(_error) =>
-              props.children({
+              props.children(() => ({
                 status: "previewUnavailable",
                 empty: "previewError",
                 result: null,
-              })
+              }))
             }
           >
             <Loading
-              on={params.effectiveRequest}
-              fallback={props.children({
+              on={effectiveScope()}
+              fallback={props.children(() => ({
                 status: "previewLoading",
                 empty: "loadingPreview",
                 result: null,
-              })}
+              }))}
             >
-              {props.children(ready())}
+              {props.children(ready)}
             </Loading>
           </Errored>
         </Show>
@@ -199,30 +169,21 @@ export function AgentTools(
     );
   }
 
-  const handleToolsUpdate = (targetIds: string[], nextEnabled: boolean) => {
-    const nextAllow = new Set(normalizeToolList(alsoAllow()));
-    const nextDeny = new Set(normalizeToolList(deny()));
-    for (const toolId of targetIds) {
-      const baseAllowed = resolveAllowed(toolId).baseAllowed;
-      const normalized = normalizeToolPolicyName(toolId);
-      if (nextEnabled) {
-        nextDeny.delete(normalized);
-        if (!baseAllowed) {
-          nextAllow.add(normalized);
-        }
-      } else {
-        nextAllow.delete(normalized);
-        nextDeny.add(normalized);
-      }
-    }
-    params.onOverridesChange(params.agentId, [...nextAllow], [...nextDeny]);
-  };
+  function updateTools(
+    policy: ReturnType<typeof agentToolSettingsPolicy>,
+    ids: string[],
+    enabled: boolean,
+  ) {
+    const { alsoAllow, deny } = policy.change(ids, enabled);
+    params.onOverridesChange(params.agentId, alsoAllow, deny);
+  }
 
   function Configuration(props: {
     catalog: ToolsCatalogResult | null;
     pending?: boolean;
     failed?: boolean;
   }) {
+    const policy = createMemo(() => catalogPolicy(props.catalog));
     const profileOptions = createMemo(() => {
       i18nRevision();
       return resolveToolProfileOptions(props.catalog);
@@ -231,14 +192,13 @@ export function AgentTools(
       resolveToolSections(props.catalog).flatMap((section) => section.tools.map((tool) => tool.id)),
     );
     const enabledCount = createMemo(
-      () => toolIds().filter((toolId) => resolveAllowed(toolId).allowed).length,
+      () => toolIds().filter((toolId) => policy().resolve(toolId).allowed).length,
     );
     return (
       <>
         <For
           each={
             [
-              [!params.configForm, "agentTools.loadConfig", undefined],
               [
                 hasAgentAllow(),
                 "agentTools.explicitAllowlist",
@@ -247,13 +207,14 @@ export function AgentTools(
                   .join("."),
               ],
               [hasGlobalAllow(), "agentTools.globalAllowlist", "tools.allow"],
+              [params.rawDraftPending, "configView.rawDraftBlocksApply", undefined],
               [props.failed, "agentTools.catalogFallback", undefined],
             ] as const
           }
         >
           {(entry) =>
             entry[0] ? (
-              <div class="callout info">
+              <InlineAlert tone="info">
                 {t(entry[1])}
                 {entry[2] ? (
                   <>
@@ -261,7 +222,7 @@ export function AgentTools(
                     <code>{entry[2]}</code>
                   </>
                 ) : undefined}
-              </div>
+              </InlineAlert>
             ) : undefined
           }
         </For>
@@ -287,65 +248,74 @@ export function AgentTools(
                   onClick={() => params.onRetryCatalog()}
                 />
               </Show>
-              <For each={[true, false]}>
-                {(enabled) => (
-                  <AgentPanelAction
-                    label={t(enabled ? "agentTools.enableAll" : "agentTools.disableAll")}
-                    disabled={!editable() || (props.pending ?? false)}
-                    onClick={() => handleToolsUpdate(toolIds(), enabled)}
-                  />
-                )}
-              </For>
+              <Show when={canEdit()}>
+                <For each={[true, false]}>
+                  {(enabled) => (
+                    <AgentPanelAction
+                      label={t(enabled ? "agentTools.enableAll" : "agentTools.disableAll")}
+                      disabled={!editable() || (props.pending ?? false)}
+                      onClick={() => updateTools(policy(), toolIds(), enabled)}
+                    />
+                  )}
+                </For>
+              </Show>
             </>
           }
         >
-          {renderAgentPanelFacts([
-            ["agentTools.profile", <code>{profile()}</code>],
-            ["agentTools.source", profileSource()],
+          {renderAgentPanelFacts(
             [
-              "agentTools.enabled",
-              <code>
-                {enabledCount()}/{toolIds().length}
-              </code>,
+              ["agentTools.profile", <code>{profile()}</code>],
+              ["agentTools.source", profileSource()],
+              [
+                "agentTools.enabled",
+                <code>
+                  {enabledCount()}/{toolIds().length}
+                </code>,
+              ],
+              [
+                "agentTools.listed",
+                <EffectiveBoundary>
+                  {(preview) => <ToolListed preview={preview()} />}
+                </EffectiveBoundary>,
+              ],
             ],
-            [
-              "agentTools.listed",
-              <EffectiveBoundary>
-                {(preview) => <ToolListed preview={preview} />}
-              </EffectiveBoundary>,
-            ],
-          ])}
-          <SettingsRow
-            title={t("agentTools.quickPresets")}
-            stackedOnNarrow
-            control={
-              <div class="agent-tools-buttons">
-                <SettingsSegmented
-                  mode="buttons"
-                  ariaLabel={t("agentTools.quickPresets")}
-                  value={profile()}
-                  options={profileOptions().map((option) => ({
-                    value: option.id,
-                    label: option.label,
-                  }))}
-                  disabled={!editable() || props.pending}
-                  onChange={(id) => params.onProfileChange(params.agentId, id, true)}
-                  onReselect={(id) => params.onProfileChange(params.agentId, id, true)}
-                />
-                <AgentPanelAction
-                  label={t("agentTools.inherit")}
-                  disabled={!editable() || (props.pending ?? false)}
-                  onClick={() => params.onProfileChange(params.agentId, null, false)}
-                />
-              </div>
-            }
-          />
+            "agent-tool-access-facts",
+          )}
+          <Show when={canEdit()}>
+            <SettingsRow
+              setting="agent.tools.profile"
+              title={t("agentTools.quickPresets")}
+              stackedOnNarrow
+              control={
+                <div class="agent-tools-buttons">
+                  <SettingsSegmented
+                    mode="buttons"
+                    ariaLabel={t("agentTools.quickPresets")}
+                    value={profile()}
+                    options={profileOptions().map((option) => ({
+                      value: option.id,
+                      label: option.label,
+                    }))}
+                    disabled={!editable() || props.pending}
+                    onChange={(id) => params.onProfileChange(params.agentId, id, true)}
+                    onReselect={(id) => params.onProfileChange(params.agentId, id, true)}
+                  />
+                  <AgentPanelAction
+                    label={t("agentTools.inherit")}
+                    disabled={!editable() || (props.pending ?? false)}
+                    onClick={() => params.onProfileChange(params.agentId, null, false)}
+                  />
+                </div>
+              }
+            />
+          </Show>
         </SettingsSection>
       </>
     );
   }
 
   function Catalog(props: { catalog: ToolsCatalogResult | null }) {
+    const policy = createMemo(() => catalogPolicy(props.catalog));
     const toolSections = createMemo(() => {
       i18nRevision();
       return resolveToolSections(props.catalog);
@@ -357,33 +327,48 @@ export function AgentTools(
             {(section) => {
               let group!: HTMLDetailsElement;
               const [expanded, setExpanded] = createSignal(false);
-              const toolDetails = new Set<HTMLDetailsElement>();
+              const toolDetails = new Map<HTMLDetailsElement, HTMLElement>();
               const groupToggled = () => {
                 setExpanded(group.open);
                 if (!group.open) {
-                  for (const details of toolDetails) {
+                  for (const details of toolDetails.keys()) {
                     details.open = false;
                   }
                 }
               };
               onSettled(() => {
-                toolGroups.set(group, {
+                const entry = {
                   get tools() {
                     return section().tools;
                   },
-                  open() {
+                  reveal(anchorId: string) {
                     group.open = true;
                     setExpanded(true);
+                    // Rows mount lazily when their group opens.
+                    onSettled(() => {
+                      for (const [details, summary] of toolDetails) {
+                        if (details.id === anchorId && details.isConnected) {
+                          details.open = true;
+                          details.scrollIntoView?.({
+                            block: "center",
+                            behavior: resolveScrollBehavior(),
+                          });
+                          summary.focus({ preventScroll: true });
+                          break;
+                        }
+                      }
+                    });
                   },
-                });
-                return () => toolGroups.delete(group);
+                };
+                setToolGroups((current) => [...current, entry]);
+                return () => setToolGroups((current) => current.filter((item) => item !== entry));
               });
               // Name order, so a row never moves when its toggle or the preview changes.
               const sortedTools = createMemo(() =>
                 section().tools.toSorted((left, right) => left.label.localeCompare(right.label)),
               );
               const enabledSectionCount = createMemo(
-                () => section().tools.filter((tool) => resolveAllowed(tool.id).allowed).length,
+                () => section().tools.filter((tool) => policy().resolve(tool.id).allowed).length,
               );
               const previewTools = createMemo(() => sortedTools().slice(0, 4));
               const remainingPreviewCount = () => sortedTools().length - previewTools().length;
@@ -437,35 +422,37 @@ export function AgentTools(
                       </span>
                     </span>
                   </summary>
-                  <Show when={expanded()}>
+                  <Show
+                    when={
+                      expanded() ||
+                      (linkedTool() && section().tools.some((tool) => tool.id === linkedTool()))
+                    }
+                  >
                     <div class="agent-tools-list">
                       <For each={sortedTools()} keyed={(tool) => tool.id}>
                         {(tool) => {
                           let details!: HTMLDetailsElement;
-                          let summary!: HTMLElement;
-                          onSettled(() => {
-                            toolDetails.add(details);
-                            return () => {
-                              toolDetails.delete(details);
-                              toolTargets.delete(summary);
-                            };
+                          onSettled(() => () => {
+                            toolDetails.delete(details);
                           });
-                          const captureSummary = (element: HTMLElement) => {
-                            summary = element;
-                            toolTargets.set(summary, { anchorId, details, summary, group });
-                          };
                           const anchorId = () => toToolAnchorId(tool().id);
-                          const resolved = createMemo(() => resolveAllowed(tool().id));
+                          const resolved = createMemo(() => policy().resolve(tool().id));
                           const defaultProfiles = () => tool().defaultProfiles ?? [];
                           const sourceLabel = () =>
                             buildToolPresentation(section(), tool()).sourceLabel;
+                          const globalStatus = () =>
+                            resolved().blocked
+                              ? t("agentTools.blockedGlobally")
+                              : resolved().inherited
+                                ? t("agentTools.allowedGlobally")
+                                : undefined;
                           const policyState = createMemo(() => {
-                            const policy = resolved();
+                            const { denied, allowed, baseAllowed } = resolved();
                             return t(
-                              policy.denied
+                              denied
                                 ? "agentTools.disabledByOverride"
-                                : policy.allowed
-                                  ? policy.baseAllowed
+                                : allowed
+                                  ? baseAllowed
                                     ? "agentTools.enabledByProfile"
                                     : "agentTools.enabledByOverride"
                                   : "agentTools.notIncluded",
@@ -476,7 +463,7 @@ export function AgentTools(
                               <EffectiveBoundary>
                                 {(preview) => (
                                   <ToolPreview
-                                    preview={preview}
+                                    preview={preview()}
                                     tool={tool()}
                                     configDirty={params.configDirty}
                                     part={partProps.part}
@@ -491,7 +478,13 @@ export function AgentTools(
                               class="agent-tool-card"
                               id={anchorId()}
                             >
-                              <summary ref={captureSummary} class="agent-tool-summary">
+                              <summary
+                                ref={(summary) => {
+                                  toolDetails.set(details, summary);
+                                }}
+                                class="agent-tool-summary"
+                                id={`agent.tools.access.${tool().id}`}
+                              >
                                 <Icon name="chevronRight" class="agent-tools-chevron" />
                                 <div class="agent-tool-summary__main">
                                   <span class="agent-tool-title mono" translate="no">
@@ -500,28 +493,35 @@ export function AgentTools(
                                   <div class="agent-tool-sub" title={tool().description}>
                                     {tool().description}
                                   </div>
+                                  <Show when={globalStatus()} keyed>
+                                    {(label) => <span class="settings-row__value">{label}</span>}
+                                  </Show>
                                 </div>
-                                <span
-                                  class="agent-tool-toggle"
-                                  onClick={(event: Event) => event.stopPropagation()}
-                                  onKeyDown={(event: KeyboardEvent) => event.stopPropagation()}
-                                >
-                                  <SettingsToggle
-                                    checked={resolved().allowed}
-                                    disabled={!editable()}
-                                    ariaLabel={t(
-                                      resolved().allowed
-                                        ? "agentTools.disableNamed"
-                                        : "agentTools.enableNamed",
-                                      { name: tool().label },
-                                    )}
-                                    onChange={(checked) => handleToolsUpdate([tool().id], checked)}
-                                  />
-                                </span>
+                                <Show when={canEdit() && !resolved().blocked}>
+                                  <span
+                                    class="agent-tool-toggle"
+                                    onClick={(event: Event) => event.stopPropagation()}
+                                    onKeyDown={(event: KeyboardEvent) => event.stopPropagation()}
+                                  >
+                                    <Switch
+                                      checked={resolved().allowed}
+                                      disabled={!editable()}
+                                      ariaLabel={t(
+                                        resolved().allowed
+                                          ? "agentTools.disableNamed"
+                                          : "agentTools.enableNamed",
+                                        { name: tool().label },
+                                      )}
+                                      onChange={(checked) =>
+                                        updateTools(policy(), [tool().id], checked)
+                                      }
+                                    />
+                                  </span>
+                                </Show>
                               </summary>
                               <div class="agent-tool-details">
                                 {renderAgentPanelFacts([
-                                  ["agentTools.access", policyState()],
+                                  globalStatus() ? null : ["agentTools.access", policyState()],
                                   [
                                     "agentTools.source",
                                     tool().optional
@@ -558,7 +558,17 @@ export function AgentTools(
 
   return (
     <>
-      <Show when={params.catalogRequest ?? params.agentId} keyed>
+      <Show
+        when={hasConfig() && (params.catalogRequest ?? params.agentId)}
+        keyed
+        fallback={
+          params.canReadConfig && params.configLoading ? (
+            <SettingsSection title={t("agentTools.title")}>
+              <SettingsLoadingSkeleton label={t("common.loading")} />
+            </SettingsSection>
+          ) : undefined
+        }
+      >
         <Errored fallback={(_error) => <Configuration catalog={null} failed />}>
           <Loading fallback={<Configuration catalog={null} pending />}>
             <Configuration catalog={params.readCatalog()} />
@@ -568,9 +578,9 @@ export function AgentTools(
       <EffectiveBoundary>
         {(preview) => (
           <ToolRuntime
-            preview={preview}
+            preview={preview()}
             sessionKey={params.runtimeSessionKey}
-            onJump={jumpToTool}
+            resolveJump={(id) => groupForAnchor(id)?.reveal}
           />
         )}
       </EffectiveBoundary>
@@ -578,7 +588,7 @@ export function AgentTools(
         identity={params.githubIdentity}
         onOpenConnections={params.onOpenGitHubConnections}
       />
-      <Show when={params.catalogRequest ?? params.agentId} keyed>
+      <Show when={hasConfig() && (params.catalogRequest ?? params.agentId)} keyed>
         <Errored fallback={(_error) => <Catalog catalog={null} />}>
           <Loading
             fallback={

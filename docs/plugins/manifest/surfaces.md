@@ -29,7 +29,9 @@ are prepared and cached with the managed plugin catalog, not fetched per tool.
 
 Bundled and OpenClaw-published plugins retain separate
 [inline activity icons](#inline-activity-icons), so improving a chat glyph does
-not change the plugin's branding elsewhere.
+not change the plugin's branding elsewhere. For an MCP tool attributed to an
+installed, non-bundled plugin, chat can use its plugin icon when no activity
+artwork applies, without changing publisher eligibility for other tool previews.
 
 OpenClaw adopts this fixed package path as its icon convention, matching the path proposed in
 Agent Plugins spec proposal [agent-plugins-spec#66](https://github.com/agentplugins/agent-plugins-spec/pull/66). OpenClaw itself implements Agent Plugins 1.0.0. Other Agent Plugins
@@ -110,6 +112,47 @@ For `definePluginDoctorMigrationFromPlans`, a `plugin-state-import` plan may set
 rebuildable artifact. This applies only to cleanup failures after import succeeds.
 Read, import, and verification failures still refuse the migration. Every plan
 consuming a shared source must opt in before its cleanup failures become advisory.
+
+### Explicit recovery CLI subtrees
+
+A plugin may declare optional recovery command paths in its separate Doctor
+contract, beneath a root already declared in `cliCommands`:
+
+```json
+{
+  "doctorContract": {
+    "recoveryCli": [["matrix", "doctor"]]
+  }
+}
+```
+
+Each path is nonempty and contains plain command names (letters, digits,
+underscores, or hyphens, starting with a letter or digit). Whitespace, flags,
+wildcards, and filesystem or evaluation syntax are rejected. Duplicate paths
+are coalesced. Omitting the declaration or using an empty array exposes no
+recovery CLI.
+
+Export one `registerRecoveryCli` function from `doctor-contract-api`, typed as
+`PluginDoctorRecoveryCliRegistrar` from
+`openclaw/plugin-sdk/runtime-doctor-migrations`. The host calls it once per
+declared subtree with `program` already mounted at that exact path, `parentPath`,
+selected `config`, `env`, `stateDir`, and
+`context.openPluginStateKeyedStore`. The store adapter is bound to this plugin;
+the registrar receives no full plugin API or Gateway runtime. Add child commands
+to `program`; do not create the declared path again.
+
+The existing CLI owner selects this surface only when a structured pending-state
+migration refusal withheld the selected enabled plugin's normal entrypoints.
+Disabled, denied, quarantined, missing, and otherwise failed plugins do not gain
+this route. An admitted normal root takes precedence. Doctor's existing artifact
+preparation retains source provenance and command callback lifetime.
+
+Discovery and registration must only install command metadata and handlers;
+they must not invoke a detector, migrate state, open a store, recover a snapshot,
+or start a client. Perform explicit recovery only inside its command action,
+with plugin-owned account selection, consent, locking and validation. Reuse that
+operation from the ordinary CLI. This export is separate from `stateMigrations`:
+Doctor repair flags and update repair never authorize it.
 
 The Codex plugin sets `doctorHealthChecks: true` when its public API exports
 health-check registration. Doctor checks the selected plugin's trust before
@@ -390,7 +433,13 @@ Each entry is a closed object with exactly these fields:
 | `disposition`    | Yes      | `"include" \| "regenerable"` | Protect durable data from exclusion, or identify data that can be omitted and rebuilt. |
 | `scope`          | Yes      | `"state" \| "agent"`         | Resolve the resource under the state directory or each configured agent directory.     |
 | `relativePath`   | Yes      | `string`                     | Strict relative POSIX path contained by the selected scope's authoritative root.       |
+| `profile`        | No       | `"local-companion"`          | Apply a regenerable exclusion only to local-companion checkpoints.                     |
 | `databaseFamily` | No       | `"state"`                    | Associate an included state-scoped resource with the shared-state database family.     |
+
+`profile: "local-companion"` is optional and valid only for `regenerable`
+resources. It limits that exclusion to `backup create --local-companion`; full
+archives still include the resource. Without `profile`, the declaration applies
+to both archive modes. Durable `include` resources cannot be profile-limited.
 
 `databaseFamily` requires `disposition: "include"` and `scope: "state"`.
 Port, backup, update capture, and Doctor discover database files within that
@@ -430,7 +479,7 @@ plugin can recreate.
 }
 ```
 
-OpenClaw includes these servers only while the owning plugin is enabled. Relative `command`, `args`, `cwd`, and `workingDirectory` paths resolve from the plugin root. User configuration remains authoritative: `mcp.servers.<name>` can replace a plugin default or set `enabled: false` to omit it. MCP App rendering and server-tool calls still require the normal MCP Apps setting and effective tool policy; declaring a server does not bypass either boundary.
+OpenClaw includes these servers only while the owning plugin is enabled. A declaration can also set `enabled: false` to advertise an optional server without activating it. Disabled defaults do not replace an active declaration from another plugin. For an optional native-plugin capability, `enabledByConfig: ["hub", "enabled"]` activates the server only when that path inside the owning plugin’s config is exactly `true`. Omitted, false, invalid, or missing paths keep the server inactive. This OpenClaw-only field is consumed before transport handoff; it never reads another plugin’s config. Relative `command`, `args`, `cwd`, and `workingDirectory` paths resolve from the plugin root. User configuration remains authoritative: `mcp.servers.<name>` can replace a plugin default or set `enabled: false` to omit it. To opt in to a disabled default, configure the complete server definition under `mcp.servers.<name>` with `enabled: true`. MCP App rendering and server-tool calls still require the normal MCP Apps setting and effective tool policy; declaring a server does not bypass either boundary.
 
 ## UI capabilities
 
@@ -503,7 +552,8 @@ the plugin’s backend APIs or the sandboxed dashboard bindings below.
   "controlUi": {
     "entry": "dist/control-ui/<content-hash>/index.js",
     "styles": ["dist/control-ui/<content-hash>/index.css"],
-    "panelIcon": "assets/panel-icon.svg"
+    "panelIcon": "assets/panel-icon.svg",
+    "navigationIcon": "assets/navigation-icon.svg"
   }
 }
 ```
@@ -520,9 +570,29 @@ Paths must stay inside the plugin package, use `/` separators, and end in `.svg`
 URLs, absolute paths, and `..` segments are rejected. Ship the file with your package.
 Icons are limited to 16 KiB and must be self-contained, without scripts, embedded
 documents, or external references. Missing, unreadable, symlinked, oversized, or
-invalid artwork falls back to the generic panel icon without disabling the panel.
+invalid artwork falls back to the panel's registered `icon` name, or the generic
+`plug` icon when that name is omitted or unknown, without disabling the panel.
+Manifest artwork takes precedence over the optional per-panel registry name.
 Icon bytes are captured with the browser revision; rebuild and reload the plugin UI
 after changing the declaration or artwork.
+
+`controlUi.navigationIcon` names an SVG file for the plugin's sidebar entries
+registered with `host.ui.registerNavigation`, under the same path, size, and
+content rules as `panelIcon`, and rendered the same way. The artwork replaces only
+the generic fallback: an entry that registers a built-in icon name or an emoji
+keeps it, and a child entry keeps a built-in name inherited from its parent. To use
+the artwork, omit the entry's `icon`; hosts without this field then show `plug`.
+Invalid artwork falls back to `plug` without disabling the entry.
+
+`controlUi.settingsViews` places a packaged presentation on a host-owned Settings page
+(`{ "section": "memory", "panel": "overview" | "memories" }` or
+`{ "section": "channels", "panel": "detail", "channelId": "<owned channel>" }`). Each view
+declares `settings`: an object mapping every setting ID the view draws to
+`{ "label": "<English row title>" }`. A view without `settings` draws no linkable rows; the
+host refuses any row ID its view did not declare. IDs continue
+`channels.<owned channel>.`, `plugins.entries.<plugin id>.`, or the UI-only
+`plugin.<plugin id>.`; a key may end in `.*` for one row per item. See
+[Setting IDs](/plugins/feature-plugins#setting-ids).
 
 Use `package.json.openclaw.controlUi` for the source entry and let
 `openclaw plugins build` generate this declaration. Native UI executes with the
@@ -572,15 +642,17 @@ The manifest ids are plugin-local. Widget grants use `<plugin-id>.<id>`, such as
 {
   "catalog": {
     "featured": true,
-    "order": 10
+    "order": 10,
+    "sidebar": true
   }
 }
 ```
 
-| Field      | Type      | What it means                                                              |
-| ---------- | --------- | -------------------------------------------------------------------------- |
-| `featured` | `boolean` | Whether catalog surfaces should feature this plugin.                       |
-| `order`    | `number`  | Ascending display hint among curated plugins; lower values appear earlier. |
+| Field      | Type      | What it means                                                                                                                                         |
+| ---------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `featured` | `boolean` | Whether catalog surfaces should feature this plugin.                                                                                                  |
+| `order`    | `number`  | Ascending display hint among curated plugins; lower values appear earlier.                                                                            |
+| `sidebar`  | `boolean` | Optional compatibility hint for plugin browsers. The Control UI Customize sidebar lists all installed plugins regardless of this value or enablement. |
 
 ## cliCommands reference
 

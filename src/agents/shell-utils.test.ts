@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -11,6 +12,7 @@ import {
   getBashShellConfig,
   getBashShellEnv,
   getShellConfig,
+  resolveRuntimeShell,
   sanitizeBinaryOutput,
 } from "./shell-utils.js";
 
@@ -75,6 +77,7 @@ describe("sanitizeBinaryOutput", () => {
     [["\u009b31\u0018done"], "done"],
     [["\u001b[31\u001adone"], "done"],
     [["a\u0000\u0007\u007f\u0080b\t\n"], "a\\x00\\x07\\x7f\\x80b\t\n"],
+    [["\t\n\r\x08\x0b\x0c\x0e\x1f\x7f\x9f"], "\t\n\r\\x08\\x0b\\x0c\\x0e\\x1f\\x7f\\x9f"],
   ] as const)("sanitizes controls independently across chunks %j", (chunks, expected) => {
     expect(chunks.map((text) => sanitizeBinaryOutput(text)).join("")).toBe(expected);
   });
@@ -111,8 +114,8 @@ type ShellConfig = ReturnType<typeof getBashShellConfig>;
 
 describe("getShellConfig", () => {
   if (isWin) {
-    it("uses PowerShell on Windows", () => {
-      expect(getShellConfig()).toMatchObject({
+    it("uses PowerShell on Windows", async () => {
+      expect(await getShellConfig()).toMatchObject({
         shell: expect.stringMatching(/powershell|pwsh/i),
         args: ["-NoProfile", "-NonInteractive", "-Command"],
       });
@@ -130,7 +133,7 @@ describe("getShellConfig", () => {
     { envShell: "/usr/bin/false", binary: "sh", args: ["-c"] },
     { envShell: "/usr/bin/false", binary: "bash", args: ["--noprofile", "--norc", "-c"] },
     { envShell: "/usr/bin/false", binary: "", args: ["-c"] },
-  ])("resolves SHELL=$envShell with PATH binary '$binary'", ({ envShell, binary, args }) => {
+  ])("resolves SHELL=$envShell with PATH binary '$binary'", async ({ envShell, binary, args }) => {
     if (envShell === undefined) {
       delete process.env.SHELL;
     } else {
@@ -138,7 +141,7 @@ describe("getShellConfig", () => {
     }
     const binDir = binary ? createTempCommandDir(binary) : "";
     process.env.PATH = binDir;
-    expect(getShellConfig()).toEqual({
+    expect(await getShellConfig()).toEqual({
       shell: binary
         ? path.join(binDir, binary)
         : envShell && envShell !== "/usr/bin/false"
@@ -316,6 +319,27 @@ it.runIf(!isWin)(
   },
 );
 
+it.runIf(!isWin).each([undefined, "/usr/bin/false"])(
+  "reports the exec fallback when SHELL=%s supplies no runtime hint",
+  async (shell) => {
+    for (const key of runtimeHints) {
+      delete process.env[key];
+    }
+    if (shell === undefined) {
+      delete process.env.SHELL;
+    } else {
+      process.env.SHELL = shell;
+    }
+    process.env.PATH = createTempCommandDir("sh");
+
+    expect(detectRuntimeShell()).toBeUndefined();
+    expect(await resolveRuntimeShell()).toBe("sh");
+    expect(await resolveRuntimeShell({ sandboxed: true })).toBeUndefined();
+    expect(await resolveRuntimeShell({ execHost: "node" })).toBeUndefined();
+    expect(await resolveRuntimeShell({ execHost: "sandbox" })).toBeUndefined();
+  },
+);
+
 it.each<[Record<string, string>, string | undefined]>([
   [{ POWERSHELL_DISTRIBUTION_CHANNEL: "synthetic", BASH_VERSION: "5" }, "pwsh"],
   [{ BASH_VERSION: "5", ZSH_VERSION: "5" }, "bash"],
@@ -369,7 +393,7 @@ it.each([
     expected: ps51,
     inaccessibleAlias: true,
   },
-])("getShellConfig on Windows selects $name", ({ files, expected, inaccessibleAlias }) => {
+])("getShellConfig on Windows selects $name", async ({ files, expected, inaccessibleAlias }) => {
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   const root = tempDirs.make("openclaw-powershell-");
   for (const file of files) {
@@ -380,12 +404,12 @@ it.each([
     // Windows AppExecLinks pass access(X_OK), but stat fails with EACCES and
     // activating the alias from S4U can fail while its app runs in another session.
     fs.accessSync(alias, fs.constants.X_OK);
-    const statSync = fs.statSync;
-    vi.spyOn(fs, "statSync").mockImplementation((candidate, options) => {
+    const stat = fsp.stat;
+    vi.spyOn(fsp, "stat").mockImplementation(async (candidate, options) => {
       if (String(candidate) === alias) {
         throw Object.assign(new Error("permission denied"), { code: "EACCES" });
       }
-      return statSync(candidate, options);
+      return await stat(candidate, options);
     });
   }
   process.env.ProgramFiles = path.join(root, "pfiles");
@@ -395,5 +419,11 @@ it.each([
   process.env.PATH = ["aliases", "shims", "bin"]
     .map((dir) => path.join(root, dir))
     .join(path.delimiter);
-  expect(getShellConfig().shell).toBe(path.join(root, expected));
+  const statSync = vi.spyOn(fs, "statSync");
+  const accessSync = vi.spyOn(fs, "accessSync");
+  const existsSync = vi.spyOn(fs, "existsSync");
+  expect((await getShellConfig()).shell).toBe(path.join(root, expected));
+  expect(statSync).not.toHaveBeenCalled();
+  expect(accessSync).not.toHaveBeenCalled();
+  expect(existsSync).not.toHaveBeenCalled();
 });

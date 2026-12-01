@@ -2,6 +2,7 @@
 import type { ProviderRefusalReview } from "@openclaw/llm-core/diagnostics";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { AgentRunTimeoutPhase } from "@openclaw/normalization-core/agent-run-terminal-outcome";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type {
   CliSessionBinding,
   SessionContextBudgetStatus,
@@ -42,12 +43,15 @@ export type EmbeddedAgentMeta = {
   cliSessionBinding?: CliSessionBinding;
   clearCliSessionBinding?: boolean;
   compactionCount?: number;
+  compactionSkipReason?: string;
   /**
    * Token count estimate after the most recent successful auto-compaction.
    * Used as the freshest context snapshot when the follow-up model call omits
    * usage metadata.
    */
   compactionTokensAfter?: number;
+  /** Context size a native runtime reported before its most recent compaction. */
+  compactionTokensBefore?: number;
   /**
    * Prompt/context snapshot from the latest model request. Prefer this for
    * context-window utilization because provider usage totals can include cached
@@ -190,6 +194,7 @@ export type EmbeddedAgentRunMeta = {
       | "incomplete_turn"
       | "hook_block";
     message: string;
+    code?: string;
     /** True only when model fallback can retry this terminal error without repeating side effects. */
     fallbackSafe?: boolean;
     /** True when the payload includes a trusted structured terminal tool summary. */
@@ -247,6 +252,9 @@ export type EmbeddedAgentRunMeta = {
 };
 
 export type EmbeddedAgentRunPayload = {
+  presentation?: ReplyPayload["presentation"];
+  interactive?: ReplyPayload["interactive"];
+  btw?: ReplyPayload["btw"];
   text?: string;
   mediaUrl?: string;
   mediaUrls?: string[];

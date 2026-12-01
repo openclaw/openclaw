@@ -44,5 +44,7 @@ export function resolveDiscordPreflightChannelContext(params: {
     displayChannelSlug,
     guildSlug,
     channelConfig,
+    ignoreOtherMentions:
+      channelConfig?.ignoreOtherMentions ?? params.guildInfo?.ignoreOtherMentions ?? false,
   };
 }

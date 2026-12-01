@@ -37,6 +37,29 @@ line-comment and trailing-comma support as model loading. It keeps references
 backed by those local providers and repairs references to unavailable providers.
 This repair leaves `models.json` unchanged, preserving its comments. Unreadable
 or malformed catalogs still produce a warning and leave affected references intact.
+In `models.mode: "replace"`, only explicit providers count as catalog providers;
+model refs routed through an enabled CLI backend also remain available. Doctor
+preserves those runtime pins and fallbacks in default and per-agent scopes.
+
+## Google AI Ultra plan pilot
+
+Doctor moves private `gemini` plugin OAuth profiles to `google`, keeping their
+profile suffixes and moving account order, usage state, model references, and
+saved session and cron pins. Packed refresh grants become a plain refresh token
+plus the host-bound DPoP key. Same-ID collisions keep both accounts under
+distinct profile IDs, with pins following the migrated account. Malformed
+packed grants remain intact and produce a warning.
+
+Unbound pilot grants remain usable until they expire; sign in again afterward.
+Doctor removes the retired plugin registration, install record, and identified
+load paths, but never deletes plugin files. Runtime readers accept only the
+current Google credential shape; there is no retired-plugin compatibility reader.
+Profiles whose ownership or provider realm cannot be verified keep their
+Gemini references and plugin registration, including unchanged model fallbacks
+and per-model settings through later stale-model cleanup. Doctor reports
+deferred profiles and references while migrating independent, verified accounts.
+Foreign or dangling non-Gemini profile IDs in `auth.order.gemini` move to
+`auth.order.google`; they do not defer the Gemini migration.
 
 ## Plugin prompt-modification permission
 
@@ -275,6 +298,8 @@ not read the recreated file or follow its symlink.
 Unrelated invalid fields, unsupported legacy shapes, and heartbeat repairs in
 read-only, future-written, or included configuration still require operator
 repair before admission.
+If Doctor's projected configuration still fails validation, admission reports
+the remaining validation paths so you can correct them before retrying.
 
 ### Memory flush model selection
 
@@ -357,6 +382,15 @@ key, `ANTHROPIC_API_KEY`, or `ANTHROPIC_OAUTH_TOKEN`). An API default model with
 a Claude CLI fallback is left unchanged, and an existing `anthropic/*` entry is
 never replaced. Updates run the same repair through the backed-up Doctor config
 write; `openclaw doctor` without `--fix` reports it.
+
+Doctor rewrites legacy `claude-cli/<model>` refs to `anthropic/<model>` and pins
+the `claude-cli` runtime on that model entry. Runtime is chosen per model, so the
+rewrite would also move any direct `anthropic/<model>` selection onto Claude CLI.
+Doctor keeps the `claude-cli/*` refs as written, and reports a warning, when an
+agent runs the same model both ways: in its primary, fallbacks, heartbeat, or
+subagent model (including selections inherited from `agents.defaults`), or by
+listing both spellings in one model map or allowlist. Both routes keep working.
+The same rule applies to `google-gemini-cli/*` refs.
 
 ## Command-owner target kinds
 
@@ -975,6 +1009,38 @@ and differing selections are both supported configurations. This notice proposes
 no repair and does not rewrite the config; ACP turns keep their configured harness
 selection.
 
+## Saved model output caps
+
+OpenClaw's default output cap for a model with no authored, provider, or catalog
+`maxTokens` is 32768 tokens, or half the context window when that window is below
+65,536 tokens (never below 8192 unless the window is smaller). Earlier releases used
+8192, and onboarding saved 4096 (custom-provider wizard) or 8192 (self-hosted setup)
+into model rows.
+
+Doctor reports model rows under `models.providers.*.models` that still pin
+`maxTokens` to 4096 or 8192 as information (`core/doctor/legacy-output-cap`), grouped
+per provider, when the context-sized default is higher than the saved value. This
+is not a prediction that removing the value will increase the cap: a provider
+catalog limit may keep it unchanged or lower it. Doctor skips providers with a
+provider-level `maxTokens` and Mistral, whose 8192 cap is intentional. A saved cap may
+be deliberate, so Doctor proposes no repair and never rewrites it. Remove
+`maxTokens` only if you want the catalog limit or default instead; keep the saved
+value if your server needs it.
+
+Older Ollama setup, including 2026.11.6, could save an uncurated cloud model's
+whole context window as its output cap. Ollama Cloud can reject every reply
+with “The reply length is set too high for this model.” Run `openclaw doctor`
+in a terminal. For each matching row, Doctor shows the model, cap, and exact
+`maxTokens` path. Choose **Yes** to remove just that field and use the current
+catalog limit or default. If you chose the cap yourself, press **Enter** to keep
+it (the default is **No**).
+
+Interactive `--fix` still asks about each model. Updates, `--yes`,
+`--non-interactive`, and runs without a terminal leave the caps alone. Doctor
+does not offer this repair for local models, models with a curated output
+limit, or routes with a provider-level cap or an explicit Ollama
+`params.num_predict`.
+
 ## Missing plugins during migration
 
 Doctor owns deferred plugin migrations. Normal CLI commands, Gateway startup,
@@ -1128,7 +1194,10 @@ The Codex plugin's `codex-native-assignment-repair` runs during
 `openclaw doctor --fix` and update-time Doctor, after session repair. It collapses
 proven duplicate assignments for the same child and native turn and removes
 assignments whose requester session, lifecycle, or connection is provably
-obsolete. Compatible aliases retain their receipt and recorded-result metadata;
+obsolete. An assignment is kept only when its lifecycle revision equals the
+requester's, including legacy owners where both are absent. A revision on only
+one side, such as after a reset that kept the session ID, cannot be recovered
+and is removed. Compatible aliases retain their receipt and recorded-result metadata;
 conflicting facts produce a recoverable warning without changing the row.
 Separate pending turns of one child are preserved. Repairs use the
 existing SQLite backup and exact-row compare-and-apply owner; no database schema
@@ -1311,7 +1380,7 @@ against the current SQLite owners before the import can rename profiles.
 
     Doctor preserves model choices that a provider still serves. A model's name, age, or absence from the bundled catalog is not evidence of retirement. Retirement repairs require an explicit provider catalog retirement declaration, with any declared route conditions satisfied. Missing retirement or required route evidence leaves the choice unchanged. Canonical spelling and provider-identity migrations still apply.
 
-    When model migrations change a configured consumer between subscription/OAuth and metered API-key billing, Doctor reports the consumer, model, and old and new routes after saving the config. The warning also appears in the diagnostic log and update run record. A later Doctor run does not repeat it when the resolved billing route is unchanged. Missing credentials are not treated as proof of a billing change.
+    When model migrations change a configured consumer between subscription/OAuth, metered API-key, and a CLI runtime's own credentials, for any provider, Doctor reports the consumer, model, and old and new routes after saving the config. The warning also appears in the diagnostic log and update run record. A later Doctor run does not repeat it when the resolved billing route is unchanged. Missing credentials are not treated as proof of a billing change.
 
     During an update, Doctor records model-retirement repairs that must wait until plugin installation finishes. The updated OpenClaw completes those repairs after plugin convergence, even when no plugin version changed. `openclaw update status` records their completion so retired subscription models do not fall through to metered API credentials.
 

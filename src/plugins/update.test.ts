@@ -18,6 +18,7 @@ import {
   loadInstalledPluginIndexInstallRecords,
 } from "./installed-plugin-index-records.js";
 import { makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { createInstalledPackageDirFactory } from "./test-helpers/install-fixtures.js";
 import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
 const APP_ROOT = "/app";
@@ -317,37 +318,9 @@ function writeJson(filePath: string, value: Record<string, unknown>, space?: num
   fs.writeFileSync(filePath, JSON.stringify(value, null, space));
 }
 
-function createInstalledPackageDir(
-  name: string | undefined,
-  version: string,
-  params: {
-    peerDependencies?: Record<string, string>;
-    runnable?: boolean;
-    installPath?: string;
-  } = {},
-): string {
-  const dir =
-    params.installPath ?? fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-plugin-update-test-"));
-  if (params.installPath) {
-    fs.mkdirSync(dir, { recursive: true });
-  } else {
-    tempDirs.push(dir);
-  }
-  writeJson(
-    path.join(dir, "package.json"),
-    {
-      name: name ?? "test-plugin",
-      version,
-      ...(params.peerDependencies ? { peerDependencies: params.peerDependencies } : {}),
-      ...(params.runnable ? { openclaw: { extensions: ["./index.js"] } } : {}),
-    },
-    2,
-  );
-  if (params.runnable) {
-    fs.writeFileSync(path.join(dir, "index.js"), "export default function register() {}\n");
-  }
-  return dir;
-}
+const createInstalledPackageDir = createInstalledPackageDirFactory(() =>
+  makeTrackedTempDir("openclaw-plugin-update-test", tempDirs),
+);
 
 function createCapabilityConsentPackage(params: {
   pluginId: string;
@@ -618,33 +591,6 @@ function updatePlugin(
   params: Omit<UpdateInstalledPluginParams, "config" | "pluginIds"> = {},
 ) {
   return updateNpmInstalledPlugins({ config, pluginIds: [pluginId], ...params });
-}
-
-function createDuplicateQqbotConfig(
-  params: {
-    canonicalInstallPath?: string;
-  } = {},
-): OpenClawConfig {
-  const qqbot = {
-    source: "npm",
-    spec: "@openclaw/qqbot@1.9.0",
-    resolvedName: "@openclaw/qqbot",
-    resolvedSpec: "@openclaw/qqbot@1.9.0",
-    installPath: "/tmp/openclaw-qqbot-legacy",
-  } satisfies PluginInstallRecord;
-  const canonical = {
-    source: "npm",
-    spec: "@tencent-connect/openclaw-qqbot@2.0.1",
-    resolvedName: "@tencent-connect/openclaw-qqbot",
-    resolvedSpec: "@tencent-connect/openclaw-qqbot@2.0.1",
-    installPath: params.canonicalInstallPath ?? "/tmp/openclaw-qqbot-canonical",
-  } satisfies PluginInstallRecord;
-  return {
-    plugins: {
-      entries: { qqbot: { enabled: true } },
-      installs: { qqbot, "openclaw-qqbot": canonical },
-    },
-  };
 }
 
 describe("updateNpmInstalledPlugins", () => {
@@ -1092,6 +1038,13 @@ describe("updateNpmInstalledPlugins", () => {
     vi.unstubAllEnvs();
   });
 
+  it("starts no plugin update once interrupted", async () => {
+    const config = createNpmInstallConfig("demo", "@acme/demo", "/tmp/demo");
+    const result = await updateNpmInstalledPlugins({ config, signal: AbortSignal.abort() });
+    expect(installPluginFromNpmSpecMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ config, changed: false, outcomes: [] });
+  });
+
   it("does not treat inherited prototype names as install records", async () => {
     const config: OpenClawConfig = { plugins: { installs: {} } };
 
@@ -1181,6 +1134,106 @@ describe("updateNpmInstalledPlugins", () => {
       nextVersion: "2026.9.2",
     });
   });
+
+  it.each([true, false])(
+    "moves an official ClawHub beta selector to stable (core published=%s)",
+    async (published) => {
+      const packageName = "@openclaw/discord";
+      const installPath = createInstalledPackageDir(packageName, "2026.10.10-beta.5");
+      const config = createClawHubInstallConfig({
+        pluginId: "discord",
+        clawhubPackage: packageName,
+        spec: `clawhub:${packageName}@beta`,
+        installPath,
+      });
+      installPluginFromClawHubMock.mockImplementation(async ({ spec }) =>
+        !published && spec.endsWith("@2026.11.1")
+          ? { ok: false, code: "version_not_found", error: "not published" }
+          : createSuccessfulClawHubUpdateResult({
+              pluginId: "discord",
+              clawhubPackage: packageName,
+              targetDir: installPath,
+              version: "2026.11.1",
+            }),
+      );
+      const warn = vi.fn();
+      const result = await updatePlugin(config, "discord", {
+        updateChannel: "stable",
+        coreVersion: "2026.11.1",
+        logger: { warn },
+      });
+      expect(clawHubInstallCall()?.spec).toBe(`clawhub:${packageName}@2026.11.1`);
+      expect(result.config.plugins?.installs?.discord?.spec).toBe(`clawhub:${packageName}@latest`);
+      expect(result.outcomes[0]?.status).toBe("updated");
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("stable"));
+      if (!published) {
+        expect(clawHubInstallCall(1)?.spec).toBe(`clawhub:${packageName}@latest`);
+        expect(result.outcomes[0]?.message).toContain("stable channel fallback");
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "keeps core alignment and the floor on repeated stable ClawHub updates (core remains available=%s)",
+    async (coreAvailable) => {
+      const packageName = "@openclaw/discord";
+      const coreVersion = "2026.11.1";
+      const installPath = createInstalledPackageDir(packageName, "2026.10.10-beta.5");
+      const config = createClawHubInstallConfig({
+        pluginId: "discord",
+        clawhubPackage: packageName,
+        spec: `clawhub:${packageName}@beta`,
+        installPath,
+      });
+      let repeated = false;
+      installPluginFromClawHubMock.mockImplementation(
+        async (options: Parameters<typeof import("./clawhub.js").installPluginFromClawHub>[0]) => {
+          if (repeated && !coreAvailable && options.spec.endsWith(`@${coreVersion}`)) {
+            return { ok: false, code: "version_not_found", error: "not published" };
+          }
+          const version = options.spec.endsWith("@latest") ? "2026.10.10" : coreVersion;
+          const stagedArtifactDir = createInstalledPackageDir(packageName, version);
+          await options.onBeforePluginArtifactCommit?.({
+            pluginId: "discord",
+            stagedArtifactDir,
+            currentArtifactDir: installPath,
+            mode: "update",
+          });
+          createInstalledPackageDir(packageName, version, { installPath });
+          return createSuccessfulClawHubUpdateResult({
+            pluginId: "discord",
+            clawhubPackage: packageName,
+            targetDir: installPath,
+            version,
+          });
+        },
+      );
+      const warn = vi.fn();
+      const options = { updateChannel: "stable" as const, coreVersion, logger: { warn } };
+      const first = await updatePlugin(config, "discord", options);
+      expect(first.config.plugins?.installs?.discord).toMatchObject({
+        spec: `clawhub:${packageName}@latest`,
+        version: coreVersion,
+      });
+      repeated = true;
+      const second = await updatePlugin(first.config, "discord", options);
+      expect(second.config.plugins?.installs?.discord).toMatchObject({
+        spec: `clawhub:${packageName}@latest`,
+        version: coreVersion,
+      });
+      expect(
+        JSON.parse(fs.readFileSync(path.join(installPath, "package.json"), "utf8")).version,
+      ).toBe(coreVersion);
+      expect(installPluginFromClawHubMock.mock.calls.map(([call]) => call.spec)).toEqual([
+        `clawhub:${packageName}@${coreVersion}`,
+        `clawhub:${packageName}@${coreVersion}`,
+        ...(!coreAvailable ? [`clawhub:${packageName}@latest`] : []),
+      ]);
+      if (!coreAvailable) {
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Keeping "discord"'));
+      }
+    },
+  );
 
   it.each(["updated", "unchanged", "failed"] as const)(
     "recovers an official npm release pin only after a successful %s replacement",
@@ -2568,8 +2621,25 @@ describe("updateNpmInstalledPlugins", () => {
               },
             )
           : undefined;
-    const config = createDuplicateQqbotConfig({ canonicalInstallPath });
-    const plugins = expectDefined(config.plugins, "duplicate config fixture");
+    const qqbot = {
+      source: "npm",
+      spec: "@openclaw/qqbot@1.9.0",
+      resolvedName: "@openclaw/qqbot",
+      resolvedSpec: "@openclaw/qqbot@1.9.0",
+      installPath: "/tmp/openclaw-qqbot-legacy",
+    } satisfies PluginInstallRecord;
+    const canonical = {
+      source: "npm",
+      spec: "@tencent-connect/openclaw-qqbot@2.0.1",
+      resolvedName: "@tencent-connect/openclaw-qqbot",
+      resolvedSpec: "@tencent-connect/openclaw-qqbot@2.0.1",
+      installPath: canonicalInstallPath ?? "/tmp/openclaw-qqbot-canonical",
+    } satisfies PluginInstallRecord;
+    const plugins: NonNullable<OpenClawConfig["plugins"]> = {
+      entries: { qqbot: { enabled: true } },
+      installs: { qqbot, "openclaw-qqbot": canonical },
+    };
+    const config: OpenClawConfig = { plugins };
     if (outcome === "updated") {
       plugins.slots = { contextEngine: "qqbot" };
       mockNpmViewMetadata({ name: "@tencent-connect/openclaw-qqbot", version: "2.0.1" });
@@ -2692,9 +2762,11 @@ describe("updateNpmInstalledPlugins", () => {
     }
   });
 
-  it.each(["marketplace", "git"] as const)(
+  it.each(["marketplace", "git", "git timestamps"] as const)(
     "updates %s installs and preserves source metadata",
-    async (source) => {
+    async (kind) => {
+      const timestampsOnly = kind === "git timestamps";
+      const source = kind === "marketplace" ? "marketplace" : "git";
       const git = source === "git";
       const pluginId = git ? "demo" : "claude-bundle";
       const installPath = git ? createInstalledPackageDir("demo", "1.3.0") : "/tmp/claude-bundle";
@@ -2723,12 +2795,26 @@ describe("updateNpmInstalledPlugins", () => {
           [pluginId]: {
             source,
             installPath,
-            ...(git ? { spec, gitCommit: "abc123" } : marketplace),
+            ...(git
+              ? {
+                  spec,
+                  gitCommit: timestampsOnly ? gitMetadata.commit : "abc123",
+                  ...(timestampsOnly
+                    ? {
+                        gitUrl: gitMetadata.url,
+                        gitRef: gitMetadata.ref,
+                        version: "1.3.0",
+                        resolvedAt: "2026-04-29T00:00:00.000Z",
+                        installedAt: "2026-04-29T00:00:00.000Z",
+                      }
+                    : {}),
+                }
+              : marketplace),
           },
         }),
         pluginId,
       );
-      expect(result.changed).toBe(true);
+      expect(result.changed).toBe(!timestampsOnly);
       expectRecordFields(result.config.plugins?.installs?.[pluginId], {
         source,
         installPath,
@@ -2748,10 +2834,10 @@ describe("updateNpmInstalledPlugins", () => {
         expect(gitInstallCall()?.mode).toBe("update");
         expectOutcome(result, {
           pluginId: "demo",
-          status: "updated",
+          status: timestampsOnly ? "unchanged" : "updated",
           currentVersion: "1.3.0",
           nextVersion: "1.3.0",
-          message: "Updated demo: 1.3.0 -> 1.3.0.",
+          message: timestampsOnly ? "demo already at 1.3.0." : "Updated demo: 1.3.0 -> 1.3.0.",
         });
       }
     },

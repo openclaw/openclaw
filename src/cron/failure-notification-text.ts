@@ -1,7 +1,38 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
+
+/**
+ * Operator-facing recovery guidance keyed by the stuck-session recovery
+ * classification (e.g. `blocked_tool_call`). Precise values come from diagnostics;
+ * `semantic_stall` and `execution_deadline` are the watchdog decision fallbacks when
+ * no classification was supplied. Unknown classifications use the generic fallback.
+ */
+const AGENT_STALL_RECOVERY_GUIDANCE: Record<string, string[]> = {
+  blocked_tool_call: [
+    "The agent was blocked waiting on a tool call that made no progress.",
+    "Review the tool's permissions and any blocked invocation, then rerun the automation.",
+  ],
+  stalled_agent_run: [
+    "The agent run made no recoverable progress.",
+    "Review the chat for this run for a loop or ambiguous instruction, then rerun with a narrower task if needed.",
+  ],
+  semantic_stall: [
+    "The agent made no semantic progress before the stall deadline.",
+    "Review the chat for this run and simplify the task, then rerun.",
+  ],
+  execution_deadline: [
+    "The run exceeded its execution deadline.",
+    "Raise the automation's execution timeout or simplify the task, then rerun.",
+  ],
+};
+
+const AGENT_STALL_GENERIC_GUIDANCE = [
+  "The agent run was stopped because its session became stuck.",
+  "Check the automation history for details, then rerun if appropriate.",
+];
 
 const SCRIPT_FAILURE_COPY = {
   aborted: "was aborted",
@@ -18,7 +49,17 @@ const SCRIPT_FAILURE_COPY = {
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
   failureNotificationDetail?: CronFailureNotificationDetail,
+  jobId = "<jobId>",
 ): string[] {
+  if (
+    errorReason === "auth_permanent" &&
+    failureNotificationDetail?.kind === "inference-account-retired"
+  ) {
+    return [
+      "Cause: the account this automation runs on was removed, signed out or replaced.",
+      `Sign in again if needed, then rebind this automation with \`openclaw automations edit ${jobId} --model <provider/model>@<profileId>\`. To use a configured key instead, omit \`@<profileId>\`.`,
+    ];
+  }
   if (errorReason === "billing" || errorReason === "server_error") {
     return [
       `Cause: ${errorReason}`,
@@ -28,6 +69,12 @@ export function cronFailureDetailLines(
     ];
   }
   if (errorReason) {
+    if (errorReason === "route_unavailable") {
+      return [
+        `Cause: ${errorReason}`,
+        "The provider cannot serve this model right now. Choose another model for this automation or ask the provider operator to restore the route, then run it again.",
+      ];
+    }
     return errorReason === "model_not_found"
       ? [
           `Cause: ${errorReason}`,
@@ -39,6 +86,26 @@ export function cronFailureDetailLines(
   if (!failureNotificationDetail) {
     return [GENERIC_FAILURE_DETAIL];
   }
+  if (failureNotificationDetail.kind === "inference-account-unrecorded") {
+    // The refusal names the stored account; keep it in automation history, not in chat.
+    return [operatorRefusalText("automation-account-unrecorded", "run this automation")];
+  }
+  if (failureNotificationDetail.kind === "inference-account-retired") {
+    // Failed runs pause with their own notice; an aborted run keeps the detail for its alert.
+    return ["Cause: the account this automation runs on was removed, signed out or replaced."];
+  }
+  if (failureNotificationDetail.kind === "human-owner-unavailable") {
+    return failureNotificationDetail.catalogUnavailable
+      ? [
+          "The Gateway could not check the automation's owner. Wait until the Gateway is ready and try again.",
+        ]
+      : ["Ask an administrator to review the owner on the Automations page."];
+  }
+  if (failureNotificationDetail.kind === "invalid-target") {
+    return [
+      "Cause: invalid automation target. Update agentId or sessionTarget before re-enabling.",
+    ];
+  }
   if (failureNotificationDetail.kind === "command-exit") {
     return [`Cause: command exited with code ${failureNotificationDetail.exitCode}`];
   }
@@ -48,6 +115,11 @@ export function cronFailureDetailLines(
         ? "Cause: command timed out"
         : "Cause: command stopped after producing no output",
     ];
+  }
+  if (failureNotificationDetail.kind === "agent-stall") {
+    const { classification } = failureNotificationDetail;
+    const guidance = AGENT_STALL_RECOVERY_GUIDANCE[classification] ?? AGENT_STALL_GENERIC_GUIDANCE;
+    return [`Cause: ${classification}`, ...guidance];
   }
   const label =
     failureNotificationDetail.source === "payload" ? "automation script" : "trigger script";

@@ -5,6 +5,7 @@ import {
   firstEnumerableOwnKeys,
   jsonUtf8Bytes,
   jsonUtf8BytesOrInfinity,
+  stringifyJsonWithUtf8Bytes,
 } from "./json-utf8-bytes.js";
 
 function createCircularValue() {
@@ -27,10 +28,17 @@ describe("jsonUtf8Bytes", () => {
     },
   ])("returns utf8 byte length for $name", ({ value, expected }) => {
     expect(jsonUtf8Bytes(value)).toBe(expected);
+    expect(stringifyJsonWithUtf8Bytes(value)).toEqual({
+      bytes: expected,
+      json: JSON.stringify(value),
+    });
   });
 
   it("uses string conversion when JSON serialization throws", () => {
-    expect(jsonUtf8Bytes(createCircularValue())).toBe(Buffer.byteLength("[object Object]", "utf8"));
+    const value = createCircularValue();
+    const bytes = Buffer.byteLength("[object Object]", "utf8");
+    expect(jsonUtf8Bytes(value)).toBe(bytes);
+    expect(stringifyJsonWithUtf8Bytes(value)).toEqual({ bytes, json: undefined });
   });
 });
 
@@ -52,6 +60,16 @@ describe("boundedJsonUtf8Bytes", () => {
   it.each([
     { name: "plain object", value: { a: "x", b: [1, 2, null] } },
     { name: "unicode string", value: { value: "🙂" } },
+    {
+      name: "all JSON control escapes and unescaped Unicode",
+      value:
+        Array.from({ length: 32 }, (_, code) => String.fromCharCode(code)).join("") +
+        '"\\/é中\u007f\u0085\u2028\u2029\ufeff',
+    },
+    {
+      name: "paired and lone surrogates in keys and values",
+      value: { "\ud800\ud800\udc00\udfff": "\udc00\ud800\udc00\ud800x\udfff🦞" },
+    },
     {
       name: "array holes and undefined",
       value: (() => {
@@ -132,5 +150,6 @@ describe("firstEnumerableOwnKeys", () => {
     Object.defineProperty(value, "hidden", { enumerable: false, value: true });
 
     expect(firstEnumerableOwnKeys(value, 2)).toEqual(["a", "b"]);
+    expect(firstEnumerableOwnKeys(value, 10)).toEqual(["a", "b", "c"]);
   });
 });

@@ -20,10 +20,24 @@ import { createManagedWorktree } from "../../lib/worktrees/create-worktree.ts";
 
 registerSessionOrganizationEnglish();
 
+export function cleanupReason(reason: string) {
+  if (reason.startsWith("Checkout preserved: nested-repository;")) {
+    return t("worktrees.nestedRepositoryReason");
+  }
+  if (reason.startsWith("Checkout preserved: repository-corrupt; repair the checkout,")) {
+    return t("worktrees.damagedRepositoryReason");
+  }
+  if (reason.startsWith("Checkout preserved: permission-denied; repair the checkout,")) {
+    return t("worktrees.permissionReason");
+  }
+  return reason;
+}
+
 /** Request admission stays synchronous while Solid projects this page's presentation. */
 export class WorktreesModel {
   records: WorktreeRecord[] = [];
   listLoaded = false;
+  listFailed = false;
   listRead: { result: Promise<void> } = { result: Promise.resolve() };
   private presentationLifetime = Promise.withResolvers<void>();
   error: string | null = null;
@@ -45,6 +59,7 @@ export class WorktreesModel {
       this.listLoaded = true;
     },
     onError: (error) => {
+      this.listFailed = true;
       this.error = formatUiError(error);
     },
   });
@@ -91,6 +106,10 @@ export class WorktreesModel {
       >
     >,
   ) {
+    // Replacing the error also replaces its failed-read provenance.
+    if ("error" in values) {
+      this.listFailed = false;
+    }
     Object.assign(this, values);
     this.publish();
   }
@@ -101,6 +120,7 @@ export class WorktreesModel {
     this.presentationLifetime = Promise.withResolvers<void>();
     this.listRequest.cancel();
     this.branchesRequest.cancel();
+    this.listFailed = false;
     this.update({ operation: null });
   }
 
@@ -125,6 +145,7 @@ export class WorktreesModel {
     if (!scope || this.operation !== null || this.listRequest.pending) {
       return;
     }
+    this.listFailed = false;
     if (!options.preserveError) {
       this.error = null;
     }
@@ -155,48 +176,70 @@ export class WorktreesModel {
     if (!scope || !this.operatorAccess.canAdmin || this.operationPending) {
       return;
     }
-    if (
-      !(await showConfirmDialog({
-        title: t("worktrees.confirmDelete", { name: record.name }),
-        message: t("worktrees.confirmDeleteBody"),
-        confirmLabel: t("common.delete"),
+    const preserved = record.cleanup?.state === "preserved" ? record.cleanup : undefined;
+    const confirmRetry = (reason: string) =>
+      showConfirmDialog({
+        title: t("worktrees.retryCleanup"),
+        message: t("worktrees.confirmRetryCleanup", { reason: cleanupReason(reason) }),
+        details: record.path,
+        confirmLabel: t("common.retry"),
         danger: true,
-      })) ||
+      });
+    const confirmed = preserved
+      ? await confirmRetry(preserved.reason)
+      : await showConfirmDialog({
+          title: t("worktrees.confirmDeleteCheckout"),
+          message: t("worktrees.confirmDeleteBody"),
+          details: record.path,
+          confirmLabel: t("common.delete"),
+          danger: true,
+        });
+    if (
+      !confirmed ||
       !this.gateway.isCurrent(scope) ||
       !this.operatorAccess.canAdmin ||
       this.operationPending
     ) {
       return;
     }
-    // The force retry belongs to the same Gateway epoch as the initial removal.
+    // Any retry belongs to the same Gateway epoch as the initial removal.
     this.update({ operation: "row" });
     await this.runOperation(scope, async () => {
       const result = await scope.client.request<WorktreesRemoveResult>("worktrees.remove", {
         id: record.id,
+        ...(preserved ? { retryPreserved: true } : {}),
       });
       if (!this.gateway.isCurrent(scope) || result.removed) {
         return;
       }
-      const reason = result.snapshotError ?? "";
-      const force = await showConfirmDialog({
-        title: t("worktrees.confirmForceDeleteTitle"),
-        message: t("worktrees.confirmForceDelete", { error: reason }),
-        confirmLabel: t("common.delete"),
-        danger: true,
-      });
-      if (!this.gateway.isCurrent(scope) || !this.operatorAccess.canAdmin) {
-        return;
-      }
-      if (!force) {
+      const retryPreserved = Boolean(result.preserved);
+      const reason = result.preserved?.reason ?? result.snapshotError ?? "";
+      if (preserved) {
         this.update({ error: reason || null });
         return;
       }
-      const forced = await scope.client.request<WorktreesRemoveResult>("worktrees.remove", {
+      const retry = retryPreserved
+        ? await confirmRetry(reason)
+        : await showConfirmDialog({
+            title: t("worktrees.confirmForceDeleteTitle"),
+            message: t("worktrees.confirmForceDelete", { error: reason }),
+            details: record.path,
+            confirmLabel: t("common.delete"),
+            danger: true,
+          });
+      if (!this.gateway.isCurrent(scope) || !this.operatorAccess.canAdmin) {
+        return;
+      }
+      if (!retry) {
+        this.update({ error: reason || null });
+        return;
+      }
+      const retried = await scope.client.request<WorktreesRemoveResult>("worktrees.remove", {
         id: record.id,
-        force: true,
+        ...(retryPreserved ? { retryPreserved: true } : { force: true }),
       });
       if (this.gateway.isCurrent(scope)) {
-        this.update({ error: forced.snapshotError ?? null });
+        this.update({ error: retried.preserved?.reason ?? retried.snapshotError ?? null });
       }
     });
   }
@@ -260,6 +303,15 @@ export class WorktreesModel {
       const defaultAgent = agents?.agents.find((agent) => agent.id === agents.defaultId);
       this.update({ createRepoRoot: defaultAgent?.workspace ?? "" });
       void this.loadCreateBranches();
+    }
+  }
+
+  setCreateRepository(repoRoot: string) {
+    if (repoRoot.trim() !== this.createRepoRoot.trim()) {
+      this.branchesRequest.cancel();
+      this.update({ createRepoRoot: repoRoot, createBaseRef: "", createBranches: [] });
+    } else {
+      this.update({ createRepoRoot: repoRoot });
     }
   }
 

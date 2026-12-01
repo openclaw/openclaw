@@ -97,7 +97,8 @@ function activeSession() {
     key: sessionKey,
     sessionId: "session-placement-move",
     kind: "direct" as const,
-    label: "Move proof",
+    label: "", // Exercise the display-name fallback without using the routing key.
+    displayName: "Move proof",
     updatedAt: 2,
     hasActiveRun: true,
     placement: {
@@ -170,12 +171,11 @@ suite.define(() => {
       expect(await page.locator('[data-value="device:saturated"]').isDisabled()).toBe(true);
       expect(await page.locator('[data-value="device:offline"]').isDisabled()).toBe(true);
       expect(await page.locator('[data-value="device:nonhost"]').isDisabled()).toBe(true);
-      await page.getByText("No worker slots are available", { exact: false }).waitFor();
+      await page.getByText("No session slots are available", { exact: false }).waitFor();
       await page.getByText("Device unavailable", { exact: false }).waitFor();
       await page.getByText("Session hosting is disabled", { exact: false }).waitFor();
       expect(await gateway.getRequests("node.list")).toHaveLength(0);
       await page.locator('[data-value="device:writer-runner"]').click();
-
       await page.getByRole("button", { name: "Move session", exact: true }).click();
       await expectMove(gateway, { kind: "device", deviceId: "writer-runner" });
       await (
@@ -231,6 +231,7 @@ suite.define(() => {
 
       await gateway.deferNext("sessions.move");
       await continueAction.click();
+      await page.getByRole("dialog", { name: "Continue “Move proof” on the Gateway?" }).waitFor();
       await page.getByText("Unsynced device files", { exact: false }).waitFor();
       await page.getByRole("button", { name: "Continue on Gateway", exact: true }).click();
 
@@ -650,20 +651,21 @@ suite.define(() => {
       await page.getByRole("menuitem", { name: "Move session…", exact: true }).click();
       const profile = page.locator('[data-value="cloud:aws"]');
       await profile.click();
-      await expect.poll(() => profile.getAttribute("aria-pressed")).toBe("true");
+      await expect.poll(() => profile.getAttribute("aria-checked")).toBe("true");
       if (machineId) {
-        await page.getByRole("button", { name: "Machine", exact: true }).click();
+        await page.getByRole("button", { name: "Device size", exact: true }).click();
         await page
-          .getByRole("menu", { name: "Machine", exact: true })
+          .getByRole("menu", { name: "Device size", exact: true })
           .locator(`[role="menuitemradio"][data-value="${machineId}"]`)
           .click();
       } else {
         const dialog = page.locator("openclaw-modal-dialog");
-        expect(await dialog.getByText("Machine", { exact: true }).count()).toBe(0);
-        expect(await dialog.getByRole("button", { name: "Machine", exact: true }).count()).toBe(0);
+        expect(await dialog.getByText("Device size", { exact: true }).count()).toBe(0);
+        expect(await dialog.getByRole("button", { name: "Device size", exact: true }).count()).toBe(
+          0,
+        );
       }
       await page.getByRole("button", { name: "Move session", exact: true }).click();
-
       await expectMove(gateway, {
         kind: "profile",
         profileId: "aws",

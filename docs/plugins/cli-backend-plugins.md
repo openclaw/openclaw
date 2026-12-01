@@ -324,16 +324,25 @@ tool authority before invoking it. Recheck native availability inside `submit`,
 so a turn that finalized during preparation refuses before writing. Reject when
 the input never started, so the host replays it as an ordinary queued turn rather
 than losing it; the host records a started input in the session transcript, so a
-runtime must not also write it there. `options.promptOrigin` and
+runtime must not also write it there. If the runtime records its own transcript,
+`queueMessage` can return `{ cliSessionId, externalId }` to identify the
+acknowledged input in that transcript. OpenClaw uses those IDs to match a message
+with attachments to its native row without comparing text.
+`options.promptOrigin` and
 `options.promptContext` belong to that queued input, with the same contracts as the
 initial prompt: deliver its context through the native private context mechanism,
-and never inherit the running turn's origin. The registration lives as long as the run.
+and never inherit the running turn's origin. Set `acceptsImages: true` on the sink
+when the runtime can deliver `options.images` (base64 data and MIME type, in
+order) to the model; otherwise, input with images waits for the next turn. The
+registration lives as long as the run.
 
 A runtime that can end its current turn without closing the session can offer
-`ctx.registerTurnInterrupt({ interrupt })`; `interrupt("yield")` requests a graceful
+`ctx.registerTurnInterrupt({ interrupt })`; `interrupt(reason)` requests a graceful
 turn end, after which the stream must finish normally and the session remain
-reusable. OpenClaw calls it after observing the completed `sessions_yield` tool
-result, suppresses subsequent reply text, and drops the registration when the run closes.
+reusable. OpenClaw calls it with `"yield"` after observing the completed `sessions_yield`
+tool result, or with `"source_reply"` after a confirmed final `message` reply to the
+current conversation when no sibling tool is still running. It suppresses subsequent
+reply text and drops the registration when the run closes.
 
 A transport may optionally register `ctx.registerTurnStatus({ capture })` for a
 read-only assessment before the session watchdog recovers a silent model attempt.
@@ -528,6 +537,14 @@ the bounded raw process output and must require a backend-owned positive
 acknowledgement; a zero exit alone is not proof of compaction. Do not declare
 this capability for a command that creates a separate session or requires an
 ordinary model turn.
+
+A JSONL backend can implement `createJsonlValidator()` to read records beyond
+the raw capture limit. OpenClaw calls its `observeLine(line)` for each complete
+line and uses `finish()` for the validation result. Return
+`{ ok: true, resumeCheckpointId }` when a new transcript row can anchor a fork.
+Omit the checkpoint to preserve the stored value, or return `null` for the
+checkpoint when compaction invalidates it. Return `{ ok: true, compacted: false }`
+when the command skipped compaction. Include an optional `reason` to explain the skip in chat.
 
 ## MCP tool bridge
 

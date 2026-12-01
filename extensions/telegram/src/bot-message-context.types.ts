@@ -19,6 +19,8 @@ export type TelegramMediaRef = {
   path?: string;
   contentType?: string;
   fileName?: string;
+  /** Telegram source identity, stable across file-id changes and local restaging. */
+  fileUniqueId?: string;
   stickerMetadata?: StickerMetadata;
   sourceMessageId?: string;
   unavailable?: { reason: "oversize"; limit: string } | { reason: "download-failed" };
@@ -30,6 +32,8 @@ export type TelegramChannelIngressResolver = (
 
 export type TelegramMessageContextOptions = {
   threadSpec?: TelegramThreadSpec;
+  /** Telegram delivered this request as one original message from an identified human. */
+  directUserMessage?: boolean;
   commandSource?: "text" | "native";
   forceWasMentioned?: boolean;
   messageIdOverride?: string;
