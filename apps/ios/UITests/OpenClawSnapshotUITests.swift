@@ -568,6 +568,31 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(disclosure.exists)
     }
 
+    /// Pair with a test Gateway that has a pending system-agent approval in its main chat.
+    func testFirstWebReviewOpensTheChatApprovalAndReturnsToIt() throws {
+        guard let detail = ProcessInfo.processInfo.environment["OPENCLAW_IOS_SYSTEM_APPROVAL_DETAIL"] else {
+            throw XCTSkip("Requires a pending system-agent approval in the test Gateway’s main chat")
+        }
+        let app = try self.startPairedLiveGatewayApp(
+            initialTab: "chat",
+            initialDestination: "chat",
+            appearance: "light")
+        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
+        app.buttons["Go to Chat"].tap()
+        let review = app.buttons["approval-dashboard-review"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 10))
+        review.tap()
+        let close = app.buttons["DashboardPage.Close"]
+        let hasClose = close.waitForExistence(timeout: 5)
+        let hasContent = hasClose && app.webViews.staticTexts[detail].firstMatch.waitForExistence(timeout: 15)
+        self.attachScreenshot(named: "first-approval-review-light")
+        XCTAssertTrue(hasClose, "The first presentation must not be an empty sheet")
+        XCTAssertTrue(app.navigationBars["Review approval"].exists)
+        XCTAssertTrue(hasContent, "The web page must show the selected approval’s details")
+        close.tap()
+        XCTAssertTrue(review.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
     func testLiveGatewayApprovalNotificationsFromSettings() async throws {
         try await self.verifyApprovalNotificationsNavigation()
     }
