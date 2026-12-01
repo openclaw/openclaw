@@ -493,17 +493,20 @@ function createRootTestLintCommands(
   platform: NodeJS.Platform,
 ) {
   let targets = paths.filter(
-    (file) => getChangedPathFacts(file).isRootTestSource && existsSync(file),
+    (file) => getChangedPathFacts(file).isRootTestLintSource && existsSync(file),
   );
   if (targets.length > 0) {
     // --tsconfig affects import resolution, not target selection. Expand the
-    // canonical roots before passing explicit files to native lint.
+    // canonical TypeScript roots. JavaScript helpers need explicit targets even
+    // when the TypeScript program only follows their imports.
     const config = readNativeTypeScriptConfig({
       cwd: process.cwd(),
       configFileName: ROOT_TEST_TS_CONFIG,
     });
     const roots = new Set(config.fileNames.map((file) => path.resolve(file)));
-    targets = targets.filter((file) => roots.has(path.resolve(file)));
+    targets = targets.filter(
+      (file) => !getChangedPathFacts(file).isRootTestSource || roots.has(path.resolve(file)),
+    );
   }
   return batchTargetedLintCommand(
     {
@@ -1733,7 +1736,7 @@ function createTargetedOxlintCommand({
         !LINTABLE_CORE_PATH_RE.test(changedPath) &&
         !LINTABLE_EXTENSION_PATH_RE.test(changedPath) &&
         !LINTABLE_SCRIPT_PATH_RE.test(changedPath) &&
-        !getChangedPathFacts(changedPath).isRootTestSource &&
+        !getChangedPathFacts(changedPath).isRootTestLintSource &&
         !neutralPathRe.test(changedPath) &&
         !LINT_OPTIMIZATION_NEUTRAL_PATH_RE.test(changedPath),
     )
