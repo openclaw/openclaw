@@ -1649,7 +1649,10 @@ span.new-session-page__select {
     margin-inline-start: auto;
   }
 
-  .new-session-page .chat-controls__trigger-provider-icon {
+  .new-session-page
+    .chat-controls__trigger-provider-icon:not(
+      .chat-controls__trigger-provider-icon--disambiguates
+    ) {
     display: none;
   }
 }
