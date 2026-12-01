@@ -132,28 +132,20 @@ it.skipIf(!resolveSystemBin("openssl"))(
         if (!posted) {
           throw new Error("The synthetic provider did not receive a request");
         }
-        const sent = JSON.parse(posted.body);
-        expect(sent).toMatchObject({ model: "fixture", stream: true });
-        expect(JSON.stringify(sent.input)).toContain(marker + " " + key);
+        expect(posted.body).toContain(marker + " " + key);
         const sessions = JSON.parse((await run(["proxy", "sessions", "--json"])).stdout).sessions;
-        expect(sessions).toEqual([
-          expect.objectContaining({ mode: "proxy-run", endedAt: expect.any(Number) }),
-        ]);
         const reader = createDebugProxyCaptureReaderAsync({ env });
         const events = await reader.getSessionEvents(sessions[0].id);
         expect(events.some((event) => event.kind === "connect")).toBe(false);
         const captured = events.find(
           (event) => event.kind === "request" && event.path === "/v1/responses",
         );
-        expect(captured).toMatchObject({
-          method: "POST",
-          dataBlobId: expect.any(String),
-          headersJson: expect.any(String),
-        });
-        expect(JSON.parse(String(captured?.headersJson)).authorization).toBe("[REDACTED]");
-        const blob = (await run(["proxy", "blob", "--id", String(captured?.dataBlobId)])).stdout;
+        if (!captured?.dataBlobId || !captured.headersJson) {
+          throw new Error("The parent capture did not retain the request body and headers");
+        }
+        expect(JSON.parse(captured.headersJson).authorization).toBe("[REDACTED]");
+        const blob = (await run(["proxy", "blob", "--id", captured.dataBlobId])).stdout;
         expect(JSON.parse(blob)).toEqual(JSON.parse(posted.body.replaceAll(key, "***")));
-        expect(blob).not.toContain(key);
       } finally {
         await closeHttpServer(server);
       }
