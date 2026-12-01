@@ -79,6 +79,7 @@ it.for([
   "prepared",
   "published",
   "participant-published",
+  "personal-published",
   "published-behind-full-queue",
   "publication-failed",
   "failed",
@@ -90,8 +91,10 @@ it.for([
   "hands PR preparation to its registered owner after cleanup: %s",
   async (outcome, { signal }) => {
     const participantPublication = outcome === "participant-published";
+    const personalPublication = outcome === "personal-published";
     const localPublication =
       participantPublication ||
+      personalPublication ||
       outcome === "published" ||
       outcome === "published-behind-full-queue" ||
       outcome === "publication-failed";
@@ -186,16 +189,20 @@ it.for([
         const order: string[] = [];
         const endpoint = vi.fn<GatewayRequestHandler>(async (options) => {
           const { params, respond } = options;
-          if (participantPublication) {
+          if (participantPublication || personalPublication) {
             const admitted = await prepareGitHubPublicationRequesterV2(options, scope);
             try {
               expect(admitted.requester.snapshot).toMatchObject({
                 actor: { kind: "operator", profileId },
                 scopes,
-                participation: {
-                  ceiling: { profileId, sessionKey },
-                  target: { ...scope, sessionId },
-                },
+                ...(participantPublication
+                  ? {
+                      participation: {
+                        ceiling: { profileId, sessionKey },
+                        target: { ...scope, sessionId },
+                      },
+                    }
+                  : {}),
               });
               expect(params.workspacePath).toBeUndefined();
             } finally {
@@ -203,11 +210,18 @@ it.for([
             }
           }
           expect(params).toMatchObject(
-            participantPublication
-              ? { sessionKey }
-              : localPublication
-                ? { sessionKey, workspacePath: state.workspaceDir }
-                : { sessionKey, action: "prepare_pr" },
+            personalPublication
+              ? {
+                  sessionKey,
+                  selection: { source: "requester" },
+                  title: "Publish the task as its requester",
+                  body: "Explain the completed change and its verification.",
+                }
+              : participantPublication
+                ? { sessionKey }
+                : localPublication
+                  ? { sessionKey, workspacePath: state.workspaceDir }
+                  : { sessionKey, action: "prepare_pr" },
           );
           expect(getGatewayToolCallerIdentity()?.workspacePrAdoptionSessionId).toBe(sessionId);
           if (localPublication) {
@@ -454,15 +468,19 @@ it.for([
                 inheritedToolDenylist: ["exec"],
                 sessionPermissionPolicy: { root: state.workspaceDir, mode: "guarded" },
                 // An ordinary local Docker conversation, as the visibility rule admits.
-                sandbox: localPublication
-                  ? undefined
-                  : createSandboxTestContext({
-                      overrides: {
-                        sessionKey,
-                        workspaceSource: undefined,
-                        backend: { id: "docker" } as never,
-                      },
-                    }),
+                sandbox: personalPublication
+                  ? createSandboxTestContext({
+                      overrides: { sessionKey, workspaceSource: "managed-worktree" },
+                    })
+                  : localPublication
+                    ? undefined
+                    : createSandboxTestContext({
+                        overrides: {
+                          sessionKey,
+                          workspaceSource: undefined,
+                          backend: { id: "docker" } as never,
+                        },
+                      }),
                 onYield() {
                   order.push("yield");
                   runAbort.abort(SESSIONS_YIELD_ABORT_REASON);
@@ -493,14 +511,20 @@ it.for([
           );
           const result = await tool.execute(
             "prepare",
-            participantPublication
-              ? {}
-              : localPublication
-                ? { workspacePath: state.workspaceDir, title: "Publish the task" }
-                : {
-                    action: "prepare_pr",
-                    pullRequestUrl: "https://github.com/example/repo/pull/1",
-                  },
+            personalPublication
+              ? {
+                  publisher: "personal",
+                  title: "Publish the task as its requester",
+                  body: "Explain the completed change and its verification.",
+                }
+              : participantPublication
+                ? {}
+                : localPublication
+                  ? { workspacePath: state.workspaceDir, title: "Publish the task" }
+                  : {
+                      action: "prepare_pr",
+                      pullRequestUrl: "https://github.com/example/repo/pull/1",
+                    },
           );
           expect(result.details).toMatchObject({
             status: "started",

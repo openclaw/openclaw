@@ -125,8 +125,10 @@ suite.define(() => {
         const helpButton = section.locator(".settings-section__help-button");
         await helpButton.click();
         const help = page.locator(".settings-section__help-panel");
-        await expect(help).toContainText("My GitHub is used only when");
-        await expect(help).toContainText("Your account when you choose it to publish a PR.");
+        await expect(help).toContainText("My GitHub is used when you choose Publish as me");
+        await expect(help).toContainText(
+          "Your publishing account. Does not change agent shell credentials or sign-in.",
+        );
         await helpButton.click();
         await expect(help).toHaveCount(0);
         const button = (name: string) => section.getByRole("button", { name, exact: true });

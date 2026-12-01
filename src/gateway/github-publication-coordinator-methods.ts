@@ -135,7 +135,7 @@ export function createGitHubPublicationCoordinatorMethods(params: {
   const requestForSession = async (
     input: GitHubPublicationSessionRequestV2,
   ): Promise<SessionGitHubPublicationResult> => {
-    if (input.selection?.source === "personal") {
+    if (input.selection && input.selection.source !== "shared") {
       throw new Error("My GitHub publication requires direct personal authorization.");
     }
     const expected = input.selection?.expected;

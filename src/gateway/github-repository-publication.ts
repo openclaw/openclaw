@@ -413,7 +413,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     async requestForSessionV2(
       input: GitHubPublicationSessionRequestV2,
     ): Promise<SessionGitHubPublicationResult> {
-      if (input.selection?.source === "personal") {
+      if (input.selection && input.selection.source !== "shared") {
         throw new Error("My GitHub publication requires direct personal authorization.");
       }
       using selectedSession = await prepareGitHubPublicationSession(input.sessionKey!, {

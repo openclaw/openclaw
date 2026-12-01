@@ -103,6 +103,48 @@ async function openPublicationPage(
 }
 
 suite.define(() => {
+  it.each([true, false])(
+    "publishes from the mobile personal-account button with shared account available: %s",
+    async (sharedAvailable) => {
+      const { page, gateway } = await openPublicationPage(
+        {
+          methodResponses: {
+            "sessions.github.options": {
+              ...publicationOptions,
+              shared: sharedAvailable ? sharedPublisher : null,
+            },
+            "sessions.github.publish": published(
+              "8c698e8a-bdc7-4927-a0f2-73a842c2d7b7",
+              "synthetic/publication-demo",
+              "feature/mobile",
+            ),
+          },
+        },
+        "feature/mobile",
+        390,
+      );
+      if (sharedAvailable) {
+        await selectPublicationAccount(page, "personal");
+      }
+      const button = publicationAction(
+        page,
+        sharedAvailable ? "Publish PR" : "Publish as @alice-tools",
+      );
+      await button.click();
+      const request = await gateway.waitForRequest("sessions.github.publish");
+      expect(request.params).toMatchObject({
+        sessionKey: "agent:main:main",
+        selection: { source: "personal", generation: personalGeneration, account: personalAccount },
+      });
+      await page
+        .getByRole("link", { name: /^Open PR/ })
+        .first()
+        .waitFor();
+      expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(1);
+      expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
+    },
+  );
+
   it.each([1180, 390])("keeps publication status checks responsive at %ipx", async (width) => {
     const requestId = "8c698e8a-bdc7-4927-a0f2-73a842c2d7b5";
     const result = {
