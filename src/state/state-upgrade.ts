@@ -354,6 +354,7 @@ export async function upgradeStateDirectory(params: {
         }
         const restoreTargets = [
           ...protectedTargets,
+          ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
           ...(configWritePending || includeRepair
             ? [{ path: snapshot.path, engine: "file" as const }]
             : []),

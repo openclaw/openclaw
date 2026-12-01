@@ -15,6 +15,7 @@ import * as legacyConfig from "../commands/doctor/shared/legacy-config-compat.js
 import { createConfigIO } from "../config/io.factory.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { loadCronJobsStore, saveCronJobsStore, saveCronQuarantinedJobs } from "../cron/store.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
@@ -32,7 +33,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
-import { readConfigMachineState } from "./config-machine-state.js";
+import { readConfigMachineState as readMachineState } from "./config-machine-state.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
@@ -136,12 +137,7 @@ it("preserves the implicit OpenAI primary in valid older config at first start",
         { fs, path, stateDir: state.stateDir, generation, suffix: `.pre-${generation}` },
       );
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
-      using restored = new DatabaseSync(sharedPath, { readOnly: true });
-      expect(
-        restored
-          .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
-          .get("state.upgrade.convergedBuild"),
-      ).toBeUndefined();
+      expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeUndefined();
     },
   );
 });
@@ -161,16 +157,31 @@ it.each(["valid", "invalid", "restore-fails"] as const)(
           ...(mode === "invalid" ? { session: { idleMinutes: 45 } } : {}),
         });
         fs.writeFileSync(state.configPath, authored);
-        const fail = vi.spyOn(startupMigrations, "planDoctorStartupMigrations").mockResolvedValue([
-          {
-            id: "cron-payloads",
-            pending: "work",
-            databasePaths: [state.statePath("state", "openclaw.sqlite")],
-            apply: async () => {
-              throw new Error("forced cron migration failure");
-            },
-          },
-        ]);
+        const quarantinePath = state.statePath("cron", "jobs-quarantine.json");
+        const quarantineSource = JSON.stringify({
+          version: 1,
+          jobs: [{ reason: "invalid-schedule", job: makeCronJob({}) }],
+        });
+        if (mode === "valid") {
+          fs.mkdirSync(path.dirname(quarantinePath), { recursive: true });
+          fs.writeFileSync(quarantinePath, quarantineSource);
+        }
+        const plan = startupMigrations.planDoctorStartupMigrations;
+        const fail = vi
+          .spyOn(startupMigrations, "planDoctorStartupMigrations")
+          .mockImplementation(async (params) =>
+            (await plan(params)).map((owner) =>
+              owner.id === "cron-inference-bindings"
+                ? {
+                    ...owner,
+                    pending: "work" as const,
+                    apply: async () => {
+                      throw new Error("forced cron migration failure");
+                    },
+                  }
+                : owner,
+            ),
+          );
         const images: string[] = [];
         if (mode === "restore-fails") {
           const capture = startupRestore.captureStateUpgradeConvergenceRestore;
@@ -211,7 +222,7 @@ it.each(["valid", "invalid", "restore-fails"] as const)(
           await lock?.release();
         }
         if (mode !== "restore-fails") {
-          expect(warn).toHaveBeenCalledWith(expect.stringContaining("cron-payloads"));
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining("cron-inference-bindings"));
           if (mode === "invalid") {
             expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toHaveProperty(
               "session.reset.idleMinutes",
@@ -219,18 +230,12 @@ it.each(["valid", "invalid", "restore-fails"] as const)(
             );
           } else {
             expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+            expect(fs.readFileSync(quarantinePath, "utf8")).toBe(quarantineSource);
           }
         }
-        {
-          using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"), {
-            readOnly: true,
-          });
-          expect(
-            db
-              .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
-              .get("state.upgrade.convergedBuild"),
-          ).toBeUndefined();
-        }
+        expect(
+          readMachineState("state.upgrade.convergedBuild", { env: state.env }),
+        ).toBeUndefined();
         if (mode === "restore-fails") {
           expect(images.length).toBeGreaterThan(0);
           expect(images.every((file) => fs.existsSync(file))).toBe(true);
@@ -244,16 +249,11 @@ it.each(["valid", "invalid", "restore-fails"] as const)(
           "agents.defaults.model.primary",
           "openai/gpt-6-astra",
         );
-        {
-          using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"), {
-            readOnly: true,
-          });
-          expect(
-            db
-              .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
-              .get("state.upgrade.convergedBuild"),
-          ).toBeDefined();
+        if (mode === "valid") {
+          const jobs = await loadCronJobsStore(state.statePath("cron", "jobs.json"));
+          expect(jobs.jobs).toMatchObject([{ id: "job-1" }]);
         }
+        expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
       },
     );
   },
@@ -415,7 +415,7 @@ it.each([false, true])(
               })
             : expected,
         );
-        expect(readConfigMachineState("state.upgrade.convergedBuild", { env: state.env })).toEqual(
+        expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toEqual(
           expect.any(String),
         );
         const adopted = (await loadCronJobsStore(storePath)).jobs;

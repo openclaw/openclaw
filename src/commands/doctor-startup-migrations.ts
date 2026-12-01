@@ -18,6 +18,7 @@ export type DoctorStartupMigration = {
   id: string;
   pending: "work" | "none" | "undecidable";
   databasePaths: readonly string[];
+  fileTargets?: readonly { path: string; engine: "file" }[];
   apply: () => Promise<DoctorStartupMigrationResult>;
 };
 
@@ -63,6 +64,9 @@ export async function planDoctorStartupMigrations(params: {
       id: "cron-payloads",
       pending: payloadPending,
       databasePaths: payloadPending === "work" ? [databasePath] : [],
+      fileTargets: state?.legacyQuarantine
+        ? [{ path: state.legacyQuarantine.path, engine: "file" }]
+        : [],
       apply: async () => {
         if (payloadWarning) {
           return { changes: [], warnings: [`cron-payloads: ${payloadWarning}`] };
