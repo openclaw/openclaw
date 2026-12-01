@@ -19,11 +19,15 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import { parseCronScheduledRunId } from "../cron/store/run-request-id.js";
 import type { CronJob } from "../cron/types.js";
+import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
+import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resetDatabaseEngineSelectionForTest } from "../infra/database-engine/context.test-support.js";
 import { dropPostgresTestSchemas } from "../infra/postgres-sync/schema-cleanup.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { resetLogger } from "../logging/logger.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -77,7 +81,10 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     resources: AsyncDisposableStack,
     signal: AbortSignal,
     providerUrl: string,
-    { schedulerEnabled = false }: { schedulerEnabled?: boolean } = {},
+    {
+      schedulerEnabled = false,
+      existingState = false,
+    }: { schedulerEnabled?: boolean; existingState?: boolean } = {},
   ) {
     const nodeExecutable = resolveTestNodeExecPath();
     const applicationName = `gateway-cron-stop-${randomUUID()}`;
@@ -138,6 +145,14 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       cron: { enabled: true },
     };
     await current.writeConfig(config);
+    if (existingState) {
+      // The first Gateway can record the converged build only if its state store already exists.
+      const selection = await resolveDatabaseEngineSelection(config, current.env);
+      withDatabaseEngineSelection(selection, () =>
+        withEngineStoreAdmission(() => openOpenClawStateDatabase({ env: current.env })),
+      );
+      await closeStateDatabaseForTest();
+    }
     // Only the child leaves test mode so it acquires the real Gateway owner lease.
     delete instance.env.VITEST;
     delete instance.env.NODE_ENV;
@@ -766,6 +781,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         resources,
         signal,
         providerUrl,
+        { existingState: true },
       );
       const firstChild = instance.child!;
       const job = await gateway.request<{ id: string }>("cron.add", {
