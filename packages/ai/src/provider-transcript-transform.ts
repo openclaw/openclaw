@@ -20,6 +20,7 @@ export function transformProviderMessages<TApi extends Api>(
     model: CanonicalModel<TApi>,
     source: AssistantHistoryMessage,
   ) => string,
+  mediaPolicy?: { audio?: boolean },
 ): Message[] {
   const target: CanonicalModel<TApi> = {
     ...model,
@@ -41,9 +42,7 @@ export function transformProviderMessages<TApi extends Api>(
           block.type === "text" ||
           (block.type === "image" && supportsImages) ||
           (block.type === "video" && supportsVideo) ||
-          (block.type === "audio" &&
-            model.api === "google-interactions" &&
-            model.input.includes("audio"));
+          (block.type === "audio" && mediaPolicy?.audio && model.input.includes("audio"));
         if (supported) {
           result.push(block);
           continue;

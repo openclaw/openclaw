@@ -1,5 +1,5 @@
 import { performance } from "node:perf_hooks";
-import { supportsGoogleNativeAudioInput } from "@openclaw/ai/internal/google-model-family";
+import { routeAdmitsNativeAudio } from "@openclaw/model-catalog-core";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { canonicalizeProviderModelId } from "../../agents/provider-model-route.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
@@ -103,7 +103,7 @@ export async function prepareChatSendAttachments(params: {
           explicitOriginTargets.acp ||
           explicitOriginTargetsPlugin ||
           sessionEntry?.acp ||
-          !supportsGoogleNativeAudioInput({
+          !routeAdmitsNativeAudio({
             provider,
             id: canonicalizeProviderModelId(provider, modelId),
             api,

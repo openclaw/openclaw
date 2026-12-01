@@ -1,4 +1,4 @@
-import { supportsGoogleNativeAudioInput } from "@openclaw/ai/internal/google-model-family";
+import { routeAdmitsNativeAudio } from "@openclaw/model-catalog-core";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
@@ -45,7 +45,7 @@ export function assertAttemptModelInput(
   params.assertModelInput?.(model);
   if (
     params.media?.some((fact) => fact.nativeAudio) &&
-    (runtimeId !== "openclaw" || !supportsGoogleNativeAudioInput(model))
+    (runtimeId !== "openclaw" || !routeAdmitsNativeAudio(model))
   ) {
     throw new Error(
       "The chat route changed to a model that cannot receive the native voice clip. Choose a supported model and retry.",
@@ -58,7 +58,7 @@ export function resolveAttemptProviderInput(
   attempt: AttemptModelInput & { config?: OpenClawConfig },
 ) {
   const { model } = attempt;
-  const nativeAudio = supportsGoogleNativeAudioInput(model);
+  const nativeAudio = routeAdmitsNativeAudio(model);
   const requiresNativeAudio = attempt.media?.some((fact) => fact.nativeAudio);
   const nativeVideo = configuredModelSupportsNativeVideo({
     cfg: attempt.config,

@@ -1,4 +1,4 @@
-import { supportsGoogleNativeAudioInput } from "@openclaw/ai/internal/google-model-family";
+import { routeAdmitsNativeAudio } from "@openclaw/model-catalog-core";
 import { normalizeModelFamily } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asPositiveSafeInteger as resolvePositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
@@ -54,7 +54,7 @@ export function projectModelRouteAvailability(
     ...(runtimeId === "openclaw" &&
     available === true &&
     route?.authRequirement === "api-key" &&
-    supportsGoogleNativeAudioInput({ ...entry, api: route.api, baseUrl: route.baseUrl })
+    routeAdmitsNativeAudio({ ...entry, api: route.api, baseUrl: route.baseUrl })
       ? { supportsNativeAudioInput: true }
       : {}),
   };

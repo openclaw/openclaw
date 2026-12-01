@@ -1,8 +1,8 @@
 import path from "node:path";
-import { GOOGLE_NATIVE_AUDIO_MIME_TYPES } from "@openclaw/ai/internal/google-model-family";
 import { assertNoWindowsNetworkPath, safeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import { MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
+import { NATIVE_AUDIO_MIME_TYPES } from "@openclaw/model-catalog-core";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type {
@@ -618,7 +618,7 @@ async function materializePromptMediaMessages(
           const loaded =
             ref &&
             mimeType &&
-            GOOGLE_NATIVE_AUDIO_MIME_TYPES.has(mimeType) &&
+            NATIVE_AUDIO_MIME_TYPES.has(mimeType) &&
             budget.remaining > 0 &&
             (fact.sizeBytes ?? 0) <= budget.remaining
               ? await loadMediaFromRef(

@@ -1,5 +1,4 @@
 import { MIMEType } from "node:util";
-import { GOOGLE_NATIVE_AUDIO_MIME_TYPES } from "@openclaw/ai/internal/google-model-family";
 import { MAX_IMAGE_BYTES, type MediaKind } from "@openclaw/media-core/constants";
 import {
   extensionForMime,
@@ -7,6 +6,7 @@ import {
   kindFromMime,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
+import { NATIVE_AUDIO_MIME_TYPES } from "@openclaw/model-catalog-core";
 import type { Static } from "typebox";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import type { ChatAttachmentSchema } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
@@ -380,7 +380,7 @@ export async function parseMessageWithAttachments(
       const { sizeBytes, mime: finalMime } = prepared;
       const providedMime = normalizeMimeType(mime);
       if (att.inputMode === "native") {
-        if (!opts?.allowNativeAudio || !GOOGLE_NATIVE_AUDIO_MIME_TYPES.has(finalMime)) {
+        if (!opts?.allowNativeAudio || !NATIVE_AUDIO_MIME_TYPES.has(finalMime)) {
           throw new Error(
             "Native voice clips require a supported chat route and WebM, MP4, Ogg, or WAV audio.",
           );

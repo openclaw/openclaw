@@ -4,6 +4,7 @@
  */
 
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
+import { NATIVE_AUDIO_MIME_TYPES, routeAdmitsNativeAudio } from "@openclaw/model-catalog-core";
 import {
   asOptionalRecord,
   asRecord,
@@ -11,10 +12,6 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
-import {
-  GOOGLE_NATIVE_AUDIO_MIME_TYPES,
-  supportsGoogleNativeAudioInput,
-} from "../internal/google-model-family.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import {
   resolveProviderContext,
@@ -134,7 +131,7 @@ export const streamGoogleInteractions: StreamFunction<
       if (!apiKey.trim()) {
         throw new Error(`No API key for provider: ${model.provider}`);
       }
-      const supportsAudio = !options?.perUserQuota && supportsGoogleNativeAudioInput(model);
+      const supportsAudio = !options?.perUserQuota && routeAdmitsNativeAudio(model);
       const requiresAudio = options?.[PROVIDER_MODEL_INPUT]?.includes("audio");
       if (!supportsAudio && requiresAudio) {
         throw new Error("This chat route cannot receive the native voice clip.");
@@ -199,7 +196,7 @@ export const streamGoogleInteractions: StreamFunction<
         mediaSlots,
         (slot, media) => {
           if (media.type === "audio") {
-            if (!GOOGLE_NATIVE_AUDIO_MIME_TYPES.has(media.mimeType)) {
+            if (!NATIVE_AUDIO_MIME_TYPES.has(media.mimeType)) {
               throw new Error("Native voice clip uses an unsupported audio format.");
             }
             mediaSlots.delete(slot);

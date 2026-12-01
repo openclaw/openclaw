@@ -226,25 +226,15 @@ it("reserves the original voice clip's provider budget across an accepted text s
     });
 
     expect(requests).toHaveLength(2);
-    const clips = requests.map((request) =>
-      request.messages.find(
-        (message) =>
-          message.role === "user" &&
-          Array.isArray(message.content) &&
-          message.content.some(
-            (part) => part.type === "text" && part.text === "Listen to this clip",
-          ),
-      ),
-    );
-    for (const clip of clips) {
-      expect(clip?.content).toEqual([
-        { type: "text", text: "Listen to this clip" },
-        { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" },
-      ]);
+    for (const request of requests) {
+      expect(request.messages[request.requiredAudioMessageIndex ?? -1]).toMatchObject({
+        role: "user",
+        content: [
+          { type: "text", text: "Listen to this clip" },
+          { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" },
+        ],
+      });
     }
-    expect(
-      requests.map((request) => request.messages[request.requiredAudioMessageIndex ?? -1]),
-    ).toEqual(clips);
     expect(requests[1]?.messages.at(-1)).toMatchObject({
       role: "user",
       content: [{ type: "text", text: "Focus on the ending" }],

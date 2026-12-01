@@ -112,9 +112,10 @@ function convertMessages<T extends GoogleApiType>(
   mediaSlots?: GoogleVideoSlots<AudioContent | VideoContent>,
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
-  const transformed = transformProviderMessages(context.messages, model);
-  // Canonical transcript types omit video, as on the GenerateContent projection.
-  // SAFETY: transformProviderMessages keeps only video blocks the provider input admits.
+  const transformed = transformProviderMessages(context.messages, model, undefined, {
+    audio: true,
+  });
+  // Canonical transcript types omit provider-native media. The transform keeps only admitted blocks.
   const messages = transformed as ProviderContext["messages"];
 
   for (const message of messages) {
