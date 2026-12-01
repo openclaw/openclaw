@@ -182,6 +182,7 @@ it.each(["valid", "invalid", "restore-fails"] as const)(
                 : owner,
             ),
           );
+        fail.mockRejectedValueOnce(new Error("pre-schema plan unavailable"));
         const images: string[] = [];
         if (mode === "restore-fails") {
           const capture = startupRestore.captureStateUpgradeConvergenceRestore;

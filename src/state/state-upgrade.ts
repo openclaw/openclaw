@@ -350,7 +350,7 @@ export async function upgradeStateDirectory(params: {
             );
           }
         }
-        const restoreTargets = [
+        const restoreTargets = () => [
           ...protectedTargets,
           ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
           ...(configWritePending || includeRepair
@@ -360,10 +360,9 @@ export async function upgradeStateDirectory(params: {
             ? [{ path: includeTarget, engine: "file" as const }]
             : []),
         ];
-        const completeRestore = await publishStateUpgradeRestore(restore, {
-          targets: restoreTargets,
-          config,
-        });
+        const publishRestore = () =>
+          publishStateUpgradeRestore(restore, { targets: restoreTargets(), config });
+        const completeRestore = await publishRestore();
         const migrationResult = await runWithDoctorMigrationBackup(
           captureFreshDoctorMigrationTables,
           async (): Promise<StateUpgradeResult> => {
@@ -566,10 +565,11 @@ export async function upgradeStateDirectory(params: {
                   dataMigrations.some((owner) => owner.pending === "work"))
               ) {
                 migrationName = "startup convergence backup";
+                await publishRestore();
                 rollback = await captureStateUpgradeConvergenceRestore({
                   stateDir,
                   generation: buildId ?? VERSION,
-                  targets: restoreTargets,
+                  targets: restoreTargets(),
                   config,
                 });
               }
