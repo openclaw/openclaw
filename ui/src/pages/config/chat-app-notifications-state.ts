@@ -20,7 +20,7 @@ export const CHAT_APP_CATEGORIES = [
   "agentFinished",
   "scheduledTaskFailed",
 ] as const;
-export type ChatAppCategory = (typeof CHAT_APP_CATEGORIES)[number];
+type ChatAppCategory = (typeof CHAT_APP_CATEGORIES)[number];
 
 export type ChatAppAccount = {
   channelId: string;
