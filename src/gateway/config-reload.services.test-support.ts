@@ -1,6 +1,7 @@
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/config.js";
+import { hashRuntimeConfigValue } from "../config/runtime-snapshot.js";
 import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
@@ -287,7 +288,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         expect(harness.onRestart).not.toHaveBeenCalled();
       });
 
-      it("reports a saved replacement as deferred and retries only after work and cleanup settle", async () => {
+      it("applies a later Talk edit while plugin work and cleanup keep the replacement deferred", async () => {
         const initialConfig: OpenClawConfig = {
           ...codexConfig("read-only"),
           agents: { entries: { main: {} } },
@@ -353,6 +354,29 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             harness.onConfigRevisionApplied,
           );
 
+          const pending = config;
+          const talk = { transcription: { provider: "parakeet-local" } };
+          config = { ...pending, talk };
+          configHash = "pending-plugin-and-talk-config";
+          await flushWatcherChange(harness);
+          const talkWrite = createRuntimeConfigWriteApplication();
+          talkWrite.recordConfigChange(pending, config);
+          harness.emitWrite(
+            attachRuntimeConfigWriteApplication(
+              { ...makeWrite(config, configHash), runtimeRefresh: { includeAuthStoreRefs: false } },
+              talkWrite,
+            ),
+          );
+          await flushReload(harness.reloader);
+          await expect(talkWrite.result).resolves.toBe("applied");
+          const partial = { ...initialConfig, talk };
+          expect(harness.onNoopConfigCommit.mock.lastCall?.[1]).toEqual(partial);
+          expect(harness.onConfigRevisionApplied.mock.lastCall?.[0]).toBe(
+            hashRuntimeConfigValue(partial),
+          );
+          expect(harness.onConfigAccepted).not.toHaveBeenCalled();
+          expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+
           // The pre-stop drain also joins cleanup calls, so the retry waits for them too.
           cleanupCall = instance.runCleanup(() => cleanup.promise);
           releaseWork();
@@ -363,7 +387,13 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           await cleanupCall;
           await flushReload(harness.reloader);
           expectApplied(harness, 3, config);
+          expect(harness.onConfigRevisionApplied.mock.lastCall?.[0]).toBe(
+            hashRuntimeConfigValue(config),
+          );
           expect(harness.onHotReload.mock.lastCall?.[0].reloadPlugins).toBe(true);
+          expect(harness.onHotReload.mock.lastCall?.[0].changedPaths).not.toContain(
+            "talk.transcription",
+          );
           expect(harness.log.error).not.toHaveBeenCalled();
           expect(harness.log.info).toHaveBeenCalledWith(
             expect.stringContaining("config reload deferred:"),

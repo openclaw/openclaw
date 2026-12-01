@@ -431,9 +431,6 @@ importers:
       semver:
         specifier: 7.8.5
         version: 7.8.5
-      tar:
-        specifier: 7.5.22
-        version: 7.5.22
       tslog:
         specifier: 5.4.0
         version: 5.4.0
@@ -612,6 +609,9 @@ importers:
       stylelint-config-recommended:
         specifier: 18.0.0
         version: 18.0.0(stylelint@17.16.0(supports-color@10.2.2)(typescript@7.1.0-dev.20261028.1))
+      tar:
+        specifier: 7.5.22
+        version: 7.5.22
       tinyglobby:
         specifier: 0.2.17
         version: 0.2.17(patch_hash=80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7)
@@ -1378,12 +1378,6 @@ importers:
         version: link:../../packages/plugin-sdk
 
   extensions/fish-audio-speech:
-    devDependencies:
-      '@openclaw/plugin-sdk':
-        specifier: workspace:*
-        version: link:../../packages/plugin-sdk
-
-  extensions/gbrain:
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -3263,8 +3257,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/session-url-contract
       '@openclaw/uirouter':
-        specifier: 0.1.2
-        version: 0.1.2
+        specifier: 0.1.3
+        version: 0.1.3
       '@openclaw/workboard-contract':
         specifier: workspace:*
         version: link:../packages/workboard-contract
@@ -5467,8 +5461,8 @@ packages:
     peerDependencies:
       undici: '>=8.5.0 <9'
 
-  '@openclaw/uirouter@0.1.2':
-    resolution: {integrity: sha512-m2FOEvUfXXIrHa5VFJBV/1CtQt1NkvE9duGvURvExUCizryRGqSLlZdYvV+cXQqV4No4UPWhz2F5H+iNFNSljg==}
+  '@openclaw/uirouter@0.1.3':
+    resolution: {integrity: sha512-mtn3bIR/SK4xWJQ4KkFw0tq0ZEb5AWOJ0bTNpfDJxM2edEowUbdfLFDOptGoUsrw1mgcSPvcYMtBRESfEDYZPQ==}
     engines: {node: ^22.18.0 || >=24.11.0}
 
   '@opentelemetry/api-logs@0.220.0':
@@ -13598,7 +13592,7 @@ snapshots:
     dependencies:
       undici: 8.12.4
 
-  '@openclaw/uirouter@0.1.2': {}
+  '@openclaw/uirouter@0.1.3': {}
 
   '@opentelemetry/api-logs@0.220.0':
     dependencies:
@@ -16060,8 +16054,7 @@ snapshots:
 
   escape-html@1.0.3: {}
 
-  escape-string-regexp@4.0.0:
-    optional: true
+  escape-string-regexp@4.0.0: {}
 
   escape-string-regexp@5.0.0: {}
 

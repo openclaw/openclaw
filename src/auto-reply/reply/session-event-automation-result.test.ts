@@ -724,7 +724,7 @@ it.for([
           } else if (reason === "user") {
             owner.abortByUser();
           } else if (reason === "auth-revoked") {
-            owner.abort(createChatAbortSignalReason("auth-revoked"));
+            owner.abort(createChatAbortSignalReason("auth-revoked", "rpc"));
           } else {
             owner.abort(
               reason === "timeout"

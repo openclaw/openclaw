@@ -24,10 +24,6 @@ import {
   safeRealpath,
   type PluginPeerLinkLogger,
 } from "./plugin-peer-link-target.js";
-import {
-  loadPluginCohortProtectedArtifacts,
-  type PluginCohortProtectedArtifacts,
-} from "./update-cohort-protected-artifacts.js";
 
 type RelinkManagedNpmRootResult = {
   repaired: number;
@@ -282,16 +278,6 @@ export async function reconcileRegisteredOpenClawHostLinks(
     beforePersistentEffect?: () => void | Promise<void>;
   },
 ): Promise<RegisteredOpenClawHostLinkResult> {
-  return await reconcileRegisteredHostLinks(
-    params,
-    params.mode === "repair" ? await loadPluginCohortProtectedArtifacts(params) : undefined,
-  );
-}
-
-async function reconcileRegisteredHostLinks(
-  params: Parameters<typeof reconcileRegisteredOpenClawHostLinks>[0],
-  protectedArtifacts: PluginCohortProtectedArtifacts | undefined,
-): Promise<RegisteredOpenClawHostLinkResult> {
   const extensionsRoot = path.resolve(params.extensionsDir);
   const extensionsRootRealPath = await safeRealpath(extensionsRoot);
   const gitEnv = params.stateDir
@@ -318,7 +304,7 @@ async function reconcileRegisteredHostLinks(
       if (issue) {
         issues.push(issue);
       }
-      if (params.mode !== "repair" || protectedArtifacts?.includesPackageDir(checkout)) {
+      if (params.mode !== "repair") {
         continue;
       }
       const host = resolveOpenClawHostRoot();
@@ -338,11 +324,15 @@ async function reconcileRegisteredHostLinks(
       repaired += Number(result === "linked");
       continue;
     }
-    if (
-      !extensionsRootRealPath ||
-      (record.source !== "npm" && record.source !== "clawhub" && record.source !== "archive") ||
-      !record.installPath?.trim()
-    ) {
+    if (record.source !== "npm" && record.source !== "clawhub" && record.source !== "archive") {
+      continue;
+    }
+    if (!record.installPath?.trim()) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: install path missing.`);
+      continue;
+    }
+    if (!extensionsRootRealPath) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: extensions root missing.`);
       continue;
     }
 
@@ -352,9 +342,9 @@ async function reconcileRegisteredHostLinks(
       packageDir = path.resolve(resolveUserPath(record.installPath, params.env));
       expectedPackageDir = path.resolve(resolvePluginInstallDir(pluginId, extensionsRoot));
     } catch {
-      continue;
-    }
-    if (packageDir !== expectedPackageDir) {
+      params.logger?.warn?.(
+        `Skipped registered plugin ${pluginId}: invalid install path or plugin ID.`,
+      );
       continue;
     }
 
@@ -364,11 +354,16 @@ async function reconcileRegisteredHostLinks(
       path.relative(extensionsRoot, expectedPackageDir),
     );
     // Ledger paths cannot alias an outside directory or another developer-owned plugin in this root.
-    if (
-      !packageRealPath ||
-      !isPathInside(extensionsRootRealPath, packageRealPath) ||
-      packageRealPath !== expectedPackageRealPath
-    ) {
+    if (!packageRealPath) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: install path missing.`);
+      continue;
+    }
+    if (!isPathInside(extensionsRootRealPath, packageRealPath)) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: outside the extensions root.`);
+      continue;
+    }
+    if (packageRealPath !== expectedPackageRealPath) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: resolves to another plugin.`);
       continue;
     }
 
@@ -387,9 +382,6 @@ async function reconcileRegisteredHostLinks(
       issues.push(issue);
     }
     if (params.mode !== "repair") {
-      continue;
-    }
-    if (record.source === "npm" && protectedArtifacts?.includesPackageDir(packageDir)) {
       continue;
     }
 
@@ -422,20 +414,16 @@ export async function repairInstalledOpenClawHostLinks(
     beforePersistentEffect?: () => void | Promise<void>;
   },
 ): Promise<{ managedRepaired: number; registeredRepaired: number }> {
-  const protectedArtifacts = await loadPluginCohortProtectedArtifacts(params);
   const onPackageReadError = params.onPackageReadError;
   const results = await Promise.allSettled(
     params.managedNpmRoots.map((npmRoot) =>
-      relinkManagedNpmRoot(
-        {
-          ...params,
-          npmRoot,
-          onPackageReadError: onPackageReadError
-            ? (error, packageDir) => onPackageReadError(error, packageDir, "managed npm")
-            : undefined,
-        },
-        protectedArtifacts,
-      ),
+      relinkManagedNpmRoot({
+        ...params,
+        npmRoot,
+        onPackageReadError: onPackageReadError
+          ? (error, packageDir) => onPackageReadError(error, packageDir, "managed npm")
+          : undefined,
+      }),
     ),
   );
   let managedRepaired = 0;
@@ -445,16 +433,13 @@ export async function repairInstalledOpenClawHostLinks(
     }
     managedRepaired += result.value.repaired;
   }
-  const registered = await reconcileRegisteredHostLinks(
-    {
-      ...params,
-      mode: "repair",
-      onPackageReadError: onPackageReadError
-        ? (error, packageDir) => onPackageReadError(error, packageDir, "registered")
-        : undefined,
-    },
-    protectedArtifacts,
-  );
+  const registered = await reconcileRegisteredOpenClawHostLinks({
+    ...params,
+    mode: "repair",
+    onPackageReadError: onPackageReadError
+      ? (error, packageDir) => onPackageReadError(error, packageDir, "registered")
+      : undefined,
+  });
   return { managedRepaired, registeredRepaired: registered.repaired };
 }
 
@@ -467,16 +452,12 @@ export async function relinkOpenClawPeerDependenciesInManagedNpmRoot(
     beforePersistentEffect?: () => void | Promise<void>;
   },
 ): Promise<RelinkManagedNpmRootResult> {
-  return await relinkManagedNpmRoot(params, await loadPluginCohortProtectedArtifacts(params));
+  return await relinkManagedNpmRoot(params);
 }
 
 async function relinkManagedNpmRoot(
   params: Parameters<typeof relinkOpenClawPeerDependenciesInManagedNpmRoot>[0],
-  protectedArtifacts: PluginCohortProtectedArtifacts,
 ): Promise<RelinkManagedNpmRootResult> {
-  if (protectedArtifacts.includesNpmRoot(params.npmRoot)) {
-    return { repaired: 0 };
-  }
   let repaired = 0;
   for (const packageDir of await listManagedNpmRootPackageDirs(params.npmRoot)) {
     const openClawLinkDependencies = await readPackageOpenClawLinkDependencies(

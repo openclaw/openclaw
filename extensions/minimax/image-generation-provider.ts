@@ -162,6 +162,7 @@ export function buildMinimaxImageGenerationProvider(
         url: `${resolvedBaseUrl}${path}`,
         headers,
         body,
+        signal: req.signal,
         timeoutMs: req.timeoutMs ?? (isH3 ? H3_TIMEOUT_MS : undefined),
         fetchFn: fetch,
         allowPrivateNetwork,

@@ -17,10 +17,12 @@ describe.skipIf(process.platform === "win32")("CI Git capability setup", () => {
   function fixture(options: { capable?: boolean; codename?: string } = {}) {
     const root = tempDirs.make("openclaw-git-capability-");
     const bin = path.join(root, "bin");
+    const actionPath = path.join(root, path.dirname(helper));
     const githubPath = path.join(root, "github-path");
     const log = path.join(root, "commands");
     const archive = "test Git package";
     mkdirSync(bin);
+    mkdirSync(actionPath, { recursive: true });
     writeFileSync(githubPath, "");
     writeFileSync(log, "");
     writeFileSync(
@@ -43,9 +45,17 @@ echo git version 2.43.0`,
     shell(
       "curl",
       `
-while [[ "$1" != --output ]]; do shift; done
+max_time=0
+while [[ "$1" != --output ]]; do
+  if [[ "$1" == --max-time ]]; then max_time="$2"; fi
+  shift
+done
 printf '%s\\n' "$3" >> "$FIXTURE_LOG"
 if [[ "$FIXTURE_PRIMARY_DOWN" == true && "$3" == https://deb.debian.org/* ]]; then exit 22; fi
+if (( FIXTURE_TRANSFER_SECONDS > max_time )); then
+  printf 'partial package' > "$2"
+  exit 28
+fi
 printf '%s' "${archive}$FIXTURE_CORRUPTION" > "$2"`,
     );
     shell(
@@ -64,14 +74,18 @@ cat "$GIT_EXEC_PATH/version"`,
     );
     shell("sha256sum", `exec /usr/bin/shasum -a 256 "$@"`);
     for (const command of ["env", "bash", "mktemp", "mkdir", "cp", "cat", "rm", "chmod"]) {
-      symlinkSync(
-        command === "bash" ? "/bin/bash" : `/usr/bin/${command}`,
-        path.join(bin, command),
-      );
+      const executable =
+        command === "bash"
+          ? "/bin/bash"
+          : spawnSync("/bin/sh", ["-c", 'command -v "$1"', "fixture-command", command], {
+              encoding: "utf8",
+            }).stdout.trim();
+      expect(executable, `fixture command ${command}`).not.toBe("");
+      symlinkSync(executable, path.join(bin, command));
     }
     // Use real checksum validation with synthetic bytes, and never touch the runner /etc.
     writeFileSync(
-      path.join(root, "ensure-git.sh"),
+      path.join(root, helper),
       readFileSync(helper, "utf8")
         .replaceAll("/etc/", `${root}/`)
         .replace(
@@ -79,13 +93,14 @@ cat "$GIT_EXEC_PATH/version"`,
           `checksum=${createHash("sha256").update(archive).digest("hex")}`,
         ),
     );
-    const run = (extra: Record<string, string> = {}) =>
-      spawnSync("/bin/bash", ["-c", step.run], {
+    const run = (extra: Record<string, string> = {}, script = step.run) =>
+      spawnSync("/bin/bash", ["-c", script], {
+        cwd: root,
         encoding: "utf8",
         timeout: 5_000,
         env: {
           PATH: bin,
-          GITHUB_ACTION_PATH: root,
+          GITHUB_ACTION_PATH: actionPath,
           RUNNER_ARCH: "X64",
           RUNNER_TEMP: root,
           GITHUB_PATH: githubPath,
@@ -93,6 +108,7 @@ cat "$GIT_EXEC_PATH/version"`,
           FIXTURE_REPLACEMENT: path.join(bin, "replacement-git"),
           FIXTURE_PRIMARY_DOWN: "false",
           FIXTURE_CORRUPTION: "",
+          FIXTURE_TRANSFER_SECONDS: "0",
           ...extra,
         },
       });
@@ -125,6 +141,19 @@ cat "$GIT_EXEC_PATH/version"`,
     expect(next.stdout).toBe("git version 2.47.3\n");
   });
 
+  it("provides capable Git to subsequent Crabbox hydration steps", () => {
+    const workflow = parse(readFileSync(".github/workflows/crabbox-hydrate.yml", "utf8"));
+    const hydrateStep = workflow.jobs.hydrate.steps.find(
+      (candidate: { name?: string }) => candidate.name === "Prepare Git capabilities",
+    );
+    const setup = fixture();
+    const result = setup.run({}, hydrateStep?.run ?? "");
+    expect(result.status, result.stderr).toBe(0);
+    const next = setup.runNextStep();
+    expect(next.status, next.stderr).toBe(0);
+    expect(next.stdout).toBe("git version 2.47.3\n");
+  });
+
   it("recovers from a missing primary package using the pinned snapshot", () => {
     const setup = fixture();
     const result = setup.run({ FIXTURE_PRIMARY_DOWN: "true" });
@@ -132,6 +161,20 @@ cat "$GIT_EXEC_PATH/version"`,
     expect(setup.commands()).toContain("https://snapshot.debian.org/");
     expect(setup.runNextStep().status).toBe(0);
   });
+
+  it.each([false, true])(
+    "allows a progressing package download, primary unavailable=%s",
+    (down) => {
+      const setup = fixture();
+      const result = setup.run({
+        FIXTURE_PRIMARY_DOWN: String(down),
+        FIXTURE_TRANSFER_SECONDS: "45",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(setup.runNextStep().status).toBe(0);
+      expect(setup.commands().includes("https://snapshot.debian.org/")).toBe(down);
+    },
+  );
 
   it("rejects corrupt package bytes before extracting or changing PATH", () => {
     const setup = fixture();

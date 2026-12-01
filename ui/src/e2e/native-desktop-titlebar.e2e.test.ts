@@ -6,6 +6,7 @@ import {
   installMockGateway,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
+import { openChatDetails } from "./chat-details.test-support.ts";
 import {
   dockChatSidePanel,
   focusChatSidePanel,
@@ -504,6 +505,38 @@ async function alignsNativeHeaders(
 }
 
 suite.define(() => {
+  it("keeps double-clicks on Task progress out of the native titlebar", () =>
+    suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      await installNativeWebChrome(page);
+      const sessionKey = "agent:main:main";
+      const step = "Verify the progress card";
+      await installMockGateway(page, {
+        sessionKey,
+        featureMethods: ["chat.metadata", "chat.startup", "progressCard.get"],
+        methodResponses: {
+          "progressCard.get": {
+            card: {
+              sessionKey,
+              revision: 1,
+              updatedAt: Date.now(),
+              steps: [{ step, status: "in_progress" }],
+            },
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const dragRequests = await page.evaluateHandle(() => {
+        const calls: unknown[] = [];
+        const openclawWindowDrag = { postMessage: (message: unknown) => calls.push(message) };
+        Object.assign(window, { webkit: { messageHandlers: { openclawWindowDrag } } });
+        return calls;
+      });
+      const details = await openChatDetails(page);
+      const toggle = page.locator(".chat-details-toggle:visible");
+      await toggle.dblclick();
+      await details.getByRole("listitem").getByText(step, { exact: true }).dblclick();
+      expect(await dragRequests.jsonValue()).toEqual([]);
+    }));
   it.each(["linux", "windows", "macos"] as const)(
     "keeps the native %s frame when a dashboard does not advertise shared chrome",
     (platform) =>

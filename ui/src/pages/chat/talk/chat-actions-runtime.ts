@@ -210,6 +210,8 @@ export async function startChatRealtimeSession(
     client,
     sessionKey,
     {
+      // Not gated on the current session: End Talk detaches the run, which keeps going in chat.
+      onConsultRun: (run) => state.adoptTalkConsultRun?.(run),
       onStatus: (status, detail) => {
         const snapshot = state.realtimeTalk.snapshot;
         if (snapshot.realtimeTalkSession !== session) {

@@ -634,12 +634,8 @@ it("keeps a pending dictation send bound to the action that started it", async (
   expect(laterSend).not.toHaveBeenCalled();
 });
 
-it("preserves keyboard input-history traversal with hydrated member evidence", () => {
-  const { state, view } = mountOwnedComposer({ draft: "Unsent draft" });
-  state.chatLocalInputHistoryBySession[state.sessionKey] = [
-    { text: "Recent input", ts: 2 },
-    { text: "Older input", ts: 1 },
-  ];
+it("recalls each multiline prompt once per round and restores the unsent draft", () => {
+  const { input, state, view } = mountOwnedComposer();
   view.update({
     mentionDirectory: {
       client: state.client!,
@@ -649,19 +645,53 @@ it("preserves keyboard input-history traversal with hydrated member evidence", (
     },
     onHistoryKeydown: state.handleChatInputHistoryKey,
   });
-  const press = (key: string) => {
+  const press = (key: "ArrowUp" | "ArrowDown") => {
     const textarea = view.textarea();
     const caret = key === "ArrowUp" ? 0 : textarea.value.length;
     textarea.setSelectionRange(caret, caret);
     textarea.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     flush();
+    return textarea.value;
   };
-  press("ArrowUp");
-  expect(state.chatMessage).toBe("Recent input");
-  press("ArrowUp");
-  expect(state.chatMessage).toBe("Older input");
-  press("ArrowDown");
-  expect(state.chatMessage).toBe("Recent input");
-  press("ArrowDown");
-  expect(state.chatMessage).toBe("Unsent draft");
+
+  const seed = 0x208226;
+  let sample = seed;
+  const next = (bound: number) => {
+    sample = (Math.imul(sample, 1664525) + 1013904223) >>> 0;
+    return (sample >>> 16) % bound;
+  };
+  for (let round = 0; round < 12; round++) {
+    const lines = Array.from({ length: 2 + next(4) }, (_, index) => [
+      `Prompt ${index}: café ${next(1000)}`,
+      ...Array.from({ length: 1 + next(3) }, () => `  note ${next(1000)}`),
+    ]);
+    const expected = lines.map((prompt) => prompt.join("\n"));
+    state.chatMessages = lines
+      .map((prompt, index) => ({
+        role: "user",
+        content:
+          prompt[0] +
+          prompt
+            .slice(1)
+            .map((line, offset) => {
+              const crlf = (index === 0 && offset === 0) || next(2) === 1;
+              return (crlf ? "\r\n" : "\n") + line;
+            })
+            .join(""),
+        timestamp: 100 - 2 * index,
+      }))
+      .toReversed();
+    // The newest prompt is represented twice, with different newline encodings.
+    state.chatLocalInputHistoryBySession[state.sessionKey] = [
+      { text: expected[0]!, ts: next(2) === 0 ? 99 : 101 },
+    ];
+    const draft = `Keep this draft ${round}\n\n  next step ${next(1000)}  \n`;
+    input(draft);
+    const up = expected.map(() => press("ArrowUp"));
+    const down = expected.map(() => press("ArrowDown"));
+    expect({ up, down }, `seed ${seed}, round ${round}`).toEqual({
+      up: expected,
+      down: [...expected.slice(0, -1).toReversed(), draft],
+    });
+  }
 });

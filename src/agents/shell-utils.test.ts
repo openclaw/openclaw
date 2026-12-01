@@ -12,6 +12,7 @@ import {
   getBashShellConfig,
   getBashShellEnv,
   getShellConfig,
+  resolveRuntimeShell,
   sanitizeBinaryOutput,
 } from "./shell-utils.js";
 
@@ -315,6 +316,27 @@ it.runIf(!isWin)(
     process.env.BASH_VERSION = "5.2.0";
 
     expect(detectRuntimeShell()).toBe("bash");
+  },
+);
+
+it.runIf(!isWin).each([undefined, "/usr/bin/false"])(
+  "reports the exec fallback when SHELL=%s supplies no runtime hint",
+  async (shell) => {
+    for (const key of runtimeHints) {
+      delete process.env[key];
+    }
+    if (shell === undefined) {
+      delete process.env.SHELL;
+    } else {
+      process.env.SHELL = shell;
+    }
+    process.env.PATH = createTempCommandDir("sh");
+
+    expect(detectRuntimeShell()).toBeUndefined();
+    expect(await resolveRuntimeShell()).toBe("sh");
+    expect(await resolveRuntimeShell({ sandboxed: true })).toBeUndefined();
+    expect(await resolveRuntimeShell({ execHost: "node" })).toBeUndefined();
+    expect(await resolveRuntimeShell({ execHost: "sandbox" })).toBeUndefined();
   },
 );
 

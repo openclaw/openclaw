@@ -48,8 +48,13 @@ async function collectEvents(events: unknown[], model = bedrockModel(), context 
   return collectStream(streamSimpleBedrock(model, context));
 }
 const adaptiveFields = (effort: string) => ({
-  thinking: { type: "adaptive", display: "summarized" },
+  thinking: {
+    type: "adaptive",
+    display: "summarized",
+    block_binding: { prefix_mismatch_behavior: "drop_block" },
+  },
   output_config: { effort },
+  anthropic_beta: ["thinking-binding-controls-2026-08-01"],
 });
 
 const claudeModel = (id: string, overrides: Parameters<typeof bedrockModel>[0] = {}) =>
@@ -283,6 +288,25 @@ describe("Bedrock thinking request composition", () => {
       );
     },
   );
+
+  it.each([
+    [
+      "GovCloud adaptive",
+      claudeModel("us-gov.anthropic.claude-sonnet-5-5"),
+      { thinking: { type: "adaptive" }, output_config: { effort: "high" } },
+    ],
+    [
+      "budget",
+      claudeModel("anthropic.claude-haiku-4-5-v1:0"),
+      {
+        thinking: { type: "enabled", budget_tokens: 16384, display: "summarized" },
+        anthropic_beta: ["interleaved-thinking-2025-05-14"],
+      },
+    ],
+  ] as const)("sends %s thinking without binding controls", async (_name, model, fields) => {
+    const input = await capturePayload(model, context, { reasoning: "high" });
+    expect(input.additionalModelRequestFields).toEqual(fields);
+  });
 });
 
 describe("Bedrock Fable contract", () => {
@@ -669,7 +693,7 @@ it.each([
   },
 );
 
-it("lifts tool images into user content for OpenAI while preserving result associations", async () => {
+it("lifts non-Claude tool images into user content, keeping result associations", async () => {
   const image = { type: "image" as const, mimeType: "image/png", data: png };
   const context = {
     messages: [
@@ -681,7 +705,7 @@ it("lifts tool images into user content for OpenAI while preserving result assoc
   };
   const before = structuredClone(context);
   const input = await capturePayload(
-    bedrockModel({ id: "us.openai.gpt-5.6-sol", input: ["text", "image"] }),
+    bedrockModel({ id: opaqueProfile, input: ["text", "image"] }),
     context,
   );
   const expectedImage = {
@@ -704,12 +728,14 @@ it("lifts tool images into user content for OpenAI while preserving result assoc
   ]);
   expect(context).toEqual(before);
 
-  const unaffected = await capturePayload(bedrockModel({ input: ["text", "image"] }), context);
+  const claude = claudeModel("global.anthropic.claude-sonnet-5", { input: ["text", "image"] });
+  const unaffected = await capturePayload(claude, context);
   expect(unaffected.messages).toEqual([
     wireUser(
       wireToolResult("call_first", [{ text: "first result" }, expectedImage, expectedImage]),
       wireToolResult("call_second", [expectedImage], "error"),
       wireToolResult("call_text", [{ text: "plain result" }]),
+      checkpoint,
     ),
   ]);
 });
