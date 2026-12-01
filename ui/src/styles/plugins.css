@@ -2189,6 +2189,12 @@
   background: color-mix(in srgb, var(--text) 13%, transparent);
 }
 
+.plugin-catalog-detail__toggle-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .plugin-catalog-detail__enabled {
   display: inline-flex;
   align-items: center;
