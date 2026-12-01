@@ -172,6 +172,9 @@ extension GatewayProcessManager {
         expectedService: ManagedNodeGatewayMigration.ServiceCustody,
         preservedRuntime: BundledRuntime? = nil) async throws -> BundledRuntimeUpdateResult
     {
+        if self.gatewayHosting == .service, !OpenClawPaths.current.usesServicePaths(for: .current) {
+            throw GatewayHostingError(message: GatewayHosting.servicePathsRequired)
+        }
         let change = HostingChange(manager: self, service: expectedService)
         change.runtime = preservedRuntime ?? runtime
         let environment = try self.appHostedEnvironment(

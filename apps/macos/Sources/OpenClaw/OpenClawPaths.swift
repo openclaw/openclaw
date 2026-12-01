@@ -35,10 +35,11 @@ struct OpenClawPaths {
     }
 
     func usesServicePaths(for profile: AppProfile) -> Bool {
-        let directory = profile.stateDirectoryURL()
-        return self.stateDirectory.resolvingSymlinksInPath().standardizedFileURL
-            == directory.resolvingSymlinksInPath().standardizedFileURL &&
-            self.config.resolvingSymlinksInPath().standardizedFileURL
-            == directory.appendingPathComponent("openclaw.json").resolvingSymlinksInPath().standardizedFileURL
+        let directory = profile.stateDirectoryURL(homeDirectory: LaunchAgentPlist.homeDirectoryURL)
+            .resolvingSymlinksInPath().standardizedFileURL
+        // Relative config includes follow the selected file's parent, even when the file is a symlink.
+        return self.stateDirectory.resolvingSymlinksInPath().standardizedFileURL.path == directory.path &&
+            self.config.lastPathComponent == "openclaw.json" &&
+            self.config.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path == directory.path
     }
 }

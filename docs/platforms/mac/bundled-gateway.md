@@ -392,8 +392,9 @@ cloud-synced folders; sync latency and file locks can affect sessions,
 credentials, and Gateway state.
 
 For app hosting, set `OPENCLAW_CONFIG_PATH` when launching the app to use a
-separate config file. The child Gateway reads that file and uses credentials
-from the selected config or app environment. For background hosting, select
+separate config file. Changing only the config keeps the same state directory,
+including its `.env` credentials. Use a separate state directory or named
+profile when you also need separate credentials. For background hosting, select
 PostgreSQL in the profile's standard `openclaw.json`. A named profile can keep
 its PostgreSQL Gateway separate from another profile's SQLite Gateway.
 
