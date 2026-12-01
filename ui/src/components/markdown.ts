@@ -1,5 +1,6 @@
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
+import { ensureCustomElementDefined } from "../app/lazy-custom-element.ts";
 import { i18n, t } from "../i18n/index.ts";
 import { truncateText } from "../lib/format.ts";
 import { markdownContentHtml, type MarkdownContent } from "../lib/markdown-content.ts";
@@ -137,7 +138,10 @@ function decorateMarkdownAnchor(node: Element): void {
         const art = node.ownerDocument.createElement("openclaw-template-artwork");
         art.dataset.templatePackage = node.dataset.templatePackage;
         node.prepend(art);
-        void import("./template-reference-artwork.tsx").catch(() => undefined);
+        void ensureCustomElementDefined(
+          art.localName,
+          () => import("./template-reference-artwork.tsx"),
+        ).catch(() => undefined);
       }
       return;
     }
