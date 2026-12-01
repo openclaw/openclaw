@@ -332,24 +332,22 @@ export async function reconcileRegisteredOpenClawHostLinks(
       continue;
     }
 
+    let recordedDir: string;
     let packageDir: string;
-    let expectedPackageDir: string;
     try {
-      packageDir = path.resolve(resolveUserPath(record.installPath, params.env));
-      expectedPackageDir = path.resolve(resolvePluginInstallDir(pluginId, extensionsRoot));
+      recordedDir = path.resolve(resolveUserPath(record.installPath, params.env));
+      packageDir = path.resolve(resolvePluginInstallDir(pluginId, extensionsRoot));
     } catch {
       continue;
     }
-    if (packageDir !== expectedPackageDir) {
-      continue;
-    }
 
-    const packageRealPath = await safeRealpath(packageDir);
+    const packageRealPath = await safeRealpath(recordedDir);
     const expectedPackageRealPath = path.join(
       extensionsRootRealPath,
-      path.relative(extensionsRoot, expectedPackageDir),
+      path.relative(extensionsRoot, packageDir),
     );
     // Ledger paths cannot alias an outside directory or another developer-owned plugin in this root.
+    // Compare real paths: a record may spell this folder through a symlink, such as a renamed home.
     if (
       !packageRealPath ||
       !isPathInside(extensionsRootRealPath, packageRealPath) ||

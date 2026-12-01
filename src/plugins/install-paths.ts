@@ -257,10 +257,9 @@ export async function resolveRegisteredGitCheckout(
       gitDir,
       formatGitPluginSpec(record.gitUrl, record.gitRef),
     );
-    if (path.resolve(resolveUserPath(record.installPath, env)) !== expected) {
-      return null;
-    }
-    const [gitReal, checkout] = await Promise.all([fs.realpath(gitDir), fs.realpath(expected)]);
+    // Compare real paths: a record may spell the checkout through a symlink, such as a renamed home.
+    const recorded = path.resolve(resolveUserPath(record.installPath, env));
+    const [gitReal, checkout] = await Promise.all([fs.realpath(gitDir), fs.realpath(recorded)]);
     if (
       checkout !== path.join(gitReal, path.relative(gitDir, expected)) ||
       !(await fs.lstat(path.join(checkout, ".git"))).isDirectory()

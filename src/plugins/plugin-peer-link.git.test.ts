@@ -30,7 +30,15 @@ const layouts = [
   "local package copy",
   "other host link",
   "replaced during preparation",
+  "renamed home",
 ] as const;
+
+// The record keeps the old home name, which is now a symlink to the real home.
+function aliasPath(home: string, target: string) {
+  const oldHome = path.join(makeTempDir(), "old-home");
+  fs.symlinkSync(home, oldHome, "junction");
+  return path.join(oldHome, path.relative(home, target));
+}
 
 function gitPeerFixture(layout: (typeof layouts)[number] = "owned") {
   const home = fs.realpathSync(makeTempDir());
@@ -82,7 +90,7 @@ function gitPeerFixture(layout: (typeof layouts)[number] = "owned") {
           : { gitUrl, spec }),
         gitRef: gitCommit,
         gitCommit,
-        installPath: packageDir,
+        installPath: layout === "renamed home" ? aliasPath(home, packageDir) : packageDir,
       },
     },
     stateDir,
@@ -103,7 +111,8 @@ describe("registered Git plugin host links", () => {
     const shouldRepair =
       layout === "owned" ||
       layout === "shared prefix named profile" ||
-      layout === "legacy release slot";
+      layout === "legacy release slot" ||
+      layout === "renamed home";
     const result = await repairInstalledOpenClawHostLinks({
       ...options,
       beforePersistentEffect:

@@ -242,6 +242,32 @@ it.runIf(process.platform !== "win32").each([
   expect(fs.lstatSync(staleHostDir).isDirectory()).toBe(true);
 });
 
+it.runIf(process.platform !== "win32")(
+  "repairs a registered plugin whose record reaches its own folder through a symlink",
+  async () => {
+    const { stateDir, packageDir, staleHostDir } = makePlugin();
+    const sibling = makePlugin({ stateDir, pluginId: "local-project" });
+    const other = makePlugin({ stateDir, pluginId: "other" });
+    // A renamed home leaves records spelled through the old name, now a symlink.
+    const oldHome = path.join(tempDirs.make("openclaw-doctor-plugin-host-links-"), "old-home");
+    fs.symlinkSync(stateDir, oldHome, "dir");
+    await writeInstallRecords(stateDir, {
+      email: { source: "clawhub", installPath: path.join(oldHome, "extensions", "email") },
+      other: { source: "clawhub", installPath: path.join(oldHome, "extensions", "local-project") },
+    });
+
+    const issues = await detectPluginRegistryHealthIssues(doctorParams(stateDir, false));
+    await maybeRepairPluginRegistryState(doctorParams(stateDir, true));
+
+    expect(issues).toContainEqual(
+      expect.objectContaining({ kind: "registered-npm-openclaw-host-link", packageDir }),
+    );
+    expect(fs.realpathSync(staleHostDir)).toBe(fs.realpathSync(process.cwd()));
+    expect(fs.lstatSync(sibling.staleHostDir).isDirectory()).toBe(true);
+    expect(fs.lstatSync(other.staleHostDir).isDirectory()).toBe(true);
+  },
+);
+
 it("reports a malformed registered package and still repairs its valid sibling", async () => {
   const broken = makePlugin({ pluginId: "broken" });
   const { stateDir } = broken;
