@@ -32,6 +32,7 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/session-controller.storage.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
@@ -45,11 +46,14 @@ import {
   type EmbeddedAgentParams,
 } from "./agent-runner-execution.test-support.js";
 import { buildKnownAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
+import { createTurn } from "./followup-delivery.test-helpers.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
+import { createMockReplyOperation } from "./test-helpers.js";
 
 const { state, runTurn, runRawTurn, terminalEvents } = await setupExecutionSuite();
 
@@ -78,6 +82,36 @@ async function finalPayload(params: Parameters<typeof runTurn>[0] = {}) {
   assert(result.kind === "final");
   return result.payload;
 }
+
+it.each([
+  { reason: "billing", message: "Insufficient credits", visible: /billing|credit|balance/i },
+  { reason: "auth", message: "Invalid API key", visible: /sign in/i },
+  { reason: "context_overflow", message: "Context window exceeded", visible: /context overflow/i },
+] as const)("delivers a steered internal run's rejected $reason failure", async (failure) => {
+  const { replyOperation } = createMockReplyOperation();
+  state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+    // The person's message joins the automatic run, then the provider rejects it.
+    markReplyOperationUserReplyAccepted(replyOperation, "result-required");
+    throw new FailoverError(failure.message, { reason: failure.reason });
+  });
+  const followupRun = createFollowupRun({
+    inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
+    terminalReplyExpectation: "optional",
+    suppressNextUserMessagePersistence: true,
+  });
+  const execution = await runRawTurn(
+    createMinimalRunAgentTurnParams({ followupRun, replyOperation }),
+  );
+  assert(execution.outcome.kind === "rejected");
+  const decision = await resolveFollowupDeliveryDecision({
+    turn: createTurn({ runId: execution.runId, queued: followupRun, operation: replyOperation }),
+    execution,
+  });
+  expect(decision).toMatchObject({
+    kind: "deliver",
+    payloads: [{ text: expect.stringMatching(failure.visible), isError: true }],
+  });
+});
 
 it.each([
   { message: MISSING_REPLY_NOTICE_TEXT, expected: MISSING_REPLY_NOTICE_TEXT },

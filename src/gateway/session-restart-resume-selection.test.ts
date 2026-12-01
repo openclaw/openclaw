@@ -1,16 +1,11 @@
 import { expect, it } from "vitest";
-import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../cron/scheduled-occurrence.test-support.js";
-import {
-  claimAgentRunContext,
-  getAgentRunContext,
-  releaseAgentRunContext,
-} from "../infra/agent-run-registry.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { attachSessionControllerInputOperation } from "../sessions/session-controller.mailbox-claim.js";
 import {
   bindSessionControllerSource,
@@ -18,6 +13,7 @@ import {
   reserveSessionControllerSource,
 } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
+import { markReplyOperationUserReplyAccepted } from "../sessions/session-controller.storage.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { persistRunningSessionsForRestart } from "./session-restart-resume.js";
@@ -63,12 +59,7 @@ it("preserves accepted user work while an automation backend is detached between
     const backend = { kind: "embedded" as const, runId, cancel() {} };
     try {
       operation.attachBackend(backend);
-      const run = getAgentRunContext(runId);
-      expect(run).toBeDefined();
-      run!.acceptedUserReply = {
-        operationalRunInstance: createOperationalRunInstanceRef(runId),
-        expectation: "required",
-      };
+      markReplyOperationUserReplyAccepted(operation, "required");
       operation.detachBackend(backend);
       await persistRunningSessionsForRestart({ cfg: {} });
       expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toBeDefined();

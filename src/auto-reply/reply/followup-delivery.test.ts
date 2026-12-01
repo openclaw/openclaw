@@ -6,6 +6,7 @@ import type * as ProviderRuntime from "../../plugins/provider-runtime.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/session-controller.storage.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -94,6 +95,47 @@ describe("resolveFollowupDeliveryDecision", () => {
   };
   const progressTarget = { ...sourceReplyTarget, sourceReplyFinal: false };
   const finalTarget = { ...sourceReplyTarget, sourceReplyFinal: true };
+
+  it.each(
+    ["telegram", "webchat"].flatMap((channel) =>
+      ["", "NO_REPLY", "Here is the answer."].flatMap((text) =>
+        [
+          { sourceTool: "session_goal_continue", suppressNextUserMessagePersistence: true },
+          { sourceTool: "exec", suppressNextUserMessagePersistence: false },
+          { sourceTool: "restart_sentinel", suppressNextUserMessagePersistence: false },
+          { sourceTool: "cron_execution", suppressNextUserMessagePersistence: false },
+        ].map((source) => Object.assign(source, { channel, text })),
+      ),
+    ),
+  )(
+    "delivers a steered person's answer or missing-answer card on $channel ($sourceTool, $text)",
+    async ({ channel, text, sourceTool, suppressNextUserMessagePersistence }) => {
+      const turn = createTurn();
+      turn.queued.originatingChannel = turn.queued.run.messageProvider = channel;
+      turn.queued.run.inputProvenance = { kind: "internal_system", sourceTool };
+      turn.queued.run.suppressNextUserMessagePersistence = suppressNextUserMessagePersistence;
+      // WebChat automatic turns can already require a result before the person joins.
+      turn.queued.run.terminalReplyExpectation =
+        channel === "webchat" ? "result-required" : "optional";
+      // The person's message joined the operation while the automatic run was working.
+      markReplyOperationUserReplyAccepted(turn.operation, "result-required");
+      const execution = createSettledExecution(text);
+      const decision = await decide(
+        turn,
+        execution,
+        createAccounting(execution.outcome.result.payloads),
+      );
+      expect(decision).toMatchObject({
+        kind: "deliver",
+        payloads: [text && text !== "NO_REPLY" ? { text } : missingReply],
+      });
+      const onBlockReply = vi.fn(async () => {});
+      await deliverDecision({ turn, decision, defaults: createDefaults(onBlockReply) });
+      expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining(text && text !== "NO_REPLY" ? { text } : missingReply),
+      );
+    },
+  );
 
   it("quotes the source of a coalesced WhatsApp follow-up, but not a standalone one", async () => {
     const turn = createTurn();

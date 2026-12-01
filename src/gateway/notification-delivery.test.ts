@@ -1,10 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createMockReplyOperation } from "../auto-reply/reply/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  clearAgentRunContext,
-  getAgentRunContext,
-  registerAgentRunContext,
-} from "../infra/agent-run-registry.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
+import { markReplyOperationUserReplyAccepted } from "../sessions/session-controller.storage.js";
 import {
   canNotificationRecipientReceive,
   resolveNotificationPath,
@@ -26,6 +24,12 @@ import type { GatewayClient } from "./server-methods/types.js";
 const mocks = vi.hoisted(() => ({
   canReceive: vi.fn(),
   prepareFacts: vi.fn(),
+  operationByRunId: vi.fn(),
+}));
+
+vi.mock("../sessions/session-controller.queries.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../sessions/session-controller.queries.js")>()),
+  findSessionControllerOperationByRunId: mocks.operationByRunId,
 }));
 
 vi.mock("./session-sharing.js", async (importOriginal) => ({
@@ -199,10 +203,12 @@ describe("notification intents", () => {
       sessionKey: "agent:main:main",
       cronRunsByJobId: new Map([["cleanup", { nextCheckEnabled: false }]]),
     });
-    // The runner records accepted human input on the live run context.
-    getAgentRunContext("run-taken-over")!.acceptedUserReply = {
-      expectation: "required",
-    } as NonNullable<ReturnType<typeof getAgentRunContext>>["acceptedUserReply"];
+    // The reply operation records the person's input that took the run over.
+    const { replyOperation: takenOver } = createMockReplyOperation();
+    markReplyOperationUserReplyAccepted(takenOver, "required");
+    mocks.operationByRunId.mockImplementation((runId: string) =>
+      runId.endsWith("taken-over") ? takenOver : undefined,
+    );
     delivery.handleEvent(
       "chat",
       { state: "final", runId: "run-taken-over", sessionKey: "agent:main:main" },
@@ -212,9 +218,6 @@ describe("notification intents", () => {
     registerAgentRunContext("run-cron-taken-over", {
       sessionKey: "agent:main:cron:cleanup:run:r1",
     });
-    getAgentRunContext("run-cron-taken-over")!.acceptedUserReply = {
-      expectation: "required",
-    } as NonNullable<ReturnType<typeof getAgentRunContext>>["acceptedUserReply"];
     delivery.handleEvent(
       "chat",
       {

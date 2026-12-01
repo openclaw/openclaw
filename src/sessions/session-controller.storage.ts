@@ -1,3 +1,4 @@
+import type { ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { Deferred } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
@@ -27,6 +28,10 @@ const controllerState = resolveGlobalSingleton(Symbol.for("openclaw.sessionContr
   messageAdmissionsByAttachment: new WeakMap<object, Map<string, ReplyMessageInjectionAttempt>>(),
   afterClearByOperation: new WeakMap<ReplyOperation, ReplyOperationAfterClear>(),
   successorBarrierStartsByOperation: new WeakMap<ReplyOperation, Set<() => void>>(),
+  acceptedUserReplyByOperation: new WeakMap<
+    ReplyOperation,
+    Exclude<ReplyExpectation, "optional">
+  >(),
   successorBarrierGroupsByOperation: new WeakMap<
     ReplyOperation,
     Set<ReplyOperationSuccessorBarrierGroup>
@@ -52,6 +57,23 @@ export const messageAdmissionsByAttachment = controllerState.messageAdmissionsBy
 export const afterClearByOperation = controllerState.afterClearByOperation;
 export const successorBarrierStartsByOperation = controllerState.successorBarrierStartsByOperation;
 export const successorBarrierGroupsByOperation = controllerState.successorBarrierGroupsByOperation;
+
+/**
+ * Sticky fact: a person's non-optional input joined this operation after admission. Delivery
+ * and failure handling read it after the run that accepted the input has released its context.
+ */
+export function markReplyOperationUserReplyAccepted(
+  operation: ReplyOperation,
+  expectation: Exclude<ReplyExpectation, "optional">,
+) {
+  if (controllerState.acceptedUserReplyByOperation.get(operation) !== "result-required") {
+    controllerState.acceptedUserReplyByOperation.set(operation, expectation);
+  }
+}
+
+export function readReplyOperationAcceptedUserReply(operation: ReplyOperation | undefined) {
+  return operation ? controllerState.acceptedUserReplyByOperation.get(operation) : undefined;
+}
 
 // Mailbox-only producers allocate this state without loading operation lifecycle
 // runtime. Publish cleanup with the storage owner so a completed test file cannot

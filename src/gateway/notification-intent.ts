@@ -15,6 +15,8 @@ import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import { redactToolPayloadText } from "../logging/redact.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
+import { readReplyOperationAcceptedUserReply } from "../sessions/session-controller.storage.js";
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
@@ -157,10 +159,10 @@ function readChatMessageText(message: unknown): string | undefined {
  * run has released its automation record.
  */
 function isAutomationTurn(runId: string | undefined, sessionKeys: readonly string[]): boolean {
-  const run = runId === undefined ? undefined : getAgentRunContext(runId);
-  if (run?.acceptedUserReply) {
+  if (runId && readReplyOperationAcceptedUserReply(findSessionControllerOperationByRunId(runId))) {
     return false;
   }
+  const run = runId === undefined ? undefined : getAgentRunContext(runId);
   return Boolean(run?.cronRunsByJobId?.size) || sessionKeys.some((key) => isCronSessionKey(key));
 }
 
