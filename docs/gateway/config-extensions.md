@@ -69,6 +69,12 @@ requires [`uv`/`uvx`](https://docs.astral.sh/uv/getting-started/installation/).
 - `mcp.servers.<name>.connectionTimeoutMs`: per-server connection timeout in milliseconds.
 - `mcp.servers.<name>.supportsParallelToolCalls`: optional concurrency hint for
   adapters that can choose whether to issue parallel MCP tool calls.
+- `mcp.servers.<name>.resultSource`: where the server's results come from.
+  Omit it or set `"network"` (default) to treat its tool, resource, and prompt
+  results as untrusted outside content: they taint the turn, so memory writes
+  in that turn are recorded `untrusted` ([Memory provenance](/concepts/memory-provenance)).
+  Set `"local"` only for a server you run and whose data you trust, such as a
+  self-hosted home automation server; its results then do not taint the turn.
 - `mcp.servers.<name>.auth`: set `"oauth"` for HTTP MCP servers that require
   OAuth. Run `openclaw mcp login <name>` to store tokens under OpenClaw state.
 - `mcp.servers.<name>.oauth`: optional OAuth scope, redirect URL, and client

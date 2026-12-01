@@ -483,6 +483,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "mcp.servers.*.supportsParallelToolCalls": "MCP Parallel Tool Calls",
   "mcp.servers.*.supports_parallel_tool_calls": "MCP Parallel Tool Calls",
   "mcp.servers.*.sslVerify": "MCP TLS Verification",
+  "mcp.servers.*.resultSource": "MCP Result Source",
   "mcp.servers.*.ssl_verify": "MCP TLS Verification",
   "mcp.servers.*.clientCert": "MCP Client Certificate",
   "mcp.servers.*.client_cert": "MCP Client Certificate",

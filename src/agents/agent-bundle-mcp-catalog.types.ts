@@ -31,6 +31,8 @@ export type McpServerCatalog = {
   };
   requestTimeoutMs?: number;
   supportsParallelToolCalls?: boolean;
+  /** "local" when the operator declared this server's results trusted local content. */
+  resultSource?: "local";
   toolFilter?: McpServerToolFilterConfig;
   deniedToolNames?: string[];
   codexApprovalMode?: McpCodexToolApprovalMode;

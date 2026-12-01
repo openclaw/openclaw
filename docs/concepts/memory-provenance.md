@@ -284,7 +284,7 @@ of the latest tracked write. Tracked writes are the agent `write`, `edit`, and
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | Sender                                                         | From the start of a non-owner turn. In groups, OpenClaw checks who started the turn.                               |
 | `web_search`, `web_fetch`, `browser`, or `decision_evaluate`   | After a tool result, even in an owner turn.                                                                        |
-| [Bundle MCP tools](/plugins/bundles#mcp-for-embedded-openclaw) | After any tool result, including one from a local server.                                                          |
+| [Bundle MCP tools](/plugins/bundles#mcp-for-embedded-openclaw) | After any tool result, unless the server sets `mcp.servers.<name>.resultSource` to `"local"`.                      |
 | Tool Search                                                    | After a call to a network-marked tool, or when `tool_search` or `tool_describe` returns an external catalog entry. |
 | [Code Mode](/tools/code-mode)                                  | After OpenClaw receives a cell result marked as network-sourced.                                                   |
 | [Plugin tools](/plugins/tool-plugins#network-sourced-results)  | After a tool returns content marked as network-sourced.                                                            |

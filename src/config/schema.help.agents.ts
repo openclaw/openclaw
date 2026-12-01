@@ -250,6 +250,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Named MCP server definitions. OpenClaw stores them in its own config and runtime adapters decide which transports are supported at execution time.",
   "mcp.servers.*.codex":
     "OpenClaw projection metadata for Codex app-server threads only. It does not affect ACP sessions or generic Codex harness config. Omit this block to keep the server available to every Codex app-server agent with Codex's default MCP approval behavior.",
+  "mcp.servers.*.resultSource":
+    'Where this server\'s tool, resource and prompt results come from. Omit it or use "network" (default) to treat results as untrusted outside content: they taint the turn, so memory writes in that turn are recorded untrusted. Use "local" only for a server the operator runs and whose data the operator trusts, such as a self-hosted home automation server; its results then do not taint the turn.',
   "mcp.servers.*.toolFilter":
     "Per-server MCP tool selection. Use include to expose only selected MCP tool names, or exclude to hide selected MCP tool names. Entries accept exact names and simple '*' globs.",
   "mcp.servers.*.toolFilter.include":
