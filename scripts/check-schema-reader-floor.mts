@@ -77,7 +77,10 @@ async function importBaseAllowlists(
   directory: string,
 ): Promise<CompatibilityExports> {
   const files: readonly string[] = SCHEMA_READER_FLOOR_ALLOWLIST_FILES[family];
-  const copies = new Map(files.map((file) => [file, path.join(directory, file)]));
+  // `.mts` keeps the copies ES modules outside the repo's package.json scope.
+  const copies = new Map(
+    files.map((file) => [file, path.join(directory, file.replace(/\.ts$/u, ".mts"))]),
+  );
   const modules: Record<string, unknown>[] = [];
   for (const file of files) {
     const source = gitShow(base, file);
