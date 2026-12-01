@@ -12,12 +12,16 @@ struct OpenClawPaths {
     let stateDirectory: URL
     let config: URL
 
-    init(profile: AppProfile, environment: [String: String]) {
+    init(
+        profile: AppProfile,
+        environment: [String: String],
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser)
+    {
         // A profile switch must not carry the previous profile's paths into the child.
         let selected = profile == AppProfile(environment: environment) ? environment : [:]
         self.stateDirectory = selected["OPENCLAW_STATE_DIR"]?.nonEmpty.map {
             URL(fileURLWithPath: $0, isDirectory: true)
-        } ?? profile.stateDirectoryURL()
+        } ?? profile.stateDirectoryURL(homeDirectory: homeDirectory)
         self.config = selected["OPENCLAW_CONFIG_PATH"]?.nonEmpty.map { URL(fileURLWithPath: $0) }
             ?? self.stateDirectory.appendingPathComponent("openclaw.json")
     }
@@ -35,14 +39,17 @@ struct OpenClawPaths {
     }
 
     func usesServicePaths(for profile: AppProfile) -> Bool {
-        let directory = profile.stateDirectoryURL(homeDirectory: LaunchAgentPlist.homeDirectoryURL)
-            .resolvingSymlinksInPath().standardizedFileURL
-        // Relative config includes follow the selected file's parent, even when the file is a symlink.
-        return self.stateDirectory.resolvingSymlinksInPath().standardizedFileURL.path == directory.path &&
-            self.config.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path == directory
-            .path &&
-            self.config.resolvingSymlinksInPath().standardizedFileURL == directory
-            .appendingPathComponent("openclaw.json")
-            .resolvingSymlinksInPath().standardizedFileURL
+        self.matches(Self(profile: profile, environment: [:], homeDirectory: LaunchAgentPlist.homeDirectoryURL))
+    }
+
+    func matches(_ other: Self) -> Bool {
+        func resolvedPath(_ url: URL) -> String {
+            url.resolvingSymlinksInPath().standardizedFileURL.path
+        }
+        // Relative includes follow the selected file's parent, even when the file is a symlink.
+        return resolvedPath(self.stateDirectory) == resolvedPath(other.stateDirectory) &&
+            resolvedPath(self.config.deletingLastPathComponent()) ==
+            resolvedPath(other.config.deletingLastPathComponent()) &&
+            resolvedPath(self.config) == resolvedPath(other.config)
     }
 }

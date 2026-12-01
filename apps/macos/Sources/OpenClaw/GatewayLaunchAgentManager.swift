@@ -538,6 +538,18 @@ enum GatewayLaunchAgentManager {
         return await self.runDaemonCommand(["restart"])
     }
 
+    static func selectedLaunchAgentSnapshot() -> LaunchAgentPlistSnapshot? {
+        guard let snapshot = self.launchdConfigSnapshot() else { return nil }
+        let profile = AppProfile.current
+        var serviceEnv = snapshot.environment
+        if serviceEnv["OPENCLAW_PROFILE"]?
+            .nonEmpty == nil { serviceEnv["OPENCLAW_PROFILE"] = profile.name ?? "default" }
+        guard AppProfile(environment: serviceEnv) == profile else { return nil }
+        let servicePaths = OpenClawPaths(
+            profile: profile, environment: serviceEnv, homeDirectory: LaunchAgentPlist.homeDirectoryURL)
+        return OpenClawPaths.current.matches(servicePaths) ? snapshot : nil
+    }
+
     static func launchdConfigSnapshot() -> LaunchAgentPlistSnapshot? {
         let directory = self.generatedEnvironmentDirectoryURL
         let artifacts = self.generatedEnvironmentArtifacts(directory: directory, profile: .current)

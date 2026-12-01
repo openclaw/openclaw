@@ -127,11 +127,6 @@ actor GatewayEndpointStore {
         self.primaryAppLaunchAdmitted.withValue { $0 = true }
     }
 
-    private static func selectedLaunchAgentSnapshot() -> LaunchAgentPlistSnapshot? {
-        guard OpenClawPaths.current.usesServicePaths(for: .current) else { return nil }
-        return GatewayLaunchAgentManager.launchdConfigSnapshot()
-    }
-
     private static func resolveGatewayCredential(_ kind: Credential) -> String? {
         let root = OpenClawConfigFile.loadDict()
         return self.resolveGatewayCredential(
@@ -139,7 +134,7 @@ actor GatewayEndpointStore {
             isRemote: ConnectionModeResolver.resolve(root: root).mode == .remote,
             root: root,
             env: ProcessInfo.processInfo.environment,
-            launchdSnapshot: self.selectedLaunchAgentSnapshot())
+            launchdSnapshot: GatewayLaunchAgentManager.selectedLaunchAgentSnapshot())
     }
 
     static func resolveGatewayCredential(
@@ -970,7 +965,7 @@ extension GatewayEndpointStore {
             configMode: configMode,
             configIsCurrent: app.configIsCurrent)
         let isRemote = mode == .remote
-        let launchdSnapshot = mode == .local ? self.selectedLaunchAgentSnapshot() : nil
+        let launchdSnapshot = mode == .local ? GatewayLaunchAgentManager.selectedLaunchAgentSnapshot() : nil
         let bindMode = self.resolveGatewayBindMode(root: root, env: env)
         let customBindHost = self.resolveGatewayCustomBindHost(root: root)
         let tailscaleIP = bindMode == "tailnet"
@@ -1126,7 +1121,7 @@ extension GatewayEndpointStore {
             config: self.localConfig(
                 root: root,
                 env: ProcessInfo.processInfo.environment,
-                launchdSnapshot: self.selectedLaunchAgentSnapshot(),
+                launchdSnapshot: GatewayLaunchAgentManager.selectedLaunchAgentSnapshot(),
                 tailscaleIP: TailscaleNetwork.detectTailnetIPv4(),
                 port: port),
             deviceAuthGatewayID: GatewayDiscoveryPreferences.deviceAuthGatewayID(root: root, connectionMode: .local))

@@ -292,7 +292,8 @@ extension GatewayProcessManager {
         let paths = OpenClawPaths(profile: profile, environment: processEnvironment)
         var environment = processEnvironment
         // Only the standard profile paths own the service's retained settings and credentials.
-        if paths.usesServicePaths(for: profile) {
+        let usesServicePaths = paths.usesServicePaths(for: profile)
+        if usesServicePaths {
             environment.merge(retainedEnvironment) { _, retained in retained }
             environment.merge(capturedServiceEnvironment) { _, captured in captured }
         }
@@ -303,7 +304,8 @@ extension GatewayProcessManager {
             .filter { seen.insert($0).inserted }.joined(separator: ":")
         environment["OPENCLAW_PROFILE"] = profile.name ?? "default"
         environment["OPENCLAW_STATE_DIR"] = paths.stateDirectory.path
-        environment["OPENCLAW_CONFIG_PATH"] = paths.config.path
+        environment["OPENCLAW_CONFIG_PATH"] = usesServicePaths
+            ? paths.stateDirectory.appendingPathComponent("openclaw.json").path : paths.config.path
         return environment
     }
 
@@ -320,12 +322,17 @@ extension GatewayProcessManager {
     }
 
     func prepareGatewayStartup(_ generation: UInt64, appRuntime: BundledRuntime?) async -> Bool {
-        guard GatewayHosting.usesAlternateAppPaths, self.installation == .managed
-        else {
+        guard GatewayHosting.usesAlternateAppPaths else {
             await self.attemptManagedNodeMigration(generation: generation)
             return true
         }
+        guard self.installation == .managed else { return true }
         guard self.gatewayHosting == .app else {
+            if GatewayLaunchAgentManager.selectedLaunchAgentSnapshot() != nil {
+                // A matching external service may be attached, but this launch cannot install it.
+                if await self.attachExistingGatewayAfterPendingDisable(startGeneration: generation) { return false }
+                guard self.isCurrentGatewayStart(generation) else { return false }
+            }
             self.fail(GatewayHosting.servicePathsRequired)
             return false
         }
@@ -586,6 +593,10 @@ extension GatewayProcessManager {
         let ownedGeneration = updateGeneration
         func completion(_ activation: CLIInstaller.LocalGatewayActivation) -> BundledRuntimeUpdateResult {
             .init(activation: activation, generation: ownedGeneration, source: source)
+        }
+        if self.gatewayHosting == .service, !OpenClawPaths.current.usesServicePaths(for: .current) {
+            if source == .recovery { return completion(.deferred) }
+            throw GatewayHostingError(message: GatewayHosting.servicePathsRequired)
         }
         try self.loadRetainedServiceForResume()
         guard self.usesSeededGateway else {

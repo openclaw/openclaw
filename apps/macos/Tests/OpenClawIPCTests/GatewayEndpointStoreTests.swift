@@ -154,8 +154,11 @@ private actor GatewayEndpointRemoteEnsureGate {
 
 @Suite(.gatewayTLSStoreIsolated, .testWaitLimit)
 struct GatewayEndpointStoreTests {
-    @Test(arguments: [true, false])
-    func `local endpoint only inherits credentials from its own service`(standard: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func `local endpoint only inherits credentials from its own service`(
+        standard: Bool,
+        alternateService: Bool) async throws
+    {
         let home = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: home) }
         let state = AppProfile.current.stateDirectoryURL(homeDirectory: home)
@@ -167,13 +170,19 @@ struct GatewayEndpointStoreTests {
         try FileManager.default.createDirectory(
             at: plist.deletingLastPathComponent(),
             withIntermediateDirectories: true)
+        var serviceEnvironment = ["OPENCLAW_GATEWAY_PASSWORD": "fixture-service-password"]
+        if alternateService {
+            serviceEnvironment["OPENCLAW_STATE_DIR"] = state.path
+            serviceEnvironment["OPENCLAW_CONFIG_PATH"] = home.appendingPathComponent("alternate.json").path
+        }
         try PropertyListSerialization.data(fromPropertyList: [
-            "EnvironmentVariables": ["OPENCLAW_GATEWAY_PASSWORD": "fixture-service-password"],
+            "EnvironmentVariables": serviceEnvironment,
         ], format: .xml, options: 0).write(to: plist)
         await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home, env: [
             "OPENCLAW_STATE_DIR": state.path, "OPENCLAW_CONFIG_PATH": config.path, "OPENCLAW_GATEWAY_PASSWORD": nil,
         ]) {
-            #expect(GatewayEndpointStore.Deps.live.password() == (standard ? "fixture-service-password" : nil))
+            #expect(GatewayEndpointStore.Deps.live
+                .password() == (standard != alternateService ? "fixture-service-password" : nil))
         }
     }
 
