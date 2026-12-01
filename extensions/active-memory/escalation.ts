@@ -84,7 +84,7 @@ function chineseComparisonTopic(clause: string): string | undefined {
   const start = reference.index + reference[0].length;
   let end = operands.length;
   for (const word of chineseWords(operands)) {
-    if (/^[跟和與与]$/u.test(word.segment)) {
+    if (["跟", "和", "與", "与"].includes(word.segment)) {
       if (word.index >= start) {
         end = word.index;
       }
@@ -114,31 +114,60 @@ function originalTextEnd(text: string): number {
 
 const sentenceEnd = /[。.!！?？;；\n]/u;
 
+// Read a predicate at the head of a step. An instrument is a word or a
+// modifier + 的 + noun, not everything up to the next editing verb.
+function* chineseActions(clause: string) {
+  for (let action of clause.trim().split(/[並并]且?|然[後后]/u)) {
+    action = action.replace(/^(?:[請请](?:你|您)?\s*)?(?:[幫帮]我\s*)?/u, "");
+    if (!["先", "再", "用", "以"].includes(action.charAt(0))) {
+      yield action;
+      continue;
+    }
+    // ICU can group the leading step marker with the verb (先讀).
+    const ordered = action.startsWith("先");
+    if (ordered || action.startsWith("再")) {
+      action = action.slice(1).trimStart();
+    }
+    const words = Array.from(chineseWords(action)).filter((word) => word.segment.trim());
+    const later = ordered ? words.findIndex((word, i) => i > 0 && word.segment === "再") : -1;
+    for (const start of later === -1 ? [0] : [0, later + 1]) {
+      let head = start;
+      if (words[start]?.segment === "用" || words[start]?.segment === "以") {
+        head += words[start + 2]?.segment === "的" ? 4 : 2;
+      }
+      const end = start === 0 ? words[later]?.index : undefined;
+      const word = words[head];
+      if (word) {
+        yield action.slice(word.index, end).trimEnd();
+      }
+    }
+  }
+}
+
 // A signed count points to supplied sentences. Zero leaves named objects and
 // their sources in the request; undefined means this isn't a text command.
 function chineseTextOperand(
-  clause: { words: string; end: string; quoted: boolean },
+  action: string,
+  punctuation: string,
   next: string | undefined,
 ): number | undefined {
   const command =
-    /(?:^|[並并]|然[後后])(?:[請请](?:你|您)?\s*)?(?:[幫帮]我\s*)?再?(?<method>[用以][^並并]+?)?(?:(?<transform>翻[譯译]|引用|引述|改[寫写]|朗[讀读]|[轉转]述|[複复]述)|解[釋释]|(?<compare>比[較较]|[對对][比照]))(?:一下)?\s*(?<object>[^並并]*)/u.exec(
-      clause.words.trim(),
+    /^(?:(?<transform>翻[譯译]|引用|引述|改[寫写]|朗[讀读]|[轉转]述|[複复]述)|解[釋释]|(?<compare>比[較较]|[對对][比照]))(?:一下)?\s*/u.exec(
+      action,
     );
   if (!command?.groups) {
     return undefined;
   }
-  const { method, transform, compare, object = "" } = command.groups;
-  if (method && chineseWords(method).containing(1)?.index !== 1) {
-    return undefined;
-  }
-  if (clause.quoted || compare) {
+  const { transform, compare } = command.groups;
+  const object = action.slice(command[0].length);
+  if (object.includes("「」") || compare) {
     return 0;
   }
   const [prefix, following, previous, demonstrative, count = "一"] =
     /^(?:(以下|下[面列述])[這这那]?|([上前])|([這这那]))([一二兩两三四五六七八九十]|[1-9]\d*)?/u.exec(
       object,
     ) ?? [];
-  const colon = /[:：]/u.test(clause.end);
+  const colon = punctuation.includes(":") || punctuation.includes("：");
   const introduced = following || (colon && (!transform || demonstrative));
   const source = !introduced && next && /^(?:[請请]\s*)?(?:[從从]|根[據据]|依[據据照])/u.test(next);
   if (prefix) {
@@ -155,7 +184,7 @@ function chineseTextOperand(
       const n = "兩两".includes(count)
         ? 2
         : Number(count) || "一二三四五六七八九十".indexOf(count) + 1;
-      const trailing = next === undefined || (!colon && sentenceEnd.test(clause.end));
+      const trailing = next === undefined || (!colon && sentenceEnd.test(punctuation));
       return previous || (!following && trailing) ? -n : source ? 0 : n;
     }
   }
@@ -180,34 +209,32 @@ function chineseRecallRequest(message: string) {
   unquoted += maskedQuotes.slice(cursor);
   const clauses = Array.from(
     unquoted.matchAll(/([^，,:：。.!！?？;；\n]+)([，,:：。.!！?？;；\n]*)/gu),
-    ([, words = "", end = ""]) => ({
-      words: words.replaceAll("「」", " "),
-      end,
-      quoted: words.includes("「」"),
-      supplied: false,
-    }),
+    ([, words = "", end = ""]) => ({ words, end, supplied: false }),
   );
   let hasTextCommand = false;
   for (const [index, clause] of clauses.entries()) {
     if (clause.supplied) {
       continue;
     }
-    const span = chineseTextOperand(clause, clauses[index + 1]?.words.trim());
-    if (span === undefined) {
-      continue;
-    }
-    hasTextCommand = true;
-    const step = Math.sign(span);
-    let remaining = Math.abs(span);
-    for (let i = index + step; remaining > 0; i += step) {
-      const part = clauses[i];
-      if (!part) {
-        break;
+    const next = clauses[index + 1]?.words.trim();
+    for (const action of chineseActions(clause.words)) {
+      const span = chineseTextOperand(action, clause.end, next);
+      if (span === undefined) {
+        continue;
       }
-      part.supplied = true;
-      const boundary = step > 0 ? part.end : (clauses[i - 1]?.end ?? "");
-      if (sentenceEnd.test(boundary) || (part.quoted && !part.words.trim())) {
-        remaining--;
+      hasTextCommand = true;
+      const step = Math.sign(span);
+      let remaining = Math.abs(span);
+      for (let i = index + step; remaining > 0; i += step) {
+        const part = clauses[i];
+        if (!part) {
+          break;
+        }
+        part.supplied = true;
+        const boundary = step > 0 ? part.end : (clauses[i - 1]?.end ?? "");
+        if (sentenceEnd.test(boundary) || part.words.trim() === "「」") {
+          remaining--;
+        }
       }
     }
   }
@@ -215,8 +242,9 @@ function chineseRecallRequest(message: string) {
   let topic: string | undefined;
   for (const { words, end, supplied } of clauses) {
     if (!supplied) {
-      evidence += words + end;
-      const text = words.trim();
+      const unquotedWords = words.replaceAll("「」", " ");
+      evidence += unquotedWords + end;
+      const text = unquotedWords.trim();
       topic ??= chinesePastOutcomeTopic(text, /[?？]/u.test(end)) ?? chineseComparisonTopic(text);
     }
   }
