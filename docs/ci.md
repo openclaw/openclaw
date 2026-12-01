@@ -223,6 +223,11 @@ broad or mixed selections, extra Vitest arguments, and groups requiring a build
 retain the full registry. Test inventory, process isolation, and artifact
 verification are unchanged.
 
+The exact worker-lifecycle source checker uses the tooling-only compiled-worker
+registry. It checks synthetic Git trees and lifecycle declarations without loading
+a Gateway or runtime fixture. Mixed selections and extra Vitest arguments retain
+the full registry.
+
 When the artifact producer selects both channels and core support checks with
 matching compiler heap options, they share one full compiled-worker generation.
 Both test commands still run concurrently with their original configurations,

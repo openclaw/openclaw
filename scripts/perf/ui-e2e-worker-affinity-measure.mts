@@ -16,12 +16,16 @@ assert(
 Object.assign(process.env, { CI: "true", OPENCLAW_VITEST_WORKER_CACHE: "0" });
 if (process.argv.includes("--prepare-worker")) {
   const { createVitestWorkerRun } = await import("../lib/vitest-worker-run.mts");
-  const workers = createVitestWorkerRun(process.env, undefined, "runtime");
+  const preset =
+    process.argv.find((arg) => arg.startsWith("--worker-preset="))?.split("=")[1] ?? "runtime";
+  assert(preset === "full" || preset === "runtime" || preset === "tooling");
+  const workers = createVitestWorkerRun(process.env, undefined, preset);
   try {
     const manifest = await workers.prepare();
     console.log(
       "WORKER " +
         JSON.stringify({
+          preset,
           inputs: Object.keys(manifest.inputs).length,
           outputs: Object.keys(manifest.outputs).length,
           inputDigest: createHash("sha256")
