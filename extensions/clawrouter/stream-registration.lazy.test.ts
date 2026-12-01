@@ -8,9 +8,11 @@ vi.mock("openclaw/plugin-sdk/channel-entry-contract", async (importOriginal) => 
     throw new Error("An unused stream hook loaded a companion");
   },
 }));
+// mock-isolation: cold registration must fail if it initializes stream transports.
 vi.mock("openclaw/plugin-sdk/provider-stream-family", () => {
   throw new Error("Registering ClawRouter loaded stream transports");
 });
+// mock-isolation: cold registration must fail if it initializes the shared stream wrappers.
 vi.mock("openclaw/plugin-sdk/provider-stream-shared", () => {
   throw new Error("Registering ClawRouter loaded stream wrappers");
 });
