@@ -1,14 +1,13 @@
-import { extractErrorCode, toStringifiedError as asError } from "openclaw/plugin-sdk/error-runtime";
+import { toStringifiedError as asError } from "openclaw/plugin-sdk/error-runtime";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
-import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { sha256Hex, signDeviceRequest, utf8 } from "../protocol/index.js";
 import type { Envelope, SignedReceipt } from "../protocol/index.js";
-import { redactReefRelayErrorMessage } from "./transport-errors.js";
+import { ReefRelayUnavailableError, redactReefRelayErrorMessage } from "./transport-errors.js";
 import type { InboxEntry, ReefKeys, RelayFriend } from "./types.js";
 
 type FetchLike = typeof fetch;
@@ -61,31 +60,6 @@ export class ReefProtocolCompatibilityError extends ReefRelayError {
     super(status, message, code);
     this.name = "ReefProtocolCompatibilityError";
   }
-}
-
-class ReefRelayUnavailableError extends Error {
-  constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
-    this.name = "ReefRelayUnavailableError";
-  }
-}
-
-export function formatReefReconcileError(error: unknown): string {
-  const message = String(error);
-  if (error instanceof ReefRelayUnavailableError) {
-    try {
-      const fetchError = error.cause;
-      if (fetchError instanceof TypeError) {
-        const code = extractErrorCode(fetchError.cause)?.trim().toUpperCase();
-        if (classifyTransientNetworkErrorCode(code)) {
-          return `${message} (${code})`;
-        }
-      }
-    } catch {
-      // An unreadable fetch cause must not interrupt reconciliation.
-    }
-  }
-  return message;
 }
 
 export function isDefinitiveReefRegistrationFailure(error: unknown): boolean {

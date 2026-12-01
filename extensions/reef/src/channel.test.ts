@@ -469,7 +469,7 @@ describe("Reef gateway account ownership", () => {
   ])(
     "logs only recognized network causes during friend reconciliation (%s)",
     async (code, suffix) => {
-      vi.mocked(ReefTransportClient.prototype.listFriends).mockRestore();
+      vi.spyOn(ReefTransportClient.prototype, "listFriends").mockRestore();
       const relay = vi.mocked(fetch);
       relay.mockRejectedValueOnce(
         new TypeError("fetch failed", {
@@ -489,7 +489,7 @@ describe("Reef gateway account ownership", () => {
   );
 
   it("keeps HTTP relay errors separate from network cause codes", async () => {
-    vi.mocked(ReefTransportClient.prototype.listFriends).mockRejectedValueOnce(
+    vi.spyOn(ReefTransportClient.prototype, "listFriends").mockRejectedValueOnce(
       new ReefRelayError(503, "econnrefused", "econnrefused"),
     );
     const account = startAccount();
