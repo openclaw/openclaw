@@ -282,40 +282,37 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
-  fun refreshStopsWhenAMixedOlderPageContainsTheLoadedBoundary() =
-    checkMixedPageRefresh(listOf(201, 203, 204), appended = 3, firstLoaded = 200)
+  fun refreshStopsWhenAMixedOlderPageContainsTheLoadedBoundary() = checkMixedPageRefresh(listOf(201, 203, 204), appended = 3, firstLoaded = 200)
 
   @Test
-  fun refreshBatchesImportedRowsBetweenAdjacentLocalPositions() =
-    checkMixedPageRefresh(listOf(201, 302), appended = 101, firstLoaded = 201)
+  fun refreshBatchesImportedRowsBetweenAdjacentLocalPositions() = checkMixedPageRefresh(listOf(201, 302), appended = 101, firstLoaded = 201)
 
   private fun checkMixedPageRefresh(
     localNotes: List<Int>,
     appended: Int,
     firstLoaded: Int,
-  ) =
-    runTest {
-      val ids = (1..600).map { "note-$it" }.toMutableList()
-      val positions = localNotes.mapIndexed { index, note -> "note-$note" to index + 1 }.toMap()
-      var olderReads = 0
-      val controller =
-        openChatAndLoadOlder { cursor, limit ->
-          val end = cursor?.let(ids::indexOf) ?: ids.size
-          val start = (end - limit).coerceAtLeast(0)
-          val pageIds = ids.subList(start, end)
-          if (cursor != null) olderReads++
-          val fields = if (start > 0) """, "olderCursor":"${ids[start]}"""" else """, "hasMore":false"""
-          page(pageIds.joinToString(",") { id -> positions[id]?.let { positioned(id, it) } ?: row(id) }, fields)
-        }
-      assertEquals(ids.drop(200), controller.messages.value.map { it.entryId })
-      olderReads = 0
-      ids.addAll((601..(600 + appended)).map { "note-$it" })
-      controller.refresh()
-      runCurrent()
-      assertEquals(2, olderReads)
-      assertEquals(ids.drop(firstLoaded - 1), controller.messages.value.map { it.entryId })
-      assertTrue(controller.historyPaging.value.hasOlder)
-    }
+  ) = runTest {
+    val ids = (1..600).map { "note-$it" }.toMutableList()
+    val positions = localNotes.mapIndexed { index, note -> "note-$note" to index + 1 }.toMap()
+    var olderReads = 0
+    val controller =
+      openChatAndLoadOlder { cursor, limit ->
+        val end = cursor?.let(ids::indexOf) ?: ids.size
+        val start = (end - limit).coerceAtLeast(0)
+        val pageIds = ids.subList(start, end)
+        if (cursor != null) olderReads++
+        val fields = if (start > 0) """, "olderCursor":"${ids[start]}"""" else """, "hasMore":false"""
+        page(pageIds.joinToString(",") { id -> positions[id]?.let { positioned(id, it) } ?: row(id) }, fields)
+      }
+    assertEquals(ids.drop(200), controller.messages.value.map { it.entryId })
+    olderReads = 0
+    ids.addAll((601..(600 + appended)).map { "note-$it" })
+    controller.refresh()
+    runCurrent()
+    assertEquals(2, olderReads)
+    assertEquals(ids.drop(firstLoaded - 1), controller.messages.value.map { it.entryId })
+    assertTrue(controller.historyPaging.value.hasOlder)
+  }
 
   @Test
   fun reopenedSettingsReadKeepsItsRequestedWindowSize() =
