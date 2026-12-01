@@ -66,6 +66,17 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
       OPENCLAW_VERSION: "2026.4.25",
       VITEST: "true",
     };
+    const discovered = loadInstalledPluginIndex({
+      config: { plugins: { ...config.plugins, load: { paths: [packageDir] } } },
+      env,
+      installRecords: {},
+      stateDir,
+    });
+    expect(ownershipOf(discovered).resolveReload("pack/two")).toEqual({
+      ok: true,
+      value: { kind: "discovered", pluginIds: ["pack/one", "pack/two"] },
+    });
+
     const installRecords = { pack: pathInstall(packageDir) };
     const index = loadInstalledPluginIndex({ config, env, installRecords, stateDir });
 

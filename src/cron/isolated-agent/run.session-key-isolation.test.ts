@@ -15,11 +15,11 @@ function runJob(job: Record<string, unknown> = {}, overrides: Record<string, unk
   return runAgent(makeJobParams(job, overrides));
 }
 
-function makeJobParams(job: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
+function makeJobParams(job: Record<string, unknown>, overrides: Record<string, unknown>) {
   return makeIsolatedAgentParamsFixture({ ...overrides, job: makeIsolatedAgentJobFixture(job) });
 }
 
-function makeSession(entry: Record<string, unknown> = {}, overrides: Record<string, unknown> = {}) {
+function makeSession(entry: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
   return h.makeCronSession({ ...overrides, sessionEntry: h.makeCronSessionEntry(entry) });
 }
 

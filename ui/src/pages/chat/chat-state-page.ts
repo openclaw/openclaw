@@ -12,6 +12,8 @@ import {
 } from "../../app/notifications-auto-prompt.ts";
 import { loadLocalUserIdentity, loadSettings, patchSettings } from "../../app/settings.ts";
 import { retryStaleChunkReloadWhenReachable } from "../../app/stale-chunk-reload.ts";
+import { t } from "../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { currentDisplaySpeechConfig } from "../../lib/config/config-state-model.ts";
@@ -37,7 +39,7 @@ import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-sessi
 import { initializeChatPaneSettings } from "./chat-pane-startup-subscriptions.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
-import { attachChatRealtimeActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
+import { attachChatRealtimePageActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import {
   moveQueuedChatMessage,
@@ -47,7 +49,6 @@ import {
 } from "./chat-send-actions.ts";
 import { requestChatSend, resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
@@ -93,6 +94,8 @@ import {
 } from "./sidebar-layout.ts";
 import type { RunOutputUsage } from "./tool-stream-contract.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
+
+registerChatComposerEnglish();
 
 type ChatPageElement = {
   inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandPresentation;
@@ -140,6 +143,7 @@ export function createPageState(
   const presentedFields = {
     settings,
     inlineCommandPresentation: page.inlineCommandPresentation,
+    chatSessionCommandCatalog: undefined as ChatPageHost["chatSessionCommandCatalog"],
     assistantName: assistantIdentity.name,
     assistantAvatar: assistantIdentity.avatar,
     assistantAvatarStatus: assistantIdentity.avatarStatus ?? null,
@@ -265,10 +269,6 @@ export function createPageState(
     basePath: context.basePath,
     resourceBasePath: context.resourceBasePath,
     chatLocalInputHistoryBySession: {},
-    chatInputHistorySessionKey: null,
-    chatInputHistoryItems: null,
-    chatInputHistoryIndex: -1,
-    chatDraftBeforeHistory: null,
     chatStreamRenderFrame: null,
     chatLastScrollTop: 0,
     chatLastScrollHeight: 0,
@@ -308,13 +308,14 @@ export function createPageState(
   state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
   state.handleChatInputHistoryKey = (input) => handleChatInputHistoryKey(state, input);
   initializeChatPaneSettings(state, page);
-  attachChatRealtimeActions(
+  attachChatRealtimePageActions(
     state,
     () => !chatProviderReviewRow(state)?.providerReview,
     (message, runId) =>
       requestChatSend(state, {
         message,
         runId,
+        useTalkSettings: true,
         expectedLeafEntryId: resolveDisplayedLeafEntryId(state),
       }),
     async () => {
@@ -359,7 +360,7 @@ export function createPageState(
     return handleSendChat(state, messageOverride, options, submissionAction);
   };
   state.handleAbortChat = (options) => handleAbortChat(state, options);
-  state.removeQueuedMessage = (id) => {
+  state.removeQueuedMessage = (id, source = "remove") => {
     if (cancelPendingQueuedChatInput(state, id)) {
       return;
     }
@@ -372,7 +373,10 @@ export function createPageState(
       setChatError(state, null);
       void resumeStoredChatOutboxes(state);
     } else if (outcome === "rejected") {
-      setChatError(state, chatOfflineQueueStorageError());
+      setChatError(
+        state,
+        t(source === "discard" ? "chat.queue.discardFailed" : "chat.queue.removeFailed"),
+      );
     }
   };
   state.retryQueuedChatMessage = (id) => retryQueuedChatMessage(state, id);

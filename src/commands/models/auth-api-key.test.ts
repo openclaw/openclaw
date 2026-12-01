@@ -284,6 +284,24 @@ it.each(["restart-pending", "unclaimed"] as const)(
   },
 );
 
+it.each([
+  ["no auth order", undefined],
+  ["the user's auth order", { sample: ["sample:plan"] }],
+])("saving a key beside a subscription sign-in keeps %s", async (_, order) => {
+  const signIn = { provider: "sample", mode: "oauth" as const };
+  writeConfig({
+    plugins: { allow: [] },
+    auth: { profiles: { "sample:plan": signIn }, ...(order ? { order } : {}) },
+  });
+
+  await save();
+
+  expect((await readConfig()).auth).toEqual({
+    profiles: { "sample:plan": signIn, "sample:manual": profileConfig },
+    ...(order ? { order } : {}),
+  });
+});
+
 it.each(["configured", "explicit", "ordered"])(
   "replaces the %s key at its owner, preserving metadata and unselected accounts",
   async (selection) => {

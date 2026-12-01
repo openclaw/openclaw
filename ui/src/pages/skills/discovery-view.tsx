@@ -14,6 +14,7 @@ import { SettingsEmpty, SettingsGroup } from "../../components/solid/settings-ui
 import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatNumber } from "../../lib/format.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { ClawHubSearchResult } from "../../lib/skills/clawhub-search.ts";
 import { PluginCatalogGrid } from "../plugins/catalog-grid.tsx";
@@ -95,22 +96,34 @@ function DiscoveryRow(props: {
   };
   return (
     <article class="plugin-catalog-card plugin-catalog-row" data-skill-id={props.entry.id}>
-      {(installed() || !props.entry.remote?.installOnly) && (
+      {props.entry.library ? (
         <button
           type="button"
           class="plugin-catalog-card__primary-link skill-discovery-card__open"
           aria-label={t("skillsPage.openDetails", { name: props.entry.name })}
-          onClick={() => {
-            const entry = props.entry;
-            if (entry.library) {
-              props.skills.onLibraryOpen?.(entry.library.skillId);
-            } else if (entry.skill) {
-              props.skills.onDetailOpen(entry.skill.skillKey);
-            } else {
-              props.skills.onClawHubDetailOpen(reference());
-            }
-          }}
+          onClick={() => props.skills.onLibraryOpen?.(props.entry.library!.skillId)}
         />
+      ) : (
+        (props.entry.skill || !props.entry.remote?.installOnly) && (
+          <a
+            class="plugin-catalog-card__primary-link skill-discovery-card__open"
+            aria-label={t("skillsPage.openDetails", { name: props.entry.name })}
+            href={
+              props.entry.skill
+                ? props.skills.installedHref(props.entry.skill.skillKey)
+                : props.skills.clawHubHref(reference())
+            }
+            onClick={(event) =>
+              handleNavigationClick(event, () => {
+                if (props.entry.skill) {
+                  props.skills.onDetailOpen(props.entry.skill.skillKey);
+                } else {
+                  props.skills.onClawHubDetailOpen(reference());
+                }
+              })
+            }
+          />
+        )
       )}
       <div class="plugin-catalog-card__content" ref={(element) => props.contentRef?.(element)}>
         <div class="plugin-catalog-row__main">
@@ -202,10 +215,11 @@ export function SkillDiscovery(props: SkillsProps) {
   const pending = createMemo(() => isPending(props.readClawHubSearch), { loadingValue: true });
   const [scope, setScope] = createSignal<"all" | "installed">("all");
   const category = createMemo(() => props.state.clawhubCategory);
+  // The retained list does not change when a detail read publishes to the page snapshot.
+  const results = createMemo(() => props.state.clawhubSearchResults);
   const catalog = createMemo(() => {
     const skills = props.mutationSkills;
     const libraries = props.libraryEntries ?? [];
-    const results = props.state.clawhubSearchResults ?? [];
     const items: SkillDiscoveryEntry[] = libraries
       .filter((entry) => !entry.removed)
       .map((library) => ({
@@ -236,7 +250,7 @@ export function SkillDiscovery(props: SkillsProps) {
     }
     const remoteRows: SkillDiscoveryEntry[] = [];
     const remoteIds = new Set<string>();
-    for (const remote of results) {
+    for (const remote of results() ?? []) {
       const reference = remote.installRef;
       const identity = `${remote.registry}\n${reference}`;
       if (remoteIds.has(identity)) {

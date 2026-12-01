@@ -19,7 +19,10 @@ import {
   type KillTree,
   type KillSelection,
 } from "./subagent-control-kill-scope.js";
-import { settleSubagentKillSources } from "./subagent-control-kill-settlement.js";
+import {
+  isKilledSubagentTarget,
+  settleSubagentKillSources,
+} from "./subagent-control-kill-settlement.js";
 import {
   getLatestOwnedSubagentRun,
   prepareSessionSubagentKillSelection,
@@ -34,6 +37,7 @@ import type {
   ResolvedSubagentController,
   SubagentAdminKillParams,
   SubagentAdminKillResult,
+  SubagentRunKillResult,
 } from "./subagent-control.types.js";
 import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import {
@@ -610,7 +614,6 @@ export async function killSubagentRunAdmin(
   }
   const expectedTaskRunId = params.expectedTaskRunId?.trim();
   if (
-    (expectedRunId && entry.runId !== expectedRunId) ||
     (expectedTaskRunId && (entry.taskRunId ?? entry.runId) !== expectedTaskRunId) ||
     (params.expectedGeneration !== undefined && entry.generation !== params.expectedGeneration) ||
     (params.expectedOwnerKey?.trim() &&
@@ -631,8 +634,8 @@ export async function killSubagentRunAdmin(
     });
   }
 
-  let rootStopSuperseded = false;
-  let rootKilled = false;
+  const exactRunning = exactRunSelection && entry.execution.status === "running";
+  let rootStop: SubagentRunKillResult | undefined;
   return withSubagentKillScope<SubagentAdminKillResult>(
     {
       cfg: params.cfg,
@@ -666,21 +669,19 @@ export async function killSubagentRunAdmin(
         expectedOwnerKey: params.expectedOwnerKey?.trim() || undefined,
       });
       const { result: stopResult, cascade } = stopped;
-      rootStopSuperseded = stopResult.superseded === true;
-      rootKilled = stopResult.killed;
+      rootStop = stopResult;
       // Descendant cleanup can yield long enough for the target run to finish.
       // Return the freshest registry state so task cancellation cannot make a stale kill sticky.
       const targetState = resolveSubagentKillTargetState(tree.entry) ?? stopResult.targetState;
-      const killedTarget =
-        targetState?.state === "terminal" && targetState.task.status === "cancelled";
       const stopResultAlreadyClearedAbort =
-        stopResult.targetState !== undefined &&
-        !(
-          stopResult.targetState.state === "terminal" &&
-          stopResult.targetState.task.status === "cancelled"
-        );
+        stopResult.targetState !== undefined && !isKilledSubagentTarget(stopResult.targetState);
       const resolved = stopped.session;
-      if (targetState && !killedTarget && !stopResultAlreadyClearedAbort && resolved) {
+      if (
+        targetState &&
+        !isKilledSubagentTarget(targetState) &&
+        !stopResultAlreadyClearedAbort &&
+        resolved
+      ) {
         await persistSubagentAbortedLastRun({
           childSessionKey: targetSessionKey,
           session: resolved,
@@ -704,18 +705,18 @@ export async function killSubagentRunAdmin(
       }
       // The claimed row keeps its outcome when a successor session appears during cleanup.
       const ownsOutcome =
-        !rootStopSuperseded && tree.ownsRun() && (rootKilled || tree.canTraverse());
+        !rootStop?.superseded && tree.ownsRun() && (rootStop?.killed || tree.canTraverse());
       if (!ownsOutcome) {
         tree.errors.add("Subagent ownership changed during cancellation; retry.");
       }
       const targetState = ownsOutcome ? resolveSubagentKillTargetState(tree.entry) : undefined;
+      const killed = isKilledSubagentTarget(targetState);
       const { errors } = collectKillErrors([tree], tree);
       const caller = getGatewayToolCallerIdentity();
       const instance = caller?.operationalRunInstance;
       if (
         errors.length === 0 &&
-        targetState?.state === "terminal" &&
-        targetState.task.status === "cancelled" &&
+        killed &&
         caller &&
         instance &&
         instance.runId === tree.entry.requesterTurnRunId &&
@@ -730,9 +731,11 @@ export async function killSubagentRunAdmin(
           childSessionKey: tree.entry.childSessionKey,
         });
       }
+      const reason = exactRunning && killed && rootStop?.killed ? rootStop.reason : undefined;
       return {
         ...result,
         ...(targetState ? { targetState } : {}),
+        ...(reason ? { reason } : {}),
         ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
       };
     },
