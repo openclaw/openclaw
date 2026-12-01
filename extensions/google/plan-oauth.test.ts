@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { createServer } from "node:net";
 import type { OpenClawPluginApi, ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -240,4 +241,37 @@ describe("Sign in with Google (AI Ultra)", () => {
       ]);
     },
   );
+
+  it("ends a remote sign-in and frees its port when the paste prompt is cancelled", async () => {
+    const cancelled = new Error("Setup cancelled.");
+    const ctx = {
+      config: {},
+      isRemote: true,
+      openUrl: async () => {},
+      runtime: { log: () => {} },
+      prompter: {
+        note: async () => {},
+        progress: () => ({ update: () => {}, stop: () => {} }),
+      },
+      existingProfiles: [],
+      oauth: {
+        createVpsAwareHandlers: () => ({
+          onAuth: async () => {},
+          onPrompt: async () => {
+            throw cancelled;
+          },
+        }),
+      },
+    } as unknown as ProviderAuthContext;
+
+    // Before the fix the sign-in waited for the loopback listener's 10-minute timeout.
+    await expect(googlePlanAuthMethod.run(ctx)).rejects.toBe(cancelled);
+    const server = createServer();
+    const listening = Promise.withResolvers<void>();
+    server.once("error", listening.reject).listen(8787, "127.0.0.1", listening.resolve);
+    await listening.promise;
+    const closed = Promise.withResolvers<void>();
+    server.close(() => closed.resolve());
+    await closed.promise;
+  });
 });

@@ -468,12 +468,17 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
     });
     let code: string;
     if (ctx.isRemote) {
-      // A browser on this host, an SSH tunnel or a paste: the first valid answer wins.
-      const answers = [pasted(), ...(listened ? [listened] : []), ...(relay ? [relay] : [])];
+      // A browser on this host, an SSH tunnel or a paste: the first valid answer wins. A
+      // cancelled or timed-out paste ends the sign-in at once, not after the listener's timeout.
+      const paste = pasted();
+      const answers = [paste, ...(listened ? [listened] : []), ...(relay ? [relay] : [])];
       code = await withOAuthLoginAbort(
-        Promise.any(answers).catch((error: unknown) => {
-          throw error instanceof AggregateError ? error.errors[0] : error;
-        }),
+        Promise.race([
+          paste,
+          Promise.any(answers).catch((error: unknown) => {
+            throw error instanceof AggregateError ? error.errors[0] : error;
+          }),
+        ]),
         signal,
       );
     } else if (listened) {
