@@ -117,7 +117,7 @@ type ChatRunRecord = assistantText.ChatRunBufferState & {
   releaseBufferAuthority?: () => void;
   /** Retire queued connection snapshots when this buffering generation is cleared. */
   liveTextGroup?: AbortController;
-  liveTextEpoch?: object;
+  liveTextEpoch?: { transcriptHandoff?: true };
   planSnapshot?: ChatRunPlanSnapshot;
   progressSnapshot?: ChatRunProgressSnapshot;
   canvasBlocks?: ChatCanvasBlock[];

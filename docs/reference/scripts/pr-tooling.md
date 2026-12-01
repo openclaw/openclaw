@@ -809,8 +809,9 @@ invoke Git, including after a read hash of identical bytes.
 
 `pnpm test:ci-failed <pr-number|run-id|run-or-pr-url>` reads failed CI jobs using
 the authenticated `gh` CLI and prints focused local proof. `--repo` defaults to
-`openclaw/openclaw`. A PR target selects the latest completed or in-progress
-`ci.yml` run for its current head SHA; a run target selects that exact run.
+`openclaw/openclaw`. A PR target selects the latest `ci.yml` run for its current
+head SHA, including queued runs; a run target selects that exact run. An unfinished
+run without selected failures is reported with its current status.
 
 The command fetches each failed or timed-out job's log once, with at most four
 requests in flight, processes failed jobs concurrently, and skips CI control jobs.

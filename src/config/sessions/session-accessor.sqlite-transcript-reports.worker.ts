@@ -33,7 +33,10 @@ import type {
   TranscriptReportCommit,
   TranscriptReportWorkerOperations,
 } from "./session-accessor.sqlite-transcript-reports.types.js";
-import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import {
+  readTranscriptContextStateInTransaction,
+  readTranscriptContextVersionInTransaction,
+} from "./session-accessor.sqlite-transcript-state.js";
 import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
 import { requestSessionEntryCurrentAdmission } from "./session-entry-current-admission.worker.js";
 import type { SessionEntryCurrentSource } from "./session-entry-current.types.js";
@@ -44,7 +47,10 @@ import type { InternalSessionEntry } from "./types.js";
 export type TranscriptReportWorkerTarget = {
   resolved: Omit<ResolvedTranscriptScope, "env">;
   sessionEntryCurrentSource?: SessionEntryCurrentSource;
-  fence: Pick<SessionTranscriptWriteScope, "expectedLifecycleRevision" | "expectedWriterRunId">;
+  fence: Pick<
+    SessionTranscriptWriteScope,
+    "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
+  >;
 };
 
 /** Domain binding borrows the existing SQLite broker's canonical writer. */
@@ -101,7 +107,7 @@ export function bindSqliteWorkerBackend(
   return bindSqliteWorkerDatabase<TranscriptReportWorkerOperations>(database.db, {
     execute(command) {
       if (command.type === "prepare") {
-        return runSqliteReadSnapshotSync<Result<PreparedTranscriptReport, TranscriptAppendRefusal>>(
+        return runSqliteReadSnapshotSync<TranscriptReportWorkerOperations["prepare"]["output"]>(
           database.db,
           () => {
             prepared = undefined;
@@ -109,9 +115,16 @@ export function bindSqliteWorkerBackend(
             if (refusal) {
               return err(refusal);
             }
+            const { coldArchive, version } = readTranscriptContextStateInTransaction(
+              database,
+              resolved.sessionId,
+            );
+            if (coldArchive) {
+              return ok("cold");
+            }
             prepared = {
               facts: prepareTranscriptReportSelection(database, resolved, command.input),
-              version: readTranscriptContextVersionInTransaction(database, resolved.sessionId),
+              version,
             };
             return ok(prepared.facts);
           },

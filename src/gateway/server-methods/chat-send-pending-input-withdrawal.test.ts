@@ -241,7 +241,7 @@ describe("queued chat input withdrawal", () => {
             runIds: [runId],
           });
         } else {
-          const params = { runId, sessionKey: scope.sessionKey, stopReason };
+          const params = { runId, stopReason };
           const result = abortChatRunById(createChatAbortOps(context), params);
           expect(result.aborted).toBe(true);
         }

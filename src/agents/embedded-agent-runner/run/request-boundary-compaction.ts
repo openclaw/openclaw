@@ -119,7 +119,10 @@ export function createRequestBoundaryCompaction(params: {
   >;
   postCompaction?: Omit<Parameters<typeof runPostCompactionSideEffects>[0], "assertActive">;
 }): (
-  streamFn: StreamFn,
+  /** Receives the request's measured anchor only for a request that appends to it. */
+  streamFn: (
+    ...args: [...Parameters<StreamFn>, extendsRequest?: MeasuredRequestContext]
+  ) => ReturnType<StreamFn>,
   model: Model,
   context: Context,
   options: Parameters<StreamFn>[2],
@@ -155,18 +158,25 @@ export function createRequestBoundaryCompaction(params: {
       context,
       previousRequest: requestAnchor,
     });
-    // Saved usage and preflight's margin can still request early maintenance.
-    const preflight = requestAnchor
-      ? undefined
-      : shouldPreemptivelyCompactBeforePrompt({
-          ...budget,
-          messages: context.messages,
-          systemPrompt: context.systemPrompt,
-          prompt: "",
-          toolSchemaTokens: fixedTokenPressure
-            ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
-            : estimateToolSchemaTokenPressure(context.tools),
-        });
+    // Text checkpoint replay can price the current projection directly. Saved
+    // usage already included a system prompt; native replay has an opaque prefix.
+    const priceTextReplay =
+      !requestAnchor &&
+      !native &&
+      params.session.messages[0]?.role === "compactionSummary" &&
+      outgoing.pressureSource === "transcript_estimate";
+    const preflight =
+      requestAnchor || priceTextReplay
+        ? undefined
+        : shouldPreemptivelyCompactBeforePrompt({
+            ...budget,
+            messages: context.messages,
+            systemPrompt: context.systemPrompt,
+            prompt: "",
+            toolSchemaTokens: fixedTokenPressure
+              ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
+              : estimateToolSchemaTokenPressure(context.tools),
+          });
     const maintenance = preflight ? (preflight.compactionReplay ?? preflight) : outgoing;
     // The boundary sends the complete window plus its summary request. It starts at
     // the client threshold ratio, capped by the reserve-based prompt budget, so every
@@ -184,7 +194,9 @@ export function createRequestBoundaryCompaction(params: {
     );
     const conservativeInputTokens = Math.max(
       outgoing.estimatedPromptTokens,
-      maintenance.estimatedPromptTokens,
+      priceTextReplay
+        ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
+        : maintenance.estimatedPromptTokens,
     );
     if (conservativeInputTokens < softTriggerTokens) {
       return undefined;
@@ -287,7 +299,8 @@ export function createRequestBoundaryCompaction(params: {
             const response = await compactWithSafetyTimeout(
               (timeoutSignal) =>
                 // The unchanged request plus one instruction reads the warm prompt cache;
-                // the instruction is never replayed, so it takes no cache checkpoint.
+                // the instruction is never replayed, so it takes no cache checkpoint. It
+                // appends to this request, so this request's measured anchor prices it.
                 consumeAgentCoreStream(
                   streamFn(
                     model,
@@ -304,6 +317,7 @@ export function createRequestBoundaryCompaction(params: {
                       ],
                     },
                     { ...summaryOptions, signal: timeoutSignal },
+                    requestAnchor,
                   ),
                 ),
               params.timeoutMs,

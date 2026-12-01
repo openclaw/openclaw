@@ -8,6 +8,7 @@ import {
   setDeferredPluginMigrationConfigFacts,
 } from "../../config/deferred-plugin-migration-config.js";
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
+import { serializePluginInstallRecordMap } from "../../config/plugin-install-record-map.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import type { DeferredPluginMigration } from "../../infra/deferred-plugin-migrations.js";
@@ -24,7 +25,10 @@ export function collectPluginReloadTargets(
   const targets: PluginInstallBatchTarget[] = [];
   for (const [pluginId, record] of Object.entries(current)) {
     if (artifactKey(previous[pluginId]) !== artifactKey(record)) {
-      targets.push({ pluginId, installHash: hashStableJson(record) });
+      const publishedRecordsJson = serializePluginInstallRecordMap({ [pluginId]: record });
+      // SAFETY: The writer serialized this typed record map without changing its keys.
+      const published = JSON.parse(publishedRecordsJson) as Record<string, PluginInstallRecord>;
+      targets.push({ pluginId, installHash: hashStableJson(published[pluginId]) });
     }
   }
   return targets;

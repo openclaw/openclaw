@@ -1,7 +1,6 @@
 // Gateway chat runtime projects agent events into chat/session subscriber
 // streams, lifecycle persistence, and live UI updates.
 import { performance } from "node:perf_hooks";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
@@ -17,7 +16,6 @@ import {
 } from "../agents/agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.js";
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
-import { isTimeoutError, resolveFailoverReasonFromError } from "../agents/failover-error.js";
 import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
 import { readToolValidationErrorSummary } from "../agents/tool-error-summary.js";
 import { normalizeVerboseLevel } from "../auto-reply/thinking.js";
@@ -29,7 +27,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
-import { formatProviderCyberPolicyText } from "../shared/assistant-error-format.js";
+import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -38,12 +36,14 @@ import {
   extractChatToolResultCanvasPreview,
 } from "./chat-display-projection.canvas.js";
 import { shouldSuppressAssistantEventForLiveChat } from "./live-chat-projector.js";
+import { captureNotificationRunFacts, markMediaReply } from "./notification-run-facts.js";
 import type {
   GatewayBroadcastFn,
   GatewayBroadcastOpts,
   GatewayBroadcastToConnIdsFn,
 } from "./server-broadcast-types.js";
 import { createAgentTextDelivery, type LivePayloadOptions } from "./server-chat-agent-text.js";
+import { readChatErrorKind, resolveChatErrorKindFromError } from "./server-chat-error-kind.js";
 import {
   createAgentEventAdmission,
   shouldMirrorAgentEventToHiddenSessionMessages,
@@ -105,48 +105,6 @@ export type NodeSendToSession = (
   payload: unknown,
   opts?: GatewayBroadcastOpts,
 ) => void;
-
-// Derived from ChatErrorEventSchema.errorKind (gateway-protocol); keep set in sync.
-type ChatErrorKind = NonNullable<Extract<ChatEvent, { state: "error" }>["errorKind"]>;
-
-const CHAT_ERROR_KINDS = new Set<ChatErrorKind>([
-  "refusal",
-  "timeout",
-  "rate_limit",
-  "context_length",
-  "unknown",
-]);
-
-function readChatErrorKind(value: unknown): ChatErrorKind | undefined {
-  return typeof value === "string" && CHAT_ERROR_KINDS.has(value as ChatErrorKind)
-    ? (value as ChatErrorKind)
-    : undefined;
-}
-
-// Refusal is a stop-reason fact; other badges use the canonical failover classification.
-export function resolveChatErrorKindFromError(error: unknown): ChatErrorKind | undefined {
-  if (error === undefined) {
-    return undefined;
-  }
-  const message = formatErrorMessage(error).toLowerCase();
-  if (
-    message.includes("refusal") ||
-    message.includes("content_filter") ||
-    message.includes("sensitive")
-  ) {
-    return "refusal";
-  }
-  const reason = resolveFailoverReasonFromError(error);
-  if (reason === "rate_limit" || reason === "overloaded") {
-    return "rate_limit";
-  }
-  if (reason === "context_overflow") {
-    return "context_length";
-  }
-  // FailoverReason "timeout" is the retryable-transient bucket and deliberately
-  // swallows generic 5xx; only genuinely timeout-shaped errors get the badge.
-  return isTimeoutError(error) ? "timeout" : undefined;
-}
 
 export type AgentEventHandlerOptions = {
   broadcast: GatewayBroadcastFn;
@@ -359,6 +317,8 @@ export function createAgentEventHandler({
     }
 
     const currentRunContext = getAgentRunContext(evt.runId);
+    // Captured now: the context clears before a held terminal publishes, under the client id.
+    const notificationRun = captureNotificationRunFacts(evt.runId);
     const activeLifecycleGeneration = resolveActiveLifecycleGenerationForRun(evt.runId);
     const currentLifecycleGeneration =
       activeLifecycleGeneration ?? currentRunContext?.lifecycleGeneration;
@@ -441,6 +401,7 @@ export function createAgentEventHandler({
             agentId: terminalAgentId,
             controlUiVisible: isControlUiVisible,
             firstAssistantTimingEntry: finished,
+            ...(notificationRun ? { notificationRun } : {}),
           };
           const terminalError = terminalOutcome.error ?? evt.data?.error;
           const terminalStopReason = terminalOutcome.stopReason;
@@ -517,17 +478,27 @@ export function createAgentEventHandler({
               if (payload.message) {
                 emitFirstAssistantChatSendTiming(terminalDelivery.firstAssistantTimingEntry);
               }
-              sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
+              sendLivePayload("chat", terminalSessionKey, payload, {
+                ...terminalDelivery,
+                notificationRun: markMediaReply(
+                  notificationRun,
+                  !payload.message &&
+                    terminalState === "done" &&
+                    Boolean(run?.managedMediaUrls?.size),
+                ),
+              });
               return;
             }
-            const cyberPolicy = formatProviderCyberPolicyText(
-              asOptionalRecord(terminalErrorObservation)?.providerErrorCode,
-            );
-            const errorDetail = cyberPolicy
-              ? undefined
-              : projectChatErrorDetail(terminalErrorObservation);
+            const publicNotice = resolvePublicLifecycleErrorNotice(evt.data);
+            const errorDetail =
+              publicNotice?.source === "policy"
+                ? undefined
+                : projectChatErrorDetail(terminalErrorObservation);
+            if (publicNotice?.source === "host" && errorDetail) {
+              delete errorDetail.providerErrorMessagePreview;
+            }
             const errorMessage =
-              cyberPolicy ?? (terminalError ? formatForLog(terminalError) : undefined);
+              publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
             const payload = {
               ...terminalPayload,
               state: "error" as const,
@@ -799,6 +770,7 @@ export function createAgentEventHandler({
           ? GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT
           : undefined,
       sessionKeys: deliverySessionKeys,
+      ...(opts?.notificationRun ? { notificationRun: opts.notificationRun } : {}),
       liveText:
         liveText &&
         event === "chat" &&

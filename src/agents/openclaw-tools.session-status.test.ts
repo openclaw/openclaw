@@ -9,7 +9,7 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { MODEL_SELECTION_LOCKED_MESSAGE } from "../sessions/model-overrides.js";
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../sessions/session-id-resolution.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
-import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import {
   createMockConfig,
   expectSpawnedSessionLookupCalls,
@@ -381,7 +381,7 @@ function status(
   return getSessionStatusTool(requester, options).execute("status", params);
 }
 
-function runSessionTool(persisted = true, thinking = false, treeVisibility = false) {
+function runSessionTool(persisted: boolean, thinking: boolean, treeVisibility: boolean) {
   resetSessionStore({
     [liveKey]: fixtureSession("s-tg-direct", {
       updatedAt: 5,

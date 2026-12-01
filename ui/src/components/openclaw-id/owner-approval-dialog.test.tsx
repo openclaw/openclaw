@@ -45,6 +45,10 @@ vi.mock("../../lib/openclaw-id/owner-approval-lifetime.ts", () => ({
               ? "This device request expired or was cancelled."
               : undefined,
           uncertain: fixture.uncertain,
+          memberDevice:
+            fixture.uncertain && fixture.member
+              ? { accountId: "member+example", peerKey: "iroh:example" }
+              : undefined,
         },
       ],
     }),
@@ -117,7 +121,7 @@ describe("local owner matching-number dialog", () => {
     await done;
   });
   it.each(["", "/settings"])(
-    "links an uncertain member approval inside mount %s to Access",
+    "links an uncertain member approval inside mount %s to the requested browser in Access",
     async (basePath) => {
       document.documentElement.setAttribute(CONTROL_UI_BASE_PATH_ATTRIBUTE, basePath);
       window.history.replaceState(null, "", `${basePath}/new`);
@@ -132,9 +136,11 @@ describe("local owner matching-number dialog", () => {
       );
       const link = document.querySelector<HTMLAnchorElement>("a.btn.primary")!;
       expect(link.getAttribute("href")).toBe(
-        `${basePath}/plugin?plugin=openclaw-id-access&id=access`,
+        `${basePath}/plugin?plugin=openclaw-id-access&id=access&p.member=member%2Bexample&p.device=iroh%3Aexample`,
       );
       expect(link.textContent).toBe("Member devices in Access");
+      link.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      expect(link.isConnected).toBe(true);
       expect(onDevices).not.toHaveBeenCalled();
       document.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
       await done;

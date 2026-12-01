@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
+import { readDatabase } from "./observations.mjs";
 
 export function prepareNativeRuntimePath(runtime) {
   // A runner's selected Node may live below private toolchain directories.
@@ -12,24 +13,28 @@ export function prepareNativeRuntimePath(runtime) {
   return `${runtime}:${path.dirname(process.execPath)}:${process.env.PATH}`;
 }
 
-export function observeNativeAdmissionGuidance(directory, printedOutput) {
-  // Candidate admission emits reasons[].nextAction, not top-level guidance.
-  const candidateNextActions = readdirSync(directory)
-    .filter((name) => /^admission-\d+\.stdout$/u.test(name))
-    .flatMap((name) => JSON.parse(readFileSync(path.join(directory, name), "utf8")).reasons)
-    .map((reason) => reason.nextAction)
-    .filter((nextAction) => typeof nextAction === "string");
-  return {
-    candidateNextActions,
-    candidateNextActionPrinted:
-      candidateNextActions.length > 0
-        ? candidateNextActions.every(
-            (nextAction) =>
-              printedOutput.includes(nextAction) ||
-              printedOutput.includes(JSON.stringify(nextAction)),
-          )
-        : null,
-  };
+export function measureNativeDowntime(observations) {
+  assert(observations.length > 1, "Availability monitor produced no evidence");
+  assert.equal(observations[0].ok, true, "Availability monitor missed the healthy predecessor");
+  let lastHealthy = observations[0].at;
+  let outageStart;
+  let downtimeMs = 0;
+  for (const { at, ok } of observations) {
+    if (!ok && outageStart === undefined) {
+      outageStart = lastHealthy;
+    }
+    if (ok) {
+      if (outageStart !== undefined) {
+        downtimeMs += at - outageStart;
+      }
+      outageStart = undefined;
+      lastHealthy = at;
+    }
+  }
+  if (outageStart !== undefined) {
+    downtimeMs += observations.at(-1).at - outageStart;
+  }
+  return { downtimeMs, outageOngoing: outageStart !== undefined, samples: observations.length };
 }
 
 // Native cells run sequentially on one disposable Linux guest. Container flows
@@ -64,26 +69,48 @@ export function assertNativeUnit(unit, { home, uid }) {
   assert(unit.ControlGroup.endsWith("/openclaw-gateway.service"));
 }
 
-// Shipped updaters cannot delegate another account's state to candidate admission.
-export function assertNativeSystemRefusal({ result, exitCode, before, after, rpc, baseline }) {
-  assert.equal(exitCode, 1, "Published cross-account updater must refuse");
-  assert.equal(result.status, "error");
-  assert.equal(result.reason, "service-account-mismatch");
-  assert(
-    result.failedStep?.failureFacts?.some(
-      (fact) => fact.check === "candidate-admission" && fact.code === "service-account-mismatch",
-    ),
-    "Refusal did not come from candidate admission",
+export function inspectNativeSystemState({ state, uid, packageRoot }) {
+  assert.equal(process.getuid(), Number(uid), "State inspection must run as the service account");
+  const files = [];
+  function visit(file) {
+    const stat = lstatSync(file);
+    assert.equal(stat.uid, Number(uid), `State is not owned by the service account: ${file}`);
+    files.push({ path: file, uid: stat.uid });
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(file)) {
+        visit(path.join(file, name));
+      }
+    }
+  }
+  visit(state);
+  const expected = JSON.parse(readFileSync(path.join(packageRoot, "package.json"), "utf8")).openclaw
+    .schemaVersions;
+  const schemas = [
+    ["state", path.join(state, "state/openclaw.sqlite")],
+    ["agent", path.join(state, "agents/main/agent/openclaw-agent.sqlite")],
+  ].map(([role, file]) =>
+    readDatabase(file, (db) => {
+      const version = db.prepare("PRAGMA user_version").get().user_version;
+      const marker = db
+        .prepare("SELECT schema_version FROM schema_meta WHERE meta_key='primary'")
+        .get().schema_version;
+      assert.equal(version, expected[role], `${role} schema differs from candidate`);
+      assert.equal(marker, expected[role], `${role} schema metadata differs from candidate`);
+      return { role, file, version, marker };
+    }),
   );
-  assert.equal(result.run, undefined, "Refused update must not record an update run");
-  assert.equal(after.MainPID, before.MainPID, "Refused update restarted the service");
-  assert.equal(rpc.rpc?.ok, true, "Published Gateway is no longer reachable");
-  assert.equal(rpc.rpc.server.version, baseline.version);
-  assert.equal(
-    rpc.rpc.server.buildId,
-    baseline.buildId,
-    "Refused update changed the serving build",
-  );
+  return { uid: process.getuid(), files, schemas };
+}
+
+export function assertNativeRootPackageOnly(trace, state) {
+  const forbidden = trace
+    .split("\n")
+    .find(
+      (line) =>
+        (line.includes(state) && /\.(?:sqlite|db)["./-]/u.test(line)) ||
+        (/execve\(/u.test(line) && /"doctor"|"backup"|"repair"/u.test(line)),
+    );
+  assert.equal(forbidden, undefined, `Root package route performed state work: ${forbidden}`);
 }
 
 export function assertNativeUpdate({ result, before, after, rpc, candidate }) {

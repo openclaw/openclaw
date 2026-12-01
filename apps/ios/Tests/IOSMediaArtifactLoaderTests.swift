@@ -3,6 +3,7 @@ import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import Testing
+import XCTest
 @testable import OpenClaw
 
 @Suite("iOS managed media artifact loader")
@@ -469,7 +470,7 @@ struct IOSMediaArtifactLoaderTests {
         return (data, response)
     }
 
-    private static func config(
+    fileprivate static func config(
         url: URL = URL(string: "ws://127.0.0.1:18789")!,
         tls: GatewayTLSParams? = nil) -> GatewayConnectConfig
     {
@@ -489,5 +490,54 @@ struct IOSMediaArtifactLoaderTests {
                 clientId: "ios",
                 clientMode: "node",
                 clientDisplayName: "Phone"))
+    }
+}
+
+@MainActor
+final class TranscriptImageDownloadTests: XCTestCase {
+    func testPreviewAndMissingRenditionUseTheExpectedRepresentation() async throws {
+        let config = IOSMediaArtifactLoaderTests.config()
+        let response = ArtifactsDownloadResult(
+            artifact: ArtifactSummary(
+                id: "image",
+                type: "image",
+                title: "Report",
+                mimetype: "image/png",
+                download: ["mode": AnyCodable("url")]),
+            url: "/api/chat/media/outgoing/main/image/full?mediaTicket=ticket")
+        for status in [200, 404, 403] {
+            let loader = IOSMediaArtifactLoader(connectionProvider: {
+                .init(config: config, gatewayID: "test", customHeaders: [:])
+            }, requestFactory: { _, limit in
+                { request in
+                    let url = try XCTUnwrap(request.url)
+                    let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                    XCTAssertTrue(query.contains(URLQueryItem(name: "mediaTicket", value: "ticket")))
+                    let thumbnail = url.lastPathComponent == "thumbnail"
+                    if thumbnail {
+                        XCTAssertTrue(query.contains(URLQueryItem(name: "width", value: "960")))
+                        XCTAssertEqual(limit, 256 * 1024)
+                    } else {
+                        XCTAssertEqual(status, 404)
+                        XCTAssertEqual(url.lastPathComponent, "full")
+                    }
+                    let http = try XCTUnwrap(HTTPURLResponse(
+                        url: url,
+                        statusCode: thumbnail ? status : 200,
+                        httpVersion: nil,
+                        headerFields: ["Content-Type": thumbnail ? "image/jpeg" : "image/png"]))
+                    return (Data([thumbnail ? 1 : 2]), http)
+                }
+            })
+            do {
+                let loaded = try await loader.transcriptImage(from: response, expectedGatewayID: "test")
+                guard case let .data(media) = loaded else { return XCTFail("Expected image bytes") }
+                XCTAssertNotEqual(status, 403)
+                XCTAssertEqual(media.data, Data([status == 200 ? 1 : 2]))
+                XCTAssertEqual(media.mimeType, status == 200 ? "image/jpeg" : "image/png")
+            } catch IOSMediaArtifactLoader.LoadError.requestFailed(statusCode: 403) {
+                XCTAssertEqual(status, 403)
+            }
+        }
     }
 }

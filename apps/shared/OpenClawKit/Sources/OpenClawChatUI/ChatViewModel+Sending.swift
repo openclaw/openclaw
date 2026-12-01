@@ -65,6 +65,18 @@ extension OpenClawChatViewModel {
             hasActiveSessionRunWithoutChatSnapshot || isSwitchingSessionBranch
     }
 
+    /// Runs Stop can cancel by ID: this client's own sends, plus runs the Gateway advertises for
+    /// this chat (a Talk consult starts its run outside the composer, so only the advertisement
+    /// names it). Own runs come first; order is stable within each group.
+    var abortableRunIDs: [String] {
+        var seen = Set<String>()
+        return (pendingRuns.sorted() + self.liveAdvertisedRunIDs).filter { seen.insert($0).inserted }
+    }
+
+    var hasAbortableRun: Bool {
+        !self.abortableRunIDs.isEmpty
+    }
+
     var workingIndicatorIdentity: String {
         let selectedRunIDs = self.liveUsageRunID.map { Set([$0]) } ?? []
         var inputs = pendingLocalUserEchoMessageIDsByRunID
@@ -174,7 +186,7 @@ extension OpenClawChatViewModel {
         await self.waitForSlashCommandLoadIfNeeded()
 
         if hasLoadedSlashCommands,
-           Self.isKnownSlashCommandText(trimmed, commands: slashCommands),
+           Self.knownSlashCommandPrefix(in: trimmed[...], commands: slashCommands) != nil,
            hasAttachments
         {
             errorText = String(localized: "Commands can’t include attachments.")
@@ -201,24 +213,21 @@ extension OpenClawChatViewModel {
         return String(name).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private static func isKnownSlashCommandText(
-        _ text: String,
-        commands: [OpenClawChatCommandChoice]) -> Bool
+    static func knownSlashCommandPrefix(
+        in text: Substring,
+        commands: [OpenClawChatCommandChoice]) -> Substring?
     {
-        guard let commandName = slashCommandName(from: text), !commandName.isEmpty else {
-            return false
+        let token = text.prefix { !$0.isWhitespace }
+        guard let name = self.slashCommandName(from: String(token)), !name.isEmpty else { return nil }
+        if name == "skill" {
+            let skill = text[token.endIndex...].drop(while: \.isWhitespace).prefix { !$0.isWhitespace }
+            if !skill.isEmpty, commands.contains(where: {
+                $0.source == .skill && self.command($0, matchesInvocationName: skill.lowercased())
+            }) {
+                return text[..<skill.endIndex]
+            }
         }
-        if commands.contains(where: { self.command($0, matchesInvocationName: commandName) }) {
-            return true
-        }
-        guard commandName == "skill" else { return false }
-        let parts = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0.isWhitespace })
-        guard parts.count >= 2 else { return false }
-        let skillName = String(parts[1]).lowercased()
-        return commands.contains { command in
-            command.source == .skill && self.command(command, matchesInvocationName: skillName)
-        }
+        return commands.contains { self.command($0, matchesInvocationName: name) } ? token : nil
     }
 
     private static func command(
@@ -458,6 +467,12 @@ extension OpenClawChatViewModel {
         self.optimisticSendMessageID = nil
         self.heldAttachmentIDs = []
         self.removeMessage(id: messageID)
+        if !draft.isDraftStored, self.visibleComposerKey == draft.composerSessionKey,
+           let composer = self.composerDraftSync.replacementComposer?()
+        {
+            composer.input = OpenClawChatComposerDraft.appending(composer.input, to: draft.input)
+            return
+        }
         guard self.isCurrentSession(draft.session), self.visibleComposerKey == draft.composerSessionKey else {
             if !draft.isDraftStored {
                 self.draftsBySession[draft.composerSessionKey] = OpenClawChatComposerDraft.appending(

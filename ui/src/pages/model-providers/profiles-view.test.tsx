@@ -67,6 +67,21 @@ function mount(providerCard: ModelProviderCard, viewProps: ProviderProfilesViewP
   return { container: view.container, update };
 }
 
+it("shows the refresh grant deadline in the account row, then sign-in recovery", () => {
+  vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 11, 5, 12).getTime());
+  const profile = {
+    ...makeProfile("test:plan"),
+    type: "oauth" as const,
+    refreshExpiresAt: new Date(2026, 11, 6, 12).getTime(),
+  };
+  const h = mount(card({ profiles: [profile] }));
+  expectContent(h.container, ["Sign in again by Sun, Dec 6"]);
+  h.update(
+    card({ profiles: [{ ...profile, refreshExpiresAt: Date.now() - 1, status: "expired" }] }),
+  );
+  expectContent(h.container, ["Sign-in expired"], ["Sign in again by"]);
+});
+
 function reorderCard() {
   return orderedCard(
     {

@@ -88,21 +88,54 @@ describe("fetchZaiUsage", () => {
     ]);
   });
 
-  it.each([200, "200"])("reports string-encoded quota numbers with code %j", async (code) => {
-    const result = await fetchUsage({
-      success: true,
-      code,
-      data: {
-        level: "lite",
-        limits: [
-          { type: "TOKENS_LIMIT", percentage: "45.6", unit: "3", number: "5" },
-          { type: "TIME_LIMIT", percentage: "123", unit: "5", number: "1" },
-        ],
-      },
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.windows).toEqual([window("Tokens (5h)", 45.6), window("Monthly", 100)]);
-  });
+  it.each([200, "200"])(
+    "normalizes independently encoded quota fields with code %j",
+    async (code) => {
+      const seed = 0x5a17;
+      let state = seed;
+      const periods = [
+        [1, "d"],
+        [3, "h"],
+        [5, "mo"],
+        [6, "w"],
+      ] as const;
+      // One response can mix representations between rows and within one row.
+      const rows = periods.flatMap(([unit, suffix]) =>
+        Array.from({ length: 8 }, (_, mask) => {
+          state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+          const number = 1 + (state % 24);
+          const percentage = (1 + ((state >>> 16) % 999)) / 10;
+          const wire = (value: number, bit: number) => (mask & bit ? String(value) : value);
+          return {
+            input: {
+              type: "TOKENS_LIMIT",
+              percentage: wire(percentage, 1),
+              unit: wire(unit, 2),
+              number: wire(number, 4),
+            },
+            expected: window(`Tokens (${number}${suffix})`, percentage),
+          };
+        }),
+      );
+      rows.push({
+        input: { type: "TIME_LIMIT", percentage: "123", unit: "5", number: "1" },
+        expected: window("Monthly", 100),
+      });
+      const result = await fetchUsage({
+        success: true,
+        code,
+        data: { limits: rows.map(({ input }) => input) },
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.windows).toHaveLength(rows.length);
+      rows.forEach(({ input, expected }, index) => {
+        expect(
+          result.windows[index],
+          `seed ${seed}, row ${index}: ${JSON.stringify(input)}`,
+        ).toEqual(expected);
+      });
+    },
+  );
 
   it.each([
     undefined,

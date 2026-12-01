@@ -24,6 +24,22 @@ const enProfile = {
       startFailed: "Couldn’t start Discord sign-in. Try again.",
       incomplete: "Couldn’t complete Discord sign-in. Try again.",
     },
+    channelAccounts: {
+      title: "Channel accounts",
+      description:
+        "Link a chat account you use with this Gateway's bot. Messages from a linked account act with your permissions; if your role includes admin access, the account gets channel-owner authority.",
+      none: "No channel accounts are set up",
+      linked: "Linked",
+      notConnected: "Not connected",
+      connect: "Connect",
+      connectLabel: "Connect {channel}",
+      remove: "Remove",
+      removeLabel: "Remove {channel} link",
+      sendCode:
+        "Send this to the bot in a direct message before {expires}. Don’t share it; anyone who sends it links their account to your profile.",
+      codeFailed: "Couldn’t create a link code. Try again.",
+      reconnect: "Reconnect to manage your channel accounts.",
+    },
     openclawId: {
       title: "OpenClaw ID",
       notLinked: "Not linked",
@@ -126,6 +142,7 @@ export const registerProfileEnglish = Object.assign(
     // Shared menu/search labels stay eager; editor copy loads with its consumers.
     Object.assign(en.profilePage, {
       discord: enProfile.profilePage.discord,
+      channelAccounts: enProfile.profilePage.channelAccounts,
       openclawId: enProfile.profilePage.openclawId,
     });
     en.profilePage.access = enProfile.profilePage.access;
