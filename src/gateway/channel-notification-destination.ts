@@ -5,7 +5,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
-import type { ChannelDirectTarget } from "../channels/plugins/types.public.js";
+import type { ChannelDirectTarget } from "../channels/plugins/types.core.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   hasActiveNativeApprovalRoute,
@@ -49,13 +49,13 @@ import {
   renderNotificationCopy,
   type NotificationIntent,
 } from "./notification-intent.js";
-import { notificationPersonClient } from "./notification-person-authority.js";
 import { ADMIN_SCOPE } from "./operator-scopes.js";
 import {
   canAccessApprovalSession,
   readApprovalRequestSource,
 } from "./server-methods/approval-record-lookup.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { notificationPersonClient } from "./web-push-authority.js";
 
 const log = createSubsystemLogger("gateway/channel-notifications");
 
