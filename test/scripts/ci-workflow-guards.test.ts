@@ -6660,62 +6660,88 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     );
   });
 
-  it("publishes build records only after trusted scheduled-main compilation", () => {
-    const steps = readCiWorkflow().jobs["build-artifacts"].steps;
-    const save = requiredWorkflowStep(steps, "Save build-all cache");
-    expect(save.uses).toBe(CACHE_SAVE_V5);
-    expect(save.with).toEqual({
-      path: ".artifacts/build-all-cache",
-      key: "${{ steps.node_setup.outputs.build-all-cache-key }}",
-    });
-    expect(save["continue-on-error"]).toBe(true);
-    expect(steps.indexOf(save)).toBeGreaterThan(
-      steps.indexOf(requiredWorkflowStep(steps, "Build dist")),
-    );
-    const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-      eventName: "schedule",
-      repository: "openclaw/openclaw",
-      ref: "refs/heads/main",
-      preflightOutputs: {
-        candidate_trust: "main",
-        cache_write_allowed: "true",
-        cache_mode: "restore",
-        frozen_target: "false",
-        compatibility_target: "false",
-      },
-      steps: {
-        dist_build: { outputs: {}, outcome: "success" },
-        node_setup: { outputs: { "build-all-cache-key": "completed-main-build" } },
-      },
-    };
-    expect(evaluateWorkflowExpression(save.if, context)).toBe(true);
-    for (const rejected of [
-      { eventName: "push" as const },
-      { eventName: "workflow_dispatch" as const },
-      { eventName: "pull_request" as const },
-      { repository: "contributor/openclaw" },
-      { ref: "refs/heads/feature" },
-      { failed: true },
-      { cancelled: true },
-      { releaseGate: true },
-      { preflightOutputs: { ...context.preflightOutputs, candidate_trust: "release" } },
-      { preflightOutputs: { ...context.preflightOutputs, cache_write_allowed: "false" } },
-      { preflightOutputs: { ...context.preflightOutputs, cache_mode: "off" } },
-      { preflightOutputs: { ...context.preflightOutputs, frozen_target: "true" } },
-      { preflightOutputs: { ...context.preflightOutputs, compatibility_target: "true" } },
-      {
-        steps: {
-          ...context.steps,
-          node_setup: { outputs: { "build-all-cache-key": "" } },
+  it.each([
+    {
+      job: "build-artifacts",
+      scope: "ci-artifacts",
+      buildStep: "Build dist",
+      buildId: "dist_build",
+      command: "pnpm build:ci-artifacts",
+    },
+    {
+      job: "docker-seed-e2e",
+      scope: "full",
+      buildStep: "Prepare Docker smoke package",
+      buildId: "docker_package",
+      command: "OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0 pnpm build",
+    },
+  ])(
+    "publishes $scope build records only after trusted scheduled-main compilation",
+    ({ job, scope, buildStep, buildId, command }) => {
+      const steps = readCiWorkflow().jobs[job].steps;
+      const build = requiredWorkflowStep(steps, buildStep);
+      expect(build.run).toContain(command);
+      expect(
+        requiredWorkflowStep(steps, "Setup Node environment").with?.["build-all-cache-scope"],
+      ).toBe(scope);
+      const save = requiredWorkflowStep(steps, "Save build-all cache");
+      expect(save.uses).toBe(CACHE_SAVE_V5);
+      expect(save.with).toEqual({
+        path: ".artifacts/build-all-cache",
+        key: "${{ steps.node_setup.outputs.build-all-cache-key }}",
+      });
+      expect(save["continue-on-error"]).toBe(true);
+      expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(build));
+      if (job === "docker-seed-e2e") {
+        expect(steps.indexOf(save)).toBeLessThan(
+          steps.indexOf(requiredWorkflowStep(steps, "Run Docker seed tier")),
+        );
+      }
+      const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
+        eventName: "schedule",
+        repository: "openclaw/openclaw",
+        ref: "refs/heads/main",
+        preflightOutputs: {
+          candidate_trust: "main",
+          cache_write_allowed: "true",
+          cache_mode: "restore",
+          frozen_target: "false",
+          compatibility_target: "false",
         },
-      },
-      ...(["failure", "cancelled", "skipped"] as const).map((outcome) => ({
-        steps: { ...context.steps, dist_build: { outputs: {}, outcome } },
-      })),
-    ]) {
-      expect(evaluateWorkflowExpression(save.if, { ...context, ...rejected })).toBe(false);
-    }
-  });
+        steps: {
+          [buildId]: { outputs: {}, outcome: "success" },
+          node_setup: { outputs: { "build-all-cache-key": "completed-main-build" } },
+        },
+      };
+      expect(evaluateWorkflowExpression(save.if, context)).toBe(true);
+      for (const rejected of [
+        { eventName: "push" as const },
+        { eventName: "workflow_dispatch" as const },
+        { eventName: "pull_request" as const },
+        { repository: "contributor/openclaw" },
+        { ref: "refs/heads/feature" },
+        { failed: true },
+        { cancelled: true },
+        { releaseGate: true },
+        { preflightOutputs: { ...context.preflightOutputs, candidate_trust: "release" } },
+        { preflightOutputs: { ...context.preflightOutputs, cache_write_allowed: "false" } },
+        { preflightOutputs: { ...context.preflightOutputs, cache_mode: "off" } },
+        { preflightOutputs: { ...context.preflightOutputs, frozen_target: "true" } },
+        { preflightOutputs: { ...context.preflightOutputs, compatibility_target: "true" } },
+        {
+          steps: {
+            ...context.steps,
+            node_setup: { outputs: { "build-all-cache-key": "" } },
+          },
+        },
+        ...(["failure", "cancelled", "skipped"] as const).map((outcome) => ({
+          steps: { ...context.steps, [buildId]: { outputs: {}, outcome } },
+        })),
+      ]) {
+        expect(evaluateWorkflowExpression(save.if, { ...context, ...rejected })).toBe(false);
+      }
+    },
+  );
 
   it("keeps the AI runtime in Testbox build artifact caches", () => {
     const workflow = readBuildArtifactsTestboxWorkflow();

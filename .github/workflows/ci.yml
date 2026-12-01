@@ -1856,7 +1856,8 @@ jobs:
           cache-mode: &cache_mode ${{ needs.preflight.outputs.cache_mode }}
           install-bun: "true"
           node-compile-cache: "true"
-          build-all-cache-scope: full
+          # This profile omits full declarations; keep complete cache seeds intact.
+          build-all-cache-scope: ci-artifacts
           dependency-cache: &trusted_dependency_cache ${{ (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) != 'github' && runner.environment == 'self-hosted' && (github.event_name != 'workflow_dispatch' || ((needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') && github.run_attempt == 1)) && github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && needs.preflight.outputs.effective_runner_backend != 'boat' && 'true' || 'false' }}
 
       - name: Verify Control UI i18n source
@@ -6885,6 +6886,7 @@ jobs:
     steps:
       - *linux_node_checkout_step
       - name: Setup Node environment
+        id: node_setup
         uses: ./.ci-harness/.github/actions/setup-node-env
         with:
           build-all-cache-scope: full
@@ -6951,6 +6953,7 @@ jobs:
 
       # Smoke packages include declarations for every public entrypoint.
       - name: Prepare Docker smoke package
+        id: docker_package
         if: github.event_name == 'pull_request' || (inputs.release_gate && needs.preflight.outputs.ci_qualification != 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.preflight.outputs.ci_qualification == 'true' && needs.preflight.outputs.ci_shape == 'main') || needs.preflight.outputs.validation_tier == 'main' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && github.repository == 'openclaw/openclaw')
         run: |
           set -euo pipefail
@@ -6961,6 +6964,15 @@ jobs:
             --allow-unreleased-changelog --output-dir "$package_dir" \
             --output-name openclaw-current.tgz
           printf 'OPENCLAW_CURRENT_PACKAGE_TGZ=%s/openclaw-current.tgz\n' "$package_dir" >> "$GITHUB_ENV"
+
+      # Reuse the completed full build even if a later Docker scenario fails.
+      - name: Save build-all cache
+        if: ${{ success() && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && !inputs.release_gate && needs.preflight.outputs.candidate_trust == 'main' && needs.preflight.outputs.cache_write_allowed == 'true' && needs.preflight.outputs.cache_mode != 'off' && needs.preflight.outputs.frozen_target != 'true' && needs.preflight.outputs.compatibility_target != 'true' && steps.docker_package.outcome == 'success' && steps.node_setup.outputs.build-all-cache-key != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .artifacts/build-all-cache
+          key: ${{ steps.node_setup.outputs.build-all-cache-key }}
 
       - name: Run Docker seed tier
         env:
