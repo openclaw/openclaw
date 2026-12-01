@@ -1,6 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  prepareUserTurnTranscriptAnnotation,
+  readUserTurnTranscriptAnnotation,
+} from "../../sessions/user-turn-transcript-annotation-message.js";
+import {
   isUserMessage,
   projectRecordedModelPrompt,
 } from "../../sessions/user-turn-transcript.message.js";
@@ -58,6 +62,15 @@ export function transcriptRewritePreservesAdmission(
     }
     return isDeepStrictEqual(before, after);
   }
+  // A native harness records its provenance on the user row it was handed; the admitted
+  // input is unchanged, so earlier completed turns stay valid.
+  if (
+    isRecord(before) &&
+    isRecord(after) &&
+    isFirstNativePromptAnnotation(before.message, after.message)
+  ) {
+    after.message = structuredClone(before.message);
+  }
   const previousSteerTarget = beforeMetadata?.steerTargetRunId;
   const previousProjection = beforeMetadata?.modelPromptProjection;
   for (const event of [before, after]) {
@@ -104,6 +117,28 @@ export function transcriptRewritePreservesAdmission(
     }
   }
   return isDeepStrictEqual(before, after);
+}
+
+function isFirstNativePromptAnnotation(beforeMessage: unknown, afterMessage: unknown): boolean {
+  if (!isUserMessage(beforeMessage) || !isUserMessage(afterMessage)) {
+    return false;
+  }
+  const runId = afterMessage["__openclaw"]?.runId;
+  if (typeof runId !== "string" || beforeMessage["__openclaw"]?.mirrorIdentity !== undefined) {
+    return false;
+  }
+  const annotation = readUserTurnTranscriptAnnotation(afterMessage, runId);
+  if (!annotation) {
+    return false;
+  }
+  try {
+    return isDeepStrictEqual(
+      prepareUserTurnTranscriptAnnotation(beforeMessage, annotation, runId),
+      afterMessage,
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function transcriptRewritePreservesProjection(

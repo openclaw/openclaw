@@ -23,7 +23,6 @@ import {
   runExclusiveSqliteSessionWrite,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
-import { readClosedTranscriptTurnInDatabase } from "../../config/sessions/session-accessor.transcript-range.worker.js";
 import * as sessionMessageRewrite from "../../config/sessions/session-message-rewrite.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPassthroughEngineMethods } from "../../context-engine/context-engine.test-support.js";
@@ -257,8 +256,7 @@ describe("host-owned current admission annotation", () => {
           release.resolve();
           await pending;
           const refreshed = f.receipt();
-          expect(refreshed).toEqual({ ...original, generation: expect.any(String) });
-          expect(refreshed.generation).not.toBe(original.generation);
+          expect(refreshed).toEqual(original);
           expect(f.recorder.getPersistedMessage?.()).toMatchObject({
             content: "prompt",
             __openclaw: { ...nativeAnnotation(), runId: f.attempt.runId },
@@ -348,8 +346,7 @@ describe("host-owned current admission annotation", () => {
           const annotate = expectDefined(host.capabilities.annotateCurrentUserTurn, "annotation");
           await annotate(nativeAnnotation(content));
           const refreshed = expectDefined(recorder.getAdmissionReceipt(), "refreshed admission");
-          expect(refreshed).toEqual({ ...original, generation: expect.any(String) });
-          expect(refreshed.generation).not.toBe(original.generation);
+          expect(refreshed).toEqual(original);
           await expect(recorder.persistApproved()).resolves.toMatchObject({
             admission: refreshed,
             message: recorder.getPersistedMessage?.(),
@@ -405,7 +402,7 @@ describe("host-owned current admission annotation", () => {
     });
   });
 
-  it("refreshes the same event once, resets cursors and advances the actual durable context-engine outbox", async () => {
+  it("refreshes the same event once, keeps earlier anchors and cursors, and advances the actual durable context-engine outbox", async () => {
     const provenance = { kind: "inter_session" as const, sourceTool: "heartbeat" };
     await withAdmission(
       async (f) => {
@@ -473,21 +470,17 @@ describe("host-owned current admission annotation", () => {
           expect(projectionWork.counts).toEqual({ fts: 0, size: 0 });
           expect(searchRows()).toEqual(searchBefore);
           const refreshed = f.receipt();
-          expect(refreshed).toEqual({ ...original, generation: expect.any(String) });
-          expect(refreshed.generation).not.toBe(original.generation);
+          // Provenance leaves the admitted input unchanged, so a background review of the
+          // prior turn keeps its completed-turn anchor.
+          expect(refreshed).toEqual(original);
+          const priorAnchor = expectDefined(f.prior.anchor, "prior anchor");
+          expect(readActiveTranscriptEntryAnchor(priorAnchor)).toEqual(priorAnchor);
           expect(
             await readSessionTranscriptVisibleMessageDelta({ ...f.target, cursor: page.cursor }),
-          ).toMatchObject({ kind: "reset" });
+          ).toMatchObject({ kind: "page" });
           expect(
             await readCodexSessionTranscriptEventsBeforeAdmission(f.target, refreshed),
           ).toEqual(before.slice(0, -1));
-          expect(
-            readClosedTranscriptTurnInDatabase(db, {
-              boundary: { admission: original, terminal: refreshed },
-              maxEvents: 20,
-              maxBytes: 10000,
-            }),
-          ).toMatchObject({ kind: "session-rebound" });
           const after = await loadTranscriptEvents(f.target);
           expect(f.recorder.getPersistedMessage?.()).toMatchObject({
             content: "prompt",

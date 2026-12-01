@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -306,6 +307,50 @@ it("preserves the generation when initially recording identical model prompt tex
     expect(snapshot().generation).not.toBe(captured.generation);
   });
 });
+
+function nativePromptProvenance(upstreamUserText: string, fingerprintText = upstreamUserText) {
+  return {
+    mirrorIdentity: "native-turn:prompt",
+    upstreamUserText,
+    mirrorOrigin: "codex-app-server",
+    mirrorSourceFingerprint: createHash("sha256")
+      .update(
+        JSON.stringify({ role: "user", content: "question", upstreamUserText: fingerprintText }),
+      )
+      .digest("hex")
+      .slice(0, 32),
+    runId: "native-run",
+  };
+}
+
+it("preserves the generation when a native harness first records its prompt provenance", async () => {
+  await withRewriteFixture(({ snapshot, rewrite }) => {
+    const before = snapshot().generation;
+    rewrite(rewriteMessage(1, { __openclaw: nativePromptProvenance("native question") }));
+    expect(snapshot().generation).toBe(before);
+    rewrite(rewriteMessage(1, { __openclaw: nativePromptProvenance("replayed question") }));
+    expect(snapshot().generation).not.toBe(before);
+  });
+});
+
+it.each([
+  { name: "content", message: { content: "changed" } },
+  { name: "a fingerprint for other input", fingerprintText: "other question" },
+])(
+  "invalidates admissions when native prompt provenance accompanies $name",
+  async ({ message, fingerprintText }) => {
+    await withRewriteFixture(({ snapshot, rewrite }) => {
+      const before = snapshot().generation;
+      rewrite(
+        rewriteMessage(1, {
+          ...message,
+          __openclaw: nativePromptProvenance("native question", fingerprintText),
+        }),
+      );
+      expect(snapshot().generation).not.toBe(before);
+    });
+  },
+);
 
 it.each([
   { name: "content", message: { content: "changed" } },
