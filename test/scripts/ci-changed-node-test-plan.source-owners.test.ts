@@ -844,8 +844,15 @@ describe("CI changed Node test plan", () => {
         ],
       ],
       [
-        ["src/infra/daemon-runtime-probe.generated.mjs", "src/infra/runtime-process-manifest.ts"],
-        ["test/scripts/installed-terminal-observer.test.ts"],
+        [
+          "src/infra/daemon-runtime-probe.entry.ts",
+          "src/infra/daemon-runtime-probe.generated.mjs",
+          "src/infra/runtime-process-manifest.ts",
+        ],
+        [
+          "test/scripts/runtime-script-assets.test.ts",
+          "test/scripts/installed-terminal-observer.test.ts",
+        ],
       ],
       [
         ["src/plugins/official-runtime-plugins.ts"],

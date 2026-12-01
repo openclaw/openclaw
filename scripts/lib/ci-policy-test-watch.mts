@@ -30,9 +30,12 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile,
     watchGlobs: [input],
   })),
-  {
-    // The installed observer pins the bytes bundled into the daemon probe.
-    testFile: "test/scripts/installed-terminal-observer.test.ts",
+  // The generator checks bundle freshness and the observer checks the reviewed digest.
+  ...[
+    "test/scripts/runtime-script-assets.test.ts",
+    "test/scripts/installed-terminal-observer.test.ts",
+  ].map((testFile): PolicyTestWatch => ({
+    testFile,
     watchGlobs: [
       "scripts/generate-runtime-script-assets.mjs",
       "cli-invocation.mjs",
@@ -49,7 +52,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/infra/runtime-process-script-file.ts",
       "src/shared/global-singleton.ts",
     ],
-  },
+  })),
   {
     // A Node-only suite must execute, not silently skip, when its runtime policy changes.
     testFile: "src/infra/git-release.test.ts",
