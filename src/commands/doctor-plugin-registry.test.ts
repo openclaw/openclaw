@@ -15,7 +15,6 @@ import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-help
 import * as stateDbReadOnly from "../state/openclaw-state-db-readonly.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import {
-  checkPluginRegistryRepairPending,
   detectPluginRegistryHealthIssues,
   maybeRepairPluginRegistryState,
   maybeRepairStaleManagedNpmBundledPlugins,
@@ -389,12 +388,10 @@ describe("maybeRepairPluginRegistryState", () => {
 
     await expect(maybeRepairPluginRegistryState(params)).resolves.toStrictEqual({ config: {} });
     expect(store()).toStrictEqual(healthy);
-    await expect(checkPluginRegistryRepairPending(params)).resolves.toBe("none");
 
     const addedDir = path.join(stateDir, "plugins", "added");
     fs.mkdirSync(addedDir, { recursive: true });
     const withAdded = { ...params, candidates: [candidate, createCandidate(addedDir, "added")] };
-    await expect(checkPluginRegistryRepairPending(withAdded)).resolves.toBe("work");
     await expect(maybeRepairPluginRegistryState(withAdded)).resolves.toStrictEqual({
       config: {},
       pluginInventoryChanged: true,

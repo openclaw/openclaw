@@ -621,7 +621,7 @@ export function pluginRegistryIssueToRepairEffect(
  * complete inventory is rediscovered and compared in the form the store keeps; raw discovery
  * carries build metadata the store drops, which made every healthy run rewrite the registry.
  */
-export async function checkPluginRegistryRepairPending(
+async function checkPluginRegistryRepairPending(
   input: PluginRegistryDoctorRepairParams,
 ): Promise<"none" | "work" | "undecidable"> {
   const params = resolveControlPlaneRegistryParams(input);

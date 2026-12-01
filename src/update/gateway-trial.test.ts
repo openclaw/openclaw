@@ -3,7 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
@@ -38,7 +38,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { VERSION } from "../version.js";
-import { announceReady, settleRunFromTrial } from "./gateway-trial.js";
+import { announceReady } from "./gateway-trial.js";
 import * as trialModule from "./gateway-trial.js";
 import * as trialStore from "./store.js";
 import {
@@ -114,6 +114,9 @@ vi.mock("../gateway/update-run-watcher.js", async (importOriginal) => ({
 }));
 
 const directories: string[] = [];
+beforeEach(() => {
+  vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
+});
 afterEach(async () => {
   await Promise.all(backgroundWork.splice(0));
   await closeOpenClawStateDatabaseAsync();
@@ -416,7 +419,7 @@ it.each(["succeeded", "rolled-back"] as const)(
       expect(resolvePluginBatchReload).not.toHaveBeenCalled();
     }
     expect(await readTrial(resolvePrefix())).toMatchObject({ reported: true });
-    await settleRunFromTrial((await readTrial())!);
+    await announceReady(null);
     expect((await getUpdateRunAsync(run.runId, options))?.finishedAtMs).toBe(
       finished?.finishedAtMs,
     );

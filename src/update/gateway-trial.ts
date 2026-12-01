@@ -241,7 +241,7 @@ if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
   process.channel?.unref();
 }
 
-export async function settleRunFromTrial(
+async function settleRunFromTrial(
   trial: Trial | null,
   prefix = resolvePrefix(),
 ): Promise<GatewayReadyTrial | undefined> {
