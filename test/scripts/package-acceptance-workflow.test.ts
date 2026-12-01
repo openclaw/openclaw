@@ -10789,7 +10789,7 @@ describe("package artifact reuse", () => {
     expect(weekly.secrets).toBeUndefined();
     expect(weekly.with).not.toHaveProperty("docker_e2e_bare_image");
     expect(weekly.with).not.toHaveProperty("docker_e2e_functional_image");
-    expect(weekly.with).not.toHaveProperty("allow_frozen_target_scenario_omissions");
+    expect(weekly.with).toHaveProperty("allow_frozen_target_scenario_omissions", true);
   });
 
   it.each([false, true])(
