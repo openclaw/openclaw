@@ -75,11 +75,24 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext) {
 function wrapZaiSimpleCompletionStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
   // Direct completion wrappers are prepared once and reused across requests.
   return (model, context, options) => {
+    const rowDefault = (model.compat as { defaultThinkingLevel?: unknown } | undefined)
+      ?.defaultThinkingLevel;
     const thinkingLevel =
       options?.reasoning ??
       ctx.thinkingLevel ??
+      (typeof rowDefault === "string"
+        ? (rowDefault as ProviderWrapStreamFnContext["thinkingLevel"])
+        : undefined) ??
       resolveThinkingProfile({ provider: ctx.provider, modelId: model.id }).defaultLevel;
-    return wrapZaiStreamFn({ ...ctx, modelId: model.id, thinkingLevel })(model, context, options);
+    const nextOptions =
+      options?.reasoning === undefined && typeof rowDefault === "string"
+        ? { ...options, reasoning: thinkingLevel }
+        : options;
+    return wrapZaiStreamFn({ ...ctx, modelId: model.id, thinkingLevel })(
+      model,
+      context,
+      nextOptions,
+    );
   };
 }
 
@@ -258,7 +271,7 @@ export default defineSingleProviderPluginEntry({
       return model && baseUrl && model.baseUrl !== baseUrl ? { ...model, baseUrl } : model;
     },
     matchesContextOverflowError: ({ errorMessage }) =>
-      /\b(?:tokens? in request more than max tokens? allowed|prompt exceeds max(?:imum)? length)\b/i.test(
+      /\b(?:tokens? in request more than max tokens? allowed|prompt (?:exceeds max(?:imum)? length|too long))\b/i.test(
         errorMessage,
       ),
     ...buildProviderReplayFamilyHooks({
