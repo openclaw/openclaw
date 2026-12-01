@@ -41,15 +41,6 @@ afterEach(() => error.mockClear());
 
 it.each([
   [
-    "prepare",
-    {
-      observeToolTerminal: () => {
-        throw new Error("observer failed");
-      },
-    },
-    undefined,
-  ],
-  [
     "activity",
     {},
     () => {

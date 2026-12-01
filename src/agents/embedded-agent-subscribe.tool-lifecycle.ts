@@ -8,6 +8,7 @@ import { handleToolExecutionStart } from "./embedded-agent-subscribe.handlers.to
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { recordEmbeddedToolTrajectoryEvent } from "./embedded-agent-subscribe.trajectory.js";
 import { buildToolLifecycleErrorResult, prepareToolResult } from "./embedded-agent-tool-results.js";
+import { hasModelFallbackStop } from "./failover-error.js";
 import type { AgentEvent } from "./runtime/index.js";
 import {
   consumeToolExecutionNotStarted as consumeTrustedToolNoStartError,
@@ -74,13 +75,14 @@ export function createEmbeddedToolLifecycleRunner(
         try {
           return await run();
         } catch (error) {
-          // Stop, a lost session and a committed-but-unadopted append still end the call.
+          // Stop and a lost session still end the call. So does any error marked as a model
+          // fallback stop ("do not retry on another model"). That mark is wider than "committed";
+          // it is not a committed-error check. A committed-but-unadopted append carries it, and
+          // anything marked keeps today's behavior, the safe direction.
           if (
             isAbortError(error) ||
             error instanceof SessionTranscriptWriterClaimReboundError ||
-            (error instanceof Error &&
-              (error.name === "SessionMessageCommittedError" ||
-                error.name === "SessionEntryCommittedError"))
+            hasModelFallbackStop(error)
           ) {
             throw error;
           }
@@ -97,18 +99,14 @@ export function createEmbeddedToolLifecycleRunner(
           return undefined;
         }
       };
-      const terminal = await record("prepare", () =>
-        prepareToolExecutionEnd(
-          ctx,
-          endEvent,
-          readSanitizedResult,
-          // Nested callers must never inherit the identity of a same-name direct tool.
-          toolParams.toolUsageId ?? null,
-        ),
+      // Preparation builds the only end-event producer, so its failure keeps today's behavior.
+      const terminal = await prepareToolExecutionEnd(
+        ctx,
+        endEvent,
+        readSanitizedResult,
+        // Nested callers must never inherit the identity of a same-name direct tool.
+        toolParams.toolUsageId ?? null,
       );
-      if (!terminal) {
-        return;
-      }
       // A failed activity row still publishes the terminal event, so the card does not stay running.
       const accepted = await record("activity", () =>
         toolParams.onTerminal?.({
