@@ -31,26 +31,28 @@ export function DesktopDocumentView(props: DesktopDocumentViewOptions) {
       <DesktopPanelContent
         {...props}
         connection={() => (
-          <div class="desktop-stage">
-            {/* noVNC owns this island; controls remain Solid-owned siblings. */}
-            <DesktopSurface bind={props.surfaceRef} />
-            {props.state === "connecting" && (
-              <PanelLoadingSkeleton variant="desktop" label={t("desktop.connecting")} overlay />
-            )}
-            <textarea
-              ref={props.keyboard.inputRef}
-              class="desktop-keyboard-input"
-              inputmode="text"
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck="false"
-              tabindex={-1}
-              aria-label={t("desktop.keyboardInput")}
-              disabled={props.state !== "connected" || !props.controlling}
-              onKeyDown={(event) => props.keyboard.handleKeyboardEvent(event)}
-              onKeyUp={(event) => props.keyboard.handleKeyboardEvent(event)}
-              onInput={(event) => props.keyboard.handleInput(event)}
-            />
+          <>
+            <div class="desktop-stage">
+              {/* noVNC owns this island; controls remain Solid-owned siblings. */}
+              <DesktopSurface bind={props.surfaceRef} />
+              {props.state === "connecting" && (
+                <PanelLoadingSkeleton variant="desktop" label={t("desktop.connecting")} overlay />
+              )}
+              <textarea
+                ref={props.keyboard.inputRef}
+                class="desktop-keyboard-input"
+                inputmode="text"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                tabindex={-1}
+                aria-label={t("desktop.keyboardInput")}
+                disabled={props.state !== "connected" || !props.controlling}
+                onKeyDown={(event) => props.keyboard.handleKeyboardEvent(event)}
+                onKeyUp={(event) => props.keyboard.handleKeyboardEvent(event)}
+                onInput={(event) => props.keyboard.handleInput(event)}
+              />
+            </div>
             <nav class="desktop-touch-toolbar" aria-label={t("desktop.touchControls")}>
               {props.audioControl}
               {props.pictureInPictureControl}
@@ -99,7 +101,7 @@ export function DesktopDocumentView(props: DesktopDocumentViewOptions) {
                 <span class="desktop-touch-action__label">{t("desktop.back")}</span>
               </button>
             </nav>
-          </div>
+          </>
         )}
       />
     </section>

@@ -707,8 +707,8 @@ suite.define(() => {
     },
   );
 
-  it("keeps all six touch controls reachable at 320px, phone, and desktop widths", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+  it("keeps touch controls reachable outside the desktop in narrow and short viewports", async () => {
+    await suite.withPage({ serviceWorkers: "block", hasTouch: true }, async ({ page }) => {
       const { gateway, panel } = await openDesktopDocument(page, "focus/desktop/source/gateway", {
         desktopObserve: { sequence: [observe("view", false), observe("control", true)] },
       });
@@ -721,8 +721,23 @@ suite.define(() => {
       await button(panel, "Open desktop in Picture-in-Picture").waitFor();
       await button(panel, "Back").waitFor();
 
-      for (const width of [320, 390, 1280]) {
-        await page.setViewportSize({ width, height: 844 });
+      for (const [width, height] of [
+        [320, 844],
+        [390, 844],
+        [390, 300],
+        [844, 200],
+        [1280, 844],
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        const surface = await panel.locator(".desktop-surface").boundingBox();
+        const toolbar = await panel.locator(".desktop-touch-toolbar").boundingBox();
+        expect(surface, "desktop has layout space").not.toBeNull();
+        expect(toolbar, "touch controls have layout space").not.toBeNull();
+        expect(surface!.height).toBeGreaterThan(0);
+        expect(
+          surface!.y + surface!.height,
+          "controls must not obscure remote pixels",
+        ).toBeLessThanOrEqual(toolbar!.y);
         const actions = await touchActions.evaluateAll(
           (elements, viewportWidth) =>
             elements.map((element) => {
@@ -796,6 +811,58 @@ suite.define(() => {
       await expect.poll(() => panel.getAttribute("data-last-keyboard-text")).toBe("m");
     });
   });
+
+  it.each([{ hasTouch: false }, { hasTouch: true }])(
+    "keeps desktop controls above a visual keyboard without resizing the layout viewport (touch=$hasTouch)",
+    async ({ hasTouch }) => {
+      await suite.withPage({ serviceWorkers: "block", hasTouch }, async ({ page }) => {
+        const { gateway, panel } = await openDesktopDocument(
+          page,
+          "focus/desktop/control/source/gateway",
+          {
+            desktopObserve: observe("control", true),
+          },
+        );
+        await expectObserve(gateway, "gateway", true);
+        await expect.poll(() => panel.getAttribute("data-view-only")).toBe("false");
+        expect(
+          await panel
+            .locator(".desktop-keyboard-input")
+            .evaluate((input) => Number.parseFloat(getComputedStyle(input).fontSize)),
+        ).toBeGreaterThanOrEqual(16);
+        await button(panel, "Keyboard").click();
+        // iOS keeps the landscape layout viewport behind its software keyboard.
+        // Resizing the browser alone does not exercise that visual viewport boundary.
+        await page.setViewportSize({ width: 844, height: 390 });
+        for (const offsetTop of [0, 24]) {
+          await page.evaluate((offset) => {
+            const viewport = window.visualViewport!;
+            for (const [key, value] of Object.entries({ height: 160, offsetTop: offset })) {
+              Object.defineProperty(viewport, key, { configurable: true, value });
+            }
+            viewport.dispatchEvent(new Event("resize"));
+            viewport.dispatchEvent(new Event("scroll"));
+          }, offsetTop);
+          await expect
+            .poll(async () => {
+              const toolbar = await panel.locator(".desktop-touch-toolbar").boundingBox();
+              const stage = await panel.locator(".desktop-stage").boundingBox();
+              return Boolean(
+                toolbar &&
+                stage &&
+                toolbar.y >= offsetTop &&
+                toolbar.y + toolbar.height <= offsetTop + 160 &&
+                stage.height > 0 &&
+                stage.y + stage.height <= toolbar.y,
+              );
+            })
+            .toBe(true);
+          expect(await activeLabel(panel)).toBe("Remote desktop keyboard input");
+        }
+        await expectRequests(gateway, { "desktop.observe": 1 });
+      });
+    },
+  );
 
   it("applies the optional control segment as the initial control request", async () => {
     for (const [route, expected] of [
