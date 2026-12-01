@@ -425,12 +425,17 @@ export function resolveCustomProviderNoAuth(params: {
   );
 }
 
+type CustomApiModelDiscovery =
+  | { kind: "success"; modelIds: string[] }
+  | { kind: "unavailable" }
+  | { kind: "unreachable" };
+
 /** Discovers custom endpoint ids without changing the runtime model catalog. */
-export async function discoverCustomApiModelIds(params: {
+export async function discoverCustomApiModels(params: {
   baseUrl: string;
   apiKey?: string;
   headers?: Record<string, string>;
-}): Promise<string[]> {
+}): Promise<CustomApiModelDiscovery> {
   try {
     const { discoverOpenAICompatibleLocalModels } =
       await import("../plugins/provider-self-hosted-discovery.js");
@@ -452,18 +457,22 @@ export async function discoverCustomApiModelIds(params: {
       rawResult: true,
       discoverRuntimeContext: false,
     });
-    return result.kind === "success"
-      ? [
-          ...new Set(
-            result.rows.flatMap(({ model }) => {
-              const id = normalizeOptionalString(model.id);
-              return id ? [id] : [];
-            }),
-          ),
-        ]
-      : [];
+    if (result.kind !== "success") {
+      return { kind: result.kind === "unreachable" ? "unreachable" : "unavailable" };
+    }
+    return {
+      kind: "success",
+      modelIds: [
+        ...new Set(
+          result.rows.flatMap(({ model }) => {
+            const id = normalizeOptionalString(model.id);
+            return id ? [id] : [];
+          }),
+        ),
+      ],
+    };
   } catch {
-    return [];
+    return { kind: "unavailable" };
   }
 }
 
@@ -522,7 +531,14 @@ export async function resolveNonInteractiveCustomApiModelIds(params: {
             throw credentialError();
           },
         })));
-    modelIds = await discoverCustomApiModelIds({ ...params, apiKey });
+    const discovery = await discoverCustomApiModels({ ...params, apiKey });
+    if (discovery.kind === "unreachable") {
+      throw new CustomApiError(
+        "missing_required",
+        "Could not reach the custom provider to discover models. Check that the server is running and --custom-base-url is correct, then retry. To configure without discovery, pass --custom-model-id explicitly.",
+      );
+    }
+    modelIds = discovery.kind === "success" ? discovery.modelIds : [];
   }
   if (!modelIds.length) {
     throw new CustomApiError(
