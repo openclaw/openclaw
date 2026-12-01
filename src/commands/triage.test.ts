@@ -336,6 +336,31 @@ describe("triageCommand", () => {
     expect(mocks.confirm).not.toHaveBeenCalled();
   });
 
+  it("reuses an existing support update-failure artifact instead of writing a duplicate", async () => {
+    const runtime = createTriageRuntime();
+    const supportDir = path.join(stateDir, "logs", "support");
+    await fs.mkdir(supportDir, { recursive: true });
+    const updateResult = path.join(
+      supportDir,
+      "openclaw-update-failure-0637005f_77f3_429c_bb3f_56909201eb1b.json",
+    );
+    await fs.writeFile(updateResult, JSON.stringify({ error: "database-migration-owner-live" }));
+
+    await withTriageTerminal(false, async () => {
+      await triageCommand(runtime, {
+        updateResult,
+        nonInteractive: true,
+        noExport: true,
+      });
+    });
+
+    const entries = await fs.readdir(supportDir);
+    const failureArtifacts = entries.filter((name) => name.startsWith("openclaw-update-failure-"));
+    expect(failureArtifacts).toEqual([path.basename(updateResult)]);
+    const output = runtime.log.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(output).toContain(`--update-result ${updateResult}`);
+  });
+
   it("keeps separate-installation diagnostics without inspecting the host service", async () => {
     const { writeDiagnosticSupportExport } = await vi.importActual<
       typeof import("../logging/diagnostic-support-export.js")
