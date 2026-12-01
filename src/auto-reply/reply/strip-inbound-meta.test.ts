@@ -323,6 +323,45 @@ describe("stripInboundMetadata", () => {
     expect(result.text.endsWith("Answer")).toBe(true);
   });
 
+  it("keeps a later leading timestamp once passthrough text is visible", () => {
+    const source = "[Mon 2026-10-24 12:34 UTC] First\n[Tue 2026-10-25 12:34 UTC] Second";
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    const result = projection.append(source);
+
+    expect(result.text).toBe(stripInboundMetadata(source));
+    expect(result.text).toBe("First\n[Tue 2026-10-25 12:34 UTC] Second");
+  });
+
+  it.each([1, 4, 17])(
+    "keeps separators out of the passthrough span after a provisional close (%i-byte deltas)",
+    (size) => {
+      const source = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+      const tail = "\n\nAfter.";
+      const projection = createTextProjection([
+        {
+          transform: stripInboundMetadata,
+          create: () => createInboundMetadataStreamProjector({ preserveBoundaryWhitespace: true }),
+        },
+      ]);
+
+      const head = projection.append(source);
+      expect(head.text).toBe("");
+      let result = head;
+      for (let offset = 0; offset < tail.length; offset += size) {
+        result = projection.append(tail.slice(offset, offset + size));
+      }
+
+      expect(result.text).toBe(stripInboundMetadata(`${source}${tail}`));
+      expect(result.text).toBe("After.");
+    },
+  );
+
   it("waits for a later historical requester companion instead of settling the json block", () => {
     const source = `${metadataBlock("Conversation info:", {
       requester_profile: { id: "human-1" },

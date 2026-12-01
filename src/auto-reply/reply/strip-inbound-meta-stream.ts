@@ -172,6 +172,21 @@ export function createInboundMetadataStreamProjector(options?: {
     }
     cursor = end;
   };
+  // Canonical stripping removes leading timestamps only while the reply has no visible
+  // prefix. Passthrough spans can already own that prefix, so `body` alone cannot decide.
+  const hasVisiblePrefix = (text: string) => {
+    if (body.length > 0) {
+      return true;
+    }
+    return passthroughStart !== null && /[^\r\n]/.test(text.slice(passthroughStart, cursor));
+  };
+  // Separators consumed after a removed block belong to that block; keep them out of the
+  // passthrough span so boundary whitespace stays canonical.
+  const consumePassthroughSeparators = (text: string, end: number) => {
+    if (passthroughStart !== null && !/[^\r\n]/.test(text.slice(passthroughStart, end))) {
+      passthroughStart = end;
+    }
+  };
   const prepareCurrentLine = (text: string) => {
     const wasPassthrough = passthroughStart !== null;
     materializeTo(text, lineStart);
@@ -464,6 +479,7 @@ export function createInboundMetadataStreamProjector(options?: {
           }
         } else {
           if (text.slice(cursor, newline).trim() === "") {
+            consumePassthroughSeparators(text, newline + 1);
             cursor = newline + 1;
             lineStart = cursor;
             lineBodyStart = body.length;
@@ -473,7 +489,7 @@ export function createInboundMetadataStreamProjector(options?: {
         }
       }
 
-      if ((cursor === 0 || removedMetadata) && body.length === 0) {
+      if ((cursor === 0 || removedMetadata) && !hasVisiblePrefix(text)) {
         const remaining = text.slice(cursor);
         const timestamp = LEADING_TIMESTAMP_PREFIX_RE.exec(remaining);
         if (timestamp?.index === 0) {
