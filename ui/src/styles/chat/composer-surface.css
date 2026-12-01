@@ -1545,16 +1545,14 @@
   }
 }
 
-/* With Talk shown, a narrow composer may not fit Dictation, Talk and Send on one
-   row; the actions then wrap to a trailing row. Composers that fit keep one row,
-   so the new-session to thread handoff keeps its height. */
+/* Active Talk can add camera and Stop response controls. Let those controls
+   wrap at narrow widths without changing the idle Talk/Send layout. */
 @container chat-composer (max-width: 360px) {
-  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live) {
+  .agent-chat__composer-footer:has(.chat-send-btn--voice-live) {
     flex-wrap: wrap;
   }
 
-  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live)
-    .agent-chat__composer-actions {
+  .agent-chat__composer-footer:has(.chat-send-btn--voice-live) .agent-chat__composer-actions {
     margin-inline-start: auto;
   }
 
@@ -1562,7 +1560,7 @@
      above the actions: the group shares the row with the leading controls when it
      fits, else takes the next row and shrinks the chips beside the actions. */
   .agent-chat__input--mobile-toolbar
-    .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live)
+    .agent-chat__composer-footer:has(.chat-send-btn--voice-live)
     .agent-chat__composer-trail {
     display: flex;
     flex: 1 1 auto;

@@ -138,6 +138,46 @@ async function openTalk(page: Page, width = 1366, height = 900) {
 }
 
 suite.define(() => {
+  it("shares the composer primary slot between idle Talk and Send", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const gateway = await installTalkGateway(page, relaySession("voice-slot"));
+      await openTalk(page);
+      const composer = page.locator(".agent-chat__composer-shell");
+      const draft = composer.locator("textarea");
+      const talk = composer.getByRole("button", { name: "Tap to talk", exact: true });
+      const send = composer.locator(".chat-send-btn--send");
+      const dictation = composer.locator(".chat-talk-control > openclaw-tooltip > button");
+      await talk.waitFor();
+      const idleBox = await talk.boundingBox();
+      await captureComposerProof(suite, page, "primary-slot-idle.png");
+      const idleSendCount = await send.count();
+
+      await draft.fill("Can you summarize the launch checklist?");
+      await expect.poll(() => send.isEnabled()).toBe(true);
+      await captureComposerProof(suite, page, "primary-slot-draft.png");
+      expect(await talk.count()).toBe(0);
+      expect(idleSendCount).toBe(0);
+      expect(idleBox).not.toBeNull();
+      expect(await send.boundingBox()).toEqual(idleBox);
+      expect(await dictation.isEnabled()).toBe(true);
+
+      await draft.clear();
+      await talk.waitFor();
+      expect(await send.count()).toBe(0);
+
+      await page.setViewportSize({ width: 320, height: 844 });
+      await composer.locator(".agent-chat__file-input").setInputFiles({
+        name: "checklist.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("Synthetic checklist for the attachment-only draft"),
+      });
+      await expect.poll(() => send.isEnabled()).toBe(true);
+      expect(await draft.inputValue()).toBe("");
+      expect(await talk.count()).toBe(0);
+      expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
+    });
+  });
+
   it("keeps reduced-motion voice activity readable in a narrow viewport", async () => {
     await suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const gateway = await installTalkGateway(page, googleSession("voice-browser-talk-e2e"), {
@@ -228,7 +268,9 @@ suite.define(() => {
       await installTalkBrowserFixtures(page);
 
       await openTalk(page);
-      await page.getByRole("button", { name: "Tap to talk" }).click();
+      await page.getByRole("button", { name: "Dictation", exact: true }).hover();
+      await page.getByRole("button", { name: "Microphone input", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Tap to talk", exact: true }).click();
       await gateway.waitForRequest("talk.client.create");
       await completeGoogleSetup(page, gateway);
       const stopVoice = page.getByRole("button", { name: "Stop voice input" });
