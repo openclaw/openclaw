@@ -80,8 +80,8 @@ describe("personal account fallback cooldown summaries", () => {
     },
   );
 
-  it("runs the requested model despite a persisted legacy timeout", async () => {
-    await withOpenClawTestState({ layout: "home", prefix: "retired-timeout-" }, async (state) => {
+  it("can try a fallback model before an unscoped legacy timeout expires", async () => {
+    await withOpenClawTestState({ layout: "home", prefix: "legacy-timeout-" }, async (state) => {
       const profileId = "openai:fixture";
       const now = Date.now();
       const agentDir = state.agentDir();
@@ -89,11 +89,21 @@ describe("personal account fallback cooldown summaries", () => {
         version: 1,
         profiles: { [profileId]: { type: "api_key", provider: "openai", key: "fixture" } },
       });
-      // The current writer drops this legacy row; seed the SQLite payload directly.
+      // Replay the legacy row after billing expired, with its old auth count still present.
       writePersistedAuthProfileStateRaw(
         {
           version: 1,
-          usageStats: { [profileId]: { cooldownReason: "timeout", cooldownUntil: now + 300_000 } },
+          usageStats: {
+            [profileId]: {
+              cooldownReason: "timeout",
+              cooldownUntil: now + 269_000,
+              disabledReason: "billing",
+              disabledUntil: now - 20_000,
+              lastFailureAt: now - 1_000,
+              errorCount: 4,
+              failureCounts: { auth: 1, billing: 1, timeout: 2 },
+            },
+          },
         },
         agentDir,
       );
@@ -106,11 +116,15 @@ describe("personal account fallback cooldown summaries", () => {
           agentDir,
           provider: "openai",
           model: "gpt-5.5",
-          fallbacksOverride: [],
+          fallbacksOverride: ["openai/gpt-4.1-mini"],
           manifestPlugins: [],
           run,
         }),
-      ).resolves.toMatchObject({ outcome: "completed", model: "gpt-5.5", result: "fixture reply" });
+      ).resolves.toMatchObject({
+        outcome: "completed",
+        model: "gpt-4.1-mini",
+        result: "fixture reply",
+      });
       expect(run).toHaveBeenCalledOnce();
     });
   });

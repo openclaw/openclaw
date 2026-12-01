@@ -39,7 +39,11 @@ import {
   upsertAuthProfileWithLock,
   upsertAuthProfileWithLockOrThrow,
 } from "./upsert-with-lock.js";
-import { getStoredRateLimitResetAt, isProfileInCooldown } from "./usage-state.js";
+import {
+  getStoredRateLimitResetAt,
+  isProfileInCooldown,
+  resolveProfilesUnavailableReason,
+} from "./usage-state.js";
 import { markAuthProfileFailure } from "./usage.js";
 
 const authStateFault = useSqliteWorkerFault([
@@ -340,86 +344,46 @@ it.each(["account-wide", "model-scoped"] as const)(
   },
 );
 
-it("preserves a relabeled auth cooldown without keeping retired timeout windows", async () => {
+it.each([true, false])("preserves a legacy timeout and its scope (scoped: %s)", async (scoped) => {
   await withAgentDir(async (agentDir) => {
-    const auth = "openai:auth";
-    const billing = "openai:billing";
-    const timeout = "openai:timeout";
-    const scopedTimeout = "openai:scoped-timeout";
+    const profileId = "openai:shared";
     const now = 1_700_000_000_000;
-    const cooldownUntil = now + 30_000;
-    const disable = { disabledReason: "billing", disabledUntil: now + 60_000 };
-    saveAuthProfileStore(
-      keyStore(
-        {
-          [auth]: "fixture-a",
-          [billing]: "fixture-b",
-          [timeout]: "fixture-c",
-          [scopedTimeout]: "fixture-d",
-        },
-        { lastGood: { openai: auth } },
-      ),
-      agentDir,
-    );
+    // Auth at +0s expires first; billing at +1s keeps the old count alive when A
+    // times out at +590s. A second timeout on B at +620s widened the old scalar.
+    const cooldownUntil = now + 890_000;
+    const legacy = {
+      cooldownReason: "timeout",
+      cooldownUntil,
+      ...(scoped ? { cooldownModel: "model-a" } : {}),
+      disabledReason: "billing",
+      disabledUntil: now + 601_000,
+      lastFailureAt: now + (scoped ? 590_000 : 620_000),
+      errorCount: scoped ? 3 : 4,
+      failureCounts: { auth: 1, billing: 1, timeout: scoped ? 1 : 2 },
+    };
+    saveAuthProfileStore(keyStore({ [profileId]: "fixture-key" }), agentDir);
     const { db } = openOpenClawAgentDatabase({
       agentId: "work",
       path: resolveAuthProfileDatabasePath(agentDir),
     });
-    const retired = { cooldownUntil, cooldownReason: "timeout", errorCount: 1 };
-    const result = db.prepare("UPDATE auth_profile_state SET state_json = ?").run(
-      JSON.stringify({
-        usageStats: {
-          [auth]: { ...retired, errorCount: 2, failureCounts: { auth: 1, timeout: 1 } },
-          [billing]: {
-            ...retired,
-            ...disable,
-            errorCount: 2,
-            failureCounts: { billing: 1, timeout: 1 },
-          },
-          [timeout]: { ...retired, failureCounts: { timeout: 1 } },
-          // Auth at +0s has expired. Billing at +1s keeps its count alive when A times out at +590s.
-          [scopedTimeout]: {
-            cooldownReason: "timeout",
-            cooldownModel: "model-a",
-            cooldownUntil: now + 890_000,
-            disabledReason: "billing",
-            disabledUntil: now + 601_000,
-            lastFailureAt: now + 590_000,
-            errorCount: 3,
-            failureCounts: { auth: 1, billing: 1, timeout: 1 },
-          },
-        },
-      }),
-    );
+    const result = db
+      .prepare("UPDATE auth_profile_state SET state_json = ?")
+      .run(JSON.stringify({ usageStats: { [profileId]: legacy } }));
     assert(result.changes === 1);
 
     const reloaded = readPersistedStore(agentDir);
     assert(reloaded);
-    expect(reloaded.usageStats?.[auth]).toEqual({
-      cooldownUntil,
-      cooldownReason: "auth",
-      errorCount: 1,
-      failureCounts: { auth: 1 },
-    });
-    expect(isProfileInCooldown(reloaded, auth, now, "sibling")).toBe(true);
-    expect(isProfileInCooldown(reloaded, auth, cooldownUntil, "sibling")).toBe(false);
-    expect(reloaded.usageStats?.[billing]).toEqual({
-      ...disable,
-      errorCount: 1,
-      failureCounts: { billing: 1 },
-    });
-    expect(isProfileInCooldown(reloaded, billing, cooldownUntil, "sibling")).toBe(true);
-    expect(isProfileInCooldown(reloaded, timeout, now, "sibling")).toBe(false);
-    expect(reloaded.usageStats?.[timeout]).toBeUndefined();
-    expect(isProfileInCooldown(reloaded, scopedTimeout, now + 600_000, "model-c")).toBe(true);
-    expect(isProfileInCooldown(reloaded, scopedTimeout, now + 602_000, "model-c")).toBe(false);
-    expect(isProfileInCooldown(reloaded, scopedTimeout, now + 602_000, "model-a")).toBe(false);
-    expect(reloaded.usageStats?.[scopedTimeout]).toMatchObject({
-      disabledReason: "billing",
-      disabledUntil: now + 601_000,
-      errorCount: 1,
-    });
-    expect(reloaded.usageStats?.[scopedTimeout]?.failureCounts).toEqual({ billing: 1 });
+    expect(reloaded.usageStats?.[profileId]).toEqual(legacy);
+    expect(
+      resolveProfilesUnavailableReason({
+        store: reloaded,
+        profileIds: [profileId],
+        now: now + 621_000,
+        forModel: "model-c",
+      }),
+    ).toBe(scoped ? null : "timeout");
+    expect(isProfileInCooldown(reloaded, profileId, now + 621_000, "model-a")).toBe(true);
+    expect(isProfileInCooldown(reloaded, profileId, cooldownUntil, "model-a")).toBe(false);
   });
 });
 

@@ -51,7 +51,7 @@ const gemini = "gemini-3-flash-preview";
 const geminiLite = "gemini-3.1-flash-lite";
 const openrouter = "openrouter:default";
 
-it("lifts a legacy model rate limit but keeps unscoped provider timing", () => {
+it("preserves legacy rate limits without sufficient evidence to lift the scalar", () => {
   const account = {
     cooldownReason: "rate_limit",
     cooldownUntil: later,
@@ -121,61 +121,6 @@ it.each(["still stored", "pruned"] as const)(
     });
   },
 );
-
-it.each([
-  ["primary", "primary", later],
-  ["primary", undefined, until],
-  [undefined, undefined, later],
-])(
-  "carries provider timing tagged %s out of a retired timeout with scope %s",
-  (model, cooldownModel, at) => {
-    const reset = { at, model };
-    const stats = coerceProfileUsageStats({
-      cooldownUntil: later,
-      cooldownReason: "timeout",
-      cooldownModel,
-      rateLimitReset: reset,
-      errorCount: 1,
-      failureCounts: { timeout: 1 },
-    });
-    expect(stats).toEqual(
-      model && model === cooldownModel
-        ? { modelCooldowns: { [model]: later } }
-        : {
-            cooldownUntil: later,
-            cooldownReason: "rate_limit",
-            rateLimitReset: reset,
-          },
-    );
-  },
-);
-
-it("drops retired transient windows and counts without releasing a billing hold", () => {
-  const billing = { disabledReason: "billing", disabledUntil: later };
-  expect(
-    coerceProfileUsageStats({
-      ...billing,
-      cooldownUntil: until,
-      cooldownReason: "timeout",
-      cooldownModel: "primary",
-      errorCount: 7,
-      failureCounts: { billing: 2, timeout: 2, model_not_found: 2, overloaded: 1 },
-    }),
-  ).toEqual({ ...billing, errorCount: 2, failureCounts: { billing: 2 } });
-  expect(
-    coerceProfileUsageStats({
-      cooldownUntil: until,
-      cooldownReason: "auth",
-      errorCount: 5,
-      failureCounts: { auth: 1, timeout: 4 },
-    }),
-  ).toEqual({
-    cooldownUntil: until,
-    cooldownReason: "auth",
-    errorCount: 1,
-    failureCounts: { auth: 1 },
-  });
-});
 
 it("keeps only the 128 latest valid persisted deadlines", () => {
   const entries = Object.fromEntries(

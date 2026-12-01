@@ -9,7 +9,7 @@ import type {
   AuthProfileCooldownClassification,
   ProfileUsageStats,
 } from "./types.js";
-import { AUTH_PROFILE_FAILURE_REASONS, isRetiredLocalCooldownReason } from "./usage-state.js";
+import { AUTH_PROFILE_FAILURE_REASONS } from "./usage-state.js";
 
 const AUTH_COOLDOWN_CLASSIFICATIONS = new Set<AuthProfileCooldownClassification>([
   "wham_token_expired",
@@ -32,7 +32,7 @@ function normalizeFailureCounts(raw: unknown): ProfileUsageStats["failureCounts"
   const normalized: NonNullable<ProfileUsageStats["failureCounts"]> = {};
   for (const [rawReason, count] of Object.entries(raw)) {
     const reason = normalizeEnumValue(rawReason, AUTH_PROFILE_FAILURE_REASONS);
-    if (reason === undefined || reason === "rate_limit" || isRetiredLocalCooldownReason(reason)) {
+    if (reason === undefined || reason === "rate_limit") {
       continue;
     }
     if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) {
@@ -102,75 +102,21 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       addWindow(model, until);
     }
   }
-  const rawCounts = isRecord(raw.failureCounts) ? raw.failureCounts : {};
-  // The retired local 429 backoff was the only writer of this counter.
-  const localRateLimitCount = Math.max(0, asFiniteNumber(rawCounts.rate_limit) ?? 0);
-  if (localRateLimitCount > 0) {
-    stats.lastRateLimitAt ??= stats.lastFailureAt ?? 0;
-  }
-  const retiredCount = ["timeout", "model_not_found", "overloaded"].reduce(
-    (count, reason) => count + Math.max(0, Math.trunc(asFiniteNumber(rawCounts[reason]) ?? 0)),
-    Math.trunc(localRateLimitCount),
-  );
-  if (retiredCount > 0 && stats.errorCount !== undefined) {
-    const remaining = stats.errorCount - retiredCount;
-    if (remaining > 0) {
-      stats.errorCount = remaining;
-    } else {
-      delete stats.errorCount;
-    }
-  }
-  const retiredLocalCooldown = isRetiredLocalCooldownReason(cooldownReason);
-  const { cooldownModel: scopedModel, cooldownUntil: scalarUntil, rateLimitReset: reset } = stats;
-  // The legacy writer could relabel an active account window with a later transient failure.
-  const survivingCooldownReason =
-    retiredLocalCooldown && scopedModel === undefined && stats.failureCounts
-      ? [...AUTH_PROFILE_FAILURE_REASONS].find(
-          (reason) =>
-            reason !== "billing" &&
-            reason !== "auth_permanent" &&
-            reason !== "rate_limit" &&
-            !isRetiredLocalCooldownReason(reason) &&
-            (stats.failureCounts?.[reason] ?? 0) > 0,
-        )
-      : undefined;
-  let releaseScalar = retiredLocalCooldown && !survivingCooldownReason;
-  if (cooldownReason === "rate_limit") {
-    // A shorter tagged reset does not explain a longer enforced, model-scoped hold.
-    const liftAttributedReset =
-      scopedModel !== undefined && reset?.model === scopedModel && (scalarUntil ?? 0) <= reset.at;
-    releaseScalar = localRateLimitCount > 0 || liftAttributedReset;
-    if (localRateLimitCount === 0 && liftAttributedReset) {
-      addWindow(scopedModel, reset.at);
-    }
-  }
-  if (releaseScalar || survivingCooldownReason) {
-    if (survivingCooldownReason) {
-      stats.cooldownReason = survivingCooldownReason;
-    } else {
-      delete stats.cooldownUntil;
-      delete stats.cooldownReason;
-    }
+  releaseRetiredRateLimitBackoff(stats, raw.failureCounts);
+  const { cooldownModel, cooldownUntil, rateLimitReset } = stats;
+  // Other legacy reasons keep their recorded scope and deadline until normal expiry.
+  if (
+    stats.cooldownReason === "rate_limit" &&
+    cooldownModel !== undefined &&
+    rateLimitReset?.model === cooldownModel &&
+    (cooldownUntil ?? 0) <= rateLimitReset.at
+  ) {
+    addWindow(cooldownModel, rateLimitReset.at);
+    delete stats.cooldownUntil;
+    delete stats.cooldownReason;
     delete stats.cooldownClassification;
     delete stats.cooldownModel;
     delete stats.rateLimitReset;
-    // A later transient failure could relabel the scalar without clearing the provider reset.
-    if (retiredLocalCooldown && reset) {
-      const sameScopedModel =
-        !survivingCooldownReason && scopedModel !== undefined && reset.model === scopedModel;
-      if (sameScopedModel && (scalarUntil ?? 0) <= reset.at) {
-        addWindow(scopedModel, reset.at);
-      } else {
-        stats.cooldownUntil = Math.max(scalarUntil ?? 0, reset.at);
-        stats.cooldownReason ??= "rate_limit";
-        if (sameScopedModel) {
-          stats.cooldownModel = scopedModel;
-        }
-        stats.rateLimitReset = reset;
-      }
-    }
-  }
-  if (releaseScalar && !stats.cooldownUntil) {
     // A timed 429 could replace an expired account hold without resetting its counts.
     const { billing, auth_permanent: authPermanent } =
       asDateTimestampMs(stats.disabledUntil) !== undefined && (stats.disabledUntil ?? 0) > 0
@@ -190,4 +136,26 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   }
   setStat("modelCooldowns", boundModelCooldowns([...windows]));
   return Object.keys(stats).length > 0 ? stats : undefined;
+}
+
+/**
+ * Releases state written by the retired local rate-limit backoff. Only that writer
+ * persisted `failureCounts.rate_limit`, so its rate-limit window has no provider
+ * basis; the next provider-timed failure records a fresh one. The count survives
+ * only as the session-recovery fact it also served.
+ */
+function releaseRetiredRateLimitBackoff(stats: ProfileUsageStats, rawCounts: unknown): void {
+  const legacyCount = isRecord(rawCounts) ? asFiniteNumber(rawCounts.rate_limit) : undefined;
+  if (legacyCount === undefined || legacyCount <= 0) {
+    return;
+  }
+  stats.lastRateLimitAt ??= stats.lastFailureAt ?? 0;
+  if (stats.cooldownReason === "rate_limit") {
+    delete stats.cooldownUntil;
+    delete stats.cooldownReason;
+    delete stats.cooldownClassification;
+    delete stats.cooldownModel;
+    delete stats.rateLimitReset;
+    delete stats.errorCount;
+  }
 }
