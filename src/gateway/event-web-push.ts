@@ -100,7 +100,6 @@ export function createWebPushNotificationDestination(
             if (path === undefined) {
               return undefined;
             }
-            const url = resolveControlUiWebPushUrl(cfg, path);
             const targets = listCurrentWebPushTargets({
               ...authority,
               requiredScopes: intent.requiredScopes,
@@ -115,6 +114,7 @@ export function createWebPushNotificationDestination(
               preferences: (typeof targets)[number]["preferences"];
               sessionLabel?: string;
               subscription: BoundWebPushSubscription;
+              viaOpenClawId: boolean;
             }> = [];
             for (const target of targets) {
               if (recipient && target.userProfileId !== recipientProfileId) {
@@ -154,6 +154,7 @@ export function createWebPushNotificationDestination(
                 preferences,
                 sessionLabel: sessionLabel?.value,
                 subscription: target.subscription,
+                viaOpenClawId: Boolean(target.principal),
               });
             }
             const topic = createHash("sha256").update(intent.tag).digest("base64url").slice(0, 32);
@@ -177,10 +178,16 @@ export function createWebPushNotificationDestination(
                     title: string;
                     body: string;
                     icon?: string;
+                    url: string;
                     subscriptions: BoundWebPushSubscription[];
                   }
                 >();
-                for (const { preferences, sessionLabel: label, subscription } of recipients) {
+                for (const {
+                  preferences,
+                  sessionLabel: label,
+                  subscription,
+                  viaOpenClawId,
+                } of recipients) {
                   const copy = renderNotificationCopy(
                     intent,
                     preferences.detailLevel,
@@ -191,8 +198,9 @@ export function createWebPushNotificationDestination(
                   const title = `${prefix}${copy.title}`;
                   const body = copy.body;
                   const icon = preferences.detailLevel === "private" ? undefined : agentIcon;
-                  const key = JSON.stringify({ title, body, icon });
-                  const group = groups.get(key) ?? { title, body, icon, subscriptions: [] };
+                  const url = resolveControlUiWebPushUrl(cfg, path, viaOpenClawId);
+                  const key = JSON.stringify({ title, body, icon, url });
+                  const group = groups.get(key) ?? { title, body, icon, url, subscriptions: [] };
                   group.subscriptions.push(subscription);
                   groups.set(key, group);
                 }
@@ -207,7 +215,7 @@ export function createWebPushNotificationDestination(
                         ...(group.icon ? { icon: group.icon } : {}),
                         tag: intent.tag,
                         renotify: false,
-                        url,
+                        url: group.url,
                       },
                       deliveryOptions: {
                         TTL: EVENT_PUSH_TTL_SECONDS,

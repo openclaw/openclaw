@@ -87,6 +87,8 @@ On iPhone and iPad, Web Push is available only after two steps. First, install t
 
 **Test all browsers** asks the Gateway to push a test message to every registered browser subscription. Tests intentionally check transport only. Approval requests are targeted to authorized device bindings. **Unsubscribe** removes the current browser's endpoint from the Gateway only when its paired device and user profile still own the subscription. It then unsubscribes locally. Reconnecting under another profile can transfer the browser subscription only with its existing subscription keys. Knowing an endpoint alone cannot change its owner or remove it.
 
+Browser notifications open inside the browser that subscribed. A browser that subscribed through the OpenClaw ID loader opens the page on the claw's OpenClaw ID address without a Gateway handoff. Otherwise it would be switched to `gateway.publicOrigin`, which it may not be able to reach.
+
 The Gateway sends Web Push directly to the browser vendor's push service. This works with a self-hosted Gateway and does not use the OpenClaw-hosted iOS relay.
 
 ### Receive human mention alerts
@@ -118,7 +120,12 @@ Open **Settings → Notifications → Chat apps**. Each linked account is listed
 - Every account is **off** until you turn it on, including approval requests. A link establishes who you are; it is not consent to receive messages there.
 - Categories use your **Account defaults** unless the account overrides them. Quiet hours and the agent filter always come from the account defaults.
 - **Message detail** defaults to **Private** for chat apps, whatever the browser default is. Private messages say only what happened, such as "An agent has a question for you."
-- When the Gateway has a `gateway.publicOrigin`, each message ends with a link to the conversation, question, approval, or automation in the Control UI.
+- Each message links to the conversation, question, approval, or automation in the Control UI. The link's address is chosen when the message is sent:
+  - While [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access) serves the claw, the link uses the claw's OpenClaw ID address, `https://<name>-<account tag>.<loaderDomain>`. That means the claw is linked, its tunnel is running, its keys are accepted, and Discovery hasn't replaced its binding.
+  - Otherwise, the link uses `gateway.publicOrigin`.
+  - Without either, the message has no link.
+
+  Both addresses keep `gateway.controlUi.basePath`, because the loader forwards paths and queries to the Gateway unchanged. A signed-out browser signs in first and then opens the linked page.
 
 ### Message layout
 

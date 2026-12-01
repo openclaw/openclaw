@@ -33,7 +33,7 @@ import { getUserPreferenceValues } from "../state/user-preferences.js";
 import { prepareUserProfileCatalog, readUserProfileSnapshot } from "../state/user-profile-list.js";
 import type { UserChannelIdentity } from "../state/user-profiles.types.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
-import { resolveControlUiAbsoluteUrl } from "./control-ui-shared.js";
+import { resolveNotificationLinkUrl } from "./control-ui-shared.js";
 import { readNotificationSessionLabel } from "./event-web-push.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import {
@@ -278,7 +278,7 @@ export function createChannelNotificationDestination(params: {
           if (path === undefined) {
             return undefined;
           }
-          const url = resolveControlUiAbsoluteUrl(cfg, path);
+          const url = resolveNotificationLinkUrl(cfg, path);
           const recipientProfileId = currentNotificationRecipientProfileId(intent, catalog);
           if (intent.recipient && !recipientProfileId) {
             return undefined;
