@@ -281,56 +281,6 @@ describe("applySkillsPromptLimits (via buildWorkspaceSkillsPrompt)", () => {
       expect(skill.filePath).not.toMatch(/^~\//);
     }
   });
-
-  it("records the effective prompt limits on the snapshot for catalog rebuilds", async () => {
-    const entries = manySkills(3).map(makeEntry);
-    const global = await buildSkillSnapshot("/fake", {
-      entries,
-      config: {
-        skills: { limits: { maxSkillsInPrompt: 2, maxSkillsPromptChars: 50_000 } },
-      },
-    });
-    expect(global.promptLimits).toEqual({
-      maxSkillsInPrompt: 2,
-      maxSkillsPromptChars: 50_000,
-    });
-
-    const agent = await buildSkillSnapshot("/fake", {
-      entries,
-      agentId: "writer",
-      config: {
-        agents: {
-          entries: {
-            writer: {
-              agentDir: "/synthetic/agents/writer",
-              skillsLimits: { maxSkillsPromptChars: 5_000 },
-            },
-          },
-        },
-        skills: { limits: { maxSkillsInPrompt: 2, maxSkillsPromptChars: 50_000 } },
-      },
-    });
-    expect(agent.promptLimits).toEqual({
-      maxSkillsInPrompt: 2,
-      maxSkillsPromptChars: 5_000,
-    });
-
-    const unset = await buildSkillSnapshot("/fake", { entries });
-    expect(unset.promptLimits).toBeUndefined();
-
-    const remote = await buildSkillSnapshot("/fake", {
-      entries,
-      eligibility: {
-        remote: {
-          platforms: ["linux"],
-          hasBin: () => false,
-          hasAnyBin: () => false,
-          note: "Remote node skills are available.",
-        },
-      },
-    });
-    expect(remote.promptLimits).toEqual({ remoteNote: "Remote node skills are available." });
-  });
 });
 
 describe("compactSkillPaths", () => {

@@ -21,18 +21,6 @@ export const SkillResourceDeliverySchema = closedObject({
     // This does not expand the existing total byte or model-context budgets.
     { maxItems: SKILL_RESOURCE_MAX_SKILLS },
   ),
-  /**
-   * Effective prompt-rendering inputs carried from the source snapshot so worker
-   * materialization rebuilds the catalog within the configured (and per-agent overridden)
-   * skill prompt budget instead of the built-in default.
-   */
-  promptLimits: Type.Optional(
-    closedObject({
-      maxSkillsInPrompt: Type.Optional(Type.Integer({ minimum: 0 })),
-      maxSkillsPromptChars: Type.Optional(Type.Integer({ minimum: 0 })),
-      remoteNote: Type.Optional(Type.String({ maxLength: 4096 })),
-    }),
-  ),
 });
 export type SkillResourceDelivery = Static<typeof SkillResourceDeliverySchema>;
 export const SKILL_RESOURCE_PROTOCOL_FEATURE = "skill-resources-v1";

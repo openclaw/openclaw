@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { recordExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
 import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
+import { buildSkillSnapshotProjection } from "../../skills/loading/skill-snapshot-projection.js";
 import { recordSkillFileHost, resolveSkillFileHost } from "../../skills/skill-file-host.js";
 import { makeSkill } from "../../skills/test-support/test-helpers.js";
 import type { SkillSnapshot } from "../../skills/types.js";
@@ -186,51 +187,34 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     expect(prompt.replaceAll("\\", "/")).not.toContain("/skills/canvas/SKILL.md");
   });
 
-  it("rebuilds the sandbox catalog within the snapshot's prompt limits", () => {
-    const description = "S".repeat(600);
-    const skills = Array.from({ length: 40 }, (_, index) =>
-      makeSkill(`skill-${index}`, description, `/agent-workspace/skills/skill-${index}/SKILL.md`),
-    );
-    const limitsSnapshot: SkillSnapshot = {
-      prompt: "<available_skills></available_skills>",
-      skills: skills.map((skill) => ({ name: skill.name })),
-      resolvedSkills: skills,
-      discoverySkills: skills,
-      promptLimits: { maxSkillsPromptChars: 80_000 },
-    };
-    const runtime = resolveRuntime(
-      {
-        ...materializedSandbox,
-        skillUsagePaths: skills.map((skill) => usagePath(skill.name)),
+  it("keeps all descriptions within the agent's configured budget after sandbox remapping", async () => {
+    const description = "Search the project documentation. ".repeat(8).trim();
+    const eligible = Array.from({ length: 131 }, (_, i) => ({
+      skill: makeSkill(`catalog-probe-${i}`, description),
+      frontmatter: {},
+    }));
+    const skillsSnapshot = buildSkillSnapshotProjection({
+      workspaceDir: "/workspace",
+      eligible,
+      agentId: "writer",
+      config: {
+        skills: { limits: { maxSkillsPromptChars: 4_000 } },
+        agents: {
+          entries: {
+            writer: { agentDir: "/agents/writer", skillsLimits: { maxSkillsPromptChars: 80_000 } },
+          },
+        },
       },
-      limitsSnapshot,
+    });
+    const { prompt } = await resolveRuntimeSkillsPrompt(
+      runtimeParams(
+        {
+          ...materializedSandbox,
+          skillUsagePaths: eligible.map(({ skill }) => usagePath(skill.name, skill.filePath)),
+        },
+        skillsSnapshot,
+      ),
     );
-    const prompt = runtime.skillsSnapshot?.prompt ?? "";
-    expect(prompt).not.toContain("⚠️");
-    expect(prompt).not.toContain("compact format");
-    expect(prompt).not.toContain("truncated");
-    expect(prompt.match(/<skill>/g)).toHaveLength(skills.length);
-    expect(prompt).toContain(`<description>${description}</description>`);
-  });
-
-  it("keeps the default rebuild budget for snapshots without prompt limits", () => {
-    const description = "S".repeat(600);
-    const skills = Array.from({ length: 40 }, (_, index) =>
-      makeSkill(`skill-${index}`, description, `/agent-workspace/skills/skill-${index}/SKILL.md`),
-    );
-    const legacySnapshot: SkillSnapshot = {
-      prompt: "<available_skills></available_skills>",
-      skills: skills.map((skill) => ({ name: skill.name })),
-      resolvedSkills: skills,
-      discoverySkills: skills,
-    };
-    const runtime = resolveRuntime(
-      {
-        ...materializedSandbox,
-        skillUsagePaths: skills.map((skill) => usagePath(skill.name)),
-      },
-      legacySnapshot,
-    );
-    expect(runtime.skillsSnapshot?.prompt).toContain("compact format");
+    expect(prompt.split(`<description>${description}</description>`).length - 1).toBe(131);
   });
 });

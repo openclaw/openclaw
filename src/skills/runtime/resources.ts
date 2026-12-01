@@ -384,7 +384,6 @@ export async function prepareSkillResourceDelivery(
   const delivery = {
     version: 1 as const,
     skills,
-    ...(inputSnapshot.promptLimits ? { promptLimits: inputSnapshot.promptLimits } : {}),
   };
   if (!Value.Check(SkillResourceDeliverySchema, delivery)) {
     throw new Error("Selected skill catalog exceeds the worker resource contract.");
@@ -503,9 +502,7 @@ export async function materializeSkillResources(
       prompt: formatSkillsForPromptBounded({
         skills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
         preserveOrder: true,
-        ...delivery.promptLimits,
       }),
-      ...(delivery.promptLimits ? { promptLimits: delivery.promptLimits } : {}),
     };
     prepareSkillReadIndex(snapshot);
     return {

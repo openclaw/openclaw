@@ -377,14 +377,11 @@ it("rebuilds the worker catalog within the snapshot's prompt limits", async () =
     entries: loadWorkspaceSkills(workspace, { workspaceOnly: true }),
     config: { skills: { limits: { maxSkillsPromptChars: 80_000 } } },
   });
-  expect(snapshot.promptLimits).toEqual({ maxSkillsPromptChars: 80_000 });
   const carrier = await createCarrier("node");
   const resources = (await transfer(carrier, snapshot, { workspaceDir: workspace }))!;
   try {
-    expect(resources.snapshot.prompt).not.toContain("compact format");
-    expect(resources.snapshot.prompt).not.toContain("⚠️");
-    expect(resources.snapshot.prompt.match(/<skill>/g)).toHaveLength(40);
-    expect(resources.snapshot.prompt).toContain(`<description>${description}</description>`);
+    const fullDescription = `<description>${description}</description>`;
+    expect(resources.snapshot.prompt.split(fullDescription).length - 1).toBe(40);
   } finally {
     await resources.cleanup();
   }

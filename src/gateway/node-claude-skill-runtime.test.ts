@@ -387,12 +387,16 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
         mode: 0o500,
         hash: createHash("sha256").update(Buffer.alloc(150_000, 129)).digest("hex"),
       });
+      expect(actual.prompt.match(/<available_skills>/g)).toHaveLength(1);
       expect(actual.prompt).toContain(f.pins[0]!.name);
       expect(actual.input).toContain(actual.skillPath);
       expect(actual.input).not.toContain(selected.baseDir);
       expect(actual.skillPath.startsWith(f.workspace)).toBe(false);
       expect(actual.skillPath.startsWith(`${actual.readRoot}${path.sep}`)).toBe(true);
-      expect(f.requests[0]).toMatchObject({ skillRuntime: true });
+      expect(f.requests[0]).toMatchObject({
+        skillRuntime: true,
+        systemPrompt: expect.stringContaining(`<name>${f.pins[0]!.name}</name>`),
+      });
       expect(JSON.stringify(f.requests)).not.toContain("files");
       expect(f.maxWireBytes()).toBeLessThan(16 * 1024);
       // The result can precede descendant extinction and its artifact-removal continuation.
