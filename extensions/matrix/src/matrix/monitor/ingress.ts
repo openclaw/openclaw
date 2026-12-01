@@ -112,7 +112,7 @@ export function createMatrixIngressMonitor(params: {
     onError: params.onError,
   });
 
-  const admitSync: MatrixSyncIngressHandler = async (sync, { hasSavedSync }) => {
+  const admitSync: MatrixSyncIngressHandler = async (sync, { hasSavedSync, cached }) => {
     const events: MatrixIngressEvent[] = [];
     const rooms = [
       ...Object.entries(sync.rooms?.join ?? {}),
@@ -133,13 +133,16 @@ export function createMatrixIngressMonitor(params: {
         }
         // Persist first-login exclusions too, so cached sync cannot revive them
         // after a restart. The shared drain records their intentional non-delivery.
+        // Cached sync was admitted before its cursor was saved; replaying it only
+        // finds existing rows, or revives events whose replay guard has expired.
         const historical =
-          !hasSavedSync &&
-          ((typeof event.origin_server_ts === "number" &&
-            event.origin_server_ts < params.startupMs) ||
-            (typeof event.origin_server_ts !== "number" &&
-              typeof event.unsigned?.age === "number" &&
-              event.unsigned.age > 0));
+          cached ||
+          (!hasSavedSync &&
+            ((typeof event.origin_server_ts === "number" &&
+              event.origin_server_ts < params.startupMs) ||
+              (typeof event.origin_server_ts !== "number" &&
+                typeof event.unsigned?.age === "number" &&
+                event.unsigned.age > 0)));
         events.push({
           roomId,
           event: { ...event, room_id: roomId },

@@ -6,6 +6,7 @@ import {
   shouldUseRuntimeOnlyVitestWorkers,
   shouldUseToolingOnlyVitestWorkers,
 } from "../../scripts/lib/vitest-runtime-selection.mts";
+import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
 import { boundaryTestFiles } from "../vitest/vitest.unit-paths.mjs";
 
 const e2e = "test/vitest/vitest.e2e.config.ts";
@@ -21,6 +22,35 @@ const reply = "test/vitest/vitest.auto-reply.config.ts";
 const delivery = "src/auto-reply/reply/dispatch-from-config.delivery.test.ts";
 const gatewayServer = "test/vitest/vitest.gateway-server.config.ts";
 const gatewayDatabase = "test/vitest/vitest.gateway-database-workers.config.ts";
+const gatewayMethods = "test/vitest/vitest.gateway-methods.config.ts";
+const gatewayAggregate = "test/vitest/vitest.gateway.config.ts";
+const githubReadTarget = "src/gateway/server-methods/sessions-github-read.target.test.ts";
+const streamApproval = "src/gateway/server-methods/cron-stream-approval.integration.test.ts";
+const recapFreshness = "src/gateway/session-activity-summaries.freshness.test.ts";
+const statusText = "src/status/status-text.test.ts";
+const cronCompletion = "src/gateway/server-cron-completion.test.ts";
+const cronService = "src/gateway/server-cron.test.ts";
+const cronCohort = [
+  "src/gateway/server-close.cron.test.ts",
+  "src/gateway/server-cron-completion.test.ts",
+  "src/gateway/server-cron-failure-repair.final-effect.test.ts",
+  "src/gateway/server-cron-lazy.shutdown.test.ts",
+  "src/gateway/server-cron-lazy.test.ts",
+  "src/gateway/server-cron-notice-delivery.test.ts",
+  "src/gateway/server-cron-notice-repair-silence.test.ts",
+  "src/gateway/server-cron-notifications.repair.test.ts",
+  "src/gateway/server-cron-notifications.test.ts",
+  "src/gateway/server-cron-primary-webhook.test.ts",
+  "src/gateway/server-cron-reconciled.test.ts",
+  "src/gateway/server-cron.drain.test.ts",
+  "src/gateway/server-cron.mcp-reload.test.ts",
+  "src/gateway/server-cron.session-target.test.ts",
+  "src/gateway/server-cron.stream-lifecycle.test.ts",
+  "src/gateway/server-cron.test.ts",
+  "src/gateway/server-reload-hot.cron-lazy.test.ts",
+  "src/gateway/server.cron-schedule-validation.test.ts",
+  "src/gateway/server.cron.test.ts",
+];
 const gatewayLifecycle = [
   "src/gateway/server.sessions.fixture-lifecycle.test.ts",
   "src/gateway/server.startup-fixture-lifetime.test.ts",
@@ -33,9 +63,96 @@ const doctorCommandFiles = [
   "src/commands/doctor-maintenance.stopped-systemd.test.ts",
   "src/commands/doctor-plugin-package-consent.test.ts",
 ];
+const ciVolumeTargets = [
+  "src/config/io.load-async.test.ts",
+  "src/plugins/loader.runtime-registry.test.ts",
+  "test/scripts/ci-git-prerequisites.test.ts",
+  "test/scripts/ci-node-test-plan.selection-capacity.test.ts",
+  "test/scripts/ci-node-test-volume.test.ts",
+  "test/scripts/type-suppression-inventory.test.ts",
+];
+const ciFailedTests = "test/scripts/ci-failed-tests.test.ts";
 
 it.each([
+  {
+    name: "GitHub publication target reads",
+    config: gatewayMethods,
+    files: [githubReadTarget],
+    runtime: true,
+  },
+  {
+    name: "mixed GitHub publication target reads",
+    config: gatewayMethods,
+    files: [githubReadTarget, "src/gateway/server-methods/unknown.test.ts"],
+    runtime: false,
+  },
+  { name: "broad Gateway aggregate", config: gatewayAggregate, files: [], runtime: false },
+  { name: "stream approval", config: gatewayMethods, files: [streamApproval], runtime: true },
+  { name: "recap freshness", config: gatewayDatabase, files: [recapFreshness], runtime: true },
+  {
+    name: "status text",
+    config: "test/vitest/vitest.unit.config.ts",
+    files: [statusText],
+    runtime: true,
+  },
+  {
+    name: "mixed status text",
+    config: "test/vitest/vitest.unit.config.ts",
+    files: [statusText, "src/status/unknown.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "aggregate recap freshness",
+    config: gatewayAggregate,
+    files: [recapFreshness],
+    runtime: true,
+  },
+  {
+    name: "mixed recap freshness",
+    config: gatewayDatabase,
+    files: [recapFreshness, "src/gateway/unknown.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "mixed stream approval",
+    config: gatewayMethods,
+    files: [streamApproval, "src/gateway/server-methods/unknown.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "mixed Gateway aggregate",
+    config: gatewayAggregate,
+    files: [githubReadTarget, "src/gateway/server-methods/unknown.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "custom GitHub publication config",
+    config: "custom.config.ts",
+    files: [githubReadTarget],
+    runtime: false,
+  },
   { name: "Gateway lifecycle", config: gatewayServer, files: gatewayLifecycle, runtime: true },
+  { name: "cron completion", config: gatewayServer, files: [cronCompletion], runtime: true },
+  { name: "cron service", config: gatewayServer, files: [cronService], runtime: true },
+  { name: "complete cron cohort", config: gatewayServer, files: cronCohort, runtime: true },
+  {
+    name: "mixed cron cohort",
+    config: gatewayServer,
+    files: [...cronCohort, "src/gateway/unknown.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "mixed cron service",
+    config: gatewayServer,
+    files: [cronService, "src/gateway/unknown.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "mixed cron completion",
+    config: gatewayServer,
+    files: [cronCompletion, "src/gateway/unknown.test.ts"],
+    runtime: false,
+  },
   {
     name: "Gateway acquisition",
     config: gatewayDatabase,
@@ -91,6 +208,12 @@ it.each([
     runtime: false,
   },
   { name: "broad Doctor commands", config: commands, files: [], runtime: false },
+  {
+    name: "CI volume tooling",
+    config: "test/vitest/vitest.unit-fast-isolated.config.ts",
+    files: ciVolumeTargets.slice(2),
+    runtime: true,
+  },
   {
     name: "mixed Doctor commands",
     config: commands,
@@ -215,6 +338,61 @@ it.each([
 });
 
 it.each([
+  {
+    name: "CI failure diagnostics",
+    targets: [ciFailedTests],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
+  { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
+  { name: "recap freshness", targets: [recapFreshness], config: gatewayDatabase },
+  { name: "status text", targets: [statusText], config: "test/vitest/vitest.unit.config.ts" },
+  { name: "cron completion", targets: [cronCompletion], config: gatewayServer },
+  { name: "cron service", targets: [cronService], config: gatewayServer },
+  { name: "complete cron cohort", targets: cronCohort, config: gatewayServer },
+])("uses narrow workers for the planned $name", ({ targets, config, preset = "runtime" }) => {
+  const plans = buildVitestRunPlans(targets);
+  expect(plans).toHaveLength(1);
+  const plan = plans[0]!;
+  expect(plan.config).toBe(config);
+  expect(
+    (preset === "tooling" ? shouldUseToolingOnlyVitestWorkers : shouldUseRuntimeOnlyVitestWorkers)(
+      plan.config,
+      ["run", ...plan.forwardedArgs],
+      {},
+      undefined,
+      plan.includePatterns ?? undefined,
+    ),
+  ).toBe(true);
+  expect(
+    resolveCiVitestWorkerPreset([
+      { configs: [plan.config], includePatterns: plan.includePatterns },
+    ]),
+  ).toBe(preset);
+});
+
+it.each([
+  { targets: [ciFailedTests], extraArgs: false, preset: "tooling" },
+  { targets: [ciFailedTests, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [ciFailedTests], extraArgs: true, preset: "full" },
+  { targets: ciVolumeTargets, extraArgs: false, preset: "runtime" },
+  { targets: [...ciVolumeTargets, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [githubReadTarget], extraArgs: false, preset: "runtime" },
+  { targets: [githubReadTarget, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [streamApproval], extraArgs: false, preset: "runtime" },
+  { targets: [streamApproval, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [recapFreshness], extraArgs: false, preset: "runtime" },
+  { targets: [recapFreshness, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [statusText], extraArgs: false, preset: "runtime" },
+  { targets: [statusText, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [statusText], extraArgs: true, preset: "full" },
+  { targets: [cronCompletion], extraArgs: false, preset: "runtime" },
+  { targets: [cronCompletion, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [cronService], extraArgs: false, preset: "runtime" },
+  { targets: cronCohort, extraArgs: false, preset: "runtime" },
+  { targets: [...cronCohort, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [cronService, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [...gatewayLifecycle, gatewayAcquisition], extraArgs: false, preset: "runtime" },
   { targets: [execApproval, delivery], extraArgs: false, preset: "runtime" },
   { targets: [execApproval, "unknown.test.ts"], extraArgs: false, preset: "full" },

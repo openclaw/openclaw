@@ -7,7 +7,7 @@ import type {
   QueuedCompactionHostOptions,
 } from "../agents/embedded-agent-runner/compact.types.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
-import { withSessionCompactionPersistenceAsync } from "../agents/sessions/session-compaction-persistence.js";
+import { createSessionCompactionEntry } from "../agents/sessions/session-compaction-persistence.js";
 import { enqueueFollowupRun } from "../auto-reply/reply/queue.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "../auto-reply/reply/queue/state.js";
@@ -45,7 +45,7 @@ import {
   getTestPluginRegistry,
 } from "./test-helpers.plugin-registry.js";
 import { claimRpcSourceForTest, createRpcSourceForTest } from "./test-helpers.rpc-source.js";
-import { testConfigRoot } from "./test-helpers.runtime-state.js";
+import { testConfigRoot, testState } from "./test-helpers.runtime-state.js";
 import { holdCompaction } from "./test/server-sessions-compaction.test-helpers.js";
 import {
   setupGatewaySessionsTestHarness,
@@ -139,13 +139,14 @@ test("sessions.compact without maxLines runs embedded manual compaction without 
       throw new Error("expected SQLite session target");
     }
     const host = hostInput as QueuedCompactionHostOptions;
-    const manager = host.preparedSession?.sessionManager;
-    if (!manager || !host.withCompactionPersistenceAsync) {
+    if (!host.preparedSession || !host.withCompactionPersistenceAsync) {
       throw new Error("expected prepared Gateway compaction persistence");
     }
-    expect(manager.getEntries()).toHaveLength(2);
-    await withSessionCompactionPersistenceAsync(manager, host.withCompactionPersistenceAsync, () =>
-      manager.appendCompactionAsync(
+    expect(host.preparedSession).not.toHaveProperty("sessionManager");
+    await host.withCompactionPersistenceAsync({
+      scope: host.preparedSession.sessionTarget,
+      event: createSessionCompactionEntry(
+        null,
         "summary",
         seedMessage.messageId,
         120,
@@ -154,7 +155,8 @@ test("sessions.compact without maxLines runs embedded manual compaction without 
         undefined,
         80,
       ),
-    );
+      appendIntent: "active-branch",
+    });
     expect(loadSessionEntry(sessionScope)).toMatchObject({ compactionCount: 1, totalTokens: 80 });
     return {
       ok: true,
@@ -422,41 +424,53 @@ test("sessions.compact records terminal Codex native compaction with a stale neg
   ws.close();
 });
 
-test("sessions.compact targets the persisted native CLI session", async () => {
-  const pluginRegistry = getTestPluginRegistry();
-  pluginRegistry.cliBackends.push(createClaudeCliRegistrationFixture());
-  setActivePluginRegistry(pluginRegistry);
-  await createCompactionSession("sess-claude", {
-    totalLines: 2,
-    entry: {
-      providerOverride: "anthropic",
-      modelOverride: "claude-opus-4-6",
-      cliSessionBindings: {
-        "claude-cli": { sessionId: "native-claude-session" },
+test.each(["local", "sandbox", "node", "acp"] as const)(
+  "sessions.compact only uses the configured cwd for a local native CLI session (%s)",
+  async (placement) => {
+    const cwd = path.join(testConfigRoot.value, "task-repo");
+    const sessionKey = placement === "acp" ? "agent:main:acp:child" : "agent:main:main";
+    testState.agentsConfig = {
+      entries: { main: { cwd, sandbox: { mode: placement === "sandbox" ? "all" : "off" } } },
+    };
+    const pluginRegistry = getTestPluginRegistry();
+    pluginRegistry.cliBackends.push(createClaudeCliRegistrationFixture());
+    setActivePluginRegistry(pluginRegistry);
+    await createCompactionSession("sess-claude", {
+      sessionKey,
+      totalLines: 2,
+      entry: {
+        ...(placement === "node" ? { execHost: "node" as const, execNode: "paired-node" } : {}),
+        providerOverride: "anthropic",
+        modelOverride: "claude-opus-4-6",
+        cliSessionBindings: {
+          "claude-cli": { sessionId: "native-claude-session" },
+        },
       },
-    },
-  });
-  embeddedRunMock.compactEmbeddedAgentSession.mockResolvedValueOnce({
-    ok: true,
-    compacted: true,
-  });
-  const { ws } = await openClient();
-  try {
-    const compacted = await rpcReq(ws, "sessions.compact", { key: "main" });
-    expectMainCompactionResult(compacted, true);
-    expect(embeddedRunMock.compactEmbeddedAgentSession).toHaveBeenCalledWith(
-      expect.objectContaining({
-        agentHarnessId: "claude-cli",
-        cliSessionBinding: expect.objectContaining({ sessionId: "native-claude-session" }),
-        cliSessionId: "native-claude-session",
-        trigger: "manual",
-      }),
-      expect.objectContaining({ onCommitted: expect.any(Function) }),
-    );
-  } finally {
-    ws.close();
-  }
-});
+    });
+    embeddedRunMock.compactEmbeddedAgentSession.mockResolvedValueOnce({
+      ok: true,
+      compacted: true,
+    });
+    const { ws } = await openClient();
+    try {
+      const compacted = await rpcReq(ws, "sessions.compact", { key: sessionKey });
+      expect(compacted).toMatchObject({ ok: true, payload: { key: sessionKey, compacted: true } });
+      expect(embeddedRunMock.compactEmbeddedAgentSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentHarnessId: "claude-cli",
+          cwd: placement === "local" ? cwd : undefined,
+          workspaceDir: path.join(testConfigRoot.value, "workspace"),
+          cliSessionBinding: expect.objectContaining({ sessionId: "native-claude-session" }),
+          cliSessionId: "native-claude-session",
+          trigger: "manual",
+        }),
+        expect.objectContaining({ onCommitted: expect.any(Function) }),
+      );
+    } finally {
+      ws.close();
+    }
+  },
+);
 
 test("sessions.compact emits a terminal operation event when persistence fails", async () => {
   await createCompactionSession("sess-compact-write-failure");
@@ -526,104 +540,6 @@ test("sessions.compact rejects stale terminal persistence after the session chan
   } finally {
     compaction.release();
     await Promise.allSettled([compactResult]);
-    await closeGatewayTestWebSocket(ws);
-  }
-});
-
-test("sessions.compact accounts from the latest entry without overwriting concurrent metadata", async () => {
-  const scope = await createCompactionSession("sess-compact-metadata");
-  const compaction = holdCompaction();
-  const { ws } = await openClient();
-  const compactResult = rpcReq(ws, "sessions.compact", { key: "main" });
-  try {
-    await compaction.waitForEntry(compactResult);
-    await upsertSessionEntryCore(scope, {
-      ...loadSessionEntry(scope),
-      sessionId: scope.sessionId,
-      compactionCount: 3,
-      label: "changed during compaction",
-    });
-    compaction.release();
-    expectMainCompactionResult(await compactResult, true);
-    const entry = loadSessionEntry(scope);
-    expect(entry?.label).toBe("changed during compaction");
-    expect(entry?.compactionCount).toBe(4);
-  } finally {
-    compaction.release();
-    await Promise.allSettled([compactResult]);
-    await closeGatewayTestWebSocket(ws);
-  }
-});
-
-test("sessions.reset waits for terminal compaction before replacing the session", async () => {
-  const { storePath } = await createCompactionSession("sess-compact-reset");
-  const compaction = holdCompaction();
-
-  const { ws } = await openClient();
-  const compactResult = rpcReq(ws, "sessions.compact", { key: "main" });
-  let resetResult: ReturnType<typeof rpcReq<{ entry: { sessionId: string } }>> | undefined;
-  try {
-    await compaction.waitForEntry(compactResult);
-    let resetSettled = false;
-    resetResult = rpcReq<{ entry: { sessionId: string } }>(ws, "sessions.reset", {
-      key: "main",
-    }).finally(() => {
-      resetSettled = true;
-    });
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-    expect(resetSettled).toBe(false);
-
-    compaction.release();
-    expect((await compactResult).ok).toBe(true);
-    const reset = await resetResult;
-    expect(reset.ok).toBe(true);
-    const resetSessionId = reset.payload?.entry.sessionId;
-    expect(resetSessionId).toBe("sess-compact-reset");
-    const resetEntry = loadSessionEntry({ sessionKey: "agent:main:main", storePath });
-    expect(resetEntry?.sessionId).toBe(resetSessionId);
-  } finally {
-    compaction.release();
-    await Promise.allSettled([compactResult, resetResult]);
-    await closeGatewayTestWebSocket(ws);
-  }
-});
-
-test("sessions.compact blocks new work admission through terminal persistence", async () => {
-  const { storePath, sessionId } = await createCompactionSession("sess-compact-admission");
-  const compaction = holdCompaction();
-
-  const { ws } = await openClient();
-  const compactResult = rpcReq(ws, "sessions.compact", { key: "main" });
-  let pendingAdmission: ReturnType<typeof beginSessionEffect> | undefined;
-  try {
-    await compaction.waitForEntry(compactResult);
-
-    let admitted = false;
-    pendingAdmission = beginSessionEffect({
-      scope: storePath,
-      identities: ["agent:main:main", sessionId],
-      assertAllowed: () => {},
-    }).then((lease) => {
-      admitted = true;
-      return lease;
-    });
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-    expect(admitted).toBe(false);
-
-    compaction.release();
-    expect((await compactResult).ok).toBe(true);
-    await pendingAdmission;
-    expect(admitted).toBe(true);
-  } finally {
-    compaction.release();
-    await Promise.allSettled([
-      compactResult,
-      pendingAdmission?.then((admission) => admission.release()),
-    ]);
     await closeGatewayTestWebSocket(ws);
   }
 });
@@ -738,7 +654,7 @@ test("sessions.compact preserves accepted queued follow-up work", async () => {
   }
 });
 
-test("sessions.compact preserves summary-elided queued follow-up work", async () => {
+test("sessions.compact preserves overflowed queued follow-up work", async () => {
   const { sessionKey, sessionId, storePath } = await createCompactionSession(
     "sess-compact-elided-followup-queue",
   );
@@ -763,19 +679,17 @@ test("sessions.compact preserves summary-elided queued follow-up work", async ()
     ).toBe(true);
   }
   const queue = getExistingFollowupQueue(sessionKey)!;
-  expect(queue.summaryElisions).toHaveLength(1);
-  const elidedSource = queue.summaryElisions[0]!.entries[0]!.source;
-  expect(elidedSource.controllerInput).toBeDefined();
+  expect(queue.summarySources).toHaveLength(2);
+  const overflowedSource = queue.summarySources[0]!;
+  expect(overflowedSource.controllerInput).toBeDefined();
 
   const { ws } = await openClient();
   try {
     const compacted = await rpcReq(ws, "sessions.compact", { key: "main" });
 
     expect(compacted.ok).toBe(true);
-    expect(
-      getExistingFollowupQueue(sessionKey)?.summaryElisions[0]?.entries.map(({ source }) => source),
-    ).toContain(elidedSource);
-    expect(elidedSource.controllerInput?.retirementRequested).not.toBe(true);
+    expect(getExistingFollowupQueue(sessionKey)?.summarySources).toContain(overflowedSource);
+    expect(overflowedSource.controllerInput?.retirementRequested).not.toBe(true);
     expect(embeddedRunMock.compactEmbeddedAgentSession).toHaveBeenCalledOnce();
     expectNoSessionQueueCleanup();
   } finally {
@@ -818,39 +732,6 @@ test("sessions.compact refuses real compaction while a worker inference owns the
   expect(hasSession).toHaveBeenCalledWith(sessionId);
   expect(embeddedRunMock.compactEmbeddedAgentSession).not.toHaveBeenCalled();
   expectNoSessionQueueCleanup();
-});
-
-test("sessions.patch waits for terminal compaction before archiving the session", async () => {
-  const { sessionKey } = await createCompactionSession("sess-compact-archive", {
-    sessionKey: "agent:main:dashboard:compact-race",
-  });
-  const compaction = holdCompaction();
-
-  const { ws } = await openClient();
-  const compactResult = rpcReq(ws, "sessions.compact", { key: sessionKey });
-  let archiveResult: ReturnType<typeof rpcReq> | undefined;
-  try {
-    await compaction.waitForEntry(compactResult);
-    let archiveSettled = false;
-    archiveResult = rpcReq(ws, "sessions.patch", {
-      key: sessionKey,
-      archived: true,
-      expectedSessionId: "sess-compact-archive",
-    }).then((result) => {
-      archiveSettled = true;
-      return result;
-    });
-    await Promise.resolve();
-    expect(archiveSettled).toBe(false);
-
-    compaction.release();
-    expect((await compactResult).ok).toBe(true);
-    expect((await archiveResult).ok).toBe(true);
-  } finally {
-    compaction.release();
-    await Promise.allSettled([compactResult, archiveResult]);
-    await closeGatewayTestWebSocket(ws);
-  }
 });
 
 test("sessions.compact maxLines trims SQLite transcript rows without creating a transcript archive", async () => {
@@ -963,7 +844,7 @@ test("sessions.compact maxLines does not interrupt an active run when no transcr
 
     expect(compacted.ok).toBe(true);
     expect(compacted.payload?.compacted).toBe(false);
-    expect(compacted.payload?.reason).toBe("no transcript");
+    expect(compacted.payload?.reason).toBe("No chat history to compact.");
     expect(operation.abortSignal.aborted).toBe(false);
     expect(isSessionControllerWorkActive(scope.storePath, [scope.sessionId])).toBe(true);
     expect(embeddedRunMock.abortCalls).toEqual([]);

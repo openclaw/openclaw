@@ -28,35 +28,29 @@
 }
 
 .chat-group.chat-group--with-footer {
-  --chat-group-avatar-column: 1;
-  --chat-group-content-column: 2;
   display: grid;
-  grid-template-columns: var(--chat-avatar-column) minmax(0, var(--chat-message-column-max));
+  grid-template-columns: [avatar] var(--chat-avatar-column) [message] minmax(
+      0,
+      var(--chat-message-column-max)
+    );
   grid-template-rows: auto auto;
   /* The footer offset owns bubble-to-footer space for grid and block groups alike. */
   gap: 0 var(--chat-avatar-gap);
   justify-content: start;
 }
 
-.chat-group.user.chat-group--with-footer {
-  --chat-group-avatar-column: 2;
-  --chat-group-content-column: 1;
-  grid-template-columns: minmax(0, var(--chat-message-column-max)) var(--chat-avatar-column);
+.chat-group.user.chat-group--with-footer:not(:where(.chat-group--peer)) {
+  grid-template-columns: [message] minmax(0, var(--chat-message-column-max)) [avatar] var(
+      --chat-avatar-column
+    );
   justify-content: end;
-}
-
-.chat-group.user.chat-group--with-footer:where(.chat-group--peer) {
-  --chat-group-avatar-column: 1;
-  --chat-group-content-column: 2;
-  grid-template-columns: var(--chat-avatar-column) minmax(0, var(--chat-message-column-max));
-  justify-content: start;
 }
 
 /* Top-aligned avatars span the message and footer rows, so a short message never
    grows its row and the space above it stays the turn gap. */
 .chat-group.chat-group--with-footer > .chat-avatar,
 .chat-group.chat-group--with-footer > .chat-avatar-slot {
-  grid-column: var(--chat-group-avatar-column);
+  grid-column: avatar;
   grid-row: 1 / span 2;
 }
 
@@ -73,13 +67,21 @@
 }
 
 .chat-group.chat-group--with-footer > .chat-group-messages {
-  grid-column: var(--chat-group-content-column);
+  grid-column: message;
   grid-row: 1;
   max-width: none;
 }
 
+/* A completion that leads the run shares the avatar's center line. */
+:is(.chat-avatar, .chat-avatar-slot)
+  + .chat-group-messages
+  > .chat-agent-run-body:first-child
+  > .chat-tool-msg-collapse--completion:first-child {
+  min-block-size: var(--chat-avatar-column);
+}
+
 .chat-group.chat-group--with-footer > .chat-group-footer {
-  grid-column: var(--chat-group-content-column);
+  grid-column: message;
   grid-row: 2;
   max-width: none;
 }
@@ -87,22 +89,22 @@
 /* Expanded work-group contents keep the smaller text/tool boundary. */
 .chat-group-messages
   > :is(
-    .chat-bubble--tool-shell + .chat-bubble:not(.chat-bubble--tool-shell),
-    .chat-bubble:not(.chat-bubble--tool-shell) + .chat-bubble--tool-shell
+    :is(.chat-bubble--tool-shell, .chat-tool-msg-collapse)
+      + .chat-bubble:not(.chat-bubble--tool-shell),
+    .chat-bubble:not(.chat-bubble--tool-shell)
+      + :is(.chat-bubble--tool-shell, .chat-tool-msg-collapse)
   ) {
   margin-block-start: var(--space-1);
 }
 
 :is(.chat-group > .chat-group-messages, .chat-agent-run-body)
   > :is(
-    .chat-bubble--tool-shell + .chat-bubble:not(.chat-bubble--tool-shell),
-    .chat-bubble:not(.chat-bubble--tool-shell) + .chat-bubble--tool-shell,
-    .chat-bubble + .chat-activity-group,
-    .chat-activity-group + .chat-bubble,
-    .chat-work-group + .chat-bubble,
-    .chat-work-group + .chat-activity-group,
-    .chat-bubble + .chat-work-group,
-    .chat-activity-group + .chat-work-group
+    :is(.chat-bubble--tool-shell, .chat-tool-msg-collapse, .chat-activity-group)
+      + .chat-bubble:not(.chat-bubble--tool-shell),
+    .chat-bubble:not(.chat-bubble--tool-shell)
+      + :is(.chat-bubble--tool-shell, .chat-tool-msg-collapse, .chat-activity-group),
+    .chat-work-group + :is(.chat-bubble, .chat-activity-group),
+    :is(.chat-bubble, .chat-activity-group) + .chat-work-group
   ) {
   margin-block-start: calc(var(--chat-run-block-gap) - 2px);
 }
@@ -112,6 +114,36 @@
   > .chat-work-group:not(.is-open)
   + .chat-bubble {
   margin-block-start: 0;
+}
+
+/* A single activity row that opens the run sits on the avatar's center line,
+   like the first text line of a bubble: the same 4px block inset as the
+   bubble's padding, so the answer text below it starts as far away as the
+   reply line above it. */
+.chat-agent-run-body
+  > :is(
+    .chat-activity-group--step,
+    .chat-activity-group:not(.is-open, .chat-activity-group--inline, .chat-activity-group--bubble)
+  ):first-child {
+  margin-block: var(--chat-opening-activity-inset, 4px);
+
+  + .chat-bubble:not(.chat-bubble--tool-shell) {
+    margin-block-start: calc(-1 * var(--chat-message-gap));
+  }
+}
+
+/* Without a reply line the avatar starts at the row's top edge. */
+:is(.chat-avatar, .chat-avatar-slot)
+  + .chat-group-messages
+  > .chat-agent-run-body:first-child
+  > :is(
+    .chat-activity-group--step,
+    .chat-activity-group:not(.is-open, .chat-activity-group--inline, .chat-activity-group--bubble)
+  ):first-child {
+  margin-block-start: var(
+    --chat-opening-activity-inset,
+    calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2)
+  );
 }
 
 .chat-group.tool {
@@ -142,6 +174,8 @@
    whether its content is visible, hidden or absent, so revealing it never moves
    the next turn and every group ends the same distance above the turn gap. */
 .chat-group-footer {
+  -webkit-user-select: none;
+  user-select: none;
   --chat-action-gap: var(--chat-footer-offset);
   position: relative;
   display: flex;
@@ -158,7 +192,7 @@
   transition: opacity 120ms ease-out;
 }
 
-.chat-group-footer:has(.msg-meta[open]) {
+.chat-group-footer:has(.msg-meta[open], .chat-send-status) {
   --chat-footer-disclosure-opacity: 1;
   --chat-footer-disclosure-pointer-events: auto;
   opacity: 1;
@@ -219,6 +253,8 @@
 .chat-group-footer-actions,
 .chat-message-actions-row {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
@@ -1035,11 +1071,16 @@ img.chat-avatar {
 .chat-bubble--tool-shell {
   align-self: stretch;
   width: 100%;
-  max-width: var(--chat-message-max-width, 760px);
+  max-width: var(--chat-message-max-width, 100%);
   padding: 0;
   border: 0;
   background: transparent;
   box-shadow: none;
+}
+
+/* Assistant prose padding must not add space inside a standalone tool row. */
+.chat-group.assistant .chat-bubble.chat-bubble--tool-shell {
+  padding: 0;
 }
 
 .chat-group.assistant.chat-group--forwarded .chat-bubble {
@@ -1105,6 +1146,24 @@ img.chat-avatar {
     20px + var(--chat-reply-attribution-gap) + 4px +
       (var(--chat-text-size) * 1.5 - var(--chat-avatar-column)) / 2
   );
+}
+
+/* Pad leading tool rows that do not already align through the activity margin
+   or the completion row's minimum block size. */
+.chat-group.assistant:not(.chat-group--reply):has(> :is(.chat-avatar, .chat-avatar-slot))
+  > .chat-group-messages {
+  > .chat-activity-group:first-child,
+  > .chat-tool-msg-collapse:not(:where(.chat-tool-msg-collapse--completion)):first-child,
+  > .chat-agent-run-body:first-child
+    > .chat-activity-group:where(
+      .is-open,
+      .chat-activity-group--inline,
+      .chat-activity-group--bubble
+    ):not(:where(.chat-activity-group--step)):first-child,
+  > .chat-agent-run-body:first-child
+    > .chat-tool-msg-collapse:not(:where(.chat-tool-msg-collapse--completion)):first-child {
+    padding-block-start: calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2);
+  }
 }
 
 /* A peer quote and its avatar belong to this message, including in multi-message groups. */
@@ -1464,7 +1523,7 @@ button.chat-reply-attribution__target:disabled {
   --chat-bubble-background: var(--chat-participant-surface);
   background: var(--chat-bubble-background);
 
-  :where(.shell[data-background-managed]) & {
+  :where([data-background-painted]) & {
     background:
       linear-gradient(var(--chat-bubble-background), var(--chat-bubble-background)),
       var(--bg-content, var(--bg));
@@ -1492,7 +1551,7 @@ button.chat-reply-attribution__target:disabled {
   --chat-bubble-background: var(--chat-participant-surface);
   background: var(--chat-bubble-background);
 
-  :where(.shell[data-background-managed]) & {
+  :where([data-background-painted]) & {
     background:
       linear-gradient(var(--chat-bubble-background), var(--chat-bubble-background)),
       var(--bg-content, var(--bg));
@@ -1726,7 +1785,7 @@ button.chat-reply-attribution__target:disabled {
   border-radius: var(--radius-md);
   background: var(--chat-bubble-background);
 
-  :where(.shell[data-background-managed]) & {
+  :where([data-background-painted]) & {
     background:
       linear-gradient(var(--chat-bubble-background), var(--chat-bubble-background)),
       var(--bg-content, var(--bg));
@@ -2056,6 +2115,13 @@ button.chat-reply-attribution__target:disabled {
 
 /* Optional two-sided conversation skin. Keep activity/tool surfaces and
    forwarded identities with their existing owners rather than nesting cards. */
+.chat--bubbles {
+  --chat-assistant-bubble-bg: light-dark(
+    oklch(from var(--bg) calc(l - 0.028) c h),
+    oklch(from var(--bg) calc(l + 0.045) c h)
+  );
+}
+
 .chat--bubbles .chat-group:is(.user, .assistant) {
   --chat-message-column-max: 88%;
 }
@@ -2089,9 +2155,9 @@ button.chat-reply-attribution__target:disabled {
   .chat-group.assistant:not(.chat-group--forwarded)
   .chat-bubble:not(.chat-bubble--tool-shell) {
   padding: 14px 18px;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--chat-bubble-top-left, 18px) var(--chat-bubble-top-right, 18px) 18px 18px;
-  background: var(--bg-elevated);
+  background: var(--chat-assistant-bubble-bg);
   box-shadow: none;
 }
 
@@ -2148,9 +2214,9 @@ button.chat-reply-attribution__target:disabled {
   min-height: 40px;
   justify-content: center;
   padding: 10px 16px;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: 18px;
-  background: var(--bg-elevated);
+  background: var(--chat-assistant-bubble-bg);
 }
 
 .chat.chat--bubbles .chat-group.assistant .chat-bubble--activity-only {

@@ -3,18 +3,25 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page, Locator } from "playwright";
 import { assert, expect, it } from "vitest";
+import { renderFormatErrorCopy } from "../../../src/agents/failover/assistant-request-failure-copy.js";
+import { projectChatDisplayMessage } from "../../../src/gateway/chat-display-projection.core.js";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { exactButton, polledClipboard, polledVisible } from "./chat-presentation.test-support.ts";
+import {
+  controlUiSessionUrl,
+  defaultControlUiFeatureMethods,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
+import { agentRoster } from "./agent-roster.test-support.ts";
+import { exactButton } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { catalogModel, configAuth } from "./model-catalog-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI chat error details" });
 const sessionKey = "agent:main:main";
 
 const diagnosticContext = {
   viewport: { height: 900, width: 1280 },
-  permissions: ["clipboard-read", "clipboard-write"],
 };
 
 async function sendPrompt(
@@ -48,6 +55,176 @@ async function expectMobileFit(page: Page, alert: Locator) {
 }
 
 suite.define(() => {
+  it("shows and copies the literal provider rejection while preserving channel Markdown", async () => {
+    const diagnostic = String.raw`Service tier fast is not allowed for example/chat-2.1; allowed tiers: default, priority. Path: C:\models\chat_1.`;
+    const content = renderFormatErrorCopy(
+      JSON.stringify({ error: { type: "invalid_request_error", message: diagnostic } }),
+    );
+    const runId = "provider-rejection";
+    const receipt = projectChatDisplayMessage({
+      role: "custom",
+      customType: "run-failed-before-reply",
+      content,
+      display: true,
+      details: { runId },
+      __openclaw: { id: "failure", seq: 2, runId },
+      timestamp: 2,
+    });
+    assert(receipt);
+    await suite.withPage(
+      { ...diagnosticContext, permissions: ["clipboard-read", "clipboard-write"] },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          sessionKey,
+          historyMessages: [
+            {
+              role: "user",
+              content: "Check the model configuration.",
+              timestamp: 1,
+              __openclaw: { id: "input", seq: 1, runId },
+            },
+            receipt,
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const notice = page.locator(".chat-run-failure");
+        await notice.getByRole("button", { name: "Couldn’t finish this reply" }).click();
+        const details = notice.locator(".chat-run-failure__log");
+        await details.waitFor();
+        const displayed = await details.textContent();
+        await notice.locator(".chat-run-failure__copy button").click();
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          const directory = createControlUiE2eArtifactDir("provider-rejection");
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            page.locator(".shell"),
+            [details],
+            { animations: "disabled", elements: [details] },
+          );
+          await writeFile(path.join(directory, "clean.png"), frame.png);
+          await writeFile(
+            path.join(directory, "result.json"),
+            JSON.stringify({ displayed, copied, bounds: frame.elements[0]!.bounds }),
+          );
+        }
+        expect({ displayed, copied }).toEqual({
+          displayed: `LLM request rejected: ${diagnostic}`,
+          copied: `LLM request rejected: ${diagnostic}`,
+        });
+        expect(content).not.toBe(copied);
+      },
+    );
+  });
+
+  it("preserves bounded OAuth facts in the full reply error without disclosure", async () => {
+    await suite.withPage(diagnosticContext, async ({ page }) => {
+      const gateway = await installMockGateway(page, { sessionKey, historyMessages: [] });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const { runId } = await sendPrompt(page, gateway, "Check the example connection.");
+      const message =
+        "Your refresh token has already been used to generate a new access token. Please try signing in again.";
+      const diagnostic =
+        message +
+        "\n\nProvider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: invalid_request_error";
+      await gateway.emitGatewayEvent("chat", {
+        sessionKey,
+        runId,
+        seq: 1,
+        state: "error",
+        errorMessage: message,
+        errorDetail: {
+          provider: "openai",
+          httpStatus: 401,
+          failoverReason: "refresh_token_reused",
+          providerRuntimeFailureKind: "auth_refresh",
+          providerErrorType: "invalid_request_error",
+          providerErrorMessagePreview: '{"access_token":"synthetic-oauth-response"}',
+        },
+      });
+      const notice = page.locator(".chat-error--reply");
+      const detail = notice.locator(".app-toast__message");
+      await detail.waitFor();
+      expect(await detail.textContent()).toBe(diagnostic);
+      expect(await notice.textContent()).not.toContain("synthetic-oauth-response");
+      expect(
+        await notice
+          .locator("details, [aria-expanded], .lazy-view-error__detail, .report-issue-link")
+          .count(),
+      ).toBe(0);
+      await notice.getByRole("button", { name: "Open Models", exact: true }).waitFor();
+      expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
+      await expectMobileFit(page, notice);
+      expect(await detail.textContent()).toBe(diagnostic);
+    });
+  });
+
+  it.each(["openai", undefined, "unconfigured"])(
+    "opens Models for a refresh failure with structured provider %s without choosing an account",
+    async (provider) => {
+      await suite.withPage(diagnosticContext, async ({ page }) => {
+        const key = "agent:writer:dashboard:weekly-review";
+        const providers = ["openai", "anthropic"];
+        const gateway = await installMockGateway(page, {
+          sessionKey: key,
+          sessions: [{ key, sessionId: "weekly-review", label: "Weekly review", updatedAt: 1 }],
+          featureMethods: [...defaultControlUiFeatureMethods, "models.probe"],
+          models: providers.map((id) => catalogModel(id, "current", "Current model")),
+          methodResponses: {
+            "agents.list": agentRoster({ main: "Main", writer: "Writer" }, "main", "per-sender"),
+            "models.authStatus": { ts: 1, providers: providers.map((id) => configAuth(id)) },
+            "models.probe": { provider: "openai", status: "ok", results: [] },
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        const { runId } = await sendPrompt(page, gateway, "Review the weekly notes.");
+        await gateway.emitGatewayEvent("chat", {
+          sessionKey: key,
+          runId,
+          seq: 1,
+          state: "error",
+          // Even a provider name in prose is not a recovery destination.
+          errorMessage: "OpenAI sign-in could not be refreshed.",
+          errorDetail: { providerRuntimeFailureKind: "auth_refresh", provider },
+        });
+        await page.getByRole("button", { name: "Open Models", exact: true }).click();
+        await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));
+        expect(new URL(page.url()).searchParams.get("provider")).toBe(provider ?? null);
+        const rows = page.locator(".provider-row[data-provider-id]");
+        const filter = page.locator(".model-providers__search input");
+        if (provider === "openai") {
+          const row = rows.filter({ has: page.locator("#provider-detail-openai") });
+          const probe = row.getByRole("button", { name: "Test access: OpenAI", exact: true });
+          await probe.waitFor();
+          expect(await gateway.getRequests("models.probe")).toHaveLength(0);
+          await probe.click();
+          expect((await gateway.waitForRequest("models.probe")).params).toEqual({
+            provider,
+            agentId: "main",
+          });
+          await row.locator(".provider-row__summary").click();
+          await expect.poll(() => probe.count()).toBe(0);
+        }
+        if (provider) {
+          await expect.poll(() => filter.inputValue()).toBe(provider);
+          expect(await rows.count()).toBe(provider === "openai" ? 1 : 0);
+          await filter.fill("");
+        }
+        await expect.poll(() => rows.count()).toBe(2);
+        expect(await page.locator('.provider-row__summary[aria-expanded="true"]').count()).toBe(0);
+        for (const method of [
+          "models.authLogin",
+          "models.authSetApiKey",
+          "models.authLogout",
+          "config.patch",
+        ]) {
+          expect(await gateway.getRequests(method)).toHaveLength(0);
+        }
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      });
+    },
+  );
+
   it("keeps startup failure guidance visible without inventing recovery activity", async () => {
     await suite.withPage(diagnosticContext, async ({ page }) => {
       const runId = "workspace-startup-failure";
@@ -171,6 +348,8 @@ suite.define(() => {
       await archived.waitFor();
       const activityRow = page.locator(".chat-tool-row, .chat-activity-group__summary").first();
       await activityRow.waitFor();
+      // A cold opening with visible rows, tool activity included, pages only on reader intent.
+      await page.getByRole("button", { name: "Show earlier", exact: true }).click();
       await gateway.waitForRequest("chat.history");
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         const directory = createControlUiE2eArtifactDir("archived-child");
@@ -195,7 +374,7 @@ suite.define(() => {
     });
   });
 
-  it("keeps a rejected session-change message visible with recovery guidance and diagnostic details", async () => {
+  it("keeps a rejected session-change message and full redacted recovery text without disclosure", async () => {
     await suite.withPage(diagnosticContext, async ({ page }) => {
       const prompt = "Continue reviewing the example project";
       const skillPath = "/home/operator/.openclaw/projects/example/.agents/skills/review";
@@ -203,7 +382,7 @@ suite.define(() => {
       const recovery =
         "Your message didn't run because the conversation changed. Refresh the conversation, then send it again.";
       const errorMessage = `${recovery}\n\n${diagnostic}`;
-      const safeError = `Error: ${errorMessage.replace("password=synthetic-password", "password=[redacted]")}`;
+      const safeError = errorMessage.replace("password=synthetic-password", "password=[redacted]");
       const gateway = await installMockGateway(page, { sessionKey });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       const { runId } = await sendPrompt(page, gateway, prompt);
@@ -226,21 +405,15 @@ suite.define(() => {
       });
       const alert = page.locator(".chat-error");
       await alert.waitFor();
-      expect(await alert.locator(".app-toast__message").textContent()).toBe(
-        "Couldn't finish this reply.",
-      );
-      expect(await alert.locator("summary").textContent()).not.toContain(skillPath);
-      expect(await alert.locator("summary").textContent()).not.toContain("INVALID_BUNDLE");
-      expect(await alert.locator(".lazy-view-error__detail").isVisible()).toBe(false);
+      expect(await alert.locator(".app-toast__message").textContent()).toBe(safeError);
+      expect(
+        await alert
+          .locator("details, [aria-expanded], .lazy-view-error__detail, .report-issue-link")
+          .count(),
+      ).toBe(0);
+      expect(await alert.textContent()).not.toContain("synthetic-password");
       expect(await page.locator(".chat-thread").textContent()).toContain(prompt);
-      await alert.locator("summary").click();
-      const details = alert.locator(".lazy-view-error__detail");
-      await polledVisible(details).toBe(true);
-      expect(await details.textContent()).toBe(safeError);
-      await exactButton(alert, "Copy error").click();
-      await polledClipboard(page).toBe(safeError);
       await expectMobileFit(page, alert);
-      await alert.locator("summary").click();
       const input = page.locator(".agent-chat__input textarea");
       await input.fill("A newer draft stays here");
       const historyCount = (await gateway.getRequests("chat.history")).length;

@@ -136,7 +136,12 @@ export class StoragePublication extends StorageJournal {
     actor: string,
     correction?: CorrectInput,
     sourceAttachment?: import("./model.js").Evidence,
-    batch?: { id: string; data: Prepared["data"]; snapshot: string },
+    batch?: {
+      id: string;
+      data: Prepared["data"];
+      snapshot: string;
+      occupied?: (path: string) => boolean;
+    },
     bodyEditReason?: string,
   ): Promise<Prepared> {
     const scope = scopeKey(access.scope);
@@ -240,7 +245,9 @@ export class StoragePublication extends StorageJournal {
         kind === "claim" ? "claims/" : definition!.directory,
         input.title,
         id,
-        (candidate) => existsSync(path.join(this.config.root, scope, candidate)),
+        (candidate) =>
+          Boolean(batch?.occupied?.(candidate)) ||
+          existsSync(path.join(this.config.root, scope, candidate)),
       );
     const revision = (previous?.revision ?? 0) + 1;
     const metadata: Envelope = previous
@@ -671,6 +678,7 @@ export class StoragePublication extends StorageJournal {
         agentId: actor === "agent" ? access.agentId : undefined,
         scope,
         source: prepared.batch?.source,
+        conversationWindow: prepared.batch?.conversationWindow,
         record: prepared.record,
         records: changed,
         ...(prepared.supersede?.operation === "unsupersede"

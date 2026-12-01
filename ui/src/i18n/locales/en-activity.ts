@@ -42,7 +42,6 @@ const enActivity = {
     status: {
       running: "Running",
       done: "Done",
-      error: "Error",
     },
     runInspector: {
       activityView: "Activity view",
@@ -154,7 +153,7 @@ const enActivity = {
           "This records whose authority the operation selected. It does not prove that the person requested or approved it, or that the operation was authorized.",
         boundaryLabel: "Decision boundary",
         ownerNote:
-          "The Gateway exposes explanations only from a verified owning call path. Receipt-controlled explanations and next steps are hidden; the Control UI does not infer trust from receipt metadata.",
+          "The Gateway exposes explanations only from a verified owning call path. Receipt-controlled explanations and next steps are hidden; OpenClaw does not infer trust from receipt metadata.",
         evidenceHeading: "Evidence limits",
         contextFieldsLabel: "Context fields used",
         noContextFields: "No context fields were recorded as used.",
@@ -272,7 +271,6 @@ const enActivity = {
     timeAll: "All time",
     everyone: "Everyone",
     peopleButtonLabel: "Filter sessions by person",
-    lastActive: "· {time}",
     unresolvedIdentities: "Unresolved identities",
     clearPersonFilter: "Clear person filter",
     showing: en.activityFeed.showing,
@@ -294,8 +292,6 @@ const enActivity = {
     backToSessions: "Back to sessions",
     channelLabel: "Channel: {value}",
     agentLabel: "Agent: {value}",
-    online: "Online",
-    idle: "Idle",
     offline: "Disconnected",
     unknownConnection: "Unknown client",
     connectionDetails: "Connection details · {count}",

@@ -41,6 +41,26 @@ In `models.mode: "replace"`, only explicit providers count as catalog providers;
 model refs routed through an enabled CLI backend also remain available. Doctor
 preserves those runtime pins and fallbacks in default and per-agent scopes.
 
+## Google AI Ultra plan pilot
+
+Doctor moves private `gemini` plugin OAuth profiles to `google`, keeping their
+profile suffixes and moving account order, usage state, model references, and
+saved session and cron pins. Packed refresh grants become a plain refresh token
+plus the host-bound DPoP key. Same-ID collisions keep both accounts under
+distinct profile IDs, with pins following the migrated account. Malformed
+packed grants remain intact and produce a warning.
+
+Unbound pilot grants remain usable until they expire; sign in again afterward.
+Doctor removes the retired plugin registration, install record, and identified
+load paths, but never deletes plugin files. Runtime readers accept only the
+current Google credential shape; there is no retired-plugin compatibility reader.
+Profiles whose ownership or provider realm cannot be verified keep their
+Gemini references and plugin registration, including unchanged model fallbacks
+and per-model settings through later stale-model cleanup. Doctor reports
+deferred profiles and references while migrating independent, verified accounts.
+Foreign or dangling non-Gemini profile IDs in `auth.order.gemini` move to
+`auth.order.google`; they do not defer the Gemini migration.
+
 ## Plugin prompt-modification permission
 
 The plugin hook policy key `plugins.entries.<id>.hooks.allowPromptInjection`
@@ -1007,6 +1027,20 @@ be deliberate, so Doctor proposes no repair and never rewrites it. Remove
 `maxTokens` only if you want the catalog limit or default instead; keep the saved
 value if your server needs it.
 
+Older Ollama setup, including 2026.11.6, could save an uncurated cloud model's
+whole context window as its output cap. Ollama Cloud can reject every reply
+with “The reply length is set too high for this model.” Run `openclaw doctor`
+in a terminal. For each matching row, Doctor shows the model, cap, and exact
+`maxTokens` path. Choose **Yes** to remove just that field and use the current
+catalog limit or default. If you chose the cap yourself, press **Enter** to keep
+it (the default is **No**).
+
+Interactive `--fix` still asks about each model. Updates, `--yes`,
+`--non-interactive`, and runs without a terminal leave the caps alone. Doctor
+does not offer this repair for local models, models with a curated output
+limit, or routes with a provider-level cap or an explicit Ollama
+`params.num_predict`.
+
 ## Missing plugins during migration
 
 Doctor owns deferred plugin migrations. Normal CLI commands, Gateway startup,
@@ -1160,7 +1194,10 @@ The Codex plugin's `codex-native-assignment-repair` runs during
 `openclaw doctor --fix` and update-time Doctor, after session repair. It collapses
 proven duplicate assignments for the same child and native turn and removes
 assignments whose requester session, lifecycle, or connection is provably
-obsolete. Compatible aliases retain their receipt and recorded-result metadata;
+obsolete. An assignment is kept only when its lifecycle revision equals the
+requester's, including legacy owners where both are absent. A revision on only
+one side, such as after a reset that kept the session ID, cannot be recovered
+and is removed. Compatible aliases retain their receipt and recorded-result metadata;
 conflicting facts produce a recoverable warning without changing the row.
 Separate pending turns of one child are preserved. Repairs use the
 existing SQLite backup and exact-row compare-and-apply owner; no database schema

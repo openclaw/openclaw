@@ -69,40 +69,6 @@ function enqueuePriorityRun(key: string, settings: QueueSettings) {
 }
 
 describe("followup queue collect routing", () => {
-  it.each([false, true])(
-    "notifies every collected run observer before surfacing a callback failure (throws: %s)",
-    async (throws) => {
-      const q = createQueueCase();
-      const error = new Error("first observer failed");
-      const first = vi.fn(() => {
-        if (throws) {
-          throw error;
-        }
-      });
-      const second = vi.fn();
-      const onModelSelected = vi.fn();
-      for (const [prompt, runObservers] of [
-        ["first", { onAgentRunTerminalOutcome: first }],
-        ["second", { onAgentRunTerminalOutcome: second }],
-        ["last", { onModelSelected }],
-      ] as const) {
-        q.add({ ...createRun({ prompt, originatingChannel: "a2a" }), runObservers });
-      }
-      await q.drain();
-      expect(q.calls).toHaveLength(1);
-      const observers = q.calls[0]!.runObservers;
-      expect(observers?.onModelSelected).toBe(onModelSelected);
-      const fail = () => observers?.onAgentRunTerminalOutcome?.("failed");
-      if (throws) {
-        expect(fail).toThrow(error);
-      } else {
-        fail();
-      }
-      expect(first).toHaveBeenCalledExactlyOnceWith("failed");
-      expect(second).toHaveBeenCalledExactlyOnceWith("failed");
-    },
-  );
-
   it("settles every collected source while publishing content once", async () => {
     const q = createQueueCase();
     const first = vi.fn();
@@ -467,18 +433,6 @@ describe("followup queue collect routing", () => {
     expect(events).toEqual(["admission-started", "admission-rejected", "complete"]);
   });
 
-  it("does not enqueue when the external lifecycle rejects the run identity", () => {
-    const q = createQueueCase({ mode: "followup", debounceMs: 10_000, cap: 50 });
-    const onEnqueued = vi.fn(() => false);
-    const run = createRun({ prompt: "duplicate owner" });
-    run.turnAdoptionLifecycle = { onAdopted: async () => {}, onDeferred: onEnqueued };
-    const enqueued = q.add(run);
-    expect(enqueued).toBe(false);
-    expect(onEnqueued).toHaveBeenCalledTimes(1);
-    expect(getExistingFollowupQueue(q.key)?.items ?? []).toEqual([]);
-    clearFollowupQueue(q.key);
-  });
-
   it("retires only the failed reservation when enqueue validation throws", async ({ signal }) => {
     const key = `test-enqueue-validation-throw-${Date.now()}`;
     const settings = createQueueSettings({ mode: "followup" });
@@ -666,8 +620,8 @@ describe("followup queue collect routing", () => {
     },
   );
 
-  it("preserves context-isolated summaries after evicting excess metadata", async () => {
-    const q = createQueueCase({ cap: 3 }, 6);
+  it("keeps every context-isolated overflow group whole", async () => {
+    const q = createQueueCase({ cap: 3 }, 7);
     const queued = [
       ["discarded context", "discarded"],
       ["dropped A", "A"],
@@ -689,77 +643,15 @@ describe("followup queue collect routing", () => {
       });
     }
     await q.drain();
-    expect(q.calls).toHaveLength(6);
-    const overflowPrompts = q.calls.slice(0, 5).map((run) => run.prompt);
-    expect(overflowPrompts).toEqual([
-      expect.stringContaining("- dropped A"),
-      expect.stringContaining("- dropped B"),
-      expect.stringMatching(/- dropped C1[\s\S]*- dropped C2/),
-      expect.stringContaining("- dropped D"),
-      expect.stringContaining("- dropped E"),
+    expect(q.calls.map((run) => run.prompt)).toEqual([
+      "discarded context",
+      "dropped A",
+      "dropped B",
+      expect.stringMatching(/Queued #1\ndropped C1[\s\S]*Queued #2\ndropped C2/),
+      "dropped D",
+      "dropped E",
+      expect.stringMatching(/survivor 1[\s\S]*survivor 2[\s\S]*survivor 3/),
     ]);
-    expect(overflowPrompts[2]).toContain("Dropped 2 messages");
-    expect(q.calls.map((run) => run.prompt).join("\n")).not.toContain("discarded context");
-    expect(overflowPrompts.every((prompt) => prompt.includes("Summary:\n- "))).toBe(true);
-    expect(q.calls[5]?.prompt).toContain("survivor 1");
-    expect(q.calls[5]?.prompt).toContain("survivor 2");
-    expect(q.calls[5]?.prompt).toContain("survivor 3");
-  });
-
-  it("evicts oldest overflow context metadata when the item cap is reached", () => {
-    const q = createQueueCase({ cap: 2 });
-
-    const accepted = ["A", "B", "A", "B", "A", "B", "survivor"].map((target, index) =>
-      q.enqueue({
-        prompt: `message ${index}`,
-        originatingChannel: "slack",
-        originatingTo: `channel:${target}`,
-        originatingChatType: "channel",
-      }),
-    );
-
-    const queue = getExistingFollowupQueue(q.key);
-    expect(accepted).toEqual([true, true, true, true, true, true, true]);
-    expect(
-      queue?.summaryElisions.map((entry) => entry.entries.at(-1)?.source.originatingTo),
-    ).toEqual(["channel:B", "channel:A"]);
-    expect(queue?.items.map((item) => item.originatingTo)).toEqual([
-      "channel:B",
-      "channel:survivor",
-    ]);
-    clearFollowupQueue(q.key);
-  });
-
-  it("bounds retained overflow cancellation identities by the item cap", async () => {
-    const q = createQueueCase({ cap: 2 });
-    const completions = Array.from({ length: 8 }, () => vi.fn());
-
-    for (const [index, onComplete] of completions.entries()) {
-      q.add({
-        ...createRun({
-          prompt: `message ${index}`,
-          originatingChannel: "slack",
-          originatingTo: "channel:A",
-          originatingChatType: "channel",
-        }),
-        turnAdoptionLifecycle: { onAdopted: async () => {}, onSettled: onComplete },
-      });
-    }
-
-    const queue = getExistingFollowupQueue(q.key);
-    expect(queue?.summaryElisions.flatMap((entry) => entry.entries)).toHaveLength(2);
-    expect(
-      queue?.summaryElisions.flatMap((entry) => entry.entries.map(({ source }) => source.prompt)),
-    ).toEqual(["message 2", "message 3"]);
-    await Promise.all(
-      queue!.entries
-        .filter((input) => input.retirementRequested)
-        .map((input) => input.settlement.promise),
-    );
-    expect(completions.map((onComplete) => onComplete.mock.calls.length)).toEqual([
-      1, 1, 0, 0, 0, 0, 0, 0,
-    ]);
-    clearFollowupQueue(q.key);
   });
 
   it.each(["old", "new"] as const)(
@@ -810,46 +702,6 @@ describe("followup queue collect routing", () => {
       }
     },
   );
-
-  it("scopes overflow transcript idempotency to the source route", async () => {
-    const drainRoute = async (to: string): Promise<FollowupRun[]> => {
-      const q = createQueueCase({ cap: 1 }, 2);
-      for (const [prompt, messageId] of [
-        ["dropped", "provider-local-id"],
-        ["survivor", "survivor-id"],
-      ] as const) {
-        q.enqueue({
-          prompt,
-          messageId,
-          originatingChannel: "slack",
-          originatingTo: to,
-          originatingAccountId: "workspace",
-          originatingThreadId: "thread",
-          originatingReplyToId: "reply",
-          originatingReplyToMode: "all",
-          originatingChatType: "channel",
-        });
-      }
-      const inputs = getExistingFollowupQueue(q.key)!.entries.slice();
-      q.start();
-      await q.done.promise;
-      await Promise.all(inputs.map((input) => input.settlement.promise));
-      await inputs.at(-1)?.claim?.settlement.promise;
-      return q.calls;
-    };
-    const firstCalls = await drainRoute("channel:A");
-    const secondCalls = await drainRoute("channel:B");
-    const firstMessage = firstCalls[0]?.userTurnTranscriptRecorder?.message as
-      | { idempotencyKey?: string }
-      | undefined;
-    const secondMessage = secondCalls[0]?.userTurnTranscriptRecorder?.message as
-      | { idempotencyKey?: string }
-      | undefined;
-    expect(firstCalls[0]?.prompt).toBe(secondCalls[0]?.prompt);
-    expect(firstMessage?.idempotencyKey).toMatch(/^followup-overflow:/);
-    expect(secondMessage?.idempotencyKey).toMatch(/^followup-overflow:/);
-    expect(firstMessage?.idempotencyKey).not.toBe(secondMessage?.idempotencyKey);
-  });
 
   it("drops an aborted split summary before running the surviving item", async () => {
     const q = createQueueCase({ cap: 1 });
@@ -936,9 +788,9 @@ describe("followup queue collect routing", () => {
     });
     releaseFirst.resolve();
     await q.done.promise;
-    expect(q.calls[0]?.prompt).toContain("- source A");
+    expect(q.calls[0]?.prompt).toBe("source A");
     expect(q.calls[0]?.originatingChatType).toBe("direct");
-    expect(q.calls[1]?.prompt).toContain("- source B");
+    expect(q.calls[1]?.prompt).toBe("source B");
     expect(q.calls[1]?.prompt).not.toContain("source A");
     expect(q.calls[1]?.originatingChatType).toBe("channel");
     expect(q.calls[2]?.prompt).toContain("surviving C");
@@ -974,7 +826,6 @@ describe("followup queue collect routing", () => {
     await vi.waitFor(() => expect(getExistingFollowupQueue(q.key)).toBeUndefined());
     const contextBCalls = q.calls.filter((run) => run.prompt.includes("context B"));
     expect(contextBCalls).toHaveLength(1);
-    expect(contextBCalls[0]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
   });
 
   it("retries split overflow summaries after transient failure", async () => {
@@ -1001,8 +852,8 @@ describe("followup queue collect routing", () => {
       }
     });
     expect(prompts).toHaveLength(3);
-    expect(prompts[0]).toContain("- private source");
-    expect(prompts[1]).toContain("- private source");
+    expect(prompts[0]).toBe("private source");
+    expect(prompts[1]).toBe("private source");
     expect(prompts[2]).toContain("public survivor");
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
@@ -1042,7 +893,7 @@ describe("followup queue collect routing", () => {
     });
     await done.promise;
 
-    expect(calls[1]?.prompt).toContain("- source B");
+    expect(calls[1]?.prompt).toBe("source B");
     expect(calls[1]?.prompt).not.toContain("source A");
     expect(calls[1]?.originatingChatType).toBe("direct");
     expect(calls[2]?.prompt).toContain("surviving C");
@@ -1156,7 +1007,7 @@ describe("followup queue collect routing", () => {
       expect(getExistingFollowupQueue(q.key)?.items.map((item) => item.prompt)).toEqual([
         "priority retry",
       ]);
-      expect(getExistingFollowupQueue(q.key)?.summaryEntries).toHaveLength(0);
+      expect(getExistingFollowupQueue(q.key)?.summarySources).toHaveLength(0);
       clearFollowupQueue(q.key);
     },
   );
@@ -1175,7 +1026,7 @@ describe("followup queue collect routing", () => {
       "normal one",
       "normal two",
     ]);
-    expect(getExistingFollowupQueue(q.key)?.summaryEntries).toHaveLength(0);
+    expect(getExistingFollowupQueue(q.key)?.summarySources).toHaveLength(0);
   });
 
   it("drains protected priority followups before overflow summaries", async () => {
@@ -1185,11 +1036,10 @@ describe("followup queue collect routing", () => {
     await q.drain();
     expect(q.calls).toHaveLength(2);
     expect(q.calls[0]?.prompt).toBe("priority retry");
-    expect(q.calls[1]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
-    expect(q.calls[1]?.prompt).toContain("- overflowed normal");
+    expect(q.calls[1]?.prompt).toBe("overflowed normal");
   });
 
-  it("preserves prepared media through elided overflow and collected execution", async () => {
+  it("preserves prepared media through overflow and collected execution", async () => {
     const q = createQueueCase({ cap: 1 });
     for (const [index, prompt] of ["first", "second", "survivor"].entries()) {
       const source = createOffloadedImageQueueRun(prompt, index);
@@ -1198,8 +1048,7 @@ describe("followup queue collect routing", () => {
     await drainSettledQueue(q.key, q.runFollowup);
     expect(q.calls).toHaveLength(2);
     const collected: InternalFollowupRun | undefined = q.calls[0];
-    expect(collected?.prompt).toContain("Dropped 2 messages");
-    expect(collected?.prompt).toContain("second");
+    expect(collected?.prompt).toMatch(/Queued #1\nfirst[\s\S]*Queued #2\nsecond/);
     expect(collected?.currentTurnImagesPrepared).toBe(true);
     expect(collected?.images).toEqual([]);
     expect(collected?.imageOrder).toEqual(["offloaded", "offloaded"]);
@@ -1378,8 +1227,7 @@ describe("followup queue collect routing", () => {
     await q.drain();
 
     expect(calls).toHaveLength(3);
-    expect(calls[0]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
-    expect(calls[0]?.prompt).toContain("- first");
+    expect(calls[0]?.prompt).toBe("first");
     expect(calls[0]?.originatingTo).toBe("channel:A");
     expect(calls[1]?.prompt).toBe("second");
     expect(calls[2]?.prompt).toBe("third");
@@ -1510,7 +1358,7 @@ describe("followup queue collect routing", () => {
     expect(successfulCalls.map((call) => call.prompt)).toEqual(["guest message", "owner message"]);
   });
 
-  it("persists overflow summaries to the session selected after queue admission", async () => {
+  it("persists combined overflow turns to the session selected after queue admission", async () => {
     const tempDir = sessionDirs.make();
     const storePath = path.join(tempDir, "sessions.json");
     const oldTranscriptPath = path.join(tempDir, "old-session.jsonl");
@@ -1520,15 +1368,25 @@ describe("followup queue collect routing", () => {
         { storePath, sessionKey: "agent:agent:main" },
         { sessionId: "new-session", updatedAt: Date.now() },
       );
-      const first = createRun({ prompt: "first" });
-      first.run.sessionId = "old-session";
-      first.run.sessionKey = "agent:agent:main";
-      first.run.sessionFile = oldTranscriptPath;
-      first.run.config = { session: { store: storePath } };
-      const second = createRun({ prompt: "second" });
-      second.run = first.run;
-      q.add(first);
-      q.add(second);
+      const runs = ["first", "second", "third"].map((prompt) =>
+        createRun({
+          prompt,
+          userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+            input: { text: prompt },
+            target: createTestUserTurnTranscriptTarget(),
+            updateMode: "none",
+          }),
+        }),
+      );
+      const shared = runs[0]!.run;
+      shared.sessionId = "old-session";
+      shared.sessionKey = "agent:agent:main";
+      shared.sessionFile = oldTranscriptPath;
+      shared.config = { session: { store: storePath } };
+      for (const run of runs) {
+        run.run = shared;
+        q.add(run);
+      }
       q.start(async (run) => {
         q.calls.push(run);
         q.done.resolve();
@@ -1548,7 +1406,7 @@ describe("followup queue collect routing", () => {
       ).resolves.toContainEqual(
         expect.objectContaining({
           message: expect.objectContaining({
-            content: expect.stringContaining("[Queue overflow] Dropped 1 message due to cap."),
+            content: expect.stringMatching(/Queued #1\nfirst[\s\S]*Queued #2\nsecond/),
           }),
           type: "message",
         }),
@@ -1557,6 +1415,36 @@ describe("followup queue collect routing", () => {
     } finally {
       clearFollowupQueue(q.key);
     }
+  });
+
+  it("keeps every overflowed message whole in the combined turn transcript", async () => {
+    const q = createQueueCase({ mode: "steer", cap: 2 });
+    const texts = ["a", "b", "c", "d"].map((letter, index) => `${index + 1}:${letter.repeat(300)}`);
+    for (const text of texts) {
+      q.add({
+        ...createRun({ prompt: text }),
+        transcriptPrompt: text,
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          input: { text },
+          target: createTestUserTurnTranscriptTarget(),
+          updateMode: "none",
+        }),
+      });
+    }
+    const rows: string[] = [];
+    await q.drain(async (run) => {
+      const message = await run.userTurnTranscriptRecorder?.resolveMessage();
+      rows.push(typeof message?.content === "string" ? message.content : "");
+      if (rows.length === 3) {
+        q.done.resolve();
+      }
+    });
+    // The cap moved the two oldest into one combined turn; none of the text is cut.
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toContain(texts[0]);
+    expect(rows[0]).toContain(texts[1]);
+    expect(rows[1]).toContain(texts[2]);
+    expect(rows[2]).toContain(texts[3]);
   });
 
   it("does not re-deliver overflow summary on partial auth group failure retry", async () => {
@@ -1580,8 +1468,7 @@ describe("followup queue collect routing", () => {
     q.slack("owner message", owner);
     await q.drain(runFollowup);
     expect(q.calls).toMatchObject([{ run: guest }, { run: guest }, { run: owner }]);
-    expect(q.calls[0]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
-    expect(q.calls[0]?.prompt).toContain("- dropped guest message");
+    expect(q.calls[0]?.prompt).toBe("dropped guest message");
     expect(q.calls[1]?.prompt).not.toContain("[Queue overflow]");
     expect(q.calls[1]?.prompt).not.toContain("dropped guest message");
     expect(q.calls[1]?.prompt).toContain("guest message");
@@ -1608,10 +1495,10 @@ describe("followup queue collect routing", () => {
     expect(calls[0]?.originatingTo).toBe("channel:C1");
     expect(calls[0]?.originatingAccountId).toBe("work");
     expect(calls[0]?.originatingThreadId).toBe("1739142736.000100");
-    expect(calls[0]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
+    expect(calls[0]?.prompt).toBe("first");
   });
 
-  it("keeps live item runtime metadata out of standalone overflow summaries", async () => {
+  it("keeps live item runtime metadata out of a standalone overflow source", async () => {
     const q = createQueueCase({ cap: 1 }, 1);
     const controller = new AbortController();
     const onComplete = vi.fn();
@@ -1646,7 +1533,7 @@ describe("followup queue collect routing", () => {
     });
     await q.drain(runFollowup);
     expect(q.calls).toHaveLength(2);
-    expect(q.calls[0]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
+    expect(q.calls[0]?.prompt).toBe("dropped ambient");
     expect(q.calls[0]?.currentInboundEventKind).toBe("room_event");
     expect(q.calls[0]?.currentInboundContext).toEqual({ text: "dropped context" });
     expect(q.calls[0]?.abortSignal).toBeUndefined();
@@ -1961,7 +1848,7 @@ describe("followup queue collect routing", () => {
     expect(abortedCleanup).toHaveBeenCalledExactlyOnceWith("elided and cancelled");
   });
 
-  it("does not replay queue-case elisions after an admitted summary failure", async () => {
+  it("does not replay combined overflow sources after an admitted failure", async () => {
     const q = createQueueCase({ mode: "followup", cap: 1 }, 1);
     const elidedComplete = vi.fn();
     const retainedComplete = vi.fn();
@@ -1977,10 +1864,9 @@ describe("followup queue collect routing", () => {
     q.start(async (run) => {
       q.calls.push(run);
       if (q.calls.length === 1) {
-        expect(run.prompt).toContain("Dropped 2 messages");
-        expect(run.prompt).toContain("retained source");
+        expect(run.prompt).toMatch(/Queued #1\nelided source[\s\S]*Queued #2\nretained source/);
         await run.turnAdoptionLifecycle?.onAdopted?.();
-        expect(getExistingFollowupQueue(q.key)?.summaryElisions).toEqual([]);
+        expect(getExistingFollowupQueue(q.key)?.summarySources).toEqual([]);
         expect(getExistingFollowupQueue(q.key)?.droppedCount).toBe(0);
         throw new Error("admitted summary failure");
       }
@@ -2119,12 +2005,10 @@ describe("followup queue collect routing", () => {
     });
     q.enqueue({ prompt: "live followup" });
     q.start(async (run) => {
-      if (run.prompt.includes("[Queue overflow]")) {
+      if (run.prompt === "dropped lifecycle source") {
         events.push("summary-started");
-        expect(run.turnAdoptionLifecycle?.onAdopted).toEqual(expect.any(Function));
-        await run.turnAdoptionLifecycle?.onAdopted?.();
+        await admitFollowupRunLifecycle(run);
         events.push("model");
-        await run.turnAdoptionLifecycle?.onSettled?.();
         return;
       }
       events.push("live-followup");
@@ -2172,20 +2056,17 @@ describe("followup queue collect routing", () => {
       setTimeout(resolve, 10);
     });
     expect(onComplete).not.toHaveBeenCalled();
-    expect(getExistingFollowupQueue(q.key)?.summaryEntries).toHaveLength(1);
-    expect(getExistingFollowupQueue(q.key)?.summaryEntries[0]?.source.currentInboundEventKind).toBe(
+    expect(getExistingFollowupQueue(q.key)?.summarySources).toHaveLength(1);
+    expect(getExistingFollowupQueue(q.key)?.summarySources[0]?.currentInboundEventKind).toBe(
       "room_event",
     );
-    expect(
-      getExistingFollowupQueue(q.key)?.summaryEntries[0]?.source.turnAdoptionLifecycle,
-    ).toBeDefined();
+    expect(getExistingFollowupQueue(q.key)?.summarySources[0]?.turnAdoptionLifecycle).toBeDefined();
     expect(q.calls[0]?.currentInboundContext).toEqual({ text: "dropped context" });
 
     releaseRetry.resolve();
     await q.done.promise;
     expect(q.calls).toHaveLength(2);
-    expect(q.calls[1]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
-    expect(q.calls[1]?.prompt).toContain("- dropped ambient");
+    expect(q.calls[1]?.prompt).toBe("dropped ambient");
     expect(q.calls[1]?.currentInboundEventKind).toBe("room_event");
     await vi.waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
   });

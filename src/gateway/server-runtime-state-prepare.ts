@@ -488,7 +488,10 @@ export async function prepareGatewayKernelState(params: {
     getStartupPendingReason: () => startupState.pendingReason,
     getGatewayDraining: () => lifecycle.closePreludeStarted || isGatewayDraining(),
   };
-  const getStartup = createStartupChecker(startupCheckerDeps, listAgentDatabaseAdmissionRefusals);
+  const getStartup = createStartupChecker(
+    { ...startupCheckerDeps, gatewayBootId: bootId },
+    listAgentDatabaseAdmissionRefusals,
+  );
   const getReadiness = createReadinessChecker({
     channelManager,
     ...startupCheckerDeps,
@@ -566,6 +569,18 @@ export async function prepareGatewayKernelState(params: {
     getPluginRouteRegistry: () => pluginRuntime.registry,
     isRequestRuntimeReady: () => startupState.dispatchReady,
     isStartupPluginRuntimeReady: () => startupState.sidecarsReady,
+    // Safe mode holds an account until breaker recovery, or until a manual channels.start
+    // brings it to ready (its routes are registered by then).
+    isChannelAutostartSuppressed: () =>
+      channelManager.getAutostartSuppression() !== null &&
+      Object.values(channelManager.getRuntimeSnapshot().channelAccounts).some((accounts) =>
+        Object.values(accounts ?? {}).some(
+          (account) =>
+            account.enabled !== false &&
+            account.configured !== false &&
+            account.lifecycle !== "ready",
+        ),
+      ),
     getGatewayRequestContext: resolvePluginGatewayContext,
     deps,
     log,

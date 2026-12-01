@@ -7,8 +7,10 @@ import { clearRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CronService } from "../cron/service.js";
 import type { PluginHookGatewayContext } from "../plugins/hook-gateway.types.js";
+import { createPluginCommandRuntime } from "../plugins/plugin-command-runtime.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { bindPluginRuntimeArtifactSelection } from "../plugins/plugin-runtime-artifact-binding.js";
 import { clearActivePluginRegistry, resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
@@ -71,6 +73,7 @@ import {
 } from "./server-plugin-reload.memory.test-support.js";
 import {
   createRecoveryChannelManager,
+  waitForChannelAbort,
   createPluginReloadRecoveryFixture,
   verifyChannelReplacementContracts,
   verifyColdAccountReplacement,
@@ -86,9 +89,9 @@ import {
 } from "./server-plugin-reload.resources.test-support.js";
 import { registerPluginServiceRecoveryTests } from "./server-plugin-reload.service-recovery.test-support.js";
 import {
-  createTranscriptFixtures,
-  registerTranscriptFixture,
-  startTranscriptReloadFixtureSidecars,
+  createTranscriptRecoveryFixture,
+  expectWatch,
+  stopTranscripts,
 } from "./server-plugin-reload.transcripts.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -178,7 +181,6 @@ function transcriptSource(providerId: string, channelId = "original-room") {
 }
 
 type RecoveryFixture = Awaited<ReturnType<typeof createRecoveryFixture>>;
-type TranscriptProvider = ReturnType<typeof registerTranscriptFixture>;
 
 function publicationFailure(outcome: string, failure: Error) {
   const reject = rejectWith(failure);
@@ -206,63 +208,6 @@ async function startDiscovery(fixture: RecoveryFixture, minimal = false) {
   return discovery;
 }
 
-async function createTranscriptRecoveryFixture(
-  stateDir: string,
-  config: OpenClawConfig,
-  options: NonNullable<Parameters<typeof createRecoveryFixture>[0]> & {
-    ready?: Promise<void>;
-    onlySibling?: boolean;
-  } = {},
-) {
-  const { ready, onlySibling, ...fixtureOptions } = options;
-  const { providers, register } = createTranscriptFixtures();
-  const fixture = await createRecoveryFixture({
-    config,
-    abortOnCandidateStart: false,
-    register: (api, owner) => {
-      if (!onlySibling || owner === "sibling") {
-        register(api, owner);
-      }
-    },
-    ...fixtureOptions,
-  });
-  const sidecars = await withPluginRuntimeRegistryScope(fixture.registryOwner.registry, () =>
-    startTranscriptReloadFixtureSidecars(
-      fixture,
-      stateDir,
-      mocks.log,
-      cleanups,
-      ready ? () => ready : undefined,
-    ),
-  );
-  return {
-    fixture,
-    sidecars,
-    providers,
-    first: providers.first[0]!,
-    sibling: providers.sibling[0]!,
-  };
-}
-
-function expectWatch(
-  provider: TranscriptProvider,
-  config: OpenClawConfig,
-  channelId: string,
-  index = -1,
-) {
-  const watch = provider.watches.at(index);
-  expect([watch?.cfg, watch?.source.channelId]).toEqual([config, channelId]);
-}
-
-async function stopTranscripts(
-  sidecars: Awaited<ReturnType<typeof createTranscriptRecoveryFixture>>["sidecars"],
-  sibling: TranscriptProvider,
-) {
-  await sidecars.stop();
-  expect(activeSessions.size).toBe(0);
-  expect(sibling.unwatch).toHaveBeenCalledOnce();
-}
-
 it.each(["gateway_stop", "runtime-lifecycle"] as const)(
   "reopens a shared resource closed by %s after a setting changes without restarting its sibling",
   (cleanup) => verifySharedResourceReplacement(createRecoveryFixture, cleanup),
@@ -272,6 +217,45 @@ it("flushes failed candidate services before closing their shared resources", ()
   verifyCandidateResourceCleanup(createRecoveryFixture));
 
 registerPluginRetainedWorkReloadTests(createRecoveryFixture);
+
+it("settles captured rollback custody but cancels before draining the live plugin", async () => {
+  const controller = new AbortController();
+  const started = createDeferredCore();
+  const finish = createDeferredCore();
+  const dispose = vi.fn(async () => {});
+  const fixture = await createRecoveryFixture({
+    waitForDrain: true,
+    drainSignal: controller.signal,
+  });
+  const old = fixture.previousRegistry.plugins.find((entry) => entry.id === "first")!;
+  bindPluginRuntimeArtifactSelection(old, { runtimeEntry: { source: "first.js", rootDir: "." } });
+  const instance = fixture.instance();
+  const drain = vi.spyOn(instance, "waitForRetainedWork");
+  const idle = vi.spyOn(instance, "waitForIdle");
+  instance.bindModuleLoaderRecovery(async () => {
+    started.resolve();
+    await finish.promise;
+    return { bind() {}, dispose };
+  });
+  const reloading = observeSettlement(fixture.reload());
+  try {
+    expect(await Promise.race([started.promise, reloading.result])).toBeUndefined();
+    controller.abort(new Error("operator cancelled during rollback capture"));
+    finish.resolve();
+    expect(await reloading.result).toMatchObject({
+      cause: controller.signal.reason,
+      details: { phase: "prepare", committed: false },
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(drain).not.toHaveBeenCalled();
+    expect(idle).not.toHaveBeenCalled();
+    expect(fixture.firstStop).not.toHaveBeenCalled();
+    expect(instance.run(() => "still live")).toBe("still live");
+  } finally {
+    finish.resolve();
+    await reloading.result;
+  }
+});
 
 it.each(["commit", "rollback"] as const)(
   "keeps service and lifecycle Cron getters current after %s",
@@ -466,6 +450,42 @@ it.each(["retry", "shutdown"] as const)(
 
 it("replaces channel command provenance while keeping webhook ingress retryable", () =>
   verifyChannelReplacementContracts(createRecoveryFixture));
+
+it("refreshes only native command channels when an unrelated plugin reloads", async () => {
+  const starts: string[] = [];
+  const context = { channel: "native", isAuthorizedSender: true, commandBody: "/go", config: {} };
+  let runRetained = async (): Promise<unknown> => undefined;
+  const fixture = await createRecoveryFixture({
+    abortOnCandidateStart: false,
+    register(api, owner) {
+      if (owner !== "sibling") {
+        return;
+      }
+      api.registerCommand({ name: "go", description: "k", handler: async () => ({ text: "ok" }) });
+      for (const id of ["native", "plain"]) {
+        const capabilities = { chatTypes: ["direct" as const], nativeCommands: id === "native" };
+        const startAccount = async ({ abortSignal }: { abortSignal: AbortSignal }) => {
+          const cmd = createPluginCommandRuntime().listNativeCandidates(id)[0]?.prepareDispatch();
+          assert(cmd?.kind === "plugin");
+          starts.push(id);
+          runRetained = () => cmd.execute(context);
+          await waitForChannelAbort(abortSignal);
+        };
+        const base = createChannelTestPluginBase({ id, capabilities });
+        api.registerChannel({ plugin: { ...base, gateway: { startAccount } } });
+      }
+    },
+  });
+  const manager = createRecoveryChannelManager(fixture);
+  fixture.runtime.channelManager = manager;
+  await manager.startChannel("plain");
+  await manager.startChannel("native");
+  await fixture.reload();
+  await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
+  // Only the native command channel restarts, and its new handler runs the retained command.
+  expect(starts).toEqual(["plain", "native", "native"]);
+  await expect(runRetained()).resolves.toEqual({ text: "ok" });
+});
 
 it("keeps cold accounts isolated while replacing their plugin and healthy accounts", () =>
   verifyColdAccountReplacement(createRecoveryFixture));
@@ -718,10 +738,15 @@ it.for([
       const failure = new Error("fixture publication rejected");
       const startupReady = outcome === "deferred startup" ? createDeferredCore() : undefined;
       const { fixture, sidecars, providers, first, sibling } =
-        await createTranscriptRecoveryFixture(stateDir, config, {
-          ...publicationFailure(outcome, failure),
-          ready: startupReady?.promise,
-        });
+        await createTranscriptRecoveryFixture(
+          { createRecoveryFixture, log: mocks.log, cleanups },
+          stateDir,
+          config,
+          {
+            ...publicationFailure(outcome, failure),
+            ready: startupReady?.promise,
+          },
+        );
       const acceptedConfig = {
         ...config,
         transcripts: { autoStart: [entry("first", "replacement-room"), entry("sibling")] },
@@ -913,6 +938,7 @@ it("starts the first configured transcript capture after plugin reload", async (
       sidecars,
       sibling: provider,
     } = await createTranscriptRecoveryFixture(
+      { createRecoveryFixture, log: mocks.log, cleanups },
       stateDir,
       { plugins: { allow: ["first", "sibling"] } },
       { onlySibling: true },
@@ -952,14 +978,19 @@ it.for(["replace", "remove", "disable", "rollback"] as const)(
       };
       const events: string[] = [];
       const { fixture, sidecars, providers, first, sibling } =
-        await createTranscriptRecoveryFixture(stateDir, config, {
-          beforePublish: async () => {
-            events.push("publish");
-            if (change === "rollback") {
-              throw new Error("fixture publication rejected");
-            }
+        await createTranscriptRecoveryFixture(
+          { createRecoveryFixture, log: mocks.log, cleanups },
+          stateDir,
+          config,
+          {
+            beforePublish: async () => {
+              events.push("publish");
+              if (change === "rollback") {
+                throw new Error("fixture publication rejected");
+              }
+            },
           },
-        });
+        );
       const nextConfig: OpenClawConfig = {
         ...config,
         transcripts:

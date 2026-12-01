@@ -2,11 +2,91 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../../../agents/defaults.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { maybeRepairOpenAICodexAuthConfig } from "../../doctor-auth-flat-profiles.js";
 import { repairStaleAgentModelRefs } from "./stale-agent-model-ref-repair.js";
 
 describe("repairStaleAgentModelRefs catalog reading", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it("preserves deferred Gemini primary, fallback and model-map references byte-for-byte", () => {
+    const cfg: OpenClawConfig = {
+      models: {
+        mode: "replace",
+        providers: {
+          google: {
+            baseUrl: "https://fixture.invalid",
+            models: [
+              {
+                id: "kept",
+                name: "Kept",
+                reasoning: false,
+                input: ["text"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 1000,
+                maxTokens: 100,
+              },
+            ],
+          },
+        },
+      },
+      auth: {
+        profiles: { "gemini:retained": { provider: "gemini", mode: "oauth" } },
+        order: { gemini: ["gemini:retained"] },
+      },
+      agents: {
+        defaults: {
+          model: {
+            primary: "gemini/gemini-4-hydrogen@gemini:retained",
+            fallbacks: ["gemini/gemini-3.5-flash-lite"],
+          },
+          models: { "gemini/gemini-4-neon": { alias: "pilot-neon", params: { temperature: 0.4 } } },
+        },
+      },
+      plugins: { entries: { gemini: { enabled: true } } },
+    };
+    const migrated = maybeRepairOpenAICodexAuthConfig(cfg, { profileIdMap: new Map() });
+    expect(migrated.config).toEqual(cfg);
+    const result = repairStaleAgentModelRefs(migrated.config, {
+      env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-doctor-deferred-gemini-") },
+    });
+    expect(result.config).toEqual(cfg);
+    expect(result.changes).toEqual([]);
+  });
+
+  it("carries foreign and dangling Gemini order entries to Google without deferring migration", () => {
+    const cfg: OpenClawConfig = {
+      auth: {
+        profiles: {
+          "gemini:pilot": { provider: "gemini", mode: "oauth" },
+          "google:other": { provider: "google", mode: "oauth" },
+        },
+        order: { gemini: ["gemini:pilot", "google:other", "foreign:missing"] },
+      },
+      agents: {
+        defaults: {
+          model: {
+            primary: "gemini/gemini-4-hydrogen",
+            fallbacks: ["gemini/gemini-3.5-flash-lite"],
+          },
+          models: { "gemini/gemini-4-neon": {} },
+        },
+      },
+      plugins: { entries: { gemini: { enabled: true } } },
+    };
+    const profileIdMap = new Map([["gemini:pilot", "google:pilot"]]);
+    const result = maybeRepairOpenAICodexAuthConfig(cfg, { profileIdMap });
+    expect(result.config.auth?.order).toEqual({
+      google: ["google:pilot", "google:other", "foreign:missing"],
+    });
+    expect(result.config.agents?.defaults).toEqual({
+      model: { primary: "google/gemini-4-hydrogen", fallbacks: ["google/gemini-3.5-flash-lite"] },
+      models: { "google/gemini-4-neon": {} },
+    });
+    expect(result.config.plugins?.entries).not.toHaveProperty("gemini");
+    expect(result.changes.join(" ")).toContain("0 profiles deferred, 0 config model refs deferred");
+    expect(maybeRepairOpenAICodexAuthConfig(result.config, { profileIdMap }).changes).toEqual([]);
+  });
 
   it.each([true, false])(
     "respects CLI runtime availability in replace mode (enabled=%s)",
@@ -119,8 +199,7 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
 
     expect(result.warnings).toEqual([]);
     expect(result.config.agents?.defaults?.model).toEqual({
-      primary: `${DEFAULT_PROVIDER}/${DEFAULT_MODEL}`,
-      fallbacks: ["agent-local/kept"],
+      primary: "agent-local/kept",
     });
     expect(fs.readFileSync(modelsPath, "utf8")).toBe(catalog);
   });

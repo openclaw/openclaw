@@ -2,11 +2,9 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import {
-  isMessagingToolDuplicate,
-  normalizeTextForComparison,
-} from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
+import { normalizeTextForComparison } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
+import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
@@ -22,6 +20,7 @@ import {
   copyReplyPayloadMetadata,
   formatBtwTextForExternalDelivery,
   getReplyPayloadMetadata,
+  hasExplicitReplyTarget,
   isReplyPayloadTerminalContent,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
@@ -193,23 +192,29 @@ function getMatchingMessagingToolReplyTargets(
     if (channelRouteTargetsMatchExact({ left: originRoute, right: targetRoute })) {
       return true;
     }
-    // For providers without a thread-aware suppression matcher (e.g. Slack), a
-    // structured thread id on either side means the routes are NOT the same
-    // conversation, so do not fall back to channel-only matching (which would
-    // collapse distinct threads together and suppress a real reply). Providers
-    // that encode the thread/topic inside the target string carry their own
-    // matcher and must still run it.
     const match = getChannelPlugin(provider)?.outbound?.targetsMatchForReplySuppression;
-    if (!match && (originRoute.threadId != null || targetRoute.threadId != null)) {
+    if (match) {
+      return match({
+        originTarget: originRoute.to,
+        targetKey: targetRoute.to,
+        targetThreadId: stringifyRouteThreadId(target.threadId),
+      });
+    }
+    const sameConversation = deliveryRoutesShareConversation({
+      channel: provider,
+      left: originRoute,
+      // The origin is inbound; the message-tool send goes where its explicit thread says.
+      right: { ...targetRoute, transport: target.threadId != null },
+    });
+    if (sameConversation !== undefined) {
+      return sameConversation;
+    }
+    // Without a channel resolver, a structured thread id on either side means
+    // distinct conversations; channel-only matching would suppress a real reply.
+    if (originRoute.threadId != null || targetRoute.threadId != null) {
       return false;
     }
-    return match
-      ? match({
-          originTarget: originRoute.to,
-          targetKey: targetRoute.to,
-          targetThreadId: stringifyRouteThreadId(target.threadId),
-        })
-      : targetRoute.to === originRoute.to;
+    return targetRoute.to === originRoute.to;
   });
 }
 
@@ -242,10 +247,7 @@ function isMessagingToolReplyDuplicate(
 ): boolean {
   if (!payload.btw?.question.trim()) {
     const text = payload.text?.trim();
-    return (
-      Boolean(matchingRoute && text && sentTexts.some((sentText) => sentText.trim() === text)) ||
-      isMessagingToolDuplicate(payload.text ?? "", sentTexts)
-    );
+    return Boolean(matchingRoute && text && sentTexts.some((sentText) => sentText.trim() === text));
   }
   // A repeated answer alone cannot prove that a different side question was delivered.
   const rendered = normalizeTextForComparison(formatBtwTextForExternalDelivery(payload) ?? "");
@@ -282,9 +284,7 @@ export function filterMessagingToolReplyPayload(
   const decision = resolveMessagingToolPayloadDedupe({
     ...params,
     replyToId: params.payload.replyToId,
-    replyToIsExplicit: Boolean(
-      metadata?.replyToIdExplicit || params.payload.replyToTag || params.payload.replyToCurrent,
-    ),
+    replyToIsExplicit: hasExplicitReplyTarget(params.payload),
     replyToCurrent: params.payload.replyToCurrent,
     replyDelivery: metadata?.replyDelivery,
   });

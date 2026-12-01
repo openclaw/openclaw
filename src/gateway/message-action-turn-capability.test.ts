@@ -10,7 +10,7 @@ import {
 
 const identity = { agentId: "main", runId: "run-1", sessionKey: "session-1" };
 
-function issue(overrides: Partial<Parameters<typeof mintCapability>[0]> = {}) {
+function issue(overrides: Partial<Parameters<typeof mintCapability>[0]>) {
   const params = { ...identity, ...overrides };
   const token = mintCapability(params);
   onTestFinished(() => {
