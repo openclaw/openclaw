@@ -91,7 +91,7 @@ function readMountLayout(text: string): Map<string, Mount[]> {
   const layout = new Map<string, Layer[]>();
   // Visit ancestors first, then follow the unique child at this target from the
   // visible parent layer. Unreachable layers include cycles and hidden subtrees.
-  for (const target of [...byTarget.keys()].sort((a, b) => a.length - b.length)) {
+  for (const target of [...byTarget.keys()].toSorted((a, b) => a.length - b.length)) {
     const children = byTarget.get(target)!;
     const parent = target === "/" ? roots[0]! : coveringMount(layout, path.dirname(target)).top.id;
     const stack: Layer[] = [];
