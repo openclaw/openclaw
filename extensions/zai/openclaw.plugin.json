@@ -74,9 +74,9 @@
             "contextWindow": 1048576,
             "maxTokens": 131072,
             "cost": {
-              "input": 0,
-              "output": 0,
-              "cacheRead": 0,
+              "input": 1.4,
+              "output": 4.4,
+              "cacheRead": 0.26,
               "cacheWrite": 0
             },
             "compat": { "codeMode": "preferred" }
@@ -92,6 +92,36 @@
               "input": 0.15,
               "output": 0.5,
               "cacheRead": 0.03,
+              "cacheWrite": 0
+            },
+            "compat": { "codeMode": "preferred" }
+          },
+          {
+            "id": "glm-5.3-flashx",
+            "name": "GLM-5.3-FlashX",
+            "reasoning": true,
+            "input": ["text", "image"],
+            "contextWindow": 1048576,
+            "maxTokens": 131072,
+            "cost": {
+              "input": 0.37,
+              "output": 1.25,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "compat": { "codeMode": "preferred" }
+          },
+          {
+            "id": "glm-5.3-flashx-legal",
+            "name": "GLM-5.3-FlashX-Legal",
+            "reasoning": true,
+            "input": ["text", "image"],
+            "contextWindow": 1048576,
+            "maxTokens": 131072,
+            "cost": {
+              "input": 0.37,
+              "output": 1.25,
+              "cacheRead": 0.075,
               "cacheWrite": 0
             },
             "compat": { "codeMode": "preferred" }

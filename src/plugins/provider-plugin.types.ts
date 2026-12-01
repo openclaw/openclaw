@@ -429,6 +429,8 @@ export type ProviderPlugin = {
    * overflow shape that generic heuristics would miss.
    */
   matchesContextOverflowError?: (ctx: ProviderFailoverErrorContext) => boolean | undefined;
+  /** Opt in to matching the code from the primary API error envelope, independently of prose. */
+  matchesPrimaryResponseContextOverflow?: (code: string) => boolean;
   /**
    * Provider-owned failover error classification.
    *
