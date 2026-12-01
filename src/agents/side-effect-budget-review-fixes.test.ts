@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Agent } from "../../packages/agent-core/src/agent.js";
 import {
   createSideEffectBudgetState,
   observeSideEffectBudget,
@@ -73,5 +74,34 @@ describe("shared-budget admission accounting", () => {
     releaseSideEffectReservation(state, "send_email"); // failed call: no completion spend
     expect(state.counts.size).toBe(0);
     expect(reserveSideEffectBudget(state, "send_email", tool)).toBe(1);
+  });
+});
+
+describe("worker shared-state adoption contract", () => {
+  it("an Agent adopts the host map and reset() mutates it in place, keeping one identity", async () => {
+    // The worker session (sessions/sdk createAgentSession) and the Tool Search
+    // catalog receive the SAME map created at the run boundary. This pins both
+    // halves of that contract: adoption and identity-stable reset (#204076).
+    const hostMap = createSideEffectBudgetState();
+    reserveSideEffectBudget(hostMap, "lobster", budgeted(true));
+    (hostMap.counts as Map<string, number>).set("lobster", 1);
+
+    const agent = new Agent({
+      sideEffectBudgetState: hostMap,
+      streamFn: (async () => {}) as never,
+      initialState: { systemPrompt: "", model: null as never, thinkingLevel: "off" as never },
+    });
+
+    // Adopted by identity, not copied.
+    expect(agent.getSideEffectBudgetState()).toBe(hostMap);
+    expect(agent.getSideEffectBudgetState().counts.get("lobster")).toBe(1);
+
+    agent.reset();
+
+    // Reset must clear counters but never replace the object, or the catalog
+    // consumer would keep reading a stale map.
+    expect(agent.getSideEffectBudgetState()).toBe(hostMap);
+    expect(hostMap.counts.size).toBe(0);
+    expect(hostMap.pending.size).toBe(0);
   });
 });
