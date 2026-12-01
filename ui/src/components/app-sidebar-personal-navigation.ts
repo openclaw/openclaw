@@ -506,7 +506,6 @@ function resolvePinnedSession(
       if (
         !resolved &&
         !projected.visibility.isSessionHidden(row) &&
-        !(involvingMe && row.hiddenFromInvolvingMe) &&
         sessionMatchesVisibleSessionScope(row, sidebarSessionVisibilityOptions(host, agentId))
       ) {
         projected.session = { ...projected.session, offPageRoot: true };

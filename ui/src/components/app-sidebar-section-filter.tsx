@@ -21,7 +21,7 @@ export type SidebarSectionFilterPicker = {
  */
 export function renderSidebarSectionFilterMenu(
   menus: SidebarMenus,
-  menu: "automationsFilter",
+  menu: "automationsFilter" | "peopleFilter",
   options: SectionFilterOptions,
 ) {
   const position = menus[`${menu}MenuPosition`];
@@ -45,6 +45,7 @@ export function renderSidebarSectionFilterMenu(
 type SectionFilterOptions = {
   label: string;
   resetLabel: string;
+  resetId?: string;
   pickers: () => readonly SidebarSectionFilterPicker[];
   filtered: () => boolean;
   onReset: () => void;
@@ -134,6 +135,7 @@ function SectionFilterPopover(props: {
               <button
                 ref={(element) => (reset = element)}
                 type="button"
+                id={props.options.resetId}
                 class="sidebar-session-filter-footer"
                 onClick={() => props.commit(props.options.onReset)}
               >

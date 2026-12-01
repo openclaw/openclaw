@@ -182,7 +182,8 @@ export class SessionOrganizer {
     return (
       pin !== null &&
       this.draggingSidebarEntry === serializeSidebarEntry({ type: "session", key: pin.key }) &&
-      this.deps.personalPinReturnsToOther(pin)
+      sidebarReturnSection(pin, this.deps.effectiveSessionsGrouping(), true) === "ungrouped" &&
+      this.deps.isOrdinaryPinRoot(pin)
     );
   }
 
@@ -439,16 +440,14 @@ export class SessionOrganizer {
         (pinned || fromPinned ? this.deps.reconciledSidebarZone().sessionRows.get(key) : undefined))
       : undefined;
     const grouping = this.deps.effectiveSessionsGrouping();
-    const groupsReturn =
-      sectionId === "groups" &&
-      session &&
-      sidebarReturnSection(session, grouping, fromPinned) === "groups";
+    const returnSection = session && sidebarReturnSection(session, grouping, fromPinned);
+    const groupsReturn = sectionId === "groups" && returnSection === sectionId;
     const personalReturn =
       fromPinned &&
       session &&
-      (sectionId === "ungrouped"
-        ? this.deps.personalPinReturnsToOther(session)
-        : groupsReturn && !session.category);
+      !session.category &&
+      returnSection === sectionId &&
+      this.deps.isOrdinaryPinRoot(session);
     event.stopPropagation();
     if (
       pinned

@@ -10,15 +10,8 @@ import {
   catalogSessionKeyFromSearch,
 } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
-import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import { SidebarPluginSection } from "./app-sidebar-pages.tsx";
-import {
-  SidebarAutomationsHeader,
-  SidebarCustomizeHeader,
-  SidebarOnlineHeader,
-  SidebarPageHeader,
-  SidebarPluginSectionHeader,
-} from "./app-sidebar-panel-headers.tsx";
+import { SidebarPanelHeader } from "./app-sidebar-panel-headers.tsx";
 import "./sidebar-attention.tsx";
 import "./tooltip.ts";
 import { renderSidebarRail } from "./app-sidebar-rail.tsx";
@@ -96,11 +89,9 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     return this.narration?.read().observerDigests ?? this.emptyObserverDigests;
   }
 
-  personalPinReturnsToOther(pin: SidebarRecentSession): boolean {
-    if (sidebarReturnSection(pin, this.effectiveSessionsGrouping(), true) !== "ungrouped") {
-      return false;
-    }
-    if (pin.offPageRoot) {
+  isOrdinaryPinRoot(pin: SidebarRecentSession): boolean {
+    // Only the Gateway-filtered roster establishes involvement. A readable descriptor does not.
+    if (pin.offPageRoot && !this.sessionInvolvingMeFilterActive) {
       return !this.catalogOnlySessionKeys()?.has(pin.key);
     }
     return this.selectedAgentSessionRows(this.getSessionNavigationState()).some(
@@ -562,23 +553,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
               <Show when={!this.connectionPending} fallback={<GatewaySidebarSkeleton />}>
                 {/* Every panel header sits above the scroller so it stays pinned, keeps
                   one geometry across views, and the scroll fade starts below it. */}
-                <Switch fallback={toolbar}>
-                  <Match when={this.navigationView === "automations"}>
-                    <SidebarAutomationsHeader host={this} />
-                  </Match>
-                  <Match when={this.navigationView === "customize"}>
-                    <SidebarCustomizeHeader host={this} />
-                  </Match>
-                  <Match when={this.navigationView === "online"}>
-                    <SidebarOnlineHeader host={this} />
-                  </Match>
-                  <Match when={this.navigationView === "plugin"}>
-                    <SidebarPluginSectionHeader host={this} />
-                  </Match>
-                  <Match when={this.navigationView === "sessions" && this.contextualSidebar}>
-                    {(sidebar) => <SidebarPageHeader host={this} route={sidebar().key} />}
-                  </Match>
-                </Switch>
+                <SidebarPanelHeader host={this} toolbar={toolbar} />
                 <div
                   ref={scrollRef}
                   class={["sidebar-shell__body", `sidebar-shell__body--scroll-${scroll.state()}`]}

@@ -402,7 +402,7 @@ function renderCatalogHostGroup(
                     onClick={() => params.host.toggleSection(collapsedSectionId() ?? sectionId())}
                   >
                     <span class="sidebar-session-catalog-project__icon" aria-hidden="true">
-                      {collapsed() ? <Icon name="chevronRight" /> : <Icon name="chevronDown" />}
+                      <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
                     </span>
                     <span class="sidebar-session-catalog-project__label">{group().label}</span>
                     <Show when={collapsed() && activity().running}>
@@ -501,7 +501,7 @@ function renderCatalogGroup(
     >
       <SessionSectionHeader
         sectionId={sectionId()}
-        sectionHeaders={params.host.sessionOrganizer.sectionHeaders}
+        organizer={params.host.sessionOrganizer}
         status={
           hasError()
             ? {
@@ -522,8 +522,6 @@ function renderCatalogGroup(
             : undefined
         }
         draggable={canWriteGroups()}
-        onStartDrag={(id) => params.host.sessionOrganizer.startSidebarSectionDrag(id)}
-        onFinishDrag={() => params.host.sessionOrganizer.finishSidebarSectionDrag()}
         onContextMenu={(event) => {
           event.preventDefault();
           params.host.sidebarMenus.openCatalogViewMenu(
@@ -559,7 +557,7 @@ function renderCatalogGroup(
                   />
                 ) : undefined}
                 <span class="sidebar-session-group-toggle__icon">
-                  {collapsed() ? <Icon name="chevronRight" /> : <Icon name="chevronDown" />}
+                  <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
                 </span>
               </span>
               {renderHoverMarquee(readCatalog().label, "sidebar-recent-sessions__label-text")}
