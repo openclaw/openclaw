@@ -154,16 +154,14 @@ export function formatCodexUsageLimitErrorMessage(params: {
       `Next reset in ${formatRelativeDuration(nextReset.resetsAtMs - nowMs)}, ${formatCalendarResetTime(nextReset.resetsAtMs, nowMs)}.`,
     );
     recoveryAction = "Wait until the reset time";
+  } else if (codexRetryHint) {
+    parts.push(`Codex says to try again ${codexRetryHint}.`);
+    recoveryAction = "Wait until the retry time";
   } else {
-    if (codexRetryHint) {
-      parts.push(`Codex says to try again ${codexRetryHint}.`);
-      recoveryAction = "Wait until the retry time";
-    } else {
-      if (usageSummary?.blockingPeriod && usageSummary.blockingReason) {
-        parts.push(`Your ${usageSummary.blockingReason}.`);
-      }
-      parts.push("OpenClaw could not determine a reset time from Codex.");
+    if (usageSummary?.blockingPeriod && usageSummary.blockingReason) {
+      parts.push(`Your ${usageSummary.blockingReason}.`);
     }
+    parts.push("OpenClaw could not determine a reset time from Codex.");
   }
   parts.push(
     `${recoveryAction}, use another Codex account if available, or switch to another configured model/provider.`,
