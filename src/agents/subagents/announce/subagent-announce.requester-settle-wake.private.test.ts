@@ -103,6 +103,14 @@ describe("maybeWakeRequesterAfterAllChildrenSettled private batches", () => {
     }
   });
 
+  it("asks for a chat update when the review changes what happens next", async () => {
+    settledPrivateChildren({ single: true });
+    expect(await wake({ requesterOrigin: { channel: "webchat" } })).toBe(true);
+    const call = deliveredCallArg();
+    expect(call.triggerMessage).toContain("send one brief update in this chat");
+    expect(call.triggerMessage).toContain("Your final reply stays internal");
+  });
+
   it("forwards the requester route to private completion guidance", async () => {
     settledPrivateChildren({});
     expect(await wake({ requesterOrigin: { channel: "discord", to: "channel:123" } })).toBe(true);

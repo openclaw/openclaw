@@ -53,6 +53,9 @@ before it calls the model. A committed result is never dispatched again, even if
 the turn later fails, is aborted by Gateway shutdown, or its reply does not reach
 the channel.
 
+In the Control UI, a completion row for a persistent session indicates that it
+finished a turn, not that the overall work is done.
+
 ### Child status in requester history
 
 When the completion turn cannot run or does not consume the result (the wake is
@@ -198,9 +201,12 @@ may finish silently; it does not by itself satisfy
 an outstanding user reply.
 OpenClaw does not automatically send the child result, parent final, or
 generated media to a channel. The parent can still choose to send a message
-through its permitted tools. When the requester has no current conversation or
-delivery target, the private completion guidance tells it to record its final
-reply in the session for the requester; no messaging send is needed.
+through its permitted tools. In a Control UI chat, private completion guidance
+asks the parent to post a brief update with the `message` tool when its review
+changes the next step or produces a result the user is waiting for. The private
+review and final reply stay internal. When the requester has no current
+conversation or delivery target, the guidance asks it to record its final reply
+in the session for the requester; no messaging send is needed.
 
 If the parent called `sessions_yield` while waiting for private children, the
 yield hands the conversation back to it. When those children settle, the parent

@@ -9,6 +9,8 @@ export type SubagentCompletion = {
   runId: string;
   sessionKey: string;
   label?: string;
+  /** A persistent session settled a turn, not its overall task. */
+  scope?: "turn";
   /** Absent for success; interrupted means tracking ended without a confirmed worker outcome. */
   outcome?: SubagentCompletionOutcome;
 };
@@ -22,7 +24,7 @@ function readOutcome(value: unknown): SubagentCompletionOutcome | undefined {
 
 /** A child's `subagentWorkerOutcomeStatus` as a display fact; an unknown end yields none. */
 export function subagentCompletionForOutcome(
-  child: { runId: string; sessionKey: string; label?: string },
+  child: Omit<SubagentCompletion, "outcome">,
   status: string | undefined,
 ): SubagentCompletion | undefined {
   const outcome =
@@ -46,8 +48,17 @@ export function readSubagentCompletions(value: unknown): SubagentCompletion[] {
     const sessionKey = normalizeOptionalString(record?.sessionKey);
     const label = normalizeOptionalString(record?.label);
     const outcome = readOutcome(record?.outcome);
+    const scope = record?.scope === "turn" ? ("turn" as const) : undefined;
     return runId && sessionKey
-      ? [{ runId, sessionKey, ...(label ? { label } : {}), ...(outcome ? { outcome } : {}) }]
+      ? [
+          {
+            runId,
+            sessionKey,
+            ...(label ? { label } : {}),
+            ...(scope ? { scope } : {}),
+            ...(outcome ? { outcome } : {}),
+          },
+        ]
       : [];
   });
 }

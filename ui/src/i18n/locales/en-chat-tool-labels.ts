@@ -11,6 +11,7 @@ const enChatToolLabels = {
         update: "Update {path}",
       },
       agentsFinished: "{names} finished",
+      agentsTurnEnded: "{names} finished a turn",
       agentsTimedOut: "{names} timed out",
       agentsFailed: "{names} failed",
       agentsStopped: "{names} stopped",

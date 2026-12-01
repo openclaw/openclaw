@@ -97,6 +97,16 @@ function prepareDispatch(params: Parameters<typeof deliverSpy>[0]) {
   return params.onBeforeDispatch();
 }
 describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
+  it("records that a persistent child finished a turn", async () => {
+    const [child] = setChildren();
+    child!.spawnMode = "session";
+    child!.execution.outcome = { status: "ok" };
+    const call = await expectWake();
+    expect(call.subagentCompletions).toContainEqual(
+      expect.objectContaining({ runId: child!.runId, scope: "turn" }),
+    );
+  });
+
   it.each([false, true])(
     "retains all completion results when requester execution aborts (consumed=%s)",
     async (consumed) => {

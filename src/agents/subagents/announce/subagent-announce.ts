@@ -502,7 +502,12 @@ async function runSubagentAnnounceFlowBound(
           internalEvents,
           subagentCompletions: [
             subagentCompletionForOutcome(
-              { runId: params.childRunId, sessionKey: params.childSessionKey, label: params.label },
+              {
+                runId: params.childRunId,
+                sessionKey: params.childSessionKey,
+                label: params.label,
+                ...(params.spawnMode === "session" ? { scope: "turn" } : {}),
+              },
               workerStatus,
             ),
           ].filter((completion) => completion !== undefined),

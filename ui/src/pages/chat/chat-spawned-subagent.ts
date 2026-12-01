@@ -405,18 +405,30 @@ export function subagentCompletionNames(entries: readonly SubagentCompletion[]):
 
 const COMPLETION_SENTENCE_KEYS = {
   finished: "agentsFinished",
+  turnEnded: "agentsTurnEnded",
   timeout: "agentsTimedOut",
   failed: "agentsFailed",
   killed: "agentsStopped",
   interrupted: "agentsTrackingInterrupted",
-} as const satisfies Record<NonNullable<SubagentCompletion["outcome"]> | "finished", string>;
+} as const satisfies Record<
+  NonNullable<SubagentCompletion["outcome"]> | "finished" | "turnEnded",
+  string
+>;
 
 /** One sentence per settled outcome, finished first, each in receipt order. */
 export function groupSubagentCompletions(entries: readonly SubagentCompletion[]) {
   return Object.entries(COMPLETION_SENTENCE_KEYS).flatMap(([outcome, key]) => {
-    const group = entries.filter((entry) => (entry.outcome ?? "finished") === outcome);
+    const group = entries.filter(
+      (entry) => (entry.outcome ?? (entry.scope === "turn" ? "turnEnded" : "finished")) === outcome,
+    );
     return group.length
-      ? [{ key, failed: outcome !== "finished" && outcome !== "interrupted", entries: group }]
+      ? [
+          {
+            key,
+            failed: outcome !== "finished" && outcome !== "turnEnded" && outcome !== "interrupted",
+            entries: group,
+          },
+        ]
       : [];
   });
 }

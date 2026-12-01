@@ -318,7 +318,12 @@ export function isRequesterYieldCohortMember(
 export function settledCompletions(rows: readonly SubagentRunRecord[]) {
   return rows.flatMap((entry) => {
     const completion = subagentCompletionForOutcome(
-      { runId: entry.runId, sessionKey: entry.childSessionKey, label: entry.label },
+      {
+        runId: entry.runId,
+        sessionKey: entry.childSessionKey,
+        label: entry.label,
+        ...(entry.spawnMode === "session" ? { scope: "turn" } : {}),
+      },
       subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome),
     );
     return completion ? [completion] : [];

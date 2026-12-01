@@ -146,6 +146,32 @@ describe("grouped chat rendering", () => {
     expect(harness.view.textContent).toContain("Worker01 and Worker02 finished");
   });
 
+  it("distinguishes a persistent agent’s ended turn from a finished task", async () => {
+    await renderToolGroups(
+      groupsOf(
+        buildItems({
+          messages: [
+            createAssistantMessage([{ type: "subagent_completion" }], {
+              timestamp: 1,
+              subagentCompletions: [
+                { runId: "audit", sessionKey: "agent:main:subagent:audit", label: "Audit" },
+                {
+                  runId: "lane",
+                  sessionKey: "agent:main:dashboard:lane",
+                  label: "Build lane",
+                  scope: "turn",
+                },
+              ],
+            }),
+          ],
+        }),
+      ),
+      {},
+    );
+    expect(harness.view.textContent).toContain("Audit finished");
+    expect(harness.view.textContent).toContain("Build lane finished a turn");
+  });
+
   it("shows an agent that settles twice in a row once", async () => {
     const sessionKey = "agent:main:subagent:composer";
     const receipt = (runId: string, timestamp: number, extra?: TestMessage): TestMessage => ({
