@@ -34,9 +34,8 @@ describeControlUiE2e("catalog install retry", () => {
       );
       await page.emulateMedia({ colorScheme: "dark" });
       await page.goto(server.baseUrl + "plugins");
-      const card = page.locator(
-        '[data-catalog-section="featured"] [data-plugin-id="' + featured.id + '"]',
-      );
+      const row = '[data-plugin-id="' + featured.id + '"]';
+      const card = page.locator('[data-catalog-section="featured"] ' + row);
       await gateway.deferNext("plugins.install");
       await card.getByRole("button", { name: "Install Calendar Plus" }).click();
       const install = await gateway.waitForRequest("plugins.install");
@@ -67,15 +66,11 @@ describeControlUiE2e("catalog install retry", () => {
         },
       });
       const button = card.getByRole("button", { name: "Retry", exact: true });
-      await button.waitFor();
       await expect.poll(() => button.isEnabled()).toBe(true);
       const popup = card.locator(".plugin-install-progress");
-      const evidence =
-        !touch && process.env.OPENCLAW_UPDATE_E2E_SCREENSHOTS === "1"
-          ? createControlUiE2eArtifactDir("catalog-retry-after")
-          : undefined;
+      let evidence: string | undefined;
       const capture = async (name: string) => {
-        if (!evidence) {
+        if (touch || process.env.OPENCLAW_UPDATE_E2E_SCREENSHOTS !== "1") {
           return;
         }
         const targets = name === "hover" ? [button, popup] : [button];
@@ -83,11 +78,11 @@ describeControlUiE2e("catalog install retry", () => {
           animations: "disabled",
           elements: targets,
         });
-        await writeFile(evidence + "/" + name + ".png", frame.png);
-        await writeFile(
-          evidence + "/" + name + ".json",
-          JSON.stringify({ viewport: page.viewportSize(), bounds: frame.elements[0]!.bounds }),
-        );
+        evidence ??= createControlUiE2eArtifactDir("catalog-retry-after");
+        const path = evidence + "/" + name;
+        const geometry = { viewport: page.viewportSize(), bounds: frame.elements[0]!.bounds };
+        await writeFile(path + ".png", frame.png);
+        await writeFile(path + ".json", JSON.stringify(geometry));
       };
       await capture("rest");
       if (touch) {
@@ -131,9 +126,7 @@ describeControlUiE2e("catalog install retry", () => {
       await gateway.emitGatewayEvent("plugins.changed", { generation: 2 });
       await search.fill("Calendar");
       await gateway.waitForRequest("plugins.catalog.browse", { match: { query: "Calendar" } });
-      const result = page.locator(
-        '.plugin-catalog-grid--results [data-plugin-id="' + featured.id + '"]',
-      );
+      const result = page.locator(".plugin-catalog-grid--results " + row);
       const retry = result.getByRole("button", { name: "Retry", exact: true });
       await gateway.deferNext("plugins.reload");
       if (touch) {

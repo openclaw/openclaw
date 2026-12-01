@@ -40,6 +40,19 @@ function freshInstallIntent(original: PluginInstallRequest): PluginInstallRetry 
   return { kind: "install", request };
 }
 
+function isRetryableLeaseRefusal(error: unknown) {
+  if (
+    !isGatewayProtocolResponseError(error) ||
+    error.gatewayCode !== "UNAVAILABLE" ||
+    !error.retryable
+  ) {
+    return false;
+  }
+  const details = asOptionalRecord(error.details);
+  // Pre-admission contention carries only this marker, never a persistence or runtime outcome.
+  return details?.mutationAccepted === false && Object.keys(details).length === 1;
+}
+
 function canRetryActivation(error: unknown) {
   if (!isGatewayProtocolResponseError(error)) {
     return false;
@@ -51,6 +64,7 @@ function canRetryActivation(error: unknown) {
   return (
     error.gatewayCode === "UNAVAILABLE" &&
     details?.retryActivation === true &&
+    details.mutationAccepted !== false &&
     details.runtimeAttempt === undefined &&
     runtime?.committed === false &&
     runtime.runtimeRestorationFailed !== true &&
@@ -74,20 +88,20 @@ export function describePluginInstallFailure(error: unknown, request: PluginInst
   // A correlated response is not itself a persistence fact. Only a refusal by the
   // install owner (or a retryable lease refusal before admission) permits replay.
   const retryableInstall =
-    isGatewayProtocolResponseError(error) &&
-    !policyWarning &&
-    details?.persistence === undefined &&
-    details?.runtime === undefined &&
-    details?.runtimeAttempt === undefined &&
-    details?.capabilityConsentCode === undefined &&
-    details?.installPolicyCode === undefined &&
-    ((rejected &&
+    isRetryableLeaseRefusal(error) ||
+    (rejected &&
+      isGatewayProtocolResponseError(error) &&
       error.gatewayCode === "UNAVAILABLE" &&
+      !policyWarning &&
+      details.persistence === undefined &&
+      details.runtime === undefined &&
+      details.runtimeAttempt === undefined &&
+      details.capabilityConsentCode === undefined &&
+      details.installPolicyCode === undefined &&
       (details.pluginInstallCode === undefined ||
         details.pluginInstallCode === "artifact_unavailable" ||
         details.pluginInstallCode === "artifact_download_unavailable" ||
-        details.pluginInstallCode === "clawhub_security_unavailable")) ||
-      (details?.mutationAccepted === false && error.retryable));
+        details.pluginInstallCode === "clawhub_security_unavailable"));
   const retry: PluginInstallRetry | undefined =
     savedInstall && !policyWarning && canRetryActivation(error)
       ? { kind: "reload", pluginId: savedInstall }
@@ -228,7 +242,7 @@ class PluginInstallOperations {
           ...progress,
           finishedAt: Date.now(),
           activities: [...previousSteps, { ...runtime, status: "failed" }],
-          retry: canRetryActivation(error) ? retry : undefined,
+          retry: isRetryableLeaseRefusal(error) || canRetryActivation(error) ? retry : undefined,
           failure: {
             title: t("pluginsPage.installProgress.saved.title"),
             recovery: t("pluginsPage.installProgress.saved.recovery"),

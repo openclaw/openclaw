@@ -119,8 +119,12 @@ const installRequest: PluginInstallRequest = {
   packageName: "community-calendar",
 };
 const rowKey = "plugin:calendar-runtime";
-function serverFailure(details?: Record<string, unknown>, message = "Try again") {
-  const error = new GatewayRequestError({ code: "UNAVAILABLE", message, details });
+function serverFailure(
+  details?: Record<string, unknown>,
+  message = "Try again",
+  retryable = false,
+) {
+  const error = new GatewayRequestError({ code: "UNAVAILABLE", message, details, retryable });
   retainGatewayResponsePayload(error, undefined);
   return error;
 }
@@ -368,7 +372,7 @@ it("never infers activation recovery from a saved phase or a timeout message", a
 });
 
 it.each(["restart", "failure", "uninstall"] as const)(
-  "recovers only the saved plugin, preserving %s outcomes",
+  "preserves only the saved reload across contention and respects %s outcomes",
   async (outcome) => {
     const reload = deferred<unknown>();
     const { consent, request, context, progress, message, applyMutationResult } =
@@ -402,6 +406,9 @@ it.each(["restart", "failure", "uninstall"] as const)(
       ]);
       return;
     }
+    request.mockRejectedValueOnce(serverFailure({ mutationAccepted: false }, "Lease held", true));
+    await consent.retryInstall(catalogKey);
+    expect(progress.get(catalogKey)?.retry).toEqual({ kind: "reload", pluginId: available.id });
     const pending = consent.retryInstall(catalogKey);
     expect(consent.getActiveInstall(rowKey)?.finishedAt).toBeUndefined();
     expect(consent.getActiveInstall(rowKey)).toBeDefined();
@@ -409,7 +416,13 @@ it.each(["restart", "failure", "uninstall"] as const)(
     await consent.install(installRequest, catalogKey);
     await consent.mutateInstalledPlugin(available.id, "enable");
     if (outcome === "failure") {
-      reload.reject(serverFailure(undefined, "Reload configuration is invalid"));
+      reload.reject(
+        serverFailure(
+          { mutationAccepted: false, retryActivation: true, runtime: drain },
+          "Reload status unknown",
+          true,
+        ),
+      );
     } else {
       reload.resolve({
         ok: true,
@@ -426,12 +439,12 @@ it.each(["restart", "failure", "uninstall"] as const)(
       ["plugins.list", {}],
       ["plugins.reload", { plugins: [{ pluginId: available.id }] }],
       ["plugins.list", {}],
+      ["plugins.reload", { plugins: [{ pluginId: available.id }] }],
+      ["plugins.list", {}],
     ]);
     expect(applyMutationResult).not.toHaveBeenCalled();
     if (outcome === "failure") {
-      expect(progress.get(catalogKey)?.failure?.detail).toContain(
-        "Reload configuration is invalid",
-      );
+      expect(progress.get(catalogKey)?.failure?.detail).toContain("Reload status unknown");
       expect(progress.get(catalogKey)?.retry).toBeUndefined();
       expect(message(catalogKey)?.kind).toBe("error");
     } else {
