@@ -45,6 +45,7 @@ export class EnvironmentInventory {
 
   retire() {
     this.#request = undefined;
+    this.#refreshing = undefined;
     this.status = "initial";
     this.#cancelRetry();
   }
@@ -59,6 +60,8 @@ export class EnvironmentInventory {
     }
     const request = {};
     this.#request = request;
+    // A newer read supersedes a refresh queued behind the one it replaces.
+    this.#refreshing = undefined;
     this.status = "pending";
     const result = skip
       ? Promise.resolve<DraftEnvironment[]>([])
@@ -93,10 +96,16 @@ export class EnvironmentInventory {
     if (this.status !== "pending") {
       return this.start();
     }
-    this.#refreshing ??= (this.read ?? Promise.resolve()).then(() => {
-      this.#refreshing = undefined;
-      return this.refresh();
-    });
+    if (!this.#refreshing) {
+      const queued: Promise<void> = (this.read ?? Promise.resolve()).then(() => {
+        if (this.#refreshing !== queued) {
+          return undefined;
+        }
+        this.#refreshing = undefined;
+        return this.refresh();
+      });
+      this.#refreshing = queued;
+    }
     return this.#refreshing;
   }
 
