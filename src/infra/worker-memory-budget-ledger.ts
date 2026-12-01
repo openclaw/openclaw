@@ -159,13 +159,15 @@ export function createWorkerMemoryBudget(params: {
         release(entry);
         continue;
       }
+      const running = live.pools.get(params.poolId(pool)) ?? 0;
       // Every lane of a hosted pool is an endpoint of the shared host, which is charged once.
+      // Lanes that started while a failed host was exiting are dedicated workers until they retire.
       if (entry.canHost && hosted(entry.url)) {
         hostsPools = true;
+        floorBytes += running * entry.estimate;
         continue;
       }
       const floor = entry.floor + Number(entry.pointReadFloor);
-      const running = live.pools.get(params.poolId(pool)) ?? 0;
       floorBytes += floor * entry.estimate;
       pendingBytes += Math.max(0, floor + entry.growth - running) * entry.estimate;
     }

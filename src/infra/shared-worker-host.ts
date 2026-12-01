@@ -127,16 +127,15 @@ function hasSharedWorkerHost(): boolean {
 }
 
 /**
- * Budget ownership. Pool lanes of a hosted kind are endpoints, not isolates. A lane started
- * while a failed host exits gets a dedicated worker for that interval and is not charged.
- * A carrier key stays owned while its endpoint is occupied, not only while it could launch.
+ * Budget ownership. A pool's lanes are endpoints while its next lane would be hosted. A carrier
+ * key stays owned while its endpoint is occupied, not only while it could launch.
  */
 function claimsSharedHostMemorySlot(url: string, key?: string): boolean {
   const workerUrl = new URL(url);
-  if (!key) {
-    return hostableKind(workerUrl) !== undefined;
-  }
-  return state.host?.hasEndpoint(key) === true || claimsSharedHostSlot(workerUrl, key);
+  return (
+    (key !== undefined && state.host?.hasEndpoint(key) === true) ||
+    claimsSharedHostSlot(workerUrl, key)
+  );
 }
 
 /** Callers check claimsSharedHostSlot first; this never falls back to a dedicated Worker. */
