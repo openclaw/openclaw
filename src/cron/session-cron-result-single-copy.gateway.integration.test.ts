@@ -290,7 +290,7 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
         agentId: "main",
         owner: { agentId: "main", sessionKey: ownerSessionKey },
         enabled: true,
-        schedule: { kind: "every", everyMs: 3_600_000 },
+        schedule: { kind: "at", at: new Date(Date.now() + 3_000).toISOString() },
         wakeMode: "now",
         sessionTarget: "isolated",
         payload: { kind: "agentTurn", message: "Run the scheduled overload proof." },
@@ -304,11 +304,6 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
         failureAlert: { after: 1, cooldownMs: 0 },
       });
       try {
-        await gateway.client.request("cron.run", {
-          id: job.id,
-          mode: "force",
-          waitTimeoutMs: 30_000,
-        });
         const readLatestRun = async () =>
           await gateway.client.request<{ entries: CronRunLogEntry[] }>("cron.runs", {
             id: job.id,
