@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { modelRunOutputObservers } from "../../agents/model-run-output-observers.js";
-import { MODEL_RUN_OUTPUT } from "../model-run-output.js";
+import { MODEL_RUN_OUTPUT } from "../events.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { makeClient } from "../server-broadcast.test-helpers.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
@@ -46,7 +46,7 @@ describe("one-shot Gateway inference", () => {
 
     const context = makeContext();
     context.getSessionEventSubscriberConnIds = () => new Set(["conn-1"]);
-    const respond = await invokeAgent(
+    await invokeAgent(
       {
         message: "Reply exactly: pong",
         agentId: "main",
@@ -63,7 +63,6 @@ describe("one-shot Gateway inference", () => {
       },
     );
 
-    expect(mockCallArg(respond, 0, 1)).not.toHaveProperty("modelRunOutput");
     expectRecordFields(await waitForAgentCommandCall(), {
       modelRun: true,
       promptMode: "none",
@@ -112,9 +111,12 @@ describe("one-shot Gateway inference", () => {
         context,
         client: requester.client,
       });
-      expect(mockCallArg(respond, 0, 1)).toMatchObject({
+      expect(mockCallArg(respond, 0, 1)).toEqual({
+        runId: params.idempotencyKey,
+        sessionKey: params.sessionKey,
+        agentId: "main",
         status: "accepted",
-        modelRunOutput: true,
+        acceptedAt: expect.any(Number),
       });
       const replay = await invokeAgent(params, {
         reqId: "replay",
@@ -122,7 +124,6 @@ describe("one-shot Gateway inference", () => {
         client: observer.client,
       });
       expect(mockCallArg(replay, 0, 1)).toMatchObject({ status: "in_flight" });
-      expect(mockCallArg(replay, 0, 1)).not.toHaveProperty("modelRunOutput");
       const opts = await waitForAgentCommandCall<AgentCommandGatewayIngressOpts>();
       const instance = requireValue(opts.operationalRunInstance, "expected admitted instance");
       const emit = requireValue(modelRunOutputObservers.get(instance), "expected output observer");

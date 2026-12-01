@@ -4,7 +4,7 @@ import type { EventFrame } from "../../packages/gateway-protocol/src/frame-guard
 import { isVitestRuntimeEnv } from "../infra/env.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import type { CallGatewayBaseOptions } from "./call-options.js";
-import { MODEL_RUN_OUTPUT } from "./model-run-output.js";
+import { MODEL_RUN_OUTPUT } from "./events.js";
 
 export function resolveGatewayCallTimeout(timeoutValue: unknown): {
   timeoutMs: number | null;
@@ -34,6 +34,7 @@ export function modelRunWaitOptions(
   timeoutMs: number,
   refresh: () => void,
 ) {
+  const requestOptions = { timeoutMs: opts.timeoutMs, onAccepted: opts.onAccepted };
   if (
     !opts.caps?.includes(MODEL_RUN_OUTPUT) ||
     opts.method !== "agent" ||
@@ -42,39 +43,41 @@ export function modelRunWaitOptions(
   ) {
     return {
       client: { onEvent: opts.onEvent },
-      request: { timeoutMs: opts.timeoutMs, onAccepted: opts.onAccepted },
+      request: () => requestOptions,
     };
   }
-  let requestId: string | undefined;
-  let accepted = false;
+  let acceptedRequestId: string | undefined;
   return {
     client: {
       // The caller owns the deadline, even if a healthy peer sends no socket ticks.
       tickWatchTimeoutMs: timeoutMs,
       onEvent: (event: EventFrame) => {
         if (
-          accepted &&
-          requestId &&
+          acceptedRequestId &&
           event.event === MODEL_RUN_OUTPUT &&
-          asOptionalRecord(event.payload)?.requestId === requestId
+          asOptionalRecord(event.payload)?.requestId === acceptedRequestId
         ) {
           refresh();
         }
         opts.onEvent?.(event);
       },
     },
-    request: {
-      timeoutMs: null,
-      onSent: (id: string) => {
-        requestId = id;
-      },
-      onAccepted: (payload: unknown) => {
-        accepted = asOptionalRecord(payload)?.modelRunOutput === true;
-        if (accepted) {
+    request(events: readonly string[] | undefined) {
+      if (!events?.includes(MODEL_RUN_OUTPUT)) {
+        return requestOptions;
+      }
+      let requestId: string | undefined;
+      return {
+        timeoutMs: null,
+        onSent: (id: string) => {
+          requestId = id;
+        },
+        onAccepted: (payload: unknown) => {
+          acceptedRequestId = requestId;
           refresh();
-        }
-        opts.onAccepted?.(payload);
-      },
+          opts.onAccepted?.(payload);
+        },
+      };
     },
   };
 }

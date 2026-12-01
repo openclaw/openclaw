@@ -3,6 +3,7 @@ import type { HelloOk } from "../../packages/gateway-protocol/src/frame-guards.j
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { callGateway as CallGateway, formatGatewayTransportErrorJson } from "./call.js";
 import type { GatewayClientOptions, GatewayClientRequestOptions } from "./client.js";
+import { GATEWAY_EVENTS } from "./events.js";
 import { isGatewayTransportError } from "./transport-error.js";
 
 // Reuse the call owner fixture without growing its oversized test file or duplicating mocks.
@@ -30,12 +31,8 @@ export function registerGatewayCallDeadlineTests(
       const harness = setup();
       const final = createDeferred<string>();
       harness.setRequest(async (_method, _params, options) => {
-        expect(options?.timeoutMs).toBeNull();
         options?.onSent?.("inference");
-        options?.onAccepted?.({
-          status: "accepted",
-          ...(mode === "legacy" ? {} : { modelRunOutput: true }),
-        });
+        options?.onAccepted?.({ status: "accepted" });
         return await final.promise;
       });
       const outcome = harness
@@ -50,7 +47,11 @@ export function registerGatewayCallDeadlineTests(
       await vi.waitFor(() => expect(harness.startCalls()).toBe(1));
       await vi.advanceTimersByTimeAsync(100_000);
       const client = harness.client();
-      client?.onHelloOk?.(makeHello());
+      const hello = makeHello();
+      client?.onHelloOk?.({
+        ...hello,
+        features: { ...hello.features, events: mode === "legacy" ? [] : GATEWAY_EVENTS },
+      });
       const event = (name: string, requestId: string) =>
         client?.onEvent?.({ type: "event", event: name, payload: { requestId } });
       await vi.advanceTimersByTimeAsync(21_000);

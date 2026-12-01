@@ -650,9 +650,7 @@ export async function prepareAgentRunDispatch(
     // may reject its execution after this synchronous ownership transfer.
     assertInputAdmissionCurrent = undefined;
     preparing = false;
-    // Output receipts belong to this request, not the replayable run.
-    const ack = params.io.emitModelOutput ? { ...accepted, modelRunOutput: true } : accepted;
-    params.io.emitAcceptance([true, ack, undefined], { runId: params.runId });
+    params.io.emitAcceptance([true, accepted, undefined], { runId: params.runId });
     capturedOperator.armCancellation();
     if (lifecycleStorePath) {
       recordAgentRunUserTurnParticipant(
