@@ -161,8 +161,13 @@ export const McpServerSchema = z
       }
     }
     const oauth = data.oauth;
-    const clientIssue = (field: "clientId" | "clientSecret" | "issuer", message: string) =>
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message, path: ["oauth", field] });
+    const clientIssue = (
+      field: "clientId" | "clientSecret" | "issuer" | "authorizationParams",
+      message: string,
+    ) => ctx.addIssue({ code: z.ZodIssueCode.custom, message, path: ["oauth", field] });
+    if (oauth?.authorizationParams !== undefined && data.auth !== "oauth") {
+      clientIssue("authorizationParams", 'oauth.authorizationParams requires auth: "oauth"');
+    }
     if (oauth?.clientSecret !== undefined && !oauth.clientId) {
       clientIssue("clientSecret", "oauth.clientSecret requires oauth.clientId");
     }

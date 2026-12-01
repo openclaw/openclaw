@@ -255,7 +255,7 @@ Some providers do not offer dynamic client registration and require an OAuth app
   A running Gateway resolves the reference with its other secrets; after changing it, run `openclaw secrets reload`. With the Gateway stopped, `openclaw mcp login` and `openclaw mcp probe` resolve it in that terminal, so the variable must be set there. If the reference cannot be resolved, sign-in stops with an error that names the config path and the reference, never the value. `openclaw mcp probe` reports that error as the server's diagnostic, still checks the other servers, and exits nonzero.
 
 - OpenClaw sends the secret only to the provider's token endpoint, for both the code exchange and every refresh. It picks `client_secret_basic`, `client_secret_post`, or no client authentication from the provider's advertised `token_endpoint_auth_methods_supported`. The secret is not stored in the SQLite sign-in row, the sign-in URL, logs, or `openclaw mcp status --json`. PKCE (`S256`) stays on for every sign-in. For an app on your own machine, the client secret is a configuration value, not a security boundary.
-- Saved tokens belong to the client that obtained them. When `oauth.clientId` or `oauth.issuer` changes, existing tokens stop being used, `openclaw mcp status` reports `requires-authorization`, and an owner's direct chat offers the server's connect tool again. `openclaw mcp login <name>` signs in again with the new client.
+- Saved tokens belong to the client that obtained them. Changing the registered client ID or issuer, or switching back to dynamic registration or a client metadata URL, requires a fresh sign-in. `openclaw mcp login <name>` signs in again with the new client.
 
 Register the exact callback URL that your sign-in uses. Providers often compare it byte for byte, so OpenClaw never retries with another loopback host for a pre-registered client:
 
@@ -267,24 +267,24 @@ Register the exact callback URL that your sign-in uses. Providers often compare 
 
 If `oauth.redirectUrl` is set and differs from the callback a Gateway sign-in uses, that sign-in fails before contacting the provider and names both URLs. Register the Gateway callback and remove `oauth.redirectUrl` (or set it to that URL), or sign in from the terminal with the Gateway stopped.
 
-`oauth.authorizationParams` adds parameters to the sign-in URL. Only `access_type`, `prompt`, and `login_hint` are accepted; protocol parameters such as `redirect_uri`, `state`, and the PKCE challenge stay under OpenClaw's control. It works with or without `oauth.clientId`.
+`oauth.authorizationParams` adds parameters to the sign-in URL. Only `access_type`, `prompt`, and `login_hint` are accepted; protocol parameters such as `redirect_uri`, `state`, and the PKCE challenge stay under OpenClaw's control. It requires `auth: "oauth"` and works with or without `oauth.clientId`.
 
-For example, Google issues a refresh token only when the sign-in asks for offline access and consent. Without them, the sign-in expires after about an hour:
+For read-only Google Drive tools, request the Drive read-only scope and set `access_type` to `offline` so Google can issue a refresh token. If you previously granted access and need to consent again, optionally add `prompt: "consent"` to `authorizationParams`. Google documents the [Drive endpoint and scopes](https://drivemcp.googleapis.com/.well-known/oauth-protected-resource/mcp/v1) and [offline access](https://developers.google.com/identity/protocols/oauth2/web-server#offline) (checked December 1, 2026).
 
 ```json5
 {
   mcp: {
     servers: {
-      workspace: {
-        url: "https://mcp.example.com/mcp",
+      drive: {
+        url: "https://drivemcp.googleapis.com/mcp/v1",
         transport: "streamable-http",
         auth: "oauth",
         oauth: {
           clientId: "1234567890-example.apps.googleusercontent.com",
           issuer: "https://accounts.google.com",
           clientSecret: { source: "env", provider: "default", id: "GOOGLE_MCP_CLIENT_SECRET" },
-          scope: "openid email",
-          authorizationParams: { access_type: "offline", prompt: "consent" },
+          scope: "https://www.googleapis.com/auth/drive.readonly",
+          authorizationParams: { access_type: "offline" },
         },
       },
     },
@@ -292,7 +292,7 @@ For example, Google issues a refresh token only when the sign-in asks for offlin
 }
 ```
 
-Then add the matching callback from the table to the OAuth client's authorized redirect URIs and run `openclaw mcp login workspace`.
+Then add the matching callback from the table to the OAuth client's authorized redirect URIs and run `openclaw mcp login drive`.
 
 ## Streamable HTTP transport
 

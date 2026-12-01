@@ -10,6 +10,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { coerceSecretRef } from "../config/types.secrets.js";
 import { MCP_OAUTH_AUTHORIZATION_PARAM_KEYS } from "../config/zod-schema.mcp-server.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { secretRefKey } from "../secrets/ref-contract.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease.js";
@@ -69,6 +70,7 @@ function resolveConfiguredClientSecret(serverName: string, secret: unknown): str
     return undefined;
   }
   if (typeof secret === "string" && secret.length > 0) {
+    registerSecretValueForRedaction(secret);
     return secret;
   }
   const ref = coerceSecretRef(secret);
@@ -272,21 +274,29 @@ export async function createMcpOAuthClientProvider(params: {
         assertAuthorizationRedirectAllowed();
       }
       const clientInformation = store.clientInformation;
+      if (configuredClient && ctx?.issuer !== configuredClient.issuer) {
+        throw new McpOAuthClientConfigError(
+          `MCP server "${params.identity.serverName}": the discovered issuer does not match the configured OAuth issuer. Check oauth.issuer against the client registration.`,
+        );
+      }
+      const bound = isMcpOAuthStoreBoundToClient(store, configuredClient);
+      if (!bound && store.tokens) {
+        await updateStore({ kind: "invalidate", scope: "tokens", suppressStoredTokens: false });
+      }
       if (configuredClient) {
-        if (ctx?.issuer !== configuredClient.issuer) {
-          throw new McpOAuthClientConfigError(
-            `MCP server "${params.identity.serverName}": the discovered issuer does not match the configured OAuth issuer. Check oauth.issuer against the client registration.`,
-          );
-        }
-        if (!isMcpOAuthStoreBoundToClient(store, configuredClient)) {
-          if (store.tokens) {
-            await updateStore({ kind: "invalidate", scope: "tokens", suppressStoredTokens: false });
-          }
-          await updateStore({ kind: "clientInformation", clientInformation: configuredClient });
+        if (!bound || !store.preRegisteredClient) {
+          await updateStore({
+            kind: "clientInformation",
+            clientInformation: configuredClient,
+            preRegisteredClient: true,
+          });
         }
         return clientSecret
           ? { ...configuredClient, client_secret: clientSecret }
           : configuredClient;
+      }
+      if (!bound) {
+        return undefined;
       }
       // Re-register an unused client when the callback changes. Saved tokens remain
       // bound to their original client; metadata-document clients have no redirect list.
@@ -308,6 +318,7 @@ export async function createMcpOAuthClientProvider(params: {
       await updateStore({
         kind: "clientInformation",
         clientInformation: configuredClient ?? clientInformation,
+        preRegisteredClient: configuredClient ? true : undefined,
       });
       params.login?.assertCurrent();
     },

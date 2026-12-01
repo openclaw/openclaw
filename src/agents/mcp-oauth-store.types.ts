@@ -10,6 +10,8 @@ export type McpOAuthStore = {
   /** Provenance for token-less rows that Doctor must interpret during legacy import. */
   credentialState?: "uninitialized" | "cleared";
   clientInformation?: OAuthClientInformationMixed;
+  /** The operator supplied the registration. Older SDK-managed rows omit this field. */
+  preRegisteredClient?: true;
   tokens?: OAuthTokens;
   /** A possibly consumed rotating grant cannot be replayed after owner exit. */
   refreshClaim?: string;
@@ -27,7 +29,11 @@ export type McpOAuthStore = {
 };
 
 export type McpOAuthMutation =
-  | { kind: "clientInformation"; clientInformation: OAuthClientInformationMixed }
+  | {
+      kind: "clientInformation";
+      clientInformation: OAuthClientInformationMixed;
+      preRegisteredClient?: true;
+    }
   | {
       kind: "tokens";
       tokens: OAuthTokens;

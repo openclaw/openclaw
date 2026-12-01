@@ -16,7 +16,11 @@ import {
   projectMcpOAuthCredentialsStatus,
 } from "./mcp-oauth-status.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
-import { completeOAuthCallback, startMcpOAuthAuthorization } from "./mcp-oauth.js";
+import {
+  assertMcpOAuthClientRedirect,
+  completeOAuthCallback,
+  startMcpOAuthAuthorization,
+} from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 export const MCP_OAUTH_LINK_CALLBACK_PATH = "/oauth/mcp/callback";
@@ -87,6 +91,9 @@ export async function startOperatorMcpOAuthLink(
       stored.codeVerifier &&
       (await readMcpOAuthPendingAuthorization(state)) === identity.storeKey;
     params.assertCurrent?.();
+    if (pending) {
+      assertMcpOAuthClientRedirect(identity.serverName, config.oauth, redirectUrl);
+    }
     // Saved tokens keep their original client registration. A client registered for another
     // callback cannot complete this redirect, so stop before publishing a doomed attempt.
     // A pre-registered client never reuses a stored registration.

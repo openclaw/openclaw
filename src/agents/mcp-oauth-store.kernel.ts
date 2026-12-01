@@ -135,6 +135,9 @@ export function parseMcpOAuthStoreJson(storeKey: string, raw: string): McpOAuthS
   ) {
     throw new McpOAuthStoreCorruptionError(storeKey, "clientInformation is invalid");
   }
+  if (value.preRegisteredClient !== undefined && value.preRegisteredClient !== true) {
+    throw new McpOAuthStoreCorruptionError(storeKey, "preRegisteredClient is invalid");
+  }
   if (value.tokens !== undefined && !OAuthTokensSchema.safeParse(value.tokens).success) {
     throw new McpOAuthStoreCorruptionError(storeKey, "tokens are invalid");
   }

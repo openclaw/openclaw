@@ -137,7 +137,7 @@ mcp_servers:
     client_cert: [placeholder, placeholder]
     ssl_verify: /tls/ca.pem
     auth: oauth
-    oauth: {scope: read, issuer: "https://auth.example.com", client_id: placeholder, client_secret: placeholder}
+    oauth: {scope: read, client_id: placeholder, client_secret: placeholder}
     tools: {include: [search], exclude: [danger], resources: off, prompts: true}
     skip_preflight: true
     sampling: {enabled: true}
@@ -159,7 +159,7 @@ mcp_servers:
         url: "https://mcp.example/rpc",
         transport: "streamable-http",
         auth: "oauth",
-        oauth: { scope: "read", clientId: "placeholder", issuer: "https://auth.example.com" },
+        oauth: { scope: "read" },
         toolFilter: { include: ["search", "prompts_list", "prompts_get"] },
         [["client", "Cert"].join("")]: "placeholder",
         [["client", "Key"].join("")]: "placeholder",
@@ -175,13 +175,9 @@ mcp_servers:
         "lifecycle",
         "keepalive",
         "oauth-login",
-        "oauth-client-secret",
+        "oauth-client",
       ].map((name) => `mcp-server-${name}:remote`),
       "mcp-server-client-cert-password:protected",
-    );
-    expect(item(plan, "manual:mcp-server-oauth-client:remote")).toBeUndefined();
-    expect(item(plan, "manual:mcp-server-oauth-client-secret:remote")?.reason).toContain(
-      "openclaw config set mcp.servers.remote.oauth.clientSecret --ref-source env",
     );
   });
 

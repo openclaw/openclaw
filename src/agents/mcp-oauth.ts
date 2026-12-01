@@ -426,6 +426,28 @@ async function runMcpOAuthAuthorizationAttempt(
   return result === "AUTHORIZED" ? "authorized" : "redirect";
 }
 
+/** A pending authorization uses the same registered callback as a fresh sign-in. */
+export function assertMcpOAuthClientRedirect(
+  serverName: string,
+  oauth: McpOAuthConfig | undefined,
+  signInRedirectUrl: string | undefined,
+): void {
+  const clientRedirectUrl = normalizeOptionalString(oauth?.redirectUrl);
+  // A pre-registered client accepts only its registered callback; fail before the provider does.
+  if (
+    normalizeOptionalString(oauth?.clientId) &&
+    clientRedirectUrl &&
+    signInRedirectUrl &&
+    clientRedirectUrl !== signInRedirectUrl
+  ) {
+    throw new McpOAuthClientConfigError(
+      `MCP server "${serverName}" uses oauth.redirectUrl ${clientRedirectUrl}, but this sign-in returns to ${signInRedirectUrl}. ` +
+        `Register ${signInRedirectUrl} with the OAuth client, then remove oauth.redirectUrl or set it to that URL; ` +
+        "or sign in from the terminal with the Gateway stopped.",
+    );
+  }
+}
+
 export async function startMcpOAuthAuthorization(
   identity: McpOAuthIdentity,
   config: ResolvedHttpMcpTransportConfig,
@@ -433,21 +455,11 @@ export async function startMcpOAuthAuthorization(
 ): Promise<McpOAuthAuthorizationStartResult> {
   const storeKey = identity.storeKey;
   const preRegistered = normalizeOptionalString(config.oauth?.clientId) !== undefined;
-  const clientRedirectUrl = normalizeOptionalString(config.oauth?.redirectUrl);
-  const signInRedirectUrl = normalizeOptionalString(opts.redirectUrl);
-  // A pre-registered client accepts only its registered callback; fail before the provider does.
-  if (
-    preRegistered &&
-    clientRedirectUrl &&
-    signInRedirectUrl &&
-    clientRedirectUrl !== signInRedirectUrl
-  ) {
-    throw new McpOAuthClientConfigError(
-      `MCP server "${identity.serverName}" uses oauth.redirectUrl ${clientRedirectUrl}, but this sign-in returns to ${signInRedirectUrl}. ` +
-        `Register ${signInRedirectUrl} with the OAuth client, then remove oauth.redirectUrl or set it to that URL; ` +
-        "or sign in from the terminal with the Gateway stopped.",
-    );
-  }
+  assertMcpOAuthClientRedirect(
+    identity.serverName,
+    config.oauth,
+    normalizeOptionalString(opts.redirectUrl),
+  );
   return await withMcpOAuthLease(
     storeKey,
     async (lease, context) => {
@@ -580,9 +592,14 @@ async function completeMcpOAuthAuthorizationUnderLease(
   login?.assertCurrent();
   await lease.assertOwned();
   login?.assertCurrent();
-  if (!store.codeVerifier || !store.redirectUrl) {
+  if (
+    !store.codeVerifier ||
+    !store.redirectUrl ||
+    !isMcpOAuthStoreBoundToConfiguredClient(store, config.oauth)
+  ) {
     throw new Error("Missing MCP OAuth authorization session. Run the login flow again.");
   }
+  assertMcpOAuthClientRedirect(identity.serverName, config.oauth, store.redirectUrl);
   const pendingChallenge = store.pendingAuthorizationChallenge;
   const result = await runMcpOAuthAuthorizationAttempt(
     {

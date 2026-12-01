@@ -193,17 +193,13 @@ describe("config schema", () => {
     const server = (oauth: Record<string, unknown>) =>
       mcpConfig({ url: mcpUrl, auth: "oauth", oauth });
 
+    const parameters = {
+      authorizationParams: { access_type: "offline", prompt: "consent", login_hint: "a@b.c" },
+    };
     expect(accepts(server(client))).toBe(true);
-    expect(
-      accepts(
-        server({
-          ...client,
-          clientSecret: secretRef,
-          authorizationParams: { access_type: "offline", prompt: "consent", login_hint: "a@b.c" },
-        }),
-      ),
-    ).toBe(true);
-    expect(accepts(server({ authorizationParams: { prompt: "consent" } }))).toBe(true);
+    expect(accepts(server({ ...client, clientSecret: secretRef, ...parameters }))).toBe(true);
+    expect(accepts(server(parameters))).toBe(true);
+    expect(accepts(mcpConfig({ url: mcpUrl, oauth: parameters }))).toBe(false);
     expect(accepts(mcpConfig({ url: mcpUrl, oauth: client }))).toBe(false);
 
     for (const oauth of [

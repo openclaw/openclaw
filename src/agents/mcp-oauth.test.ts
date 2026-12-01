@@ -9,6 +9,7 @@ import type { McpServerConfig } from "../config/types.mcp.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { handleMcpOAuthCallback } from "../gateway/mcp-oauth-callback.js";
 import { createRequest, createResponse } from "../gateway/server-http.test-harness.js";
+import { redactSensitiveText } from "../logging/redact.js";
 import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -18,6 +19,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { fixtureRuntime } from "./agent-bundle-mcp-fixture.test-support.js";
 import { resolveMcpConnectSurface } from "./agent-bundle-mcp-operator-connect.js";
+import { clearRetiredMcpOAuth } from "./mcp-config-mutation.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import {
@@ -557,12 +559,11 @@ describe("MCP OAuth provider", () => {
   itWithHome(
     "refuses pre-registered client credentials on first lookup for a different issuer",
     async () => {
-      const config = {
-        clientId: "registered-app",
-        clientSecret: "fixture-secret",
-        issuer: "https://issuer.example",
-      };
+      const config = { ...registeredClient("registered-app"), clientSecret: "fixture-secret" };
       await withMcpOAuthProviderForTest({ identity: REMOTE_IDENTITY, config }, async (provider) => {
+        expect(redactSensitiveText(config.clientSecret, { mode: "off" })).not.toBe(
+          config.clientSecret,
+        );
         await expect(
           provider.clientInformation({ issuer: "https://other.example" }),
         ).rejects.toThrow("does not match the configured OAuth issuer");
@@ -596,17 +597,7 @@ describe("MCP OAuth provider", () => {
       tokenExpiresAt: Date.now() + 3_600_000,
     });
     const configured = registeredClient("registered-app");
-    // Lock-free fast path and the leased path both refuse the other client's token.
     await expect(resolveRemoteToken({ config: configured })).rejects.toThrow(loginInstruction);
-    await expect(
-      resolveRemoteToken({ config: configured, allowMissingToken: true }),
-    ).resolves.toBeUndefined();
-    await withMcpOAuthProviderForTest(
-      { identity: REMOTE_IDENTITY, config: configured },
-      async (provider) => {
-        await expect(provider.tokens()).resolves.toBeUndefined();
-      },
-    );
     // The same row is still usable for the client that obtained it.
     await expect(resolveRemoteToken({ config: registeredClient("dynamic-client") })).resolves.toBe(
       "dynamic-access",
@@ -616,11 +607,22 @@ describe("MCP OAuth provider", () => {
   });
 
   itWithHome("asks for sign-in again after the configured client changes", async () => {
-    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
-      clientInformation: { client_id: "old-app", issuer: "https://issuer.example" },
-      tokens: makeTokens("old-access", "old-refresh"),
-      tokenExpiresAt: Date.now() + 3_600_000,
-    });
+    const original = registeredClient("old-app");
+    await withMcpOAuthProviderForTest(
+      { identity: REMOTE_IDENTITY, config: original },
+      async (provider) => {
+        await provider.clientInformation({ issuer: original.issuer });
+        await provider.saveTokens(makeTokens("old-access", "old-refresh"));
+      },
+    );
+    for (const config of [{}, { clientMetadataUrl: "https://client.example/metadata.json" }]) {
+      await expect(
+        resolveRemoteToken({ config, allowMissingToken: true }),
+      ).resolves.toBeUndefined();
+      await expect(readMcpOAuthCredentialsStatus(REMOTE_IDENTITY, config)).resolves.toMatchObject({
+        state: "requires-authorization",
+      });
+    }
     const server = (clientId: string) => ({
       url: REMOTE_IDENTITY.serverUrl,
       transport: "streamable-http" as const,
@@ -646,20 +648,21 @@ describe("MCP OAuth provider", () => {
     // Same server name and URL keep the row; only the configured client changed.
     await expect(
       readMcpOAuthCredentialsStatuses([
-        { ...REMOTE_IDENTITY, oauth: registeredClient("new-app") },
         { ...REMOTE_IDENTITY, oauth: registeredClient("old-app") },
         {
           ...REMOTE_IDENTITY,
           oauth: registeredClient("old-app", "https://other.example"),
         },
       ]),
-    ).resolves.toMatchObject([
-      { state: "requires-authorization" },
-      { state: "authorized" },
-      { state: "requires-authorization" },
-    ]);
+    ).resolves.toMatchObject([{ state: "authorized" }, { state: "requires-authorization" }]);
     await expect(connectTools("new-app")).resolves.toEqual(["Remote Docs"]);
     await expect(connectTools("old-app")).resolves.toEqual([]);
+    const name = REMOTE_IDENTITY.serverName;
+    await clearRetiredMcpOAuth(
+      { [name]: server("old-app") },
+      { [name]: { ...server("old-app"), oauth: {} } },
+    );
+    expect((await readStore()).tokens).toBeUndefined();
   });
 
   itWithHome("fails closed when a configured client secret was not resolved", async () => {
@@ -682,25 +685,26 @@ describe("MCP OAuth provider", () => {
   itWithHome(
     "refuses a Gateway sign-in link for a client registered with another callback",
     async () => {
+      const oauth = {
+        ...registeredClient("registered-app"),
+        redirectUrl: "http://127.0.0.1:18790/oauth/mcp/callback",
+      };
       const cfg: OpenClawConfig = {
         gateway: { port: 18790 },
-        mcp: {
-          servers: {
-            docs: {
-              url: "https://mcp.example.com/mcp",
-              auth: "oauth",
-              oauth: {
-                ...registeredClient("registered-app"),
-                redirectUrl: "http://127.0.0.1:8989/oauth/callback",
-              },
-            },
-          },
-        },
+        mcp: { servers: { docs: { url: "https://mcp.example.com/mcp", auth: "oauth", oauth } } },
       };
+      authMock.mockImplementationOnce(async (provider: OAuthClientProvider) => {
+        await provider.clientInformation({ issuer: oauth.issuer });
+        return persistRedirect(provider);
+      });
+      expect((await startOperatorMcpOAuthLink({ cfg, serverName: "docs" })).status).toBe(
+        "redirect",
+      );
+      oauth.redirectUrl = "http://127.0.0.1:8989/oauth/callback";
       await expect(startOperatorMcpOAuthLink({ cfg, serverName: "docs" })).rejects.toThrow(
         'MCP server "docs" uses oauth.redirectUrl http://127.0.0.1:8989/oauth/callback, but this sign-in returns to http://127.0.0.1:18790/oauth/mcp/callback. Register http://127.0.0.1:18790/oauth/mcp/callback with the OAuth client, then remove oauth.redirectUrl or set it to that URL; or sign in from the terminal with the Gateway stopped.',
       );
-      expect(authMock).not.toHaveBeenCalled();
+      expect(authMock).toHaveBeenCalledTimes(1);
     },
   );
 

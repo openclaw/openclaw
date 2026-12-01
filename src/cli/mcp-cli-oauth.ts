@@ -20,6 +20,7 @@ import {
   startOAuthLoopbackCallbackServer,
   type OAuthLoopbackCallbackServer,
 } from "../infra/oauth-loopback-callback.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { defaultRuntime } from "../runtime.js";
 import { secretRefKey } from "../secrets/ref-contract.js";
 import { materializeSecretInput } from "../secrets/resolve-secret-input-string.js";
@@ -67,7 +68,11 @@ export async function resolveMcpOAuthClientSecretLocally(
         `(${secretRefKey(ref)}) could not be resolved: ${formatErrorMessage(error).replace(/\.$/, "")}`,
       ),
   });
-  return { ...server, oauth: { ...oauth, clientSecret: clientSecret ?? unresolved("is empty") } };
+  if (clientSecret === undefined) {
+    return unresolved("is empty");
+  }
+  registerSecretValueForRedaction(clientSecret);
+  return { ...server, oauth: { ...oauth, clientSecret } };
 }
 
 /** A running Gateway owns shared sign-in; the local flows serve only a stopped Gateway. */

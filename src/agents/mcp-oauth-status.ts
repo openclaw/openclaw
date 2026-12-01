@@ -17,11 +17,10 @@ export function isMcpOAuthStoreBoundToClient(
   store: McpOAuthStore,
   client: McpOAuthClientBinding | undefined,
 ): boolean {
-  return (
-    !client ||
-    (store.clientInformation?.client_id === client.client_id &&
-      store.clientInformation.issuer === client.issuer)
-  );
+  return client
+    ? store.clientInformation?.client_id === client.client_id &&
+        store.clientInformation.issuer === client.issuer
+    : !store.preRegisteredClient;
 }
 
 /** A grant bound to another registration needs a new sign-in. */
