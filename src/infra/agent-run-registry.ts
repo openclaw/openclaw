@@ -105,7 +105,7 @@ function storeRunContext(runId: string, context: AgentRunContext, predecessor?: 
   context.localModelWait = undefined;
   context.eventState = { seq: 0 };
   context.modelCallSequence = { value: 0 };
-context.transcriptContinuation = undefined;
+  context.transcriptContinuation = undefined;
   context.acceptedUserReply = undefined;
   context.registeredAt ??= Date.now();
   getAgentRunRegistryState().contexts.set(runId, context);

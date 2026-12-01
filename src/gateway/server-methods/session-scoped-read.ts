@@ -7,10 +7,7 @@ import {
   operatorSessionCap,
   resolveGatewayOperatorRoleActor,
 } from "../operator-role-policy.js";
-import {
-  hasSessionReadAccessChanged,
-  hiddenSessionNotFound,
-} from "../session-sharing-policy.js";
+import { hasSessionReadAccessChanged, hiddenSessionNotFound } from "../session-sharing-policy.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
 import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
 import {
