@@ -460,7 +460,6 @@ export function ProfilePage(route: { routeData?: string | null }) {
                 </Show>
                 <Show when={!isOwnerProfile()}>
                   <DiscordIdentity />
-                  <ChannelAccounts />
                 </Show>
                 <SettingsRow
                   info
@@ -496,6 +495,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
                 />
                 <Show when={!isOwnerProfile()}>
                   <OpenClawIdIdentity />
+                  <ChannelAccounts />
                 </Show>
                 <Show when={view().identityError}>
                   <div class="settings-row identity-error" role="alert" data-settings-info>
