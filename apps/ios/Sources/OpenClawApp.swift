@@ -663,7 +663,7 @@ struct OpenClawApp: App {
                 .task { await Self.sendDebugSpokenTurnIfRequested(self.appModel) }
                 #endif
                 .menuStyle(PrimaryInkMenuStyle())
-                .tint(OpenClawBrand.accent)
+                .tint(OpenClawBrand.defaultTint)
                 .font(OpenClawType.body)
                 .environment(self.appearanceModel)
                 .preferredColorScheme(self.appearanceModel.preference.colorScheme)
@@ -788,7 +788,7 @@ struct OpenClawApp: App {
     @MainActor
     private func applyWindowTint() {
         for window in Self.connectedWindows() {
-            window.tintColor = OpenClawBrand.uiAccent
+            window.tintColor = OpenClawBrand.uiDefaultTint
         }
     }
 

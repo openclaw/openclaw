@@ -531,13 +531,17 @@ private struct ChatGoalButtonStyle: ViewModifier {
         Group {
             if #available(iOS 26, *) {
                 if self.prominent {
-                    content.buttonStyle(.glassProminent).tint(OpenClawChatTheme.accent)
+                    content.buttonStyle(.glassProminent)
+                        .tint(OpenClawChatTheme.prominentFill)
+                        .foregroundStyle(OpenClawChatTheme.prominentForeground)
                 } else {
                     content.buttonStyle(.glass)
                 }
             } else {
                 if self.prominent {
-                    content.buttonStyle(.borderedProminent).tint(OpenClawChatTheme.accent)
+                    content.buttonStyle(.borderedProminent)
+                        .tint(OpenClawChatTheme.prominentFill)
+                        .foregroundStyle(OpenClawChatTheme.prominentForeground)
                 } else {
                     content.buttonStyle(.bordered)
                 }
