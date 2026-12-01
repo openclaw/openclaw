@@ -3,6 +3,34 @@ import XCTest
 
 @MainActor
 final class SystemsNavigationUITests: XCTestCase {
+    func testSidebarCanSwitchBetweenDashboardPagesAndReturnToChat() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Compact sidebar navigation")
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = [
+            "--openclaw-initial-destination", "chat", "--openclaw-ui-test-readiness",
+            "-sidebar.pinnedPages", "workboard,activity",
+            "-gateway.onboardingComplete", "YES", "-gateway.hasConnectedOnce", "YES",
+            "-onboarding.quickSetupDismissed", "YES", "-gateway.autoconnect", "NO",
+            "-gateway.manual.enabled", "YES", "-gateway.manual.host", "127.0.0.1", "-gateway.manual.port", "19197",
+        ]
+        app.launch()
+        let readiness = app.descendants(matching: .any)["RootTabs.Ready"].firstMatch
+        let showSidebar = app.buttons["RootTabs.Sidebar.Show"]
+        for destination in ["workboard", "activity", "chat"] {
+            XCTAssertTrue(showSidebar.waitForExistence(timeout: 10))
+            showSidebar.tap()
+            let row = app.buttons["RootTabs.Sidebar.Destination.\(destination)"]
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "Opening the sidebar must reveal \(destination)")
+            row.tap()
+            let navigated = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", "ready:\(destination)"), object: readiness)
+            XCTAssertEqual(XCTWaiter.wait(for: [navigated], timeout: 5), .completed)
+        }
+    }
+
     func testPinnedSystemsNavigatesToItsDashboardRoute() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "iPhone sidebar evidence")
         let app = self.launchApp(pinnedPages: "overview,usage,cron,systems")

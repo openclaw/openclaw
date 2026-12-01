@@ -396,12 +396,12 @@ struct RootTabs: View {
             AutomationsScreen(header: self.sidebarHeaderAction, gatewayID: self.appModel.chatTranscriptCacheGatewayID)
                 .id("automations:\(self.appModel.operatorAuthorityGeneration):\(self.appModel.chatViewModelIdentityID)")
         case let .dashboard(path):
-            DashboardPageScreen(
+            DashboardPageContent(
+                navigationPath: self.$sidebarNavigationPath,
                 path: path,
                 title: self.selectedSidebarDestination.title,
                 headerSidebarAction: self.sidebarHeaderAction,
                 onApprovalNotificationsRoute: self.openNotificationSettings)
-                .id(path)
         case .usage:
             NativeUsageScreen(headerSidebarAction: self.sidebarHeaderAction)
                 .id(self.appModel.operatorAuthorityGeneration)
@@ -428,18 +428,12 @@ struct RootTabs: View {
     }
 
     private var sidebarDetailNavigationShell: some View {
-        Group {
-            if case .dashboard = self.selectedSidebarDestination.rootScreen {
-                self.sidebarDetailShell
-            } else {
-                NavigationStack(path: self.$sidebarNavigationPath) {
-                    self.sidebarDetailShell
-                        .background(SidebarNavigationMarginAnchor())
-                        // Every page starts on the chat's background, not the system's black or white.
-                        // Lists draw their own; they use `OpenClawPageList` to show this one.
-                        .containerBackground(OpenClawBrand.canvas, for: .navigation)
-                }
-            }
+        NavigationStack(path: self.$sidebarNavigationPath) {
+            self.sidebarDetailShell
+                .background(SidebarNavigationMarginAnchor())
+                // Every page starts on the chat's background, not the system's black or white.
+                // Lists draw their own; they use `OpenClawPageList` to show this one.
+                .containerBackground(OpenClawBrand.canvas, for: .navigation)
         }
         // Every destination's content fades under its bar instead of meeting an opaque band and a hard line.
         // Screens that choose their own edge style (Chat, Sessions) keep it; the nearer modifier wins.

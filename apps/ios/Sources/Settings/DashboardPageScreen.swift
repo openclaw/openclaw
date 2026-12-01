@@ -1,24 +1,21 @@
 import OpenClawKit
 import SwiftUI
 
-/// Dashboard pages share the Settings hub's authority gate, bridge, and native fallback.
+/// A Dashboard sheet owns its navigation. Sidebar pages use RootTabs' existing stack.
 struct DashboardPageScreen: View {
-    @Environment(NodeAppModel.self) private var appModel
-    @Environment(AppAppearanceModel.self) private var appearanceModel
-    @Environment(GatewayConnectionController.self) private var gatewayController
     @State private var navigationPath: [SettingsRoute] = []
-    @State private var embedCompatibility = DashboardEmbedCompatibility()
     let path: String
     let title: String
     var queryItems: [URLQueryItem] = []
-    var headerSidebarAction: OpenClawSidebarHeaderAction?
     var onClose: (() -> Void)?
-    var onRouteChange: ((SettingsRoute?) -> Void)?
-    var onApprovalNotificationsRoute: ((String?) -> Void)?
 
     var body: some View {
         NavigationStack(path: self.$navigationPath) {
-            self.root
+            DashboardPageContent(
+                navigationPath: self.$navigationPath,
+                path: self.path,
+                title: self.title,
+                queryItems: self.queryItems)
                 .toolbar {
                     if let onClose {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -30,15 +27,28 @@ struct DashboardPageScreen: View {
                         }
                     }
                 }
-                .navigationDestination(for: SettingsRoute.self) { route in
-                    SettingsProTab(
-                        directRoute: route,
-                        registersNavigationDestinations: false,
-                        onApprovalNotificationsRoute: self.onApprovalNotificationsRoute)
-                }
         }
-        .onChange(of: self.navigationPath) { _, path in
-            self.onRouteChange?(path.last)
+    }
+}
+
+struct DashboardPageContent: View {
+    @Environment(NodeAppModel.self) private var appModel
+    @Environment(AppAppearanceModel.self) private var appearanceModel
+    @Environment(GatewayConnectionController.self) private var gatewayController
+    @State private var embedCompatibility = DashboardEmbedCompatibility()
+    @Binding var navigationPath: [SettingsRoute]
+    let path: String
+    let title: String
+    var queryItems: [URLQueryItem] = []
+    var headerSidebarAction: OpenClawSidebarHeaderAction?
+    var onApprovalNotificationsRoute: ((String?) -> Void)?
+
+    var body: some View {
+        self.root.navigationDestination(for: SettingsRoute.self) { route in
+            SettingsProTab(
+                directRoute: route,
+                registersNavigationDestinations: false,
+                onApprovalNotificationsRoute: self.onApprovalNotificationsRoute)
         }
     }
 
