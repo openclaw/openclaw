@@ -78,13 +78,22 @@ describe("Plan follow-up after a delivered answer", () => {
 
   // The check owes no answer: the source's answer was already delivered. A NO_REPLY or a
   // tool-only check must not add a "No answer was returned" card after that answer.
-  it.each(["result-required", "required"] as const)(
-    "queues the check with an optional reply after a %s source",
-    async (sourceExpectation) => {
+  it.each([
+    { sourceExpectation: "result-required", sessionEvent: false },
+    { sourceExpectation: "required", sessionEvent: false },
+    // A session-event source (a background exec completion) rebuilds the run without its event.
+    { sourceExpectation: "required", sessionEvent: true },
+  ] as const)(
+    "queues the check with an optional reply after a $sourceExpectation source (session event: $sessionEvent)",
+    async ({ sourceExpectation, sessionEvent }) => {
       const f = planFixture();
       f.params.base.run.terminalReplyExpectation = sourceExpectation;
+      if (sessionEvent) {
+        f.params.base.run.internalEventExecution = { onStarted: vi.fn(), onTerminal: vi.fn() };
+      }
       expect(await enqueueTurnSuccessor({ ...f.params, goalActive: false })).toBe(true);
       const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
+      expect(queued.run.internalEventExecution).toBeUndefined();
       expect(resolveFollowupReplyExpectation(queued, {})).toBe("optional");
     },
   );
