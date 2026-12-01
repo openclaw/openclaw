@@ -77,7 +77,6 @@ async function selectIrohArtifact(
   }
   return {};
 }
-
 /** One deadline includes fetch, dependencies and the full build, including opt-in iroh. */
 export async function prepareGit(params: {
   checkout: string;
@@ -92,6 +91,7 @@ export async function prepareGit(params: {
   const deadline = Date.now() + params.timeoutMs;
   const env = {
     ...process.env,
+    OPENCLAW_UPDATE_IN_PROGRESS: "1",
     PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
   };
   const steps: UpdateStepResult[] = [];
