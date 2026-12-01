@@ -31,7 +31,7 @@ const estimateBytes = (script: string) => (estimateMiB[script] ?? DEFAULT_ESTIMA
 export const workerMemoryPoolFloor = (script: string, maxWorkers: number) =>
   Math.min(maxWorkers, script === "openclaw-state-read.worker.js" ? 2 : 1);
 
-export type HostedSlotPredicate = (url: string, key?: string, pool?: object) => boolean;
+export type HostedSlotPredicate = (url: string, key?: string) => boolean;
 
 type Family = {
   growth: number;
@@ -152,19 +152,19 @@ export function createWorkerMemoryBudget(params: {
     // Per-kind estimates are heap proxies; the measured baseline charges the main isolate.
     let floorBytes = params.baselineBytes;
     let pendingBytes = 0;
-    const claimed = new Set<string>();
+    let hostsPools = false;
     for (const entry of pools) {
       const pool = entry.pool.deref();
       if (!pool) {
         release(entry);
         continue;
       }
-      // The shared host serves at most the first endpoint of a kind.
-      const shared = entry.canHost && !claimed.has(entry.url) && hosted(entry.url, undefined, pool);
-      if (shared) {
-        claimed.add(entry.url);
+      // Every lane of a hosted pool is an endpoint of the shared host, which is charged once.
+      if (entry.canHost && hosted(entry.url)) {
+        hostsPools = true;
+        continue;
       }
-      const floor = entry.floor - Number(shared) + Number(entry.pointReadFloor);
+      const floor = entry.floor + Number(entry.pointReadFloor);
       const running = live.pools.get(params.poolId(pool)) ?? 0;
       floorBytes += floor * entry.estimate;
       pendingBytes += Math.max(0, floor + entry.growth - running) * entry.estimate;
@@ -178,7 +178,7 @@ export function createWorkerMemoryBudget(params: {
     const sharedCarriers =
       seenDirect.has("sqlite-store.worker.js") &&
       floors["sqlite-store.worker.js"]! < resolveSqliteBrokerWorkerCount() + 1;
-    if (claimed.size > 0 || sharedCarriers || params.hasSharedHost?.()) {
+    if (hostsPools || sharedCarriers || params.hasSharedHost?.()) {
       seenDirect.add("shared-worker-host.worker.js");
     }
     for (const script of seenDirect) {
@@ -282,7 +282,9 @@ export function createWorkerMemoryBudget(params: {
               `Lean Gateway memory use with only floor workers (${Math.round(lastUsage / MiB)} MiB measured) exceeds the ${Math.round(budgetBytes / MiB)} MiB worker memory budget. No worker growth will be admitted, and the Gateway may still reach its memory limit. Raise the memory limit or reduce enabled features.`,
             );
           }
-          const projectedBytes = (lastUsage ?? 0) + pendingBytes + entry.estimate;
+          // A hosted lane adds an endpoint to the shared host, not an isolate.
+          const estimate = entry.canHost && params.hosted()(entry.url) ? 0 : entry.estimate;
+          const projectedBytes = (lastUsage ?? 0) + pendingBytes + estimate;
           if (lastUsage === null || floorBytes > budgetBytes || projectedBytes >= budgetBytes) {
             entry.family.refusals++;
             publish("refusal", script, { projectedBytes });
