@@ -620,6 +620,22 @@ it.each([null, "saved partial"])(
   },
 );
 
+it("keeps streamed progress when a reconnected turn ends silently", async () => {
+  const h = await recoveryHarness({ status: "ok", terminalReply: { disposition: "silent" } });
+  const progress = "Checking the workspace.";
+  await h.chat(progress);
+  h.reconnect();
+  await expect(h.promptPromise).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.chunks()).toEqual([progress]);
+});
+
+it("rejects a visible reply whose recovered history lost the streamed prefix", async () => {
+  const h = await recoveryHarness(visibleReply("answer"), "");
+  await h.chat("Checking the workspace.");
+  h.reconnect();
+  await expect(h.promptPromise).rejects.toThrow("reply-rewritten");
+});
+
 it("reports missing authoritative history instead of settling with the terminal summary", async () => {
   const h = await recoveryHarness(visibleReply("summary"), null);
   h.reconnect();
