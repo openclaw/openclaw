@@ -3,6 +3,7 @@ import type {
   SessionSourceCheck,
 } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import type { FinalizedRuntimeMsgContext } from "../templating.js";
 
 export type FastAbortRequestParams = {
@@ -10,6 +11,8 @@ export type FastAbortRequestParams = {
   cfg: OpenClawConfig;
   isCommandTargetCurrent?: SessionSourceCheck | AsyncSessionSourceCheck;
   onAbortRequest?: () => void;
+  /** Process-local: this Stop message's own reply-source input, never counted as stopped work. */
+  ownInput?: SessionControllerInput;
 };
 
 /** What one Stop changed; the Stop reply names only these facts. */

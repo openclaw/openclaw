@@ -209,13 +209,17 @@ function captureChannelStopResources(
   };
 }
 
-function combineChannelStopCaptures(captures: readonly ChannelStopCapture[]): ChannelStopCapture {
+function combineChannelStopCaptures(
+  captures: readonly ChannelStopCapture[],
+  ownInput: SessionControllerInput | undefined,
+): ChannelStopCapture {
   return {
     controller: captureSessionControllerStop({
       inputs: captures.flatMap((capture) => [...capture.controller.inputs]),
       operations: captures.flatMap((capture) => [...capture.controller.operations]),
       effects: captures.flatMap((capture) => [...capture.controller.effects]),
       pendingCaptures: captures.map((capture) => capture.controller),
+      ownInput,
     }),
     stoppedSessions: captures.flatMap((capture) => capture.stoppedSessions),
     mcpSessionIds: new Map(captures.flatMap((capture) => [...capture.mcpSessionIds])),
@@ -584,7 +588,7 @@ export async function executeFastAbortRequest(
             ) {
               captures.push(sourceCapture);
             }
-            selectedCapture = combineChannelStopCaptures(captures);
+            selectedCapture = combineChannelStopCaptures(captures, params.ownInput);
             const current = params.isCommandTargetCurrent?.();
             if (
               (typeof current === "boolean" || current === undefined ? current : await current) ===

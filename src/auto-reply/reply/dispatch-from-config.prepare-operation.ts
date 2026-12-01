@@ -233,6 +233,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
     cfg,
     isCommandTargetCurrent: params.replyOptions?.isCommandTargetCurrent,
     onAbortRequest: () => state.trackDispatchLifecycleWork(stopReplySettled.promise, "delivery"),
+    ownInput: input,
   }).catch((error: unknown) => {
     stopReplySettled.resolve(undefined);
     throw error;

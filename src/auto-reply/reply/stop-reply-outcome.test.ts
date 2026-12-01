@@ -9,6 +9,8 @@ import { formatAbortReplyText, resolveAbortReplyOutcome } from "./abort.js";
 import { handleStopCommand } from "./commands-session-abort.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 import { parseInlineSessionDirectives } from "./directive-handling.parse.js";
+import { dispatchReplyFromConfig } from "./dispatch-from-config.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 const stopChildren = vi.hoisted(() => vi.fn());
@@ -95,6 +97,36 @@ it("/stop with no turn but a finished sub-agent's command running says it stoppe
     shouldContinue: false,
     reply: { text: "⚙️ Agent was aborted." },
   });
+});
+
+// A real dispatch reserves the /stop message's own reply-source input before the fast Stop.
+it("idle /stop twice says nothing was running, not its own message as queued", async () => {
+  stopChildren.mockImplementation(async (params) => {
+    await params.beforeKill?.(() => {});
+    return { stopped: 0, failed: 0 };
+  });
+  const base = await idleStopParams();
+  // A chat /stop: the message's own session is the Stop's target.
+  const ctx = buildTestCtx({
+    Body: "/stop",
+    CommandBody: "/stop",
+    RawBody: "/stop",
+    Provider: "slack",
+    Surface: "slack",
+    From: "slack:U12345678",
+    To: "slack:G12345678",
+    SenderId: "U12345678",
+    CommandAuthorized: true,
+    SessionKey: sessionKey,
+  });
+  for (const _ of [1, 2]) {
+    const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+    const sendFinalReply = vi.spyOn(dispatcher, "sendFinalReply");
+    await dispatchReplyFromConfig({ ctx, cfg: base.cfg, dispatcher, replyOptions: base.opts });
+    expect(sendFinalReply).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "⚙️ Nothing was running." }),
+    );
+  }
 });
 
 const idle: SessionStopOutcome = {
