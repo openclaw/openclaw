@@ -153,8 +153,10 @@ afterEach(async () => {
 
 function context(gatewayMaintenanceActive = false) {
   const options = { repair: true, nonInteractive: true };
+  const updateWarnings: string[] = [];
   return {
     gatewayMaintenanceActive,
+    updateWarnings,
     runtime,
     prompter: createDoctorPrompter({ runtime, options }),
     options,
@@ -235,7 +237,11 @@ it.each(["running", "unknown", "external"] as const)(
       );
     }
     vi.spyOn(foreignJobs, "checkMacForeignLaunchdJobRepairPending").mockResolvedValue("none");
-    expect(await checkGatewayServicesRepairPending(context(true))).toBe("none");
+    const update = context(true);
+    expect(await checkGatewayServicesRepairPending(update)).toBe("none");
+    expect(update.updateWarnings).toEqual([
+      expect.stringMatching(/Node service.*(deferred|externally|runtime)/u),
+    ]);
     expect(await fs.readFile(plist, "utf8")).toBe(original);
     expect(bootstrapped()).toBe(false);
     expect(notes.note).toHaveBeenCalledWith(
@@ -265,7 +271,11 @@ it("reports an env-wrapped legacy node without rewriting the wrapper", async () 
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
   vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", "external");
   vi.spyOn(foreignJobs, "checkMacForeignLaunchdJobRepairPending").mockResolvedValue("none");
-  expect(await checkGatewayServicesRepairPending(context(true))).toBe("none");
+  const update = context(true);
+  expect(await checkGatewayServicesRepairPending(update)).toBe("none");
+  expect(update.updateWarnings).toEqual([
+    expect.stringMatching(/wrapper.*Doctor does not rewrite.*openclaw node install --force/u),
+  ]);
   expect(notes.note).toHaveBeenCalledTimes(1);
   expect(notes.note).toHaveBeenCalledWith(
     expect.stringMatching(/wrapper.*Doctor does not rewrite.*openclaw node install --force/u),
