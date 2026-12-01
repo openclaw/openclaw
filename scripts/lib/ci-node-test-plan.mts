@@ -231,7 +231,11 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
     ).semantic;
   const profileFor = (config: string, group: NodeTestShardGroup) =>
     volumeDigest([config, environmentFor(group), context.runtimePolicy]);
-  const baselines = new Map<string, Map<string, Set<string>>>();
+  type RuntimeBaseline = {
+    files: Set<string>;
+    summary?: ReturnType<typeof summarizeNodeTestFiles>;
+  };
+  const baselines = new Map<string, Map<string, RuntimeBaseline>>();
   const unknownProfiles = new Set<string>();
   const pendingProfiles = new Map<string, NodeTestShardGroup[]>();
   let groups: NodeTestShardGroup[] = [];
@@ -270,16 +274,16 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
           unknownProfiles.add(profile);
           continue;
         }
-        const runtimes = baselines.get(profile) ?? new Map<string, Set<string>>();
+        const runtimes = baselines.get(profile) ?? new Map<string, RuntimeBaseline>();
         baselines.set(profile, runtimes);
         for (const entry of entries) {
           if (!entry) {
             continue;
           }
           const key = `${entry.runtime}/${entry.engine}`;
-          const files = runtimes.get(key) ?? new Set<string>();
-          entry.files.forEach((file) => files.add(file));
-          runtimes.set(key, files);
+          const baseline = runtimes.get(key) ?? { files: new Set<string>() };
+          entry.files.forEach((file) => baseline.files.add(file));
+          runtimes.set(key, baseline);
         }
       } catch {
         unknownProfiles.add(profile);
@@ -300,9 +304,10 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
         const baseline = unknownProfiles.has(profile)
           ? undefined
           : baselines.get(profile)?.get(`${selection.runtime}/${selection.engine}`);
+        // prepareBaseline finishes membership before any selected stripe reads it.
         const full =
-          baseline && selection.files.every((file) => baseline.has(file))
-            ? summarizeNodeTestFiles([...baseline])
+          baseline && selection.files.every((file) => baseline.files.has(file))
+            ? (baseline.summary ??= summarizeNodeTestFiles([...baseline.files]))
             : null;
         return [
           {
