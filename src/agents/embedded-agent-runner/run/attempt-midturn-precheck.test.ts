@@ -781,19 +781,22 @@ describe("a turn's first request after measured history", () => {
     ).join("\n");
 
   it.each`
-    name                                      | series                      | tweakTools | fits
-    ${"pinned prompt reuses the measurement"} | ${"pinned"}                 | ${false}   | ${true}
-    ${"restarted prompt is priced locally"}   | ${"restarted:model-change"} | ${false}   | ${false}
-    ${"changed tools are priced locally"}     | ${"pinned"}                 | ${true}    | ${false}
+    name                                      | series                      | tweakTools | compacted | fits
+    ${"pinned prompt reuses the measurement"} | ${"pinned"}                 | ${false}   | ${false}  | ${true}
+    ${"restarted prompt is priced locally"}   | ${"restarted:model-change"} | ${false}   | ${false}  | ${false}
+    ${"changed tools are priced locally"}     | ${"pinned"}                 | ${true}    | ${false}  | ${false}
+    ${"compaction drops the old measurement"} | ${"pinned"}                 | ${false}   | ${true}   | ${true}
   `(
     "$name",
     async ({
       series,
       tweakTools,
+      compacted,
       fits,
     }: {
       series: string;
       tweakTools: boolean;
+      compacted: boolean;
       fits: boolean;
     }) => {
       const fixture = await createFixture({ exerciseTerminalMerges: false });
@@ -868,25 +871,27 @@ describe("a turn's first request after measured history", () => {
         requests.push(context);
         const results = context.messages.filter((message) => message.role === "toolResult");
         // The provider counts these reports at about chars/4; the local estimator prices them higher.
+        const reading = part < 10;
         const measured =
-          1_000 +
-          results.reduce(
-            (sum, message) =>
-              sum +
-              Math.ceil(
-                message.content.map((item) => (item.type === "text" ? item.text : "")).join("")
-                  .length / 4,
-              ),
-            0,
-          );
-        const reading = part < 10 && context.messages.at(-1)?.role !== "user";
+          compacted && !reading
+            ? 32_000
+            : 1_000 +
+              results.reduce(
+                (sum, message) =>
+                  sum +
+                  Math.ceil(
+                    message.content.map((item) => (item.type === "text" ? item.text : "")).join("")
+                      .length / 4,
+                  ),
+                0,
+              );
         return createAssistantResultStream(
           createAssistant(
             model,
-            reading || results.length === 0
+            reading
               ? [{ type: "toolCall", id: `read-${requests.length}`, name: "read", arguments: {} }]
               : "Done.",
-            reading || results.length === 0 ? "toolUse" : "stop",
+            reading ? "toolUse" : "stop",
             measured,
           ),
         );
@@ -953,7 +958,19 @@ describe("a turn's first request after measured history", () => {
           description: `${tool.description}. Return the report.`,
         }));
       }
-      await submit("Which report is newest?");
+      if (compacted) {
+        // The summary replaces the reports; the kept final answer still carries the 32k total
+        // measured before compaction, which no longer describes this history.
+        const kept = sessionManager.getEntries().findLast((entry) => entry.type === "message");
+        await sessionManager.appendCompactionAsync("The reports were read.", kept!.id, 32_000);
+        session.agent.state.messages = sessionManager.buildSessionContext().messages;
+      }
+      // About 1k tokens: past the window on the old measurement, far inside it on this history.
+      await submit(
+        compacted
+          ? `Which report is newest? ${"Answer from the summary only. ".repeat(140)}`
+          : "Which report is newest?",
+      );
       const pending = guards.takePendingMidTurnPrecheckRequest();
       expect(requests.length - sent, JSON.stringify(pending)).toBe(fits ? 1 : 0);
       expect(pending?.pressure).toBe(fits ? undefined : "overflow");
