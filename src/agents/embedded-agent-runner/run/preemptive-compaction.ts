@@ -289,11 +289,11 @@ export function shouldPreemptivelyCompactBeforePrompt(params: {
 }
 
 /**
- * A run's first request has no in-run predecessor. Its newest persisted measured request on
- * the same model already counted the pinned system prompt, tools and history through it;
- * later prompt updates are appended messages. Only a caller that knows the series is pinned
- * may use this. Accepted edge: a route restart whose own requests all failed leaves the
- * pre-restart measurement as the anchor of the next pinned turn.
+ * A run's first request has no in-run predecessor. When it keeps the session's previous
+ * request prefix (system prompt, tools, history) under a pinned prompt series, the newest
+ * persisted measured response on the same model already counted that prefix; later prompt
+ * updates are appended messages. Accepted edge: if that previous request failed, the anchor
+ * is an older measurement whose request may have differed from it.
  */
 export function resolvePersistedRequestAnchor(
   messages: AgentMessage[],
