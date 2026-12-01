@@ -149,11 +149,10 @@ function chineseRecallRequest(message: string) {
     if (clause.quoted || (!transform && !explain)) {
       continue;
     }
-    const sentence = /^[這这那上].{0,2}句/u.test(object);
+    const [, demonstrative, sentence] = /^(?:([這这那])|[上前])(.{0,2}句)?/u.exec(object) ?? [];
     const following = /^(?:以下|下[面列述])/u.test(object);
-    // A trailing “explain this sentence” points back; “translate the following”
-    // points forward. An unmarked complement can instead specify a source.
-    const step = sentence && (!clauses[index + 1] || object.startsWith("上")) ? -1 : 1;
+    // An explicit previous sentence stays the operand even before another request.
+    const step = sentence && (!demonstrative || !clauses[index + 1]) ? -1 : 1;
     const first = clauses[index + step];
     if (!first) {
       continue;
@@ -167,7 +166,7 @@ function chineseRecallRequest(message: string) {
     const literal =
       following ||
       sentence ||
-      (transform ? colon && /^[這这那]/u.test(object) : /(?:意思|含[義义])$/u.test(object));
+      (transform ? colon && demonstrative : /(?:意思|含[義义])$/u.test(object));
     if (!literal && !(transform && (!object || colon) && !source)) {
       continue;
     }
