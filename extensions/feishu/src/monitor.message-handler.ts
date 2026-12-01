@@ -172,11 +172,15 @@ export function createFeishuMessageReceiveHandler({
       isControlCommandMessage: (text) =>
         channelRuntime.commands.isControlCommandMessage(text, readConfig()),
     });
+    let admittedHandling: Promise<void> | undefined;
     const task = async () => {
       if (turnAdoptionLifecycle?.abortSignal.aborted) {
         await turnAdoptionLifecycle.onAbandoned();
         return;
       }
+      // Core owns the turn once it adopts or defers it: free the chat lane then so a
+      // follow-up can steer, while same-chat messages still reach core in order.
+      const admitted = Promise.withResolvers<void>();
       const handling = handleMessage({
         trackTask,
         cfg,
@@ -189,12 +193,29 @@ export function createFeishuMessageReceiveHandler({
         accountId,
         processingClaim,
         messageDedupeKey,
-        turnAdoptionLifecycle,
+        turnAdoptionLifecycle: turnAdoptionLifecycle && {
+          ...turnAdoptionLifecycle,
+          onAdopted: async () => {
+            await turnAdoptionLifecycle.onAdopted();
+            admitted.resolve();
+          },
+          onDeferred: () => {
+            turnAdoptionLifecycle.onDeferred();
+            admitted.resolve();
+          },
+        },
       });
       trackTask?.(handling);
-      await handling;
+      await Promise.race([
+        handling,
+        admitted.promise.then(() => {
+          admittedHandling = handling;
+        }),
+      ]);
     };
     await enqueue(sequentialKey, task);
+    // An admitted turn is still awaited so its failure and replay settlement are unchanged.
+    await admittedHandling;
   };
 
   const resolveDebounceText = (event: FeishuMessageEvent): string => {
