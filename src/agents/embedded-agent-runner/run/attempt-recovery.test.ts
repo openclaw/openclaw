@@ -610,6 +610,22 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
     });
 
+    it("keeps settled tool evidence across a tool-free rate-limit retry", async () => {
+      const first = await recoverAfterTransportDrop({
+        ...overCap,
+        errorMessage: "429 Too Many Requests: rate limit reached; Retry-After: 1 second",
+      });
+      const second = await recoverAfterTransportDrop({
+        ...overCap,
+        noTools: true,
+        priorToolAttempt: first.contextRecoveryState,
+      });
+      expect(second.recovery).toEqual({
+        action: "proceed",
+        transcriptContinuationFallback: { unsettledTail: false },
+      });
+    });
+
     it.each<[string, TransportDropScenario]>([
       ...unsettledBatches,
       ["the model yielded", { yieldDetected: true }],
