@@ -129,7 +129,7 @@ export function resolveInlineProviderApiKeyUsageId(provider: string): string {
 /** Reads health recorded for the canonical inline API-key identity. */
 export function readInlineProviderApiKeyUsage(store: AuthProfileStore, provider: string) {
   const stats = store.usageStats?.[resolveInlineProviderApiKeyUsageId(provider)];
-  return { stats, unusableUntil: stats ? resolveProfileUnusableUntil(stats) : null };
+  return { stats, unusableUntil: stats ? resolveProfileUnusableUntil(stats, null) : null };
 }
 
 // Per-attempt transient failures (#87462, #116464): block only the failing
@@ -142,7 +142,7 @@ export function isModelScopedCooldownReason(reason: AuthProfileFailureReason | u
   return reason === "rate_limit" || reason === "timeout" || reason === "model_not_found";
 }
 
-/** Resolves the latest active blocked/cooldown/disabled timestamp for a profile. */
+/** Omit the model for any recorded hold; pass null for account-wide holds only. */
 export function resolveProfileUnusableUntil(
   stats: Pick<
     ProfileUsageStats,
@@ -167,7 +167,9 @@ export function resolveProfileUnusableUntil(
     blockedUntil,
     cooldownUntil,
     stats.disabledUntil,
-    readModelCooldown(stats, forModel),
+    ...(forModel === undefined
+      ? Object.values(stats.modelCooldowns ?? {})
+      : [readModelCooldown(stats, forModel)]),
   ]
     .map((value) => asDateTimestampMs(value))
     .filter((value): value is number => value !== undefined && value > 0);
@@ -252,10 +254,7 @@ export function isProfileInCooldown(
   }
   const ts = now ?? Date.now();
   const unusableUntil = resolveProfileUnusableUntil(stats, forModel);
-  return (
-    (unusableUntil !== null && ts < unusableUntil) ||
-    (forModel === undefined && isModelRateLimitActive(stats, ts))
-  );
+  return unusableUntil !== null && ts < unusableUntil;
 }
 
 /**
@@ -378,7 +377,7 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
     // Reset error counters when ALL cooldowns have expired so the profile gets
     // a fair retry window. Preserves lastFailureAt for the failure-window decay
     // check and lastRateLimitAt until a request succeeds.
-    if (profileMutated && !activeModelCooldowns && !resolveProfileUnusableUntil(stats)) {
+    if (profileMutated && !resolveProfileUnusableUntil(stats)) {
       stats.errorCount = 0;
       stats.failureCounts = undefined;
     }
@@ -490,5 +489,5 @@ export function resolveProfileUnusableUntilForDisplay(
   if (!stats) {
     return null;
   }
-  return resolveProfileUnusableUntil(stats);
+  return resolveProfileUnusableUntil(stats, null);
 }

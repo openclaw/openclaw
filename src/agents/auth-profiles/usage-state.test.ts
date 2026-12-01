@@ -6,6 +6,7 @@ import { createAuthProfileUsageStore as makeStore } from "./credential-fixtures.
 import { coerceProfileUsageStats } from "./profile-usage-stats.js";
 import { resolveAuthStoreReadOnlyValidUntil } from "./read-only-availability.js";
 import type { ProfileUsageStats as Stats } from "./types.js";
+import { computeNextProfileUsageStats } from "./usage-failure-state.js";
 import {
   clearExpiredCooldowns,
   resetAuthProfileFailureState,
@@ -67,12 +68,6 @@ it("lifts a legacy model rate limit but keeps unscoped provider timing", () => {
       rateLimitReset: { at: until, model: "primary" },
     }),
   ).toEqual({ modelCooldowns: { primary: until } });
-  expect(
-    resolveProfileUnusableUntilForDisplay(
-      makeStore({ [anthropic]: { modelCooldowns: { primary: later } } }),
-      anthropic,
-    ),
-  ).toBeNull();
 });
 
 it("preserves model-less reason diagnostics without returning a scoped reason for a sibling", () => {
@@ -84,11 +79,32 @@ it("preserves model-less reason diagnostics without returning a scoped reason fo
 });
 
 it("preserves omitted-model SDK checks without making the credential unavailable account-wide", () => {
-  const store = makeStore({ [anthropic]: { modelCooldowns: { primary: later } } });
+  const stats = { modelCooldowns: { primary: later } };
+  const store = makeStore({ [anthropic]: stats, "inline-api-key:anthropic": stats });
   expect(isProfileInCooldown(store, anthropic, now)).toBe(true);
   expect(isProfileInCooldown(store, anthropic, now, null)).toBe(false);
   expect(isProfileInCooldown(store, anthropic, now, "sibling")).toBe(false);
   expect(isProfileInCooldown(store, anthropic, later)).toBe(false);
+  expect(getSoonestCooldownExpiry(store, [anthropic], { now })).toBe(later);
+  expect(resolveProfileUnusableUntilForDisplay(store, anthropic)).toBeNull();
+  expect(readInlineProviderApiKeyUsage(store, "anthropic").unusableUntil).toBeNull();
+});
+
+it("resets expired account failure counters during an unrelated model hold", () => {
+  const existing: Stats = {
+    cooldownReason: "auth",
+    cooldownUntil: now - 1,
+    lastFailureAt: now - 60_000,
+    errorCount: 4,
+    failureCounts: { auth: 4 },
+    modelCooldowns: { primary: later },
+  };
+  expect(computeNextProfileUsageStats({ existing, now, reason: "auth" })).toMatchObject({
+    errorCount: 1,
+    failureCounts: { auth: 1 },
+    cooldownUntil: now + 30_000,
+    modelCooldowns: { primary: later },
+  });
 });
 
 it.each(["primary", undefined])(

@@ -131,7 +131,7 @@ export function computeNextProfileUsageStats(params: {
   // the old counters when the lock-based updater reads a fresh store. Without
   // this check, stale error counts from an expired cooldown cause the next
   // failure to escalate to a much longer cooldown (e.g. 1 min → 25 min).
-  const unusableUntil = resolveProfileUnusableUntil(params.existing);
+  const unusableUntil = resolveProfileUnusableUntil(params.existing, null);
   const previousCooldownExpired = typeof unusableUntil === "number" && params.now >= unusableUntil;
 
   const shouldResetCounters = windowExpired || previousCooldownExpired;

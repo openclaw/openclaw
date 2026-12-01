@@ -413,8 +413,8 @@ A successful authenticated ChatGPT quota check replaces the saved subscription r
   <Accordion title="Model-scoped cooldowns">
     Rate-limit cooldowns can also be model-scoped:
 
-    - OpenClaw records `cooldownModel` for rate-limit failures when the failing model id is known.
-    - A sibling model on the same provider can still be tried when the cooldown is scoped to a different model.
+    - With a provider retry deadline and a known model ID, OpenClaw saves the deadline for that model in `modelCooldowns`.
+    - A sibling model on the same credential can still run, and its success does not clear the limited model’s deadline.
     - Billing/disabled windows still block the whole profile across models.
 
   </Accordion>

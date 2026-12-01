@@ -166,6 +166,44 @@ it("reloads each provider deadline without cooling a third model on the same cre
   });
 });
 
+it("lifts a widened legacy 429 row without releasing an unscoped 429", async () => {
+  await withAgentDir(async (agentDir) => {
+    const scoped = "openai:widened";
+    const account = "openai:account";
+    const now = 1_700_000_000_000;
+    const deadline = now + 60_000;
+    saveAuthProfileStore(
+      keyStore(
+        { [scoped]: "synthetic-a", [account]: "synthetic-b" },
+        { lastGood: { openai: scoped } },
+      ),
+      agentDir,
+    );
+    const { db } = openOpenClawAgentDatabase({
+      agentId: "work",
+      path: resolveAuthProfileDatabasePath(agentDir),
+    });
+    // Seed the legacy on-disk shape, not the current writer's normalized shape.
+    const hold = { cooldownUntil: deadline, cooldownReason: "rate_limit" };
+    const result = db.prepare("UPDATE auth_profile_state SET state_json = ?").run(
+      JSON.stringify({
+        usageStats: {
+          [scoped]: { ...hold, rateLimitReset: { at: deadline, model: "model-a" } },
+          [account]: { ...hold, rateLimitReset: { at: deadline } },
+        },
+      }),
+    );
+    assert(result.changes === 1);
+
+    const reloaded = readPersistedStore(agentDir);
+    assert(reloaded);
+    expect(isProfileInCooldown(reloaded, scoped, now, "model-c")).toBe(false);
+    expect(reloaded.usageStats?.[scoped]).toEqual({ modelCooldowns: { "model-a": deadline } });
+    expect(isProfileInCooldown(reloaded, account, now, "model-c")).toBe(true);
+    expect(reloaded.usageStats?.[account]).toEqual({ ...hold, rateLimitReset: { at: deadline } });
+  });
+});
+
 it("persists OAuth login credentials without querying SQLite on the host", async () => {
   await withAgentDir(async (agentDir) => {
     save({}, agentDir);

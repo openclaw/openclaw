@@ -124,13 +124,12 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   const reset = stats.rateLimitReset;
   let releaseScalar = retiredLocalCooldown;
   if (cooldownReason === "rate_limit") {
-    releaseScalar = localRateLimitCount > 0 || stats.cooldownModel !== undefined;
-    if (localRateLimitCount === 0 && stats.cooldownModel) {
+    // The old scalar drops cooldownModel when scopes overlap; only its recorded reset survives.
+    const scopedModel = stats.cooldownModel ?? reset?.model;
+    releaseScalar = localRateLimitCount > 0 || scopedModel !== undefined;
+    if (localRateLimitCount === 0 && scopedModel) {
       // Older writes can enforce a longer local backoff than the provider reported.
-      addWindow(
-        stats.cooldownModel,
-        reset?.model === stats.cooldownModel ? reset.at : stats.cooldownUntil,
-      );
+      addWindow(scopedModel, reset?.model === scopedModel ? reset.at : stats.cooldownUntil);
     }
   }
   if (releaseScalar) {
