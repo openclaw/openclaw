@@ -260,10 +260,13 @@ function enqueueTranscriptSuccessor(
   // authority moves to the requester's own live check.
   const sourceEvent = base.run.internalEventExecution;
   const sourceSignal = sourceEvent ? undefined : base.abortSignal;
-  let run = transcript.run;
+  // A plan check follows an answer that was already delivered, so it owes no answer of its own.
+  let run: FollowupRun["run"] = successor.planFollowup
+    ? { ...transcript.run, terminalReplyExpectation: "optional" }
+    : transcript.run;
   if (sourceEvent) {
     run = {
-      ...transcript.run,
+      ...run,
       internalEventExecution: undefined,
       sessionEventOrigin: sourceEvent.deliver === false ? { deliver: false } : {},
     };

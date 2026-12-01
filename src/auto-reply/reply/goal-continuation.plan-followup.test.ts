@@ -10,6 +10,7 @@ import {
 import { enqueueGoalContinuation, enqueueTurnSuccessor } from "./goal-continuation.js";
 import { entry, fixture, identity, normal, operations } from "./goal-continuation.test-support.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
+import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 
 // mock-isolation: Child custody is supplied without restoring the process registry.
 vi.mock("../../agents/subagents/registry/subagent-registry.js", () => ({
@@ -74,6 +75,19 @@ describe("Plan follow-up after a delivered answer", () => {
     f.operation.complete();
     expect(queued.abortSignal?.aborted).toBe(true);
   });
+
+  // The check owes no answer: the source's answer was already delivered. A NO_REPLY or a
+  // tool-only check must not add a "No answer was returned" card after that answer.
+  it.each(["result-required", "required"] as const)(
+    "queues the check with an optional reply after a %s source",
+    async (sourceExpectation) => {
+      const f = planFixture();
+      f.params.base.run.terminalReplyExpectation = sourceExpectation;
+      expect(await enqueueTurnSuccessor({ ...f.params, goalActive: false })).toBe(true);
+      const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
+      expect(resolveFollowupReplyExpectation(queued, {})).toBe("optional");
+    },
+  );
 
   it.each([
     "no unfinished plan",
