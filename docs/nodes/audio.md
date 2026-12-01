@@ -256,6 +256,7 @@ provider-wide rather than scoped to the audio model entry.
 - Deepgram picks up `DEEPGRAM_API_KEY` when `provider: "deepgram"` is used. Setup details: [Deepgram](/providers/deepgram).
 - Mistral setup details: [Mistral](/providers/mistral).
 - SenseAudio picks up `SENSEAUDIO_API_KEY` when `provider: "senseaudio"` is used. Setup details: [SenseAudio](/providers/senseaudio).
+- Fish Audio (`provider: "fish-audio"`, `transcribe-1-pro`) has no auto-detection priority (only a `models.providers.fish-audio` entry makes it eligible for auto-detection) and reuses the Fish speech key when no other Fish auth is set. Setup details: [Fish Audio](/providers/fish-audio#speech-to-text).
 - Audio providers can use defaults under `tools.media.audio` or override `baseUrl`, `headers`, `providerOptions`, and limits on their `tools.media.models[]` entry.
 - Leave `tools.media.audio.language` unset for language autodetection. Provider transcription requests omit the implicit “Transcribe the audio.” prompt, including when English is selected; explicit custom prompts and language hints are preserved. Use transcription prompts for context or spelling in the audio's language, not instructions to the downstream agent.
 - The built-in audio size cap is 20MB. An entry-level `maxBytes` override can change it; oversize audio is skipped for that model and the next entry is tried.
