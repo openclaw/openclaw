@@ -189,14 +189,20 @@ endpoint. OpenClaw does not reuse OpenAI credentials for it.
 | `turnDetection`                   | `none` (default) for model-managed turns, or `server-vad` for servers supporting it |
 | `audio.input.encoding`            | `pcm16` (default) or `pcm_f32le`                                                    |
 | `audio.input.sampleRateHz`        | 8,000–48,000 Hz; default 24,000                                                     |
-| `audio.input.primeSilenceSamples` | One initial silence chunk, at the input sample rate; default 0                      |
+| `audio.input.primeSilenceSamples` | Startup silence at the input sample rate; default 0                                 |
+| `audio.input.frameSamples`        | Optional exact input append size after resampling; 1 sample to 1 second of input    |
 | `audio.output.encoding`           | `pcm16` (default) or `g711_ulaw`                                                    |
 | `audio.output.sampleRateHz`       | 8,000–48,000 Hz for PCM16 (default 24,000); 8,000 Hz for μ-law                      |
 
-The adapter sends ordinary microphone chunks after the silence primer and
-leaves model framing to vLLM-Omni. Use a build that accepts variable-size
-appends. This supports direct spoken conversation, not agent tools or forced
-agent consults. Existing OpenAI provider settings and defaults are unchanged.
+By default, the adapter sends microphone chunks after the silence primer and
+leaves model framing to vLLM-Omni, as in the Haru example above. Set
+`audio.input.frameSamples` only if your server requires fixed-size appends. If
+you also prime with silence, `primeSilenceSamples` must be a multiple of
+`frameSamples` so the primer never includes microphone audio. Closing the
+session discards any incomplete frame.
+
+This supports direct spoken conversation, not agent tools or forced agent
+consults. Existing OpenAI provider settings and defaults are unchanged.
 
 ### Prioritize interactive requests
 

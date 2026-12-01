@@ -16,6 +16,7 @@ import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 
 const LABEL = "vLLM-Omni duplex";
 const PCM_RATE = REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ.sampleRateHz;
+const MAX_BUFFERED_AUDIO_BYTES = 1024 * 1024;
 
 function invalid(field: string, expected: string): never {
   throw new Error(LABEL + " " + field + " must be " + expected);
@@ -99,6 +100,10 @@ function readWireConfig(config: RealtimeVoiceBridgeCreateRequest["providerConfig
     0,
     inputRate,
   );
+  const frameSamples = readInteger(input.frameSamples, "audio.input.frameSamples", 0, 1, inputRate);
+  if (frameSamples && primeSamples % frameSamples !== 0) {
+    return invalid("audio.input.primeSilenceSamples", "a multiple of audio.input.frameSamples");
+  }
   return {
     url,
     apiKey,
@@ -109,6 +114,7 @@ function readWireConfig(config: RealtimeVoiceBridgeCreateRequest["providerConfig
     inputRate,
     outputRate,
     primeSamples,
+    frameSamples,
   };
 }
 
@@ -131,6 +137,13 @@ export function createVllmOmniVoiceBridge(
   const inputResampler =
     wire.inputRate === PCM_RATE ? undefined : createStreamingPcmResampler(PCM_RATE, wire.inputRate);
   let outputResampler: ReturnType<typeof createStreamingPcmResampler> | undefined;
+  const inputSampleBytes = wire.inputEncoding === "pcm_f32le" ? 4 : 2;
+  const inputFrame = wire.frameSamples
+    ? Buffer.allocUnsafe(wire.frameSamples * inputSampleBytes)
+    : undefined;
+  let inputFrameBytes = 0;
+  const isAudioBackpressured = () =>
+    (transport.socket?.bufferedAmount ?? 0) > MAX_BUFFERED_AUDIO_BYTES;
   const emitAudio = (pcm: Buffer, itemId?: string) => {
     if (pcm.length) {
       request.onAudio(pcm, itemId ? { itemId } : undefined);
@@ -146,11 +159,31 @@ export function createVllmOmniVoiceBridge(
       });
     }
   };
+  const appendInput = (audio: Buffer) => {
+    if (!inputFrame) {
+      append(audio);
+      return;
+    }
+    let offset = 0;
+    while (offset < audio.length) {
+      const bytes = audio.copy(inputFrame, inputFrameBytes, offset);
+      offset += bytes;
+      inputFrameBytes += bytes;
+      if (inputFrameBytes === inputFrame.length) {
+        inputFrameBytes = 0;
+        if (isAudioBackpressured()) {
+          request.onError?.(new Error("vLLM-Omni realtime input connection is too slow"));
+          return;
+        }
+        append(inputFrame);
+      }
+    }
+  };
   const sendAudio = (audio: Buffer) => {
     if (!transport.isConnected()) {
       return;
     }
-    if (audio.length % 2 !== 0 || (transport.socket?.bufferedAmount ?? 0) > 1024 * 1024) {
+    if (audio.length % 2 !== 0 || isAudioBackpressured()) {
       request.onError?.(
         new Error("vLLM-Omni realtime input is unaligned or the connection is too slow"),
       );
@@ -158,13 +191,13 @@ export function createVllmOmniVoiceBridge(
     }
     const pcm = inputResampler?.process(audio) ?? audio;
     if (wire.inputEncoding === "pcm16") {
-      append(pcm);
+      appendInput(pcm);
     } else {
       const floats = Buffer.allocUnsafe(pcm.length * 2);
       for (let i = 0; i < pcm.length; i += 2) {
         floats.writeFloatLE(pcm.readInt16LE(i) / 32768, i * 2);
       }
-      append(floats);
+      appendInput(floats);
     }
   };
   const transport = new RealtimeVoiceWebSocketTransport<WireEvent>({
@@ -198,10 +231,7 @@ export function createVllmOmniVoiceBridge(
     onEvent: (event, connection) => {
       if (event.type === "session.created" && lifecycle.ready(connection)) {
         if (wire.primeSamples) {
-          const silence = Buffer.alloc(
-            wire.primeSamples * (wire.inputEncoding === "pcm_f32le" ? 4 : 2),
-          );
-          append(silence);
+          appendInput(Buffer.alloc(wire.primeSamples * inputSampleBytes));
         }
         request.onReady?.();
       } else if (event.type === "response.output_audio.delta" && transport.isConnected()) {
@@ -245,6 +275,7 @@ export function createVllmOmniVoiceBridge(
       }
     },
     onReset: () => {
+      inputFrameBytes = 0;
       outputResampler = undefined;
     },
     startupError: () =>
