@@ -692,7 +692,7 @@ export function createModelProviders(
         void profileActions.probe(cardId, providers),
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>
         void profileActions.requestLogout(pending),
-      onProfileOrderChange: profileActions.setOrder,
+      ...profileActions.orderProps,
       addStartChat: state.addStartChat,
       ...configActions.addProviderActions,
       ...modelDefaultsActions(() => state.defaultsDraft ?? configuredDefaults, stageDefaults),
