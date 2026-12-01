@@ -5878,6 +5878,8 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionHoverCardProjection.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.998df626a5a4768c","source":"Via %@"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionHoverCardProjection.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.c598c1fdd5171a3b","source":"Workspace"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionHoverCardProjection.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.83aa2bac7d369e19","source":"in %@"},
+    {"path":"apps/macos/Sources/OpenClaw/GatewayEnvironment.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.d7e9975f494d3f3e","source":"OpenClaw Gateway at \\(gateway) could not be verified; check the checkout build and Node runtime."},
+    {"path":"apps/macos/Sources/OpenClaw/GatewayEnvironment.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.94e9bd351baa3fc1","source":"OpenClaw Gateway at \\(gateway) could not be verified; reinstall or repair it."},
     {"path":"apps/macos/Sources/OpenClaw/DeviceMicrophonePanel.swift","kind":"ui-call","surface":"apple","id":"native.apple.ce6ebe9aace3e6ab","source":"Live level"},
     {"path":"apps/macos/Sources/OpenClaw/DeviceMicrophonePanel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.8f37555919219a6f","source":"Stopped"},
     {"path":"apps/macos/Sources/OpenClaw/DeviceMicrophonePanel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.157405ba1aef8ef5","source":"Timeout: no trigger heard"},

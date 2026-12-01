@@ -140,7 +140,7 @@ enum CLIInstaller {
     enum Status: Equatable {
         case ready(location: String, version: String)
         case missing(location: String)
-        case unusable(location: String)
+        case unusable(location: String, legacyRepairVersion: String? = nil)
         case incompatible(location: String, found: String, required: String)
 
         var isReady: Bool {
@@ -152,7 +152,7 @@ enum CLIInstaller {
             switch self {
             case let .ready(location, _),
                  let .missing(location),
-                 let .unusable(location),
+                 let .unusable(location, _),
                  let .incompatible(location, _, _):
                 location
             }
@@ -291,15 +291,16 @@ enum CLIInstaller {
 
     static func status(
         location: String,
+        node: String? = nil,
         expectedVersion: String?,
         preferredPaths: [String]) async -> Status
     {
         let environment = self.probeEnvironment(
-            location: location,
+            location: node ?? location,
             preferredPaths: preferredPaths)
         return await self.probeStatus(
             location: location,
-            prefix: [location],
+            prefix: node.map { [$0, location] } ?? [location],
             environment: environment,
             expectedVersion: expectedVersion,
             timeout: CommandResolver.versionProbeTimeout)
@@ -341,8 +342,9 @@ enum CLIInstaller {
         struct Projection: Decodable {
             struct CLI: Decodable {
                 struct Runtime: Decodable {
+                    let kind: String?
                     let supported: Bool
-                    let sqliteVersion: String
+                    let sqliteVersion: String?
                 }
 
                 let version: String
@@ -358,9 +360,12 @@ enum CLIInstaller {
             timeout: timeout)
         guard response.success,
               let cli = try? JSONDecoder().decode(Projection.self, from: Data(response.stdout.utf8)).cli,
-              cli.version == version, cli.runtime.supported, !cli.runtime.sqliteVersion.isEmpty
+              cli.version == version, cli.runtime.supported
         else { return .unusable(location: location) }
-        return versionStatus
+        guard let sqliteVersion = cli.runtime.sqliteVersion else {
+            return .unusable(location: location, legacyRepairVersion: cli.runtime.kind == "node" ? cli.version : nil)
+        }
+        return sqliteVersion.isEmpty ? .unusable(location: location) : versionStatus
     }
 
     static func classifyVersion(

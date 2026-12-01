@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
+import { runCommandBuffered } from "../process/exec.js";
 import { execFileUtf8 } from "./exec-file.js";
+import { resolveServiceManagerEnv } from "./service-process-env.js";
 
 /** util-linux installs runuser in one of these root-owned locations; PATH is never consulted. */
 const RUNUSER_PATHS = ["/usr/sbin/runuser", "/sbin/runuser"] as const;
@@ -18,6 +20,93 @@ export async function findRootOwnedRunuser(): Promise<string | undefined> {
     }
   }
   return undefined;
+}
+
+export const SYSTEMD_RUNTIME_ENV_KEYS = [
+  "HOME",
+  "PATH",
+  "LD_LIBRARY_PATH",
+  "LD_PRELOAD",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "BUN_OPTIONS",
+  "OPENCLAW_SQLITE_LIBRARY",
+];
+
+/** Ask the system executor, not Manager.Environment: PassEnvironment reads executor getenv. */
+export async function readSystemdManagerRuntimeEnvironment(params: {
+  user: string;
+  passed: string[];
+  unset: string[];
+  explicit: Record<string, string>;
+  timeoutMs: number;
+}): Promise<Record<string, string>> {
+  const needed = SYSTEMD_RUNTIME_ENV_KEYS.filter(
+    (key) => !Object.hasOwn(params.explicit, key) && !params.unset.includes(key),
+  );
+  if (!needed.length) {
+    return {};
+  }
+  const unavailable = () =>
+    new Error("Could not inspect the systemd executor's runtime environment.");
+  const id = await execFileUtf8("/usr/bin/id", ["-u", "--", params.user], {
+    timeout: Math.min(params.timeoutMs, 1_000),
+  });
+  const uid = id.stdout.trim();
+  if (id.code !== 0 || !/^[1-9]\d*$/u.test(uid)) {
+    throw unavailable();
+  }
+  // Start only an unprivileged, collected reader. Never fetch the manager's whole environment,
+  // or load a shadowed LD_PRELOAD/LD_LIBRARY_PATH that the real executable would not see.
+  const passed = needed.filter((key) => params.passed.includes(key));
+  const shadowed = SYSTEMD_RUNTIME_ENV_KEYS.filter((key) => !needed.includes(key));
+  const result = await runCommandBuffered(
+    [
+      "/usr/bin/systemd-run",
+      "--system",
+      "--quiet",
+      "--wait",
+      "--pipe",
+      "--collect",
+      `--uid=${uid}`,
+      "--property=NoNewPrivileges=yes",
+      `--property=RuntimeMaxSec=${Math.ceil(params.timeoutMs / 1000)}`,
+      ...(passed.length ? [`--property=PassEnvironment=${passed.join(" ")}`] : []),
+      ...(shadowed.length ? [`--property=UnsetEnvironment=${shadowed.join(" ")}`] : []),
+      "--",
+      "/bin/sh",
+      "-s",
+    ],
+    {
+      cwd: "/",
+      baseEnv: resolveServiceManagerEnv(),
+      timeoutMs: params.timeoutMs,
+      maxOutputBytes: 1024 * 1024,
+      discardOutput: { stderr: true },
+      input: `printf '%s\\0' ${needed.map((key) => `"\${${key}+=}\${${key}-}"`).join(" ")}\n`,
+    },
+  );
+  const values = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout).split("\0");
+  if (
+    result.code !== 0 ||
+    result.termination !== "exit" ||
+    values.pop() !== "" ||
+    values.length !== needed.length
+  ) {
+    throw unavailable();
+  }
+  return Object.fromEntries(
+    needed.flatMap((key, i) => {
+      const value = values[i];
+      if (!value) {
+        return [];
+      }
+      if (!value.startsWith("=")) {
+        throw unavailable();
+      }
+      return [[key, value.slice(1)]];
+    }),
+  );
 }
 
 /** runuser takes a login name, while systemd's User= also accepts a numeric UID. */

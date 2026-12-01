@@ -136,7 +136,7 @@ export type SystemdServiceAccountMismatch = {
   serviceUser: string;
   programArguments: string[];
   workingDirectory: string;
-  readEnvironment: () => Promise<Record<string, string | undefined>>;
+  readEnvironment: (timeoutMs: number) => Promise<Record<string, string | undefined>>;
 };
 
 /** The same refusal, carrying what was observed so callers can name the unit and its account. */

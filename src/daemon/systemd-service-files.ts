@@ -35,6 +35,7 @@ import {
   parseSystemdEnvironmentFileSpec,
   type SystemdEnvironmentFileSpec,
 } from "./systemd-environment-files.js";
+import { readSystemdManagerRuntimeEnvironment } from "./systemd-service-account-command.js";
 import { assertSystemdServiceAccount } from "./systemd-service-identity.js";
 import {
   canResolveSystemdStateFromHost,
@@ -211,17 +212,18 @@ async function readSystemdManagerCommand(
         "ExecStart",
         "WorkingDirectory",
         ...(locationOnly ? [] : ["Environment", "EnvironmentFiles", "UnsetEnvironment"]),
-        ...(systemScope && !locationOnly ? ["User"] : []),
+        ...(systemScope && !locationOnly ? ["User", "PassEnvironment"] : []),
       ],
       [
         "a(sasbttttuii)",
         "s",
         ...(locationOnly ? [] : ["as", "a(sb)", "as"]),
-        ...(systemScope && !locationOnly ? ["s"] : []),
+        ...(systemScope && !locationOnly ? ["s", "as"] : []),
       ],
     );
     const [executions, workingDirectory, ...details] = properties ?? [];
-    const [assignments, fileSpecs, unset, user] = locationOnly ? [[], [], [], details[0]] : details;
+    const [assignments, fileSpecs, unset, user] = locationOnly ? [[], [], []] : details;
+    const passed = systemScope && !locationOnly ? details[4] : [];
     const execution = Array.isArray(executions) && executions.length === 1 ? executions[0] : null;
     const programArguments = Array.isArray(execution) ? execution[1] : null;
     if (
@@ -247,6 +249,7 @@ async function readSystemdManagerCommand(
           path.posix.isAbsolute(spec[0]) &&
           typeof spec[1] === "boolean",
       ) ||
+      !isStringArray(passed) ||
       !isStringArray(unset) ||
       unset.some((assignment) => !assignment || assignment.startsWith("="))
     ) {
@@ -270,13 +273,18 @@ async function readSystemdManagerCommand(
     if (expectedServiceAccount !== undefined && user !== expectedServiceAccount) {
       throw new ServiceOwnershipRefusalError("systemd-account-refused");
     }
-    const readSnapshot = () =>
+    const readSnapshot = (
+      readInheritedEnvironment?: (
+        explicit: Record<string, string>,
+      ) => Promise<Record<string, string>>,
+    ) =>
       buildSystemdCommandSnapshot({
         programArguments,
         workingDirectory: workingDirectory.replace(/^!/, ""),
         inlineEnvironment,
         environmentFileSpecs: fileSpecs,
         unsetEnvironment: unset,
+        readInheritedEnvironment,
         failOnUnavailable: opts?.requireEffective,
       });
     const account =
@@ -290,7 +298,18 @@ async function readSystemdManagerCommand(
               unitPath: sourcePath,
               serviceUser: user,
               programArguments: [execution[0], ...programArguments.slice(1)],
-              readEnvironment: async () => (await readSnapshot()).environment ?? {},
+              readEnvironment: async (timeoutMs) =>
+                (
+                  await readSnapshot((explicit) =>
+                    readSystemdManagerRuntimeEnvironment({
+                      user,
+                      passed,
+                      unset,
+                      explicit,
+                      timeoutMs,
+                    }),
+                  )
+                ).environment ?? {},
               workingDirectory: workingDirectory.replace(/^!/, ""),
             }))
           : os.userInfo()

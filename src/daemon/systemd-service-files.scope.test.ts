@@ -4,11 +4,19 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ExecResult } from "./exec-file.js";
+import { findSystemdServiceAccountMismatch } from "./service-inspection-error.js";
 import type { SystemdServiceReadTarget } from "./service-types.js";
 
 const systemBus = vi.hoisted(() => vi.fn<typeof import("./systemd-exec.js").execBusctlSystem>());
 const userBus = vi.hoisted(() => vi.fn<typeof import("./systemd-exec.js").execBusctlUser>());
 const findScope = vi.hoisted(() => vi.fn());
+vi.mock("./systemd-service-account-command.js", async (original) => ({
+  ...(await original<typeof import("./systemd-service-account-command.js")>()),
+  readSystemdManagerRuntimeEnvironment: async ({ passed }: { passed: string[] }) => ({
+    NODE_OPTIONS: passed.includes("NODE_OPTIONS") ? "--no-experimental-sqlite" : "--trace-warnings",
+    LD_LIBRARY_PATH: "/executor/lib",
+  }),
+}));
 vi.mock("./systemd-exec.js", async (original) => ({
   ...(await original<typeof import("./systemd-exec.js")>()),
   execBusctlSystem: systemBus,
@@ -32,6 +40,7 @@ const defaults = {
   managerUid: 0,
   assignments: ["OPENCLAW_SERVICE_KIND=gateway"],
   unset: [] as string[],
+  passed: [] as string[],
   managerChanges: false,
   fileSpecs: [] as [string, boolean][],
   loaded: true,
@@ -113,6 +122,7 @@ beforeEach(async () => {
       Environment: property("as", state.assignments),
       EnvironmentFiles: property("a(sb)", state.fileSpecs),
       UnsetEnvironment: property("as", state.unset),
+      PassEnvironment: property("as", state.passed),
       User: property("s", state.serviceUser),
     };
     const index = args.findIndex((arg) => /\.(Unit|Service)$/.test(arg));
@@ -333,6 +343,20 @@ describe("system-scope effective command", () => {
       }
     },
   );
+
+  it("retains passed loader settings before applying unit overrides and exact unsets", async () => {
+    state.serviceUser = "other";
+    state.passed = ["NODE_OPTIONS"];
+    state.assignments = ["LD_LIBRARY_PATH=/unit/lib"];
+    state.unset = ["NODE_OPTIONS=--trace-warnings", "LD_LIBRARY_PATH=/unit/lib"];
+    const mismatch = await readLoaded().catch(findSystemdServiceAccountMismatch);
+    if (!mismatch || !("readEnvironment" in mismatch)) {
+      throw new Error("Expected cross-account unit");
+    }
+    await expect(mismatch.readEnvironment(1_000)).resolves.toEqual({
+      NODE_OPTIONS: "--no-experimental-sqlite",
+    });
+  });
 
   it.each(["uid", "replacement"])("rejects an unverified system manager: %s", async (fault) => {
     state.managerUid = fault === "uid" ? 2001 : 0;

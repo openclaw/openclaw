@@ -586,7 +586,7 @@ struct CLIInstallerTests {
         let node = root.appendingPathComponent("node")
         let supported = runtime == "supported"
         let admission = switch runtime {
-        case "old-policy": #"{"supported":true}"#
+        case "old-policy": #"{"kind":"node","supported":true}"#
         case "supported": #"{"supported":true,"sqliteVersion":"3.54.0"}"#
         default: #"{"supported":false,"sqliteVersion":"3.53.4"}"#
         }
@@ -611,7 +611,8 @@ struct CLIInstallerTests {
             expectedVersion: nil,
             preferredPaths: [root.path])
         let expected: CLIInstaller.Status = supported
-            ? .ready(location: executable.path, version: "2026.7.3") : .unusable(location: executable.path)
+            ? .ready(location: executable.path, version: "2026.7.3")
+            : .unusable(location: executable.path, legacyRepairVersion: runtime == "old-policy" ? "2026.7.3" : nil)
         #expect(status == expected)
         if runtime == "legacy" {
             let outdated = await CLIInstaller.status(

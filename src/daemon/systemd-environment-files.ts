@@ -236,6 +236,7 @@ type SystemdCommandSnapshotParams = SystemdEnvironmentFilesParams & {
   workingDirectory: string;
   inlineEnvironment: Record<string, string>;
   unsetEnvironment: string[];
+  readInheritedEnvironment?: (explicit: Record<string, string>) => Promise<Record<string, string>>;
 };
 
 export async function buildSystemdCommandSnapshot(
@@ -249,7 +250,10 @@ export async function buildSystemdCommandSnapshot(
       params.onUnavailable?.();
     },
   });
-  const environment = { ...params.inlineEnvironment, ...fileEnvironment };
+  const explicit = { ...params.inlineEnvironment, ...fileEnvironment };
+  const environment = params.readInheritedEnvironment
+    ? { ...(await params.readInheritedEnvironment(explicit)), ...explicit }
+    : explicit;
   const environmentValueSources: Record<string, GatewayServiceEnvironmentValueSource> =
     Object.fromEntries(Object.keys(params.inlineEnvironment).map((key) => [key, "inline"]));
   for (const key of Object.keys(fileEnvironment)) {

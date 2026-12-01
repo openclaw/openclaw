@@ -113,7 +113,9 @@ extension CLIInstaller {
         try await checkAuthority()
         let repair: Bool
         switch status {
-        case let .ready(_, version) where version == receipt.toVersion:
+        case let .ready(_, version) where version == receipt.toVersion,
+             let .unusable(_, version?) where version == receipt.toVersion:
+            // A legacy projection can identify the repair target, not prove post-repair readiness.
             repair = true
         case let .incompatible(_, found, _) where
             CLIInstallPrompter.isManagedUpgrade(found: found, required: receipt.toVersion):

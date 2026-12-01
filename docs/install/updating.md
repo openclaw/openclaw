@@ -162,7 +162,10 @@ Before replacing the package, the CLI checks the runtime in the unit's `ExecStar
 as the service account, with its runtime flags, working directory, and loader settings.
 It opens an in-memory database to check the SQLite binding the service actually loads.
 If that check fails or Node does not satisfy the target package's engine range,
-the CLI leaves the package and running unit alone. This check requires util-linux's `runuser`.
+the CLI leaves the package and running unit alone. It uses `systemd-run` to read only
+the loader settings inherited by the service account (including `PassEnvironment=`),
+then applies the unit's `Environment=`, `EnvironmentFile=`, and final `UnsetEnvironment=`
+before running the check with util-linux's `runuser`.
 
 The CLI checks that systemd reports the unit active and prints the commands to
 inspect the service. It does not assume HTTP when TLS is configured only in the

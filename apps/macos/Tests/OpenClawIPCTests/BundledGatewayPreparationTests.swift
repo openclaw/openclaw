@@ -58,7 +58,12 @@ struct BundledGatewayPreparationTests {
             for argument in "$@"; do
               if [ "$argument" = --runtime-intent-only ]; then
                 read -r version < "$OPENCLAW_PREPARATION_FIXTURE_ROOT/version"
-                printf '{"cli":{"version":"%s","runtime":{"supported":true,"sqliteVersion":"3.54.0"}}}\n' "$version"
+                if [ -f "$OPENCLAW_PREPARATION_FIXTURE_ROOT/legacy" ] &&
+                   [ ! -f "$OPENCLAW_PREPARATION_FIXTURE_ROOT/updates" ]; then
+                  printf '{"cli":{"version":"%s","runtime":{"kind":"node","supported":true}}}\n' "$version"
+                else
+                  printf '{"cli":{"version":"%s","runtime":{"supported":true,"sqliteVersion":"3.54.0"}}}\n' "$version"
+                fi
                 exit 0
               fi
               if [ "$argument" = --version ]; then
@@ -1411,6 +1416,7 @@ extension AppStateIsolationTests {
             let superseded = scenario == "newer-package" || scenario == "newer-incompatible" || selectedUpdate
             try "\(version)\n".write(
                 to: fixture.root.appendingPathComponent("version"), atomically: true, encoding: .utf8)
+            if scenario == "success" { try Data().write(to: fixture.root.appendingPathComponent("legacy")) }
             if scenario == "core-failure" { try Data().write(to: fixture.root.appendingPathComponent("fail")) }
             let serviceBefore = try Data(contentsOf: fixture.plist)
             let previousRoot = ProcessInfo.processInfo.environment["OPENCLAW_PREPARATION_FIXTURE_ROOT"]

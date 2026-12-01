@@ -18,6 +18,7 @@ import { parseDaemonRuntimeProbeOutput } from "../daemon/runtime-paths.js";
 import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
 import {
+  SYSTEMD_RUNTIME_ENV_KEYS,
   findRootOwnedRunuser,
   resolveServiceAccountName,
   serviceAccountArgv,
@@ -133,24 +134,18 @@ export async function updateSystemServicePackage(
   if (typeof script !== "number") {
     throw new Error(`The recorded runtime flags could not be identified. ${nextStep}`);
   }
-  const environment = await unit.readEnvironment().catch(() => {
-    throw new Error(`Could not read the unit's runtime environment. ${nextStep}`);
+  const environment = await unit.readEnvironment(Math.min(remaining(), 10_000)).catch(() => {
+    throw new Error(
+      `Could not establish the runtime environment of ${unit.unitName}. Check systemd-run, PassEnvironment=, and the unit's environment files. The package was not changed.`,
+    );
   });
   // Keep loader assignments off the command line and out of the privileged runuser environment.
   // Keep the unit's flags, but replace the application, so the probe opens only an in-memory DB.
   const input = [
     '[ "$(/usr/bin/id -u)" -gt 0 ] || exit 126',
+    `unset ${SYSTEMD_RUNTIME_ENV_KEYS.join(" ")}`,
     `cd ${quoteCliArg(unit.workingDirectory || "/")} || exit 1`,
-    ...[
-      "HOME",
-      "PATH",
-      "LD_LIBRARY_PATH",
-      "LD_PRELOAD",
-      "NODE_OPTIONS",
-      "NODE_PATH",
-      "BUN_OPTIONS",
-      "OPENCLAW_SQLITE_LIBRARY",
-    ].flatMap((key) => {
+    ...SYSTEMD_RUNTIME_ENV_KEYS.flatMap((key) => {
       const value = environment[key];
       return value === undefined ? [] : [`export ${key}=${quoteCliArg(value)}`];
     }),
