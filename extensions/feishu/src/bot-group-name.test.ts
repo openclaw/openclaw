@@ -52,18 +52,20 @@ describe("resolveGroupMetadata", () => {
     });
   });
 
-  it("shares a cold lookup and blocks for a fresh name after expiry", async () => {
+  it("shares a cold lookup and refetches after expiry, keeping a verified chat mode", async () => {
     vi.useFakeTimers();
-    const first = createDeferred<{ name: string }>();
+    const first = createDeferred<{ name: string; chat_mode: string }>();
     mockGetChatInfo.mockReturnValue(first.promise);
     const initial = [lookup("oc_shared"), lookup("oc_shared")];
-    first.resolve({ name: "Original name" });
+    first.resolve({ name: "Original name", chat_mode: "topic" });
     await expect(Promise.all(initial)).resolves.toEqual(["Original name", "Original name"]);
     expect(mockGetChatInfo).toHaveBeenCalledOnce();
 
     vi.advanceTimersByTime(30 * 60_000);
-    mockGetChatInfo.mockResolvedValueOnce({ name: "Updated name" });
-    await expect(lookup("oc_shared")).resolves.toBe("Updated name");
+    mockGetChatInfo.mockRejectedValueOnce(new Error("outage"));
+    await expect(resolveGroupMetadata({ account, chatId: "oc_shared", log })).resolves.toEqual({
+      chatMode: "topic",
+    });
     expect(mockGetChatInfo).toHaveBeenCalledTimes(2);
   });
 
