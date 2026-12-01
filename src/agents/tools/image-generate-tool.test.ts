@@ -2111,7 +2111,7 @@ describe("createImageGenerateTool", () => {
   });
 
   it("surfaces capabilitiesByModel overrides in list summary and catalog entries", async () => {
-    const baseCapabilities = {
+    const baseCapabilities: ImageGenerationProvider["capabilities"] = {
       generate: {
         maxCount: 9,
         supportsSize: false,
@@ -2128,7 +2128,7 @@ describe("createImageGenerateTool", () => {
       },
       geometry: { aspectRatios: ["1:1", "16:9"] },
     };
-    const h3Capabilities = {
+    const h3Capabilities: ImageGenerationProvider["capabilities"] = {
       generate: {
         maxCount: 10,
         supportsSize: true,
