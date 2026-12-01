@@ -154,6 +154,29 @@ private actor GatewayEndpointRemoteEnsureGate {
 
 @Suite(.gatewayTLSStoreIsolated, .testWaitLimit)
 struct GatewayEndpointStoreTests {
+    @Test(arguments: [true, false])
+    func `local endpoint only inherits credentials from its own service`(standard: Bool) async throws {
+        let home = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let state = AppProfile.current.stateDirectoryURL(homeDirectory: home)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        let config = standard ? state.appendingPathComponent("openclaw.json") : home
+            .appendingPathComponent("alternate.json")
+        try Data(#"{"gateway":{"mode":"local","auth":{"mode":"password"}}}"#.utf8).write(to: config)
+        let plist = GatewayLaunchAgentManager.plistURL(homeDirectory: home, profile: .current)
+        try FileManager.default.createDirectory(
+            at: plist.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: [
+            "EnvironmentVariables": ["OPENCLAW_GATEWAY_PASSWORD": "fixture-service-password"],
+        ], format: .xml, options: 0).write(to: plist)
+        await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home, env: [
+            "OPENCLAW_STATE_DIR": state.path, "OPENCLAW_CONFIG_PATH": config.path, "OPENCLAW_GATEWAY_PASSWORD": nil,
+        ]) {
+            #expect(GatewayEndpointStore.Deps.live.password() == (standard ? "fixture-service-password" : nil))
+        }
+    }
+
     @MainActor
     @Test func `live local source uses canonical default and named profile ports`() async throws {
         let configPath = TestIsolation.tempConfigPath()

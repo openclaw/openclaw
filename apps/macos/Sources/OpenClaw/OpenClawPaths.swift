@@ -39,7 +39,10 @@ struct OpenClawPaths {
             .resolvingSymlinksInPath().standardizedFileURL
         // Relative config includes follow the selected file's parent, even when the file is a symlink.
         return self.stateDirectory.resolvingSymlinksInPath().standardizedFileURL.path == directory.path &&
-            self.config.lastPathComponent == "openclaw.json" &&
-            self.config.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path == directory.path
+            self.config.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path == directory
+            .path &&
+            self.config.resolvingSymlinksInPath().standardizedFileURL == directory
+            .appendingPathComponent("openclaw.json")
+            .resolvingSymlinksInPath().standardizedFileURL
     }
 }

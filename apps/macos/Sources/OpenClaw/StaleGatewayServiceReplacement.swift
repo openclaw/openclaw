@@ -47,6 +47,7 @@ struct StaleGatewayServiceReplacement {
     }
 
     static func detect(bundle: Bundle = .main, profile: AppProfile = .current) async -> Self? {
+        guard OpenClawPaths.current.usesServicePaths(for: profile) else { return nil }
         let app = AppStateStore.shared
         let hostsLocalGateway = app.hostsLocalGatewayWithRemotePrimary
         let allowUnconfigured = app.connectionMode == .remote && hostsLocalGateway

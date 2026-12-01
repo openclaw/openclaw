@@ -88,14 +88,14 @@ extension GatewayProcessManager {
         _ = try? await self.bundledUpdateTask?.value
         await self.waitForStartupAttempt()
         guard !self.isTerminating, isAuthorized() else { throw CancellationError() }
-        if hosting == .service, !OpenClawPaths.current.usesServicePaths(for: .current) {
-            throw GatewayHostingError(message: GatewayHosting.servicePathsRequired)
-        }
         try self.loadRetainedServiceForResume()
         guard self.keepGatewayRunningAvailable else {
             throw GatewayHostingError(message: "This Gateway is not hosted by OpenClaw.app.")
         }
         guard self.gatewayHosting != hosting else { return }
+        guard OpenClawPaths.current.usesServicePaths(for: .current) else {
+            throw GatewayHostingError(message: GatewayHosting.servicePathsRequired)
+        }
         self.hostingChangeInProgress = true
         defer { self.hostingChangeInProgress = false }
         let service = try await Self.hostingServiceCustody()

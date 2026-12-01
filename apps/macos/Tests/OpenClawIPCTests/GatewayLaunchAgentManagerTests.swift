@@ -619,11 +619,18 @@ struct GatewayLaunchAgentManagerTests {
         try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
         let standard = state.appendingPathComponent("openclaw.json")
         try Data("{}".utf8).write(to: standard)
+        let alias = state.appendingPathComponent("alias.json")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: standard)
         let alternate = home.appendingPathComponent("openclaw.json")
         try FileManager.default.createSymbolicLink(at: alternate, withDestinationURL: standard)
         await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home, env: [
             "OPENCLAW_STATE_DIR": state.path, "OPENCLAW_CONFIG_PATH": alternate.path,
         ]) {
+            let aliasPaths = OpenClawPaths(profile: .current, environment: [
+                "OPENCLAW_PROFILE": AppProfile.current.name ?? "default",
+                "OPENCLAW_STATE_DIR": state.path, "OPENCLAW_CONFIG_PATH": alias.path,
+            ])
+            #expect(aliasPaths.usesServicePaths(for: .current))
             let error = await GatewayLaunchAgentManager.set(enabled: true, port: 51845, allowUnconfigured: true)
             #expect(error == GatewayHosting.servicePathsRequired)
         }
