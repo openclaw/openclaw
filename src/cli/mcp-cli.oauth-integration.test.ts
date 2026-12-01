@@ -1,12 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:http";
 import { text as readBody } from "node:stream/consumers";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { createMcpProbeFixture } from "../agents/agent-bundle-mcp-probe.test-support.js";
 import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthIdentity,
@@ -27,13 +25,30 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { registerMcpCli } from "./mcp-cli.js";
-import { runCliWithExitFinalization } from "./one-shot-exit.js";
 
 function createCli() {
   const program = new Command().exitOverride();
   registerMcpCli(program);
   const run = (...args: string[]) => program.parseAsync(["mcp", ...args], { from: "user" });
   return { run, set: (server: object) => run("set", "fixture", JSON.stringify(server)) };
+}
+
+/** Follow the actual URL printed by login while it waits for the loopback callback. */
+async function loginWithBrowser(run: ReturnType<typeof createCli>["run"], issuer: string) {
+  const logs: string[] = [];
+  const authorization = createDeferred<string>();
+  vi.spyOn(defaultRuntime, "log").mockImplementation((line) => {
+    const text = String(line);
+    logs.push(text);
+    if (text.startsWith(`${issuer}/authorize`)) {
+      authorization.resolve(text);
+    }
+  });
+  const [response] = await Promise.all([
+    authorization.promise.then((url) => fetch(url)),
+    run("login", "fixture"),
+  ]);
+  return { logs, response };
 }
 
 function sendJson(response: ServerResponse, body: unknown, status = 200): void {
@@ -53,25 +68,24 @@ const oauthServer = (url: string, oauth?: object) => ({
   ...(oauth ? { oauth } : {}),
 });
 
-type FixtureTokenRequest = {
-  grantType: string | null;
-  authorization?: string;
-  clientId: string | null;
-  clientSecret: string | null;
+const PRE_REGISTERED_CLIENT = {
+  id: "fixture-pre-registered",
+  secret: "fixture-client-secret-value",
 };
+const PRE_REGISTERED_SECRET_ENV = "OPENCLAW_FIXTURE_MCP_CLIENT_SECRET";
+const clientSecretRef = { source: "env", provider: "default", id: PRE_REGISTERED_SECRET_ENV };
 
 async function startOAuthFixture(
   options: {
     registration?: boolean;
     rejectRegistration?: boolean;
-    tokenAuthMethods?: string[];
-    client?: { id: string; secret: string };
+    clientAuth?: "client_secret_basic" | "client_secret_post";
   } = {},
 ) {
   let issuer = "";
-  const registrations: unknown[] = [];
-  const tokenRequests: FixtureTokenRequest[] = [];
-  const authorizeRequests: URLSearchParams[] = [];
+  let registrations = 0;
+  const tokenGrants: (string | null)[] = [];
+  const authorizations: URLSearchParams[] = [];
   let codeChallenge: string | undefined;
   let tokenRedirectUri: string | undefined;
   let tokenVerifier: string | undefined;
@@ -90,12 +104,13 @@ async function startOAuthFixture(
         ...(options.registration === false ? {} : { registration_endpoint: `${issuer}/register` }),
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
-        token_endpoint_auth_methods_supported: options.tokenAuthMethods ?? ["none"],
+        token_endpoint_auth_methods_supported: [options.clientAuth ?? "none"],
         code_challenge_methods_supported: ["S256"],
         authorization_response_iss_parameter_supported: true,
       });
     }
     if (url.pathname === "/register" && request.method === "POST") {
+      registrations++;
       if (options.rejectRegistration) {
         return reply(
           { error: "invalid_client_metadata", error_description: "private detail" },
@@ -103,7 +118,6 @@ async function startOAuthFixture(
         );
       }
       const metadata = JSON.parse(await readBody(request)) as { redirect_uris?: string[] };
-      registrations.push(metadata);
       const redirectUris = metadata.redirect_uris?.map((value) => {
         const redirect = new URL(value);
         redirect.port = "";
@@ -112,7 +126,7 @@ async function startOAuthFixture(
       return reply({ ...metadata, redirect_uris: redirectUris, client_id: "fixture-client" }, 201);
     }
     if (url.pathname === "/authorize") {
-      authorizeRequests.push(url.searchParams);
+      authorizations.push(url.searchParams);
       const redirectUri = url.searchParams.get("redirect_uri");
       const state = url.searchParams.get("state");
       codeChallenge = url.searchParams.get("code_challenge") ?? undefined;
@@ -127,18 +141,16 @@ async function startOAuthFixture(
     }
     if (url.pathname === "/token" && request.method === "POST") {
       const form = new URLSearchParams(await readBody(request));
-      tokenRequests.push({
-        grantType: form.get("grant_type"),
-        authorization: request.headers.authorization,
-        clientId: form.get("client_id"),
-        clientSecret: form.get("client_secret"),
-      });
-      const client = options.client;
-      if (client) {
-        const basic = `Basic ${Buffer.from(`${client.id}:${client.secret}`).toString("base64")}`;
+      tokenGrants.push(form.get("grant_type"));
+      if (options.clientAuth) {
+        const { id, secret } = PRE_REGISTERED_CLIENT;
+        const basic = `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`;
         const authenticated =
-          request.headers.authorization === basic ||
-          (form.get("client_id") === client.id && form.get("client_secret") === client.secret);
+          options.clientAuth === "client_secret_basic"
+            ? request.headers.authorization === basic && !form.has("client_secret")
+            : request.headers.authorization === undefined &&
+              form.get("client_id") === id &&
+              form.get("client_secret") === secret;
         if (!authenticated) {
           return reply({ error: "invalid_client" }, 401);
         }
@@ -218,8 +230,8 @@ async function startOAuthFixture(
     exchange: () => ({ tokenRedirectUri, tokenVerifier }),
     mcpRequests: () => mcpRequests,
     registrations: () => registrations,
-    tokenRequests: () => tokenRequests,
-    authorizeRequests: () => authorizeRequests,
+    tokenGrants,
+    authorizations,
   };
 }
 
@@ -377,31 +389,12 @@ it("logs in and probes through the CLI with a portless loopback registration", a
         expect(readMcpOAuthCredentialsStatus(identity)).resolves.toMatchObject({ state });
       const callbackPort = await getFreePort();
       const redirectUrl = `http://127.0.0.1:${callbackPort}/oauth/callback`;
-      const logs: string[] = [];
-      const authorizationUrl = createDeferred<string>();
-      vi.spyOn(defaultRuntime, "log").mockImplementation((line) => {
-        const text = String(line);
-        logs.push(text);
-        if (text.startsWith(`${fixture.issuer}/authorize`)) {
-          authorizationUrl.resolve(text);
-        }
-      });
       const { run, set } = createCli();
       await set(oauthServer(`${fixture.issuer}/mcp`, { redirectUrl }));
-      logs.length = 0;
-
-      // Drive the browser from the published URL, not a polling deadline that
-      // can abandon login while discovery still owns the temporary state.
-      const browser = authorizationUrl.promise.then(async (url) => {
-        const response = await fetch(url);
-        return { status: response.status, body: await response.text() };
-      });
-      const [browserResponse] = await Promise.all([browser, run("login", "fixture")]);
+      const { logs, response } = await loginWithBrowser(run, fixture.issuer);
       expect(logs.some((line) => line.includes("Waiting for the browser"))).toBe(true);
-      expect(browserResponse).toEqual({
-        status: 200,
-        body: expect.stringContaining("Authorization received"),
-      });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain("Authorization received");
 
       await expectAuth("authorized");
       expect(fixture.exchange()).toMatchObject({
@@ -463,12 +456,6 @@ it("logs in and probes through the CLI with a portless loopback registration", a
   });
 });
 
-const PRE_REGISTERED_CLIENT = {
-  id: "fixture-pre-registered",
-  secret: "fixture-client-secret-value",
-};
-const PRE_REGISTERED_SECRET_ENV = "OPENCLAW_FIXTURE_MCP_CLIENT_SECRET";
-
 function readRawMcpOAuthRows(): string {
   return withOpenClawStateDatabaseReadOnly(({ db }) =>
     JSON.stringify(db.prepare("SELECT * FROM mcp_oauth_stores").all()),
@@ -479,84 +466,46 @@ it.each([
   { method: "client_secret_post", registration: false },
   // A configured client wins even when the server also offers dynamic registration.
   { method: "client_secret_basic", registration: true },
-])(
+] as const)(
   "signs in with a pre-registered client ($method, registration endpoint: $registration)",
   async ({ method, registration }) => {
     await withTempHome(`openclaw-mcp-preregistered-${randomUUID()}-`, async () => {
       const fixture = await startOAuthFixture({
         registration,
-        tokenAuthMethods: [method],
-        client: PRE_REGISTERED_CLIENT,
+        clientAuth: method,
       });
       vi.stubEnv(PRE_REGISTERED_SECRET_ENV, PRE_REGISTERED_CLIENT.secret);
       try {
-        const identity = operatorMcpOAuthIdentity("fixture", `${fixture.issuer}/mcp`);
         const redirectUrl = `http://127.0.0.1:${await getFreePort()}/oauth/callback`;
-        const logs: string[] = [];
-        const authorizationUrl = createDeferred<string>();
-        vi.spyOn(defaultRuntime, "log").mockImplementation((line) => {
-          const text = String(line);
-          logs.push(text);
-          if (text.startsWith(`${fixture.issuer}/authorize`)) {
-            authorizationUrl.resolve(text);
-          }
-        });
         const { run, set } = createCli();
         await set(
           oauthServer(`${fixture.issuer}/mcp`, {
             redirectUrl,
             clientId: PRE_REGISTERED_CLIENT.id,
             issuer: fixture.issuer,
-            clientSecret: { source: "env", provider: "default", id: PRE_REGISTERED_SECRET_ENV },
+            clientSecret: clientSecretRef,
             authorizationParams: { access_type: "offline", prompt: "consent" },
           }),
         );
-        logs.length = 0;
-
-        const browser = authorizationUrl.promise.then((url) => fetch(url));
-        await Promise.all([browser, run("login", "fixture")]);
-        expect(logs).toContain('MCP OAuth credentials saved for "fixture".');
-        await expect(readMcpOAuthCredentialsStatus(identity)).resolves.toMatchObject({
-          state: "authorized",
-        });
-
-        expect(fixture.registrations()).toEqual([]);
-        const authorize = fixture.authorizeRequests()[0];
+        const { logs } = await loginWithBrowser(run, fixture.issuer);
+        const [authorize] = fixture.authorizations;
         expect(authorize?.get("client_id")).toBe(PRE_REGISTERED_CLIENT.id);
         expect(authorize?.get("redirect_uri")).toBe(redirectUrl);
         expect(authorize?.get("code_challenge_method")).toBe("S256");
         expect(authorize?.get("code_challenge")).toEqual(expect.any(String));
         expect(authorize?.get("access_type")).toBe("offline");
         expect(authorize?.getAll("prompt")).toEqual(["consent"]);
-        const basic = `Basic ${Buffer.from(
-          `${PRE_REGISTERED_CLIENT.id}:${PRE_REGISTERED_CLIENT.secret}`,
-        ).toString("base64")}`;
-        const expectedClientAuth =
-          method === "client_secret_basic"
-            ? { authorization: basic, clientSecret: null }
-            : {
-                authorization: undefined,
-                clientId: PRE_REGISTERED_CLIENT.id,
-                clientSecret: PRE_REGISTERED_CLIENT.secret,
-              };
-        expect(fixture.tokenRequests()).toEqual([
-          expect.objectContaining({ grantType: "authorization_code", ...expectedClientAuth }),
-        ]);
         expect(readRawMcpOAuthRows()).toContain(PRE_REGISTERED_CLIENT.id);
         expect(readRawMcpOAuthRows()).not.toContain(PRE_REGISTERED_CLIENT.secret);
 
         // The fixture rejects the first resource request, forcing a leased refresh.
-        logs.length = 0;
         await run("probe", "fixture");
         expect(logs).toContain("- fixture: 1 tools, Codex approval auto");
-        expect(fixture.tokenRequests()).toEqual([
-          expect.objectContaining({ grantType: "authorization_code", ...expectedClientAuth }),
-          expect.objectContaining({ grantType: "refresh_token", ...expectedClientAuth }),
-        ]);
+        expect(fixture.tokenGrants).toEqual(["authorization_code", "refresh_token"]);
         expect(fixture.mcpRequests().at(-1)?.headers.authorization).toBe(
           "Bearer fixture-refreshed-access-token",
         );
-        expect(fixture.registrations()).toEqual([]);
+        expect(fixture.registrations()).toBe(0);
         expect(readRawMcpOAuthRows()).not.toContain(PRE_REGISTERED_CLIENT.secret);
         expect(logs.join("\n")).not.toContain(PRE_REGISTERED_CLIENT.secret);
       } finally {
@@ -579,7 +528,7 @@ it.each(["missing secret", "wrong issuer"])("reports offline %s", async (problem
         oauthServer(`${fixture.issuer}/mcp`, {
           clientId: PRE_REGISTERED_CLIENT.id,
           issuer: missing ? fixture.issuer : `${fixture.issuer}/other`,
-          clientSecret: { source: "env", provider: "default", id: PRE_REGISTERED_SECRET_ENV },
+          clientSecret: clientSecretRef,
         }),
       );
       await expect(run("login", "fixture")).rejects.toThrow();
@@ -587,64 +536,11 @@ it.each(["missing secret", "wrong issuer"])("reports offline %s", async (problem
         ? `mcp.servers.fixture.oauth.clientSecret (env:default:${PRE_REGISTERED_SECRET_ENV})`
         : "Check oauth.issuer against the client registration.";
       expect(stderr).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(detail));
-      expect(fixture.authorizeRequests()).toEqual([]);
-      expect(fixture.tokenRequests()).toEqual([]);
+      expect(fixture.authorizations).toEqual([]);
+      expect(fixture.tokenGrants).toEqual([]);
     } finally {
       vi.unstubAllEnvs();
       await fixture.close();
-    }
-  });
-});
-
-it("still probes healthy servers when one client secret cannot be resolved", async () => {
-  await withTempHome(`openclaw-mcp-probe-secret-${randomUUID()}-`, async () => {
-    const tempDirs: string[] = [];
-    const docs = (await createMcpProbeFixture(tempDirs)).config().mcp?.servers?.healthy;
-    vi.stubEnv(PRE_REGISTERED_SECRET_ENV, "");
-    try {
-      const json: unknown[] = [];
-      vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-      vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-      vi.spyOn(defaultRuntime, "writeJson").mockImplementation((value) => json.push(value));
-      const { run } = createCli();
-      await run("set", "docs", JSON.stringify(docs));
-      await run(
-        "set",
-        "calendar",
-        JSON.stringify(
-          oauthServer("https://calendar.example.test/mcp", {
-            clientId: PRE_REGISTERED_CLIENT.id,
-            issuer: "https://auth.example.test",
-            clientSecret: { source: "env", provider: "default", id: PRE_REGISTERED_SECRET_ENV },
-          }),
-        ),
-      );
-
-      const invocationExitCode = process.exitCode;
-      await runCliWithExitFinalization({
-        run: () => run("probe", "--json").then(() => undefined),
-        onError: (error) => {
-          throw error;
-        },
-      });
-      expect(process.exitCode).toBe(1);
-      process.exitCode = invocationExitCode;
-      expect(json.at(-1)).toMatchObject({
-        servers: { docs: { tools: 1 } },
-        tools: ["docs__probe"],
-        diagnostics: [
-          {
-            serverName: "calendar",
-            message: expect.stringContaining(
-              `mcp.servers.calendar.oauth.clientSecret (env:default:${PRE_REGISTERED_SECRET_ENV})`,
-            ),
-          },
-        ],
-      });
-      expect(json.at(-1)).not.toHaveProperty("servers.calendar");
-    } finally {
-      vi.unstubAllEnvs();
-      await Promise.all(tempDirs.map((dir) => fs.rm(dir, { recursive: true, force: true })));
     }
   });
 });

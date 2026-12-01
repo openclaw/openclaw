@@ -646,10 +646,10 @@ describe("MCP OAuth provider", () => {
     // Same server name and URL keep the row; only the configured client changed.
     await expect(
       readMcpOAuthCredentialsStatuses([
-        { identity: REMOTE_IDENTITY, oauth: registeredClient("new-app") },
-        { identity: REMOTE_IDENTITY, oauth: registeredClient("old-app") },
+        { ...REMOTE_IDENTITY, oauth: registeredClient("new-app") },
+        { ...REMOTE_IDENTITY, oauth: registeredClient("old-app") },
         {
-          identity: REMOTE_IDENTITY,
+          ...REMOTE_IDENTITY,
           oauth: registeredClient("old-app", "https://other.example"),
         },
       ]),

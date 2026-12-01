@@ -61,17 +61,22 @@ const MCP_CONNECTION_FIELDS = [
 ] as const;
 
 const HERMES_OAUTH_FIELDS = ["authProfileId", "scope", "redirectUrl", "clientMetadataUrl"];
-const HERMES_OAUTH_CLIENT_ID_FIELDS = ["client_id", "clientId"];
 const HERMES_OAUTH_CLIENT_SECRET_FIELDS = ["client_secret", "clientSecret"];
+const HANDLED_OAUTH_FIELDS = new Set([
+  ...HERMES_OAUTH_FIELDS,
+  ...HERMES_OAUTH_CLIENT_SECRET_FIELDS,
+]);
+const HANDLED_REGISTERED_OAUTH_FIELDS = new Set([
+  ...HANDLED_OAUTH_FIELDS,
+  "client_id",
+  "clientId",
+  "issuer",
+]);
 
-function readHermesOAuthClientId(oauth: Record<string, unknown>): string | undefined {
-  return HERMES_OAUTH_CLIENT_ID_FIELDS.map((key) => normalizeOptionalString(oauth[key])).find(
-    Boolean,
-  );
-}
-
-function mapHermesMcpOauth(value: Record<string, unknown>): Record<string, unknown> | undefined {
-  const oauth = asOptionalRecord(value.oauth);
+function mapHermesMcpOauth(
+  oauth: Record<string, unknown> | undefined,
+  auth: string | undefined,
+): Record<string, unknown> | undefined {
   if (!oauth) {
     return undefined;
   }
@@ -82,13 +87,14 @@ function mapHermesMcpOauth(value: Record<string, unknown>): Record<string, unkno
       mapped[key] = fieldValue;
     }
   }
-  const clientId = readHermesOAuthClientId(oauth);
+  const clientId =
+    normalizeOptionalString(oauth.client_id) ?? normalizeOptionalString(oauth.clientId);
   const issuer = normalizeOptionalString(oauth.issuer);
   // OpenClaw accepts a pre-registered client only with auth: "oauth" and one client source.
   if (
     clientId &&
     issuer &&
-    normalizeOptionalString(value.auth) === "oauth" &&
+    auth === "oauth" &&
     mapped.authProfileId === undefined &&
     mapped.clientMetadataUrl === undefined
   ) {
@@ -154,8 +160,10 @@ export function planHermesMcpServer(params: {
   );
   next.sslVerify = asBoolean(raw.sslVerify ?? raw.ssl_verify);
   const auth = normalizeOptionalString(raw.auth);
+  const oauth = asOptionalRecord(raw.oauth);
+  const mappedOauth = mapHermesMcpOauth(oauth, auth);
   next.auth = auth === "oauth" ? "oauth" : undefined;
-  next.oauth = mapHermesMcpOauth(raw);
+  next.oauth = mappedOauth;
   const certificate = mapHermesClientCertificate(raw);
   Object.assign(next, certificate);
   const tools = asOptionalRecord(raw.tools);
@@ -265,7 +273,6 @@ export function planHermesMcpServer(params: {
       "Configure an equivalent OpenClaw MCP authentication mode manually.",
     );
   }
-  const oauth = asOptionalRecord(raw.oauth);
   if (auth === "oauth" || oauth) {
     add(
       "oauth-login",
@@ -273,19 +280,9 @@ export function planHermesMcpServer(params: {
       `Run "openclaw mcp login ${name}" after migration.`,
     );
   }
-  const copiedClientId = asOptionalRecord(next.oauth)?.clientId !== undefined;
-  if (
-    oauth &&
-    Object.keys(oauth).some(
-      (keyName) =>
-        !HERMES_OAUTH_FIELDS.includes(keyName) &&
-        !HERMES_OAUTH_CLIENT_SECRET_FIELDS.includes(keyName) &&
-        !(
-          copiedClientId &&
-          (keyName === "issuer" || HERMES_OAUTH_CLIENT_ID_FIELDS.includes(keyName))
-        ),
-    )
-  ) {
+  const handledOAuthFields =
+    mappedOauth?.clientId !== undefined ? HANDLED_REGISTERED_OAUTH_FIELDS : HANDLED_OAUTH_FIELDS;
+  if (oauth && Object.keys(oauth).some((field) => !handledOAuthFields.has(field))) {
     add(
       "oauth-client",
       `Hermes MCP server "${name}" uses pre-registered OAuth client settings that were not copied into OpenClaw config.`,

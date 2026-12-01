@@ -312,11 +312,9 @@ describe("managed plugin inspection", () => {
     expect(mocks.mcpAuth).toHaveBeenCalledWith(
       states.map((state, i) =>
         expect.objectContaining({
-          identity: expect.objectContaining({
-            serverName: `connection-${i}`,
-            serverUrl: `https://example.test/${state}`,
-            principal: "operator",
-          }),
+          serverName: `connection-${i}`,
+          serverUrl: `https://example.test/${state}`,
+          principal: "operator",
         }),
       ),
     );

@@ -181,10 +181,7 @@ export async function createRequesterMcpConnect(params: {
   const identities = configured.map(({ serverName, resolved }) =>
     requesterMcpOAuthIdentity(serverName, resolved.url, params.requesterScope),
   );
-  // Per-requester servers cannot use a pre-registered client, so no client binding applies.
-  const statuses = await readMcpOAuthCredentialsStatuses(
-    identities.map((identity) => ({ identity })),
-  );
+  const statuses = await readMcpOAuthCredentialsStatuses(identities);
   const servers = new Map<
     string,
     (assertCurrent?: () => void) => Promise<AgentToolResult<unknown>>

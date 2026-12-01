@@ -11,13 +11,12 @@ import {
   hasRegisteredOAuthRedirect,
   McpOAuthClientConfigError,
 } from "./mcp-oauth-provider.js";
-import { isMcpOAuthStoreBoundToClient } from "./mcp-oauth-status.js";
-import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import {
-  completeOAuthCallback,
-  readMcpOAuthCredentialsStatus,
-  startMcpOAuthAuthorization,
-} from "./mcp-oauth.js";
+  isMcpOAuthStoreBoundToClient,
+  projectMcpOAuthCredentialsStatus,
+} from "./mcp-oauth-status.js";
+import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
+import { completeOAuthCallback, startMcpOAuthAuthorization } from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 export const MCP_OAUTH_LINK_CALLBACK_PATH = "/oauth/mcp/callback";
@@ -96,8 +95,7 @@ export async function startOperatorMcpOAuthLink(
       !pending &&
       !clientBinding &&
       stored.tokens !== undefined &&
-      (await readMcpOAuthCredentialsStatus(identity, config.oauth, stored)).state !==
-        "authorized" &&
+      projectMcpOAuthCredentialsStatus(stored).state !== "authorized" &&
       client !== undefined &&
       "redirect_uris" in client &&
       Array.isArray(client.redirect_uris) &&

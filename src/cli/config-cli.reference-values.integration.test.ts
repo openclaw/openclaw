@@ -362,39 +362,29 @@ describe("config cli SecretRef builder schema validation", () => {
   });
 });
 
-describe("config cli MCP OAuth client secret", () => {
-  it("stores a SecretRef for a pre-registered MCP OAuth client", async () => {
-    const server = {
-      url: "https://mcp.example.com/mcp",
-      auth: "oauth",
-      oauth: { clientId: "registered-app", issuer: "https://auth.example.com" },
-    };
-    const raw = `${JSON.stringify({ gateway: { mode: "local" }, mcp: { servers: { docs: server } } })}\n`;
-    await withFile("openclaw-config-cli-mcp-client-secret-", raw, async ({ configPath }) => {
+it("stores a reference for an MCP client secret and rejects a plaintext replacement", async () => {
+  const oauth = { clientId: "registered-app", issuer: "https://auth.example.com" };
+  const server = { url: "https://mcp.example.com/mcp", auth: "oauth", oauth };
+  const target = "mcp.servers.docs.oauth.clientSecret";
+  const ref = { source: "env", provider: "default", id: "DOCS_MCP_CLIENT_SECRET" };
+  await withConfig(
+    JSON.stringify({ mcp: { servers: { docs: server } } }),
+    async ({ configPath }) => {
       await set(
-        "mcp.servers.docs.oauth.clientSecret",
+        target,
         "--ref-source",
-        "env",
+        ref.source,
         "--ref-provider",
-        "default",
+        ref.provider,
         "--ref-id",
-        "DOCS_MCP_CLIENT_SECRET",
+        ref.id,
       );
-      expect(readJson(configPath).mcp.servers.docs.oauth).toEqual({
-        clientId: "registered-app",
-        issuer: "https://auth.example.com",
-        clientSecret: { source: "env", provider: "default", id: "DOCS_MCP_CLIENT_SECRET" },
-      });
-      expect(errors).toEqual([]);
-      // Plaintext would persist the secret in config, so only references are accepted.
-      await reject(set("mcp.servers.docs.oauth.clientSecret", "plaintext-value"));
-      expect(readJson(configPath).mcp.servers.docs.oauth.clientSecret).toEqual({
-        source: "env",
-        provider: "default",
-        id: "DOCS_MCP_CLIENT_SECRET",
-      });
-    });
-  });
+      const saved = read(configPath);
+      expect(JSON.parse(saved).mcp.servers.docs.oauth).toEqual({ ...oauth, clientSecret: ref });
+      await reject(set(target, "plaintext-value"));
+      expect(read(configPath)).toBe(saved);
+    },
+  );
 });
 
 describe("config CLI file imports", () => {

@@ -61,7 +61,7 @@ async function createOperatorMcpConnect(
   }
   const statuses = await readMcpOAuthCredentialsStatuses(
     configured.map(({ serverName, resolved }) => ({
-      identity: operatorMcpOAuthIdentity(serverName, resolved.url, context.cfg),
+      ...operatorMcpOAuthIdentity(serverName, resolved.url, context.cfg),
       oauth: resolved.oauth,
     })),
   );

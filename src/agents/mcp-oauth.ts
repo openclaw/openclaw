@@ -350,16 +350,13 @@ export async function countMcpOAuthPrincipals(identity: McpOAuthIdentity): Promi
   );
 }
 
-/** A principal's stored sign-in, checked against its server's OAuth config. */
-export type McpOAuthStatusTarget = { identity: McpOAuthIdentity; oauth?: McpOAuthConfig };
-
 /** Read one ordered principal set within a single current storage lifetime. */
 export async function readMcpOAuthCredentialsStatuses(
-  targets: readonly McpOAuthStatusTarget[],
+  identities: readonly (McpOAuthIdentity & { oauth?: McpOAuthConfig })[],
 ): Promise<McpOAuthPrincipalStatus[]> {
   return readMcpOAuthStoreStatuses(
-    targets.map(({ identity, oauth }) => ({
-      storeKey: identity.storeKey,
+    identities.map(({ storeKey, oauth }) => ({
+      storeKey,
       client: configuredMcpOAuthClient(oauth),
     })),
   );
