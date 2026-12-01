@@ -90,8 +90,9 @@ final class IOSChatViewModelOwner {
         }
         // Resolving the default agent replaces its transport without changing the draft's owner.
         let previousComposer = isDefaultAgentHydration ? self.viewModel : nil
-        let previousPresentation = self.ownerID == ownerID && controlUIInputs != nil &&
-            self.controlUIInputs == controlUIInputs ? self.viewModel : nil
+        let previousSameAuthority = self.ownerID == ownerID && self.controlUIInputs == controlUIInputs
+            ? self.viewModel : nil
+        let previousPresentation = controlUIInputs != nil ? previousSameAuthority : nil
         // Initial route hydration changes transport, but the same draft keeps its native editor.
         if previousComposer == nil { self.presentationID = UUID() }
         self.infoCatalogs.removeAll()
@@ -135,6 +136,10 @@ final class IOSChatViewModelOwner {
             },
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
         if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
+        if let previousSameAuthority {
+            viewModel.inheritRejectedVideoTiles(
+                from: previousSameAuthority, keepsVisibleDraft: isDefaultAgentHydration)
+        }
         viewModel.statusStrip.toasts = appModel.toasts
         self.viewModel = viewModel
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)

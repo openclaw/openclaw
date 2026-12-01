@@ -110,6 +110,7 @@ public final class OpenClawChatViewModel {
     var attachmentStagingCount = 0
     /// iPhone: one tile per picked item, shown until its attachment is staged or the tile is removed.
     public internal(set) var preparingAttachments: [OpenClawPreparingAttachment] = []
+    var rejectedVideoTilesByDraft: [String: [OpenClawPreparingAttachment]] = [:]
     public private(set) var isAborting = false
     public var errorText: String?
     public var attachments: [OpenClawPendingAttachment] = [] {
@@ -803,9 +804,11 @@ public final class OpenClawChatViewModel {
             sessionKey: self.sessionKey,
             agentID: self.explicitSessionAgentID ?? nextAgentId,
             routingContract: nextContract)
+        let provisionalDraft = !agentChanged || self.activeAgentId == nil ? self.provisionalComposerKey : nil
         self.activeAgentId = nextAgentId
         self.sessionRoutingContract = nextContract
         self.syncComposerDraftKey()
+        self.rekeyRejectedVideoTiles(from: provisionalDraft)
         let bootstrapIdentityChanged =
             (agentChanged && self.usesMutableAgentRouting) ||
             contractRoutingChanged
@@ -845,10 +848,6 @@ public final class OpenClawChatViewModel {
 
     private func usesMutableContractRouting(for contract: String?) -> Bool {
         self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: contract)
-    }
-
-    public var showsModelPicker: Bool {
-        !self.modelChoices.isEmpty
     }
 }
 
