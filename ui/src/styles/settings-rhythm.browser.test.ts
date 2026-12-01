@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { withBrowserPage } from "../test-helpers/browser-page.ts";
 import { readStyles, styleDocument, styleFixture } from "./style-fixture.test-support.ts";
 
 const fixture = styleFixture("settings-rhythm-", { ignoreCloseErrors: true });
@@ -157,5 +158,66 @@ fixture.describe("Settings rhythm", () => {
     } finally {
       await page.close();
     }
+  });
+
+  it("keeps action-free Carapace section copy on the card gutter across phone widths", async () => {
+    const seed = 203291;
+    let state = seed;
+    const sample = (min: number, max: number) => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return min + Math.floor((state / 2 ** 32) * (max - min + 1));
+    };
+    const widths = [320, sample(321, 399), sample(400, 519), sample(520, 639), 640] as const;
+    // Match SettingsSection without actions, with and without descriptive copy.
+    const sections = [
+      { title: "Display", description: "" },
+      {
+        title: "Language and text",
+        description:
+          "Choose how text appears in the workspace and how dates are shown on this device.",
+      },
+    ];
+    const body = sections.map(
+      ({ title, description }) => `
+      <section class="settings-section oc-settings-section">
+        <div class="settings-section__header oc-settings-section-header">
+          <div class="settings-section__copy oc-settings-section-heading">
+            <h2 class="settings-section__heading oc-settings-section-title">${title}</h2>
+            ${description ? `<p class="settings-section__desc">${description}</p>` : ""}
+          </div>
+        </div>
+        <div class="settings-group oc-settings-group">Sample setting</div>
+      </section>`,
+    );
+    const html = styleDocument(
+      css + readStyles("styles/carapace-control-ui"),
+      `<main class="settings-page oc-app-surface">${body.join("")}</main>`,
+    );
+    await withBrowserPage(
+      fixture.page({ viewport: { width: widths[0], height: 844 } }),
+      async (page) => {
+        await page.setContent(html);
+        for (const width of widths) {
+          await page.setViewportSize({ width, height: 844 });
+          for (const { title, description } of sections) {
+            const heading = page.getByRole("heading", { name: title, exact: true });
+            const section = page.locator("section").filter({ has: heading });
+            const group = (await section.locator(":scope > .settings-group").boundingBox())!;
+            for (const copy of description
+              ? [heading, section.getByText(description, { exact: true })]
+              : [heading]) {
+              const start = await copy.evaluate((element) => {
+                const text = document.createRange();
+                text.selectNodeContents(element);
+                return text.getClientRects()[0]!.left;
+              });
+              expect
+                .soft(start, `seed ${seed}, ${width}px, ${await copy.textContent()}`)
+                .toBeCloseTo(group.x, 0);
+            }
+          }
+        }
+      },
+    );
   });
 });
