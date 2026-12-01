@@ -5,7 +5,8 @@ type MarkdownNode = ReturnType<typeof fromMarkdown>["children"][number];
 type MarkdownFileReference = { kind: "link" | "path"; line: number; target: string };
 
 // A complete, directory-qualified filename. Commands, globs and placeholders are examples.
-const NAMED_PATH = /^(?:\{baseDir\}|[\w.@-]+)(?:\/[\w.@-]+)*\/[\w.@-]+\.[\w-]+(?:#[\w.-]+)?$/u;
+const NAMED_PATH = /^(?:[\w.@-]+\/)+[\w.@-]+\.[\w-]+(?:#[\w.-]+)?$/u;
+const SKILL_PATH = /^\{baseDir\}\/(?:[\w.@-]+\/)*[\w.@-]+(?:#[\w.-]+)?$/u;
 const OTHER_ROOT_QUALIFIER =
   /\b(?:that|another)\s+(?:directory|checkout|repository|skill)['’]s\s*$/iu;
 
@@ -15,7 +16,10 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
   const references: MarkdownFileReference[] = [];
 
   function addPath(target: string, line: number, precedingText: string): void {
-    if (NAMED_PATH.test(target) && !OTHER_ROOT_QUALIFIER.test(precedingText)) {
+    if (
+      SKILL_PATH.test(target) ||
+      (NAMED_PATH.test(target) && !OTHER_ROOT_QUALIFIER.test(precedingText))
+    ) {
       references.push({ kind: "path", line, target });
     }
   }
@@ -27,12 +31,16 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
     } else if (!linkLabel && node.type === "inlineCode") {
       addPath(node.value, line, precedingText);
     } else if (!linkLabel && node.type === "text") {
-      for (const { 0: word, index } of node.value.matchAll(/\n|\S+/gu)) {
+      // Count authored line breaks. Markdown entities can decode to additional newlines.
+      const text = node.position
+        ? body.slice(node.position.start.offset, node.position.end.offset)
+        : node.value;
+      for (const { 0: word, index } of text.matchAll(/\n|\S+/gu)) {
         if (word === "\n") {
           line++;
         } else {
           const target = word.replace(/^[(“"']+|[.,;:!)”"']+$/gu, "");
-          addPath(target, line, node.value.slice(0, index));
+          addPath(target, line, text.slice(0, index));
         }
       }
     }

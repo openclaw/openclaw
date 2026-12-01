@@ -209,7 +209,7 @@ describe("skills cli commands", () => {
           "cat src/example.ts",
           "```",
           "Run `cat src/example.ts` or write `./output.json`.",
-          "See another checkout’s docs/tips.md, {baseDir}/references/details.md and src/missing.ts.",
+          "See another checkout’s docs/tips.md, {baseDir}/references/Makefile and &#10; src/missing.ts.",
         ].join("\r\n"),
       );
       await expectFailure(["lint", root, "--json"]);
@@ -219,14 +219,14 @@ describe("skills cli commands", () => {
           { file, line: 5, target: "references/missing.md#setup" },
           { file, line: 6, target: "scripts/helper.py" },
           { file, line: 9, target: "./appendix.md" },
-          { file, line: 15, target: "{baseDir}/references/details.md" },
+          { file, line: 15, target: "{baseDir}/references/Makefile" },
           { file, line: 15, target: "src/missing.ts" },
         ],
       });
       await fs.writeFile(path.join(dir, "references", "missing.md"), "");
       await fs.writeFile(path.join(root, "scripts", "helper.py"), "");
       await fs.writeFile(path.join(dir, "appendix.md"), "");
-      await fs.writeFile(path.join(dir, "references", "details.md"), "");
+      await fs.writeFile(path.join(dir, "references", "Makefile"), "");
       await fs.writeFile(path.join(root, "src", "missing.ts"), "");
       stdout.length = 0;
       await run(["lint", dir]);

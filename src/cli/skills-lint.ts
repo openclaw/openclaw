@@ -2,6 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { findMarkdownFileReferences } from "../../packages/markdown-core/src/file-references.js";
+import {
+  describeRootFileOpenFailure,
+  isRootFileMissingFailure,
+  openRootFileSync,
+} from "../infra/boundary-file-read.js";
+import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { executeGitCommand, requireGitCommandOutput } from "../infra/git-exec.js";
 import { findGitRoot } from "../infra/git-root.js";
 
@@ -11,6 +17,13 @@ type Finding = { file: string; line: number; target: string };
 // describe runtime state or a generated artifact. Markdown links need no such inference.
 const REPO_SOURCE_PATH =
   /^(?:\.agents|\.github|apps|docs|extensions|packages|scripts|src|test|ui)\//u;
+
+function isCheckoutPath(root: string, candidate: string): boolean {
+  return (
+    isPathInside(root, candidate) &&
+    isPathInside(root, resolvePathViaExistingAncestorSync(candidate))
+  );
+}
 
 function isMissingReference(
   root: string,
@@ -39,26 +52,29 @@ function isMissingReference(
     const firstSlash = relative.indexOf("/");
     if (REPO_SOURCE_PATH.test(relative)) {
       candidates.push(path.resolve(root, relative));
-    } else if (
-      firstSlash < 0 ||
-      !fs
-        .statSync(path.join(dir, relative.slice(0, firstSlash)), { throwIfNoEntry: false })
-        ?.isDirectory()
-    ) {
-      return false;
+    } else {
+      const resourceDir = path.join(dir, relative.slice(0, firstSlash));
+      if (
+        firstSlash < 0 ||
+        !isCheckoutPath(root, resourceDir) ||
+        !fs.statSync(resourceDir, { throwIfNoEntry: false })?.isDirectory()
+      ) {
+        return false;
+      }
     }
   }
   return candidates.every(
     (candidate) =>
-      isPathInside(root, candidate) && !fs.statSync(candidate, { throwIfNoEntry: false }),
+      isCheckoutPath(root, candidate) && !fs.statSync(candidate, { throwIfNoEntry: false }),
   );
 }
 
 export async function lintSkillReferences(directory: string) {
-  const root = findGitRoot(directory);
-  if (!root) {
+  const workingTree = findGitRoot(directory);
+  if (!workingTree) {
     throw new Error("Run skills lint in a Git working tree.");
   }
+  const root = fs.realpathSync(workingTree);
   const args = [
     "--no-optional-locks",
     "-c",
@@ -77,15 +93,37 @@ export async function lintSkillReferences(directory: string) {
   let skills = 0;
   for (const file of listing.split("\0").filter(Boolean).toSorted()) {
     const skill = path.join(root, file);
-    // The index also lists files deleted from the working tree.
-    if (!fs.lstatSync(skill, { throwIfNoEntry: false })?.isFile()) {
-      continue;
+    const opened = openRootFileSync({
+      absolutePath: skill,
+      rootPath: root,
+      rootRealPath: root,
+      boundaryLabel: "Git working tree",
+      symlinks: "follow-within-root",
+      rejectHardlinks: false,
+    });
+    if (!opened.ok) {
+      // The index includes files deleted from the working tree.
+      if (isRootFileMissingFailure(opened)) {
+        continue;
+      }
+      throw new Error(
+        describeRootFileOpenFailure({
+          failure: opened,
+          subject: "Skill file",
+          boundaryLabel: "Git working tree",
+          filePath: file,
+        }),
+      );
+    }
+    let content: string;
+    try {
+      content = fs.readFileSync(opened.fd, "utf8");
+    } finally {
+      fs.closeSync(opened.fd);
     }
     skills++;
     const dir = path.dirname(skill);
-    for (const { kind, target, line } of findMarkdownFileReferences(
-      fs.readFileSync(skill, "utf8"),
-    )) {
+    for (const { kind, target, line } of findMarkdownFileReferences(content)) {
       if (isMissingReference(root, dir, kind, target)) {
         findings.push({ file, line, target });
       }
