@@ -119,21 +119,9 @@ function click(target: HTMLElement, detail = 1) {
   target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail }));
 }
 
-function pointer(type: string): Event {
-  const event = new MouseEvent(type, {
-    bubbles: true,
-    cancelable: true,
-    clientX: 50,
-    clientY: 50,
-    button: 0,
-  });
-  Object.defineProperty(event, "pointerId", { value: 7 });
-  return event;
-}
-
 type ControllerOptions = ConstructorParameters<typeof ComposerDictationOwner>[0];
 function controllerFixture(overrides: Omit<Partial<ControllerOptions>, "client"> = {}) {
-  const callbacks = { onCommit: vi.fn(), onError: vi.fn(), onTap: vi.fn() };
+  const callbacks = { onCommit: vi.fn(), onError: vi.fn() };
   const options = {
     client: createClient(),
     connected: true,
@@ -146,19 +134,17 @@ function controllerFixture(overrides: Omit<Partial<ControllerOptions>, "client">
   controllers.push(controller);
   return { controller, options, ...callbacks };
 }
-function pointerTarget(target: HTMLElement) {
-  target.getBoundingClientRect = () => ({ left: 0, right: 100, top: 0, bottom: 100 }) as DOMRect;
-  target.setPointerCapture = vi.fn();
-  target.releasePointerCapture = vi.fn();
-  return target;
-}
 function createHarness(overrides: Omit<Partial<ControllerOptions>, "client"> = {}) {
   const harness = controllerFixture(overrides);
-  const target = pointerTarget(document.createElement("button"));
-  target.addEventListener("pointerdown", (event) =>
-    harness.controller.handlePointerDown(event as PointerEvent),
-  );
-  target.addEventListener("click", (event) => harness.controller.handleClick(event));
+  const target = document.createElement("button");
+  // Mirrors the microphone button: a tap starts dictation, the next tap stops and keeps it.
+  target.addEventListener("click", () => {
+    if (harness.controller.active) {
+      void harness.controller.finishActive();
+    } else {
+      harness.controller.startDirect();
+    }
+  });
   document.body.append(target);
   return { ...harness, target };
 }
@@ -176,15 +162,13 @@ function createButtonHarness() {
       return createComponent(renderComposerVoiceButtonSolid, {
         connected: true,
         readDictation: owner.read,
-        onDictationPointerDown: (event) => controller.handlePointerDown(event),
-        onToggleVoice: vi.fn(),
       });
     },
     { container },
   );
   const target = container.querySelector("button");
   assert.isNotNull(target);
-  return { ...harness, target: pointerTarget(target) };
+  return { ...harness, target };
 }
 
 async function startDirect(controller: ComposerDictationOwner) {
@@ -196,16 +180,14 @@ async function startDirect(controller: ComposerDictationOwner) {
   await started.value;
 }
 async function startHold(target: HTMLElement): Promise<void> {
-  target.dispatchEvent(pointer("pointerdown"));
-  await vi.advanceTimersByTimeAsync(500);
+  click(target);
+  await vi.advanceTimersByTimeAsync(0);
   await waitForFast(() =>
     expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
   );
 }
 
-async function releaseLatched(target: HTMLElement): Promise<void> {
-  document.dispatchEvent(pointer("pointerup"));
-  click(target);
+async function settle(): Promise<void> {
   await vi.advanceTimersByTimeAsync(0);
 }
 
@@ -580,23 +562,6 @@ describe("ComposerDictationOwner", () => {
     },
   );
 
-  it("consumes release after the pointer enters the visible hold state", async () => {
-    const { controller, onTap, target } = createHarness();
-
-    target.dispatchEvent(pointer("pointerdown"));
-    await vi.advanceTimersByTimeAsync(150);
-    expect(controller.arming).toBe(true);
-    document.dispatchEvent(pointer("pointerup"));
-    click(target);
-
-    expect(onTap).not.toHaveBeenCalled();
-    expect(request).not.toHaveBeenCalled();
-    expect(controller.locksComposer).toBe(false);
-
-    click(target);
-    expect(onTap).toHaveBeenCalledOnce();
-  });
-
   it.each([
     [
       new DOMException("blocked", "NotAllowedError"),
@@ -617,8 +582,7 @@ describe("ComposerDictationOwner", () => {
     getUserMedia.mockRejectedValueOnce(error);
     const { controller, onError, target } = createHarness();
     try {
-      target.dispatchEvent(pointer("pointerdown"));
-      await vi.advanceTimersByTimeAsync(500);
+      click(target);
       await waitForFast(() =>
         expect(onError).toHaveBeenCalledWith(message, { kind: "start", preservesText: false }),
       );
@@ -668,89 +632,60 @@ describe("ComposerDictationOwner", () => {
     },
   );
 
-  it.each(["blur", "visibilitychange"])(
-    "does not start a held gesture or swallow the next click after %s",
-    async (type) => {
-      const { controller, onTap, target } = createHarness();
-      target.dispatchEvent(pointer("pointerdown"));
-      await vi.advanceTimersByTimeAsync(150);
-      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-      (type === "blur" ? window : document).dispatchEvent(new Event(type));
-      await vi.advanceTimersByTimeAsync(500);
-      click(target);
+  it("keeps dictation capturing in the background until Stop", async () => {
+    const order = recordRequests();
+    const stopTrack = vi.fn();
+    getUserMedia.mockImplementation(async () => {
+      order.push("microphone");
+      return microphone(stopTrack);
+    });
+    const { controller, onCommit, target } = createHarness({
+      sessionKey: "agent:researcher:conversation",
+    });
 
-      expect(onTap).toHaveBeenCalledOnce();
-      expect(controller.locksComposer).toBe(false);
-      expect(getUserMedia).not.toHaveBeenCalled();
-    },
-  );
+    await startDirect(controller);
+    expect(request).toHaveBeenCalledWith("talk.session.create", {
+      sessionKey: "agent:researcher:conversation",
+      mode: "transcription",
+      transport: "gateway-relay",
+      brain: "none",
+    });
+    await waitForFast(() =>
+      expect(order.slice(0, 2)).toEqual(["talk.session.create", "microphone"]),
+    );
+    await waitForFast(() => expect(controller).toMatchObject({ active: true, connecting: false }));
+    captureAudio();
+    await waitForFast(() => expectAppended());
+    emit({ type: "partial", text: "hello wor" });
+    expect(controller.transcript).toBe("hello wor");
+    transcript("hello world");
+    emit({ type: "partial", text: "next wor" });
+    window.dispatchEvent(new Event("blur"));
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(controller).toMatchObject({ active: true, transcribing: false });
+    expect(stopTrack).not.toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+    request.mockClear();
+    captureAudio();
+    await waitForFast(() => expectAppended());
+    expect(request.mock.calls.map(([method]) => method)).not.toContain("talk.session.close");
 
-  it.each(["hold", "direct"])(
-    "keeps %s dictation capturing in the background until Stop",
-    async (mode) => {
-      const order = recordRequests();
-      const stopTrack = vi.fn();
-      getUserMedia.mockImplementation(async () => {
-        order.push("microphone");
-        return microphone(stopTrack);
-      });
-      const { controller, onCommit, target } = createHarness({
-        sessionKey: "agent:researcher:conversation",
-      });
-
-      if (mode === "hold") {
-        await startHold(target);
-      } else {
-        await startDirect(controller);
-      }
-      expect(request).toHaveBeenCalledWith("talk.session.create", {
-        sessionKey: "agent:researcher:conversation",
-        mode: "transcription",
-        transport: "gateway-relay",
-        brain: "none",
-      });
-      await waitForFast(() =>
-        expect(order.slice(0, 2)).toEqual(["talk.session.create", "microphone"]),
-      );
-      await waitForFast(() =>
-        expect(controller).toMatchObject({ active: true, connecting: false }),
-      );
-      captureAudio();
-      await waitForFast(() => expectAppended());
-      emit({ type: "partial", text: "hello wor" });
-      expect(controller.transcript).toBe("hello wor");
-      transcript("hello world");
-      emit({ type: "partial", text: "next wor" });
-      if (mode === "hold") {
-        await releaseLatched(target);
-      }
-      window.dispatchEvent(new Event("blur"));
-      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-      document.dispatchEvent(new Event("visibilitychange"));
-      expect(controller).toMatchObject({ active: true, transcribing: false });
-      expect(stopTrack).not.toHaveBeenCalled();
-      expect(onCommit).not.toHaveBeenCalled();
-      request.mockClear();
-      captureAudio();
-      await waitForFast(() => expectAppended());
-      expect(request.mock.calls.map(([method]) => method)).not.toContain("talk.session.close");
-
-      click(target);
-      // Further focus/visibility events must not discard or duplicate the stopped result.
-      window.dispatchEvent(new Event("blur"));
-      document.dispatchEvent(new Event("visibilitychange"));
-      expect(controller).toMatchObject({ finalizing: false, locksComposer: false });
-      expect(stopTrack).toHaveBeenCalledOnce();
-      expect(onCommit).not.toHaveBeenCalled();
-      transcript("next words");
-      emit({ type: "close", reason: "completed" });
-      await waitForFast(() => expectClosed());
-      expect(onCommit).toHaveBeenCalledExactlyOnceWith("hello world next words", true);
-      expect(order.indexOf("talk.session.appendAudio")).toBeLessThan(
-        order.indexOf("talk.session.close"),
-      );
-    },
-  );
+    click(target);
+    // Further focus/visibility events must not discard or duplicate the stopped result.
+    window.dispatchEvent(new Event("blur"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(controller).toMatchObject({ finalizing: false, locksComposer: false });
+    expect(stopTrack).toHaveBeenCalledOnce();
+    expect(onCommit).not.toHaveBeenCalled();
+    transcript("next words");
+    emit({ type: "close", reason: "completed" });
+    await waitForFast(() => expectClosed());
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith("hello world next words", true);
+    expect(order.indexOf("talk.session.appendAudio")).toBeLessThan(
+      order.indexOf("talk.session.close"),
+    );
+  });
 
   it("publishes pending transcription without locking the composer", async () => {
     const { controller, onCommit } = createHarness();
@@ -931,68 +866,33 @@ describe("ComposerDictationOwner", () => {
     expectClosed();
   });
 
-  it("disables hold while Talk owns the microphone and when the setting is off", async () => {
+  it("does not start dictation while Talk owns the microphone or when disabled", () => {
     const talk = createHarness({ realtimeTalkActive: true });
-    talk.target.dispatchEvent(pointer("pointerdown"));
-    await vi.advanceTimersByTimeAsync(300);
-    expect(request).not.toHaveBeenCalled();
-    expect(talk.onTap).not.toHaveBeenCalled();
+    expect(talk.controller.startDirect()).toBe(false);
     talk.controller.dispose();
 
-    const settingOff = createHarness({ enabled: false });
-    settingOff.target.dispatchEvent(pointer("pointerdown"));
-    settingOff.target.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await vi.advanceTimersByTimeAsync(300);
-    expect(settingOff.onTap).toHaveBeenCalledOnce();
+    const disabled = createHarness({ enabled: false });
+    expect(disabled.controller.startDirect()).toBe(false);
     expect(request).not.toHaveBeenCalled();
   });
 });
 
 describe("composer microphone button", () => {
-  it.each(["release", "background then mouse", "background then keyboard"])(
-    "keeps a latched hold until the first explicit Stop after %s",
-    async (action) => {
-      const { controller, onCommit, onTap, target } = createButtonHarness();
-      await startHold(target);
-      transcript("keep recording");
-
-      if (action === "release") {
-        await releaseLatched(target);
-      } else {
-        // Release outside the window is not guaranteed to reach this document.
-        window.dispatchEvent(new Event("blur"));
-        vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-        document.dispatchEvent(new Event("visibilitychange"));
-      }
-      expect(controller.active).toBe(true);
-      expect(request.mock.calls.map(([method]) => method)).not.toContain("talk.session.close");
-      expect(onCommit).not.toHaveBeenCalled();
-
-      if (action === "background then mouse") {
-        target.dispatchEvent(pointer("pointerdown"));
-        document.dispatchEvent(pointer("pointerup"));
-      }
-      click(target, action === "background then keyboard" ? 0 : 1);
-      await waitForFast(() => expectClosed());
-      emit({ type: "close", reason: "completed" });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(onCommit).toHaveBeenCalledExactlyOnceWith("keep recording", true);
-      expect(controller.active).toBe(false);
-      expect(onTap).not.toHaveBeenCalled();
-    },
-  );
-
-  it("keeps a quick tap as the tap action", async () => {
-    const { controller, onTap, target } = createButtonHarness();
-
-    target.dispatchEvent(pointer("pointerdown"));
-    document.dispatchEvent(pointer("pointerup"));
+  it("starts dictation on one microphone tap and stops and keeps it on the next", async () => {
+    const { controller, onCommit, target } = createButtonHarness();
     click(target);
-    await vi.advanceTimersByTimeAsync(300);
-
-    expect(onTap).toHaveBeenCalledOnce();
-    expect(request).not.toHaveBeenCalled();
-    expect(controller.locksComposer).toBe(false);
+    await waitForFast(() =>
+      expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
+    );
+    transcript("keep recording");
+    expect(controller.active).toBe(true);
+    expect(onCommit).not.toHaveBeenCalled();
+    click(target);
+    await waitForFast(() => expectClosed());
+    emit({ type: "close", reason: "completed" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith("keep recording", true);
+    expect(controller.active).toBe(false);
   });
 });
 

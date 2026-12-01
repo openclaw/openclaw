@@ -47,6 +47,52 @@ const remoteSkill = (owner = "alice", slug = "repo", displayName = "Repo") => ({
 });
 
 describe("unified skill discovery", () => {
+  it("keeps discovery results when opening a skill, but adopts a changed search result", async () => {
+    const summary = vi.fn(() => "Original summary");
+    const row = remoteSkill();
+    const search = vi
+      .fn()
+      .mockResolvedValueOnce({
+        results: [
+          {
+            ...row,
+            get summary() {
+              return summary();
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ results: [{ ...row, summary: "Revised summary" }] });
+    const detail = vi.fn(() => ({
+      skill: { ...row, displayName: "Selected skill", createdAt: 1, updatedAt: 2 },
+    }));
+    const sources: Record<string, () => unknown> = {
+      "skills.search": search,
+      "skills.detail": detail,
+      "skills.library.list": () => personalLibrary,
+    };
+    const { page } = mountSkills(async (method) => sources[method]?.() ?? {});
+    const card = () => page.querySelector('[data-skill-id="remote:@alice/repo"]');
+    await waitForFast(() => expect(card()?.textContent).toContain("Original summary"));
+    const first = card()!;
+    summary.mockClear();
+    first.querySelector<HTMLButtonElement>(".skill-discovery-card__open")!.click();
+    await waitForFast(() =>
+      expect(page.querySelector(".skill-page h1")?.textContent).toBe("Selected skill"),
+    );
+    page.querySelector<HTMLAnchorElement>(".plugins-settings-breadcrumb__parent")!.click();
+    await waitForFast(() => expect(page.querySelector(".skill-page")).toBeNull());
+    expect(card()).toBe(first);
+    expect(summary).not.toHaveBeenCalled();
+    expect(detail).toHaveBeenCalledOnce();
+    expect(search).toHaveBeenCalledOnce();
+
+    const input = page.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
+    input.value = "repo";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitForFast(() => expect(card()?.textContent).toContain("Revised summary"));
+  });
+
   it.each(["", "calendar"])(
     "waits for an accepted library before claiming empty discovery (query=%s)",
     (clawhubQuery) => {
@@ -240,6 +286,9 @@ describe("unified skill discovery", () => {
     const onCategoryChange = vi.fn();
     const props = { clawhubResults: [...tagged, ...uncategorized], onCategoryChange };
     const container = renderDiscovery({ ...props, readCategories: () => null });
+    expect(
+      container.querySelector('[role="status"][aria-busy="true"]')?.getAttribute("aria-label"),
+    ).toBe("Searching…");
     expect(shelfText(container)).toBe("");
     expect(container.querySelector("[data-skill-id]")).toBeNull();
     showInstalled(container);

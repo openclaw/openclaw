@@ -34,7 +34,10 @@ import { trackSqliteDatabaseAdmissionWorker } from "./sqlite-database-admission.
 import type { WorkerRetirementReason } from "./worker-cpu.js";
 import { receiveWorkerMemoryPort, setTrackedWorkerHostedEndpoints } from "./worker-cpu.js";
 import { registerHostedMemoryPredicates } from "./worker-memory-budget.js";
-import { createRetainedNativeWorker } from "./worker-native-lifecycle.js";
+import {
+  captureRetainedNativeWorkerSource,
+  createRetainedNativeWorker,
+} from "./worker-native-lifecycle.js";
 
 const hostedEntrypoints = {
   "sqlite-store": runtimeProcessEntrypoints.sqliteStore,
@@ -143,6 +146,15 @@ export function isHostedWorkerEndpoint(worker: unknown): worker is HostedWorkerE
   return worker instanceof HostedWorkerEndpoint;
 }
 
+async function stopSharedWorkerHostEndpoints(): Promise<void> {
+  await Promise.all(
+    [...(state.host?.endpoints.values() ?? [])].map((endpoint) => {
+      endpoint.retiring("shutdown");
+      return endpoint.terminate();
+    }),
+  );
+}
+
 class SharedWorkerHost {
   /** Supervised, so synchronous callers can observe its exit through service(). */
   readonly worker: RetainedNativeWorker;
@@ -156,6 +168,11 @@ class SharedWorkerHost {
     const { port1, port2 } = new MessageChannel();
     this.control = port1;
     const url = resolveRuntimeProcessEntrypointUrl("sharedWorkerHost");
+    // Plain task pools own no native close of their own; terminal close of the host's native
+    // source stops their endpoints, so the host joins before the source checks for live workers.
+    captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }).retainSharedHost(
+      stopSharedWorkerHostEndpoints,
+    );
     this.worker = createRetainedNativeWorker(url, {
       env: resolveNodeCompileCacheEnv(),
       execArgv: resolveRuntimeWorkerThreadExecArgv(url),
@@ -416,14 +433,13 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     if (!this.stopRequested && !this.executionStopped) {
       this.stopRequested = true;
       if (this.logicalStop && !this.physicalStop && !this.host.failure) {
-        // An idle pool unreferenced this port; the pending stop keeps the process alive.
-        this.port.ref();
         this.host.send({ type: "stop", id: this.id });
         this.stopDeadlineAt = performance.now() + ENDPOINT_STOP_DEADLINE_MS;
+        // The host closes the data port before acknowledging on the control port.
+        // Keep the deadline referenced until the stop settles.
         this.stopDeadline = setTimeout(() => {
           this.host.fail(new Error(`${this.kind} endpoint did not stop`));
         }, ENDPOINT_STOP_DEADLINE_MS);
-        this.stopDeadline.unref();
       } else {
         this.host.fail(new Error(`${this.kind} endpoint required physical termination`));
       }
@@ -431,9 +447,16 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     return this.stopped.operation;
   }
 
+  private clearStopDeadline(): void {
+    clearTimeout(this.stopDeadline);
+    this.stopDeadline = undefined;
+    this.stopDeadlineAt = undefined;
+  }
+
   /** The host could not confirm physical exit; a later stop retries it. */
   rejectStop(error: unknown): void {
     if (!this.executionStopped) {
+      this.clearStopDeadline();
       this.stopRequested = false;
       this.stopped.reject(error);
     }
@@ -447,8 +470,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     if (this.executionStopped) {
       return;
     }
-    clearTimeout(this.stopDeadline);
-    this.stopDeadlineAt = undefined;
+    this.clearStopDeadline();
     this.executionStopped = true;
     this.executionExitCode = code;
     this.terminalFailure = failure;

@@ -13,7 +13,10 @@ import { resolveNodeService } from "../daemon/node-service.js";
 import { resolveGatewaySupervisorLogPaths } from "../daemon/restart-logs.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { seedCompletedRuntimePinMigration } from "../daemon/test-helpers/service-audit-runtime-pin.js";
-import { runGatewayServicesHealth } from "../flows/doctor-health-contribution-runners.gateway.js";
+import {
+  checkGatewayServicesRepairPending,
+  runGatewayServicesHealth,
+} from "../flows/doctor-health-contribution-runners.gateway.js";
 import * as exec from "../process/exec.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
@@ -50,6 +53,7 @@ async function writeDefinition(entry = "index.js", customPolicy = false) {
   const { stdoutPath } = resolveGatewaySupervisorLogPaths(env);
   original = buildLaunchAgentPlist({
     label: "ai.openclaw.node",
+    comment: "OpenClaw Node Host",
     programArguments: [
       process.execPath,
       "--no-warnings",
@@ -147,18 +151,23 @@ afterEach(async () => {
   await fs.rm(home, { recursive: true, force: true });
 });
 
-function repair() {
-  const options = { repair: true };
-  return runGatewayServicesHealth({
+function context(gatewayMaintenanceActive = false) {
+  const options = { repair: true, nonInteractive: true };
+  return {
+    gatewayMaintenanceActive,
     runtime,
     prompter: createDoctorPrompter({ runtime, options }),
     options,
-    cfg: { gateway: { mode: "remote" } },
+    cfg: { gateway: { mode: "remote" as const } },
     cfgForPersistence: {},
     configResult: { cfg: {} },
     configPath: path.join(process.env.OPENCLAW_STATE_DIR!, "openclaw.json"),
     sourceConfigValid: true,
-  });
+  };
+}
+
+function repair() {
+  return runGatewayServicesHealth(context());
 }
 
 it.each([
@@ -184,6 +193,30 @@ it.each([
   expect(bootstrapped()).toBe(loaded);
 });
 
+it("defers to an updater, then repairs the stopped node under standalone Gateway maintenance", async () => {
+  native.loaded = false;
+  vi.spyOn(foreignJobs, "checkMacForeignLaunchdJobRepairPending").mockResolvedValue("none");
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+  const update = context(true);
+  expect(await checkGatewayServicesRepairPending(update)).toBe("none");
+  await runGatewayServicesHealth(update);
+  expect(await fs.readFile(plist, "utf8")).toBe(original);
+
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+  const standalone = context(true);
+  expect(await checkGatewayServicesRepairPending(standalone)).toBe("work");
+  await runGatewayServicesHealth(standalone);
+  expect((await resolveNodeService().readCommand(process.env))?.programArguments).toEqual([
+    process.execPath,
+    "--no-warnings",
+    path.join(packageRoot, "openclaw.mjs"),
+    ...nodeOptions,
+  ]);
+  expect(await checkGatewayServicesRepairPending(standalone)).toBe("none");
+  expect(bootstrapped()).toBe(false);
+  expect(repairPolicy.shouldManageGatewayService).not.toHaveBeenCalled();
+});
+
 it("preserves the previous definition when native activation fails", async () => {
   native.failBootstrap = true;
   await repair();
@@ -202,7 +235,6 @@ it("leaves an absent node service alone", async () => {
 });
 
 it.each([
-  ["update", "OPENCLAW_UPDATE_IN_PROGRESS", "1"],
   ["external", "OPENCLAW_SERVICE_REPAIR_POLICY", "external"],
   ["nix", "OPENCLAW_NIX_MODE", "1"],
   ["relocated-state", "OPENCLAW_STATE_DIR", "other-state"],
