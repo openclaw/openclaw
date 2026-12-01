@@ -225,6 +225,25 @@ describe("persistent chat session snapshots", () => {
     writer = makeStore();
   });
 
+  it("preserves an empty recovery window through storage and cache adoption", async () => {
+    const pagination = {
+      hasMore: true as const,
+      hasNewer: true as const,
+      needsBoundary: true as const,
+      needsNewerBoundary: true as const,
+      recoveryMessageId: "source-1",
+      segments: [{ sources: [], hasOlder: true, hasNewer: true }],
+    };
+    await seed({ ...snapshot(), messages: [], pagination });
+    const restored = await readSnapshot();
+    assert(restored);
+    expect(restored.pagination).toEqual(pagination);
+    const host = makeChatHost();
+    applyChatCacheSnapshot(host, restored);
+    expect(host.chatHistoryPagination).toEqual(pagination);
+    expect(host.chatMessages).toEqual([]);
+  });
+
   it.each([true, false])(
     "reopens both detached cache boundaries after store restore (trim: %s)",
     async (trim) => {

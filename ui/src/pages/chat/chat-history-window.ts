@@ -263,16 +263,18 @@ export function selectChatHistoryResidency(
   const localCount = localOutputs.length ? 1 : 0;
   const localWeight = localOutputs.length ? messageWeight(newestOutput) : 0;
   const readerGroup = groups.get(readerSource ?? "");
+  const intrinsicLocalPair = (source: string | null | undefined) => {
+    const group = groups.get(source ?? "");
+    return Boolean(
+      localCount &&
+      group &&
+      (group.count + localCount > CHAT_RESIDENT_ENTRY_TARGET ||
+        group.weight + localWeight + 1 > CHAT_RESIDENT_WEIGHT_TARGET),
+    );
+  };
   // One actual indivisible reader source can coexist with the newest charged
   // local outcome. Neither grants neighboring rows or older outputs a pin.
-  const readerException =
-    intrinsicGroup(readerGroup) ||
-    Boolean(
-      localCount &&
-      readerGroup &&
-      (readerGroup.count + localCount > CHAT_RESIDENT_ENTRY_TARGET ||
-        readerGroup.weight + localWeight + 1 > CHAT_RESIDENT_WEIGHT_TARGET),
-    );
+  const readerException = intrinsicGroup(readerGroup) || intrinsicLocalPair(readerSource);
   const intrinsicSource = intrinsicGroup(groups.get(pagination.intrinsicSource ?? ""))
     ? pagination.intrinsicSource
     : undefined;
@@ -348,7 +350,11 @@ export function selectChatHistoryResidency(
     cost.count <= CHAT_RESIDENT_ENTRY_TARGET &&
     cost.weight <= CHAT_RESIDENT_WEIGHT_TARGET;
   let trimmed = false;
+  let recoveryMessageId = pagination.recoveryMessageId;
   const trimEnd = (fromRight: boolean) => {
+    if (!memberships.size) {
+      return false;
+    }
     const range = ranges[fromRight ? lastRange : firstRange]!;
     const segment = range.segment;
     if (lastRange > firstRange && !protectsReader(range)) {
@@ -360,6 +366,33 @@ export function selectChatHistoryResidency(
         ...(fromRight ? { hasNewer: true } : { hasOlder: true }),
       };
       return true;
+    }
+    const source = segment.sources[range.start];
+    const group = source ? chargedGroup(source) : undefined;
+    const credit = source ? pinCost?.covered.get(source) : undefined;
+    if (
+      range.end - range.start === 1 &&
+      source &&
+      group &&
+      !intrinsicGroup(group) &&
+      !protectedSource(source) &&
+      source !== intrinsicSource &&
+      !intrinsicLocalPair(source) &&
+      ((cost.count > CHAT_RESIDENT_ENTRY_TARGET && group.count - (credit?.count ?? 0) > 0) ||
+        (cost.weight > CHAT_RESIDENT_WEIGHT_TARGET && group.weight - (credit?.weight ?? 0) > 0))
+    ) {
+      const messageId = nativeHistoryMessageSourceId(
+        messages.find((message) => nativeHistoryMessageSourceIdentity(message) === source),
+      );
+      if (messageId) {
+        // Outer cursors exclude this source. Keep its inclusive ID, never its
+        // body, so pin pressure can empty the window without losing recovery.
+        recoveryMessageId ??= messageId;
+        release(range, range.start, range.end);
+        range.start = range.end;
+        range.segment = { sources: [], hasOlder: true, hasNewer: true };
+        return true;
+      }
     }
     if (range === readerPacket || (fromRight ? range.rightBlocked : range.leftBlocked)) {
       return false;
@@ -412,7 +445,11 @@ export function selectChatHistoryResidency(
     if (!trimEnd(fromRight) && !trimEnd(!fromRight)) {
       // Only group charge is exempted for the final local pair. Its covered-pin
       // credit still applies, including when that contribution is negative.
-      if (localCount && !localOutputSource && memberships.size === 1) {
+      if (
+        !localOutputSource &&
+        memberships.size === 1 &&
+        intrinsicLocalPair(memberships.keys().next().value)
+      ) {
         const source = memberships.keys().next().value!;
         const group = chargedGroup(source);
         cost.count -= group?.count ?? 0;
@@ -476,6 +513,23 @@ export function selectChatHistoryResidency(
     const source = nativeHistoryMessageSourceIdentity(message);
     return admittedOccurrences.has(index) || (source !== null && retained.has(source));
   });
+  if (!retained.size && recoveryMessageId) {
+    return {
+      messages: admitted,
+      pagination: {
+        hasMore: true,
+        hasNewer: true,
+        needsBoundary: true,
+        needsNewerBoundary: true,
+        recoveryMessageId,
+        ...(pagination.totalMessages !== undefined
+          ? { totalMessages: pagination.totalMessages }
+          : {}),
+        segments: [{ sources: [], hasOlder: true, hasNewer: true }],
+      },
+      withinBudget: withinBudget(),
+    };
+  }
   // Retain traversed edges only while their original outer source boundary survives.
   // A real cut/eviction instead reopens the surviving packet's own boundary.
   const older =
@@ -524,6 +578,10 @@ export function selectChatHistoryResidency(
       : {}),
     ...(intrinsicSource && retained.has(intrinsicSource) ? { intrinsicSource } : {}),
     segments,
+    ...(recoveryMessageId &&
+    !admitted.some((message) => nativeHistoryMessageSourceId(message) === recoveryMessageId)
+      ? { recoveryMessageId }
+      : {}),
   };
   return {
     messages: admitted,

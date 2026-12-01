@@ -273,6 +273,7 @@ export abstract class ChatPaneHistory extends ChatPaneHistoryPackets {
       // One page may fill a short boot window; further paging and the
       // prefetch margin belong to reader intent, even if it stays short.
       if (
+        this.state.chatHistoryPagination.recoveryMessageId ||
         this.historyViewportFillAttempted ||
         root.clientHeight <= 0 ||
         root.scrollHeight > root.clientHeight ||

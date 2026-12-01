@@ -6,7 +6,7 @@ import { readChatHistoryRequestBudget } from "./chat-history-request-budget.ts";
 import "./chat-pane.tsx";
 import { resolveChatHistoryPagination, type ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { prepareChatHistoryPacket } from "./chat-history-window.ts";
-import { loadChatHistory } from "./chat-history.ts";
+import { loadChatHistory, restoreChatHistoryTail } from "./chat-history.ts";
 import { admitChatHistoryPages } from "./chat-pane-history-packets.runtime.ts";
 import {
   createStagedPrefetchPane,
@@ -32,6 +32,101 @@ function capacityReaderPane(request: Parameters<typeof createStagedPrefetchPane>
   });
   return fixture;
 }
+
+function evictedSourcePane(
+  request: Parameters<typeof createStagedPrefetchPane>[0],
+  imported = false,
+) {
+  const fixture = createStagedPrefetchPane(request);
+  const original = source(1);
+  const native = {
+    ...original,
+    content: "n".repeat(200 * 1024),
+    __openclaw: {
+      ...original["__openclaw"],
+      ...(imported
+        ? { importedFrom: "cli", cliSessionId: "imported-session", externalId: "external-1" }
+        : {}),
+    },
+  };
+  fixture.state.currentSessionId = "recovery-session";
+  admitChatHistoryPages(fixture.state, [{ messages: [native], hasMore: false }], "around");
+  const pending = { role: "user", content: "p".repeat(3_000_000) };
+  reduceChatSessionProjection(fixture.state, {
+    type: "sendPending",
+    runId: "pending",
+    message: pending,
+  });
+  expect(fixture.state.chatMessages).toHaveLength(1);
+  return { ...fixture, native, pending };
+}
+
+it.each([
+  { direction: "older", recovery: "older", imported: false, replacedError: false },
+  { direction: "newer", recovery: "newer", imported: false, replacedError: false },
+  { direction: "older", recovery: "older", imported: true, replacedError: false },
+  { direction: "newer", recovery: "older", imported: false, replacedError: false },
+  { direction: "newer", recovery: "older", imported: false, replacedError: true },
+] as const)(
+  "restores the evicted source ($direction to $recovery, imported=$imported, replacedError=$replacedError)",
+  async ({ direction, recovery, imported, replacedError }) => {
+    const request =
+      vi.fn<(_method: string, _params: { messageId?: string }) => Promise<ChatHistoryResult>>();
+    const { native, pane, state, pending } = evictedSourcePane(request, imported);
+    request.mockResolvedValue({
+      messages: [native],
+      sessionId: "recovery-session",
+      hasMore: false,
+    });
+    const load = (side: "older" | "newer") =>
+      side === "older" ? pane.loadOlderMessages(false) : pane.loadNewerMessages();
+    await expect(load(direction)).resolves.toBe(false);
+    expect(state.chatHistoryPagination.recoveryMessageId).toBe("source-1");
+    expect(state.chatMessages.at(-1) === pending).toBe(true);
+    expect(pane.stagedHistory.page).toBeNull();
+    const capacityError = state.lastError;
+    if (replacedError) {
+      // A different writer owns even an identical string.
+      state.lastError = capacityError;
+    }
+    reduceChatSessionProjection(state, { type: "sendFailed", runId: "pending" });
+    await expect(load(recovery)).resolves.toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+    for (const [, params] of request.mock.calls) {
+      expect(params).toMatchObject({
+        messageId: "source-1",
+        sessionId: "recovery-session",
+        limit: 1,
+      });
+      expect(params).not.toHaveProperty("cursor");
+    }
+    expect(state.chatMessages).toEqual([native]);
+    expect(state.chatHistoryPagination.recoveryMessageId).toBeUndefined();
+    expect(state.lastError).toBe(replacedError ? capacityError : null);
+  },
+);
+
+it("keeps recovery after a missing inclusive result and reports a blocked Latest tail", async () => {
+  const request = vi.fn(async (_method: string, _params: Request): Promise<ChatHistoryResult> => ({
+    messages: [],
+    sessionId: "recovery-session",
+    hasMore: false,
+  }));
+  const { pane, state, native } = evictedSourcePane(request);
+  await expect(pane.loadOlderMessages()).resolves.toBe(false);
+  expect(state.chatHistoryPagination.recoveryMessageId).toBe("source-1");
+  request.mockResolvedValue({ messages: [native], sessionId: "recovery-session", hasMore: false });
+  restoreChatHistoryTail(state);
+  await vi.waitFor(() => expect(state.lastError).toContain("loaded messages"));
+  expect(state.chatHistoryPagination.recoveryMessageId).toBe("source-1");
+  expect(state.chatMessages).toHaveLength(1);
+  reduceChatSessionProjection(state, { type: "sendFailed", runId: "pending" });
+  restoreChatHistoryTail(state);
+  await vi.waitFor(() => expect(state.chatHistoryPagination.recoveryMessageId).toBeUndefined());
+  expect(state.chatMessages).toEqual([native]);
+  expect(state.lastError).toBeNull();
+  expect(request.mock.calls.at(-1)![1]).not.toHaveProperty("messageId");
+});
 
 it.each(["older", "newer"] as const)(
   "reserves the complete mounted viewport after hydration before a %s admission",

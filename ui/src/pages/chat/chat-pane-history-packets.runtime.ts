@@ -176,7 +176,7 @@ export function admitChatHistoryPages(
 export function admitChatHistoryPagePrefix(
   state: ChatState,
   results: readonly ChatHistoryResult[],
-  direction: "older" | "newer",
+  direction: "older" | "newer" | "around",
 ): { acceptedCount: number; change: "messages" | "coverage" | false } {
   const previousProjection = readChatSessionProjection(state);
   let localEntries = readChatLocalOutputEntries(state);
@@ -375,7 +375,6 @@ export type ChatHistoryPacketOwner = {
   direction?: "older" | "newer";
   page: StagedOlderHistoryPage | null;
   load: Promise<void> | null;
-  capacityNotice?: string;
 };
 
 export type ChatHistoryPacketOperation = {
@@ -425,6 +424,7 @@ export async function loadPreparedChatHistoryPackets(
   let sparse = 0;
   let smallOnly = false;
   let adaptiveStop = false;
+  let admissionDirection: "older" | "newer" | "around" = direction;
   const large = (page: StagedOlderHistoryPage) =>
     !page.result.packet?.boundedPacket &&
     ((page.result.requestBudget?.limit ?? 0) > CHAT_HISTORY_REQUEST_LIMIT ||
@@ -443,9 +443,14 @@ export async function loadPreparedChatHistoryPackets(
         ? readChatHistoryRequestBudget(state, prepareChatHistoryPages(state, [], direction))
         : undefined;
     for (let packet = 0; packet < packetLimit; packet++) {
+      const recoveryMessageId =
+        "messageId" in selector &&
+        selector.messageId === state.chatHistoryPagination.recoveryMessageId
+          ? selector.messageId
+          : undefined;
       const requestedCursor: string = "cursor" in selector ? selector.cursor : "";
       const boundary =
-        "messageId" in selector
+        !recoveryMessageId && "messageId" in selector
           ? nativeHistoryMessageSourceIdentity(
               chatHistoryWindowBoundary(state.chatMessages, state.chatHistoryPagination, direction),
             )
@@ -476,6 +481,18 @@ export async function loadPreparedChatHistoryPackets(
           return false;
         }
         return true;
+      }
+      if (recoveryMessageId) {
+        if (
+          !result.messages?.some(
+            (message) => nativeHistoryMessageSourceId(message) === recoveryMessageId,
+          )
+        ) {
+          throw new Error(t("chat.messages.originalUnavailable"));
+        }
+        // Unlike boundary reopening, this inclusive read must restore its body.
+        // A failed fit keeps the recovery ID and uses the normal capacity outcome.
+        admissionDirection = "around";
       }
       const next = resolveChatHistoryPagination(result, state.chatHistoryPagination.totalMessages);
       if (boundary) {
@@ -522,11 +539,18 @@ export async function loadPreparedChatHistoryPackets(
       };
       let results = [...packets.map((entry) => entry.result), result];
       let prepared: ReturnType<typeof prepareChatHistoryPages> | undefined =
-        prepareChatHistoryPages(state, results, direction);
+        prepareChatHistoryPages(state, results, admissionDirection);
       if (!prepared.fits) {
         // Async continuations can retain loop-local bindings after continue.
         // Release the rejected merged array before any narrower await.
         prepared = undefined;
+        if (recoveryMessageId) {
+          // Inclusive recovery has no reusable cursor. Keep only its scalar
+          // anchor while pin pressure prevents admission, never a staged body.
+          capacityBlocked = true;
+          failure = new Error(t("chat.thread.historyCapacity"));
+          break;
+        }
         if (large(page)) {
           // Reader/pin custody can change during the reply. Refit the accepted
           // prefix; only a strictly smaller numeric envelope crosses the await.
@@ -574,6 +598,9 @@ export async function loadPreparedChatHistoryPackets(
         break;
       }
       packets.push(page);
+      if (recoveryMessageId) {
+        break;
+      }
       const visible = hasVisibleOlderHistoryPage(
         state,
         paneId,
@@ -615,11 +642,11 @@ export async function loadPreparedChatHistoryPackets(
   const { acceptedCount, change: admitted } = admitChatHistoryPagePrefix(
     state,
     packets.map((page) => page.result),
-    direction,
+    admissionDirection,
   );
   while (packets.length > acceptedCount) {
     const rejected = packets.pop()!;
-    overflow = large(rejected) ? null : rejected;
+    overflow = admissionDirection === "around" || large(rejected) ? null : rejected;
     if (!packets.length && !overflow) {
       capacityBlocked = true;
       failure = new Error(t("chat.thread.historyCapacity"));
@@ -634,16 +661,13 @@ export async function loadPreparedChatHistoryPackets(
   owner.direction = direction;
   owner.page = overflow;
   if (admitted) {
-    if (owner.capacityNotice && state.lastError === owner.capacityNotice) {
-      state.lastError = null;
-    }
-    delete owner.capacityNotice;
+    state.clearHistoryCapacityError();
     scheduleChatScroll(state, false);
   }
   if (failure) {
     recordFailure(failure);
     if (capacityBlocked && direction === "newer") {
-      owner.capacityNotice = state.lastError ?? undefined;
+      state.rememberHistoryCapacityError();
     }
   } else if (admitted && readerIntent && !overflow && !adaptiveStop) {
     stageNextHistoryPage(operation);

@@ -7,6 +7,7 @@ export type ChatErrorState = ReturnType<typeof createChatErrorState>;
 
 export function createChatErrorState() {
   let lastError: { message: string | null; detail?: unknown } = { message: null };
+  let historyCapacityError: typeof lastError | undefined;
   let chatError: { message: string | null; detail?: unknown } = { message: null };
   let render: (() => void) | undefined;
   const publish = () => {
@@ -33,6 +34,18 @@ export function createChatErrorState() {
     set lastError(message: string | null) {
       lastError = { message };
       publish();
+    },
+    rememberHistoryCapacityError() {
+      historyCapacityError = lastError;
+    },
+    clearHistoryCapacityError() {
+      // Capacity belongs to the error, not an overflow packet or its direction.
+      // Even an identical later assignment belongs to its new writer.
+      if (lastError === historyCapacityError) {
+        lastError = { message: null };
+        publish();
+      }
+      historyCapacityError = undefined;
     },
     get chatError() {
       return chatError.message;

@@ -11,4 +11,7 @@
 # warm dispatch, and retained cancellation assertions: 7102 + 78 = 7180.
 # Add 101 LF for publication pin count/weight, late stream growth, and intrinsic
 # pin coexistence regressions through real reducer/packet admission: 7180 + 101 = 7281.
-7281
+# Add 151 net LF for final-source eviction, inclusive recovery/search, automatic
+# fill suppression, scoped capacity errors, and snapshot restoration; shared
+# fixture reuse removes duplicate setup: 7281 + 151 = 7432.
+7432

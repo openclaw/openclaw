@@ -62,6 +62,8 @@ export type ChatHistorySegment = {
 type ResidentHistoryCoverage = {
   // Only the admitted indivisible source is exempt; reader custody is separate.
   intrinsicSource?: string;
+  // Inclusive source anchor when pin pressure evicts the last reloadable body.
+  recoveryMessageId?: string;
   newerCursor?: string;
   hasNewer?: true;
   needsNewerBoundary?: true;
@@ -107,6 +109,7 @@ export function trimmedChatHistoryPagination(
     needsBoundary: true,
     ...(pagination.hasNewer ? { hasNewer: true as const, needsNewerBoundary: true as const } : {}),
     ...(pagination.totalMessages !== undefined ? { totalMessages: pagination.totalMessages } : {}),
+    ...(pagination.recoveryMessageId ? { recoveryMessageId: pagination.recoveryMessageId } : {}),
   };
 }
 
@@ -118,6 +121,7 @@ export function sameChatHistoryPagination(
     left.hasMore !== right.hasMore ||
     left.totalMessages !== right.totalMessages ||
     left.intrinsicSource !== right.intrinsicSource ||
+    left.recoveryMessageId !== right.recoveryMessageId ||
     left.hasNewer !== right.hasNewer ||
     left.newerCursor !== right.newerCursor ||
     left.needsNewerBoundary !== right.needsNewerBoundary ||

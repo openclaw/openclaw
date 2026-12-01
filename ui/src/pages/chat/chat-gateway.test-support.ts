@@ -1,9 +1,10 @@
 import { onTestFinished, vi } from "vitest";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
+import { createChatErrorState } from "./chat-error-state.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 
 export function createState(overrides: Partial<ChatState> = {}): ChatState {
-  return {
+  return Object.assign(createChatErrorState(), {
     chatAttachments: [],
     chatHistoryPagination: { hasMore: false },
     chatLoading: false,
@@ -28,7 +29,7 @@ export function createState(overrides: Partial<ChatState> = {}): ChatState {
     chatError: null,
     sessionKey: "main",
     ...overrides,
-  };
+  });
 }
 
 export function createHistoryStateForClient(
@@ -37,7 +38,7 @@ export function createHistoryStateForClient(
 ): ChatHistoryHost {
   const state = createState({ client, ...overrides });
   if (overrides.sessions) {
-    return { ...state, sessions: overrides.sessions };
+    return Object.assign(state, { sessions: overrides.sessions });
   }
   const sessions = createTestSessionCapability({
     snapshot: {
@@ -51,5 +52,5 @@ export function createHistoryStateForClient(
   });
   vi.spyOn(sessions, "listBranches").mockResolvedValue([]);
   onTestFinished(() => sessions.dispose());
-  return { ...state, sessions };
+  return Object.assign(state, { sessions });
 }

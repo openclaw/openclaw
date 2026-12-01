@@ -371,6 +371,7 @@ export function restoreChatHistoryTail(
     scheduleChatScroll(state, true, Boolean(options?.smooth), { source: "manual" });
   };
   if (state.chatHistoryPagination.hasNewer) {
+    const capacityNotice = t("chat.thread.historyCapacity");
     const ownsConnection = captureChatConnectionOwner(state);
     const sessionKey = state.sessionKey;
     const agentId = resolveChatAgentId(state);
@@ -384,7 +385,13 @@ export function restoreChatHistoryTail(
     void reloadChatHistoryWindow(state, intent.isCurrent)
       .then(() => {
         if (isCurrent()) {
-          scroll();
+          if (state.chatHistoryPagination.recoveryMessageId) {
+            state.lastError = capacityNotice;
+            state.rememberHistoryCapacityError();
+          } else {
+            state.clearHistoryCapacityError();
+            scroll();
+          }
         }
       })
       .catch((error: unknown) => {

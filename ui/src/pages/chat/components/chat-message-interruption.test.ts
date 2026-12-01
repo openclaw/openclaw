@@ -1,8 +1,8 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it } from "vitest";
+import { createState } from "../chat-gateway.test-support.ts";
 import { handleChatGatewayEvent } from "../chat-gateway.ts";
-import type { ChatState } from "../chat-state-contract.ts";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
 import { createAssistantMessage, createMessageGroup } from "./chat-message.test-support.ts";
 
@@ -45,29 +45,11 @@ describe("interrupted assistant replies", () => {
     },
     { name: "no payload", message: undefined },
   ])("marks a live stopped reply with $name", ({ message }) => {
-    const state: ChatState = {
-      client: null,
-      connected: true,
-      connectionEpoch: 0,
-      sessionKey: "main",
-      chatLoading: false,
-      chatHistoryPagination: { hasMore: false },
-      chatMessages: [],
-      chatVerboseLevel: null,
-      chatSending: false,
-      chatMessage: "",
-      chatAttachments: [],
-      chatQueue: [],
+    const state = createState({
       chatRunId: "stopped-run",
       chatStream: "Partial reply",
       chatStreamStartedAt: 100,
-      chatStreamSegments: [],
-      chatToolMessages: [],
-      toolStreamById: new Map(),
-      toolStreamOrder: [],
-      lastError: null,
-      hello: null,
-    };
+    });
     renderReply(createAssistantMessage(state.chatStream), true);
     expect(container.querySelector(".chat-bubble [role=status]")).toBeNull();
 

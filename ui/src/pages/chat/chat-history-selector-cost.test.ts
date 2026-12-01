@@ -187,6 +187,36 @@ it("keeps an indivisible lifecycle exception without lending its capacity to ano
   expect(host.chatMessages.at(-1) === pending).toBe(true);
 });
 
+it.each([false, true])(
+  "releases the final native source under pin pressure (local=%s)",
+  (local) => {
+    const { host } = residentHistory(1, "n".repeat(200 * 1024), 1);
+    const output = { role: "system", content: "local result" };
+    if (local) {
+      reduceChatSessionProjection(host, { type: "localOutput", message: output });
+    }
+    const pending = {
+      role: "user",
+      content: "p".repeat(3_000_000),
+      __openclaw: { runId: "pending" },
+    };
+    reduceChatSessionProjection(host, { type: "sendPending", runId: "pending", message: pending });
+    expect(host.chatMessages).toHaveLength(local ? 2 : 1);
+    expect(host.chatMessages.at(-1) === pending).toBe(true);
+    expect(host.chatHistoryPagination).toMatchObject({
+      recoveryMessageId: "source-1",
+      hasMore: true,
+      hasNewer: true,
+      segments: [{ sources: [], hasOlder: true, hasNewer: true }],
+    });
+    expect(
+      1 + host.chatMessages.reduce<number>((sum, message) => sum + messageWeight(message), 0),
+    ).toBeLessThanOrEqual(CHAT_RESIDENT_WEIGHT_TARGET);
+    reduceChatSessionProjection(host, { type: "sessionReset" });
+    expect(host.chatHistoryPagination.recoveryMessageId).toBeUndefined();
+  },
+);
+
 it.each(["older", "newer"] as const)(
   "bounds selector work while trimming an 800-source %s merge with 20 lifecycle pins",
   (direction) => {

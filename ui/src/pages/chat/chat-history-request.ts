@@ -310,6 +310,10 @@ export function chatHistoryPageSelector(
   if (!hasMore) {
     return null;
   }
+  if (pagination.recoveryMessageId) {
+    const sessionId = state.currentSessionId?.trim();
+    return sessionId ? { messageId: pagination.recoveryMessageId, sessionId, limit: 1 } : null;
+  }
   const needsBoundary =
     direction === "older"
       ? pagination.hasMore && pagination.needsBoundary

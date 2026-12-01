@@ -33,6 +33,7 @@ import { readLiveTerminalRunId } from "./terminal-message-identity.ts";
 
 const residentCoverageSchema = {
   intrinsicSource: json.optionalText,
+  recoveryMessageId: json.optionalText,
   newerCursor: json.optionalText,
   hasNewer: json.optionalTrue,
   needsNewerBoundary: json.optionalTrue,

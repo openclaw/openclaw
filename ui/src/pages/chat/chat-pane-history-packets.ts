@@ -56,10 +56,14 @@ export abstract class ChatPaneHistoryPackets extends ChatPaneSnapshotHydration {
       return false;
     }
     const sessionId = state.currentSessionId?.trim() ?? "";
-    const edge = () =>
-      direction === "older"
-        ? state.chatHistoryPagination.hasMore && state.chatHistoryPagination.olderCursor
-        : state.chatHistoryPagination.newerCursor;
+    const edge = () => {
+      const pagination = state.chatHistoryPagination;
+      return pagination.recoveryMessageId
+        ? `recovery:${pagination.recoveryMessageId}`
+        : direction === "older"
+          ? pagination.hasMore && pagination.olderCursor
+          : pagination.newerCursor;
+    };
     const operation: ChatHistoryPacketOperation = {
       state,
       paneId: this.paneId,

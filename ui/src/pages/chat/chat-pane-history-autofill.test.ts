@@ -3,11 +3,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { admitChatHistoryPages } from "./chat-pane-history-packets.runtime.ts";
 import {
   createNativeShowEarlierPane,
   nativeHistoryMessage,
   nativeHistorySeq,
 } from "./chat-pane-history.test-support.ts";
+import { reduceChatSessionProjection } from "./history-merge.ts";
 
 const page = (seq: number, nextOffset: number, hasMore = true): ChatHistoryResult => ({
   messages: [nativeHistoryMessage(seq)],
@@ -64,6 +66,28 @@ it("fills one page until reopened, without filling the prefetch margin", async (
   setHeight(400);
   await evaluate();
   expect(request.mock.calls.map(([, params]) => params.cursor)).toEqual(["older-2", "older-3"]);
+});
+
+it("does not automatically refill a pin-blocked empty recovery window", async () => {
+  const { state, request, evaluate, setHeight } = setup();
+  const original = nativeHistoryMessage(1);
+  const native = {
+    ...original,
+    content: "n".repeat(200 * 1024),
+    __openclaw: { ...original["__openclaw"], id: "source-1" },
+  };
+  state.currentSessionId = "recovery-session";
+  admitChatHistoryPages(state, [{ messages: [native], hasMore: false }], "around");
+  reduceChatSessionProjection(state, {
+    type: "sendPending",
+    runId: "pending",
+    message: { role: "user", content: "p".repeat(3_000_000) },
+  });
+  expect(state.chatHistoryPagination.recoveryMessageId).toBeTruthy();
+  setHeight(400);
+  await evaluate();
+  await evaluate();
+  expect(request).not.toHaveBeenCalled();
 });
 
 it.each(["isPositionSettled", "visuallyPresented", "presented", "visibilityState"] as const)(

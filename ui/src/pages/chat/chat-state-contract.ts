@@ -12,6 +12,7 @@ import type {
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
 import type { SessionCapability, SessionMessageSubscription } from "../../lib/sessions/index.ts";
+import type { ChatErrorState } from "./chat-error-state.ts";
 import type {
   ChatHistoryCursor,
   ChatHistoryPagination,
@@ -48,6 +49,8 @@ export type SessionApprovalReplayState = {
 };
 
 export type ChatState = StreamCausalBoundaryState & {
+  rememberHistoryCapacityError: ChatErrorState["rememberHistoryCapacityError"];
+  clearHistoryCapacityError: ChatErrorState["clearHistoryCapacityError"];
   inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandDisclosurePolicy;
   uploadConfig?: ApplicationConfigCapability;
   client: GatewayBrowserClient | null;
