@@ -1,10 +1,6 @@
 import process from "node:process";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
-import {
-  hasProviderTransportDispatcherPool,
-  stopActiveManagedProviderLocalServices,
-} from "../agents/provider-runtime-lifecycle.js";
-import { finalizeActiveDebugProxyCaptures } from "../proxy-capture/runtime-cleanup.js";
+import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 
 // Match Gateway's harness/MCP shutdown grace; local-provider TERM/KILL already
@@ -92,6 +88,12 @@ export async function runCliDisposer(
   });
 }
 
+// Bind the executable's cleanup edges before dispatch; a package swap can remove them.
+export const prepareCliResourceCleanup = createLazyRuntimeNamedExport(
+  () => import("./runtime-cleanup-resources.js"),
+  "finalizeCliResources",
+);
+
 export async function closeCliResources(cleanup?: CliHarnessCleanup): Promise<void> {
   const runCleanup = cleanup?.pluginResources?.runCleanup;
   if (cleanup) {
@@ -103,90 +105,6 @@ export async function closeCliResources(cleanup?: CliHarnessCleanup): Promise<vo
       await runCliDisposer("managed-proxy", cleanup.releaseManagedProxy, runCleanup);
     }
   }
-  const finalizers: Record<string, () => Promise<void>> = {
-    "agent-harnesses": async () => {
-      const { listRegisteredAgentHarnesses, disposeRegisteredAgentHarnesses } =
-        await import("../agents/harness/registry.js");
-      const registered = listRegisteredAgentHarnesses();
-      if (!cleanup) {
-        if (registered.length > 0) {
-          await disposeRegisteredAgentHarnesses();
-        }
-        return;
-      }
-      const { markPluginRegistryRetired } = await import("../plugins/registry-lifecycle.js");
-      try {
-        await Promise.all(
-          [...cleanup.harnesses].map(([harness, dispose]) =>
-            runCliDisposer(`agent-harness/${harness.id}`, dispose, runCleanup),
-          ),
-        );
-      } finally {
-        // Loader caches outlive operation metadata. Retire only registries used by
-        // this terminal process command so their disposed harnesses cannot be reused.
-        for (const registry of cleanup.registries) {
-          markPluginRegistryRetired(registry);
-        }
-        cleanup.harnesses.clear();
-        cleanup.registries.clear();
-      }
-    },
-    "ai-session-resources": async () => {
-      // Cleanup must not initialize an otherwise unused provider runtime.
-      const { cleanupSessionResources } = await import("@openclaw/ai/internal/session-resources");
-      cleanupSessionResources();
-    },
-    "skills-watchers": async () => {
-      if (cleanup) {
-        // Only the executable owner retires process-wide skill observation.
-        await cleanup.closeSkillsWatchers();
-      }
-    },
-    "provider-local-services": stopActiveManagedProviderLocalServices,
-    "provider-transport-dispatchers": async () => {
-      if (hasProviderTransportDispatcherPool()) {
-        const { closeProviderTransportDispatcherPool } =
-          await import("../agents/provider-transport-dispatcher-pool.js");
-        await closeProviderTransportDispatcherPool();
-      }
-    },
-    "mcp-loopback": async () => {
-      const { getActiveMcpLoopbackRuntime } =
-        await import("../gateway/mcp-http.loopback-runtime.js");
-      if (getActiveMcpLoopbackRuntime()) {
-        const { closeMcpLoopbackServer } = await import("../gateway/mcp-http.js");
-        await closeMcpLoopbackServer();
-      }
-    },
-    memory: async () => {
-      const { hasMemoryRuntime } = await import("../plugins/memory-state.js");
-      if (hasMemoryRuntime()) {
-        const { closeActiveMemorySearchManagersCore } =
-          await import("../plugins/memory-runtime.js");
-        await closeActiveMemorySearchManagersCore();
-      }
-    },
-    "proxy-capture": finalizeActiveDebugProxyCaptures,
-    "agent-databases": async () => {
-      const { hasOpenClawAgentDatabaseAsyncResources } =
-        await import("../state/openclaw-agent-db-resources.js");
-      if (!hasOpenClawAgentDatabaseAsyncResources()) {
-        return;
-      }
-      const { closeOpenClawAgentDatabasesAsync } =
-        await import("../state/openclaw-agent-db-lifecycle.js");
-      await closeOpenClawAgentDatabasesAsync();
-    },
-    "sqlite-snapshots": async () => {
-      // CLI-owned snapshot workers are asynchronous owners. Signal cleanup is too
-      // late for a successful one-shot command, and the synchronous process exit
-      // hook cannot retire a retained native owner safely.
-      const { cleanupSnapshotOperations } =
-        await import("../infra/sqlite-readonly-location-cleanup.js");
-      await cleanupSnapshotOperations();
-    },
-  };
-  for (const [name, finalize] of Object.entries(finalizers)) {
-    await runCliDisposer(name, finalize, runCleanup);
-  }
+  const finalize = await prepareCliResourceCleanup();
+  await finalize(cleanup);
 }

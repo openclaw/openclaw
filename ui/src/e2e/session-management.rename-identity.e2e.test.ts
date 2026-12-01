@@ -65,7 +65,7 @@ suite.define(() => {
           const dialog = page.getByRole("dialog", { name: "Rename session", exact: true });
           await expect
             .poll(() => dialog.locator(".callout[role=alert]").textContent())
-            .toContain("changed before patch. Retry.");
+            .toContain("The session changed. Try again.");
           expect(await input.inputValue()).toBe("Stale rename");
           await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
         }
@@ -75,9 +75,11 @@ suite.define(() => {
           await input.press("Escape");
         }
         await input.waitFor({ state: "detached" });
-        await expect
-          .poll(() => page.getByText(/changed before patch\. Retry\./).count())
-          .toBeGreaterThan(0);
+        await page
+          .getByRole("alert")
+          .filter({ hasText: "The session changed. Try again." })
+          .first()
+          .waitFor({ state: "visible" });
         expect(params).toMatchObject({
           key: original.key,
           expectedSessionId: original.sessionId,

@@ -76,9 +76,10 @@ describe("submit admission and ownership", () => {
 
 describe("createEditorSubmitHandler", () => {
   it.each([
-    { name: "no newer draft", newerDraft: "" },
-    { name: "a collapsed paste", newerDraft: "x".repeat(1001) },
-  ])("restores rejected slash chat alongside $name", async ({ newerDraft }) => {
+    { draft: "/tmp/window97-note.txt", newerDraft: "" },
+    { draft: "/tmp/window97-note.txt", newerDraft: "x".repeat(1001) },
+    { draft: "/btw What did that mean?", newerDraft: "" },
+  ])("restores rejected slash chat: $draft (case %#)", async ({ draft, newerDraft }) => {
     const handlers = createTuiCommandHandlersHarness({ isConnected: false });
     const { editor, submit, onSubmitError } = createRealEditorSubmitHarness(undefined, {
       handleCommand: handlers.handleCommand,
@@ -86,7 +87,6 @@ describe("createEditorSubmitHandler", () => {
     });
     const submitBurst = bufferSubmit(submit);
     editor.onSubmit = submitBurst;
-    const draft = "/tmp/window97-note.txt";
     editor.setText(draft);
     editor.handleInput("\r");
     if (newerDraft) {
@@ -106,50 +106,79 @@ describe("createEditorSubmitHandler", () => {
     expect(editor.getExpandedText()).toBe("");
   });
 
-  it.each([
-    ["!cmd", "shell", "!cmd", false],
-    ["!cmd\n", "chat", "", false],
-    ["  !cmd", "chat", "", true],
-  ] as const)("preserves bang routing and recall for %j", (input, route, recall, blocked) => {
-    const admitMessage = vi.fn<
-      NonNullable<Parameters<typeof createEditorSubmitHandler>[0]["admitMessage"]>
-    >(() => ({ status: "allowed" }));
-    if (blocked) {
-      admitMessage.mockReturnValueOnce({ status: "blocked", reason: "pending" });
-    }
-    const { editor, sendMessage, handleCommand, handleBangLine } =
-      createRealEditorSubmitHarness(admitMessage);
-    if (input.includes("\n")) {
-      editor.handleInput(`\u001b[200~${input}\u001b[201~`);
-    } else {
-      editor.setText(input);
-    }
-    editor.handleInput("\r");
-    if (blocked) {
-      expect(editor.getText()).toBe(input);
-      expectUnused(sendMessage, handleCommand, handleBangLine);
+  const bangCases = (
+    [
+      ["bare", ""],
+      ["spaces", "  "],
+      ["nbsp", "\u00a0"],
+      ["newline", "\n"],
+    ] as const
+  ).flatMap(([prefixName, prefix]) =>
+    ["", "\n"].flatMap((suffix) =>
+      ["!cmd", "!", "!cmd\nnotes"].flatMap((body) =>
+        [false, true].map((blocked) => {
+          const wrappedCommand = body === "!cmd" && (prefix !== "" || suffix !== "");
+          return {
+            label: `${prefixName}/${suffix ? "newline" : "bare"}/${JSON.stringify(body)}/${blocked}`,
+            input: prefix + body + suffix,
+            body,
+            shell: body === "!cmd" && !wrappedCommand,
+            recall: wrappedCommand ? "" : body,
+            blocked,
+          };
+        }),
+      ),
+    ),
+  );
+
+  it.each(bangCases)(
+    "preserves bang routing through retry and recall: $label",
+    ({ input, body, shell, recall, blocked }) => {
+      const admitMessage = vi.fn<
+        NonNullable<Parameters<typeof createEditorSubmitHandler>[0]["admitMessage"]>
+      >(() => ({ status: "allowed" }));
+      if (blocked) {
+        admitMessage.mockReturnValueOnce({ status: "blocked", reason: "pending" });
+      }
+      const { editor, sendMessage, handleCommand, handleBangLine, onSubmitError } =
+        createRealEditorSubmitHarness(admitMessage);
+      if (input.includes("\n")) {
+        editor.handleInput(`\u001b[200~${input}\u001b[201~`);
+      } else {
+        editor.setText(input);
+      }
       editor.handleInput("\r");
-    }
-    const [used, unused] =
-      route === "shell" ? [handleBangLine, sendMessage] : [sendMessage, handleBangLine];
-    expect(used).toHaveBeenCalledExactlyOnceWith(input.trim());
-    expectUnused(handleCommand, unused);
-    expect(editor.getText()).toBe("");
-    editor.handleInput("\u001b[A");
-    expect(editor.getText()).toBe(recall);
-    if (input.includes("\n")) {
+      if (blocked && !shell) {
+        const retained = recall ? body : input;
+        expect(editor.getText()).toBe(retained);
+        expectUnused(sendMessage, handleCommand, handleBangLine);
+        editor.setText("");
+        editor.handleInput("\u001b[A");
+        expect(editor.getText()).toBe("");
+        editor.setText(retained);
+        editor.handleInput("\r");
+      }
+      const [used, unused] = shell ? [handleBangLine, sendMessage] : [sendMessage, handleBangLine];
+      expect(used).toHaveBeenCalledExactlyOnceWith(body);
+      expectUnused(handleCommand, unused, onSubmitError);
+      expect(editor.getText()).toBe("");
+      editor.handleInput("\u001b[A");
+      expect(editor.getText()).toBe(recall);
       editor.handleInput("\r");
-      expect(used).toHaveBeenCalledExactlyOnceWith(input.trim());
-      expectUnused(handleCommand, unused);
-    }
-  });
+      expect(used.mock.calls).toEqual(recall ? [[body], [body]] : [[body]]);
+      expectUnused(handleCommand, unused, onSubmitError);
+    },
+  );
 
   it("continues to route slash commands while chat is busy", () => {
     const { editor, handleCommand, sendMessage, onBlockedMessageSubmit, onSubmit } =
       createSubmitHarness({ admitMessage: () => ({ status: "blocked", reason: "pending" }) });
     onSubmit("/abort");
     expect(editor.setText).toHaveBeenCalledWith("");
-    expect(handleCommand).toHaveBeenCalledWith("/abort", expect.any(Function));
+    expect(handleCommand).toHaveBeenCalledWith(
+      "/abort",
+      expect.objectContaining({ restoreDraft: expect.any(Function) }),
+    );
     expectUnused(sendMessage, onBlockedMessageSubmit);
   });
 

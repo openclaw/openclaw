@@ -44,16 +44,16 @@ Approval notifications use generic lock-screen text. Command, working-directory,
 
 After subscribing, **Settings → Notifications** exposes two preference layers:
 
-- **Account defaults** follow a durable authenticated user profile across devices. They control approval requests and updates, agent completion, agent questions, and human mentions. They also control scheduled-task failures, background-task failures, lock-screen detail, quiet hours, timezone, and an optional agent allowlist.
+- **Account defaults** follow a durable authenticated user profile across devices. They control approval requests and updates, agent completion, agent questions, and human mentions. They also control scheduled-task failures, background-task failures, OpenClaw ID account security, lock-screen detail, quiet hours, timezone, and an optional agent allowlist.
 - **This browser or app** can mute one browser profile or installed Home Screen app. It can also add a source label or override individual categories. The account defaults stay unchanged. Native OpenClaw app notifications are configured separately.
 
-Use **Agents** to choose from the Gateway’s available agents by name. Search the list when needed, then save the selection. **All agents** includes agents added later; choosing every currently listed agent under **Specific agents** does not. Removing the last specific agent does not save an empty selection: choose another agent or explicitly switch to **All agents**. On a device, **Use account default** follows later account changes rather than copying today’s list. Saved agents that are not in the current list remain selected until you deliberately remove them. Cancel closes the picker without changing your preferences.
+Use **Agents** to choose from the Gateway’s available agents by name. Search the list when needed, then save the selection. The picker closes immediately. While **Saving…** is shown, the agent names are a preview. If the save cannot be confirmed, the row returns to the last confirmed scope. Reopen the picker to review your choices and retry. **All agents** includes agents added later; choosing every currently listed agent under **Specific agents** does not. Removing the last specific agent does not save an empty selection: choose another agent or explicitly switch to **All agents**. On a device, **Use account default** follows later account changes rather than copying today’s list. Saved agents that are not in the current list remain selected until you deliberately remove them. Cancel closes the picker without changing your preferences.
 
 Single-user Gateways use their durable owner profile for account defaults, so those preferences follow the owner across devices. Connections without a profile keep the controls but store preferences only with the current browser subscription. Preferences never grant access: every delivery still rechecks the paired device, current role and scopes, authenticated profile, and session visibility. Multi-user events without an authoritative session owner are suppressed instead of being broadcast to every operator.
 
 Browsers managed through OpenClaw ID use their current membership role for notifications, even when their linked local profile has a different role. Removing the device or turning off OpenClaw ID stops its notifications. Signing in locally again in that same browser does not remove its ID device binding; a separate locally paired browser keeps its local role. If the Gateway cannot establish the ID binding during registration, reconnect before enabling notifications again.
 
-By default, approval request and resolution notifications are enabled, and every other attention category is opt-in. Quiet hours suppress matching sends rather than queueing stale alerts for later delivery.
+By default, approval request and resolution notifications and [OpenClaw ID account security](#openclaw-id-owner-alerts) alerts are enabled, and every other attention category is opt-in. Quiet hours suppress matching sends rather than queueing stale alerts for later delivery.
 
 Selecting an attention notification opens its question, conversation, or automation run on the Gateway that produced it. **Agent finished** waits for completion. A parent waiting for child agents does not count as finished. The device currently showing that conversation does not receive its **Agent finished** push; other subscribed devices still do. Hiding the conversation or opening another one restores normal notification delivery for that device. Automation failures use **Scheduled task failures**, without also generating a **Background task failures** alert for the same run.
 
@@ -96,6 +96,59 @@ A single installed PWA can also switch among remote Gateways. Every Gateway behi
 The browser Push API permits only one application-server key per service-worker registration. If a PWA subscription belongs to a different VAPID key, OpenClaw removes the unusable row from the current Gateway. OpenClaw also shows **Unavailable** and **Not subscribed**, with an error explaining the mismatch. To switch that PWA scope to the current Gateway, select **Unsubscribe**, then **Enable notifications** and **Test all browsers**. Unsubscribing deactivates the shared browser subscription for every Gateway registered through that scope. After re-enabling, reconnect to each Gateway once.
 
 Sharing a private VAPID key and browser endpoint makes those Gateways one push-signing trust domain. Use that layout only for Gateways you trust equally. Configure VAPID values through each Gateway process's secure environment or secret manager. Do not place private keys in URLs or command arguments.
+
+## Receive notifications in chat apps
+
+The same attention notifications can also arrive as direct messages in the chat apps linked to your profile, such as Slack, Telegram, Discord, Microsoft Teams, Google Chat, or Matrix. This needs a signed-in profile with at least one [linked channel account](/concepts/user-model#channel-identity-links). It does not need browser notification permission.
+
+Open **Settings → Notifications → Chat apps**. Each linked account is listed with its own switch:
+
+- Every account is **off** until you turn it on, including approval requests. A link establishes who you are; it is not consent to receive messages there.
+- Categories use your **Account defaults** unless the account overrides them. Quiet hours and the agent filter always come from the account defaults.
+- **Message detail** defaults to **Private** for chat apps, whatever the browser default is. Private messages say only what happened, such as "An agent has a question for you."
+- When the Gateway has a `gateway.publicOrigin`, each message ends with a link to the conversation, question, approval, or automation in the Control UI.
+
+Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, and Matrix or Google Chat need an existing direct message. Those sends fail and are logged once; OpenClaw does not retry them.
+
+Before every message, the Gateway rechecks that the link still exists, that your profile still exists, and that your current named operator role grants the notification's scopes and your current access to the session. Chat app delivery starts from a person, not a paired device, so it uses the profile's role only. Without named operator roles (`gateway.roles`), only alerts that need no access, such as the OpenClaw ID owner alert, are sent.
+
+Some notifications are skipped because you already see them:
+
+- The chat account the conversation is happening in. A mention inside a Slack thread does not also arrive as a Slack DM on that workspace account.
+- Any session you are currently viewing in the Control UI.
+- Approvals that [approval forwarding](/tools/exec-approvals-advanced) already sends to that direct message, or that a channel account's native approval handler delivers.
+
+An approval alert reaches the person who requested it, or anyone whose role includes `operator.admin`. A request restricted to specific reviewer devices reaches administrators only. An account whose native approval handler is running is skipped for every approval, even ones that handler filters out.
+
+Approval messages announce the request only. When it is resolved or expires, OpenClaw sends nothing more; the link opens the approval page, which shows the current state.
+
+OpenClaw ID owner alerts reach the person linked to the claw's OpenClaw ID owner account. See [OpenClaw ID owner alerts](#openclaw-id-owner-alerts).
+
+If you are an administrator, have no linked chat accounts, and a configured channel has concrete direct-message allowlist entries, the section offers to link the first entry to you, for example **Link 123456789 on Telegram to you?** Nothing is linked until you select **Link**. **Dismiss** hides the offer for your profile.
+
+Settings are saved to your profile in the `notifications.channels.v1` preference, one entry per linked account.
+
+## OpenClaw ID owner alerts
+
+When [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access) is on, the owner Inbox rows it adds are also sent as notifications, once each, when the row first appears:
+
+| Inbox row                                                                                     | Category               | Opens                                        |
+| --------------------------------------------------------------------------------------------- | ---------------------- | -------------------------------------------- |
+| A member's browser asks to sign in                                                            | **Approval requested** | The browser approval dialog                  |
+| A member or node asks to join                                                                 | **Approval requested** | **Access → People**                          |
+| A member used a recovery kit to add a browser                                                 | **Account security**   | That member in **Access → People**           |
+| Remote access is off because a key file is missing or doesn't match, or newer keys are in use | **Account security**   | **Move to new keys**, on the claw's computer |
+
+**Account security** is on by default, like **Approval requested**, because these alerts report access changes that need the owner. Turn it off under **Account defaults**, for one browser, or for one chat app account. These alerts are about the claw, not an agent, so an agent filter does not hold them back; quiet hours still do.
+
+They reach the claw's owners, the same people the owner Inbox shows these rows to:
+
+- Web Push goes to browsers that are OpenClaw ID owner devices of this claw right now. Members' browsers get none, even with an administrator role. A browser paired directly with this Gateway gets none either: the Inbox shows these rows to it only while it is connected from the claw's own computer, which a notification can't check, so it relies on the Inbox.
+- Chat apps go to the person linked to the claw's OpenClaw ID owner account (**Settings → Profile → Identity**). Without that link, no chat app alert is sent.
+
+**Private** detail says only "OpenClaw ID needs your approval." or "OpenClaw ID needs your attention." **Names only** and **Detailed** name the requester and browser, for example "Josh (`josh@example.com`) is asking to sign in from Safari on iOS." Approving or denying still happens on an owner device in the Control UI; a notification has no approve button.
+
+A row already in the Inbox when the Gateway starts is not sent again, so a restart does not repeat alerts. A request that is decided, cancelled or expired before its message goes out is not sent. Key alerts are found when remote access starts, so each Gateway start that still refuses its keys sends one again. The in-app toasts and join-request prompt in an open Control UI stay as they are; an alert is sent even while you are viewing the Control UI.
 
 ## Enable notifications in the macOS app
 
