@@ -251,6 +251,7 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
     }
     if (value === "open-resources") {
       event.preventDefault();
+      resources()?.reopen();
       changeView("resources");
       return;
     }

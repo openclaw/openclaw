@@ -18,7 +18,15 @@ export function PickerPhoneSheetChrome(props: {
     let release: (() => void) | undefined;
     void import("../lib/motion/sheet-dismiss.ts").then(({ bindSheetDismissGesture }) => {
       if (mounted) {
-        release = bindSheetDismissGesture({ surface, handle: grabber, dismiss: props.dismiss });
+        release = bindSheetDismissGesture({
+          surface,
+          handle: grabber,
+          dismiss: () => {
+            if (mounted) {
+              props.dismiss();
+            }
+          },
+        });
       }
     });
     return () => {

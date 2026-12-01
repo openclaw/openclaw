@@ -46,8 +46,10 @@ export function createComposerResourceMenu(
       ? previous
       : (servers()[0]?.serverName ?? ""),
   );
+  const canChooseApp = createMemo(() => servers().length > 1);
   const [choosingApp, setChoosingApp] = createSignal(() => {
     open();
+    canChooseApp();
     return false;
   });
   const [query, setQuery] = createSignal("");
@@ -174,7 +176,7 @@ export function createComposerResourceMenu(
   }
   const items = createMemo((): MenuEntry[] => {
     const source = servers().find((server) => server.serverName === serverName());
-    if (choosingApp() && servers().length > 1) {
+    if (choosingApp()) {
       return [
         sheetChrome,
         renderBackRow(t("mcpApp.chooseApp")),
@@ -293,5 +295,14 @@ export function createComposerResourceMenu(
       }
     }
   }
-  return { items, select };
+  return {
+    items,
+    select,
+    reopen() {
+      // Reuse an in-flight search. A new visit can discover changes to a finished result.
+      if (current()) {
+        setRevision(++edit);
+      }
+    },
+  };
 }

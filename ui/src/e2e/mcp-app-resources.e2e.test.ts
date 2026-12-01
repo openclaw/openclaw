@@ -73,6 +73,10 @@ suite.define(() => {
       expect(await page.getByRole("searchbox", { name: "Search" }).count()).toBe(0);
       await composer.getByRole("button", { name: "Remove Dispatch reference.txt" }).click();
       await chip.waitFor({ state: "detached" });
+      // A completed search can go stale on the same app between visits.
+      await gateway.setMethodResponse("mcp.app.mention", { resources: [] });
+      await openResources(page);
+      await picker.getByText("No resources match your search.").waitFor();
     });
   });
 
@@ -123,6 +127,8 @@ suite.define(() => {
         await picker.getByRole("menuitem", { name: "Retry" }).click();
         await picker.getByRole("menuitem", { name: "Dispatch reference" }).waitFor();
         await gateway.setMethodResponse("mcp.app.mention", { resources: [] });
+        await picker.getByRole("menuitem", { name: "Manuals" }).tap();
+        await page.getByRole("menuitem", { name: longName }).waitFor();
         await gateway.setMethodResponse("mcp.app.discover", {
           servers: [server("parts", "Parts")],
         });
@@ -134,6 +140,8 @@ suite.define(() => {
           serverName: "parts",
           query: "dispatch reference",
         });
+        await picker.getByRole("menuitem", { name: "Add from an app", exact: true }).tap();
+        await page.getByRole("menuitem", { name: "Skills", exact: true }).waitFor();
       },
     );
   });
