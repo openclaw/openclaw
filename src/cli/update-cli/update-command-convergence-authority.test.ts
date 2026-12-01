@@ -6,7 +6,7 @@ import * as updateCheck from "../../infra/update-check.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import { readGitRuntimeArtifactIdentity } from "../../infra/update-git-runtime.js";
 import { createUpdateRun } from "../../infra/update-run-ledger.js";
-import type { UpdateRunRecord } from "../../infra/update-run-record.js";
+import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
 import { upsertStep } from "../../infra/update-run-step-upsert.js";
 import {
   updateRunStepsFromResultStep,
@@ -154,7 +154,7 @@ describe("candidate convergence Doctor dispatch authority", () => {
       candidateResult({ status: "warning", warnings }),
     );
     const { resultWithPostUpdate } = await converge({ candidateRuntime: true });
-    const record = { steps: [] } as unknown as UpdateRunRecord;
+    const record = createUpdateRunRecordFixture("advisories", { status: "running" });
     for (const step of resultWithPostUpdate.steps.flatMap(updateRunStepsFromResultStep)) {
       upsertStep(record, step);
     }
