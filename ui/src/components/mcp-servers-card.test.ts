@@ -393,7 +393,9 @@ it.each(["target replacement", "agent selection", "disconnect", "capability drop
         nextRequested.resolve();
         return lateNext.promise;
       })
-      .mockResolvedValue({ status: "cancelled" });
+      .mockImplementation(async (method) =>
+        method === "mcp.authStatus" ? { servers: [] } : { status: "cancelled" },
+      );
     const replacement = new GatewayBrowserClient({ url: "ws://gateway-b.example.test" });
     const replacementRequest = vi.spyOn(replacement, "request").mockResolvedValue({ servers: [] });
     openRow(card, "docs");
