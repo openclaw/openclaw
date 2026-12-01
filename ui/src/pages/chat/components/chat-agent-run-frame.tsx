@@ -235,7 +235,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     runId: frame.runId,
   };
   const frameReplyLine =
-    fragment && !fragment.first
+    frame.activityOnly || (fragment && !fragment.first)
       ? NO_REPLY_LINE
       : resolveGroupReplyLine(
           {
@@ -502,6 +502,7 @@ function RunFrame(props: FrameProps) {
         frameContent,
         frameReplyLine: state().frameReplyLine,
         frameActionOwner: state().actionOwner,
+        frameActivityOnly: props.frame.activityOnly,
         frameHeader: props.frame.fragment?.first,
         frameFooter: props.frame.fragment?.last,
       }}

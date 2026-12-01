@@ -59,6 +59,7 @@ export type RenderMessageGroupOptions = Omit<
 
 export type NativeMessageGroupOptions = Omit<RenderMessageGroupOptions, "frameContent"> & {
   frameContent?: JSX.Element[];
+  frameActivityOnly?: true;
   frameHeader?: boolean;
   frameFooter?: boolean;
 };

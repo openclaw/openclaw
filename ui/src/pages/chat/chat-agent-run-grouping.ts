@@ -1,5 +1,6 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup, SystemEventGroup } from "../../lib/chat/chat-types.ts";
 import {
@@ -40,6 +41,8 @@ export type AgentRunFrameRenderItem = {
     | { kind: "interrupted" }
     | { kind: "failed" };
   parts: AgentRunFramePart[];
+  /** Recorded work without a conversational message of its own. */
+  activityOnly?: true;
   /** Completed runs share one identity/footer across independently virtualized rows. */
   fragment?: {
     source: AgentRunFrameRenderItem;
@@ -102,6 +105,22 @@ function itemIsActive(item: AgentRunFramePart): boolean {
     );
   }
   return chatItemGroups(item).some((group) => group.isStreaming);
+}
+
+function isActivityPart(part: AgentRunFramePart): boolean {
+  if (part.kind === "activity-run") {
+    return true;
+  }
+  if (part.kind === "stream-run") {
+    return part.parts.every((item) => item.kind === "reading-indicator");
+  }
+  return chatItemGroups(part).every(
+    (group) =>
+      group.role === "tool" ||
+      (group.role === "assistant" &&
+        group.messages.length > 0 &&
+        group.messages.every(({ message }) => messageSubagentCompletions(message).length > 0)),
+  );
 }
 
 function groupBoundaryId(group: MessageGroup): string | undefined {
@@ -263,6 +282,7 @@ export function coalesceAgentRunFrames(
       : semanticKey;
     emittedFrameKeys.add(semanticKey);
     const detachedGroups = detached.filter((group) => group.runId === runId);
+    const activityOnly = !failed && !interrupted && parts.every(isActivityPart);
     result.push({
       kind: "agent-run-frame",
       key,
@@ -276,6 +296,7 @@ export function coalesceAgentRunFrames(
             ? { kind: "interrupted" }
             : { kind: "completed", actionOwner },
       parts,
+      ...(activityOnly ? { activityOnly: true } : {}),
       ...(detachedGroups.length > 0 ? { detachedGroups } : {}),
     });
     parts = [];

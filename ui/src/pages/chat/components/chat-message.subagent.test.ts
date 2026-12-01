@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { subagentCompletionMessage } from "../../../../../src/shared/subagent-completion.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
+import { makeMessage } from "../chat-thread.test-support.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { createChatThreadHarness } from "./chat-message-native.test-support.tsx";
 import {
@@ -11,6 +13,62 @@ import {
 
 beforeEach(installTranscriptDomMocks);
 afterEach(resetTranscriptTestDom);
+
+it("keeps a late subagent receipt in the activity log until an actual reply arrives", async () => {
+  const question = makeMessage("question", 1, {
+    role: "user",
+    runId: "initial",
+    content: "Check the workspace.",
+  });
+  const answer = makeMessage("answer", 2, {
+    runId: "initial",
+    content: "I will follow up when the check finishes.",
+    stopReason: "stop",
+  });
+  const receipt = subagentCompletionMessage(makeMessage("receipt", 3, { runId: "follow-up" }), [
+    { runId: "child", sessionKey: "agent:main:subagent:check", label: "Workspace check" },
+  ]);
+  const props = threadProps("late-receipt", "agent:main:dashboard:late-receipt", [
+    question,
+    answer,
+    receipt,
+  ]);
+  props.selectedSession = { key: props.sessionKey, kind: "group", updatedAt: 1_000 };
+  props.showToolCalls = true;
+  const transcript = createTestTranscript(props.paneId);
+  const container = document.body.appendChild(document.createElement("div"));
+  const view = createChatThreadHarness(container, transcript);
+  onTestFinished(() => {
+    view.unmount();
+    transcript.dispose();
+  });
+  const render = async () => {
+    view.render(props);
+    transcript.update();
+    await flushDeferredRowPrune();
+  };
+  const receiptGroup = () =>
+    container.querySelector(".chat-tool-msg-collapse--completion")?.closest(".chat-group");
+  transcript.start();
+  await render();
+  const activity = receiptGroup();
+  expect(activity?.textContent).toContain("Workspace check finished");
+  expect(activity?.querySelector(":scope > .chat-avatar, :scope > .chat-group-footer")).toBeNull();
+
+  props.messages = [
+    ...props.messages,
+    makeMessage("follow-up", 4, {
+      runId: "follow-up",
+      content: "The workspace check is complete.",
+      stopReason: "stop",
+    }),
+  ];
+  await render();
+  const reply = receiptGroup();
+  expect(reply?.textContent).toContain("The workspace check is complete.");
+  expect(reply?.querySelector(":scope > .chat-avatar")).not.toBeNull();
+  expect(reply?.querySelector(":scope > .chat-group-footer")).not.toBeNull();
+});
 
 it.each([
   { metadata: { classification: "subagent" as const }, hideAvatars: true },

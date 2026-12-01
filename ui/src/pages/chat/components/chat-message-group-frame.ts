@@ -140,6 +140,7 @@ export function prepareMessageGroupFrame(
   // whose answer follows: no identity, footer or actions of their own, only the
   // run-block gap.
   const isTurnBlock =
+    opts.frameActivityOnly === true ||
     normalizedRole === "tool" ||
     (normalizedRole === "assistant" &&
       group.visibleContent === "none" &&
