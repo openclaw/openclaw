@@ -137,7 +137,11 @@ export async function retireSubagentObligationsInContext(
       const next = { ...current };
       // A result already committed to the requester transcript was delivered; a retirement
       // that races its bookkeeping (a Stop during the resumed turn) must not leave it pending.
-      if (hasConsumedRequesterInput(current) && current.delivery?.status !== "delivered") {
+      if (
+        current.delivery &&
+        hasConsumedRequesterInput(current) &&
+        current.delivery.status !== "delivered"
+      ) {
         next.delivery = { ...current.delivery };
         markSubagentDelivered(next, Date.now());
       }
