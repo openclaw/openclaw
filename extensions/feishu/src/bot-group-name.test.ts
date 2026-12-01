@@ -1,7 +1,7 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterAll, afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { feishuGroupNameCache } from "./bot-group-name-state.js";
-import { resolveGroupName } from "./bot-group-name.js";
+import { resolveGroupMetadata, resolveGroupName } from "./bot-group-name.js";
 import { FeishuConfigSchema } from "./config-schema.js";
 import type { ResolvedFeishuAccount } from "./types.js";
 
@@ -84,5 +84,25 @@ describe("resolveGroupName", () => {
     await expect(lookup("oc_shared", makeAccount("account-A"))).resolves.toBe("Team Alpha");
     await expect(lookup("oc_shared", makeAccount("account-B"))).resolves.toBe("Team Beta");
     expect(mockGetChatInfo).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares cached name and chatMode from a single getChatInfo call", async () => {
+    mockGetChatInfo.mockResolvedValueOnce({ name: "Ops Topic Group", chat_mode: "topic" });
+
+    await expect(resolveGroupMetadata({ account, chatId: "oc_topic", log })).resolves.toEqual({
+      name: "Ops Topic Group",
+      chatMode: "topic",
+    });
+    await expect(lookup("oc_topic")).resolves.toBe("Ops Topic Group");
+    expect(mockGetChatInfo).toHaveBeenCalledOnce();
+  });
+
+  it("returns empty metadata for unconfigured accounts without calling getChatInfo", async () => {
+    const unconfigured: ResolvedFeishuAccount = { ...account, configured: false };
+
+    await expect(
+      resolveGroupMetadata({ account: unconfigured, chatId: "oc_unconfigured", log }),
+    ).resolves.toEqual({});
+    expect(mockGetChatInfo).not.toHaveBeenCalled();
   });
 });

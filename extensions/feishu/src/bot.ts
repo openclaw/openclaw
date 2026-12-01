@@ -46,6 +46,7 @@ import { resolveGroupName } from "./bot-group-name.js";
 import { resolveFeishuBotName } from "./bot-name.js";
 import { resolveFeishuSenderName, type FeishuPermissionError } from "./bot-sender-name.js";
 import { prepareFeishuThreadRoot } from "./bot-thread-mentions.js";
+import { resolveFeishuInboundTopicContext } from "./bot-topic-context.js";
 import { createFeishuClient } from "./client.js";
 import { resolveConfiguredFeishuGroupSessionScope } from "./conversation-id.js";
 import {
@@ -295,33 +296,10 @@ export async function handleFeishuMessage(params: {
   const groupSessionScope = isGroup
     ? resolveConfiguredFeishuGroupSessionScope({ groupConfig, feishuCfg })
     : null;
-  let effectiveThreadId = ctx.threadId;
-  if (
-    isGroup &&
-    ctx.chatType === "topic_group" &&
-    !effectiveThreadId &&
-    isFeishuTopicSessionScope(groupSessionScope ?? "group")
-  ) {
-    // Synthetic turns keep a local dedupe ID in messageId; their explicit reply target is
-    // the real Feishu message ID that topic hydration can send back to the provider.
-    const topicHydrationMessageId = ctx.replyTargetMessageId ?? ctx.messageId;
-    try {
-      const messageInfo = await getMessageFeishu({
-        cfg,
-        accountId: account.accountId,
-        messageId: topicHydrationMessageId,
-      });
-      const hydratedThreadId = messageInfo?.threadId?.trim();
-      if (hydratedThreadId) {
-        ctx = { ...ctx, threadId: hydratedThreadId };
-        effectiveThreadId = hydratedThreadId;
-      }
-    } catch (err) {
-      log(
-        `feishu[${account.accountId}]: failed to hydrate topic thread_id for message=${topicHydrationMessageId}: ${String(err)}`,
-      );
-    }
+  if (isGroup && isFeishuTopicSessionScope(groupSessionScope ?? "group")) {
+    ctx = await resolveFeishuInboundTopicContext({ cfg, account, ctx, log });
   }
+  const effectiveThreadId = ctx.threadId;
   const effectiveGroupSenderAllowFrom = isGroup
     ? (groupConfig?.allowFrom?.length ?? 0) > 0
       ? (groupConfig?.allowFrom ?? [])

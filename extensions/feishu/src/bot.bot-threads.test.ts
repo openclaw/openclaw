@@ -39,7 +39,10 @@ vi.mock("./reply-dispatcher.js", () => ({
 vi.mock("./reasoning-preview.js", () => ({
   resolveFeishuReasoningPreviewEnabled: vi.fn(async () => false),
 }));
-vi.mock("./bot-group-name.js", () => ({ resolveGroupName: vi.fn(async () => undefined) }));
+vi.mock("./bot-group-name.js", () => ({
+  resolveGroupMetadata: vi.fn(async () => ({})),
+  resolveGroupName: vi.fn(async () => undefined),
+}));
 vi.mock("openclaw/plugin-sdk/conversation-runtime", async () => {
   const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/conversation-runtime")>(
     "openclaw/plugin-sdk/conversation-runtime",
