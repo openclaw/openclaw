@@ -241,7 +241,7 @@ class SessionCatalogRuntimeTest {
           }
           val threadId = if (page) "$agentId-next" else "$agentId-first"
           val nextCursor = if (page) "null" else "\"$agentId-cursor\""
-          """{"catalogs":[{"id":"codex","label":"Catalog","hosts":[{"hostId":"desktop","label":"Desktop","kind":"node","connected":true,"nextCursor":$nextCursor,"sessions":[{"threadId":"$threadId","status":"idle","canContinue":true}]}]}]}"""
+          """{"catalogs":[{"id":"codex","label":"$agentId catalog","hosts":[{"hostId":"desktop","label":"Desktop","kind":"node","connected":true,"nextCursor":$nextCursor,"sessions":[{"threadId":"$threadId","status":"idle","canContinue":true}]}]}]}"""
         }
         val initial = gateway.captureRefresh { runtime.refreshSessionCatalog("main") }
         gateway.await { initial.isCompleted }
@@ -262,16 +262,21 @@ class SessionCatalogRuntimeTest {
           }
         pagination = delayedPagination
         gateway.await { paginationStarted.isCompleted }
+        val mainPageOnWire = gateway.requests.any { it.method == "sessions.catalog.list" && "cursors" in it.params }
 
         val replacement = gateway.captureRefresh { runtime.refreshSessionCatalog("work") }
         gateway.await { replacement.isCompleted }
-        assertEquals("work", runtime.sessionCatalogState.value.agentId)
-        assertFalse(runtime.sessionCatalogState.value.loading)
+        val refreshed = runtime.sessionCatalogState.value
+        assertEquals("work", refreshed.agentId)
+        assertFalse(refreshed.loading)
         workPublished.complete(Unit)
         gateway.await { delayedPagination.isCompleted }
         delayedPagination.await()
 
         val replaced = runtime.sessionCatalogState.value
+        if (mainPageOnWire) {
+          assertEquals("A late main page must not change the published work catalog", refreshed, replaced)
+        }
         assertEquals("Retired pagination must keep the replacement agent", "work", replaced.agentId)
         assertTrue("Retired pagination must clear its loading marker", replaced.loadingMoreCatalogIds.isEmpty())
         val nextPage = gateway.captureRefresh { runtime.loadMoreSessionCatalog("codex") }
