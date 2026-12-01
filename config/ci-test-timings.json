@@ -3728,7 +3728,7 @@
       }
     ]
   },
-  "source": "tooling seed from successful pull_request CI merge-ref runs: 46590817018, 46593471915, 46594173682; retained other timings: median of successful timing jobs from 15 CI and release-check runs: 46428649172, 46439421916, 46450235049, 46462242796, 46464524592, 46471020932, 46471255310, 46473190331, 46474512099, 46487568775, 46490816802, 46490954941, 46491172826, 46491534191, 46491863742; pull_request merge-ref runs: 46490816802, 46490954941, 46491172826, 46491534191, 46491863742",
+  "source": "tooling seed from successful pull_request CI merge-ref runs: 46623614547; retained other timings: tooling seed from successful pull_request CI merge-ref runs: 46590817018, 46593471915, 46594173682; retained other timings: median of successful timing jobs from 15 CI and release-check runs: 46428649172, 46439421916, 46450235049, 46462242796, 46464524592, 46471020932, 46471255310, 46473190331, 46474512099, 46487568775, 46490816802, 46490954941, 46491172826, 46491534191, 46491863742; pull_request merge-ref runs: 46490816802, 46490954941, 46491172826, 46491534191, 46491863742",
   "toolingFileSeconds": {
     "boat": {},
     "blacksmith": {
@@ -4563,8 +4563,8 @@
       "bun-all:src/agents/decision-inference.openai.integration.test.ts": 19,
       "bun-all:src/agents/embedded-agent-runner/model.test.ts": 13,
       "bun-all:src/auto-reply/command-control.test.ts": 25,
-      "bun-all:src/config/io.load-async.test.ts": 66,
-      "bun-all:src/plugins/loader.runtime-registry.test.ts": 30,
+      "bun-all:src/config/io.load-async.test.ts": 54,
+      "bun-all:src/plugins/loader.runtime-registry.test.ts": 20,
       "bun-all:test/decision-subq-results.integration.test.ts": 1,
       "bun-all:test/git-hooks-pre-commit-freshness.test.ts": 4,
       "bun-all:test/helpers/stt-live-audio.test.ts": 1,
@@ -4619,6 +4619,7 @@
       "bun-all:test/scripts/extension-test-plan.test.ts": 8,
       "bun-all:test/scripts/lint-suppressions.test.ts": 1,
       "bun-all:test/scripts/plugin-sdk-surface-report.test.ts": 8,
+      "bun-all:test/scripts/pr-workflow-successor.test.ts": 740,
       "bun-all:test/scripts/pr-worktree-provision.test.ts": 388,
       "bun-all:test/scripts/pr-wrapper-source-closure.test.ts": 33,
       "bun-all:test/scripts/realtime-talk-live-smoke.test.ts": 1,
