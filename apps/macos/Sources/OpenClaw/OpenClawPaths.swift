@@ -17,9 +17,27 @@ enum OpenClawPaths {
     }
 
     static var configURL: URL {
-        if let override = OpenClawEnv.path("OPENCLAW_CONFIG_PATH") {
-            return URL(fileURLWithPath: override)
+        self.configURL(stateDirectory: self.stateDirURL, environment: ProcessInfo.processInfo.environment)
+    }
+
+    static func configURL(
+        stateDirectory: URL,
+        environment: [String: String],
+        profile: AppProfile? = nil) -> URL
+    {
+        // An explicit profile switch must not carry the previous profile's config into the child.
+        if profile == nil || profile == AppProfile(environment: environment),
+           let selected = self.configOverride(in: environment)
+        {
+            return selected
         }
-        return self.stateDirURL.appendingPathComponent("openclaw.json")
+        return stateDirectory.appendingPathComponent("openclaw.json")
+    }
+
+    static func configOverride(in environment: [String: String]) -> URL? {
+        if let path = environment["OPENCLAW_CONFIG_PATH"]?.nonEmpty { return URL(fileURLWithPath: path) }
+        return environment["OPENCLAW_STATE_DIR"]?.nonEmpty.map {
+            URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent("openclaw.json")
+        }
     }
 }

@@ -10,6 +10,7 @@ extension GatewayLaunchAgentManager {
         let hadRuntimePin: Bool?
         let isInferredLegacyInstall: Bool?
         let sourcePrefix: [String]?
+        let configPath: String?
     }
 
     static func resumeData(for cli: InstalledServiceCLI) throws -> Data {
@@ -20,7 +21,8 @@ extension GatewayLaunchAgentManager {
             usesGeneratedEnvironment: cli.usesGeneratedEnvironment,
             hadRuntimePin: cli.hadRuntimePin,
             isInferredLegacyInstall: cli.isInferredLegacyInstall ? true : nil,
-            sourcePrefix: cli.sourcePrefix))
+            sourcePrefix: cli.sourcePrefix,
+            configPath: cli.usesGeneratedEnvironment ? nil : OpenClawPaths.configOverride(in: cli.environment)?.path))
     }
 
     static func resumeCLI(
@@ -50,6 +52,7 @@ extension GatewayLaunchAgentManager {
         let artifacts = self.generatedEnvironmentArtifacts(
             directory: stateDirectory.appendingPathComponent("service-env"), profile: profile)
         var environment: [String: String] = [:]
+        environment["OPENCLAW_CONFIG_PATH"] = command.configPath
         if command.usesGeneratedEnvironment == true {
             guard FileManager.default.isReadableFile(atPath: artifacts.environment.path),
                   FileManager.default.isReadableFile(atPath: artifacts.wrapper.path)

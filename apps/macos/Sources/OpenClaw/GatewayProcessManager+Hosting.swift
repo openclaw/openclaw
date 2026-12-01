@@ -296,8 +296,10 @@ extension GatewayProcessManager {
         environment["PATH"] = ([runtime.bun.deletingLastPathComponent().path] + servicePaths + searchPaths)
             .filter { seen.insert($0).inserted }.joined(separator: ":")
         environment["OPENCLAW_PROFILE"] = profile.name ?? "default"
-        environment["OPENCLAW_STATE_DIR"] = profile.stateDirectoryURL().path
-        environment["OPENCLAW_CONFIG_PATH"] = profile.stateDirectoryURL().appendingPathComponent("openclaw.json").path
+        let directory = profile.stateDirectoryURL()
+        environment["OPENCLAW_STATE_DIR"] = directory.path
+        environment["OPENCLAW_CONFIG_PATH"] = OpenClawPaths.configURL(
+            stateDirectory: directory, environment: processEnvironment, profile: profile).path
         return environment
     }
 

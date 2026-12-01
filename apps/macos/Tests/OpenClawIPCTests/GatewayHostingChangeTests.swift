@@ -55,6 +55,46 @@ struct GatewayHostingChangeTests {
         }
     }
 
+    @Test(arguments: ["default", "work"], [true, false])
+    func `both hosting modes use the config selected by the app`(name: String, explicitConfig: Bool) {
+        var process = ["OPENCLAW_PROFILE": name, "OPENCLAW_STATE_DIR": "/fixture/config"]
+        if explicitConfig { process["OPENCLAW_CONFIG_PATH"] = "/fixture/postgres.json" }
+        let config = explicitConfig ? "/fixture/postgres.json" : "/fixture/config/openclaw.json"
+        let profile = AppProfile(environment: process)
+        let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime"))
+        let previous = ["OPENCLAW_CONFIG_PATH": "/fixture/previous/openclaw.json"]
+        let app = GatewayProcessManager.appHostedEnvironment(
+            runtime: runtime, profile: profile, processEnvironment: process,
+            retainedEnvironment: [:], searchPaths: [], capturedServiceEnvironment: previous)
+        let service = GatewayLaunchAgentManager.daemonEnvironment(
+            runtime: runtime,
+            installedCLI: .init(
+                prefix: runtime.cliCommand,
+                sqliteLibrary: runtime.sqliteLibrary.path,
+                environment: previous),
+            environment: process, profile: profile, searchPaths: [])
+
+        #expect(app["OPENCLAW_CONFIG_PATH"] == config)
+        #expect(service["OPENCLAW_CONFIG_PATH"] == config)
+    }
+
+    @Test func `an existing service must select the same config before the app manages it`() {
+        let profile = AppProfile(environment: [:])
+        let app = ["OPENCLAW_CONFIG_PATH": "/fixture/postgres/openclaw.json"]
+        for existing in [app, ["OPENCLAW_STATE_DIR": "/fixture/postgres"]] {
+            #expect(GatewayLaunchAgentManager.serviceUsesSelectedConfig(
+                existing,
+                profile: profile,
+                appEnvironment: app))
+        }
+        for existing in [[:], ["OPENCLAW_CONFIG_PATH": "/fixture/other/openclaw.json"]] {
+            #expect(!GatewayLaunchAgentManager.serviceUsesSelectedConfig(
+                existing,
+                profile: profile,
+                appEnvironment: app))
+        }
+    }
+
     @Test func `bundled repair retains inline service settings with selected runtime facts`() {
         let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/new-runtime"))
         let profile = AppProfile(environment: ["OPENCLAW_PROFILE": "repair-proof"])
@@ -70,6 +110,7 @@ struct GatewayHostingChangeTests {
                 "PATH": "/fixture/service/bin",
                 "OPENCLAW_SQLITE_LIBRARY": "/fixture/old/libsqlite3.dylib",
                 "OPENCLAW_STATE_DIR": "/fixture/old-state",
+                "OPENCLAW_CONFIG_PATH": "/fixture/old-state/openclaw.json",
             ])
         #expect(environment["FIXTURE_SETTING"] == "service-value")
         #expect(environment["FIXTURE_API_KEY"] == "synthetic-service-key")

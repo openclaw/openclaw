@@ -271,6 +271,7 @@ enum GatewayLaunchAgentManager {
                 launchAgentExists: existed)
             var resumedRuntime: BundledRuntime?
             if !existed, let preserved = whenMissingCLI {
+                guard self.serviceUsesSelectedConfig(preserved.environment) else { return self.differentServiceConfig }
                 guard let executable = preserved.prefix.first, executable.hasPrefix("/"),
                       ["node", "bun"].contains(URL(fileURLWithPath: executable).lastPathComponent)
                 else { return "The retained Gateway runtime could not be inspected." }
@@ -779,6 +780,9 @@ extension GatewayLaunchAgentManager {
             do { custody = try expectedServiceAuthority ?? self.gatewayServiceAuthority() } catch {
                 return .failure(error.localizedDescription)
             }
+            if let error = custody.configSelectionError(retaining: restoring ?? legacyAuthority) {
+                return .failure(error)
+            }
             let authority = legacyAuthority ?? restoring ?? selectedCLI
             beforeSpawn = {
                 guard !self.isLaunchAgentWriteDisabled() else { return "Gateway service changes are disabled" }
@@ -929,11 +933,8 @@ extension GatewayLaunchAgentManager {
         } else {
             await CommandResolver.localOpenclawCommand(subcommand: "gateway", profile: profile, resolveCLI: resolveCLI)
         }
-        var environment = self.daemonEnvironment(runtime: runtime, installedCLI: installedCLI, profile: profile)
-        if let stateDirectory {
-            environment["OPENCLAW_STATE_DIR"] = stateDirectory.path
-            environment["OPENCLAW_CONFIG_PATH"] = stateDirectory.appendingPathComponent("openclaw.json").path
-        }
+        let environment = self.daemonEnvironment(
+            runtime: runtime, installedCLI: installedCLI, profile: profile, stateDirectory: stateDirectory)
         return DaemonInvocation(
             prefix: prefix,
             environment: environment,
@@ -948,6 +949,7 @@ extension GatewayLaunchAgentManager {
         installedCLI: InstalledServiceCLI? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         profile: AppProfile = .current,
+        stateDirectory: URL? = nil,
         searchPaths: [String] = CommandResolver.preferredPaths()) -> [String: String]
     {
         var result = environment.merging(installedCLI?.environment ?? [:]) { _, installed in installed }
@@ -966,10 +968,11 @@ extension GatewayLaunchAgentManager {
         var seen = Set<String>()
         result["PATH"] = paths.filter { seen.insert($0).inserted }.joined(separator: ":")
         result["OPENCLAW_PROFILE"] = profile.name ?? "default"
-        if profile.isActive || runtime != nil || installedCLI != nil {
-            let directory = profile.stateDirectoryURL()
+        if profile.isActive || runtime != nil || installedCLI != nil || stateDirectory != nil {
+            let directory = stateDirectory ?? profile.stateDirectoryURL()
             result["OPENCLAW_STATE_DIR"] = directory.path
-            result["OPENCLAW_CONFIG_PATH"] = directory.appendingPathComponent("openclaw.json").path
+            result["OPENCLAW_CONFIG_PATH"] = OpenClawPaths.configURL(
+                stateDirectory: directory, environment: environment, profile: profile).path
         }
         return GatewayChildSupervisor.environmentWithoutSupervisorMarkers(result)
     }

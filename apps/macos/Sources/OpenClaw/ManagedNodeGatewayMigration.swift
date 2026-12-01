@@ -310,10 +310,7 @@ enum ManagedNodeGatewayMigration {
               snapshot.environment["OPENCLAW_STATE_DIR"].map({
                   URL(fileURLWithPath: $0).standardizedFileURL == state.standardizedFileURL
               }) ?? true,
-              snapshot.environment["OPENCLAW_CONFIG_PATH"].map({
-                  URL(fileURLWithPath: $0).standardizedFileURL == state.appendingPathComponent("openclaw.json")
-                      .standardizedFileURL
-              }) ?? true
+              GatewayLaunchAgentManager.serviceUsesSelectedConfig(cli.environment, profile: profile)
         else { return nil }
         if snapshot.programArguments.first == "/bin/sh" || snapshot.programArguments.first == artifacts.wrapper.path {
             guard FileManager.default.isReadableFile(atPath: artifacts.environment.path),
@@ -354,7 +351,8 @@ enum ManagedNodeGatewayMigration {
             intent,
             stateDirectory: profile.stateDirectoryURL(),
             profile: profile)
-        guard !cli.hadRuntimePin, let executable = cli.prefix.first,
+        guard GatewayLaunchAgentManager.serviceUsesSelectedConfig(cli.environment, profile: profile),
+              !cli.hadRuntimePin, let executable = cli.prefix.first,
               GatewayLaunchAgentManager.isManagedNode(executable, stateDirectory: profile.stateDirectoryURL())
         else { return nil }
         let state = profile.stateDirectoryURL()

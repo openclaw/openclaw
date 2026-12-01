@@ -998,13 +998,22 @@ struct ManagedNodeGatewayMigrationTests {
         }
     }
 
-    @Test func `pause resume metadata retains Node paths without persisting service credentials`() throws {
-        let previous = Fixture().candidate.cli
+    @Test(arguments: [
+        [String: String](), ["OPENCLAW_CONFIG_PATH": "/fixture/config/postgres.json"],
+        ["OPENCLAW_STATE_DIR": "/fixture/config"],
+    ])
+    func `pause resume metadata retains Node paths without persisting service credentials`(
+        selection: [String: String]) throws
+    {
+        var previous = Fixture().candidate.cli
+        previous.environment.merge(selection) { _, selected in selected }
+        let config = selection["OPENCLAW_CONFIG_PATH"] ?? selection["OPENCLAW_STATE_DIR"].map { $0 + "/openclaw.json" }
         let data = try GatewayLaunchAgentManager.resumeData(for: previous)
         let restored = try GatewayLaunchAgentManager.retainedServiceIntent(
             from: data, stateDirectory: URL(fileURLWithPath: "/fixture"))
         #expect(restored.prefix == previous.prefix)
-        #expect(restored.environment.isEmpty)
+        #expect(restored.environment["OPENCLAW_CONFIG_PATH"] == config)
+        #expect(restored.environment.keys.allSatisfy { $0 == "OPENCLAW_CONFIG_PATH" })
         let encoded = try #require(String(bytes: data, encoding: .utf8))
         #expect(!encoded.contains("CHANNEL_FIXTURE"))
         let external = try JSONSerialization.data(withJSONObject: [
