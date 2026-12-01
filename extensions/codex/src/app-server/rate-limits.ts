@@ -144,13 +144,10 @@ export function formatCodexUsageLimitErrorMessage(params: {
   // Codex's own retry time then names the reset of the limit that is used up.
   const resetIsExhausted = nextReset?.usedPercent !== undefined && nextReset.usedPercent >= 100;
   if (nextReset && (resetIsExhausted || !codexRetryHint)) {
-    if (
-      resetIsExhausted &&
-      blockingSnapshot &&
-      isCodexLimitSnapshot(blockingSnapshot) &&
-      usageSummary?.blockingPeriod
-    ) {
-      parts.push(`Your ${usageSummary.blockingReason}.`);
+    if (resetIsExhausted && blockingSnapshot && usageSummary?.blockingPeriod) {
+      parts.push(
+        `Your ${usageSummary.blockingPeriod} ${formatLimitLabel(blockingSnapshot)} usage limit is reached.`,
+      );
     }
     parts.push(
       `Next reset in ${formatRelativeDuration(nextReset.resetsAtMs - nowMs)}, ${formatCalendarResetTime(nextReset.resetsAtMs, nowMs)}.`,
