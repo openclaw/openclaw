@@ -11,6 +11,7 @@ import { redactSystemAgentConfig, resolveSystemAgentConfigSchema } from "./confi
 import {
   CONFIG_GET_OUTPUT_MAX_CHARS,
   CONFIG_SCHEMA_CHILDREN_MAX,
+  SystemAgentOperationExitError,
   applyPersistentOperation,
   createNoExitRuntime,
   executeSetDefaultModel,
@@ -30,6 +31,7 @@ import {
   type ExecuteOptions,
 } from "./operations-execution-helpers.js";
 import type { SystemAgentOperation, SystemAgentOperationResult } from "./operations-parse.js";
+import { resolveSystemAgentRunRead } from "./run-read-operation.js";
 
 const INTERACTIVE_SETUP_GUIDANCE = {
   "skills-setup": [
@@ -59,6 +61,12 @@ const LOG_TAIL_MAX_LINES = 200;
 const LOG_TAIL_MAX_BYTES = 20_000;
 const CLI_SERVICE_LOG_GUIDANCE = "For the running Gateway service’s log, use openclaw logs.";
 
+function stripDiagnosticControls(text: string): string {
+  return stripAnsi(text).replace(/[\p{Cc}\p{Bidi_Control}]/gu, (control) =>
+    control === "\n" || control === "\t" ? control : "",
+  );
+}
+
 function boundedReadRuntime(
   runtime: RuntimeEnv,
   maxChars = CONFIG_GET_OUTPUT_MAX_CHARS,
@@ -68,17 +76,28 @@ function boundedReadRuntime(
     if (remaining <= 0) {
       return;
     }
-    const raw = stripAnsi(args.join(" "));
-    const text = redactToolPayloadText(raw);
+    const raw = args.join(" ");
+    const redacted = redactToolPayloadText(raw);
+    const plain = stripDiagnosticControls(raw);
+    let text = redacted;
+    if (plain !== raw) {
+      const normalized = redactToolPayloadText(plain);
+      // Neither pass subsumes the other. If normalizing and masking disagree, omit
+      // the chunk instead of risking partial disclosure from either representation.
+      text =
+        redacted === raw || stripDiagnosticControls(redacted) === normalized
+          ? normalized
+          : "[diagnostic text omitted because redaction differs after control removal]";
+    }
     const notice = "\n… (output limit reached; narrow the request)";
     const suffix = text.length > remaining && remaining >= notice.length ? notice : "";
     sink(truncateUtf16Safe(text, remaining - suffix.length) + suffix);
     remaining -= text.length + 1;
   };
   return {
-    ...runtime,
     log: (...args) => write(runtime.log, args),
     error: (...args) => write(runtime.error, args),
+    exit: runtime.exit,
   };
 }
 
@@ -667,6 +686,49 @@ export async function executeSystemAgentOperation(
         "Doctor repairs can change the inference route that powers this session, so they run with OpenClaw stopped: `openclaw doctor --fix` on the machine running it.",
       );
       return { applied: false };
+    case "run": {
+      const output = boundedReadRuntime(runtime, DIAGNOSTIC_READ_OUTPUT_MAX_CHARS);
+      if (!opts.deps?.setupSurface) {
+        output.error(
+          "The run action requires a terminal setup or hosted Ask OpenClaw conversation.",
+        );
+        return { applied: false };
+      }
+      const read = resolveSystemAgentRunRead(operation.argv);
+      if (!read) {
+        output.error(
+          "This command or flag is not supported by run. Use a supported Ask OpenClaw action or run the command yourself in a terminal.",
+        );
+        return { applied: false };
+      }
+      try {
+        // The log reader already redacts and budgets complete newest records. Mask controls
+        // in place: deleting them could join bytes that were not adjacent during redaction.
+        const diagnosticRuntime =
+          read.kind === "logs"
+            ? {
+                ...runtime,
+                log: (...args: unknown[]) =>
+                  runtime.log(
+                    args
+                      .join(" ")
+                      .replace(/[\p{Cc}\p{Bidi_Control}]/gu, (control) =>
+                        control === "\n" || control === "\t" ? control : "\uFFFD",
+                      ),
+                  ),
+              }
+            : output;
+        await executeSystemAgentOperation(read, createNoExitRuntime(diagnosticRuntime), opts);
+      } catch (error) {
+        // Exceptions may contain paths or credentials that cannot be identified in plain text.
+        output.error(
+          error instanceof SystemAgentOperationExitError
+            ? "The diagnostic exited with code " + (error.code ?? "unknown") + "."
+            : "The diagnostic could not complete. Try the named Ask OpenClaw action or check in a terminal.",
+        );
+      }
+      return { applied: false };
+    }
     case "status": {
       const { statusCommand } = await import("../commands/status.command.js");
       await statusCommand({ timeoutMs: 10_000 }, runtime);

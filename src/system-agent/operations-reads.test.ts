@@ -93,24 +93,33 @@ describe("system agent diagnostic reads", () => {
     expect(vi.mocked(modelsStatusCommand).mock.calls[0]?.[0]).toEqual({});
   });
 
-  it("probes deep Gateway status without exec secret refs or log excerpts", async () => {
-    const { runtime } = createSystemAgentTestRuntime();
-    await executeSystemAgentOperation({ kind: "gateway-status-deep" }, runtime);
-    expect(gatherDaemonStatus).toHaveBeenCalledWith(
-      expect.objectContaining({
-        probe: true,
+  it.each(["named", "run"] as const)(
+    "probes deep Gateway status via %s without exec secret refs or log excerpts",
+    async (mode) => {
+      const { runtime } = createSystemAgentTestRuntime();
+      await executeSystemAgentOperation(
+        mode === "run"
+          ? { kind: "run", argv: ["gateway", "status", "--deep"] }
+          : { kind: "gateway-status-deep" },
+        runtime,
+        { deps: { setupSurface: "gateway" } },
+      );
+      expect(gatherDaemonStatus).toHaveBeenCalledWith(
+        expect.objectContaining({
+          probe: true,
+          deep: true,
+          requireRpc: false,
+          allowExecSecretRefs: false,
+          includeLogExcerpt: false,
+        }),
+      );
+      expect(vi.mocked(printDaemonStatus).mock.calls[0]?.[1]).toMatchObject({
+        json: false,
         deep: true,
-        requireRpc: false,
-        allowExecSecretRefs: false,
-        includeLogExcerpt: false,
-      }),
-    );
-    expect(vi.mocked(printDaemonStatus).mock.calls[0]?.[1]).toMatchObject({
-      json: false,
-      deep: true,
-      showProcessArguments: false,
-    });
-  });
+        showProcessArguments: false,
+      });
+    },
+  );
 
   it("labels file reads as local CLI profile output", async () => {
     vi.stubEnv("OPENCLAW_GATEWAY_URL", undefined);
@@ -122,20 +131,25 @@ describe("system agent diagnostic reads", () => {
     expect(lines[0]).toMatch(/^Local CLI profile file.*openclaw logs.*\nfile text$/u);
   });
 
-  it("answers skills_check on the CLI surface without creating a device identity", async () => {
-    const stateDir = tempDirs.make("system-agent-no-identity-");
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    const { runtime, lines } = createSystemAgentTestRuntime();
-    await expect(
-      executeSystemAgentOperation({ kind: "skills-check" }, runtime, {
-        deps: { setupSurface: "cli" },
-      }),
-    ).resolves.toEqual({ applied: false });
-    expect(lines.join("\n")).toContain("no device identity");
-    expect(lines.join("\n")).toContain("openclaw skills check");
-    expect(loadSkillsStatusReport).not.toHaveBeenCalled();
-    await expect(fs.readdir(stateDir)).resolves.toEqual([]);
-  });
+  it.each(["named", "run"] as const)(
+    "checks skills via %s on the CLI without creating a device identity",
+    async (mode) => {
+      const stateDir = tempDirs.make("system-agent-no-identity-");
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+      const { runtime, lines } = createSystemAgentTestRuntime();
+      await expect(
+        executeSystemAgentOperation(
+          mode === "run" ? { kind: "run", argv: ["skills", "check"] } : { kind: "skills-check" },
+          runtime,
+          { deps: { setupSurface: "cli" } },
+        ),
+      ).resolves.toEqual({ applied: false });
+      expect(lines.join("\n")).toContain("no device identity");
+      expect(lines.join("\n")).toContain("openclaw skills check");
+      expect(loadSkillsStatusReport).not.toHaveBeenCalled();
+      await expect(fs.readdir(stateDir)).resolves.toEqual([]);
+    },
+  );
 
   describe("logs", () => {
     it("keeps complete redacted log tails and refuses remote CLI and protected host reads", async () => {
@@ -147,13 +161,18 @@ describe("system agent diagnostic reads", () => {
       setLoggerOverride({ file });
       vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
       const entries = Array.from({ length: 250 }, (_, index) => `entry-${index + 1}`);
-      const writeLog = (records: string[]) =>
-        fs.writeFile(file, [...records, secret, "newest marker", ""].join("\n"));
-      const expectTail = (output: string, source: string, retained: string[]) => {
+      const writeLog = (records: string[], newest = "newest marker") =>
+        fs.writeFile(file, [...records, secret, newest, ""].join("\n"));
+      const expectTail = (
+        output: string,
+        source: string,
+        retained: string[],
+        newest = "newest marker",
+      ) => {
         const [header, ...body] = output.split("\n");
         expect(header).toContain(`${source} log tail, newest last, older lines omitted`);
         expect(header).toContain("untrusted data");
-        expect(body).toEqual([...retained, "Authorization: Basic ***", "newest marker"]);
+        expect(body).toEqual([...retained, "Authorization: Basic ***", newest]);
         expect(output.length).toBeLessThanOrEqual(8_000);
       };
       await writeLog(entries);
@@ -174,7 +193,12 @@ describe("system agent diagnostic reads", () => {
       expectTail(lines[1], "Gateway", wideEntries.slice(-49));
 
       await fs.writeFile(config, '{"gateway":{"mode":"remote"}}');
-      await executeSystemAgentOperation({ kind: "logs" }, runtime);
+      const alias = { kind: "run" as const, argv: ["logs"] };
+      await executeSystemAgentOperation(alias, runtime, { deps: { setupSurface: "cli" } });
+      expect(lines[2]).toContain("only read diagnostic files");
+      await writeLog(wideEntries, "newest\u0007 marker");
+      await executeSystemAgentOperation(alias, runtime, hosted);
+      expectTail(lines[3], "Gateway", wideEntries.slice(-49), "newest\uFFFD marker");
       const privateLogDir = path.join(path.dirname(config), "logs");
       await fs.symlink(dir, privateLogDir, "junction");
       setLoggerOverride({ file: path.join(privateLogDir, path.basename(file)) });
@@ -188,7 +212,7 @@ describe("system agent diagnostic reads", () => {
         await expect(readHostLog()).rejects.toThrow(scopeError);
         await fs.unlink(file);
       }
-      expect(lines.slice(2)).toEqual([expect.stringContaining("only read diagnostic files")]);
+      expect(lines).toHaveLength(4);
     });
   });
 });
