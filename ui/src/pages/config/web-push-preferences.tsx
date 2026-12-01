@@ -16,6 +16,7 @@ const WEB_PUSH_CATEGORIES = [
   "agentQuestion",
   "humanMentioned",
   "scheduledTaskFailed",
+  "accountSecurity",
 ] as const;
 
 function minutesToTime(value: number): string {

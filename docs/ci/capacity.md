@@ -645,8 +645,8 @@ partitioned changed-Node planner proof use 150 seconds in both initial packing
 and measured rebalancing; both reserve 60 seconds for job setup.
 
 Hourly hybrid main validation carries the complete tooling family, so its ordinary
-tooling rows use 420 test seconds plus 60 seconds of setup in both initial packing
-and measured rebalancing. Planner-proof rows keep 150 seconds; PR, push, release,
+tooling rows use 420 test seconds plus 60 seconds of setup in initial packing,
+measured rebalancing, and final capacity packing. Planner-proof rows keep 150 seconds; PR, push, release,
 and hosted plans keep their budgets and emit identical matrices. A 480-second row
 stays within the eight-minute objective and below main's existing 500-second
 parallel rows. On the October 14, 2026 inventory, main's first packing pass planned
