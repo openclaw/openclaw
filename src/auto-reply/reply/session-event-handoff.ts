@@ -526,6 +526,7 @@ export function enqueueSessionEventForHost(
           },
           execRequestOwners: input.execRequestOwners,
           deliver: options.deliver === false || target.deliver === false ? false : undefined,
+          restartReplyToId: options.source === "restart" ? options.restartReplyToId : undefined,
           assertCurrent: assertEffectCurrent,
           ...(target.sessionId === "" && options.createIfMissing
             ? {

@@ -215,6 +215,8 @@ export type SessionEventExecution = {
   execRequestOwners?: readonly ExecRequestOwner[];
   /** Background producers inherit this turn's automatic-delivery restriction. */
   deliver?: false;
+  /** Original reply anchor a restart continuation answers; its shell calls keep it. */
+  restartReplyToId?: string;
   /** Captured producer and current session policy remain authoritative at final tool I/O. */
   assertCurrent?: () => void;
   /** Bind the original absent target to the normal session writer before its first commit. */
