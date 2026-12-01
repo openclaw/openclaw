@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { SessionTranscriptColdError } from "../../../config/sessions/session-transcript-cold-error.js";
 import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
@@ -45,6 +46,56 @@ it("settles a legacy failed result into requester history before session-run ret
     } finally {
       settle.mockRestore();
     }
+  });
+});
+
+it("keeps sweeping other runs when one requester transcript is cold", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cold = createArchivedSubagentSweeperRun({
+      runId: "cold-requester-run",
+      childSessionKey: "agent:main:subagent:cold-requester",
+      cleanup: "keep",
+      archiveAtMs: undefined,
+      expectsCompletionMessage: true,
+      delivery: { status: "failed", lastError: "completion agent failed" },
+    });
+    const archived = createArchivedSubagentSweeperRun();
+    const { sweeper, runs, callGateway, warn } = createSubagentSweeperHarness(cold);
+    runs.set(archived.runId, archived);
+    const settle = vi
+      .spyOn(completionStore, "settleSubagentCompletionInHistory")
+      .mockRejectedValue(new SessionTranscriptColdError("requester-session"));
+    try {
+      await sweeper.runTick();
+      expect(runs.has(cold.runId)).toBe(true);
+      expect(runs.has(archived.runId)).toBe(false);
+      expect(callGateway).toHaveBeenCalledOnce();
+      expect(warn.mock.calls.map(([message]) => message)).toEqual([
+        "subagent sweep skipped a run; retrying next sweep",
+      ]);
+    } finally {
+      settle.mockRestore();
+    }
+  });
+});
+
+it("retains retirement candidates until their requester turn consumes the result", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const entry = createArchivedSubagentSweeperRun({
+      retireAfterSettle: true,
+      requesterTurnRunId: "awaiting-result",
+      expectsCompletionMessage: true,
+      delivery: { status: "delivered" },
+    });
+    const { sweeper, runs, callGateway } = createSubagentSweeperHarness(entry);
+    await sweeper.sweepOnce();
+    expect(runs.has(entry.runId)).toBe(true);
+    expect(callGateway).not.toHaveBeenCalled();
+
+    runs.set(entry.runId, { ...entry, requesterTurnRunId: undefined });
+    await sweeper.sweepOnce();
+    expect(runs.has(entry.runId)).toBe(false);
+    expect(callGateway).toHaveBeenCalledOnce();
   });
 });
 

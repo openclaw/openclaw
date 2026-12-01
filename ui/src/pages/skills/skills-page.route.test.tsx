@@ -81,7 +81,13 @@ describe("Installed skill page route", () => {
       await waitForFast(() =>
         expect(mounted.page.querySelector(".plugins-item__detail-button")).not.toBeNull(),
       );
-      mounted.page.querySelector<HTMLButtonElement>(".plugins-item__detail-button")!.click();
+      const link = mounted.page.querySelector<HTMLAnchorElement>("a.plugins-item__detail-button")!;
+      expect(link?.getAttribute("href")).toBe("/settings/skills/repo-skill" + search);
+      const modified = new MouseEvent("click", { ctrlKey: true, bubbles: true, cancelable: true });
+      link.dispatchEvent(modified);
+      expect(modified.defaultPrevented).toBe(false);
+      expect(mounted.context.navigate).not.toHaveBeenCalled();
+      link.click();
       expect(mounted.context.navigate).toHaveBeenLastCalledWith("skill-settings", {
         pathname: "/settings/skills/repo-skill",
         search,

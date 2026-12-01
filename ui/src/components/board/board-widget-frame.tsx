@@ -17,12 +17,12 @@ import { postWidgetTheme, registerWidgetThemeFrame } from "../../lib/widget-them
 import { COMMAND_PALETTE_OPEN_EVENT } from "../command-palette-contract.ts";
 import { McpAppConfirmation } from "../mcp-app-confirm-solid.tsx";
 import { createMcpAppConfirm } from "../mcp-app-confirm.ts";
-import {
-  isDerivedRemoteSandboxOrigin,
-  resolveGatewayHttpOrigin,
-  resolveSandboxHostUrl,
-} from "../sandbox-host.ts";
+import { resolveGatewayHttpOrigin, resolveSandboxHostUrl } from "../sandbox-host.ts";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
+import {
+  derivedRemoteSandboxOrigin,
+  resolveBoardFrameFailureMessage,
+} from "./board-widget-error.tsx";
 import { BoardWidgetTicketRefresh, type FrameRefresh } from "./board-widget-ticket-refresh.ts";
 
 registerEnglishCatalog(registerBoardEnglish);
@@ -38,21 +38,6 @@ const MAX_FRAME_REFRESH_ATTEMPTS = 3;
 
 function documentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
-}
-
-// Without mcp.apps.sandboxOrigin the sandbox URL is the gateway origin with the
-// sandbox port substituted. On a non-loopback host that derived port often sits
-// behind a reverse proxy or tunnel that does not route it, and the browser
-// cannot distinguish that from a real authorization failure or an unreachable
-// sandbox — so terminal messages keep their fact but add the deployment hint
-// operators otherwise never find.
-function resolveBoardFrameFailureMessage(
-  widget: Pick<BoardWidget, "sandboxOrigin">,
-  resolvedSandboxOrigin: string,
-): string {
-  return isDerivedRemoteSandboxOrigin(widget.sandboxOrigin, resolvedSandboxOrigin)
-    ? t("board.widget.sandboxOriginRequired")
-    : t("board.widget.frameAuthorizationFailed");
 }
 
 export type BoardWidgetFrameOwner = ReturnType<typeof createBoardWidgetFrame>;
@@ -614,8 +599,7 @@ export function createBoardWidgetFrame(host: {
         visible: contentVisible,
         painting: initialPaint && !waiting && !renderStalled,
         waiting,
-        sandboxUnreachable:
-          sandboxUnreachable && isDerivedRemoteSandboxOrigin(value.sandboxOrigin, sandboxOrigin),
+        sandboxUnreachable: sandboxUnreachable && derivedRemoteSandboxOrigin(value, sandboxOrigin),
         stalled: renderStalled,
         covered: host.loadingCovered?.(),
         linkFailed,

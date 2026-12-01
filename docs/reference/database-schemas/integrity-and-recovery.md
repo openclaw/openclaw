@@ -413,7 +413,7 @@ does not hold a large store offline for a whole-file scan; a quick result never
 publishes full-verification facts, so the next Gateway start runs the whole-database
 check in the background. Recorded corruption still requires full verification
 before its quarantine is cleared. See
-[migration integrity checks](/install/updating#migration-integrity-checks).
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 Within the same exclusive Doctor maintenance operation, a recovery-free raw
 backup can supply the pre-mutation QUICK proof once: capture must compare the

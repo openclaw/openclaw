@@ -50,6 +50,7 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { parseClawRouterPool, type ClawRouterPoolResult } from "./pool.js";
 import {
   buildClawRouterProviderConfig,
+  CLAWROUTER_MODEL_NOT_OFFERED_CODE,
   decisionCapabilities,
   CLAWROUTER_REASONING_EFFORT_LEVELS,
   normalizeClawRouterReasoningEfforts,
@@ -213,7 +214,7 @@ function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
     if (dispatchKey) {
       headers.Authorization = `Bearer ${dispatchKey}`;
     }
-    const tiers = resolveClawRouterServiceTiers(model);
+    const tiers = resolveClawRouterServiceTiers(model, ctx.fallbackActive ? "permitted" : "direct");
     const preference = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
     // Reuse the native tier/Auto precedence only for catalog-qualified routes.
     const stream = tiers
@@ -245,6 +246,14 @@ function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
               const fast = normalizeFastMode(
                 typeof preference === "function" ? preference() : preference,
               );
+              if (ctx.fallbackActive && fast === "ultrafast" && !tiers.includes("ultrafast")) {
+                if (tiers.includes("priority")) {
+                  return true;
+                }
+                if (tiers.includes("default")) {
+                  return false;
+                }
+              }
               return fast === true && !tiers.includes("priority") ? undefined : fast;
             },
           },
@@ -359,8 +368,11 @@ const TIMEOUT_MS = 10_000;
 const MAX_BYTES = 1024 * 1024;
 const unavailable = (): ClawRouterPoolResult => ({
   status: "unavailable",
-  message:
-    "ClawRouter pool status is unavailable. Check the ClawRouter connection and try Refresh.",
+  message: "Couldn’t load ClawRouter pool status. Select Refresh to try again.",
+});
+const unsupported = (): ClawRouterPoolResult => ({
+  status: "unsupported",
+  message: "This ClawRouter deployment doesn’t provide pool status.",
 });
 
 async function readJson(response: Response): Promise<unknown> {
@@ -502,7 +514,8 @@ export default defineSingleProviderPluginEntry({
           if (!token) {
             result = {
               status: "not_configured",
-              message: "Configure a ClawRouter key in Model Providers, then try Refresh.",
+              message:
+                "No ClawRouter API key is available. Ask an admin to add one in Settings → Models.",
             };
           } else {
             const baseUrl = normalizeClawRouterRootUrl(
@@ -523,7 +536,7 @@ export default defineSingleProviderPluginEntry({
                 result = {
                   status: "unauthorized",
                   message:
-                    "The ClawRouter key was rejected. Check or replace it in Model Providers.",
+                    "ClawRouter rejected the API key. Ask an admin to replace the key OpenClaw uses.",
                 };
               } else if (response.status === 404) {
                 const body = readRecord(await readJson(response).catch(() => undefined));
@@ -536,17 +549,9 @@ export default defineSingleProviderPluginEntry({
                         status: "hidden",
                         message: "Ask your ClawRouter admin to enable pool status for this policy.",
                       }
-                    : {
-                        status: "unsupported",
-                        message:
-                          "This ClawRouter deployment does not expose pool status. Ask your admin to update ClawRouter.",
-                      };
+                    : unsupported();
               } else if (response.status === 405) {
-                result = {
-                  status: "unsupported",
-                  message:
-                    "This ClawRouter deployment does not expose pool status. Ask your admin to update ClawRouter.",
-                };
+                result = unsupported();
               } else if (!response.ok) {
                 result = unavailable();
               } else {
@@ -571,13 +576,18 @@ export default defineSingleProviderPluginEntry({
     return {
       label: "ClawRouter",
       docsPath: "/providers/clawrouter",
-      // The session's empty upstream grant cannot recover by retrying the shared router key.
-      classifyFailoverReason: ({ provider, status, errorMessage }) =>
-        provider?.trim().toLowerCase() === PROVIDER_ID &&
-        status === 400 &&
-        /\bcredit balance is too low\b/i.test(errorMessage)
+      classifyFailoverReason: ({ provider, status, code, errorMessage }) => {
+        // The key's catalog can't serve this model; other models and fallbacks still can.
+        if (code === CLAWROUTER_MODEL_NOT_OFFERED_CODE) {
+          return "model_not_found";
+        }
+        // The session's empty upstream grant cannot recover by retrying the shared router key.
+        return provider?.trim().toLowerCase() === PROVIDER_ID &&
+          status === 400 &&
+          /\bcredit balance is too low\b/i.test(errorMessage)
           ? "route_unavailable"
-          : undefined,
+          : undefined;
+      },
       manifestAuth: {
         hint: "Credential-scoped access to approved models and budgets",
         noteTitle: "ClawRouter",
@@ -624,16 +634,16 @@ export default defineSingleProviderPluginEntry({
       // This is protocol support, not a key grant. The decision executor checks the
       // selected credential's catalog before using its native route.
       augmentModelCatalog: ({ entries }) =>
-        entries.map((entry) =>
-          entry.provider === PROVIDER_ID &&
-          entry.id === "openai/gpt-6-luna" &&
-          entry.api === "openai-responses"
-            ? {
-                ...entry,
-                inference: { ...decisionCapabilities, chat: entry.inference?.chat ?? true },
-              }
-            : entry,
-        ),
+        entries
+          .filter(
+            ({ provider, id, api }) =>
+              provider === PROVIDER_ID && id === "openai/gpt-6-luna" && api === "openai-responses",
+          )
+          .map((entry) =>
+            Object.assign({}, entry, {
+              inference: { ...decisionCapabilities, chat: entry.inference?.chat ?? true },
+            }),
+          ),
       // Live catalog routing also applies to explicitly configured model rows.
       preferRuntimeResolvedModel: () => true,
       prepareDynamicModel: async (ctx) => {
@@ -704,10 +714,9 @@ export default defineSingleProviderPluginEntry({
         ctx.modelApi === "google-generative-ai"
           ? googleReplay.sanitizeReplayHistoryAsync?.(ctx)
           : undefined,
-      resolveReasoningOutputMode: (ctx) =>
-        ctx.modelApi === "google-generative-ai"
-          ? googleReplay.resolveReasoningOutputMode?.(ctx)
-          : undefined,
+      // GenerateContent already separates native thought Parts from answer text.
+      resolveReasoningOutputMode: ({ modelApi }) =>
+        modelApi === "google-generative-ai" ? "native" : undefined,
       resolveThinkingProfile: resolveClawRouterThinkingProfile,
       normalizeToolSchemas: (ctx) => resolveToolFamily(ctx.modelId ?? "").normalizeToolSchemas(ctx),
       inspectToolSchemas: (ctx) => resolveToolFamily(ctx.modelId ?? "").inspectToolSchemas(ctx),

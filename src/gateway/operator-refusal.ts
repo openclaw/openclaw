@@ -1,5 +1,19 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/missing-scope-error.js";
+import { hasGatewayAdminScope } from "./operator-scopes.js";
+
+/** Explicit input attribution belongs to the producing host or an admin, not a write grant. */
+export function gatewayInputOriginScopeError(
+  client: Parameters<typeof hasGatewayAdminScope>[0],
+  trustedSystemInput: boolean | undefined,
+  fields: "system provenance" | "originating route",
+): string | undefined {
+  return trustedSystemInput || hasGatewayAdminScope(client)
+    ? undefined
+    : `${fields} fields require admin scope`;
+}
+
+const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
 
 /**
  * The one owner of refusal text for operator work. A refusal says what was not done, whose
@@ -17,6 +31,10 @@ const refusalCauses = {
   "role-denies": {
     why: "Your role on this Gateway does not allow it.",
     nextStep: "Ask a Gateway admin to do it, or to add the permission to your role.",
+  },
+  "owner-only": {
+    why: "It needs the Gateway owner's authority, and this turn does not run with it.",
+    nextStep: "Ask the Gateway owner to do it.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
@@ -53,10 +71,36 @@ const refusalCauses = {
     nextStep:
       "Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
   },
+  "automation-script-source-required": {
+    why: "This copy needs the permissions of the person who made it.",
+    nextStep: makeNewScriptCopy,
+  },
+  "automation-script-sign-in-ended": {
+    why: "The sign-in used to make this copy is no longer valid.",
+    nextStep: makeNewScriptCopy,
+  },
+  "automation-script-source-unsupported": {
+    why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
+    nextStep: "Use a conversation automation that supports these restrictions instead.",
+  },
   "automation-account-unrecorded": {
     why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",
     nextStep:
       "Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
+  },
+  "automation-owner-unrecorded": {
+    why: "The automation's human owner is not recorded.",
+    nextStep:
+      "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  },
+  "automation-owner-catalog-unavailable": {
+    why: "The automation's human owner could not be checked because the profile catalog is not ready.",
+    nextStep: "Retry when the Gateway is ready.",
+  },
+  "automation-owner-removed": {
+    why: "The automation's human owner no longer exists.",
+    nextStep:
+      "Ask an administrator to select a new owner on the Automations page before running it again.",
   },
   "workspace-not-owned": {
     why: "Only the person who started this conversation or an administrator can restore its workspace.",
@@ -70,6 +114,14 @@ export type OperatorRefusalCause = keyof typeof refusalCauses;
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   const { why, nextStep } = refusalCauses[cause];
   return `I did not ${action}. ${why} ${nextStep}`;
+}
+
+/**
+ * The session's timeline line for runs stopped because their starter lost access. Every viewer
+ * of the session sees it, so it names the person instead of addressing them.
+ */
+export function accessLossStopText(runs: number, name: string): string {
+  return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
 
 /** A definite refusal of operator work. Its message is the sentence the person sees. */

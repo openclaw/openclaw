@@ -4,12 +4,33 @@ import {
   annotateInterSessionPromptText,
   normalizeInputProvenance,
 } from "../sessions/input-provenance.js";
-import { isOpenClawAutomationResultMessage } from "../shared/transcript-only-openclaw-assistant.js";
+import {
+  isOpenClawAutomationResultMessage,
+  SUBAGENT_COMPLETION_RESULT_KIND,
+} from "../shared/transcript-only-openclaw-assistant.js";
 import type { AgentMessage } from "./runtime/index.js";
 
-// Constant text keeps the projection deterministic per row for prompt caching.
-const BACKGROUND_RESULT_LABEL =
-  "[OpenClaw background result] You sent the message below to the user in this chat from a separate background run. It is a record of what they saw, not a new request.";
+// Built only from facts stored on the row, so each row projects the same bytes for prompt caching.
+// Stored ids are untrusted: they are quoted and capped so they read as data, not instructions.
+function backgroundResultLabel(provenance: unknown): string {
+  const source = asOptionalObjectRecord(provenance);
+  const id =
+    source?.kind === "cron"
+      ? source.jobId
+      : source?.kind === "session"
+        ? source.sessionKey
+        : undefined;
+  const quoted = typeof id === "string" && id.trim() ? JSON.stringify(id.slice(0, 120)) : undefined;
+  const origin =
+    source?.kind === SUBAGENT_COMPLETION_RESULT_KIND
+      ? " (a subagent)"
+      : !quoted
+        ? ""
+        : source?.kind === "cron"
+          ? ` (scheduled job ${quoted})`
+          : ` (session ${quoted})`;
+  return `[OpenClaw background result] You sent the message below to the user in this chat from a separate background run${origin}. It is a record of what they saw, not a new request.`;
+}
 
 /**
  * Render content from another session as labelled user input, identically before assembly,
@@ -21,6 +42,7 @@ export function annotateCrossSessionMessages(messages: AgentMessage[]): AgentMes
   let touched = false;
   const out = messages.map((message): AgentMessage => {
     if (message?.role === "assistant" && isOpenClawAutomationResultMessage(message)) {
+      const label = backgroundResultLabel(asOptionalObjectRecord(message)?.openclawAutomation);
       // Result media lives in display-only fields, and assistant replay already drops managed
       // display blocks, so text is everything this row has ever projected to the model.
       const blocks: TextContent[] =
@@ -32,8 +54,8 @@ export function annotateCrossSessionMessages(messages: AgentMessage[]): AgentMes
       return {
         role: "user",
         content: first
-          ? [{ ...first, text: `${BACKGROUND_RESULT_LABEL}\n\n${first.text}` }, ...rest]
-          : [{ type: "text", text: BACKGROUND_RESULT_LABEL }],
+          ? [{ ...first, text: `${label}\n\n${first.text}` }, ...rest]
+          : [{ type: "text", text: label }],
         timestamp: message.timestamp,
       };
     }

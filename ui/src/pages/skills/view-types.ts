@@ -90,6 +90,8 @@ export type SkillsProps = {
   onInstall: (skillKey: string, name: string, installId: string) => void;
   /** Where a skill page's first crumb leads: the list it was opened from. */
   listHref: string;
+  installedHref: (skillKey: string) => string;
+  clawHubHref: (ref: string) => string;
   /** Opens an installed skill's page. */
   onDetailOpen: (skillKey: string) => void;
   /** Leaves a skill page for the list it was opened from. */

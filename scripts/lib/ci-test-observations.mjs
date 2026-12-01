@@ -41,6 +41,11 @@ export const isObservationPath = (value) =>
   !/^[A-Za-z]:/u.test(value) &&
   value.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 
+// Compiled worker modules omit their source inputs from Vitest's native graph.
+// Keep these graphs unknown until the compiler provides a source projection.
+export const isObservationDependencyPath = (value) =>
+  isObservationPath(value) && !value.startsWith(".artifacts/vitest-workers/");
+
 export function observationFile(value) {
   assert(object(value) && isObservationPath(value.file), "Invalid observation file path");
   assert(
@@ -103,9 +108,10 @@ function dependenciesFor(record, file, root) {
   if (!paths.every(isObservationPath)) {
     return null;
   }
-  return [
-    ...new Set([file.file, ...paths.map((entry) => (root ? `${root}/${entry}` : entry))]),
-  ].toSorted((a, b) => a.localeCompare(b));
+  const dependencies = [file.file, ...paths.map((entry) => (root ? `${root}/${entry}` : entry))];
+  return dependencies.every(isObservationDependencyPath)
+    ? [...new Set(dependencies)].toSorted((a, b) => a.localeCompare(b))
+    : null;
 }
 
 /**

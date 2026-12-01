@@ -6,10 +6,8 @@ import type {
 import { defaultTreeAdapter, html, parse, type DefaultTreeAdapterTypes } from "parse5";
 import { Errored, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
-import {
-  isDerivedRemoteSandboxOrigin,
-  resolveSandboxHostUrl,
-} from "../../../components/sandbox-host.ts";
+import { derivedRemoteSandboxOrigin } from "../../../components/board/board-widget-error.tsx";
+import { resolveSandboxHostUrl } from "../../../components/sandbox-host.ts";
 import { registerBoardEnglish } from "../../../i18n/locales/en-board.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
@@ -304,18 +302,21 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
               {t("chat.detailPanel.assetsUnavailable", { count: String(omittedAssets()) })}
             </div>
           </Show>
-          <Show when={!rendered()}>
-            <HtmlPreviewLoading />
-          </Show>
-          <iframe
-            ref={(element) => (frame = element)}
-            class="chat-html-preview__frame"
-            title={props.title}
-            src={preview.url}
-            sandbox="allow-scripts allow-same-origin allow-forms"
-            referrerpolicy="origin"
-            onError={() => fail(new Error(t("board.widget.sandboxUnavailable")))}
-          />
+          <div class="chat-html-preview__viewport">
+            <Show when={!rendered()}>
+              <HtmlPreviewLoading overlay />
+            </Show>
+            <iframe
+              ref={(element) => (frame = element)}
+              class="chat-html-preview__frame"
+              style={{ visibility: rendered() ? undefined : "hidden" }}
+              title={props.title}
+              src={preview.url}
+              sandbox="allow-scripts allow-same-origin allow-forms"
+              referrerpolicy="origin"
+              onError={() => fail(new Error(t("board.widget.sandboxUnavailable")))}
+            />
+          </div>
         </Show>
       );
     };
@@ -406,7 +407,7 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
               binding: current,
               url,
               origin,
-              sandboxOriginInferred: isDerivedRemoteSandboxOrigin(explicitOrigin, origin),
+              sandboxOriginInferred: derivedRemoteSandboxOrigin({ sandboxOrigin: explicitOrigin }, origin),
               preparedCsp,
               release,
             };

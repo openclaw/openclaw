@@ -52,6 +52,8 @@ it("keeps the aggressive fixed smoke within two Node rows", () => {
 });
 
 it("keeps the hybrid hourly plan within the main-tier cap", () => {
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
   const workerRows = createNodeWorkerE2eTestShards();
   const hourly = [
     ...createNodeTestShardBundles({
@@ -69,6 +71,9 @@ it("keeps the hybrid hourly plan within the main-tier cap", () => {
   ];
   expect(hourly.filter((job) => !job.requiresDist).length).toBeLessThanOrEqual(77);
   expect(hourly.length).toBeLessThanOrEqual(79);
+  expect(
+    hourly.every((job) => (job.predictedSeconds ?? 0) <= (job.timeoutMinutes ?? 60) * 60),
+  ).toBe(true);
 });
 
 it.each(["test/scripts/bench-gateway-installed.test.ts", "scripts/bench-gateway-startup.ts"])(
@@ -322,4 +327,26 @@ it("selects the exec completion tests when the owed-result owner changes", () =>
   ]) {
     expect(selected.has(test), test).toBe(true);
   }
+});
+
+it("keeps reset-fork coverage when the parent-fork transcript owner changes", () => {
+  const source = "src/config/sessions/session-accessor.sqlite-parent-fork.ts";
+  const ownerTest = "src/config/sessions/session-accessor.parent-fork.test.ts";
+  const resetFork = "src/gateway/server.sessions.create.fork-search.test.ts";
+  const options = {
+    selectionMode: "aggressive" as const,
+    includePrExemptRuntimeTests: false,
+    includeReleaseOnlyRuntimeTests: false,
+  };
+  const changedPaths = [source, ownerTest];
+  const targets = resolveChangedNodeTestTargets(changedPaths, options);
+  expect(targets).toContain(resetFork);
+  expect(
+    selectedFiles(
+      createChangedNodeTestShards(changedPaths, { ...options, selectedTestTargets: targets }),
+    ),
+  ).toContain(resetFork);
+  const testOnly = resolveChangedNodeTestTargets([ownerTest], options);
+  expect(testOnly).toContain(ownerTest);
+  expect(testOnly).not.toContain(resetFork);
 });

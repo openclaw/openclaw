@@ -92,7 +92,7 @@ index**, or set the Boolean in config:
 
 The default is **off**; only explicit `true` enables it. The embedded OpenClaw
 runtime ranks the [Code Mode index](/tools/code-mode), the
-[Tool Search deferred-schema directory](/tools/tool-search), and the
+[Tool Search deferred tool directory](/tools/tool-search), and the
 [MCP tool directory](/tools/tool-search#mcp-tool-directory), including MCP
 servers installed as plugins. Codex-native surfaces
 are not ranked, and Claude CLI runs keep Claude's native `ToolSearch`. The lab
@@ -535,7 +535,10 @@ Labs only switches the feature on or off. Everything else lives outside Labs:
   The page shows who may reach this
   claw through OpenClaw ID; its **People** section lets you invite someone,
   approve or deny their request, change a member's role, and remove members. Use an approved owner
-  browser to change access. Devices paired with this Gateway are in
+  browser to change access. Opening a named member or node join request in the Inbox,
+  or choosing **Review** in its prompt, shows that request without approving it.
+  If it is no longer available, the page does not select another request.
+  Devices paired with this Gateway are in
   **Settings → Devices**.
 
 - **Member names**: an approved member is named from their OpenClaw ID account,
@@ -715,6 +718,16 @@ verified user), and emits a matching `security.event`.
 **Move to new keys** (`openclaw id rebind`) stays on the computer that runs the
 claw: it is a recovery path, including after remote access was misused, and it
 works with remote access off.
+
+### Owner alerts
+
+Browser sign-in requests, join requests, recovery-kit uses and refused keys appear
+in the owner Inbox. They are also sent once each as notifications, through Web Push
+to the claw's owner devices and as chat app direct messages to the person linked
+to the claw's owner account. Join and sign-in requests use **Approval requested**;
+recovery-kit uses and refused keys use **Account security**, which is on by
+default. Deciding stays on an owner device. See
+[OpenClaw ID owner alerts](/web/notifications#openclaw-id-owner-alerts).
 
 ### Membership
 
