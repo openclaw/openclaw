@@ -16,6 +16,7 @@ import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-san
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
+import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
 import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
@@ -151,12 +152,16 @@ function readChatMessageText(message: unknown): string | undefined {
 }
 
 /**
- * True when an automation started this run, in its own session or an existing one, and no
- * person's message has since taken it over. Read while the run is still registered.
+ * True when an automation started this turn, in its own session or an existing one, and no
+ * person's message has since taken it over. An automation's own session counts even after the
+ * run has released its automation record.
  */
-function isAutomationTurn(runId: string): boolean {
-  const run = getAgentRunContext(runId);
-  return Boolean(run?.cronRunsByJobId?.size) && !run?.acceptedUserReply;
+function isAutomationTurn(runId: string | undefined, sessionKeys: readonly string[]): boolean {
+  const run = runId === undefined ? undefined : getAgentRunContext(runId);
+  if (run?.acceptedUserReply) {
+    return false;
+  }
+  return Boolean(run?.cronRunsByJobId?.size) || sessionKeys.some((key) => isCronSessionKey(key));
 }
 
 function sessionEventVisibility(params: {
@@ -249,11 +254,7 @@ export function resolveEventNotificationIntent(
     const sessionKey = normalizeOptionalString(value.sessionKey);
     const rawRunId = normalizeOptionalString(value.runId);
     // Automation runs report through their own result and scheduled-task-failed alerts.
-    if (
-      isCronSessionKey(sessionKey) ||
-      sessionKeys.some((key) => isCronSessionKey(key)) ||
-      (rawRunId !== undefined && isAutomationTurn(rawRunId))
-    ) {
+    if (isAutomationTurn(rawRunId, sessionKey ? [sessionKey, ...sessionKeys] : sessionKeys)) {
       return null;
     }
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
@@ -401,12 +402,24 @@ export function approvalNotificationIntent(params: {
   };
 }
 
-/** What an approval asks for, from its request: an exec command or a plugin approval's title. */
-export function approvalRequestDetail(request: unknown): string | undefined {
+/**
+ * What an approval asks for, from its request: an exec command or a plugin approval's title.
+ * Chat apps read Markdown, so `fenceCommand` puts the command in a code block there.
+ */
+export function approvalRequestDetail(
+  request: unknown,
+  options: { fenceCommand?: boolean } = {},
+): string | undefined {
   const source = isRecord(request) ? request : undefined;
-  const command = normalizeOptionalString(source?.command);
+  const command = sanitizeNotificationDetail(
+    normalizeOptionalString(source?.command),
+    NOTIFICATION_DETAIL_MAX_LENGTH - "Command: ".length,
+    true,
+  );
   if (command) {
-    return sanitizeNotificationDetail(`Command: ${command}`, undefined, true);
+    return options.fenceCommand
+      ? `Command:\n${formatFencedCodeBlock(command)}`
+      : `Command: ${command}`;
   }
   return sanitizeNotificationDetail(normalizeOptionalString(source?.title));
 }

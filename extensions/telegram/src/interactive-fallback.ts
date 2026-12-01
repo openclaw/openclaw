@@ -23,10 +23,12 @@ import {
   type TelegramButtonBuildOptions,
   type TelegramDroppedControl,
 } from "./button-types.js";
-import { escapeTelegramHtml, escapeTelegramHtmlAttr } from "./format-html.js";
+import { escapeTelegramHtml } from "./format-html.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 
 const TELEGRAM_CONTROL_ONLY_FALLBACK = "Choose an option.";
+/** ASCII punctuation, backslash-escaped so CommonMark reads it literally. */
+const MARKDOWN_PUNCTUATION = /[!-/:-@[-`{-~]/gu;
 
 const TELEGRAM_PRESENTATION_CAPABILITIES = {
   supported: true,
@@ -253,11 +255,11 @@ export function canonicalizeTelegramPresentationPayload(
   );
   const buttons = existingButtons ?? presentationButtons;
 
-  // A linked title is a bold HTML link, which Telegram's text rendering keeps as authored.
+  // A linked title is a bold Markdown link; the title stays literal text inside it.
   const { title, titleUrl, ...untitled } = presentation;
   const linkedTitle =
     title && titleUrl
-      ? `<b><a href="${escapeTelegramHtmlAttr(titleUrl)}">${escapeTelegramHtml(title)}</a></b>`
+      ? `**[${title.replace(MARKDOWN_PUNCTUATION, "\\$&")}](<${titleUrl.replace(/[<>\s]/gu, encodeURIComponent)}>)**`
       : undefined;
   const fallbackPresentation = linkedTitle
     ? { ...untitled, blocks: fallbackBlocks }

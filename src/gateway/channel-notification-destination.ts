@@ -417,7 +417,7 @@ export function createChannelNotificationDestination(params: {
       const agentId = normalizeOptionalString(source?.agentId);
       const sessionKey = normalizeOptionalString(source?.sessionKey);
       const originChannel = normalizeOptionalString(source?.turnSourceChannel);
-      const detail = approvalRequestDetail(record.request);
+      const detail = approvalRequestDetail(record.request, { fenceCommand: true });
       const intent = approvalNotificationIntent({
         approvalId: record.id,
         terminal: false,

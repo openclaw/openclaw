@@ -208,9 +208,26 @@ describe("notification intents", () => {
       { state: "final", runId: "run-taken-over", sessionKey: "agent:main:main" },
       { agentId: "main", sessionKeys: ["agent:main:main"] },
     );
-    expect(intents.map((intent) => intent.category)).toEqual(["agent-finished"]);
+    // The same holds for a person writing into the automation's own session.
+    registerAgentRunContext("run-cron-taken-over", {
+      sessionKey: "agent:main:cron:cleanup:run:r1",
+    });
+    getAgentRunContext("run-cron-taken-over")!.acceptedUserReply = {
+      expectation: "required",
+    } as NonNullable<ReturnType<typeof getAgentRunContext>>["acceptedUserReply"];
+    delivery.handleEvent(
+      "chat",
+      {
+        state: "final",
+        runId: "run-cron-taken-over",
+        sessionKey: "agent:main:cron:cleanup:run:r1",
+      },
+      { agentId: "main", sessionKeys: ["agent:main:cron:cleanup:run:r1"] },
+    );
+    expect(intents.map((intent) => intent.category)).toEqual(["agent-finished", "agent-finished"]);
     clearAgentRunContext("run-bound");
     clearAgentRunContext("run-taken-over");
+    clearAgentRunContext("run-cron-taken-over");
   });
 });
 
@@ -430,6 +447,10 @@ describe("detailed notification content", () => {
     // Commands keep their shell syntax; they are not read as Markdown.
     expect(approvalRequestDetail({ command: "echo `date` *.log" })).toBe(
       "Command: echo `date` *.log",
+    );
+    // Chat apps read Markdown, so there the command sits in a code fence.
+    expect(approvalRequestDetail({ command: "echo `date` *.log" }, { fenceCommand: true })).toBe(
+      "Command:\n```\necho `date` *.log\n```",
     );
     expect(
       approvalNotificationIntent({
