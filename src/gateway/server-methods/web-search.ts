@@ -412,9 +412,7 @@ export const webSearchHandlers: GatewayRequestHandlers = {
     }
     try {
       const requester = await prepareAuthenticatedProfile(options);
-      requester.assertCurrent();
       const prepared = await prepareWebSearchStatus(context, params, requester.profileId);
-      requester.assertCurrent();
       if (prepared.error) {
         respond(false, undefined, prepared.error);
       } else if (
@@ -461,18 +459,14 @@ export const webSearchHandlers: GatewayRequestHandlers = {
     }
     try {
       const requester = await prepareAuthenticatedProfile(options);
-      requester.assertCurrent();
       const prepared = await prepareWebSearchStatus(context, params, requester.profileId);
-      requester.assertCurrent();
       if (prepared.error) {
         respond(false, undefined, prepared.error);
         return;
       }
       const { status, config, agentDir } = prepared;
-      const hasCurrentAuthority = () => {
-        requester.assertCurrent();
-        return hasSearchAuthority(options, "admin") && context.getRuntimeConfig() === config;
-      };
+      const hasCurrentAuthority = () =>
+        hasSearchAuthority(options, "admin") && context.getRuntimeConfig() === config;
       if (!hasCurrentAuthority()) {
         respondSearchError(
           respond,

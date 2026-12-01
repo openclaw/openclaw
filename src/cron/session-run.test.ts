@@ -381,9 +381,12 @@ describe("scheduled session prompts", () => {
         }
       } else if (messageToolAvailable) {
         expect(prompt).toContain("Message-only channel formatting");
+        expect(prompt).toContain(
+          "Your final reply is not sent to anyone. Use the message tool to reach a person.",
+        );
         expect(prompt).not.toContain("delivered automatically");
       } else {
-        expect(prompt).toBe(candidatePrompt);
+        expect(prompt).toBe(`${candidatePrompt}\n\nYour final reply is not sent to anyone.`);
       }
     },
   );
