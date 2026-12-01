@@ -183,6 +183,11 @@ struct GatewayEndpointStoreTests {
         ]) {
             #expect(GatewayEndpointStore.Deps.live
                 .password() == (standard && !alternateService ? "fixture-service-password" : nil))
+            if standard, alternateService {
+                #expect(throws: GatewayHostingError.self) {
+                    _ = try GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: false)
+                }
+            }
         }
     }
 

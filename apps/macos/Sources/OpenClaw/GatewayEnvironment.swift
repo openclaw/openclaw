@@ -107,8 +107,15 @@ enum GatewayEnvironment {
         if AppProfile.current.isActive, let conflict = self.profilePortReservation.conflict {
             return GatewayEndpointStore.LocalPortConflict(message: conflict)
         }
-        if GatewayHosting.usesAlternateAppPaths, GatewayHosting.configured() == .service {
-            return GatewayHostingError(message: GatewayHosting.servicePathsRequired)
+        if GatewayHosting.usesAlternateAppPaths {
+            if GatewayHosting.configured() == .service {
+                return GatewayHostingError(message: GatewayHosting.servicePathsRequired)
+            }
+        } else if let service = GatewayLaunchAgentManager.launchdConfigSnapshot(),
+                  !GatewayLaunchAgentManager.usesStandardServicePaths(service, profile: .current)
+        {
+            return GatewayHostingError(message: "The installed Gateway uses a different profile or config. " +
+                "Add its connection in the Gateways tab.")
         }
         return nil
     }

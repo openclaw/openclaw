@@ -850,7 +850,7 @@ final class GatewayProcessManager {
     func failProfilePortOwnership(port: Int, startGeneration: UInt64) async {
         guard self.isCurrentGatewayStart(startGeneration) else { return }
         let message = "Gateway port \(port) is already owned by another process or OpenClaw profile. " +
-            "To use a separately started Gateway, configure this app to connect in Remote mode. " +
+            "Add it in the Gateways tab, or connect in Remote mode from a separate client profile. " +
             "To start a local Gateway, set gateway.port to a free port for profile " +
             "\(AppProfile.current.name ?? "named")."
         self.recordProfilePortConflict(message)
