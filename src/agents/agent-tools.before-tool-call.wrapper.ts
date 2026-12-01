@@ -449,7 +449,18 @@ export function wrapToolWithBeforeToolCallHook(
       try {
         let result: Awaited<ReturnType<ForwardedToolExecution>>;
         try {
-          const args = [toolCallId, executeParams, signal, onUpdate, ...executionArgs];
+          const reportUpdate: typeof onUpdate =
+            onUpdate && watchdogAttempt
+              ? (update) => {
+                  if (liveness && !signal?.aborted) {
+                    watchdogAttempt.progressTool(eventBase.toolCallId ?? eventBase.toolName, [
+                      eventBase.toolName,
+                    ]);
+                  }
+                  onUpdate(update);
+                }
+              : onUpdate;
+          const args = [toolCallId, executeParams, signal, reportUpdate, ...executionArgs];
           const invoke = () =>
             runWithBoundAgentToolSourceExecutionScope(tool, () => {
               // Charge the invocation after the source read, at the effect boundary.
@@ -577,6 +588,7 @@ export function wrapToolWithBeforeToolCallHook(
       } finally {
         skillUse?.close();
         liveness?.close(completed);
+        liveness = undefined;
       }
     },
   };

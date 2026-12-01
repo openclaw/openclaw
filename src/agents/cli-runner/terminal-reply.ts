@@ -101,12 +101,20 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     prepared.text === rawText
       ? output.text
       : finalText;
+  const finalMessageText = prepared.terminalReply.disposition === "visible" ? finalText : undefined;
   return {
     sourceReplyMirror,
     completedFinalSource,
     text,
     // The final model message alone, transformed; `text` keeps earlier narration for delivery.
-    ...(prepared.terminalReply.disposition === "visible" ? { finalMessageText: finalText } : {}),
+    finalMessageText,
+    // Silence is not deliverable, but its existing transcript row can identify the native final.
+    // A separate raw final means the stored text includes earlier messages, not just that row.
+    nativeFinalText:
+      finalMessageText ??
+      (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined
+        ? output.text
+        : undefined),
     terminalReply:
       prepared.terminalReply.disposition === "visible"
         ? sanitizeAgentRunTerminalReply(finalText)

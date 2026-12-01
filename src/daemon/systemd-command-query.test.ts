@@ -130,6 +130,82 @@ it("does not infer ownership from expanded specifiers or normalized working dire
 });
 
 describe("systemd command query legacy compatibility", () => {
+  it.each(
+    [
+      { name: "empty", text: "", wire: '""' },
+      { name: "ASCII", text: "gateway value", wire: '"gateway value"' },
+      { name: "literal escapes", text: "'\"\\n", wire: String.raw`"\'\"\\n"` },
+      { name: "controls", text: "\x07\b\f\n\r\t\v", wire: String.raw`"\a\b\f\n\r\t\v"` },
+      {
+        name: "Unicode",
+        text: "\uFEFFcafé 🐙",
+        wire: String.raw`"\357\273\277caf\303\251 \360\237\220\231"`,
+      },
+      {
+        name: "combined",
+        text: "\uFEFFcafé 🐙 \x07\b\f\n\r\t\v'\"\\n",
+        wire: String.raw`"\357\273\277caf\303\251 \360\237\220\231 \a\b\f\n\r\t\v\'\"\\n"`,
+      },
+    ].flatMap(({ name, text, wire }) =>
+      [
+        { signature: "s", property: "WorkingDirectory", data: wire, value: text },
+        {
+          signature: "as",
+          property: "Environment",
+          data: `2 ${wire} "tail"`,
+          value: [text, "tail"],
+        },
+        {
+          signature: "a(sb)",
+          property: "EnvironmentFiles",
+          data: `2 ${wire} false "tail" true`,
+          value: [
+            [text, false],
+            ["tail", true],
+          ],
+        },
+        {
+          signature: "a(sasbttttuii)",
+          property: "ExecStart",
+          data: `2 ${wire} 2 ${wire} "tail" false 1 2 3 4 5 -6 7 "tail" 0 true 8 9 10 11 12 13 -14`,
+          value: [
+            [text, [text, "tail"], false, 1, 2, 3, 4, 5, -6, 7],
+            ["tail", [], true, 8, 9, 10, 11, 12, 13, -14],
+          ],
+        },
+      ].map((entry) => ({
+        name,
+        signature: entry.signature,
+        property: entry.property,
+        data: entry.data,
+        value: entry.value,
+      })),
+    ),
+  )(
+    "preserves $name values through legacy $signature negotiation",
+    async ({ signature, property, data, value }) => {
+      const args = [
+        "get-property",
+        "org.freedesktop.systemd1",
+        "/unit",
+        "org.freedesktop.systemd1.Service",
+        property,
+      ];
+      busctl
+        .mockResolvedValueOnce(unsupported)
+        .mockResolvedValue(success(`${signature} ${data}\n`));
+      const commandReader = await reader();
+
+      await expect(commandReader.query(args, [signature])).resolves.toEqual([value]);
+      await expect(commandReader.query(args, [signature])).resolves.toEqual([value]);
+      expect(busctl.mock.calls.map((call) => call[1])).toEqual([
+        ["--json=short", ...args],
+        args,
+        args,
+      ]);
+    },
+  );
+
   it("distinguishes the operator's manager exit transcript from an absent unit", async () => {
     const args = [...callArgs];
     args[4] = "GetUnitFileState";

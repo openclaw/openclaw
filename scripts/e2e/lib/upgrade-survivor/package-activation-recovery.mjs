@@ -26,9 +26,12 @@ const packageIdentity = (root) => ({
 
 // Ignore timestamps and inode changes from publication, but inventory every
 // directory, regular-file byte, mode, and symlink target without following links.
-function treeDigest(root) {
+function treeDigest(root, ignoredEntry) {
   const hash = createHash("sha256");
   const visit = (relative) => {
+    if (relative === ignoredEntry) {
+      return;
+    }
     const file = path.join(root, relative);
     const stat = fs.lstatSync(file);
     const kind = stat.isSymbolicLink() ? "link" : stat.isDirectory() ? "directory" : "file";
@@ -49,6 +52,34 @@ function treeDigest(root) {
   };
   visit("");
   return hash.digest("hex");
+}
+
+function assertPreparedUpdate(value) {
+  const next = value.nextUpdate;
+  const run = next.run;
+  assert.equal(next.exitCode, 0);
+  assert.equal(typeof next.repairRunId, "string");
+  assert(next.repairRunId.length > 0, "repair must have a recorded run");
+  assert.equal(typeof run.runId, "string");
+  assert(run.runId.length > 0, "preparation must have a recorded run");
+  assert.notEqual(run.runId, next.repairRunId, "preparation must not reuse the repair run");
+  assert.equal(run.status, "running");
+  assert.equal(run.phase, "activating");
+  assert.equal(run.target.version, next.expected.version);
+  assert.notEqual(next.expected.version, value.candidate.version);
+  assert.equal(run.before.version, value.candidate.version);
+  for (const step of ["prepare:pack", "prepare:install", "candidate-release-check"]) {
+    assert(
+      run.steps.some((entry) => entry.step === step && entry.status === "completed"),
+      `preparation did not complete ${step}`,
+    );
+  }
+  assert(run.steps.some((entry) => entry.step === "activating" && entry.status === "in_progress"));
+  assert.equal(next.serving.version, value.candidate.version);
+  assert.deepEqual(next.serving.build, value.candidate.build);
+  assert.equal(next.servingUnchanged, true);
+  assert.equal(next.retainedBytesPreserved, true);
+  assert.equal(next.settingsPreserved, true);
 }
 
 export function assertPackageRecoveryEvidence(value) {
@@ -80,13 +111,18 @@ export function assertPackageRecoveryEvidence(value) {
   assert.equal(value.repair.settingsPreserved, true);
   assert.equal(value.repeatRepair.exitCode, 0);
   assert.equal(value.repeatRepair.settingsPreserved, true);
-  assert.equal(value.nextUpdate.exitCode, 0);
-  assert.notEqual(value.nextUpdate.installed.version, value.candidate.version);
-  assert.deepEqual(value.nextUpdate.installed, value.nextUpdate.expected);
-  assert.equal(value.nextUpdate.retainedBytesPreserved, true);
-  assert.equal(value.nextUpdate.settingsPreserved, true);
+  assertPreparedUpdate(value);
+  const activation = value.activation;
+  assert.equal(activation.run.runId, value.nextUpdate.run.runId);
+  assert.equal(activation.run.phase, "finished");
+  assert.equal(activation.run.status, "succeeded");
+  assert.equal(activation.run.after.version, value.nextUpdate.expected.version);
+  assert.equal(activation.serving.version, value.nextUpdate.expected.version);
+  assert.equal(activation.serving.buildId, value.nextUpdate.expected.build.buildId);
+  assert.equal(activation.retainedBytesPreserved, true);
+  assert.equal(activation.settingsPreserved, true);
   assert.equal(value.targetSelector, "installed-candidate");
-  for (const version of [value.candidate.version, value.nextUpdate.installed.version]) {
+  for (const version of [value.candidate.version, value.activation.serving.version]) {
     assert.match(version, /^\d{4}\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/iu);
   }
 }
@@ -156,7 +192,7 @@ function main([command, artifacts, ...args]) {
     assert.deepEqual(actual.build, value.candidate.build);
     if (value.interruption?.candidateTreeDigest) {
       assert.equal(
-        treeDigest(value.root),
+        treeDigest(value.root, ".openclaw-launcher"),
         value.interruption.candidateTreeDigest,
         "candidate package tree changed",
       );
@@ -231,7 +267,7 @@ function main([command, artifacts, ...args]) {
       helperPreserved: true,
       previousManifest,
       previousTreeDigest: treeDigest(path.join(value.anchor, "previous")),
-      candidateTreeDigest: treeDigest(value.root),
+      candidateTreeDigest: treeDigest(value.root, ".openclaw-launcher"),
       previousIdentity: identity(path.join(value.anchor, "previous")),
       cut: fault.cut,
     };
@@ -280,7 +316,7 @@ function main([command, artifacts, ...args]) {
     assertCandidate();
     value.repeatRepair = { exitCode: 0, settingsPreserved: assertSettings() };
   } else if (command === "next") {
-    assert.equal(Number(args[0]), 0, "a distinct subsequent update must actually install");
+    assert.equal(Number(args[0]), 0, "a distinct subsequent update must prepare successfully");
     const future = args[1];
     const expected = {
       version: JSON.parse(
@@ -289,14 +325,27 @@ function main([command, artifacts, ...args]) {
       build: JSON.parse(
         execFileSync("tar", ["-xOf", future, "package/dist/build-info.json"], { encoding: "utf8" }),
       ),
-      manifest: createHash("sha256")
-        .update(execFileSync("tar", ["-xOf", future, "package/package.json"]))
-        .digest("hex"),
     };
     value.nextUpdate = {
       exitCode: 0,
       expected,
-      installed: packageIdentity(value.root),
+      run: read(path.join(artifacts, "next-update.json")),
+      repairRunId: read(path.join(artifacts, "repair-status.json")).lastRun.runId,
+      serving: packageIdentity(value.root),
+      // First conversion adds forwarding metadata, not replacement package bytes.
+      servingUnchanged:
+        treeDigest(value.root, ".openclaw-launcher") === value.interruption.candidateTreeDigest,
+      retainedBytesPreserved: preserved(),
+      settingsPreserved: assertSettings(),
+    };
+    assertPreparedUpdate(value);
+  } else if (command === "activated") {
+    const probe = read(path.join(artifacts, "activation-probe.json"));
+    const target = probe.targets.find((entry) => entry.url === "ws://127.0.0.1:18789");
+    assert.equal(target?.connect.ok, true, "prepared Gateway must answer authenticated RPC");
+    value.activation = {
+      serving: target.server,
+      run: read(path.join(artifacts, "activation-run.json")).run,
       retainedBytesPreserved: preserved(),
       settingsPreserved: assertSettings(),
     };
