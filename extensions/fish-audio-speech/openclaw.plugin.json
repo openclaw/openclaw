@@ -7,7 +7,7 @@
     "onStartup": false
   },
   "name": "Fish Audio",
-  "description": "Fish Audio hosted text-to-speech with streaming, voice notes, and telephony output.",
+  "description": "Fish Audio hosted text-to-speech with streaming, voice notes, and telephony output, plus transcribe-1-pro audio transcription.",
   "setup": {
     "providers": [
       {
@@ -17,7 +17,16 @@
     ]
   },
   "contracts": {
-    "speechProviders": ["fish-audio"]
+    "speechProviders": ["fish-audio"],
+    "mediaUnderstandingProviders": ["fish-audio"]
+  },
+  "mediaUnderstandingProviderMetadata": {
+    "fish-audio": {
+      "capabilities": ["audio"],
+      "defaultModels": {
+        "audio": "transcribe-1-pro"
+      }
+    }
   },
   "configSchema": {
     "type": "object",

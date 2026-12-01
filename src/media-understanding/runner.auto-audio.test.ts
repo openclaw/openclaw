@@ -235,6 +235,37 @@ describe("runCapability audio", () => {
       expect.objectContaining({ provider: "openai", modelApi: "openai-audio-transcriptions" }),
     );
   });
+
+  it.each([false, true])(
+    "auto-selects a provider without autoPriority only from models.providers (configured: %s)",
+    async (configured) => {
+      const explicitOnly = vi.fn(async () => ({ text: "explicit-only" }));
+      const ranked = vi.fn(async () => ({ text: "ranked" }));
+      const result = await runAudio({
+        cfg: {
+          models: {
+            providers: configured
+              ? { "explicit-only": { baseUrl: "https://stt.example/v1", models: [] } }
+              : {},
+          },
+        },
+        providerRegistry: registry({
+          "explicit-only": {
+            defaultModels: { audio: "stt-default" },
+            transcribeAudio: explicitOnly,
+          },
+          ranked: {
+            autoPriority: { audio: 20 },
+            defaultModels: { audio: "ranked-default" },
+            transcribeAudio: ranked,
+          },
+        }),
+      });
+      expect(result.outputs).toMatchObject([{ text: configured ? "explicit-only" : "ranked" }]);
+      expect(explicitOnly).toHaveBeenCalledTimes(configured ? 1 : 0);
+      expect(ranked).toHaveBeenCalledTimes(configured ? 0 : 1);
+    },
+  );
 });
 
 describe("runCapability provider options", () => {
