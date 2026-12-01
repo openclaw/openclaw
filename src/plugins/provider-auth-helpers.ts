@@ -157,6 +157,11 @@ export function applyAuthProfileConfig(
     mode: "api_key" | "aws-sdk" | "oauth" | "token";
     email?: string;
     displayName?: string;
+    /**
+     * @deprecated Ignored: saving a credential never writes the auth order. Kept for one
+     * release so that older plugins still compile.
+     */
+    preferProfileFirst?: boolean;
   },
 ): OpenClawConfig {
   return {

@@ -1,4 +1,4 @@
-import { normalizeProviderId } from "../../agents/model-ref-shared.js";
+import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { logConfigUpdated } from "../../config/logging.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
@@ -18,11 +18,14 @@ type SavedSignIn = {
 /** Automatic selection reads configured profiles before stored-only ones (auth-profiles/order.ts). */
 function isShadowedByConfiguredProfiles(config: OpenClawConfig, signIn: SavedSignIn): boolean {
   const configured = config.auth?.profiles ?? {};
-  const provider = normalizeProviderId(signIn.credential.provider);
-  return (
-    !configured[signIn.profileId] &&
-    Object.values(configured).some((profile) => normalizeProviderId(profile.provider) === provider)
-  );
+  if (configured[signIn.profileId]) {
+    return false;
+  }
+  // Match providers the way selection does, through auth aliases.
+  const authProvider = (provider: string) =>
+    resolveProviderIdForAuth(provider, { config, storedCredential: true });
+  const provider = authProvider(signIn.credential.provider);
+  return Object.values(configured).some((profile) => authProvider(profile.provider) === provider);
 }
 
 export function hasShadowedSignIn(config: OpenClawConfig, signIns: readonly SavedSignIn[]) {

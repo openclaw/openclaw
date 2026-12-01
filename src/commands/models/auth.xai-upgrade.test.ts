@@ -138,55 +138,58 @@ it("removes copied xAI thinking fields from disk through runModelsAuthLoginFlowC
   });
 });
 
-it("a subscription sign-in beside a saved API key is selectable without an auth order", async () => {
-  const gatewayPort = await acquireTestPortBlock({ offsets: [0] });
-  onTestFinished(() => gatewayPort.release());
-  await withStateDirEnv("xai-login-order-", async ({ stateDir }) => {
-    const configPath = path.join(stateDir, "openclaw.json");
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-    await writeFixtureJson(configPath, {
-      gateway: { mode: "local", port: gatewayPort.port },
-      plugins: { allow: ["xai"] },
-      agents: { defaults: { workspace: path.join(stateDir, "workspace") } },
-      auth: { profiles: { "xai:manual": { provider: "xai", mode: "api_key" } } },
-    });
-    await upsertAuthProfileAsync({
-      profileId: "xai:manual",
-      credential: { type: "api_key", provider: "xai", key: "fixture-key" },
-    });
-    stubXaiDeviceCodeFetch(() => ({
-      access_token: "fixture-access",
-      refresh_token: "fixture-refresh",
-      expires_in: 86400,
-    }));
+it.each(["xai", "x-ai"])(
+  "a subscription sign-in beside a saved %s API key is selectable without an auth order",
+  async (keyProvider) => {
+    const gatewayPort = await acquireTestPortBlock({ offsets: [0] });
+    onTestFinished(() => gatewayPort.release());
+    await withStateDirEnv("xai-login-order-", async ({ stateDir }) => {
+      const configPath = path.join(stateDir, "openclaw.json");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+      await writeFixtureJson(configPath, {
+        gateway: { mode: "local", port: gatewayPort.port },
+        plugins: { allow: ["xai"] },
+        agents: { defaults: { workspace: path.join(stateDir, "workspace") } },
+        auth: { profiles: { "xai:manual": { provider: keyProvider, mode: "api_key" } } },
+      });
+      await upsertAuthProfileAsync({
+        profileId: "xai:manual",
+        credential: { type: "api_key", provider: "xai", key: "fixture-key" },
+      });
+      stubXaiDeviceCodeFetch(() => ({
+        access_token: "fixture-access",
+        refresh_token: "fixture-refresh",
+        expires_in: 86400,
+      }));
 
-    const result = await runModelsAuthLoginFlowCore({
-      provider: "xai",
-      method: "oauth",
-      agent: "main",
-      credentialOnly: true,
-      runtime: createRuntimeEnv(),
-      prompter: createTestWizardPrompter(),
-      openUrl: async () => {},
-    });
+      const result = await runModelsAuthLoginFlowCore({
+        provider: "xai",
+        method: "oauth",
+        agent: "main",
+        credentialOnly: true,
+        runtime: createRuntimeEnv(),
+        prompter: createTestWizardPrompter(),
+        openUrl: async () => {},
+      });
 
-    const profileId = result.profiles[0]?.profileId ?? "";
-    const agentDir = path.join(stateDir, "agents", "main", "agent");
-    expect(loadPersistedAuthProfileStore(agentDir)?.order).toBeUndefined();
-    const saved: OpenClawConfig = JSON.parse(await fs.readFile(configPath, "utf8"));
-    expect(saved.auth).toEqual({
-      profiles: {
-        "xai:manual": { provider: "xai", mode: "api_key" },
-        [profileId]: { provider: "xai", mode: "oauth" },
-      },
+      const profileId = result.profiles[0]?.profileId ?? "";
+      const agentDir = path.join(stateDir, "agents", "main", "agent");
+      expect(loadPersistedAuthProfileStore(agentDir)?.order).toBeUndefined();
+      const saved: OpenClawConfig = JSON.parse(await fs.readFile(configPath, "utf8"));
+      expect(saved.auth).toEqual({
+        profiles: {
+          "xai:manual": { provider: keyProvider, mode: "api_key" },
+          [profileId]: { provider: "xai", mode: "oauth" },
+        },
+      });
+      const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+      expect(resolveAuthProfileOrder({ cfg: saved, store, provider: "xai" })).toEqual([
+        profileId,
+        "xai:manual",
+      ]);
     });
-    const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
-    expect(resolveAuthProfileOrder({ cfg: saved, store, provider: "xai" })).toEqual([
-      profileId,
-      "xai:manual",
-    ]);
-  });
-});
+  },
+);
 
 it.each([
   { method: "oauth", force: false },
