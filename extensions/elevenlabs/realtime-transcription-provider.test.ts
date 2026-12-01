@@ -4,6 +4,7 @@ import {
   createRealtimeTranscriptionWebSocketSession,
   type RealtimeTranscriptionSessionCreateRequest,
 } from "openclaw/plugin-sdk/realtime-transcription-session";
+import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
@@ -42,9 +43,11 @@ async function createSession(
   const server = createServer();
   const wss = new WebSocketServer({ server, maxPayload: 1024 * 1024 });
   const requests: URL[] = [];
+  const chunks: { audio_base_64: string; commit?: boolean }[] = [];
   const apiKeys: unknown[] = [];
   let connectionCount = 0;
   wss.on("connection", (ws, request) => {
+    ws.on("message", (data) => chunks.push(JSON.parse(rawDataToString(data))));
     requests.push(new URL(request.url ?? "/", "http://127.0.0.1"));
     apiKeys.push(request.headers["xi-api-key"]);
     for (const event of [initialEvent, ...(eventsByConnection[connectionCount++] ?? [])]) {
@@ -71,7 +74,7 @@ async function createSession(
     await promisify(wss.close.bind(wss))();
     await promisify(server.close.bind(server))();
   };
-  return { session, requests, apiKeys };
+  return { session, requests, apiKeys, chunks, wss };
 }
 
 describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
@@ -81,6 +84,23 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     vi.unstubAllEnvs();
     resolveApiKeyMock.mockReset();
     savedKey.mockReset();
+  });
+
+  it("closes the socket after delivering the final commit on shutdown", async () => {
+    const onTranscript = vi.fn();
+    const onClose = vi.fn();
+    const { session, chunks, wss } = await createSession([], { onTranscript, onClose });
+    await session.connect();
+    session.close();
+    await vi.waitFor(() =>
+      expect(chunks).toContainEqual(expect.objectContaining({ commit: true })),
+    );
+    for (const socket of wss.clients) {
+      socket.send(JSON.stringify(committed));
+    }
+    await vi.waitFor(() => expect(wss.clients.size).toBe(0));
+    expect(onTranscript).toHaveBeenCalledWith(committed.text);
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("normalizes nested config and connects with the configured URL params", async () => {
@@ -116,6 +136,36 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     expect(requests[0]?.searchParams.get("commit_strategy")).toBe("vad");
     expect(requests[0]?.searchParams.get("language_code")).toBe("en");
   });
+
+  it.each([
+    ["manual", "ulaw_8000", 8000, 1, 0xff],
+    ["manual", "pcm_16000", 16000, 2, 0],
+    ["vad", "ulaw_8000", 8000, 1, 0xff],
+  ] as const)(
+    "segments %s %s audio independently of packet size",
+    async (commitStrategy, audioFormat, sampleRate, bytesPerSample, zero) => {
+      const { session, chunks } = await createSession([], {
+        providerConfig: { commitStrategy, audioFormat, sampleRate },
+      });
+      await session.connect();
+      const speech = Buffer.alloc((sampleRate / 50) * bytesPerSample, 0x20);
+      const quiet = Buffer.alloc((sampleRate / 2) * bytesPerSample, zero);
+      const frames = [quiet, quiet, speech, quiet, speech, quiet, quiet, quiet, speech];
+      for (const frame of frames) {
+        session.sendAudio(frame);
+      }
+      session.close();
+      await vi.waitFor(() => expect(chunks).toHaveLength(frames.length + 1));
+      expect(chunks.map((chunk) => chunk.commit)).toEqual([
+        ...frames.map((_, index) => commitStrategy === "manual" && index === 6),
+        true,
+      ]);
+      expect(chunks.map((chunk) => chunk.audio_base_64)).toEqual([
+        ...frames.map((frame) => frame.toString("base64")),
+        "",
+      ]);
+    },
+  );
 
   it.each([false, true])(
     "reports provider errors exactly once (pre-ready: %s)",

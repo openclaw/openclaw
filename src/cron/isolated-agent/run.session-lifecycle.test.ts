@@ -428,7 +428,10 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     expect(result).toEqual(
       expect.objectContaining({
         status: "error",
-        error: "agent run aborted for restart | OPENCLAW_RESTART_ABORT",
+        // A session mutation is a cancellation that names its cause, not a restart.
+        error: "Session effect interrupted",
+        errorClassification: { kind: "aborted" },
+        interruptedByRestart: false,
       }),
     );
     expect(mutationCommitted).toBe(true);

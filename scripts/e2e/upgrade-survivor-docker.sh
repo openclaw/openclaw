@@ -180,25 +180,30 @@ fi
 IMAGE_NAME="$(docker_e2e_resolve_image "openclaw-upgrade-survivor-e2e" OPENCLAW_UPGRADE_SURVIVOR_E2E_IMAGE)"
 SKIP_BUILD="${OPENCLAW_UPGRADE_SURVIVOR_E2E_SKIP_BUILD:-0}"
 DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-1200s}"
+COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-900s}"
 BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-}"
 SCENARIO="${OPENCLAW_UPGRADE_SURVIVOR_SCENARIO:-base}"
 SURVIVOR_RUNTIME_ROOT="${OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT:-/tmp/openclaw-upgrade-survivor-runtime}"
 UPDATE_RESTART_MODE="${OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE:-manual}"
 if [ "$SCENARIO" = "git-release" ]; then
   export OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1
-  # The lane's package label; the Git baseline is OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA.
-  BASELINE_SPEC="${BASELINE_SPEC:-openclaw@2026.11.5}"
+  # Each published package label selects its corresponding published Git tag.
+  BASELINE_SPEC="${BASELINE_SPEC:-openclaw@2026.11.12}"
   # Every candidate update builds a release, and the kill points rerun their updates.
   DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-14400s}"
+  COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-1800s}"
   # The outer `docker run` bound (3600s by default) must outlast the in-container one.
   export OPENCLAW_DOCKER_E2E_RUN_TIMEOUT="${OPENCLAW_DOCKER_E2E_RUN_TIMEOUT:-14700s}"
+  # A serving Gateway shares the container with each full preflight build.
+  export OPENCLAW_DOCKER_E2E_MEMORY="${OPENCLAW_DOCKER_E2E_MEMORY:-12g}"
+elif [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = 1 ] &&
+  { [ "$SCENARIO" = legacy-operator-state ] || [ "$SCENARIO" = plugin-deps-cleanup ]; }; then
+  # Direct replays need the measured update-migration budgets too (#188684).
+  DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-2700s}"
+  COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-1500s}"
 fi
 if [ "$SCENARIO" = "abandoned-update" ] && [ -z "${OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE:-}" ]; then
   UPDATE_RESTART_MODE="auto-auth"
-fi
-COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-900s}"
-if [ "$SCENARIO" = "git-release" ]; then
-  COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-1800s}"
 fi
 START_BUDGET_SECONDS="$(openclaw_e2e_read_positive_int_env OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS 300)"
 STATUS_BUDGET_SECONDS="$(openclaw_e2e_read_positive_int_env OPENCLAW_UPGRADE_SURVIVOR_STATUS_BUDGET_SECONDS 30)"
@@ -240,6 +245,14 @@ fi
 if [ "$SCENARIO" = "mobile-pairing-reconnect" ] && [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" != "1" ]; then
   echo "mobile-pairing-reconnect requires OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1" >&2
   exit 1
+fi
+if [ "$SCENARIO" = "boot-plugin-convergence" ] && {
+  [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" != "1" ] ||
+    [ "$UPDATE_RESTART_MODE" != "manual" ] ||
+    [ "$ROOT_MANAGED_VPS" != "0" ] || [ "$LIVE_ENABLED" != "0" ];
+}; then
+  echo "boot-plugin-convergence requires a published baseline, isolated manual restart, and no live provider" >&2
+  exit 2
 fi
 if [ "$SCENARIO" = "recovery-cleanup" ] && { [ "$UPDATE_RESTART_MODE" != "manual" ] || [ "$ROOT_MANAGED_VPS" != "0" ] || [ "$LIVE_ENABLED" != "0" ]; }; then
   echo "recovery-cleanup requires the isolated manual-restart fixture without live provider credentials" >&2
@@ -407,22 +420,46 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
   CANDIDATE_SPEC=""
 
   if [ "$SCENARIO" = "git-release" ]; then
-    if [ "$BASELINE_SPEC" != "openclaw@2026.11.5" ] || [ "$CANDIDATE_RAW" != current ] ||
+    if [ "$CANDIDATE_RAW" != current ] ||
       [ "$UPDATE_RESTART_MODE" != manual ] || [ "$LIVE_ENABLED" != 0 ]; then
-      echo "git-release requires the 2026.11.5 lane label, candidate current, manual restart, and no live models" >&2
+      echo "git-release requires candidate current, manual restart, and no live models" >&2
       exit 2
     fi
     CANDIDATE_KIND="git"
     CANDIDATE_SPEC="$(git -C "$ROOT_DIR" rev-parse HEAD)"
     source_git="$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)"
-    # A tag (v2026.11.5), a commit (7db69bedeab6, the default), or main (origin/main).
-    git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-7db69bedeab6}"
+    git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-v${BASELINE_SPEC#openclaw@}}"
     git_baseline_ref="$git_baseline_label"
     [ "$git_baseline_ref" != main ] || git_baseline_ref=origin/main
-    baseline_sha="$(git -C "$ROOT_DIR" rev-parse "$git_baseline_ref^{commit}")"
+    git_baseline_fetch_args=()
+    git_baseline_fetch_refs=("$git_baseline_label")
+    if [ "$(git -C "$ROOT_DIR" rev-parse --is-shallow-repository)" = true ]; then
+      # The container's alternates do not inherit shallow boundaries, and its
+      # merge-base needs both histories. Fetch ancestry but hydrate only tip blobs below.
+      git_baseline_fetch_args+=(--unshallow)
+      # Fetch remote boundary commits, not HEAD: the candidate may be unpublished.
+      while IFS= read -r git_shallow_sha; do
+        git_baseline_fetch_refs+=("$git_shallow_sha")
+      done <"$source_git/shallow"
+    fi
+    if [ "${#git_baseline_fetch_args[@]}" -ne 0 ] ||
+      ! baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify --quiet "$git_baseline_ref^{commit}")"; then
+      # Request exact refs; an absent commit must use its full object ID.
+      git -C "$ROOT_DIR" fetch --no-tags --filter=blob:none --recurse-submodules=no \
+        "${git_baseline_fetch_args[@]}" origin "${git_baseline_fetch_refs[@]}"
+      baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify 'FETCH_HEAD^{commit}')"
+    fi
     # The container shares this repository's objects read-only. A partial clone lacks
     # blobs it never checked out, which the container cannot fetch; fetch them here.
-    for git_tree in "$baseline_sha" "$CANDIDATE_SPEC"; do
+    # src/infra/update-runner-git-preflight.ts:49 bounds legacy preflight to 10 commits.
+    git_preflight_max_commits=10
+    git_hydration_commits="$(
+      {
+        printf '%s\n' "$baseline_sha" "$(git -C "$ROOT_DIR" merge-base "$baseline_sha" "$CANDIDATE_SPEC")"
+        git -C "$ROOT_DIR" rev-list --max-count="$git_preflight_max_commits" "$CANDIDATE_SPEC"
+      } | sort -u
+    )"
+    while IFS= read -r git_tree; do
       git_missing="$(git -C "$ROOT_DIR" ls-tree -r "$git_tree" | awk '$2 == "blob" { print $3 }' |
         GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" cat-file --batch-check | awk '$2 == "missing" { print $1 }')"
       if [ -n "$git_missing" ]; then
@@ -430,7 +467,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
         git -C "$ROOT_DIR" -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-write-fetch-head \
           --recurse-submodules=no --filter=blob:none origin $git_missing
       fi
-    done
+    done <<<"$git_hydration_commits"
     git_package_spec="${OPENCLAW_UPGRADE_SURVIVOR_GIT_PACKAGE_SPEC:-openclaw@latest}"
     # `current` installs this checkout's packed package, so its own updater runs the switch.
     if [ "$git_package_spec" = current ]; then
@@ -539,6 +576,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     -e OPENCLAW_TEST_STATE_FUNCTION_B64="$OPENCLAW_TEST_STATE_FUNCTION_B64" \
     -e OPENCLAW_UPGRADE_SURVIVOR_BASELINE="$BASELINE_SPEC" \
+    -e OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 \
     -e OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND="$CANDIDATE_KIND" \
     -e OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_SPEC="$CANDIDATE_SPEC" \
     -e OPENCLAW_DOCKER_E2E_SELECTED_SHA="${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" \
@@ -581,16 +619,43 @@ if [ "$SCENARIO" = "release-update" ]; then
   docker_e2e_package_mount_args "$PACKAGE_TGZ"
   mkdir -p "$ARTIFACT_DIR"
   chmod a+rwx "$ARTIFACT_DIR"
+  UPGRADE_SCENARIO_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-release-fixtures.XXXXXX")"
+  if [ "${OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE:-}" != downgrade ]; then
+    node "$HARNESS_ROOT_DIR/scripts/e2e/lib/upgrade-survivor/release-fixture.mjs" \
+      "$ROOT_DIR" "$PACKAGE_TGZ" "$UPGRADE_SCENARIO_STAGE"
+  fi
+  OPENCLAW_UPGRADE_SURVIVOR_BULK_RECEIPT="$ARTIFACT_DIR/migration-bulk-access.json" \
+    node "$HARNESS_ROOT_DIR/scripts/e2e/lib/upgrade-survivor/schema-downgrade-source.mjs" \
+    "$ROOT_DIR" "$PACKAGE_TGZ" "$UPGRADE_SCENARIO_STAGE" "${OPENCLAW_SCHEMA_DOWNGRADE_BASE_SHA:-}"
   docker_e2e_build_or_reuse "$IMAGE_NAME" upgrade-survivor "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" "bare" "$SKIP_BUILD"
-  docker_e2e_run_with_harness \
-    --init \
-    --user root \
-    -e OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT=/tmp/openclaw-upgrade-survivor-artifacts \
-    -v "$ARTIFACT_DIR:/tmp/openclaw-upgrade-survivor-artifacts" \
-    "${DOCKER_E2E_PACKAGE_ARGS[@]}" \
-    "$IMAGE_NAME" \
-    timeout --kill-after=30s "$DOCKER_RUN_TIMEOUT" \
-    node scripts/e2e/lib/upgrade-survivor/release-update.mjs
+  case "${OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE:-}" in
+    "") release_cases=(healthy crash) ;;
+    healthy|crash|downgrade) release_cases=("$OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE") ;;
+    *) echo "Unknown release survivor case" >&2; exit 1 ;;
+  esac
+  downgrade_selected="$(node -p "require(process.argv[1]).selected" "$UPGRADE_SCENARIO_STAGE/downgrade-source.json")"
+  if [ -z "${OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE:-}" ] && [ "$downgrade_selected" = true ]; then
+    release_cases+=(downgrade)
+  fi
+  for release_case in "${release_cases[@]}"; do
+    mkdir -p "$ARTIFACT_DIR/$release_case"
+    release_runner=release-update.mjs
+    if [ "$release_case" = downgrade ]; then
+      [ "$downgrade_selected" = true ] || { echo "Downgrade requires a schema/migration change and pinned fork." >&2; exit 1; }
+      release_runner=schema-downgrade-run.mjs
+    fi
+    docker_e2e_run_with_harness \
+      --init \
+      --user root \
+      -e OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE="$release_case" \
+      -e OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT=/tmp/openclaw-upgrade-survivor-artifacts \
+      -v "$ARTIFACT_DIR/$release_case:/tmp/openclaw-upgrade-survivor-artifacts" \
+      -v "$UPGRADE_SCENARIO_STAGE:/tmp/openclaw-release-fixtures:ro" \
+      "${DOCKER_E2E_PACKAGE_ARGS[@]}" \
+      "$IMAGE_NAME" \
+      timeout --kill-after=30s "$DOCKER_RUN_TIMEOUT" \
+      node "scripts/e2e/lib/upgrade-survivor/$release_runner"
+  done
   run_completed="1"
   exit 0
 fi
@@ -901,6 +966,22 @@ if [ "$UPDATE_RESTART_MODE" = "auto-auth" ]; then
   prepare_update_restart_probe_current_install "$PORT" "$GATEWAY_LOG"
   pre_update_service_pid="$(cat "$SYSTEMCTL_SHIM_PID_FILE")"
   pre_update_systemctl_lines="$(wc -l <"$SYSTEMCTL_SHIM_LOG")"
+else
+  # This inline lane installs the candidate first and seeds deliberately retired
+  # config. Repair it before update: the installed preflight refuses invalid
+  # config, rather than starting a release trial to migrate it.
+  echo "Running non-interactive doctor repair for dirty-state config..."
+  CURRENT_PHASE="doctor"
+  if ! openclaw_e2e_maybe_timeout "$command_timeout" openclaw doctor --fix --non-interactive >"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/doctor.log" 2>&1; then
+    echo "openclaw doctor failed" >&2
+    openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/doctor.log" >&2
+    exit 1
+  fi
+  if ! openclaw_e2e_maybe_timeout "$command_timeout" openclaw config validate >>"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/doctor.log" 2>&1; then
+    echo "post-doctor config validation failed" >&2
+    openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/doctor.log" >&2
+    exit 1
+  fi
 fi
 
 echo "Running package update against the mounted tarball..."
@@ -927,19 +1008,6 @@ if [ "$update_status" -ne 0 ]; then
 fi
 if [ "$UPDATE_RESTART_MODE" = "auto-auth" ]; then
   echo "Skipping doctor repair until after restart proof."
-else
-  echo "Running non-interactive doctor repair..."
-  CURRENT_PHASE="doctor"
-  if ! openclaw_e2e_maybe_timeout "$command_timeout" openclaw doctor --fix --non-interactive >"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/doctor.log" 2>&1; then
-    echo "openclaw doctor failed" >&2
-    openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/doctor.log" >&2
-    exit 1
-  fi
-  if ! openclaw_e2e_maybe_timeout "$command_timeout" openclaw config validate >>"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/doctor.log" 2>&1; then
-    echo "post-doctor config validation failed" >&2
-    openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/doctor.log" >&2
-    exit 1
-  fi
 fi
 
 echo "Verifying config and state survived update..."

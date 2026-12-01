@@ -64,14 +64,42 @@ describe("realtime Talk conversation", () => {
 
   it.each([
     ["Turn off", "the lights", "Turn off the lights"],
-    ["Meet in Istanbul", "Istanbul tomorrow", "Meet in Istanbul tomorrow"],
-    ["Meet in İstanbul", "İstanbul tomorrow", "Meet in İstanbul tomorrow"],
     ["Ready.", "What next?", "Ready. What next?"],
   ])("joins user fragments %s and %s", (first, next, text) => {
     update("user", first, false, { nowMs: 1 });
     update("user", next, false, { nowMs: 2 });
 
     expect(state.entries).toMatchObject([{ role: "user", text, isStreaming: true }]);
+  });
+
+  it("reconstructs the same user caption across overlapping word windows", () => {
+    const words = "Visit İstanbul and İzmit before taking the İzmir train.".split(" ");
+    const spaces = [" ", "  ", "\u00a0", "\u2009", "\u3000"];
+    let seed = 192484;
+    const next = (limit: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * limit);
+    };
+
+    for (let sample = 0; sample < 32; sample++) {
+      state = createRealtimeTalkConversationState();
+      const tokens = words.map((word, i) => (i ? spaces[next(spaces.length)] + word : word));
+      let end = 2;
+      update("user", tokens.slice(0, end).join(""), false);
+      while (end < tokens.length) {
+        // Resend one or more complete words, sometimes with different casing.
+        const start = end - 1 - next(Math.min(3, end - 1));
+        const overlap = tokens.slice(start, end).join("").trimStart();
+        const nextEnd = Math.min(tokens.length, end + 1 + next(3));
+        const fragment =
+          (next(2) ? overlap : overlap.toLowerCase()) + tokens.slice(end, nextEnd).join("");
+        update("user", fragment, false);
+        expect(state.entries, JSON.stringify({ sample, fragment })).toMatchObject([
+          { role: "user", text: tokens.slice(0, nextEnd).join(""), isStreaming: true },
+        ]);
+        end = nextEnd;
+      }
+    }
   });
 
   it("keeps per-character assistant deltas verbatim across punctuation boundaries", () => {

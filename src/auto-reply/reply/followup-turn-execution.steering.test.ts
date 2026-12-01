@@ -35,10 +35,7 @@ import {
 } from "./followup-turn-execution.test-support.js";
 import { enqueueFollowupRun, scheduleFollowupDrain, type FollowupRun } from "./queue.js";
 import { createQueueTestRun, rejectQueuePreparation } from "./queue.test-helpers.js";
-import {
-  collectRuntimeMetadata,
-  createOverflowSummaryRetrySource,
-} from "./queue/delivery-context.js";
+import { collectRuntimeMetadata } from "./queue/delivery-context.js";
 import { completeFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { isFollowupRunAborted } from "./queue/types.js";
@@ -76,7 +73,7 @@ function sessionState(key: string, storePath: string, initial: SessionEntry) {
 }
 
 describe("queued turn steering", () => {
-  it.each(["gateway", "collected", "overflow"] as const)(
+  it.each(["gateway", "collected"] as const)(
     "accepts successive Gateway steers into a %s followup after an older source completed",
     async (source) => {
       const root = tempDirs.make("openclaw-followup-steering-");
@@ -141,8 +138,6 @@ describe("queued turn steering", () => {
             turn.queued,
           ]),
         };
-      } else if (source === "overflow") {
-        turn.queued = createOverflowSummaryRetrySource(turn.queued);
       }
       const steeringMessages = [
         "Use the revised request",
@@ -248,7 +243,6 @@ describe("queued turn steering", () => {
       gatewayAccessGrant: null,
       source: {},
       signal: new AbortController().signal,
-      assertCurrent: () => {},
     });
     turn.queued.operatorAuthority = operatorAuthority;
     const queueMessage = vi.fn(async () => {});

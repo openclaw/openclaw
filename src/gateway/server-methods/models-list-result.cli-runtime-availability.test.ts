@@ -137,6 +137,40 @@ it.each([
   },
 );
 
+it("lists the router's Claude model with router credentials despite a direct CLI pin", async () => {
+  const result = await listModels({
+    cfg: {
+      agents: {
+        defaults: {
+          model: "clawrouter/google/example",
+          models: {
+            [opus]: { agentRuntime: { id: "claude-cli" } },
+            [`clawrouter/${opus}`]: {},
+          },
+        },
+      },
+    },
+    catalog: [
+      providerCatalogEntry("anthropic", "claude-opus-5"),
+      providerCatalogEntry("clawrouter", opus),
+    ],
+    catalogComplete: true,
+    preparedAuthStore: {
+      version: 1,
+      profiles: {
+        router: { type: "api_key", provider: "clawrouter", key: "synthetic-router-key" },
+      },
+    },
+    view: "default",
+  });
+  expect(
+    result.models.find((row) => row.provider === "clawrouter" && row.id === opus),
+  ).toMatchObject({
+    available: true,
+    agentRuntime: { id: "openclaw" },
+  });
+});
+
 it("keeps every Claude CLI model listed as needing login before the full catalog arrives", async () => {
   const pinned = ["claude-fable-5", "claude-opus-5", "claude-sonnet-5"];
   const result = await listModels({

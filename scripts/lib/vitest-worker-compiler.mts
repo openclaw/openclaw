@@ -12,6 +12,7 @@ import { createPublicSessionLocalesPlugin } from "./public-session-locales.mts";
 import { runtimeProcessBuildEntries } from "./runtime-process-build-entries.mts";
 import {
   getStandaloneRuntimeProcessOutputOptions,
+  sharedRuntimeChunkFileNames,
   sharedRuntimeProcessBuildEntries,
   shouldBundleRuntimeSqliteDependency,
   standaloneRuntimeProcessBuildGroups,
@@ -142,6 +143,7 @@ async function compileVitestWorkerArtifacts(
       ? [
           "scripts/lib/vitest-batch-runner.mts",
           "scripts/test-projects.mts",
+          "scripts/ci-failed-tests.mts",
           "scripts/ci-refit-test-timings.mts",
         ]
       : preset === "runtime"
@@ -220,6 +222,10 @@ async function compileVitestWorkerArtifacts(
     ].map((workerEntry) =>
       path.normalize(fs.realpathSync(path.join(root, workerEntry.sourceModulePath))),
     ),
+  );
+  // The private handoff fixture also loads configured plugins from the source host.
+  sourceHostWorkerEntries.add(
+    path.normalize(fs.realpathSync(path.join(root, "src/cli/daemon-cli.ts"))),
   );
   const fixtureModuleBoundaries = new Map([
     [path.join(root, "src/daemon/service.ts"), "triage-maintenance/service.js"],
@@ -399,7 +405,7 @@ async function compileVitestWorkerArtifacts(
     ],
   };
   const compileShared = async () => {
-    await build(config);
+    await build({ ...config, outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames } });
     reportPhase("shared entries compiled");
     if (preset === "tooling") {
       return;

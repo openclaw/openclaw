@@ -299,6 +299,16 @@ const credentialUrl = new URL("https://example.test/connect");
 credentialUrl.username = "fixture-user";
 credentialUrl.password = "fixture-password";
 
+it("keeps a form readable by clients with the original closed question schema", async () => {
+  const message = "Move the draft to the trash?";
+  await call("question.request", { ...requestParams, id: "file", message });
+  const [, result] = await call("question.get", { id: "file" });
+  expect(result).toMatchObject({
+    question: { questions: [{ question: "Move the draft to the trash?\n\nWhere next?" }] },
+  });
+  expect(result).not.toHaveProperty("question.message");
+});
+
 it.each([
   ["script", "javascript:alert(1)"],
   ["relative", "/connect"],
@@ -502,7 +512,7 @@ it.each(["release", "replacement", "rotation", "abort"] as const)(
                 broadcast: vi.fn(),
                 nodeSendToSession: vi.fn(),
               },
-              { runId: requestParams.runId, sessionKey: requestParams.sessionKey },
+              { runId: requestParams.runId },
             ),
           ).toEqual({ aborted: true });
         } finally {
@@ -526,7 +536,7 @@ it.each(["release", "replacement", "rotation", "abort"] as const)(
         await manager.drain();
         expect(broadcast).toHaveBeenCalledWith(
           "question.resolved",
-          { id, status: "cancelled" },
+          { id, status: "cancelled", resolvedBy: "requester-inactive" },
           publicationOptions,
         );
         expect(
@@ -619,7 +629,7 @@ it("diverts operator-entered credentials into the store and exposes only a store
     await manager.drain();
     expect(broadcast).toHaveBeenCalledWith(
       "question.resolved",
-      { id, status: "answered", answers: safeAnswers },
+      { id, status: "answered", answers: safeAnswers, resolvedBy: "control-ui" },
       publicationOptions,
     );
     expect(JSON.stringify([resolved, manager.get(id), broadcast.mock.calls])).not.toContain(value);
@@ -706,11 +716,10 @@ it("rejects masked env requests while preserving ordinary question host validati
     ).toMatchObject(invalidRequest);
     expect(manager.get(ordinaryId)?.status).toBe("pending");
     const id = await requestSecretQuestion();
-    expect(await call("question.resolve", { id, cancel: true })).toEqual([
-      true,
-      { status: "cancelled" },
-      undefined,
-    ]);
+    expect(
+      await call("question.resolve", { id, cancel: true, resolvedBy: "chat-composer-replacement" }),
+    ).toEqual([true, { status: "cancelled" }, undefined]);
+    expect(manager.get(id)).not.toHaveProperty("resolvedBy");
   });
 });
 

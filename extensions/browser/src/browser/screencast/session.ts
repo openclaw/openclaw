@@ -1,6 +1,7 @@
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { CDPSession, Frame, Page } from "playwright-core";
 import { getPwAiModule } from "../pw-ai-module.js";
+import { watchPanelPasskeys } from "../pw-panel-passkeys.js";
 import { clearBrowserScreencastTokens, type BrowserScreencastTokenParams } from "./tokens.js";
 
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
@@ -40,6 +41,8 @@ class BrowserScreencastSession {
   private navigationEpoch = 0;
   private checkedUrl?: string;
   private metadata?: { url: string; title: string };
+  private passkeyPending = false;
+  private unwatchPasskeys?: () => void;
   private stopPromise?: Promise<void>;
   private readonly pending = new Set<Promise<void>>();
 
@@ -142,6 +145,26 @@ class BrowserScreencastSession {
       page.on("framenavigated", this.onNavigation);
       page.on("load", this.onLoad);
       await this.checkNavigation(page.url());
+      if (this.params.observePasskeys && !this.closed) {
+        const unwatch = await watchPanelPasskeys(page, (pending) => {
+          if (this.passkeyPending === pending) {
+            return;
+          }
+          this.passkeyPending = pending;
+          if (
+            !this.closed &&
+            this.metadata?.url === this.checkedUrl &&
+            page.url() === this.checkedUrl
+          ) {
+            this.publishMetadata();
+          }
+        });
+        if (this.closed) {
+          unwatch();
+        } else {
+          this.unwatchPasskeys = unwatch;
+        }
+      }
     } catch {
       await this.close(4004, "target_closed");
     }
@@ -227,8 +250,19 @@ class BrowserScreencastSession {
       return;
     }
     this.metadata = { url, title };
+    this.publishMetadata();
+  }
+
+  private publishMetadata(): void {
     for (const ws of this.readyViewers) {
-      this.send(ws, JSON.stringify({ type: "meta", ...this.metadata }));
+      this.send(
+        ws,
+        JSON.stringify({
+          type: "meta",
+          ...this.metadata,
+          ...(this.passkeyPending && { passkeyPending: true }),
+        }),
+      );
     }
     this.sendReady();
   }
@@ -248,7 +282,12 @@ class BrowserScreencastSession {
         !this.readyViewers.has(ws) &&
         this.send(
           ws,
-          JSON.stringify({ type: "ready", targetId: this.params.targetId, ...this.metadata }),
+          JSON.stringify({
+            type: "ready",
+            targetId: this.params.targetId,
+            ...this.metadata,
+            ...(this.passkeyPending && { passkeyPending: true }),
+          }),
         )
       ) {
         this.readyViewers.add(ws);
@@ -360,6 +399,7 @@ class BrowserScreencastSession {
       return this.stopPromise;
     }
     this.closed = true;
+    this.unwatchPasskeys?.();
     this.params.lifecycleSignal.removeEventListener("abort", this.onTargetClosed);
     this.page?.off("close", this.onTargetClosed);
     this.page?.off("framenavigated", this.onNavigation);

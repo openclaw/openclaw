@@ -9,7 +9,12 @@ import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { ContextEnginePromptCacheObservationChange as PromptCacheChange } from "../../context-engine/types.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
-import type { Message } from "../../llm/types.js";
+import {
+  isRuntimeContextMessage,
+  readRuntimeContextMetadata,
+  type Message,
+} from "../../llm/types.js";
+import type { AgentMessage } from "../runtime/index.js";
 import type { NormalizedUsage } from "../usage.js";
 import { log } from "./logger.js";
 import {
@@ -24,12 +29,13 @@ import {
 import {
   describeHistoryChange,
   fingerprintMessage,
+  sameHistoryFingerprint,
   type PromptHistoryFingerprint,
 } from "./prompt-cache-history.js";
 import { describeProviderPrefix } from "./prompt-cache-provider-prefix.js";
 import type { ProviderPromptState } from "./provider-prompt-state.js";
 
-type PromptHistoryRewriteReason = "compaction" | "pruning" | "runtimeContextCarrier";
+type PromptHistoryRewriteReason = "compaction" | "pruning";
 type PromptCacheIdentity = { sessionId: string; promptCacheKey?: string; sessionKey?: string };
 
 export type { PromptCacheChange };
@@ -62,12 +68,16 @@ type PromptCacheTracker = {
   sessionKey?: string;
   history: PromptHistoryFingerprint[];
   historyBytes: number;
+  runtimeContextCarrierPositions: number[];
+  removedRuntimeContextKeys?: Set<string>;
   declaredRewrites?: Set<PromptHistoryRewriteReason>;
   snapshot: PromptCacheSnapshot;
   lastCacheRead: number | null;
   /** Missing usage must not bind an older hit to a new request fingerprint. */
   lastCacheReadSnapshot?: PromptCacheSnapshot;
   lastProviderPrompt?: ProviderPromptState["lastAttempt"];
+  /** Whether this snapshot's request carried `prompt_cache_key`; unset until its body is recorded. */
+  requestCacheKeyPresent?: boolean;
   requestedAt: number;
   pendingChanges: PromptCacheChange[] | null;
   unmeasuredChanges?: PromptCacheChange[] | null;
@@ -85,6 +95,10 @@ const toolFactSources = new WeakMap<
   readonly PromptCacheToolSnapshot[],
   Map<PromptCacheToolSnapshot, string>
 >();
+// Conversion precedes observation, including the first request. Weak keys carry only
+// removed-carrier identities to that exact request without retaining its payload.
+// Null records a conversion with no removals; absence cannot explain a history edit.
+const runtimeContextRemovals = new WeakMap<readonly AgentMessage[], readonly string[] | null>();
 const MAX_PROMPT_FACT_SOURCE_CHARS = 32_768;
 const MAX_TOOL_FACT_SOURCE_CHARS = 16_384;
 const trackers = new Map<string, PromptCacheTracker>();
@@ -107,6 +121,23 @@ export function clearPromptCacheObservations(sessionId?: string): void {
   }
 }
 registerSessionResourceCleanup(clearPromptCacheObservations);
+
+/** The chat's most recent recorded request: its route and whether it carried a cache key. */
+export function readLastPromptCacheKeyFact(sessionKey: string) {
+  const chat = sessionKey.trim();
+  let last: PromptCacheTracker | undefined;
+  // Insertion order is request order: each new request re-inserts its tracker.
+  for (const tracker of trackers.values()) {
+    if (tracker.sessionKey === chat) {
+      last = tracker;
+    }
+  }
+  if (last?.requestCacheKeyPresent === undefined) {
+    return undefined;
+  }
+  const { provider, modelId, modelApi } = last.snapshot;
+  return { provider, modelId, modelApi, cacheKeyPresent: last.requestCacheKeyPresent };
+}
 
 // Unpublished provider declarations retain their existing identity contract.
 const toolSchemaFingerprints = new WeakMap<object, string>();
@@ -222,6 +253,36 @@ export function collectPromptCacheTools(
   return sorted;
 }
 
+function findHistoryRewrite(
+  previous: PromptCacheTracker,
+  history: PromptHistoryFingerprint[],
+  divergence: number,
+  projectedCarriers?: number[],
+): PromptCacheChange | undefined {
+  // A declared carrier move or removal can shift ordinary messages, not rewrite them.
+  const oldCarriers = projectedCarriers && new Set(previous.runtimeContextCarrierPositions);
+  const newCarriers = projectedCarriers && new Set(projectedCarriers);
+  let next = divergence;
+  for (let index = divergence; index < previous.history.length; index++) {
+    if (oldCarriers?.has(index)) {
+      continue;
+    }
+    while (newCarriers?.has(next)) {
+      next++;
+    }
+    const before = previous.history[index]!;
+    const after = history[next];
+    if (!after || !sameHistoryFingerprint(before, after)) {
+      return {
+        code: "historyRewrite",
+        detail: `message ${next} (${after?.role ?? before.role}) differs from the previous request; history must be append-only; ${describeHistoryChange(before, after)}`,
+      };
+    }
+    next++;
+  }
+  return undefined;
+}
+
 // Every session pins its tool block and system prompt on every route. Within one session the
 // bytes before the newest message change only at an allowed rebuild point: a model, transport or
 // retention change, a declared system-prompt rebuild (compaction, reset, route switch) or a
@@ -245,6 +306,23 @@ export function beginPromptCacheObservation(
 ) {
   const key = buildTrackerKey(params);
   const previous = trackers.get(key);
+  const removedRuntimeContextKeys = runtimeContextRemovals.get(params.messages);
+  const runtimeContextCarrierPositions = params.messages.flatMap((message, index) =>
+    message.role === "user" &&
+    isRuntimeContextMessage(message) &&
+    !readRuntimeContextMetadata(message).retained
+      ? [index]
+      : [],
+  );
+  const carrierProjectionChanged =
+    previous &&
+    removedRuntimeContextKeys !== undefined &&
+    (removedRuntimeContextKeys?.some(
+      (removedKey) => !previous.removedRuntimeContextKeys?.has(removedKey),
+    ) ||
+      previous.runtimeContextCarrierPositions.some(
+        (position, index) => runtimeContextCarrierPositions[index] !== position,
+      ));
   const requestedAt = Date.now();
   const tools = sortPromptCacheToolsByName(params.tools);
   const descriptions = toolFactSources.get(params.tools);
@@ -338,6 +416,12 @@ export function beginPromptCacheObservation(
   for (const code of previous?.declaredRewrites ?? []) {
     changes.push({ code, detail: `${code} changed provider history` });
   }
+  if (carrierProjectionChanged) {
+    changes.push({
+      code: "runtimeContextCarrier",
+      detail: "runtimeContextCarrier changed provider history",
+    });
+  }
   // Server-side compaction returns its checkpoint on a new reply. From the next request on, the
   // transport sends that checkpoint in place of the history it summarized: a compaction rebuild.
   if (
@@ -361,12 +445,14 @@ export function beginPromptCacheObservation(
     ? previous.history.findIndex((message, index) => message !== history[index])
     : -1;
   const violation =
-    divergence < 0 || restarted || previous?.declaredRewrites?.size
-      ? undefined
-      : {
-          code: "historyRewrite" as const,
-          detail: `message ${divergence} (${history[divergence]?.role ?? previous!.history[divergence]!.role}) differs from the previous request; history must be append-only; ${describeHistoryChange(previous!.history[divergence]!, history[divergence])}`,
-        };
+    previous && divergence >= 0 && !restarted && !previous.declaredRewrites?.size
+      ? findHistoryRewrite(
+          previous,
+          history,
+          divergence,
+          carrierProjectionChanged ? runtimeContextCarrierPositions : undefined,
+        )
+      : undefined;
   if (violation) {
     changes.push(violation);
   }
@@ -376,6 +462,11 @@ export function beginPromptCacheObservation(
     sessionKey: params.sessionKey?.trim(),
     history,
     historyBytes,
+    // Projection facts follow this exact baseline through attempt teardown and eviction.
+    runtimeContextCarrierPositions,
+    removedRuntimeContextKeys: removedRuntimeContextKeys
+      ? new Set(removedRuntimeContextKeys)
+      : previous?.removedRuntimeContextKeys,
     snapshot,
     lastCacheRead: previous?.lastCacheRead ?? null,
     lastCacheReadSnapshot: previous?.lastCacheReadSnapshot,
@@ -451,6 +542,31 @@ export function declarePromptHistoryRewrite(
   markSessionTrackers(params, (tracker) => {
     (tracker.declaredRewrites ??= new Set()).add(params.reason);
   });
+}
+
+/** Capture projection facts even before the first observation baseline exists. */
+export function recordRuntimeContextProjection(
+  removed: readonly AgentMessage[] | undefined,
+  converted: readonly Message[],
+): void {
+  runtimeContextRemovals.set(
+    converted,
+    removed?.map((message, index) => `${index}:${message.timestamp}`) ?? null,
+  );
+}
+
+/** Keep conversion facts with this request when tool-result projection replaces its array. */
+export function preserveRuntimeContextProjection(
+  source: readonly AgentMessage[],
+  projected: AgentMessage[],
+): AgentMessage[] {
+  if (source !== projected) {
+    const removed = runtimeContextRemovals.get(source);
+    if (removed !== undefined) {
+      runtimeContextRemovals.set(projected, removed);
+    }
+  }
+  return projected;
 }
 
 export function declarePromptToolPin(params: PromptCacheIdentity): void {
@@ -544,6 +660,7 @@ export function completePromptCacheObservation(
   if (!tracker) {
     return null;
   }
+  tracker.requestCacheKeyPresent = params.providerPrompt?.wire?.cacheKeyPresent;
   const changes = tracker.pendingChanges;
   tracker.pendingChanges = null;
 

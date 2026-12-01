@@ -108,13 +108,18 @@ export function collectProdResolvedPackagesFromLockfile(lockfileText) {
   const versionsByPackage = new Map();
   const seenSnapshots = new Set();
   const queue = [...lockfile.importers];
-  // tsdown.ai bundles this development dependency into the shipped AI runtime.
-  const bundledMistral = lockfile.importerRoots
-    .get("packages/ai")
-    ?.get("devDependencies")
-    ?.find(({ dependencyName }) => dependencyName === "@mistralai/mistralai");
-  if (bundledMistral) {
-    queue.push(bundledMistral);
+  // These build inputs ship as code in the core and AI bundles.
+  for (const [importer, name] of [
+    [".", "tar"],
+    ["packages/ai", "@mistralai/mistralai"],
+  ]) {
+    const bundled = lockfile.importerRoots
+      .get(importer)
+      ?.get("devDependencies")
+      ?.find(({ dependencyName }) => dependencyName === name);
+    if (bundled) {
+      queue.push(bundled);
+    }
   }
 
   while (queue.length > 0) {

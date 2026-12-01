@@ -296,6 +296,18 @@ describe("reply directive resolution", () => {
       cleaned: "",
       expected: { rawModelDirective: "localfast" },
     },
+    {
+      body: "/default",
+      cfg: { commands: { text: true } },
+      cleaned: "",
+      expected: { rawModelDirective: "default", modelDirectiveSource: "alias" },
+    },
+    {
+      body: "/think high/DEFAULT now",
+      cfg: { commands: { text: true } },
+      cleaned: "now",
+      expected: { hasThinkDirective: true, thinkLevel: "high", rawModelDirective: "DEFAULT" },
+    },
   ])(
     "routes model aliases at the full reply boundary: $body",
     async ({ cleaned, expected, ...params }) => {
@@ -306,6 +318,14 @@ describe("reply directive resolution", () => {
       });
       expect(sessionCtx.Body).toBe(cleaned);
       expect(sessionEntry).toEqual(createSessionEntry());
+    },
+  );
+
+  it.each(["/defaults please", "see https://example.test/default now"])(
+    "does not treat %s as the /default shortcut",
+    async (body) => {
+      const { result } = await resolveModelDirective({ body, cfg: { commands: { text: true } } });
+      expect(continued(result).directives.hasModelDirective).toBe(false);
     },
   );
 

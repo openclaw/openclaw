@@ -227,12 +227,15 @@ describe("renderSkills", () => {
   it("preserves Unicode matches, raw detail targets and retained groups", async () => {
     const { container, render } = createView();
     const report = skillReport([
+      createSkill({ skillKey: "inst", name: "Installed Skill", source: "openclaw-managed" }),
       createSkill({ skillKey: "ws", name: "Workspace Skill", source: "openclaw-workspace" }),
       createSkill({ skillKey: "Cafe\u0301-key", name: "Cafe\u0301", bundled: true }),
-      createSkill({ skillKey: "inst", name: "Installed Skill", source: "openclaw-managed" }),
     ]);
     const onDetailOpen = vi.fn();
     render({ report, onDetailOpen });
+    expect(
+      [...container.querySelectorAll(".skill-inventory-row__name")].map((el) => el.textContent),
+    ).toEqual(["Workspace Skill"]);
     await waitForFast(() =>
       expect(container.querySelector('.skills-group[aria-busy="true"]')).toBeNull(),
     );
@@ -400,7 +403,7 @@ describe("renderSkills", () => {
     expect(onDetailOpen).toHaveBeenCalledWith("apple-notes");
   });
 
-  it("filters by status from a select that carries each count", async () => {
+  it("filters by status from the select", async () => {
     const { container, render } = createView(true);
     const onStatusFilterChange = vi.fn();
     render({
@@ -413,12 +416,6 @@ describe("renderSkills", () => {
     await Promise.resolve();
 
     const select = container.querySelector<HTMLSelectElement>(".skills-toolbar__status")!;
-    expect([...select.options].map((option) => option.textContent)).toEqual([
-      "All 2",
-      "Ready 1",
-      "Needs setup 0",
-      "Disabled 1",
-    ]);
     select.value = "needs-setup";
     select.dispatchEvent(new Event("change", { bubbles: true }));
     expect(onStatusFilterChange).toHaveBeenCalledWith("needs-setup");

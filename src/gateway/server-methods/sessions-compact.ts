@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
   errorShape,
@@ -70,10 +71,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
     const requestedAgentId = requestedAgent.agentId;
     const compatibilityDefaultAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, key);
     let capturedOperator: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
-    const assertRequestCurrent = () => {
-      requestAuthority.assertCurrent();
-      capturedOperator?.authority.assertCurrent();
-    };
+    const assertRequestCurrent = () => requestAuthority.assertCurrent();
     try {
       const target = await resolveGatewaySessionStoreTargetInWorker({
         cfg,
@@ -154,7 +152,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         canonicalKey: target.canonicalKey,
         sessionId,
         agentId: requestedAgentId,
-        defaultAgentId: compatibilityDefaultAgentId,
         signal: abortSignal,
         liveRuns: "preempt",
       });
@@ -365,6 +362,11 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                       }
                     : undefined,
                 sourceAuthority: { assertActive, operatorAuthority: capturedOperator?.authority },
+                // The same owner chat runs record: Stop authorizes other devices against it.
+                requester: {
+                  connectionId: normalizeOptionalString(client?.connId),
+                  deviceId: normalizeOptionalString(client?.connect?.device?.id),
+                },
                 onCommitted: (accepted) => {
                   expectedEntry = accepted.entry;
                 },
