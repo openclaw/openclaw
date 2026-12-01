@@ -62,19 +62,67 @@ export const CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE =
 export const CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE =
   "Codex cannot verify the owner of this model request. Start a fresh request before retrying.";
 
+export type CodexInferenceAuthorizationRefusal = Readonly<{
+  reason: "model" | "owner";
+  message: string;
+  transport: "http" | "websocket";
+  threadId?: string;
+  turnId?: string;
+}>;
+
+export type CodexInferenceAuthorizationHooks = {
+  bindModelExecution?: (
+    request: CodexInferenceModelRequest,
+  ) => Promise<CodexInferenceModelExecution> | CodexInferenceModelExecution;
+  onAuthorizationRefusal?: (refusal: CodexInferenceAuthorizationRefusal) => void;
+};
+
+const authorizationErrorContext = new WeakMap<
+  CodexInferenceAuthorizationError,
+  { transport: "http" | "websocket"; threadId?: string; turnId?: string }
+>();
+
 export class CodexInferenceAuthorizationError extends Error {
+  readonly reason: "model" | "owner";
+
   constructor(reason: "model" | "owner") {
     super(
       reason === "model"
         ? CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE
         : CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
     );
+    this.reason = reason;
   }
 }
 
-export function authorizationFailure(error: unknown): string | undefined {
+export function readCodexInferenceAuthorizationRefusal(
+  error: unknown,
+  fallbackTransport: "http" | "websocket",
+): CodexInferenceAuthorizationRefusal | undefined {
   if (!(error instanceof CodexInferenceAuthorizationError)) {
     return undefined;
+  }
+  const context = authorizationErrorContext.get(error);
+  return {
+    reason: error.reason,
+    message: error.message,
+    transport: context?.transport ?? fallbackTransport,
+    ...(context?.threadId ? { threadId: context.threadId } : {}),
+    ...(context?.turnId ? { turnId: context.turnId } : {}),
+  };
+}
+
+export function authorizationFailure(
+  error: unknown,
+  onRefusal?: (refusal: CodexInferenceAuthorizationRefusal) => void,
+  transport: "http" | "websocket" = "http",
+): string | undefined {
+  if (!(error instanceof CodexInferenceAuthorizationError)) {
+    return undefined;
+  }
+  const refusal = readCodexInferenceAuthorizationRefusal(error, transport);
+  if (refusal) {
+    onRefusal?.(refusal);
   }
   return JSON.stringify({
     type: "error",
@@ -319,11 +367,24 @@ export function createCodexInferenceDispatch(params: {
     assertCurrent();
     const sampling = path === "/responses";
     let execution: CodexInferenceModelExecution | undefined;
+    let metadata: CodexInferenceMetadata | undefined;
     let released = false;
     const release = () => {
       if (!released) {
         released = true;
         execution?.release();
+      }
+    };
+    const attachAuthorizationContext = (error: unknown) => {
+      if (
+        error instanceof CodexInferenceAuthorizationError &&
+        !authorizationErrorContext.has(error)
+      ) {
+        authorizationErrorContext.set(error, {
+          transport,
+          ...(metadata?.threadId ? { threadId: metadata.threadId } : {}),
+          ...(metadata?.turnId ? { turnId: metadata.turnId } : {}),
+        });
       }
     };
     try {
@@ -332,7 +393,6 @@ export function createCodexInferenceDispatch(params: {
       if ((sampling || params.bindModelExecution) && !isJsonObject(value)) {
         throw new Error(FAILURE);
       }
-      let metadata: CodexInferenceMetadata | undefined;
       if (isJsonObject(value)) {
         try {
           metadata = readCodexInferenceMetadata(value, headers, transport, path);
@@ -363,7 +423,12 @@ export function createCodexInferenceDispatch(params: {
         assertCurrent();
         signal.throwIfAborted();
         prepared?.assertCurrent();
-        execution?.assertCurrent();
+        try {
+          execution?.assertCurrent();
+        } catch (error) {
+          attachAuthorizationContext(error);
+          throw error;
+        }
       };
       assertPrepared();
       const rewritten =
@@ -387,6 +452,7 @@ export function createCodexInferenceDispatch(params: {
         release,
       };
     } catch (error) {
+      attachAuthorizationContext(error);
       release();
       throw error;
     }
