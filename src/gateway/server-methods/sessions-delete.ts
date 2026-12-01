@@ -132,6 +132,7 @@ async function deleteGatewaySessionInScope(
             canonicalKey: actorIdentity.canonicalKey,
             storeKeys: [actorIdentity.canonicalKey],
             storePath: actorOwner.path,
+            capturedReadSources: [],
           }
         : await resolveGatewaySessionStoreTargetInWorker({
             cfg,
@@ -205,19 +206,24 @@ async function deleteGatewaySessionInScope(
       if (p.archivedOnly === true) {
         return invalidSessionRequest("Archive recovery cannot be combined with archivedOnly.");
       }
-      const source = durableSource;
-      const recovered =
-        !initialDeleteEntry && !isIncognitoSessionKey(target.canonicalKey) && source
-          ? await recoverSessionDeletionArchives(target, () => {
+      const archived: string[] = [];
+      if (!initialDeleteEntry && !isIncognitoSessionKey(target.canonicalKey)) {
+        for (const source of target.capturedReadSources ?? []) {
+          const recovered = await recoverSessionDeletionArchives(
+            { ...target, storePath: source === durableSource ? storePath : source.path },
+            () => {
               assertExternalCurrent();
               assertCapturedSessionEntryReadSource(source);
-            })
-          : [];
+            },
+          );
+          archived.push(...recovered.map((entry) => entry.archivedPath));
+        }
+      }
       const result: SessionsDeleteResult = {
         ok: true,
         key: target.canonicalKey,
         deleted: false,
-        archived: recovered.map((entry) => entry.archivedPath),
+        archived,
       };
       onDeleted?.(result);
       return { ok: true, result };
