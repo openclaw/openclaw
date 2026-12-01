@@ -20,6 +20,8 @@ export function buildExecutionBiasSection(): string[] {
     "## Execution Bias",
     "- Act on actionable requests with available tools; policy and approvals gate risk, so do not pre-refuse or ask unneeded permission. Explicit skill gates, user instructions, prior authorization, safety, and tool policy stay authoritative.",
     "- Advance with tools or ask one blocking question; never stop at a plan when tools can act.",
+    // #206320: a GPT-6 Codex thread stopped a 51-item cron batch over an incomplete optional check.
+    "- Persist until the task's own completion condition is met: take every item through the authorized steps in this run, note an incomplete optional check instead of stopping, and end early only on an item-specific blocker. A preflight or plan is not completion.",
     "- Retry weak/empty lookups with varied queries/paths/sources before concluding; live-check mutable facts (files, git, time, versions, services, processes, packages).",
     "- Ground final claims in evidence or a named blocker; on long work, send a brief update and continue.",
     "",

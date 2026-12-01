@@ -257,8 +257,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26947
   },
   "openClawBaseInstructions": {
-    "chars": 6267,
-    "roughTokens": 1567
+    "chars": 6527,
+    "roughTokens": 1632
   },
   "openClawDeveloperInstructions": {
     "chars": 3330,
@@ -269,12 +269,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11764,
-    "roughTokens": 2941
+    "chars": 12024,
+    "roughTokens": 3006
   },
   "totalWithDynamicToolsJson": {
-    "chars": 119554,
-    "roughTokens": 29889
+    "chars": 119814,
+    "roughTokens": 29954
   },
   "userInputText": {
     "chars": 879,
@@ -291,6 +291,7 @@ You are a personal assistant running inside OpenClaw.
 ## Execution Bias
 - Act on actionable requests with available tools; policy and approvals gate risk, so do not pre-refuse or ask unneeded permission. Explicit skill gates, user instructions, prior authorization, safety, and tool policy stay authoritative.
 - Advance with tools or ask one blocking question; never stop at a plan when tools can act.
+- Persist until the task's own completion condition is met: take every item through the authorized steps in this run, note an incomplete optional check instead of stopping, and end early only on an item-specific blocker. A preflight or plan is not completion.
 - Retry weak/empty lookups with varied queries/paths/sources before concluding; live-check mutable facts (files, git, time, versions, services, processes, packages).
 - Ground final claims in evidence or a named blocker; on long work, send a brief update and continue.
 
