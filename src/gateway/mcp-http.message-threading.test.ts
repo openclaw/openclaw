@@ -9,6 +9,10 @@ import {
   finalizeCliMcpGrant,
 } from "../agents/cli-runner/mcp-grant-context.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -106,6 +110,7 @@ beforeAll(async () => {
     agents: { defaults: { workspace: state.workspaceDir, skipBootstrap: true } },
     tools: { allow: ["message"] },
   };
+  setRuntimeConfigSnapshot(runtimeConfig.value);
   registry = captureActivePluginRegistrySnapshot();
   setActivePluginRegistry(createTestRegistry([{ pluginId: "zulip", plugin, source: "test" }]));
   const { runtime } = await startLoopbackServerForTest();
@@ -173,6 +178,7 @@ afterAll(async () => {
   revokeMessageActionTurnCapability(capability);
   admission?.close();
   await closeMcpLoopbackServer();
+  clearRuntimeConfigSnapshot();
   restoreActivePluginRegistrySnapshot(registry);
   await state?.cleanup();
 });
