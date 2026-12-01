@@ -1220,7 +1220,8 @@ private struct AttachmentRow: View {
                     maxWidth: self.column.bubbleAndMediaMaxWidth,
                     resolverReady: resolverReady,
                     gallery: self.imageGallery,
-                    load: { try await self.loadMedia($0, .image, nil) })
+                    load: { try await self.loadMedia($0, .image, nil) },
+                    viewerLoad: { try await self.loadMedia($0, .image, .native) })
             case .audio:
                 // A busy Gateway inspector can omit playback metadata. Let its
                 // playback route inspect on demand rather than assume native support.

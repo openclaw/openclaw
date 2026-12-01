@@ -49,6 +49,10 @@ type AcpPendingPromptAdmission = {
   settled: Deferred;
 };
 
+function isTokenLimit(stopReason: unknown): boolean {
+  return stopReason === "length" || stopReason === "max_tokens";
+}
+
 function isAdminScopeProvenanceRejection(err: unknown): boolean {
   return (
     err instanceof Error &&
@@ -196,7 +200,7 @@ export class AcpTranslatorPromptStream {
         }
       }
 
-      const atTokenLimit = payload.stopReason === "length" || payload.stopReason === "max_tokens";
+      const atTokenLimit = isTokenLimit(payload.stopReason);
       if (state === "final") {
         if (payload.message === undefined) {
           // Queued follow-up finals leave the reply text to the transcript.
@@ -656,16 +660,16 @@ export class AcpTranslatorPromptStream {
       : result.status === "error";
     // Queue both chunks under this turn before waiting for either ledger write.
     await Promise.all([recording, showInterruption && this.emitInterruption(pending, message)]);
-    if (cancelled || result.status !== "error") {
-      return this.finishPrompt(sessionId, pending, cancelled ? "cancelled" : "end_turn", {
-        claimed: true,
-      });
+    if (cancelled) {
+      return this.finishPrompt(sessionId, pending, "cancelled", { claimed: true });
     }
-    if (result.stopReason === "length" || result.stopReason === "max_tokens") {
-      await this.finishPrompt(sessionId, pending, "max_tokens", { claimed: true });
-      return;
+    if ((result.status === "ok" || result.status === "error") && isTokenLimit(result.stopReason)) {
+      return this.finishPrompt(sessionId, pending, "max_tokens", { claimed: true });
     }
-    await this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
+    if (result.status === "error") {
+      return this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
+    }
+    return this.finishPrompt(sessionId, pending, "end_turn", { claimed: true });
   }
 
   private findPendingBySessionKey(

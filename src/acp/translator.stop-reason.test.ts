@@ -634,6 +634,7 @@ it.each([
   ["error", "length", false],
   ["error", "max_tokens", false],
   ["ok", undefined, true],
+  ["ok", "length", false],
 ] as const)(
   "recovers %s replies (stopReason=%s, deliveryRejects=%s)",
   async (status, stopReason, deliveryRejects) => {

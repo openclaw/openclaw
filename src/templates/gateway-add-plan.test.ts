@@ -495,6 +495,10 @@ describe("Gateway Template Add plan", () => {
 
   it("reviews configured access and recurring work without exposing source secrets", async () => {
     const source = await readGatewayPackageFixture("incident-response");
+    source.manifest.agent.tools = {
+      allow: ["read", "write", "web_fetch"],
+      deny: ["exec", "browser"],
+    };
     const config = { agents: { entries: {} } };
     const plan = await buildGatewayTemplateAddPlan(source, {
       config,

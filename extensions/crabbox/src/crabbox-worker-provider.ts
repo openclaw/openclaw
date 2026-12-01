@@ -40,6 +40,7 @@ import {
 } from "./crabbox-worker-project.js";
 import { createCrabboxWorkerBinaryResolver } from "./crabbox-worker-provider-binary.js";
 import {
+  confirmedWarmupLifetime,
   createCrabboxProvisionAuthority,
   failProvisionAfterCleanup,
   inspectWithContext,
@@ -367,6 +368,7 @@ export function createCrabboxWorkerProvider(
         // The provider owns idle protection as soon as allocation is known,
         // including readiness, transfer, enrollment, and admitted capture.
         if (!retention) {
+          assertCurrent();
           heartbeats.start({
             binary,
             id: leaseId,
@@ -374,7 +376,11 @@ export function createCrabboxWorkerProvider(
             heartbeatIntervalMs: parsed.heartbeatIntervalMs,
             heartbeatTimeoutMs: parsed.heartbeatTimeoutMs,
             idleTimeout: parsed.idleTimeout,
-            lifetime: inspected.lifetime,
+            lifetime: confirmedWarmupLifetime(
+              inspected.lifetime,
+              parsed,
+              allocationChoice.warmupPolicyNotice,
+            ),
           });
         }
         const inspectedParams = {

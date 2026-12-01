@@ -254,8 +254,8 @@ Tomorrow. Each preset shows its local wake time.
 The **Snoozed** scope shows **Wakes** and the scheduled time. Long-press a
 snoozed row and choose **Wake session** to bring it back early. A session also
 wakes when its deadline arrives, a real inbound message arrives, or an agent
-run completes. Pinning or archiving clears its snooze. Protected main sessions,
-child/subagent sessions, and archived sessions cannot be snoozed.
+run completes. Pinning or archiving clears its snooze. Child sessions can be snoozed independently of their parent.
+Protected main sessions and archived sessions cannot be snoozed.
 
 Cached snoozed sessions remain browsable offline under the **Snoozed** scope.
 

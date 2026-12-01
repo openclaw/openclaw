@@ -25,7 +25,7 @@ import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
-import type { UpdateRunStep } from "../infra/update-run-record.js";
+import type { UpdateRunRecord, UpdateRunStep } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
 import {
   finishUpdateRunAsync,
@@ -72,7 +72,7 @@ const CHECK_RELEASE_TIMEOUT_MS = 3 * 60_000;
 export type UpdateRunOutcome =
   | { status: "pending"; target: { version: string }; releaseRoot: string }
   | { status: "current"; version: string; pluginsChanged: boolean }
-  | { status: "failed"; reason: string; message: string };
+  | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
 
 /**
  * Prepares and publishes the next release for `runId`. The caller restarts the Gateway when
@@ -131,7 +131,7 @@ export async function prepareUpdate(params: {
     const detail = output
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
       : undefined;
-    await finishUpdateRunAsync(
+    const record = await finishUpdateRunAsync(
       params.runId,
       {
         status: "failed",
@@ -141,9 +141,10 @@ export async function prepareUpdate(params: {
       },
       { env },
     );
-    return { status: "failed", reason, message };
+    return { status: "failed", reason, message, record };
   };
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
+  let releaseRoot: string | undefined;
   let gitCheckout: string | undefined;
   try {
     const lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
@@ -433,7 +434,7 @@ export async function prepareUpdate(params: {
         );
       }
       await verifyServingRelease(serving);
-      const releaseRoot = await publishStaging(staging);
+      releaseRoot = await publishStaging(staging);
       staging = undefined;
       if (target.kind === "git") {
         // The worktree was registered at its staging path; record where it now lives.
@@ -549,16 +550,22 @@ export async function prepareUpdate(params: {
       );
       return { status: "pending", target: { version: prepared.version }, releaseRoot };
     } finally {
-      if (staging) {
+      const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
+      // Trial publication can succeed before its directory sync reports an error.
+      if (
+        abandonedRoot &&
+        (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
+      ) {
         if (gitCheckout) {
-          // Candidate checks can fail after a successful build. Retire Git's registration
-          // before deleting the unpublished tree; published releases have left this owner.
+          // Retire Git's registration before deleting a candidate without a pending trial.
           await runCommandWithTimeout(
-            gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", staging.releaseRoot]),
+            gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", abandonedRoot]),
             { timeoutMs: 30_000, killProcessTree: true },
           ).catch(() => undefined);
         }
-        await fs.rm(staging.path, { recursive: true, force: true }).catch(() => undefined);
+        await fs
+          .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
+          .catch(() => undefined);
       }
       await lock.release().catch(() => undefined);
     }

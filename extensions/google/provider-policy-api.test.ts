@@ -201,7 +201,18 @@ describe("Google AI Ultra plan routes", () => {
       keepAuthRequirement: true,
     });
     expect(authRequirements("gemini-4-neon")).toEqual({ kind: "routes", routes: ["subscription"] });
-    expect(authRequirements("gemini-4-argon")).toBeNull();
+  });
+
+  it.each([
+    ["gemini-4-argon", "google-interactions"],
+    ["gemini-2.5-pro", "google-interactions"],
+    ["gemma-4-26b-a4b-it", "google-generative-ai"],
+  ])("serves non-plan model %s only with a Gemini API key", (modelId, api) => {
+    const resolution = resolveModelRoutes({ provider: "google", modelId });
+    expect(resolution).toEqual({
+      kind: "routes",
+      routes: [expect.objectContaining({ authRequirement: "api-key", api })],
+    });
   });
 
   it("leaves authored endpoints on their single configured route", () => {
@@ -224,5 +235,22 @@ describe("Google AI Ultra plan routes", () => {
       "google-interactions",
       "google-generative-ai",
     ]);
+  });
+});
+
+describe("Google Fast mode", () => {
+  it("is not offered on the Google AI Ultra plan, which ignores the service tier", () => {
+    const request = {
+      provider: "google",
+      modelId: "gemini-4-hydrogen",
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      requestCapabilities: {
+        endpointClass: "google-generative-ai",
+        allowsAnthropicServiceTier: false,
+      },
+    };
+    expect(resolveFastModeSupport({ ...request, authMode: "api_key" })).toBe(true);
+    expect(resolveFastModeSupport({ ...request, authMode: "oauth" })).toBe(false);
   });
 });

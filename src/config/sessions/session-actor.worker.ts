@@ -591,7 +591,11 @@ export function createSessionActorWorker(
                   : undefined;
             deferSessionActorOutcome({
               database: opened,
-              outcome: projectSessionActorCommittedOutcome(accepted, preimage),
+              outcome: projectSessionActorCommittedOutcome(
+                accepted,
+                preimage,
+                command.input.reusePreparedAppendMessage,
+              ),
               state,
               projectAuthority,
               publication: turn ? { kind: turn.kind, authority: turn.authority } : commitFacts,

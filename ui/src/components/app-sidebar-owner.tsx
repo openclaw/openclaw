@@ -22,6 +22,7 @@ import {
 import "./sidebar-attention.tsx";
 import "./tooltip.ts";
 import { renderSidebarRail } from "./app-sidebar-rail.tsx";
+import { loadSidebarSessionCatalog } from "./app-sidebar-session-catalog-loader.ts";
 import type { SessionCatalogGroupsRenderer } from "./app-sidebar-session-catalog-render.tsx";
 import "../styles/sidebar-reorder.css";
 import "../styles/app-sidebar.css";
@@ -251,7 +252,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         memoizedSidebarCatalogRows,
         revealSidebarCatalogSelection,
         renderSessionCatalogGroups,
-      } = await import("./app-sidebar-session-catalog-render.tsx");
+      } = await loadSidebarSessionCatalog();
       this.catalogRenderer = { memoizedSidebarCatalogRows, revealSidebarCatalogSelection };
       this.invalidate();
       return { renderSessionCatalogGroups };
@@ -348,13 +349,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       }
     }
     this.catalogRenderer?.revealSidebarCatalogSelection(this, this.sidebarSessionCatalogs());
-  }
-
-  toggleSessionPin(session: SidebarRecentSession): void {
-    this.sessionOrganizer.setPersonalSessionPin(
-      session.key,
-      !this.sessionOrganizer.isPersonalSessionPin(session.key),
-    );
   }
 
   toggleSessionMenu(session: SidebarRecentSession, trigger: HTMLElement): void {

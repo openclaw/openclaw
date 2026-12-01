@@ -8,7 +8,7 @@ import type {
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
-import type * as OutboxRuntime from "../lib/chat/outbox-attention.ts";
+import type { listChatOutboxAttention } from "../lib/chat/outbox-attention.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import { resolveCronJobAttention } from "../lib/cron-status.ts";
@@ -109,7 +109,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #cronRetryAt?: number;
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
-  #outboxRuntime: typeof OutboxRuntime | null = null;
+  #listChatOutboxAttention: typeof listChatOutboxAttention | null = null;
   #disposed = false;
   #healthAttention: SidebarHealthAttention | null = null;
   #openClawIdReadGeneration = 0;
@@ -154,9 +154,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     ];
     // Share the chat owner’s live overlays without putting its send graph in shell startup.
     void import("../lib/chat/outbox-attention.ts")
-      .then((runtime) => {
+      .then(({ listChatOutboxAttention }) => {
         if (!this.#disposed) {
-          this.#outboxRuntime = runtime;
+          this.#listChatOutboxAttention = listChatOutboxAttention;
           if (this.#buildEntries().some((entry) => entry.type === "outbox")) {
             this.onChange();
           }
@@ -252,34 +252,32 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const gateway = this.sources.gateway.snapshot;
     const now = Date.now();
     const outbox: Extract<SidebarInboxEntry, { type: "outbox" }>[] =
-      this.#outboxRuntime
-        ?.listChatOutboxAttention({
-          client: gateway.client,
-          connected: gateway.phase === "connected",
-          settings: { gatewayUrl: this.sources.gateway.connection.gatewayUrl },
-          assistantAgentId: gateway.assistantAgentId,
-          agentsList: this.sources.agents.state.agentsList,
-          hello: gateway.hello,
-        })
-        .map((item) =>
-          Object.assign(item, {
-            type: "outbox" as const,
-            category: "system" as const,
-            dismissal: {
-              kind: "outbox" as const,
-              signature: JSON.stringify([
-                gateway.client?.recoveryScope,
-                item.agentId,
-                item.sessionKey,
-                item.id,
-                item.held,
-                item.command,
-              ]),
-            },
-            requiresAction: true,
-            severity: item.held ? ("warning" as const) : ("error" as const),
-          }),
-        ) ?? [];
+      this.#listChatOutboxAttention?.({
+        client: gateway.client,
+        connected: gateway.phase === "connected",
+        settings: { gatewayUrl: this.sources.gateway.connection.gatewayUrl },
+        assistantAgentId: gateway.assistantAgentId,
+        agentsList: this.sources.agents.state.agentsList,
+        hello: gateway.hello,
+      }).map((item) =>
+        Object.assign(item, {
+          type: "outbox" as const,
+          category: "system" as const,
+          dismissal: {
+            kind: "outbox" as const,
+            signature: JSON.stringify([
+              gateway.client?.recoveryScope,
+              item.agentId,
+              item.sessionKey,
+              item.id,
+              item.held,
+              item.command,
+            ]),
+          },
+          requiresAction: true,
+          severity: item.held ? ("warning" as const) : ("error" as const),
+        }),
+      ) ?? [];
     const overlay = this.sources.overlays.snapshot;
     const update = resolveSidebarUpdateAttention(this.sources);
     const historicalUpdate = resolveSidebarHistoricalUpdateAttention(this.sources);
