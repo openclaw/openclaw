@@ -192,7 +192,7 @@ suite.define(() => {
       },
     });
     await page.goto(suite.server.baseUrl + "chat");
-    const actions = [page.locator(".chat-send-btn--send").first()];
+    const send = page.locator(".chat-send-btn--send").first();
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -203,16 +203,16 @@ suite.define(() => {
     await page
       .locator(".chat-pane-cache__pane--active .agent-chat__composer-combobox textarea")
       .fill("Review this draft.");
-    await expect.poll(() => actions[0]!.isEnabled()).toBe(true);
-    await capture(actions[0]!, "send.png");
-    for (const action of actions) {
-      expect(
-        await action.evaluate((element) => ({
+    await expect.poll(() => send.isEnabled()).toBe(true);
+    await expect
+      .poll(() =>
+        send.evaluate((element) => ({
           color: getComputedStyle(element.querySelector("svg")!).color,
           background: getComputedStyle(element).backgroundColor,
         })),
-      ).toEqual({ color: "rgb(255, 255, 255)", background: "rgb(230, 115, 92)" });
-    }
+      )
+      .toEqual({ color: "rgb(255, 255, 255)", background: "rgb(230, 115, 92)" });
+    await capture(send, "send.png");
     // Tablet navigation keeps the filled header action; the phone pill is intentionally neutral.
     await page.setViewportSize({ width: 820, height: 900 });
     await page.goto(suite.server.baseUrl + "sessions");
