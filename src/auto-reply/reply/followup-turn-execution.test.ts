@@ -19,6 +19,7 @@ import {
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
 import { createMockReplyOperation, createMockTypingController } from "./test-helpers.js";
+import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
 
 const state = getFollowupTurnTestState();
 function mockExecution(run: (params: AgentTurnParams) => void | Promise<void>) {
@@ -94,6 +95,41 @@ describe("executeFollowupTurn queue overflow notice", () => {
 });
 
 describe("executeFollowupTurn", () => {
+  it.each([
+    { typingMode: "instant", speaking: false },
+    { typingMode: "instant", speaking: true },
+    { typingMode: "never", speaking: true },
+  ] as const)(
+    "keeps automatic Goal typing text-driven (mode=$typingMode speaking=$speaking)",
+    async ({ typingMode, speaking }) => {
+      const turn = sessionTurn(() => ({
+        sessionId: "session",
+        updatedAt: 1,
+        verboseLevel: "off",
+      }));
+      turn.queued = buildTranscriptFollowupRun(turn.queued, {
+        prompt: "Continue the active goal",
+        sourceTool: "session_goal_continue",
+        expiredSkillAuthoringMessage: "Automatic continuation",
+      });
+      const typing = createMockTypingController();
+      mockExecution(async (params) => {
+        await params.typingSignals.signalRunStart();
+        await params.typingSignals.signalExecutionActivity?.();
+        await params.typingSignals.signalToolStart();
+        if (speaking) {
+          await params.typingSignals.signalTextDelta("Visible reply");
+        }
+      });
+      const result = await executeTestTurn({ turn, defaults: { typing, typingMode } });
+      await result.progress.drain();
+      expect(typing.startTypingLoop).not.toHaveBeenCalled();
+      expect(typing.startTypingOnText).toHaveBeenCalledTimes(
+        speaking && typingMode !== "never" ? 1 : 0,
+      );
+    },
+  );
+
   it("keeps preflight ownership on source receipts without changing newer runner state", async () => {
     const receipts: ReplyOperationRunState[] = [{}, {}];
     const newerReceipt: ReplyOperationRunState = {};

@@ -22,6 +22,7 @@ import {
   type BoundWebPushSubscription,
 } from "../infra/push-web.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { isSilentAssistantTranscriptMessage } from "../shared/chat-message-content.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { resolveControlUiWebPushUrl } from "./control-ui-shared.js";
 import { QUESTIONS_SCOPE } from "./method-scopes.js";
@@ -85,6 +86,8 @@ function resolveEventWebPushNotification(
     event === "chat" &&
     value.state === "final" &&
     value.yielded !== true &&
+    isRecord(value.message) &&
+    !isSilentAssistantTranscriptMessage(value.message) &&
     !isTranscriptOnlyOpenClawAssistantMessage(value.message)
   ) {
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";

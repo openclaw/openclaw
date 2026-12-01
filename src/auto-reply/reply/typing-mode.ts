@@ -115,7 +115,7 @@ export function createTypingSignaler(params: {
     },
     async signalExecutionActivity() {
       if (!disabled) {
-        await refreshTyping(true);
+        await refreshTyping(!shouldStartOnMessageStart || hasRenderableText);
       }
     },
   };

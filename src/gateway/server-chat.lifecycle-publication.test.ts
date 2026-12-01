@@ -42,6 +42,32 @@ describe("single lifecycle publication", () => {
     });
   }
 
+  // An automatic turn (a Goal continuation) is an ordinary running run: the sidebar sees it start
+  // and end, so it shows as working and can be stopped, even when it then ends with NO_REPLY.
+  it("publishes an automatic turn's start and end like any run, also when it ends silent", async () => {
+    const sessionKey = "agent:main:quiet-goal";
+    const runId = "quiet-goal";
+    const h = createAgentEventTestHarness({ resolveSessionKeyForRun: () => sessionKey });
+    onTestFinished(async () => {
+      await h.handler.dispose();
+      h.chatRunState.clear();
+    });
+    h.sessionEventSubscribers.subscribe("sidebar");
+    // The run context an automatic transcript follow-up registers in production.
+    registerAgentRunContext(runId, { sessionKey, agentId: "main", verboseLevel: "off" });
+    await h.emit(runId, "lifecycle", { phase: "start", startedAt: 1 }, { seq: 1 });
+    await h.emit(
+      runId,
+      "lifecycle",
+      { phase: "end", terminalReply: { disposition: "silent" } },
+      { seq: 2 },
+    );
+    expect(h.changes().map(([event, payload]) => [event, payload.phase])).toEqual([
+      ["sessions.changed", "start"],
+      ["sessions.changed", "end"],
+    ]);
+  });
+
   it("does not prepare terminal session rows without receivers", async () => {
     const preparation = vi.spyOn(sessionEventRows, "withPreparedSessionEventRow");
     const persistence = createDeferred();

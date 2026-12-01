@@ -30,10 +30,10 @@ function visibility(value: DocumentVisibilityState) {
 
 type Activity = NonNullable<ChatPaneElement["runActivity"]>;
 function completion(phase: NonNullable<Activity["completion"]>["phase"], runId: string) {
-  return { phase, runId, sessionKey: "main", occurredAt: Date.now() };
+  return { phase, runId, sessionKey: "agent:main:background", occurredAt: Date.now() };
 }
 
-function setup(mountPane = true) {
+function setup(mountPane = true, unread = true) {
   const gatewayClient = client(async (method) =>
     method === "question.list" ? { questions: [] } : [],
   );
@@ -41,6 +41,7 @@ function setup(mountPane = true) {
   harness.update({ hello: gatewayHelloForMethods(["question.list", "exec.approval.list"]) });
   const overlays = createApplicationOverlays(harness.gateway);
   const sessions = createSessionsHarness("main", ["agent:main:background"]);
+  Object.assign(sessions.sessions.state.result!.sessions[0]!, { unread });
   const context = {
     ...createContext(harness.gateway, sessions.sessions),
     overlays,
@@ -117,6 +118,30 @@ it("ignores interrupted runs and clears an unseen completion when the selected a
   context.agentSelection.set("main");
   await flushMicrotasks();
   status("idle");
+});
+
+it("does not mark a hidden pane completion unread without a delivered visible message", async () => {
+  const { publish } = setup(true, false);
+  await flushMicrotasks();
+  visibility("hidden");
+  status("working", () => publish({ working: true }));
+  status("idle", () =>
+    publish({ working: false, completion: completion("done", "silent-completion") }),
+  );
+});
+
+it("does not mark a hidden roster completion unread without a delivered visible message", async () => {
+  const { sessions } = setup(false, false);
+  await flushMicrotasks();
+  const result = sessions.sessions.state.result!;
+  const row = result.sessions[0]!;
+  visibility("hidden");
+  status("working", () =>
+    sessions.publish({ result: { ...result, sessions: [{ ...row, status: "running" }] } }),
+  );
+  status("idle", () =>
+    sessions.publish({ result: { ...result, sessions: [{ ...row, status: "done" }] } }),
+  );
 });
 
 it.each([false, true])(

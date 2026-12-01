@@ -13,9 +13,10 @@ When `agents.defaults.typingMode` is **unset**:
 
 - **Direct chats**: typing starts immediately once the model loop begins.
 - **Group chats with a mention**: typing starts immediately.
-- **Group chats without a mention**: typing starts when the admitted run has user-visible activity, such as harness execution activity or message text.
+- **Group chats without a mention**: typing starts with the first visible reply text.
 - **Message-tool-only replies**: typing starts immediately, even in a group chat without a mention, so members can see the agent working when no automatic final reply is posted. This takes precedence over the group rules above; an explicit `typingMode` still wins over it.
 - **Session events**: background events suppress typing while their ordinary session turn runs.
+- **Automatic transcript follow-ups**, including Goal continuations: typing waits for visible reply text, even with `instant` or `thinking` configured. `never` remains disabled.
 
 ## Modes
 
@@ -24,7 +25,7 @@ Set `agents.defaults.typingMode` to one of:
 - `never` - no typing indicator, ever.
 - `instant` - start typing **as soon as the model loop begins**, even if the run later returns only the silent reply token.
 - `thinking` - start typing on the **first reasoning delta**, or on active harness execution after the turn is accepted.
-- `message` - start typing on the **first user-visible reply activity**, such as active harness execution or a non-silent text delta. Silent reply tokens such as `NO_REPLY` do not count as text activity.
+- `message` - start typing on the **first non-silent text delta**. Silent reply tokens such as `NO_REPLY` do not count as text activity.
 
 Order of "how early it fires": `never` -> `message`/`thinking` -> `instant`.
 
@@ -59,7 +60,7 @@ Override the policy for one agent:
 
 ## Notes
 
-- `message` mode does not start from silent reply tokens, but active execution can still show typing before any assistant text is available.
+- `message` mode does not start from execution activity, tool work, or silent reply tokens. Execution activity can refresh typing after visible text starts it.
 - `thinking` still reacts to streamed reasoning (`reasoningLevel: "stream"`), and can also start from active execution before reasoning deltas arrive.
 - Migrated heartbeat monitors use ordinary automation delivery. They no longer have a separate heartbeat typing policy or target.
 - Telegram and Discord also show typing while a detached child that owes a visible completion is running, using the originating account, chat, and thread or topic. Typing stops when the child ends or its requester is reset, deleted, or rebound to another route. Quiet children do not start typing.

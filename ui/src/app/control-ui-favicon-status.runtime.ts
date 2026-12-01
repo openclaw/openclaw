@@ -87,6 +87,9 @@ export function connectControlUiFavicon(
       if (
         unseen &&
         completion.phase === "done" &&
+        context.sessions.state.result?.sessions.some(
+          (row) => row.key === completion.sessionKey && row.unread === true,
+        ) &&
         completion.occurredAt >= scopeStartedAt &&
         document.visibilityState === "hidden"
       ) {
@@ -112,6 +115,7 @@ export function connectControlUiFavicon(
           nextActive.set(row.key, row.sessionId);
         } else if (
           row.status === "done" &&
+          row.unread === true &&
           activeRosterSessions.has(row.key) &&
           activeRosterSessions.get(row.key) === row.sessionId &&
           document.visibilityState === "hidden"
