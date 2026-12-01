@@ -1842,6 +1842,7 @@ describe("diagnostics-otel service", () => {
         expect(firstExporterOptions(exporters.traces.ctor).httpAgentOptions).toEqual({
           keepAlive: true,
           ca: Buffer.from("explicit-root-certificate"),
+          lookup: expect.any(Function),
         });
       }
     } finally {
