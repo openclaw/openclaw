@@ -369,6 +369,27 @@ describe("plugin management Gateway mutation handlers", () => {
     },
   );
 
+  it("offers activation recovery, not an install replay, after a saved drain timeout", async () => {
+    managementMocks.install.mockRejectedValue(
+      new PluginInstallPersistedError(
+        "workboard",
+        new PluginRuntimeApplicationError(
+          "Plugin work is still active",
+          { ...activation, phase: "drain" },
+          { retryAfterDrain: true },
+        ),
+      ),
+    );
+    const result = await callHandler("plugins.install", official());
+    expect(result.error).toMatchObject({
+      details: {
+        persistence: { pluginId: "workboard", operation: "install" },
+        retryActivation: true,
+      },
+    });
+    expect(result.error?.retryable).not.toBe(true);
+  });
+
   it.each(["precommit", "persisted", "persisted-after-publication"] as const)(
     "reports persistence independently of runtime (%s)",
     async (stage) => {
