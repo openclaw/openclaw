@@ -603,7 +603,8 @@ Oversized CLI and Blacksmith agent-support families use the existing file
 splitter, preserving complete inventories and their serial resource policy.
 Precisely selected, source-only CLI, Gateway client/server, and embedded-agent
 jobs use the 16-class when every serial group has one qualified config, one or
-two explicit files, and a two-worker pin or fallback. An explicit wider worker
+two explicit files, and a two-worker pin or fallback. A job-level two-worker cap
+also qualifies when the group has no explicit pin. An explicit wider worker
 pin keeps the planned capacity. Apply this choice after packing; keep complete
 families, unqualified configs, builds, memory floors, and explicit large-runner
 anchors at their planned capacity. Resource-gated tooling tests remain outside
