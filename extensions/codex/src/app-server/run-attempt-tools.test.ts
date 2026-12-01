@@ -5,7 +5,7 @@ import { createCodexDynamicToolSpecs, projectCodexDynamicTools } from "./dynamic
 import { resolveCodexDynamicToolsLoadingForRuntime } from "./dynamic-tool-profile.js";
 import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
 import { flattenSpecsWithNamespace } from "./dynamic-tools.test-support.js";
-import type { JsonObject } from "./protocol.js";
+import { CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE, type JsonObject } from "./protocol.js";
 import { resolveCodexDynamicToolDirectNames } from "./run-attempt-tools.js";
 import { buildCodexThreadConfiguration } from "./thread-requests.js";
 
@@ -227,19 +227,35 @@ it("keeps session UI tools callable without native JavaScript discovery", async 
   const bridge = createCodexDynamicToolBridge({
     tools,
     loading,
+    directOnly: true,
     signal: new AbortController().signal,
   });
   const thread = buildCodexThreadConfiguration(
-    createAttemptParams({ config: {}, modelId: "custom/unlisted-model" }),
+    createAttemptParams({
+      config: {},
+      modelId: "custom/unlisted-model",
+      pluginHarnessToolPolicyRestricted: true,
+    }),
     {
       appServer: resolveCodexAppServerRuntimeOptions({}),
       nativeCodeModeEnabled: false,
       dynamicTools: bridge.specs,
     },
   );
-  expect(thread.config["features.code_mode"]).toBe(false);
+  // Model metadata may still select Code Mode. Direct-only tools stay top-level
+  // instead of being inlined into the unbounded exec description.
+  expect(thread.config["features.code_mode"]).toEqual({
+    enabled: false,
+    direct_only_tool_namespaces: [CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE],
+  });
   // A model without tool_search and Code Mode receives only direct specs.
-  const callable = bridge.specs.filter((spec) => spec.type === "function");
+  expect(bridge.specs).toHaveLength(1);
+  const namespace = bridge.specs[0];
+  expect(namespace).toMatchObject({
+    type: "namespace",
+    name: CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+  });
+  const callable = namespace?.type === "namespace" ? namespace.tools : [];
   expect(callable.map((spec) => spec.name)).toEqual(tools.map((tool) => tool.name));
   expect(callable.every((spec) => spec.deferLoading !== true)).toBe(true);
   for (const forbidden of ["ALL_TOOLS", "`tool_search`"]) {
@@ -250,7 +266,7 @@ it("keeps session UI tools callable without native JavaScript discovery", async 
       threadId: "dashboard-thread",
       turnId: "dashboard-turn",
       callId: `call-${spec.name}`,
-      namespace: null,
+      namespace: CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
       tool: spec.name,
       arguments: {},
     });

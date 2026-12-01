@@ -298,7 +298,6 @@ export function buildCodexRuntimeThreadConfig(
   options: {
     nativeCodeModeEnabled?: boolean;
     nativeCodeModeOnlyEnabled?: boolean;
-    directOnlyToolNamespaces?: readonly string[];
   } = {},
 ): JsonObject {
   const enabled = options.nativeCodeModeEnabled !== false;
@@ -347,9 +346,8 @@ export function buildCodexRuntimeThreadConfig(
   if (!enabled) {
     // Native patch streaming belongs to the code-mode tool surface.
     delete merged["features.apply_patch_streaming_events"];
-    return merged;
   }
-  return ensureDirectOnlyToolNamespaces(merged, options.directOnlyToolNamespaces);
+  return merged;
 }
 
 function hasNativeQuestionOptIn(
@@ -501,7 +499,8 @@ export function buildCodexRuntimeThreadConfigForRun(
         : { model_context_window: params.authoredContextTokenCap },
     ) ?? baseConfig;
   const contextConfig = {
-    ...runtimeConfig,
+    // Model metadata can still select Code Mode on turns whose config disables it.
+    ...ensureDirectOnlyToolNamespaces(runtimeConfig, options.directOnlyToolNamespaces),
     ...(params.bootstrapContextMode === "lightweight" ? CODEX_NO_PROJECT_DOCS_CONFIG : {}),
   };
   return applyCodexManagedShellEnvironment(

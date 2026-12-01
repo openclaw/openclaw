@@ -158,6 +158,7 @@ export function createCodexDynamicToolBridge(params: {
   hookContext?: CodexDynamicToolHookContext;
   loading?: CodexDynamicToolsLoading;
   functionToolsOnly?: boolean;
+  directOnly?: boolean;
   directToolNames?: Iterable<string>;
 }): CodexDynamicToolBridge {
   const toolResultHookContext = toToolResultHookContext(params.hookContext);
@@ -253,15 +254,14 @@ export function createCodexDynamicToolBridge(params: {
     return getChannelAgentToolMeta(tool as never) === undefined;
   };
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
-  const directToolNames = params.directToolNames;
+  const specOptions = {
+    loading: params.loading ?? "searchable",
+    directToolNames: params.directToolNames,
+    functionToolsOnly: params.functionToolsOnly,
+    directOnly: params.directOnly,
+  };
   const specs =
-    inheritedSpecs ??
-    createCodexDynamicToolSpecs({
-      entries: registeredSpecTools,
-      loading: params.loading ?? "searchable",
-      directToolNames,
-      functionToolsOnly: params.functionToolsOnly,
-    });
+    inheritedSpecs ?? createCodexDynamicToolSpecs({ entries: registeredSpecTools, ...specOptions });
   // Keep saved declarations fingerprinted, and preserve their schemas when no
   // Gateway policy applies. The managed view uses already-filtered concrete
   // tools so genuine discovery controls retain their private identity.
@@ -285,12 +285,7 @@ export function createCodexDynamicToolBridge(params: {
           const tools = spec.tools.flatMap(availableInheritedFunction);
           return tools.length ? [{ ...spec, tools }] : [];
         })
-      : createCodexDynamicToolSpecs({
-          entries: availableTools,
-          loading: params.loading ?? "searchable",
-          directToolNames,
-          functionToolsOnly: params.functionToolsOnly,
-        }),
+      : createCodexDynamicToolSpecs({ entries: availableTools, ...specOptions }),
     specs,
     resultContentSourceForTool: (toolName) => toolMap.get(toolName)?.tool.resultContentSource,
     sideEffectOwnerKeyForTool: (toolName) => {

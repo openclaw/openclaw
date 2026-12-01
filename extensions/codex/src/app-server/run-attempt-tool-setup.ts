@@ -544,6 +544,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       signal: runAbortController.signal,
       computerContextEpoch,
       functionToolsOnly: isCodexResponsesOAuth(connection.startupPreparedAuth),
+      directOnly: !nativeToolSurfaceEnabled,
       loading: isCodexResponsesOAuth(connection.startupPreparedAuth)
         ? "direct"
         : resolveCodexDynamicToolsLoadingForRuntime(pluginConfig, effectiveRuntimeModelId, {

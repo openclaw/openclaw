@@ -96,6 +96,15 @@ which nested Code Mode otherwise flattens to text. It also keeps delegated human
 approval on the direct model call: a yielded script cell must not let the model
 finish its turn while that approval is still waiting.
 
+[Restricted turns](/plugins/codex-harness-reference/restricted-turns) publish
+their dynamic tools with direct loading, because native discovery may be
+unavailable. Those tools also use `openclaw_direct`, and OpenClaw keeps the
+namespace in `direct_only_tool_namespaces` while it disables native Code Mode.
+Model metadata can still select Code Mode on such a turn. Without the namespace,
+Codex would copy every direct declaration into the Code Mode `exec` description,
+which OpenAI rejects above 1,048,576 characters on large MCP catalogs. The
+control-path tools listed above stay at the root.
+
 Set `codexDynamicToolsLoading: "direct"` only when connecting to a custom
 Codex app-server that cannot search deferred dynamic tools or when debugging
 the full tool payload.
