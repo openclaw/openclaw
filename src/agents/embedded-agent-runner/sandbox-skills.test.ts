@@ -101,6 +101,13 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     expect(runtime.skillUsagePaths).toEqual([{ ...original, readPath: deliveredPath("demo") }]);
   });
 
+  it("refuses a session catalog that appears twice instead of keeping host locations", () => {
+    const twice = { ...snapshot, prompt: `${snapshot.prompt}\n${snapshot.prompt}` };
+    expect(() =>
+      resolveRuntime({ ...materializedSandbox, skillUsagePaths: [usagePath("demo")] }, twice),
+    ).toThrow("This session's skills catalog is unreadable. Start a new session.");
+  });
+
   it("keeps the configured catalog when the sandbox receives every skill", () => {
     // A configured limit above the 18k default, with more skills than fit in 18k.
     const skills = Array.from({ length: 60 }, (_, index) =>

@@ -234,8 +234,14 @@ it("rewrites catalog locations in a full system prompt that names the catalog ta
   expect(hostLocation).not.toBe(escapeSkillXml(target.filePath));
   expect(moved).toContain(`<location>${escapeSkillXml(target.filePath)}</location>`);
   expect(moved).not.toContain(`<location>${hostLocation}</location>`);
-  expect(() => materialized.rewriteReferences(`${prompt}\n${catalog}`)).toThrow(
-    "This prompt's skills catalog is unreadable; its skill locations cannot be moved.",
+  // User text reaches the same rewriter: a pasted second catalog or a location-shaped line is
+  // still rewritten as raw paths, never refused and never left on the Gateway host.
+  expect(materialized.rewriteReferences(`${prompt}\n${catalog}`)).not.toContain(
+    `<location>${hostLocation}</location>`,
+  );
+  const userLine = `    <location>${path.join(path.dirname(source.filePath), "check.sh")}</location>`;
+  expect(materialized.rewriteReferences(`${prompt}\n${userLine}`)).toContain(
+    `    <location>${path.join(target.baseDir, "check.sh")}</location>`,
   );
 });
 
