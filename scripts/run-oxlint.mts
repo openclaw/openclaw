@@ -26,7 +26,6 @@ import {
 import { checkLintParity } from "./lib/lint-parity.mts";
 import { applyLocalOxlintPolicy, resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
 import { createManagedCommandInvocation, runManagedCommand } from "./lib/managed-child-process.mts";
-import { resolveUntouchedOxlintExclusions } from "./lib/oxlint-changed-scope.mts";
 import { isCiEnvironment } from "./lib/pinned-bun.mts";
 import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { resolvePathEnvKey } from "./windows-cmd-helpers.mjs";
@@ -71,7 +70,6 @@ const OXLINT_BOUNDARY_FREE_TS_CONFIGS = new Set([
 ]);
 const OPENCLAW_FOCUSED_CONFIG_FLAG = "--openclaw-focused-config";
 const LIMIT_RULES = new Set([
-  "max-lines",
   "max-lines-per-function",
   "max-statements",
   "max-depth",
@@ -124,21 +122,14 @@ function oxlintOption(args: string[], name: string, short: string) {
   };
 }
 
-function advisoryLimitRules(
-  rules: DummyRuleMap | undefined,
-  onlyMaxLines = false,
-  release = false,
-) {
+function advisoryLimitRules(rules: DummyRuleMap | undefined, releaseOnly: boolean) {
   const overrides: DummyRuleMap = {};
-  const originalRules: DummyRuleMap = {};
   let enabled = false;
   for (const [name, rule] of Object.entries(rules ?? {})) {
     const id = name.startsWith("eslint/") ? name.slice("eslint/".length) : name;
-    const releaseLineLimit = release && (id === "max-lines" || id === "max-lines-per-function");
-    if (!LIMIT_RULES.has(id) || (onlyMaxLines && id !== "max-lines" && !releaseLineLimit)) {
+    if (!LIMIT_RULES.has(id) || (releaseOnly && id !== "max-lines-per-function")) {
       continue;
     }
-    originalRules[name] = rule;
     overrides[name] = rule;
     const severity = Array.isArray(rule) ? rule[0] : rule;
     // Replay disabled scopes too: a later exclusion must still override an earlier limit.
@@ -158,7 +149,7 @@ function advisoryLimitRules(
     overrides[name] = Array.isArray(rule) ? ["warn", ...rule.slice(1)] : "warn";
     enabled = true;
   }
-  return { rules: overrides, originalRules, enabled };
+  return { rules: overrides, enabled };
 }
 
 async function runWithAdvisoryLimits(
@@ -191,52 +182,30 @@ async function runWithAdvisoryLimits(
     isCiEnvironment(env) &&
     !writesOutput &&
     (process.platform !== "win32" || Boolean(env.OPENCLAW_BUN_PATH?.trim()));
-  let untouchedExclusions =
-    githubAdvisory || release ? undefined : resolveUntouchedOxlintExclusions(configPath, env);
   if (
-    (!githubAdvisory && !release && !untouchedExclusions && !evidenceEnabled && !parity) ||
+    (!githubAdvisory && !release && !evidenceEnabled && !parity) ||
     args.some((arg) => OXLINT_PREPARE_SKIP_FLAGS.has(arg.replace(/[=][\s\S]*$/u, ""))) ||
     !fs.existsSync(configPath)
   ) {
     return { status: await runManagedCommand(command) };
   }
   const config = JSON5.parse<OxlintConfig>(fs.readFileSync(configPath, "utf8"));
-  // A child alone cannot replay inherited cap exceptions or disabled scopes safely.
-  if (!githubAdvisory && config.extends?.length) {
-    untouchedExclusions = undefined;
-  }
-  const rootRules = advisoryLimitRules(config.rules, !githubAdvisory, release);
+  const rootRules = advisoryLimitRules(config.rules, !githubAdvisory);
   let enabled = rootRules.enabled;
   const overrides: NonNullable<OxlintConfig["overrides"]> = [];
-  if (untouchedExclusions && rootRules.enabled) {
-    overrides.push({
-      files: ["**/*"],
-      excludeFiles: untouchedExclusions,
-      rules: rootRules.rules,
-    });
-  }
   for (const scope of config.overrides ?? []) {
-    const scopedRules = advisoryLimitRules(scope.rules, !githubAdvisory, release);
+    const scopedRules = advisoryLimitRules(scope.rules, !githubAdvisory);
     enabled ||= scopedRules.enabled;
     if (Object.keys(scopedRules.rules).length === 0) {
       continue;
     }
-    if (untouchedExclusions) {
-      overrides.push({
-        files: scope.files,
-        excludeFiles: scope.excludeFiles,
-        rules: scopedRules.originalRules,
-      });
-    }
     overrides.push({
       files: scope.files,
-      excludeFiles: untouchedExclusions
-        ? [...(scope.excludeFiles ?? []), ...untouchedExclusions]
-        : scope.excludeFiles,
+      excludeFiles: scope.excludeFiles,
       rules: scopedRules.rules,
     });
   }
-  enabled &&= githubAdvisory || release || Boolean(untouchedExclusions);
+  enabled &&= githubAdvisory || release;
   if (!enabled && !evidenceEnabled && !parity) {
     return { status: await runManagedCommand(command) };
   }

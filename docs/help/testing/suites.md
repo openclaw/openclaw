@@ -33,13 +33,7 @@ pass locally and push once. Do not run the full local suite or use
 See [failed CI test selection](/reference/scripts/pr-tooling#rerun-failed-ci-tests)
 for targets, classification, and command options.
 
-Oxlint's `max-lines` rule warns when files exceed the per-scope limits in
-`.oxlintrc.json`; these warnings remain visible in lint logs and do not fail CI.
-Local `pnpm check:changed` rejects over-cap changed files and separately checks
-new violations and growth; untouched overages found by broad lint are warnings.
-PR CI reports numeric ratchet violations as warnings too. The suppression
-baseline ratchet remains strict locally. See [surface ratchets](/ci/local-proof#surface-ratchets) for
-comparison bases and shrink-only maintenance.
+Source files are not linted for total line count. See [surface ratchets](/ci/local-proof#surface-ratchets) for the independent budgets and their comparison bases.
 
 ## Released mobile apps against a candidate Gateway
 

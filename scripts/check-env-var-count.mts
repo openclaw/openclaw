@@ -47,18 +47,13 @@ export function isCountedSourcePath(filePath: string) {
   );
 }
 
-export type EnvVarNamesByPath = ReadonlyMap<string, ReadonlySet<string>>;
-
-export function addEnvVarNames(source: string, names: Set<string>) {
+function addEnvVarNames(source: string, names: Set<string>) {
   for (const match of source.matchAll(ENV_VAR_PATTERN)) {
     names.add(match[0]);
   }
 }
 
-export function collectEnvVarNames(
-  root = process.cwd(),
-  options: { staged?: boolean; preparedNames?: EnvVarNamesByPath } = {},
-) {
+export function collectEnvVarNames(root = process.cwd(), options: { staged?: boolean } = {}) {
   const staged = options.staged === true;
   const files = execFileSync(
     "git",
@@ -79,13 +74,6 @@ export function collectEnvVarNames(
   const sources = staged ? loadRatchetSources(root, files).values() : files;
   const names = new Set<string>();
   for (const entry of sources) {
-    const prepared = staged ? undefined : options.preparedNames?.get(entry);
-    if (prepared !== undefined) {
-      for (const name of prepared) {
-        names.add(name);
-      }
-      continue;
-    }
     const source = staged ? entry : fs.readFileSync(path.join(root, entry), "utf8");
     addEnvVarNames(source, names);
   }
@@ -96,11 +84,7 @@ function parseBudget(source: string) {
   return parseRatchetScalar(source, BUDGET_PATH);
 }
 
-export function main(
-  argv: string[] = process.argv.slice(2),
-  root = process.cwd(),
-  preparedNames?: EnvVarNamesByPath,
-) {
+export function main(argv: string[] = process.argv.slice(2), root = process.cwd()) {
   const args = parseRatchetArgs(argv);
   if (args.prune) {
     throw new Error("The env-var budget must be updated explicitly; --prune is not supported.");
@@ -131,7 +115,7 @@ export function main(
   if (reportLimitViolations(growth)) {
     throw new Error(growth[0]!.message);
   }
-  const names = collectEnvVarNames(root, { staged, preparedNames });
+  const names = collectEnvVarNames(root, { staged });
   // The budget must describe the tree in CI too, so unrecorded names cannot reach main
   // and fail every later local run. Recorded growth follows the limit severity policy.
   if (names.length !== budget) {

@@ -894,4 +894,3 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
     signalBridge.dispose();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

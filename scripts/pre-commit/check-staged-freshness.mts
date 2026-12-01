@@ -8,7 +8,6 @@ import path from "node:path";
 import {
   hasAgentsInstructionInput,
   hasConfigDocInput,
-  hasLineCapRatchetInput,
   hasNativeI18nInput,
   isDocsMarkdownLintPath,
 } from "../changed-lanes.mts";
@@ -79,14 +78,6 @@ export function selectStagedFreshnessChecks(paths: string[]): FreshnessCheck[] {
       fix: "pnpm config:docs:gen",
       selects: hasConfigDocInput,
       unstagedInputs: "tree",
-    },
-    {
-      name: "line-cap growth ratchet",
-      script: "check:line-cap-ratchet",
-      args: ["--staged", "--base", "HEAD"],
-      fix: "move new code or tests to a sibling file",
-      selects: hasLineCapRatchetInput,
-      unstagedInputs: "index",
     },
   ];
   return checks.filter((check) => check.selects(paths));

@@ -2503,22 +2503,20 @@ describe("ci workflow guards", () => {
     );
   });
 
-  it("credits the max-lines baseline only through an emitted required ratchet guard", () => {
+  it("keeps the baseline-ratchets job required for environment budget changes", () => {
     const manifest = runCiManifestFixture({
       bundledPlanner: true,
       eventName: "pull_request",
-      changedPaths: ["config/max-lines-baseline.txt"],
+      changedPaths: ["config/env-var-count-budget.txt"],
       changedPlannerSource: `
         export const hasBuildArtifactAffectingChange = () => false;
         export const createChangedNodeTestShards = (_paths, options) => {
-          console.log("max-lines-guard:" + JSON.stringify(options.dedicatedMaxLinesRatchet));
           return [];
         };
         export const createChangedExtensionFallbackShards = () => { throw new Error("Unexpected fallback"); };
       `,
     });
     expect(manifest.status, manifest.output).toBe(0);
-    expect(manifest.output).toContain("max-lines-guard:true");
     expect(manifest.outputs.run_baseline_ratchets).toBe("true");
     const context = { preflightOutputs: manifest.outputs };
     expect(runCiGateFixture(renderCiGateEnvironment(context)).status).toBe(0);
@@ -5264,7 +5262,6 @@ describe("ci workflow guards", () => {
         selectedTestTargets: selectedTestTargets.filter(
           (file) => !CI_MANIFEST_FIXTURE_TARGETS.real.includes(file),
         ),
-        dedicatedMaxLinesRatchet: true,
         volumeContext: {
           revision: "a".repeat(40),
           runtimePolicy: "node",
@@ -8934,7 +8931,6 @@ describe("ci workflow guards", () => {
 
   it("runs all baseline ratchets against the exact tested tree", () => {
     const workflow = readCiWorkflow();
-    const maxLinesRatchet = readFileSync("scripts/check-max-lines-ratchet.mts", "utf8");
     const checksFastJob = workflow.jobs["checks-fast-core"];
     const checksFastSteps = checksFastJob.steps;
     const ratchetJob = workflow.jobs["checks-baseline-ratchets"];
@@ -8980,7 +8976,7 @@ describe("ci workflow guards", () => {
       'elif [[ "${{ needs.preflight.outputs.frozen_target }}" != "true" ]]; then',
     );
     expect(ratchetRun.run).toContain(
-      "for required_script in check:max-lines-ratchet check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do",
+      "for required_script in check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do",
     );
     expect(ratchetRun.run).toContain('has_package_script "$required_script"');
     expect(ratchetRun.env.RATCHET_PR_HEAD_SHA).toBe(
@@ -9039,10 +9035,8 @@ describe("ci workflow guards", () => {
     expect(ratchetRun.run).not.toContain("resolve_manual_merge_base");
     expect(ratchetRun.run).not.toContain("+${merge_base}:refs/remotes/origin/ci-ratchet-base");
     expect(ratchetRun.run).toContain('prepare_ratchet_base_args "$base_ref"');
-    expect(ratchetRun.run).toContain('pnpm check:max-lines-ratchet "${ratchet_base_args[@]}"');
-    expect(ratchetRun.run).toMatch(
-      /if \[\[ -n "\$\{RATCHET_PR_HEAD_SHA:-\}" \]\]; then\s+run_check line-cap pnpm check:line-cap-ratchet "\$\{ratchet_base_args\[@\]\}"\s+fi/u,
-    );
+    expect(ratchetRun.run).toContain('pnpm check:env-var-count "${ratchet_base_args[@]}"');
+    expect(ratchetRun.run).toContain("pnpm check:no-blanket-lint-disables");
     expect(ratchetRun.run).toContain('pnpm check:assertion-safety "${ratchet_base_args[@]}"');
     expect(ratchetRun.run).toContain(
       'pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"',
@@ -9061,10 +9055,6 @@ describe("ci workflow guards", () => {
     );
     expect(ratchetRun.run).toContain("pnpm config:docs:check");
     expect(ratchetRun.run).toContain("pnpm plugins:inventory:check");
-    expect(maxLinesRatchet).toContain('} from "./check-env-var-count.mts";');
-    expect(maxLinesRatchet).toContain(
-      "checkEnvVarCount(envVarCountArgs(argv), root, envVarNames);",
-    );
     expect(checksFastRun.run).toContain(
       '--only=core --split-core --core-stripe="${stripe}/5" --threads=1',
     );

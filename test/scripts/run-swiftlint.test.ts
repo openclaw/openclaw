@@ -65,7 +65,6 @@ process.exitCode = Number(process.env.SWIFTLINT_TEST_EXIT);
 
   it("disables release line limits but retains correctness and complexity errors", () => {
     const size = [
-      violation("file_length"),
       violation("line_length"),
       violation("function_body_length"),
       violation("type_body_length"),
@@ -110,7 +109,7 @@ process.exitCode = Number(process.env.SWIFTLINT_TEST_EXIT);
   });
 
   it.each([
-    [JSON.stringify([violation("file_length")]), 1],
+    [JSON.stringify([violation("function_body_length")]), 1],
     ["not JSON", 0],
     [JSON.stringify([{ rule_id: "line_length" }]), 0],
   ] as const)("rejects tool failures and malformed reports: %s", (report, exit) => {

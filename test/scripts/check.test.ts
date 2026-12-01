@@ -63,7 +63,8 @@ it("keeps script policy guards in the aggregate preflight", () => {
   );
   expect(PREFLIGHT_CHECKS).toEqual(
     expect.arrayContaining([
-      expect.objectContaining(exact("max-lines suppression ratchet", "check:max-lines-ratchet")),
+      expect.objectContaining(exact("environment variable count budget", "check:env-var-count")),
+      expect.objectContaining(exact("no blanket lint disables", "check:no-blanket-lint-disables")),
       expect.objectContaining(exact("assertion SAFETY comment ratchet", "check:assertion-safety")),
       exact("test timeout race ratchet", "check:test-timeout-race-ratchet", true),
       exact("first-party mock export ratchet", "check:test-mock-exports", true),

@@ -3176,4 +3176,3 @@ describe("syncPluginsForUpdateChannel", () => {
     expectRecordFields(result.config.plugins?.installs?.["legacy-chat"], expectedInstall);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

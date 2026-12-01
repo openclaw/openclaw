@@ -8,7 +8,6 @@ import {
 
 const LIMIT_RULES = new Set([
   "cyclomatic_complexity",
-  "file_length",
   "function_body_length",
   "function_parameter_count",
   "large_tuple",
@@ -104,9 +103,7 @@ function run(): number {
     (violation) =>
       !(
         release &&
-        ["file_length", "function_body_length", "line_length", "type_body_length"].includes(
-          violation.rule_id,
-        )
+        ["function_body_length", "line_length", "type_body_length"].includes(violation.rule_id)
       ),
   );
   const limits = violations.filter((violation) => advisory && isLimitViolation(violation));

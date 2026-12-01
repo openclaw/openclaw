@@ -1623,4 +1623,3 @@ describe("agents.files.get/set symlink safety", () => {
     expectRecordFields(payload.file, { name: "AGENTS.md", content: "hello" });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

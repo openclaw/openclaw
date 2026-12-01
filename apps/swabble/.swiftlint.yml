@@ -28,6 +28,7 @@ opt_in_rules:
   - vertical_whitespace_closing_braces
 
 disabled_rules:
+  - file_length
   - trailing_whitespace
   - trailing_newline
   - indentation_width

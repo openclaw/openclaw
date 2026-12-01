@@ -1078,4 +1078,3 @@ it.each([
     expect(message).not.toMatch(/[\uD800-\uDFFF]/u);
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -58,8 +58,7 @@ const githubActivityHelper = ".agents/skills/openclaw-pr-maintainer/scripts/gith
 const tsxImport = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 
 const sourceRatchets = [
-  "check:line-cap-ratchet",
-  "check:max-lines-ratchet",
+  "check:env-var-count",
   "check:assertion-safety",
   "check:test-timeout-race-ratchet",
   "check:test-mock-exports",
@@ -873,7 +872,7 @@ describe("scripts/changed-lanes", () => {
 
   it.each([
     ["config/assertion-safety-baseline.txt", "check:assertion-safety"],
-    ["config/max-lines-baseline.txt", "check:max-lines-ratchet"],
+    ["config/env-var-count-budget.txt", "check:env-var-count"],
   ])("targets mixed-owner lint while retaining the guard for %s", (baseline, guard) => {
     const result = detectChangedLanes([
       baseline,
@@ -1255,8 +1254,8 @@ describe("scripts/changed-lanes", () => {
     expect(names).toEqual(
       expect.arrayContaining([
         "format changed files",
-        "line-cap growth ratchet",
-        "max-lines suppression ratchet",
+        "environment variable count budget",
+        "no blanket lint disables",
         "assertion SAFETY comment ratchet",
         "dead export scan (skip with OPENCLAW_CHECK_CHANGED_SKIP_DEADCODE=1)",
       ]),

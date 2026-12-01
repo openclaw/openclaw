@@ -8,7 +8,8 @@ import { runManagedCommand } from "./lib/managed-child-process.mts";
 import { parseRatchetArgs } from "./lib/shrink-ratchet.mts";
 
 export async function main(argv = process.argv.slice(2)) {
-  if (parseRatchetArgs(argv).prune) {
+  const { prune, staged } = parseRatchetArgs(argv);
+  if (prune) {
     throw new Error("CI baseline ratchets cannot prune baselines.");
   }
   // One slot owns the large compiler snapshots in sequence before it helps drain the shared queue.
@@ -20,10 +21,11 @@ export async function main(argv = process.argv.slice(2)) {
     { name: "plugin-sdk-surface", args: ["plugin-sdk:surface:check"] },
   ];
   const checks = [
-    { name: "max-lines", args: ["check:max-lines-ratchet", ...argv] },
-    ...(process.env.RATCHET_PR_HEAD_SHA
-      ? [{ name: "line-cap", args: ["check:line-cap-ratchet", ...argv] }]
-      : []),
+    { name: "env-var-count", args: ["check:env-var-count", ...argv] },
+    {
+      name: "no-blanket-lint-disables",
+      args: ["check:no-blanket-lint-disables", ...(staged ? ["--staged"] : [])],
+    },
     { name: "assertion-safety", args: ["check:assertion-safety", ...argv] },
     { name: "session-identity", args: ["check:session-identity-ratchet", ...argv] },
     { name: "provider-branching", args: ["check:provider-branching-ratchet", ...argv] },

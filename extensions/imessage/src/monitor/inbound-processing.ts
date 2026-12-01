@@ -983,5 +983,3 @@ export async function buildIMessageInboundContext(params: {
 
   return { ctxPayload, fromLabel, chatTarget, imessageTo, inboundHistory };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
