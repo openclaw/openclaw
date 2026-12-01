@@ -25,6 +25,7 @@ import { assertCapturedSessionEntryReadSource } from "../../config/sessions/sess
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { failChatDeliveries } from "../../infra/outbound/delivery-queue-storage.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import {
   isIncognitoSessionKey,
@@ -469,7 +470,7 @@ async function deleteGatewaySessionInScope(
             if (mutationCleanupError) {
               throw new SessionDeletionError(mutationCleanupError);
             }
-            // Policy publications omit cold snapshots; deletion compares the complete row.
+            // Policy publications omit cold snapshots; read the complete row for cleanup facts.
             const postCleanupTarget = { entry: (await refreshCurrent()).entry, target };
             const postCleanupEntry = postCleanupTarget.entry;
             const deletedWorktreeId = normalizeOptionalString(postCleanupEntry?.worktree?.id);
@@ -491,10 +492,10 @@ async function deleteGatewaySessionInScope(
               },
               deleteDeliveryArtifacts: true,
               deleteTranscriptWithoutArchive: incognito,
-              expectedEntry: memory ? undefined : postCleanupEntry,
-              expectedLifecycleRevision,
+              // Compare the incarnation, not the full row: this delete's own Stop can still
+              // save the stopped reply's partial and usage after the refresh above.
+              expectedLifecycleRevision: initialDeleteEntry?.lifecycleRevision,
               expectedSessionId: initialDeleteEntry?.sessionId ?? null,
-              expectedUpdatedAt: memory ? undefined : postCleanupEntry?.updatedAt,
               storePath,
               target: { canonicalKey: target.canonicalKey, storeKeys: target.storeKeys },
             };
@@ -538,6 +539,7 @@ async function deleteGatewaySessionInScope(
               // this fence opens, so a same-key successor cannot be mistaken for it.
               const deletedSessionKey = target.canonicalKey ?? key;
               await handleSessionStateSessionDeleted(deletedSessionKey, requestedAgentId);
+              await failChatDeliveries({ agentId: target.agentId, sessionKey: deletedSessionKey });
               // The absent session plus its retained registry binding survive a crash.
               // Keep this mutation and request lifetime through lossless cleanup, but
               // acknowledge archived cleanup once the visible deletion is committed.

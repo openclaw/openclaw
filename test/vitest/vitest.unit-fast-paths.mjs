@@ -84,6 +84,7 @@ export const forcedUnitFastTestFiles = [
   "src/acp/translator.prompt-prefix.test.ts",
   "src/acp/persistent-bindings.test.ts",
   "src/acp/server.startup.test.ts",
+  "src/agents/tools/web-search.clawrouter-perplexity.test.ts",
   "src/browser-lifecycle-cleanup.test.ts",
   "src/system-agent/assistant.configured.test.ts",
   "src/system-agent/system-agent.test.ts",
@@ -133,6 +134,7 @@ export const forcedUnitFastTestFiles = [
   "src/test-utils/temp-home.test.ts",
   "src/utils.test.ts",
   "src/version.test.ts",
+  "src/wizard/i18n/index.test.ts",
   "test/scripts/pr-ci-sweeper.reopen-timer.test.ts",
 ];
 const forcedUnitFastTestFileSet = new Set(forcedUnitFastTestFiles);
@@ -177,8 +179,6 @@ const ownerRoutedUnitTestPatterns = [
   "src/infra/update-managed-service-handoff-triage.test.ts",
   // Command compaction tests need the scoped runtime registry even when their
   // mocks live in a shared helper.
-  // Completion custody tests use real session/task SQLite and process-scoped state cleanup.
-  "src/agents/agent-harness-completion-delivery.test.ts",
   "src/agents/agent-command.compaction-rotation.test.ts",
   "src/agents/agent-command.embedded-maintenance.test.ts",
   "src/agents/agent-command.operator-direct-root.test.ts",
@@ -277,12 +277,12 @@ const disqualifyingPatterns = [
   {
     code: "runtime-singleton-state",
     pattern:
-      /\b(?:drainGlobalSingletonLifecycleState|setActivePluginRegistry|resetPluginRuntimeStateForTest|reset.*ForTest)\s*\(/u,
+      /\b(?:drainGlobalSingletonLifecycleState|createPluginRegistryOwner|setActivePluginRegistry|resetPluginRuntimeStateForTest|reset.*ForTest)\s*\(/u,
   },
 ];
 
 const statefulTestHelperImportPattern =
-  /\bfrom\s+["']([^"']*(?:test-support|\.harness|\.test-mocks|\.test-harness|message-action-runner\.test-helpers|computer-tool\.test-helpers)(?:\.js|\.ts)?)["']/gu;
+  /\bfrom\s+["']([^"']*(?:test-support|\.harness|\.(?:test|e2e)-mocks|\.test-harness|message-action-runner\.test-helpers|computer-tool\.test-helpers)(?:\.js|\.ts)?)["']/gu;
 const statefulTestHelperByKey = new Map();
 
 function importsStatefulTestHelper(cwd, file, source) {

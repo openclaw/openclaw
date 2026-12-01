@@ -241,7 +241,7 @@ describe("createOpenClawIdSignIn", () => {
     const refused = await signIn.begin({
       issuerUrl: ISSUER,
       clientId: "ui",
-      redirectUri: "https://evil.example.test/steal?x=1",
+      redirectUri: "http://127.0.0.1:18789/steal",
     });
     expect(refused).toMatchObject({ ok: false, code: "malformed" });
   });
@@ -310,5 +310,371 @@ describe("createOpenClawIdSignIn", () => {
       ok: false,
       code: "signed_out",
     });
+  });
+});
+
+// A fake issuer offering the device grant; `decision` is what the user did on /device.
+function fakeDeviceIssuer(options: { idToken?: Record<string, unknown> } = {}) {
+  let decision: "pending" | "approved" | "denied" = "pending";
+  let slowDown = false;
+  let claims: Record<string, unknown> = options.idToken ?? {
+    iss: ISSUER,
+    aud: "ui",
+    sub: "acct-1",
+    exp: 1_700_036_000,
+    email: "person@example.test",
+    name: "Person",
+  };
+  const tokenPolls: URLSearchParams[] = [];
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const form = new URLSearchParams(init?.body instanceof URLSearchParams ? init.body : "");
+    if (url.endsWith("/.well-known/openid-configuration")) {
+      return Response.json({
+        issuer: ISSUER,
+        authorization_endpoint: `${ISSUER}/oauth2/authorize`,
+        token_endpoint: `${ISSUER}/oauth2/token`,
+        device_authorization_endpoint: `${ISSUER}/oauth2/device-authorization`,
+      });
+    }
+    if (url.endsWith("/oauth2/device-authorization")) {
+      expect(form.get("client_id")).toBe("ui");
+      expect(form.get("scope")).toBe("openid profile email");
+      return Response.json({
+        device_code: "the-device-code",
+        user_code: "WDJB-MJHT",
+        verification_uri: "https://issuer.example.test/device",
+        verification_uri_complete: "https://issuer.example.test/device?user_code=WDJB-MJHT",
+        expires_in: 600,
+        interval: 5,
+      });
+    }
+    if (url.endsWith("/oauth2/token")) {
+      tokenPolls.push(form);
+      if (slowDown) {
+        slowDown = false;
+        return Response.json({ error: "slow_down" }, { status: 400 });
+      }
+      if (decision !== "approved") {
+        return Response.json(
+          { error: decision === "denied" ? "access_denied" : "authorization_pending" },
+          { status: 400 },
+        );
+      }
+      return Response.json({
+        id_token: jwt(claims),
+        token_type: "Bearer",
+      });
+    }
+    return new Response("not found", { status: 404 });
+  });
+  return {
+    fetchImpl,
+    tokenPolls,
+    decide: (next: "approved" | "denied") => {
+      decision = next;
+    },
+    slowDown: () => {
+      slowDown = true;
+    },
+    // The next approved sign-in gets a different ID token.
+    issueAs: (sub: string) => {
+      claims = { ...claims, sub };
+    },
+  };
+}
+
+describe("device sign-in", () => {
+  function clock() {
+    let ms = 1_700_000_000_000;
+    return { now: () => ms, advance: (by: number) => (ms += by) };
+  }
+
+  async function beginDevice(signIn: ReturnType<typeof createOpenClawIdSignIn>, owner = "p1") {
+    const started = await signIn.beginDevice({ issuerUrl: ISSUER, clientId: "ui", owner });
+    if ("ok" in started) {
+      throw new Error(started.detail);
+    }
+    return started;
+  }
+
+  it("shows the user code, polls at the issuer's pace and returns the account once", async () => {
+    const time = clock();
+    const issuer = fakeDeviceIssuer();
+    const signIn = createOpenClawIdSignIn({ fetchImpl: issuer.fetchImpl, now: time.now });
+    const started = await beginDevice(signIn);
+    expect(started).toMatchObject({
+      userCode: "WDJB-MJHT",
+      verificationUri: "https://issuer.example.test/device",
+      verificationUriComplete: "https://issuer.example.test/device?user_code=WDJB-MJHT",
+      interval: 5,
+      expiresAt: time.now() + 600_000,
+    });
+
+    // Polling sooner than the interval never reaches the issuer.
+    expect(await signIn.pollDevice({ state: started.state, owner: "p1" })).toEqual({
+      pending: true,
+      interval: 5,
+    });
+    expect(issuer.tokenPolls).toHaveLength(0);
+    time.advance(5_000);
+    expect(await signIn.pollDevice({ state: started.state, owner: "p1" })).toEqual({
+      pending: true,
+      interval: 5,
+    });
+    expect(issuer.tokenPolls[0]?.get("grant_type")).toBe(
+      "urn:ietf:params:oauth:grant-type:device_code",
+    );
+    expect(issuer.tokenPolls[0]?.get("device_code")).toBe("the-device-code");
+
+    issuer.slowDown();
+    time.advance(5_000);
+    expect(await signIn.pollDevice({ state: started.state, owner: "p1" })).toEqual({
+      pending: true,
+      interval: 10,
+    });
+
+    // Another connection identity can neither redeem nor cancel this sign-in.
+    issuer.decide("approved");
+    time.advance(10_000);
+    expect(await signIn.pollDevice({ state: started.state, owner: "p2" })).toMatchObject({
+      ok: false,
+      code: "state_mismatch",
+    });
+    expect(await signIn.pollDevice({ state: started.state, owner: "p1" })).toMatchObject({
+      account: { sub: "acct-1", email: "person@example.test", name: "Person" },
+      idToken: expect.any(String),
+    });
+    time.advance(10_000);
+    expect(await signIn.pollDevice({ state: started.state, owner: "p1" })).toMatchObject({
+      ok: false,
+      code: "state_mismatch",
+    });
+  });
+
+  it("reports a denial and refuses a token for another client or carrying a nonce", async () => {
+    const time = clock();
+    const denied = fakeDeviceIssuer();
+    const signIn = createOpenClawIdSignIn({ fetchImpl: denied.fetchImpl, now: time.now });
+    const started = await beginDevice(signIn);
+    denied.decide("denied");
+    time.advance(5_000);
+    expect(await signIn.pollDevice({ state: started.state, owner: "p1" })).toMatchObject({
+      ok: false,
+      code: "access_denied",
+    });
+
+    for (const idToken of [
+      { iss: ISSUER, aud: "someone-else", sub: "acct-1", exp: 1_700_036_000 },
+      { iss: ISSUER, aud: "ui", sub: "acct-1", exp: 1_700_036_000, nonce: "injected" },
+      { iss: ISSUER, aud: "ui", sub: "acct-1", exp: 1_699_999_000 },
+    ]) {
+      const issuer = fakeDeviceIssuer({ idToken });
+      const other = createOpenClawIdSignIn({ fetchImpl: issuer.fetchImpl, now: time.now });
+      const pending = await beginDevice(other);
+      issuer.decide("approved");
+      time.advance(5_000);
+      expect(await other.pollDevice({ state: pending.state, owner: "p1" })).toMatchObject({
+        ok: false,
+        code: "id_token_invalid",
+      });
+    }
+  });
+
+  it("reuses only a held token it redeemed, for the same profile, issuer and client", async () => {
+    const time = clock();
+    const issuer = fakeDeviceIssuer();
+    const signIn = createOpenClawIdSignIn({ fetchImpl: issuer.fetchImpl, now: time.now });
+    const started = await beginDevice(signIn);
+    issuer.decide("approved");
+    time.advance(5_000);
+    const done = await signIn.pollDevice({ state: started.state, owner: "p1" });
+    if (!("idToken" in done)) {
+      throw new Error("device sign-in did not finish");
+    }
+    const held = { idToken: done.idToken, owner: "p1", issuerUrl: ISSUER, clientId: "ui" };
+    expect(signIn.verifyHeld(held)).toEqual({ account: done.account });
+    expect(signIn.verifyHeld({ ...held, issuerUrl: `${ISSUER}/` })).toEqual({
+      account: done.account,
+    });
+
+    const notHeld = { ok: false, code: "sign_in_not_held" };
+    // Another profile, issuer or client; a token with the same claims the issuer never sent.
+    for (const other of [
+      { ...held, owner: "p2" },
+      { ...held, issuerUrl: "https://other-issuer.example.test" },
+      { ...held, clientId: "other-client" },
+      { ...held, idToken: jwt({ iss: ISSUER, aud: "ui", sub: "acct-1", exp: 1_700_036_000 }) },
+      { ...held, idToken: undefined },
+    ]) {
+      expect(signIn.verifyHeld(other)).toMatchObject(notHeld);
+    }
+    expect(createOpenClawIdSignIn({ now: time.now }).verifyHeld(held)).toMatchObject(notHeld);
+
+    // Once its exp passes, the held token is refused and forgotten.
+    time.advance(36_000_000);
+    expect(signIn.verifyHeld(held)).toMatchObject(notHeld);
+  });
+
+  describe("device sign-in and held-token capacity", () => {
+    // The old global limits were 16 pending device sign-ins and 64 held tokens.
+    const OLD_PENDING = 16;
+    const OLD_HELD = 64;
+    const BACKSTOP = 256;
+    const poll = (
+      signIn: ReturnType<typeof createOpenClawIdSignIn>,
+      state: string,
+      owner: string,
+    ) => signIn.pollDevice({ state, owner });
+    const notFound = { ok: false, code: "state_mismatch" };
+
+    function setup() {
+      const time = clock();
+      const issuer = fakeDeviceIssuer();
+      const signIn = createOpenClawIdSignIn({ fetchImpl: issuer.fetchImpl, now: time.now });
+      return { time, issuer, signIn };
+    }
+
+    function redeemer() {
+      const { time, issuer, signIn } = setup();
+      issuer.decide("approved");
+      const redeem = async (owner: string, sub: string) => {
+        issuer.issueAs(sub);
+        const started = await beginDevice(signIn, owner);
+        time.advance(5_000);
+        const done = await poll(signIn, started.state, owner);
+        if (!("idToken" in done)) {
+          throw new Error("device sign-in did not finish");
+        }
+        return { idToken: done.idToken, owner, issuerUrl: ISSUER, clientId: "ui" };
+      };
+      return { signIn, redeem };
+    }
+
+    it("keeps one person's device code when another person starts more than the old limit", async () => {
+      const { signIn } = setup();
+      const mine = await beginDevice(signIn, "a");
+      for (let i = 0; i < OLD_PENDING + 20; i += 1) {
+        await beginDevice(signIn, "b");
+      }
+      expect(await poll(signIn, mine.state, "a")).toMatchObject({ pending: true });
+    });
+
+    it("keeps one person's held token when another person redeems more than the old limit", async () => {
+      const { signIn, redeem } = redeemer();
+      const mine = await redeem("a", "acct-a");
+      for (let i = 0; i < OLD_HELD + 6; i += 1) {
+        await redeem("b", `acct-b${i}`);
+      }
+      expect(signIn.verifyHeld(mine)).toHaveProperty("account");
+    });
+
+    it("lets one person hold more than 8 and more than the old limit of device sign-ins", async () => {
+      const { signIn } = setup();
+      const started = [];
+      for (let i = 0; i < OLD_PENDING + 4; i += 1) {
+        started.push(await beginDevice(signIn, "a"));
+      }
+      for (const one of started) {
+        expect(await poll(signIn, one.state, "a")).toMatchObject({ pending: true });
+      }
+    });
+
+    it("lets one person hold more than 8 and more than the old limit of tokens", async () => {
+      const { signIn, redeem } = redeemer();
+      const tokens = [];
+      for (let i = 0; i < OLD_HELD + 6; i += 1) {
+        tokens.push(await redeem("a", `acct-a${i}`));
+      }
+      for (const token of tokens) {
+        expect(signIn.verifyHeld(token)).toHaveProperty("account");
+      }
+    });
+
+    it("drops the oldest device sign-in of the heaviest person when the map is full", async () => {
+      const { signIn } = setup();
+      const light = await beginDevice(signIn, "a");
+      const heavy = [];
+      for (let i = 0; i < BACKSTOP - 1; i += 1) {
+        heavy.push(await beginDevice(signIn, "b"));
+      }
+      const newcomer = await beginDevice(signIn, "c");
+      const [oldest, second] = heavy;
+      if (!oldest || !second) {
+        throw new Error("no sign-ins started");
+      }
+      expect(await poll(signIn, oldest.state, "b")).toMatchObject(notFound);
+      expect(await poll(signIn, second.state, "b")).toMatchObject({ pending: true });
+      expect(await poll(signIn, light.state, "a")).toMatchObject({ pending: true });
+      expect(await poll(signIn, newcomer.state, "c")).toMatchObject({ pending: true });
+    });
+
+    it("drops the oldest entry when every person holds the same number", async () => {
+      const { signIn } = setup();
+      const all = [];
+      for (let i = 0; i < BACKSTOP; i += 1) {
+        all.push(await beginDevice(signIn, `p${i}`));
+      }
+      await beginDevice(signIn, "newcomer");
+      const [first, second] = all;
+      if (!first || !second) {
+        throw new Error("no sign-ins started");
+      }
+      expect(await poll(signIn, first.state, "p0")).toMatchObject(notFound);
+      expect(await poll(signIn, second.state, "p1")).toMatchObject({ pending: true });
+    });
+
+    it("drops the oldest held token of the heaviest person when the map is full", async () => {
+      const { signIn, redeem } = redeemer();
+      const light = await redeem("a", "acct-a");
+      const heavy = [];
+      for (let i = 0; i < BACKSTOP - 1; i += 1) {
+        heavy.push(await redeem("b", `acct-b${i}`));
+      }
+      const newcomer = await redeem("c", "acct-c");
+      const [oldest, second] = heavy;
+      if (!oldest || !second) {
+        throw new Error("no tokens redeemed");
+      }
+      expect(signIn.verifyHeld(oldest)).toMatchObject({ ok: false, code: "sign_in_not_held" });
+      expect(signIn.verifyHeld(second)).toHaveProperty("account");
+      expect(signIn.verifyHeld(light)).toHaveProperty("account");
+      expect(signIn.verifyHeld(newcomer)).toHaveProperty("account");
+    });
+
+    it("prunes expired device sign-ins, so they never count toward a full map", async () => {
+      const { time, signIn } = setup();
+      await beginDevice(signIn, "x");
+      time.advance(11 * 60_000);
+      const fresh = [];
+      for (let i = 0; i < BACKSTOP - 1; i += 1) {
+        fresh.push(await beginDevice(signIn, "a"));
+      }
+      await beginDevice(signIn, "b");
+      const [first] = fresh;
+      if (!first) {
+        throw new Error("no sign-ins started");
+      }
+      // With the expired entry still counted the map is full and the heaviest person's oldest goes.
+      expect(await poll(signIn, first.state, "a")).toMatchObject({ pending: true });
+    });
+  });
+
+  it("refuses an issuer without a device endpoint on its own origin", async () => {
+    for (const device of [undefined, "https://elsewhere.example.test/device-authorization"]) {
+      const signIn = createOpenClawIdSignIn({
+        fetchImpl: vi.fn(async () =>
+          Response.json({
+            issuer: ISSUER,
+            authorization_endpoint: `${ISSUER}/oauth2/authorize`,
+            token_endpoint: `${ISSUER}/oauth2/token`,
+            ...(device ? { device_authorization_endpoint: device } : {}),
+          }),
+        ),
+      });
+      expect(
+        await signIn.beginDevice({ issuerUrl: ISSUER, clientId: "ui", owner: "p1" }),
+      ).toMatchObject({ ok: false, code: "device_unsupported" });
+    }
   });
 });

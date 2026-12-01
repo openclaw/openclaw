@@ -61,6 +61,7 @@ import {
 import { backendReadyByOperation } from "./session-controller.storage.js";
 import { createTerminalProducerFenceRegistry } from "./session-controller.terminal-producer-fences.js";
 import { createReplyOperationToolAuthority } from "./session-controller.tool-authority.js";
+import { logReplyWatchdog } from "./session-controller.watchdog-step.js";
 import {
   createSessionControllerWatchdog,
   type SessionWatchdogWait,
@@ -299,10 +300,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     readBackend: () => getAttachedBackend(operation),
     requestStop: (effect) => expireOwner(effect, false),
     expireCleanup: (effect) => expireOwner(effect, true),
-    onWarning: (decision) =>
-      diag.warn(
-        `reply watchdog: sessionKey=${currentSessionKey} action=${decision.action} reason=${decision.reason}`,
-      ),
+    onRecovery: (decision) => logReplyWatchdog(operation, decision),
   });
 
   const abortOperation = (
@@ -549,7 +547,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         mailboxClaim?.mailbox.owner ?? getSessionControllerEntry(update.sessionKey, target);
       backendReady.resolve();
       backendReady = createDeferredCore();
-      backendReadyByOperation.set(operation, backendReady.promise);
+      backendReadyByOperation.set(operation, backendReady);
       currentSessionKey = update.sessionKey;
       owner = nextOwner;
       adoptReplyOperationController(operation, previousOwner, owner, target, mailboxClaim);
@@ -590,7 +588,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         backendReady.resolve();
         if (!ended() && !state.abortFrozen && !state.cleared) {
           backendReady = createDeferredCore();
-          backendReadyByOperation.set(operation, backendReady.promise);
+          backendReadyByOperation.set(operation, backendReady);
         }
         attachment.backend = undefined;
         if (!("handle" in attachment) && attachment.projectSessionActive === undefined) {
@@ -639,7 +637,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       }
     },
     abort: (reason) => abortIfAbortable(() => reason ?? createAgentRunDirectAbortError()),
-    abortByUser: () => abortIfAbortable(createAgentRunDirectAbortError),
+    abortByUser: () => abortIfAbortable(() => createAgentRunDirectAbortError(true)),
     abortForRestart: () => abortIfAbortable(createAgentRunRestartAbortError),
     abortForStall() {
       if (!isReplyOperationAbortable(operation)) {
@@ -703,7 +701,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     }
   });
 
-  backendReadyByOperation.set(operation, backendReady.promise);
+  backendReadyByOperation.set(operation, backendReady);
   installReplyOperationAdmission(operation, admitted, params.mailboxClaim);
   installed = true;
   watchdog.start();

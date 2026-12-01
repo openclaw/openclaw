@@ -7,7 +7,7 @@ import {
   resolveFastModeState,
 } from "./fast-mode.js";
 
-function resolve(options: Partial<Parameters<typeof resolveFastModeState>[0]> = {}) {
+function resolve(options: Partial<Parameters<typeof resolveFastModeState>[0]>) {
   return resolveFastModeState({ cfg: {}, provider: "openai", model: "gpt-5.5", ...options });
 }
 function modelConfig(
@@ -17,6 +17,28 @@ function modelConfig(
 ): OpenClawConfig {
   return { agents: { defaults: { ...defaults, models: { [key]: { params } } } } };
 }
+
+it("reads fast-mode inputs without deriving unrelated agent defaults", () => {
+  let unrelatedReads = 0;
+  const cfg: OpenClawConfig = {
+    agents: {
+      defaults: {
+        fastModeDefault: true,
+        get verboseDefault(): "off" {
+          unrelatedReads++;
+          return "off";
+        },
+      },
+      entries: { main: {}, other: { fastModeDefault: false } },
+    },
+  };
+  for (let index = 0; index < 10; index++) {
+    expect(resolve({ cfg, agentId: "main" }).mode).toBe(true);
+    expect(resolve({ cfg, agentId: "other" }).mode).toBe(false);
+  }
+  expect(resolve({ cfg, agentId: "removed" }).source).toBe("default");
+  expect(unrelatedReads).toBe(0);
+});
 
 it.each(["serviceTier", "service_tier"])("keeps %s inherited until a speed is selected", (key) => {
   const cfg = modelConfig({ [key]: "ultrafast" }, "openai/speed-fixture");

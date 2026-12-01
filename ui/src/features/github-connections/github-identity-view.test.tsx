@@ -108,6 +108,34 @@ describe("GitHub identity view", () => {
     expect(view.getByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
   });
 
+  it("keeps cancellation uncertainty and details separate while allowing another attempt", async () => {
+    const cancel = vi.fn().mockRejectedValueOnce(new Error("Synthetic Gateway detail"));
+    cancel.mockResolvedValueOnce({ cancelled: true });
+    const { identity } = setupRequest({
+      "tools.github.authorize.start": () => authorizationCode,
+      "tools.github.authorize.cancel": cancel,
+    });
+    const view = mountSolid(() => <GitHubConnectionSetup identity={identity} />);
+    await identity.startAuthorization();
+    flush();
+    view.getByRole("button", { name: "Cancel" }).click();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+
+    expect(view.getByText("Couldn’t confirm cancellation")).toBeTruthy();
+    expect(view.getByText("Sign-in may still be active.")).toBeTruthy();
+    const details = view.container.querySelector("details");
+    expect(details?.open).toBe(false);
+    expect(details?.textContent).toContain("Synthetic Gateway detail");
+    expect(view.getByText("Synthetic Gateway detail").closest("details")).toBe(details);
+
+    view.getByRole("button", { name: "Try canceling again" }).click();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(view.getByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
+  });
+
   it("retires the owned status request when its view unmounts", async () => {
     const pending = createDeferred<ReturnType<typeof availableStatus>>();
     const client = createTestGatewayClient(vi.fn().mockReturnValue(pending.promise));
@@ -158,7 +186,7 @@ describe("GitHub identity view", () => {
     expect(view.getByRole("alert").textContent).toContain("Synthetic GitHub status unavailable");
     expect(view.getByText("Couldn’t load account status. Try again.")).toBeTruthy();
     expect(view.queryByText("No verified account")).toBeNull();
-    expect(view.queryByText("System GitHub")).toBeNull();
+    expect(view.queryByText("Uses the shared agent account")).toBeNull();
     identity.showPatFallback();
     await identity.configure();
     flush();
@@ -185,7 +213,7 @@ describe("GitHub identity view", () => {
     ));
     const expectUnknown = () => {
       expect(view.queryByText("No verified account")).toBeNull();
-      expect(view.queryByText("System GitHub")).toBeNull();
+      expect(view.queryByText("Uses the shared agent account")).toBeNull();
     };
     flush();
     expectUnknown();
@@ -210,7 +238,7 @@ describe("GitHub identity view", () => {
     await vi.advanceTimersByTimeAsync(0);
     flush();
     expect(view.getByText("No verified account")).toBeTruthy();
-    expect(view.getByText("System GitHub")).toBeTruthy();
+    expect(view.getByText("Uses the shared agent account")).toBeTruthy();
     sync({ statusReadable: false, configurable: false, authorizable: false });
     flush();
     expectUnknown();
@@ -253,9 +281,7 @@ describe("GitHub identity view", () => {
     );
     identity.showPatFallback();
     identity.setDraft("token", "synthetic-first-token");
-    const view = mountSolid(() => (
-      <GitHubIdentity identity={identity} onOpenConnections={vi.fn()} />
-    ));
+    const view = mountSolid(() => <GitHubConnectionSetup identity={identity} />);
     const oldSaving = identity.configure();
     await vi.advanceTimersByTimeAsync(0);
     flush();
@@ -297,7 +323,13 @@ describe("GitHub identity view", () => {
               identity = createGitHubIdentityView({
                 runExternalMutation: createMutationRunner(client),
               });
-              return <GitHubIdentity identity={identity} onOpenConnections={vi.fn()} />;
+              // Profile shows the account summary with its setup beneath it.
+              return (
+                <>
+                  <GitHubIdentity identity={identity} onOpenConnections={vi.fn()} />
+                  <GitHubConnectionSetup identity={identity} />
+                </>
+              );
             },
           }),
         }),
@@ -459,9 +491,7 @@ describe("GitHub identity view", () => {
       },
     );
     identity.showPatFallback();
-    const view = mountSolid(() => (
-      <GitHubIdentity identity={identity} onOpenConnections={vi.fn()} />
-    ));
+    const view = mountSolid(() => <GitHubConnectionSetup identity={identity} />);
     const input = view.container.querySelector<HTMLInputElement>(".settings-secret input")!;
     input.focus();
     input.value = "synthetic-pat";

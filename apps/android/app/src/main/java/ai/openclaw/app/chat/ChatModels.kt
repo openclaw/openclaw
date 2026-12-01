@@ -67,6 +67,7 @@ data class ChatMessage(
   /** Derived from current history; not retained by the offline transcript cache. */
   val sourceTools: List<ChatSourceTool> = emptyList(),
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
+  @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
 ) {
   // Synthetic mirrors and commentary borrow a transcript ID, not its canonical text.
   // Keep the ID for timeline actions, but never use it to recover or retain full text.
@@ -477,6 +478,8 @@ data class ChatSessionEntry(
   val hasMarkedUnreadMetadata: Boolean = markedUnreadAt != null,
   val snoozedUntil: Long? = null,
   val snoozedAt: Long? = null,
+  // Gateway-to-handset offset at receipt. Local presentation only; never patch the wire deadline.
+  val snoozeClockOffsetMs: Long = 0L,
   val hasSnoozedUntilMetadata: Boolean = snoozedUntil != null,
   val hasSnoozedAtMetadata: Boolean = snoozedAt != null,
   val agentStatus: ChatSessionAgentStatus? = null,
@@ -510,6 +513,8 @@ data class ChatSessionEntry(
   val hasActiveRunMetadata: Boolean = hasActiveRun != null || activeRunIds != null,
   val hasActiveRunIdsMetadata: Boolean = activeRunIds != null,
   val parentSessionKey: String? = null,
+  /** The Gateway keeps this row at the top level of navigation despite its parent link. */
+  val sidebarRoot: Boolean? = null,
   val worktreeId: String? = null,
   val hasWorktreeMetadata: Boolean = worktreeId != null,
   val spawnDepth: Int? = null,
@@ -532,7 +537,9 @@ data class ChatSessionEntry(
   val hasRunMetadata: Boolean =
     status != null || startedAt != null || endedAt != null || runtimeMs != null || outputTokens != null,
 ) {
-  fun isSnoozed(nowMs: Long): Boolean = snoozedUntil?.let { it > nowMs } == true
+  val localSnoozeWakeMs: Long? get() = snoozedUntil?.let { it + snoozeClockOffsetMs }
+
+  fun isSnoozed(nowMs: Long): Boolean = localSnoozeWakeMs?.let { it > nowMs } == true
 }
 
 // Match Gateway precedence: terminal status wins; only missing live flags use historical status.
@@ -554,6 +561,7 @@ internal data class ChatSessionPatch(
   val clearLabel: Boolean = false,
   val category: String? = null,
   val clearCategory: Boolean = false,
+  /** Handset-clock wake time; the controller converts it with the connection's Gateway clock sample. */
   val snoozedUntil: Long? = null,
   val clearSnooze: Boolean = false,
   val color: String? = null,
@@ -607,6 +615,21 @@ data class ChatInFlightRun(
   val text: String,
 )
 
+/** Gateway placement for nested task activity; the physical cursor never uses display order. */
+@Serializable
+data class ChatHistoryActivityPosition(
+  val afterRawSeq: Long?,
+  val scopeId: String,
+  val startOrder: Long,
+)
+
+@Serializable
+data class ChatHistoryPosition(
+  val source: String,
+  val rawSeq: Long,
+  val activity: ChatHistoryActivityPosition? = null,
+)
+
 /**
  * Snapshot of one chat session, including optional thinking level selected on the gateway.
  */
@@ -618,6 +641,29 @@ data class ChatHistory(
   val sessionInfo: ChatSessionEntry? = null,
   val inFlightRun: ChatInFlightRun? = null,
   val defaultModelRef: String? = null,
+  val deltaCursor: String? = null,
+  val olderCursor: String? = null,
+  val newerCursor: String? = null,
+  val activeLeafEntryId: String? = null,
+  val hasActiveLeafEntryId: Boolean = false,
+  val isDelta: Boolean = false,
+  val olderComplete: Boolean = false,
+) {
+  internal fun oldestPagingRow(): ChatMessage? {
+    val first = messages.firstOrNull() ?: return null
+    val source = first.displayPosition?.source ?: return first
+    // Activity can move within a same-source segment, but never across an imported row.
+    return messages.asSequence().takeWhile { it.displayPosition?.source == source }.minBy { checkNotNull(it.displayPosition).rawSeq }
+  }
+}
+
+/** Paging is independent of initial hydration and never blocks the composer. */
+internal data class ChatHistoryPaging(
+  val hasOlder: Boolean = false,
+  val hasNewer: Boolean = false,
+  val loading: Boolean = false,
+  val failed: Boolean = false,
+  val olderComplete: Boolean = false,
 )
 
 /**

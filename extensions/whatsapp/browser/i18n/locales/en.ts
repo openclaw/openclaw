@@ -12,7 +12,7 @@ export default {
     yes: "Yes",
     no: "No",
     relink: "Relink",
-    working: "Working…",
+    working: "Working",
     showQr: "Show QR",
     waitForScan: "Wait for scan",
     logout: "Logout",
@@ -27,6 +27,7 @@ export default {
       title: "WhatsApp",
       subtitle: "Link WhatsApp Web and monitor connection health.",
       phoneNumber: "Phone number",
+      logoutNamedTitle: "Log out of {name} on WhatsApp?",
       logoutConfirmTitle: "Log out of WhatsApp account {accountId}?",
       logoutConfirmMessage:
         "Logging out of account {accountId} stops its listener and deletes its saved credentials.",

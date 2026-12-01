@@ -20,6 +20,7 @@ import {
 } from "../service/jobs-scheduling.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import {
+  cronTimerWakeAtMs,
   DEFAULT_MAX_MISSED_JOBS_PER_RESTART,
   DEFAULT_MISSED_JOB_STAGGER_MS,
   DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
@@ -30,10 +31,12 @@ import { hasMissedCronSlotSinceLastRun, isRunnableJob } from "../service/timer-r
 import type { CronJob } from "../types.js";
 import { hasCanonicalCronDeliveryMode } from "./delivery-codec.js";
 import { loadedCronStoreFromRows, loadCronRows, updateCronRuntimeRow } from "./row-codec.js";
+import { waitsForCronRunSlot } from "./run-queue-slots.worker.js";
 import { requestAndDrainCronRunsInWorker } from "./run-queue.worker.js";
 import { readActiveCronRunReceiptsInDatabase } from "./run-receipt-read.js";
 import { listActiveCronRunReceiptJobIdsInDatabase } from "./run-receipt-store.js";
 import { createCronScheduledRunId } from "./run-request-id.js";
+import { loadCronRuntimeAuthorities } from "./runtime-authority-store.js";
 import { scheduleUnownedCronJobsInWorker } from "./runtime-maintenance.worker.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 import type {
@@ -55,6 +58,7 @@ type SchedulerActor = {
   channels: Map<string, { channel: BroadcastChannel; paused: boolean }>;
   timer?: ReturnType<typeof setTimeout>;
   lastWallMs?: number;
+  activeHoursUserTimezone?: string | null;
   lastMonotonicMs?: number;
   wakeAtMs?: number;
   catchupNeeded?: boolean;
@@ -153,6 +157,7 @@ export function settleCronStartupBatchInWorker(
         updateCronRuntimeRow(db, storeKey, job, previousEnabled);
         result.jobs.push(job);
       }
+      loadCronRuntimeAuthorities({ db, storeKey, jobs: result.jobs });
       deferSqlitePostCommitPublication(db, () => {
         actor.startupBatch = undefined;
       });
@@ -235,23 +240,20 @@ function armActor(
       !waitsForStartupBatch(actor, job) &&
       hasScheduledNextRunAtMs(job.state.nextRunAtMs)
     ) {
-      nextWakeAtMs = Math.min(
-        nextWakeAtMs ?? Infinity,
-        Math.max(job.state.nextRunAtMs, job.state.admissionDeferred?.retryAtMs ?? 0),
-      );
+      const dueAtMs = Math.max(job.state.nextRunAtMs, job.state.admissionDeferred?.retryAtMs ?? 0);
+      // Compare actual wake times so a guarded refire cannot postpone another job.
+      nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, cronTimerWakeAtMs(dueAtMs, nowMs));
     }
   }
   if (!enabled) {
     return undefined;
   }
-  const delay =
-    nextWakeAtMs === undefined ? MAX_CRON_TIMER_DELAY_MS : Math.max(0, nextWakeAtMs - nowMs);
-  const wakeAtMs = nowMs + (delay === 0 ? MIN_REFIRE_GAP_MS : delay);
+  const wakeAtMs = nextWakeAtMs ?? nowMs + MAX_CRON_TIMER_DELAY_MS;
   actor.wakeAtMs = wakeAtMs;
   // Observe wall-clock changes without reloading SQL every minute. Native timers
   // alone cannot notice a clock step or suspend on every supported platform.
   scheduleWake(storeKey, actor, Math.min(wakeAtMs - nowMs, MAX_CRON_TIMER_DELAY_MS), wakeAtMs);
-  return nextWakeAtMs ?? wakeAtMs;
+  return wakeAtMs;
 }
 
 function isAgentWork(job: CronJob): boolean {
@@ -405,6 +407,7 @@ function boundedCatchup(
       for (const notification of notifications) {
         notification.routing = { defaultAgentId: config.defaultAgentId };
       }
+      loadCronRuntimeAuthorities({ db, storeKey, jobs: changed });
       result.jobs.push(...changed);
       result.notifications.push(...notifications);
       for (const job of changed) {
@@ -549,7 +552,7 @@ export function runCronSchedulerInWorker(
       command.type !== "cron.schedulerRefresh" &&
       (owned.length > 0 ||
         (input.requests?.length ?? 0) > 0 ||
-        currentJobs().some((job) => job.state.queuedAtMs !== undefined))
+        currentJobs().some((job) => job.state.queuedAtMs !== undefined || waitsForCronRunSlot(job)))
     ) {
       currentJobs();
       for (const job of owned) {
@@ -578,6 +581,8 @@ export function runCronSchedulerInWorker(
           schedulingPaused: input.paused,
           preparingAgentIds: snapshot.config.preparingAgentIds,
           busyConversationJobIds: snapshot.config.busyConversationJobIds,
+          memoryAllowsExtraRun: snapshot.config.memoryAllowsExtraRun,
+          providerBackoff: snapshot.config.providerBackoff,
           hostProcessId: snapshot.config.hostProcessId,
           pluginCommandHosts: snapshot.config.pluginCommandHosts,
         },
@@ -588,6 +593,9 @@ export function runCronSchedulerInWorker(
       result.launches.push(...requested.launches);
       result.preparing.push(...requested.preparing);
       result.skipped.push(...requested.skipped);
+      if (requested.promotedReceiptIds) {
+        result.promotedReceiptIds = requested.promotedReceiptIds;
+      }
       result.jobs.push(...requested.accepted.map((entry) => entry.job));
       result.jobs.push(...requested.launches.map((entry) => entry.job));
       result.jobs.push(...requested.skipped.flatMap((entry) => (entry.job ? [entry.job] : [])));
@@ -603,7 +611,10 @@ export function runCronSchedulerInWorker(
     }
     // Due work is selected before maintenance; backward clock movement never
     // recomputes a valid future deadline or rewinds an already-consumed slot.
+    const userTimezone = snapshot.config.userTimezone ?? null;
     const options = {
+      activeHoursUserTimezone:
+        userTimezone !== actor.activeHoursUserTimezone ? userTimezone : undefined,
       recomputeExpired: command.type !== "cron.schedulerRefresh",
       repairFutureCronNextRunAtMs: command.type !== "cron.schedulerRefresh" && elapsedWallMs >= 0,
       ...(command.type === "cron.schedulerRefresh" ? command.input.options : undefined),
@@ -618,6 +629,7 @@ export function runCronSchedulerInWorker(
         }).outcome,
       );
     }
+    actor.activeHoursUserTimezone = userTimezone;
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];
   result.nextWakeAtMs = armActor(input.storeKey, actor, snapshot, currentJobs(), nowMs);

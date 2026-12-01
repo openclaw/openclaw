@@ -1,6 +1,8 @@
 import { resolveUserTimezone } from "../agents/date-time.js";
 import type { CronActiveHours } from "./types-shared.js";
 
+export const OUTSIDE_CRON_ACTIVE_HOURS = "Outside this automation's active hours";
+
 export function assertCronActiveHours(active: CronActiveHours): void {
   if (
     !/^([01]\d|2[0-3]):[0-5]\d$/.test(active.start) ||
@@ -23,8 +25,21 @@ export function isCronWithinActiveHours(
   nowMs: number,
   userTimezone?: string,
 ): boolean {
+  return firstCronActiveTimeInRange(active, nowMs, nowMs, userTimezone) !== undefined;
+}
+
+/** Check real minute boundaries so DST gaps and repeated hours match admission. */
+export function firstCronActiveTimeInRange(
+  active: CronActiveHours | undefined,
+  fromMs: number,
+  throughMs: number,
+  userTimezone?: string,
+): number | undefined {
   if (!active) {
-    return true;
+    return fromMs;
+  }
+  if (active.start === active.end) {
+    return undefined;
   }
   const timezone = active.timezone;
   const timeZone =
@@ -33,21 +48,18 @@ export function isCronWithinActiveHours(
       : timezone === "local"
         ? Intl.DateTimeFormat().resolvedOptions().timeZone
         : timezone;
-  const parts = new Intl.DateTimeFormat("en-US", {
+  const formatter = new Intl.DateTimeFormat("en-US", {
     timeZone,
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-  }).formatToParts(new Date(nowMs));
-  const minute =
-    Number(parts.find((part) => part.type === "hour")?.value) * 60 +
-    Number(parts.find((part) => part.type === "minute")?.value);
-  const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
-  const start = minutes(active.start);
-  const end = minutes(active.end);
-  return start === end
-    ? false
-    : end > start
-      ? minute >= start && minute < end
-      : minute >= start || minute < end;
+  });
+  const { start, end } = active;
+  for (let at = fromMs; at <= throughMs; at = (Math.floor(at / 60_000) + 1) * 60_000) {
+    const minute = formatter.format(at);
+    if (end > start ? minute >= start && minute < end : minute >= start || minute < end) {
+      return at;
+    }
+  }
+  return undefined;
 }

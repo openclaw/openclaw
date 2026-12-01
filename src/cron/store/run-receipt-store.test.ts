@@ -1,10 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { loseFirstCronMutationReply } from "../../../test/helpers/cron/runtime-mutation.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import {
-  createOperationalRunInstanceRef,
-  prepareAgentRunAdmission,
-} from "../../agents/admitted-run-context.js";
+import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db-cache.js";
 import {
   openOpenClawStateDatabase,
@@ -15,14 +12,18 @@ import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-c
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   bindCronJobAdmittedRun,
-  captureCronJobMessageActionAuthority,
-  captureCronJobMessageSourceAuthority,
+  bindCronSelfRemovalCommitGuard,
   resetCronActiveJobs,
 } from "../active-jobs.js";
+import { makeCronJob } from "../delivery.test-helpers.js";
+import { prepareCronRunAdmission } from "../run-admission.js";
+import { createCronExecutionId } from "../run-id.js";
+import { TEST_SCHEDULED_EXECUTION } from "../scheduled-occurrence.test-support.js";
 import { CronService } from "../service.js";
 import { setupCronServiceSuite } from "../service.test-harness.js";
+import { createCronCompletionDeliveryFence } from "../service/delivery-attempt-fence.js";
 import { start, stop } from "../service/ops-lifecycle.js";
-import { update } from "../service/ops-mutations.js";
+import { remove, update } from "../service/ops-mutations.js";
 import { markServiceCronJobActive } from "../service/run-receipts.js";
 import { makeCronRecoveryState } from "../service/run-recovery.test-support.js";
 import { runCronRuntimeMutation } from "../service/runtime-mutation.js";
@@ -30,6 +31,7 @@ import { createCronServiceState } from "../service/state.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import type { CronJob, CronJobPatch, CronStoredJob, CronToolsAllowProvenance } from "../types.js";
 import { cronStoreKey } from "./key.js";
+import { recordCronRunInDatabase } from "./run-history.kernel.js";
 import {
   findActiveCronRunReceiptInDatabase,
   finishCronRunReceiptInDatabase,
@@ -48,6 +50,7 @@ import {
 } from "./run-receipt-trigger-state.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
 import type { CronRunReceiptHandle } from "./run-receipt.types.js";
+import { createCronScheduledRunId } from "./run-request-id.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-run-receipt-" });
 
@@ -112,34 +115,50 @@ async function messageRun(job: CronJob, runId: string) {
   const { storePath } = await storeJob(job);
   const receipt = claimCronRunReceiptForTest(storePath, job, Date.now());
   const state = makeState(storePath);
-  const marker = markServiceCronJobActive(state, job, receipt);
-  const admission = prepareAgentRunAdmission({
-    cfg: {},
-    operationalRunInstance: createOperationalRunInstanceRef(runId),
-    facts: {
-      runId,
-      agentId: job.agentId!,
-      ingress: { kind: "schedule", boundary: "cron.isolated-agent", state: "present" },
-    },
-  });
+  const marker = markServiceCronJobActive(job, receipt);
   const controller = new AbortController();
+  const fence = createCronCompletionDeliveryFence({
+    state,
+    job,
+    handle: receipt,
+    activeJobMarker: marker,
+    signal: controller.signal,
+  });
+  const sessionKey = `agent:${job.agentId}:cron:${job.id}`;
+  const admission = prepareCronRunAdmission({
+    cfg: {},
+    runId,
+    agentId: job.agentId!,
+    jobId: job.id,
+    sessionKey,
+    toolsAllow: job.payload.toolsAllow,
+    scheduledToolPolicy: job.scheduledToolPolicy,
+    scheduledExecution: TEST_SCHEDULED_EXECUTION,
+    deliveryAttemptFence: fence,
+  });
   const close = async () => {
     admission.close();
     await finishOk(receipt);
     resetCronActiveJobs();
   };
   try {
-    const admitted = await admission.admit("embedded");
+    const admitted = await admission.preparedRunAdmission.admit("embedded");
     bindCronJobAdmittedRun(marker, admitted, controller.signal);
-    const input = { jobId: job.id, operationalRunInstance: admitted.operationalRunInstance };
-    const message = captureCronJobMessageActionAuthority(input);
-    const source = captureCronJobMessageSourceAuthority(input);
+    const grant = resolveMessageActionTurnAuthorization({
+      token: admission.messageActionTurnCapability,
+      agentId: job.agentId!,
+      runId,
+      sessionKey,
+    })?.scheduled;
+    const message = grant?.assertCurrent;
+    const source = grant?.assertSourceCurrent;
     return {
       storePath,
       receipt,
       state,
       controller,
       admission,
+      fence,
       message,
       source,
       [Symbol.asyncDispose]: close,
@@ -149,6 +168,104 @@ async function messageRun(job: CronJob, runId: string) {
     throw error;
   }
 }
+
+it("recovers a legacy one-shot end only for its completed scheduled run", async () => {
+  const job = makeCronJob({
+    agentId: "alpha",
+    enabled: false,
+    schedule: { kind: "at", at: new Date(1000).toISOString() },
+    state: { lastRunAtMs: 2010 },
+  });
+  const { storePath } = await storeJob(job);
+  const receipt = claimCronRunReceiptForTest(storePath, job, 1010);
+  await finishOk(receipt, 1020);
+  await finishOk(claimCronRunReceiptForTest(storePath, job, 2010), 2020);
+  const readEnd = async () => (await loadCronStore(storePath)).jobs[0]?.state.oneShotEnded;
+  let announcedEnd: boolean | undefined;
+  const observingState = () => {
+    const service = makeState(storePath);
+    service.deps.onDefinitionChange = () => {
+      announcedEnd = service.store?.jobs.find((entry) => entry.id === job.id)?.state.oneShotEnded;
+    };
+    return service;
+  };
+  const recoverEnd = async () => {
+    const service = observingState();
+    try {
+      await start(service);
+    } finally {
+      stop(service);
+    }
+    return readEnd();
+  };
+  expect(await recoverEnd()).toBeUndefined();
+
+  const db = openOpenClawStateDatabase().db;
+  const rawState = () =>
+    db.prepare("SELECT state_json FROM cron_jobs WHERE job_id = ?").get(job.id);
+  const original = rawState();
+  const slot = createCronScheduledRunId(cronStoreKey(storePath), job.id, 1000);
+  db.prepare("UPDATE cron_run_receipts SET receipt_id = ? WHERE receipt_id = ?").run(
+    slot,
+    receipt.receiptId,
+  );
+  db.prepare("UPDATE cron_run_receipts SET status = 'error' WHERE receipt_id = ?").run(slot);
+  const storeKey = cronStoreKey(storePath);
+  const runId = `${createCronExecutionId(job.id, 1010)}:${slot}`;
+  const writeSettlement = (nextRunAtMs?: number, preflight = false) =>
+    runOpenClawStateWriteTransaction(({ db: connection }) =>
+      recordCronRunInDatabase(connection, {
+        storeKey,
+        jobId: job.id,
+        runId,
+        startedAt: 1010,
+        endedAt: 1020,
+        status: "failed",
+        detail: {
+          kind: "cron-run",
+          status: preflight ? "skipped" : "error",
+          ...(preflight
+            ? {
+                diagnostics: {
+                  entries: [
+                    {
+                      ts: 1010,
+                      source: "model-preflight",
+                      severity: "warn",
+                      message: "Local model unavailable",
+                    },
+                  ],
+                },
+              }
+            : {}),
+          storeKey,
+          ...(nextRunAtMs === undefined ? {} : { nextRunAtMs }),
+        },
+      }),
+    );
+  writeSettlement(3010);
+  expect(await recoverEnd()).toBeUndefined();
+  db.prepare("UPDATE task_runs SET detail_json = '{' WHERE run_id = ?").run(runId);
+  expect(await recoverEnd()).toBeUndefined();
+  writeSettlement();
+  expect(await readEnd()).toBeUndefined();
+  expect(rawState()).toEqual(original);
+  db.prepare("UPDATE cron_run_receipts SET status = 'skipped' WHERE receipt_id = ?").run(slot);
+  expect(await recoverEnd()).toBeUndefined();
+  writeSettlement(undefined, true);
+  expect(await recoverEnd()).toBe(true);
+  expect(announcedEnd).toBe(true);
+
+  // A same-name edit before scheduler startup must publish and retain the same fact.
+  db.prepare(
+    "UPDATE cron_jobs SET state_json = json_remove(state_json, '$.oneShotEnded') WHERE job_id = ?",
+  ).run(job.id);
+  announcedEnd = undefined;
+  await update(observingState(), job.id, { name: job.name });
+  expect(announcedEnd).toBe(true);
+  db.prepare("DELETE FROM task_runs WHERE run_id = ?").run(runId);
+  expect(await readEnd()).toBe(true);
+});
 
 it("allocates portable cursors inside the claim and reuses a deleted maximum", async () => {
   await withOpenClawTestState({ label: "cron-receipt-cursors" }, async (fixture) => {
@@ -184,8 +301,30 @@ it("allows force-disabled message access only until its admission closes", async
   expect(message).not.toThrow();
   expect(source).not.toThrow();
   admission.close();
-  expect(message).toThrow("no longer active");
-  expect(source).toThrow("no longer active");
+  expect(message).toThrow();
+  expect(source).toThrow();
+});
+
+it("closes tools after durable self-removal while retaining the occurrence's completion fence", async () => {
+  const job: CronJob = {
+    ...makeCronReceiptJob("self-removing-message"),
+    payload: { kind: "agentTurn", message: "synthetic", toolsAllow: ["message"] },
+    scheduledToolPolicy: { version: 1, mode: "trusted" },
+  };
+  await using run = await messageRun(job, "self-removing-run");
+  expect(run.message).not.toThrow();
+  const commitGuard = bindCronSelfRemovalCommitGuard(
+    job.id,
+    run.admission.preparedRunAdmission.operationalRunInstance,
+    run.fence.assertCurrent,
+    run.message!,
+  );
+  await remove(run.state, job.id, { commitGuard });
+  expect((await loadCronStore(run.storePath)).jobs).toEqual([]);
+  expect(run.fence.assertCurrent).not.toThrow();
+  expect(run.message).toThrow();
+  expect(run.source).toThrow();
+  expect(run.admission.standingGrantAuthority!.assertCurrent).toThrow();
 });
 
 it.each([
@@ -197,7 +336,7 @@ it.each([
   { enabled: true, mutation: "native requester" },
   { enabled: true, mutation: "native trigger state" },
 ] as const)(
-  "retires message access after a service $mutation change from enabled=$enabled without retiring its receipt",
+  "keeps admitted message access after a service $mutation change from enabled=$enabled",
   async ({ enabled, mutation }) => {
     const native = mutation !== "tool policy" && mutation !== "origin";
     const grant = requesterGrant("requester-a");
@@ -281,19 +420,15 @@ it.each([
       await edit(patch, authorization);
     }
     if (native) {
-      // No access check between edits: the committed mutation must latch revocation.
+      // Reverted edits keep the current stored definition and this occurrence's captured grant.
       const restored = (await loadCronStore(storePath)).jobs[0]!;
       expect(restored.toolsAllowProvenance).toEqual(grant);
       expect(restored.name).toBe(job.name);
       expect(restored.delivery).toEqual(job.delivery);
       expect(restored.state.triggerState).toEqual(job.state.triggerState);
     }
-    expect(source).toThrow();
-    if (mutation === "tool policy") {
-      expect(message).toThrow();
-    } else {
-      expect(message).not.toThrow();
-    }
+    expect(source).not.toThrow();
+    expect(message).not.toThrow();
     expect(controller.signal.aborted).toBe(false);
     expect(receipts(storePath, job.id)[0]?.status).toBe("running");
     if (native) {

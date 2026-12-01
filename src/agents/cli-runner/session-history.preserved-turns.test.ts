@@ -1,22 +1,52 @@
+import path from "node:path";
 import { expect, it } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import {
+  appendTranscriptMessage,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import {
   annotateInterSessionPromptText,
   PROGRESS_CARD_REFRESH_SOURCE_TOOL,
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
-import { createHistoryBoundaryFixture } from "./history-boundary.test-support.js";
 import { loadCliSessionPromptContext } from "./session-history.js";
 
 it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) => {
   const dirs = useSessionStoreTempDirs(onTestFinished, "openclaw-cli-preserved-");
   onTestFinished(clearRuntimeConfigSnapshot);
-  const { target, withRun } = await createHistoryBoundaryFixture(dirs, false);
-  await withRun("preserved", async (params) => {
+  setRuntimeConfigSnapshot({});
+  const dir = dirs.make();
+  const target = {
+    agentId: "main",
+    sessionId: "history",
+    sessionKey: "agent:main:history",
+    storePath: path.join(dir, "openclaw-agent.sqlite"),
+  };
+  await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+  const admission = prepareSystemAgentRunAdmission({}, "preserved", "main", "history-test");
+  onTestFinished(() => admission.close());
+  const params = {
+    ...target,
+    admittedRunContext: await admission.admit("embedded"),
+    runId: "preserved",
+    sessionFile: target.sessionKey,
+    sessionTarget: target,
+    provider: "test-cli",
+    model: "test-model",
+    prompt: "current ask",
+    workspaceDir: dir,
+    timeoutMs: 1000,
+  };
+  {
     const append = (tick: number, message: unknown) =>
       appendTranscriptMessage(target, { eventId: `message-${tick}`, now: tick * 1000, message });
     const reply = (index: number, runId = `run-${index}`, text = `reply-${index}`) =>
@@ -54,6 +84,22 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     });
     // A direct completion saves only its reply, under the announce run id.
     await reply(3, "announce:v1:agent:main:subagent:child:run-2");
+    // A stopped reply's partial is the model's own output; a Gateway notice is not.
+    const gatewayRow = (tick: number, text: string, stopped: boolean) =>
+      append(tick, {
+        ...buildAssistantMessage({
+          model: { api: "openai-responses", provider: "openclaw", id: "gateway-injected" },
+          content: [
+            { type: "text" as const, text },
+            ...(stopped ? [{ type: "text" as const, text: STOPPED_PARTIAL_MODEL_TAG }] : []),
+          ],
+          stopReason: "stop",
+          usage: buildUsageWithNoCost({}),
+        }),
+        ...(stopped && { openclawAbort: { aborted: true, origin: "rpc", runId: "stopped" } }),
+      });
+    await gatewayRow(8.25, "partial answer", true);
+    await gatewayRow(8.5, "Stopped 1 run started by Carol.", false);
 
     const context = await load();
     const prompt = annotateInterSessionPromptText("Child result: CHILD_RESULT_7f3a9c", completion);
@@ -61,6 +107,7 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       { role: "user", content: prompt },
       { role: "assistant", content: "reply-1" },
       { role: "assistant", content: "reply-3" },
+      { role: "assistant", content: `partial answer\n${STOPPED_PARTIAL_MODEL_TAG}` },
     ];
     expect(context.resumeContext).toContain(JSON.stringify(exchanges));
     expect(context.sessionGapContext).toBeUndefined();
@@ -82,5 +129,5 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     expect(newest).toContain("`\u200b``");
     expect(newest).toContain("…[truncated]");
     expect(newest).not.toContain("x".repeat(2_000));
-  });
+  }
 });

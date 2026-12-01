@@ -12,6 +12,7 @@ import type {
   FollowupSuccessor,
 } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry-read.js";
 import type {
   SubagentRunRecord,
@@ -80,7 +81,7 @@ export async function prepareGatewaySubagentRun(params: {
 }): Promise<{
   pluginSubagent: boolean;
   reactivateSubagent: boolean;
-  adoptParentResume?: () => Promise<string>;
+  adoptParentResume?: () => Promise<SubagentRunRecord>;
   registerPluginSubagent?: () => Promise<void>;
   followupCompletion?: FollowupCompletionOwner;
   followupSuccessor?: FollowupSuccessor;
@@ -200,15 +201,7 @@ export function settleUnstartedGatewayParentResume(
 ): Promise<void> {
   return runWithGatewayDetachedWorkContinuation(async () => {
     const runtime = await import("../../agents/subagents/registry/subagent-registry.js");
-    const ownsAdoption = () =>
-      isSameSubagentRunOwner(
-        getLatestLiveSubagentRunByChildSessionKey(
-          adopted.childSessionKey,
-          undefined,
-          adopted.childAgentId,
-        ),
-        adopted,
-      );
+    const ownsAdoption = () => isSameSubagentRunOwner(subagentRuns.get(adopted.runId), adopted);
     if (!ownsAdoption()) {
       return;
     }
@@ -325,7 +318,6 @@ export function consumeGatewaySubagentCompletionToolHandoff(
     | "client"
     | "providerOverride"
     | "modelOverride"
-    | "restoredCronContinuation"
     | "resolvedSessionKey"
     | "getAdmittedSessionId"
   >,
@@ -338,9 +330,7 @@ export function consumeGatewaySubagentCompletionToolHandoff(
     inputProvenance,
     internalEvents: params.request.internalEvents,
   });
-  return params.providerOverride === undefined &&
-    params.modelOverride === undefined &&
-    params.restoredCronContinuation === undefined
+  return params.providerOverride === undefined && params.modelOverride === undefined
     ? consumeSubagentCompletionToolHandoff({
         handoffId: params.client?.internal?.delegatedToolPolicyHandoffId,
         sourceTool: inputProvenance?.sourceTool,

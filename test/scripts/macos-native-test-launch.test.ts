@@ -104,6 +104,14 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 const tool = path.basename(process.argv[1]);
 const args = process.argv.slice(2);
+if (tool === 'caffeinate') {
+  assert.equal(args[0], '-du');
+  fs.writeFileSync(process.argv[1] + '.pid', String(process.pid));
+  // The system executable drops the loader environment before invoking its command.
+  delete process.env.DYLD_FRAMEWORK_PATH;
+  delete process.env.DYLD_LIBRARY_PATH;
+  process.execve(args[1], args.slice(1), process.env);
+}
 const env = process.env;
 const resources = ['HOME', 'CFFIXED_USER_HOME', 'TMPDIR', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH'];
 const present = Object.fromEntries(resources.map(key => [key, !!env[key] && fs.existsSync(env[key])]));
@@ -227,6 +235,7 @@ if ((tool === 'swift' && args[0] === 'test') || tool === 'OpenClawRecoveryTestHo
 }
 `;
   for (const tool of [
+    "caffeinate",
     "security",
     "swift",
     "pnpm",
@@ -717,6 +726,7 @@ export async function runManagedCommand(options) {
       const result = f.run(`node scripts/test-macos-native.mts ${mode} --skip-build`);
       expect(result.status, result.stderr).toBe(0);
       const test = f.calls().find((call) => call.tool === "swift");
+      expect(Number(read(path.join(f.root, "bin/caffeinate.pid")))).toBe(test.pid);
       const ownedRoot = path.dirname(test.env.HOME);
       expect(test.env.OPENCLAW_PROFILE).toEqual(
         mode === "default" ? "default" : expect.stringMatching(/^test-[a-z0-9-]+$/),

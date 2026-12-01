@@ -1,6 +1,6 @@
 import { createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { pathForAgentPanel } from "../../app-route-paths.ts";
+import { pathForAgentPanel, routeSearch } from "../../app-route-paths.ts";
 import { togglePinnedAgent } from "../../app/bootstrap-navigation-preferences.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { canDeleteAgent, deleteAgent } from "../../lib/agents/delete-agent.ts";
@@ -11,10 +11,7 @@ import { resolveAgentSettingsAccess } from "../../lib/agents/settings-access.ts"
 import { createChannelCapability } from "../../lib/channels/index.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { createInitialCronState } from "../../lib/cron/index.ts";
-import {
-  hasCronInventoryEvents,
-  isCronInventoryInvalidation,
-} from "../../lib/cron/inventory-connection.ts";
+import { isCronInventoryInvalidation } from "../../lib/cron/inventory-connection.ts";
 import {
   canCallGatewayMethod,
   canPresentGatewayMethod,
@@ -149,7 +146,6 @@ export function createAgentsPageState(
   });
   const modelCatalog = createAgentModelCatalog(context, state, publish);
   let routeDataInitialized = false;
-  let applyingRouteSelection = false;
   let routeSelectionSuperseded = false;
   let normalizedLocation = "";
   const configActions = createAgentConfigActions({
@@ -159,10 +155,7 @@ export function createAgentsPageState(
     getReport: () => state.agentSkillsReport,
     onPrimaryChanged: () => effectiveTools.ensure(true),
   });
-  const githubIdentity = createGitHubIdentityView({
-    runExternalMutation: (task, options) =>
-      context.runtimeConfig.runExternalMutation(task, options),
-  });
+  const githubIdentity = createGitHubIdentityView();
   let readAccessKey = "";
   const gateway = new GatewayPageBinding(() => publish(), {
     getGateway: () => context.gateway,
@@ -249,8 +242,20 @@ export function createAgentsPageState(
 
   function syncSettingsSelection() {
     const selection = context.settingsAgentSelection;
+    // Only the collection can fall back to the shared selection. An explicit route
+    // continues to name the same agent across roster refreshes, even while absent.
+    const requested =
+      routeDataInitialized && !routeSelectionSuperseded ? routeData?.requestedAgentId : null;
+    const selectedId = requested
+      ? (state.agentsList?.agents.find(
+          (agent) => agent.kind !== "system" && agent.id === requested.toLowerCase(),
+        )?.id ?? null)
+      : selection.state.selectedId;
+    if (requested && selectedId && selectedId !== selection.state.selectedId) {
+      selection.set(selectedId, { background: true });
+    }
     const restoredIdentity = selectionDrafts.select({
-      selectedId: selection.state.selectedId,
+      selectedId,
       profileId: context.gateway.snapshot.selfUser?.id ?? null,
     });
     if (restoredIdentity) {
@@ -298,16 +303,6 @@ export function createAgentsPageState(
       data.settingsAgentSelection === selection &&
       data.selectionIntentRevision === selection.intentRevision;
     routeSelectionSuperseded = !ownsIntent;
-    if (data.requestedAgentId && ownsIntent) {
-      // Loaders and preloads only record URL intent. Apply it when the route commits,
-      // unless a newer sidebar choice (including an ABA change) has superseded it.
-      applyingRouteSelection = true;
-      try {
-        selection.set(data.requestedAgentId);
-      } finally {
-        applyingRouteSelection = false;
-      }
-    }
     syncSettingsSelection();
     if (!ownsIntent && data.requestedAgentId && state.agentsSelectedId) {
       context.replace("agents", {
@@ -443,12 +438,9 @@ export function createAgentsPageState(
           }
         : null,
       statusReadable: hasScope("tools.github.status", "operator.read"),
-      configurable: hasScope("tools.github.configure", "operator.admin"),
-      authorizable: [
-        "tools.github.authorize.start",
-        "tools.github.authorize.poll",
-        "tools.github.authorize.cancel",
-      ].every((method) => hasScope(method, "operator.admin")),
+      // This panel only reads the account; Profile → GitHub accounts changes it.
+      configurable: false,
+      authorizable: false,
       clientRevision: state.requestGeneration,
     });
   }
@@ -531,6 +523,11 @@ export function createAgentsPageState(
       basePath: context.basePath,
       listRead: context.agents.listRead,
       selectedAgentId,
+      unavailableAgentId:
+        !routeSelectionSuperseded && state.agentsList && !selectedAgentId
+          ? (routeData?.requestedAgentId ?? null)
+          : null,
+      onOpenAgents: () => context.navigate("agents"),
       memoryTarget,
       config: configState,
       channels: {
@@ -580,6 +577,8 @@ export function createAgentsPageState(
         onClear: (agentId: string) => skillReset.clear(agentId),
       },
       tools: {
+        targetAnchorId: routeData?.location.hash.slice(1) ?? "",
+        rawDraftPending: configState.configFormDirty && configState.configFormMode === "raw",
         readCatalog: toolsCatalog.read,
         catalogRequest: toolsCatalog.request(),
         readEffective: effectiveTools.read,
@@ -625,7 +624,8 @@ export function createAgentsPageState(
       onSelectPanel: (panel: AgentsPanel) =>
         navigateToAgentPanel(context, selectedAgentId, state.agentsPanel, panel),
       onConfigRetry: () => void context.runtimeConfig.refresh(),
-      onOpenMemoryImport: () => context.navigate("memory-import"),
+      onOpenMemoryImport: () =>
+        context.navigate("memory-import", { search: routeSearch({ agent: selectedAgentId }) }),
       onOpenMemorySettings: () => context.navigate("memory"),
       onOpenAgentDefaults: () => context.navigate("ai-agents"),
       onSetDefault: selectDefaultAgent,
@@ -644,12 +644,10 @@ export function createAgentsPageState(
     let intentRevision = selection.intentRevision;
     const stops = [
       context.gateway.subscribeEvents((event) => {
-        if (hasCronInventoryEvents(context.gateway.snapshot)) {
-          if (isCronInventoryInvalidation(event, context.gateway.snapshot)) {
-            cron.onRefresh(false);
-          } else if (event.event === "cron") {
-            cron.onRuntime(event.payload);
-          }
+        if (isCronInventoryInvalidation(event)) {
+          cron.onRefresh(false);
+        } else if (event.event === "cron") {
+          cron.onRuntime(event.payload);
         }
       }),
       listen(document, "visibilitychange", () => {
@@ -662,13 +660,15 @@ export function createAgentsPageState(
         const explicitSelection = selection.intentRevision !== intentRevision;
         intentRevision = selection.intentRevision;
         const previousId = state.agentsSelectedId;
+        if (explicitSelection) {
+          routeSelectionSuperseded = true;
+        }
         syncSettingsSelection();
         ensureSelectedIdentity();
         const agentId = state.agentsSelectedId;
         const route = context.router.getState();
         if (
           explicitSelection &&
-          !applyingRouteSelection &&
           routeDataInitialized &&
           routeData &&
           agentId &&
