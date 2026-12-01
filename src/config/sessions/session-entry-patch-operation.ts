@@ -1,5 +1,5 @@
 import { isSubagentSessionRow } from "../../shared/session-list-visibility.js";
-import type { SkillLibraryAuthoringPresentation } from "../../skills/library/authoring.js";
+import type { SkillLibraryAuthoringPresentation } from "../../skills/library/authoring-presentation.js";
 import type { SessionActivitySummary } from "./activity-summary.js";
 import {
   projectAmbientTranscriptWatermark,
