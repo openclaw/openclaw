@@ -44,7 +44,11 @@ export function finalizeGoogleContinuationRequest(
 
 function isToken(value: unknown): value is string {
   return (
-    typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= MAX_TOKEN_BYTES
+    typeof value === "string" &&
+    value.length > 0 &&
+    Buffer.byteLength(value) <= MAX_TOKEN_BYTES &&
+    value.trim() === value &&
+    /^[A-Za-z0-9_+/-]+={0,2}$/u.test(value)
   );
 }
 

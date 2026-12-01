@@ -55,8 +55,15 @@ async function start(
   assert(streamFn);
   return streamFn(selected, { messages }, { ...options, ...overrides });
 }
-async function initial() {
-  guardedFetch.mockResolvedValueOnce(response());
+async function initial(continuationToken = token) {
+  guardedFetch.mockResolvedValueOnce(
+    response(
+      frame({
+        ...continued,
+        candidates: [{ ...continued.candidates[0], continuationToken }],
+      }),
+    ),
+  );
   const result = await (await start()).result();
   assert(result.providerReplay, result.errorMessage);
   return result.providerReplay;
@@ -67,11 +74,30 @@ afterEach(() => {
 });
 
 describe("actual routed Google continuation transport", () => {
-  it("keeps each hop explicit and replays the original request with the proxy credential", async () => {
+  const invalidTokens = [
+    { name: "empty", value: "" },
+    { name: "oversized", value: "x".repeat(16 * 1024 + 1) },
+    { name: "leading space", value: " token" },
+    { name: "trailing newline", value: "token\n" },
+    { name: "internal ASCII space", value: "to ken" },
+    { name: "internal Unicode space", value: "to\u2003ken" },
+    { name: "punctuation", value: "token.value" },
+    { name: "interior padding", value: "to=ken" },
+    { name: "excess padding", value: "token===" },
+    { name: "padding only", value: "=" },
+  ];
+
+  it.each([
+    { name: "opaque base64", value: "opaque+token/42" },
+    { name: "opaque base64url", value: token },
+    { name: "one trailing padding", value: "opaque_token=" },
+    { name: "two trailing padding", value: "opaque/token==" },
+    { name: "16 KiB boundary", value: "x".repeat(16 * 1024) },
+  ])("keeps each hop explicit with $name and the proxy credential", async ({ value }) => {
     vi.stubEnv("GEMINI_API_KEYS", "synthetic-unused-vendor-key");
-    const receipt = await initial();
+    const receipt = await initial(value);
     expect(guardedFetch).toHaveBeenCalledTimes(1);
-    expect(receipt.id).toBe(token);
+    expect(receipt.id).toBe(value);
     const firstCall = guardedFetch.mock.calls[0];
     assert(firstCall);
     const original: unknown = await new Request(firstCall[0], firstCall[1]).json();
@@ -94,7 +120,7 @@ describe("actual routed Google continuation transport", () => {
     );
     expect(await new Request(url, request).json()).toEqual({
       ...original,
-      continuationToken: token,
+      continuationToken: value,
     });
     expect(new Headers(request.headers).get("authorization")).toBe("Bearer synthetic-proxy-key");
     expect(new Headers(request.headers).get("x-goog-api-key")).toBe("synthetic-proxy-key");
@@ -223,17 +249,32 @@ describe("actual routed Google continuation transport", () => {
     },
   );
 
-  it.each(["", "x".repeat(16 * 1024 + 1)])(
-    "does not retain an invalid continuation token",
-    async (invalidToken) => {
+  it.each(invalidTokens)(
+    "does not retain an invalid continuation token: $name",
+    async ({ value }) => {
       guardedFetch.mockResolvedValueOnce(
         response(
           frame({
-            candidates: [{ finishReason: "CONTINUATION", continuationToken: invalidToken }],
+            candidates: [{ finishReason: "CONTINUATION", continuationToken: value }],
           }),
         ),
       );
       expect((await (await start()).result()).providerReplay).toBeUndefined();
+      expect(guardedFetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(invalidTokens)(
+    "rejects an invalid continuation token before another dispatch: $name",
+    async ({ value }) => {
+      const receipt = await initial();
+      guardedFetch.mockResolvedValueOnce(response(frame(stopped)));
+      const result = await (
+        await start({ googleContinuation: { ...receipt, id: value } })
+      ).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain("original request and caller credential");
+      expect(guardedFetch).toHaveBeenCalledTimes(1);
     },
   );
 

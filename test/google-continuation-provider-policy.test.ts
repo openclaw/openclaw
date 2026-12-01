@@ -28,7 +28,7 @@ it.each([
   "binds registered Google continuation to $name and records actual wire bytes",
   async (testCase) => {
     vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "0");
-    const policyToken = "synthetic-receipt-🦞";
+    const policyToken = "synthetic-receipt-token";
     const wires: string[] = [];
     const state: ProviderPromptState = {};
     const controller = new AbortController();
@@ -119,7 +119,7 @@ it.each([
           const stream = await streamFn(
             model,
             {
-              messages: [{ role: "user", content: "synthetic request", timestamp: 0 }],
+              messages: [{ role: "user", content: "synthetic request 🦞", timestamp: 0 }],
             },
             options,
           );
