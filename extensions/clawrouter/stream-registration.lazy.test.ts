@@ -27,7 +27,7 @@ afterEach(() => {
 it("registers the catalog and declines empty stream hooks without loading transports", async () => {
   const provider = await registerSingleProviderPlugin(plugin);
   expect(provider.catalog?.run).toBeTypeOf("function");
-  const ctx = { provider: "clawrouter", modelId: "openai/test" };
+  const ctx = { provider: "clawrouter", modelId: "openai/test", turnId: "cold-turn" };
   expect(
     provider.createStreamFn?.({
       ...ctx,
