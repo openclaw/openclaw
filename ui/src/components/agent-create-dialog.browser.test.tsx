@@ -26,10 +26,19 @@ it.each([320, 1024])(
     const form = view.container.querySelector<HTMLElement>(".agent-create-dialog")!;
     await expect.element(page.getByRole("heading", { name: "New agent" })).toBeVisible();
     await expect.element(page.getByPlaceholder("Name your agent")).toHaveFocus();
-    const baselineHeader = form.querySelector<HTMLElement>(".oc-dialog__header")!.offsetHeight;
+    const close = page.getByRole("button", { name: "Close", exact: true });
+    const headerWithoutTemplates = form.querySelector<HTMLElement>(".oc-dialog__header")!;
+    await expect
+      .poll(
+        () =>
+          headerWithoutTemplates.getBoundingClientRect().right -
+          close.element().getBoundingClientRect().right,
+      )
+      .toBeCloseTo(Number.parseFloat(getComputedStyle(headerWithoutTemplates).paddingInlineEnd), 1);
+    const baselineHeader = headerWithoutTemplates.offsetHeight;
     const baselineHeight = form.offsetHeight;
     document.documentElement.style.setProperty("--control-ui-text-scale", "1.5");
-    const scaledHeader = form.querySelector<HTMLElement>(".oc-dialog__header")!.offsetHeight;
+    const scaledHeader = headerWithoutTemplates.offsetHeight;
     document.documentElement.style.removeProperty("--control-ui-text-scale");
     await expect
       .element(page.getByRole("link", { name: "Browse templates" }))
@@ -46,7 +55,6 @@ it.each([320, 1024])(
       />
     ));
     const link = page.getByRole("link", { name: "Browse templates" });
-    const close = page.getByRole("button", { name: "Close", exact: true });
     const name = page.getByPlaceholder("Name your agent");
     await expect.element(name).toHaveFocus();
     await expect.element(link).toHaveAttribute("href", "/workbench/templates");
