@@ -7,7 +7,7 @@ import {
   sessionControllerMailboxes,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
-import { enqueueGoalContinuation, enqueueTurnSuccessor } from "./goal-continuation.js";
+import { enqueueTurnSuccessor } from "./goal-continuation.js";
 import { entry, fixture, identity, normal, operations } from "./goal-continuation.test-support.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
 import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
@@ -162,7 +162,7 @@ describe("Plan follow-up after a delivered answer", () => {
     const f = fixture();
     vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(entry());
     f.params.base.planFollowup = { sessionId: identity.sessionId };
-    expect(await enqueueGoalContinuation(f.params)).toBe(true);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
     expect(queued.goalContinuation).toEqual(identity);
     expect(queued.planFollowup).toBeUndefined();
