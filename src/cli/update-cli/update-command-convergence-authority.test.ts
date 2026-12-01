@@ -63,7 +63,7 @@ import * as shared from "./shared.js";
 import * as pluginConfig from "./update-command-config.js";
 import { convergeUpdatePlugins } from "./update-command-convergence.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
-import * as freshDoctor from "./update-command-fresh-doctor.js";
+import * as postCoreDoctor from "./update-command-fresh-doctor.js";
 import * as plugins from "./update-command-plugins.js";
 import * as postCore from "./update-command-post-core.js";
 import * as sourceRuntime from "./update-command-runtime.js";
@@ -150,7 +150,7 @@ describe("candidate convergence Doctor dispatch authority", () => {
       message: `Plugin ${index} needs attention.`,
       guidance: [],
     }));
-    vi.spyOn(freshDoctor, "completePostCorePluginUpdate").mockResolvedValue(
+    vi.spyOn(postCoreDoctor, "completePostCorePluginUpdate").mockResolvedValue(
       candidateResult({ status: "warning", warnings }),
     );
     const { resultWithPostUpdate } = await converge({ candidateRuntime: true });
