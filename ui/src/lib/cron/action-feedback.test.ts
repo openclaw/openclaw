@@ -24,7 +24,7 @@ it.each([
       : action === "toggle"
         ? cron.toggleCronJob(state, alpha, false)
         : cron.removeCronJob(state, alpha);
-  expect(state.cronBusy).toBe(true);
+  expect(state.cronMutations.size).toBe(1);
   if (selection === "other") {
     cron.startCronEdit(state, beta);
   } else if (selection === "overview") {
@@ -45,7 +45,7 @@ it.each([
   );
   expect(state.cronEditingJob).toBe(selected);
   expect(state.cronForm).toBe(form);
-  expect(state.cronBusy).toBe(false);
+  expect(state.cronMutations.size).toBe(0);
 });
 
 const outcomes = [

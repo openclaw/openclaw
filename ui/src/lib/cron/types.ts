@@ -178,5 +178,6 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronRunsDeliveryStatuses: CronDeliveryStatus[];
   cronRunsQuery: string;
   cronRunsSortDir: CronSortDir;
-  cronBusy: boolean;
+  // A null key is a create with no saved job id yet. Replacing the map retires old replies.
+  cronMutations: Map<string | null, "command" | "toggle">;
 };

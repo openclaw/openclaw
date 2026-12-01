@@ -37,7 +37,10 @@ export { loadCronJobsPage } from "./jobs-full.ts";
 
 const CRON_CHANNEL_LAST = "last";
 
-const activeCronMutations = new WeakMap<CronState, object>();
+export function isCronMutationBlocked(state: CronState, jobId: string | null): boolean {
+  const pending = state.cronMutations;
+  return jobId === null ? pending.size > 0 : pending.has(null) || pending.has(jobId);
+}
 
 type CronFeedbackField = "cronError" | "cronNotice";
 
@@ -49,15 +52,17 @@ async function withCronBusy(
     reportFeedback: (message: string, field?: CronFeedbackField) => void,
     isCurrent: () => boolean,
   ) => Promise<void>,
+  kind: "command" | "toggle" = "command",
 ): Promise<string | null | void> {
   const client = state.client;
-  if (!client || !state.connected || state.cronBusy) {
+  const jobId = job?.id ?? state.cronEditingJob?.id ?? null;
+  if (!client || !state.connected || isCronMutationBlocked(state, jobId)) {
     return undefined;
   }
   const target = job ? { id: job.id, name: job.displayName ?? job.name } : null;
-  const operation = {};
-  activeCronMutations.set(state, operation);
-  const isCurrent = () => activeCronMutations.get(state) === operation;
+  const pending = state.cronMutations;
+  pending.set(jobId, kind);
+  const isCurrent = () => state.cronMutations === pending;
   const reportFeedback = (message: string, field: CronFeedbackField = "cronError") => {
     if (!isCurrent()) {
       return;
@@ -66,7 +71,6 @@ async function withCronBusy(
       target && state.cronEditingJob?.id !== target.id ? `${target.name}: ${message}` : message;
   };
   retireCronStatusFeedback(state);
-  state.cronBusy = true;
   state.cronError = null;
   state.cronNotice = null;
   try {
@@ -76,9 +80,8 @@ async function withCronBusy(
     return isCurrent() ? state.cronError : null;
   } finally {
     if (isCurrent()) {
-      activeCronMutations.delete(state);
+      pending.delete(jobId);
       retireCronStatusFeedback(state);
-      state.cronBusy = false;
     }
   }
   return undefined;
@@ -439,12 +442,17 @@ export async function toggleCronJob(
   // Report whether the update RPC itself succeeded; the follow-up list reload
   // can be queued or fail without invalidating the confirmed toggle.
   let updated = false;
-  await withCronBusy(state, job, async (client, _reportFeedback, isCurrent) => {
-    updated = await updateCronJobDefinition(state, client, job, { enabled }, "toggle", isCurrent);
-    if (updated) {
-      await reloadCronJobsSnapshot(state);
-    }
-  });
+  await withCronBusy(
+    state,
+    job,
+    async (client, _reportFeedback, isCurrent) => {
+      updated = await updateCronJobDefinition(state, client, job, { enabled }, "toggle", isCurrent);
+      if (updated) {
+        await reloadCronJobsSnapshot(state);
+      }
+    },
+    "toggle",
+  );
   return updated;
 }
 
@@ -520,8 +528,7 @@ export function invalidateCronRefresh(state: CronState) {
 
 export function invalidateCronMutation(state: CronState) {
   // Already-dispatched writes may finish, but retired replies cannot change a retained draft.
-  activeCronMutations.delete(state);
-  state.cronBusy = false;
+  state.cronMutations = new Map();
 }
 
 function setCronEditState(state: CronState, job: CronJob, form: CronFormState) {

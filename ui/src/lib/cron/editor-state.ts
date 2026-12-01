@@ -69,7 +69,7 @@ export function createInitialCronState<Row = CronJob>(
   return {
     ...createCronReadState<Row>(snapshot),
     cronStatus: null,
-    cronBusy: false,
+    cronMutations: new Map(),
     cronError: null,
     cronEditingJob: null,
     cronScopedTotal: null,

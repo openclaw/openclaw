@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import type { GatewayAgentRow } from "../../api/types.ts";
 import { hasCronFormErrors } from "../../lib/cron/form.ts";
+import { isCronMutationBlocked } from "../../lib/cron/index.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import { getCronRunsForDisplay, getCronRunsViewState } from "../../lib/cron/runs.ts";
 import type { ModelCatalogPresentation } from "../../lib/model-catalog-store.ts";
@@ -129,7 +130,11 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     detailTab: page.detailTab(),
     error: page.cron().cronError ?? page.deliveryDirectory.error,
     notice: page.cron().cronNotice,
-    busy: page.cron().cronBusy,
+    busy: isCronMutationBlocked(cron, cron.cronEditingJob?.id ?? null),
+    toggleSavingJobId:
+      cron.cronEditingJob && cron.cronMutations.get(cron.cronEditingJob.id) === "toggle"
+        ? cron.cronEditingJob.id
+        : null,
     form: page.cron().cronForm,
     channels: channels.channelsSnapshot?.channelMeta?.length
       ? channels.channelsSnapshot.channelMeta.map((entry) => entry.id)
