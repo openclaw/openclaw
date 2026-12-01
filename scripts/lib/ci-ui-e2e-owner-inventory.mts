@@ -957,7 +957,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["ui/src/components/command-palette.tsx"],
   ),
   pageWatch("ui/src/e2e/composer-text-readability.e2e.test.ts", ["chat", "new-session"]),
-  pageWatch("ui/src/e2e/config-controls-visual.e2e.test.ts", ["config", "usage"]),
+  pageWatch("ui/src/e2e/config-controls-visual.e2e.test.ts", ["chat", "config", "usage"]),
   pageWatch("ui/src/e2e/config-enum-controls.e2e.test.ts", ["config"]),
   pageWatch(
     "ui/src/e2e/config-form-defaults.e2e.test.ts",
