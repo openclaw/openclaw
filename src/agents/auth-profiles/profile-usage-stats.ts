@@ -136,10 +136,11 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       : undefined;
   let releaseScalar = retiredLocalCooldown && !survivingCooldownReason;
   if (cooldownReason === "rate_limit") {
-    // Scope and provider timing need separate evidence: either field can exist on its own.
-    const hasAttributedReset = scopedModel !== undefined && reset?.model === scopedModel;
-    releaseScalar = localRateLimitCount > 0 || hasAttributedReset;
-    if (localRateLimitCount === 0 && hasAttributedReset) {
+    // A shorter tagged reset does not explain a longer enforced, model-scoped hold.
+    const liftAttributedReset =
+      scopedModel !== undefined && reset?.model === scopedModel && (scalarUntil ?? 0) <= reset.at;
+    releaseScalar = localRateLimitCount > 0 || liftAttributedReset;
+    if (localRateLimitCount === 0 && liftAttributedReset) {
       addWindow(scopedModel, reset.at);
     }
   }

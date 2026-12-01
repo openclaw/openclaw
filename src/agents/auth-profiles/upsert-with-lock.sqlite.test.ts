@@ -171,11 +171,17 @@ it("lifts only a legacy model hold with attributable provider timing", async () 
     const scoped = "openai:scoped";
     const account = "openai:account";
     const preReset = "openai:pre-reset";
+    const longer = "openai:longer";
     const now = Date.now();
     const deadline = now + 60_000;
     saveAuthProfileStore(
       keyStore(
-        { [scoped]: "synthetic-a", [account]: "synthetic-b", [preReset]: "synthetic-c" },
+        {
+          [scoped]: "synthetic-a",
+          [account]: "synthetic-b",
+          [preReset]: "synthetic-c",
+          [longer]: "synthetic-d",
+        },
         { lastGood: { openai: scoped } },
       ),
       agentDir,
@@ -198,6 +204,12 @@ it("lifts only a legacy model hold with attributable provider timing", async () 
           [account]: { ...hold, rateLimitReset: { at: deadline, model: "model-a" } },
           // The pre-reset writer could relabel a longer local timeout with a shorter timed 429.
           [preReset]: { ...hold, cooldownModel: "model-a", failureCounts: { timeout: 1 } },
+          // A shorter tagged probe could not replace the deadline saved by the earlier writer.
+          [longer]: {
+            ...hold,
+            cooldownModel: "model-a",
+            rateLimitReset: { at: deadline - 15_000, model: "model-a" },
+          },
         },
       }),
     );
@@ -216,6 +228,9 @@ it("lifts only a legacy model hold with attributable provider timing", async () 
     expect(isProfileInCooldown(reloaded, preReset, now, "model-a")).toBe(true);
     expect(isProfileInCooldown(reloaded, preReset, now, "model-c")).toBe(false);
     expect(getStoredRateLimitResetAt(reloaded, [preReset], "model-a")).toBeUndefined();
+    expect(isProfileInCooldown(reloaded, longer, deadline - 15_000, "model-a")).toBe(true);
+    expect(isProfileInCooldown(reloaded, longer, now, "model-c")).toBe(false);
+    expect(getStoredRateLimitResetAt(reloaded, [longer], "model-a")).toBeUndefined();
   });
 });
 

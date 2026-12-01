@@ -68,7 +68,11 @@ it("lifts a legacy model rate limit but keeps unscoped provider timing", () => {
       cooldownModel: "primary",
       rateLimitReset: { at: until, model: "primary" },
     }),
-  ).toEqual({ modelCooldowns: { primary: until } });
+  ).toEqual({
+    ...account,
+    cooldownModel: "primary",
+    rateLimitReset: { at: until, model: "primary" },
+  });
 });
 
 it("preserves model-less reason diagnostics without returning a scoped reason for a sibling", () => {
