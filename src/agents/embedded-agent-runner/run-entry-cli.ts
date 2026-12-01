@@ -8,15 +8,19 @@ import type {
   CliSessionBinding,
   InternalSessionEntry as SessionEntry,
 } from "../../config/sessions/types.js";
+import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import {
   persistCliSessionBindingResult,
   persistStoppedFirstCliSessionInStore,
 } from "../cli-session-store.js";
 import { getCliSessionBinding } from "../cli-session.js";
-import type { ModelFallbackResultClassification } from "../model-fallback-attempt.js";
+import type { ModelFallbackResultClassification } from "../model-fallback.types.js";
 import { createAgentRunSupersededAbortError } from "../run-termination.js";
 import { withLocalSessionPlacementTurnSettlement } from "../session-placement-admission.js";
 import type { LocalTurnPlacementClaim } from "../session-placement-admission.types.js";
+import { deriveSessionTotalTokens } from "../usage.js";
+import { publishSessionContext } from "./run/attempt-context-accounting.js";
+import type { CompactionAccountingFact } from "./run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
 type CliCandidateSettlement = Pick<
@@ -35,11 +39,13 @@ export function withAdmittedCliCandidate(
     readMode: "writable" | "read-only";
     getSessionEntry: () => SessionEntry | undefined;
     classifyResult?: (result: EmbeddedAgentRunResult) => ModelFallbackResultClassification;
+    onCompactionAccounting?: (fact: CompactionAccountingFact) => void;
   },
   run: (candidate: {
     sessionEntry: SessionEntry | undefined;
     cliSessionBinding: ReturnType<typeof getCliSessionBinding>;
     assertSettlementCurrent: SessionSourceAssertion;
+    publishContext?: (tokens: number) => Promise<void>;
     settleResult: (settlement: CliCandidateSettlement) => Promise<EmbeddedAgentRunResult>;
     persistStoppedFirstSession: (
       settlement: Omit<CliCandidateSettlement, "result" | "preserveBinding"> & {
@@ -69,12 +75,27 @@ export function withAdmittedCliCandidate(
       ) {
         throw createAgentRunSupersededAbortError();
       }
-      return run({
-        // History preparation publishes its writer into this candidate's working row.
-        sessionEntry: sessionEntry ? { ...sessionEntry } : undefined,
+      // History preparation publishes its writer into this candidate's working row.
+      const workingEntry = sessionEntry ? { ...sessionEntry } : undefined;
+      let contextEntry = workingEntry;
+      const runResult = await run({
+        sessionEntry: workingEntry,
+        publishContext:
+          target && workingEntry
+            ? (tokens) =>
+                publishSessionContext(target, workingEntry, assertSettlementCurrent, tokens, () =>
+                  emitSessionLifecycleEvent({
+                    agentId: target.agentId,
+                    sessionKey: target.sessionKey,
+                    reason: "metadata",
+                    scope: "session-entry",
+                  }),
+                )
+            : undefined,
         cliSessionBinding: getCliSessionBinding(sessionEntry, params.provider),
         assertSettlementCurrent,
         settleResult: async ({ result, expectedSession, sessionStore, preserveBinding }) => {
+          contextEntry = expectedSession;
           const classification = params.classifyResult?.(result);
           if (classification && result.meta.agentMeta?.clearCliSessionBinding !== true) {
             return result;
@@ -104,6 +125,29 @@ export function withAdmittedCliCandidate(
             assertSettlementCurrent,
           }),
       });
+      if (target && contextEntry) {
+        params.onCompactionAccounting?.({
+          kind: "durable",
+          // Native compactions the CLI completed during this turn; its transcript stays native.
+          count: runResult.meta.agentMeta?.compactionCount ?? 0,
+          target: {
+            ...target,
+            sessionId: contextEntry.sessionId,
+            lifecycleRevision: contextEntry.lifecycleRevision,
+            activeWriterRunId: contextEntry.activeWriterRunId,
+          },
+          currentContextSnapshot:
+            runResult.meta.providerStarted === false
+              ? undefined
+              : {
+                  tokens: deriveSessionTotalTokens({
+                    lastCallUsage: runResult.meta.agentMeta?.lastCallUsage,
+                    promptTokens: runResult.meta.agentMeta?.promptTokens,
+                  }),
+                },
+        });
+      }
+      return runResult;
     },
     { ...params.admission, sessionTarget: params.sessionTarget },
   );

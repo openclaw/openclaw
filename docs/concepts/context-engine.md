@@ -135,6 +135,8 @@ OpenClaw calls two optional subagent lifecycle hooks:
 
 The `assemble` method can return a `systemPromptAddition` string. OpenClaw prepends this to the system prompt for the run. This lets engines inject dynamic recall guidance, retrieval instructions, or context-aware hints without requiring static workspace files.
 
+Generic CLI backends such as `claude-cli` call `assemble()` after `bootstrap()` on every agent turn and send the `systemPromptAddition` with that turn's input (for `claude-cli`, as turn context beside OpenClaw's runtime facts). The CLI system prompt stays byte-identical across turns, so a per-turn addition does not invalidate the CLI's prompt cache or restart a warm CLI process.
+
 ## The legacy engine
 
 The built-in `legacy` engine preserves OpenClaw's original behavior:
@@ -311,7 +313,10 @@ After accepted-turn finalization acknowledges `committed` or `duplicate`, the ho
 also offers `maintain()` through the same maintenance scheduler. Engines declaring
 `turnMaintenanceMode: "background"` run deferred maintenance. Background work
 retains the logical turn's engine and supplying resources until it settles, without
-making reply completion wait for maintenance. Engines declaring `"foreground"` or
+making reply completion wait for maintenance. A new turn in the same session
+cancels background maintenance through `maintain({ abortSignal })`, which also
+aborts host LLM requests made through `runtimeContext.llm`; the turn starts once
+the engine has settled and been disposed. Engines declaring `"foreground"` or
 omitting the mode run maintenance inline: accepted-turn finalization and reply
 completion wait for it to settle. Inline maintenance receives the committed
 session target, provider/model/token budget, LLM capability, and transcript rewrite
@@ -437,8 +442,9 @@ info: {
 ```
 
 Native Codex and OpenClaw embedded agent runs satisfy `assemble-before-prompt`.
-Generic CLI backends do not, so engines that require it are rejected before the
-CLI process starts.
+Generic CLI backends do not: the CLI's native session owns its history, so they
+use only `systemPromptAddition` and ignore the assembled messages. Engines that
+require the capability are rejected before the CLI process starts.
 
 ### Failure isolation
 
@@ -449,6 +455,11 @@ for the current Gateway process and downgrades context-engine work to the
 built-in `legacy` engine. The error is logged with the failed operation so the
 operator can repair, update, or disable the plugin without the agent going
 silent.
+
+Subagent hook failures do not quarantine the engine. When
+`prepareSubagentSpawn` throws, the subagent spawn fails with that error. When
+`onSubagentEnded` throws, OpenClaw logs the failure and continues subagent
+cleanup. Later turns and hooks keep using the selected engine.
 
 Host admission and resource-ownership failures before factory entry propagate
 without quarantining the engine. Factory rejections caused by cancellation of
@@ -498,6 +509,27 @@ That means there are two valid plugin patterns:
 </Tabs>
 
 A no-op `compact()` is unsafe for an active non-owning engine because it disables the normal `/compact` and overflow-recovery compaction path for that engine slot.
+
+### Compaction requests
+
+Each `compact()` call describes why the host is asking and how far to go:
+
+| Field               | Meaning                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reason`            | Why the host requested compaction: `manual`, `preflight`, `overflow`, `budget`, or `timeout`. Absent when the caller does not classify the request. |
+| `force`             | Compact even when context is below the engine's normal trigger threshold.                                                                           |
+| `compactionTarget`  | `threshold` converges on the engine's compaction threshold; `budget` (default) only needs to fit the token budget.                                  |
+| `currentTokenCount` | The host's live prompt token count, when it has a fresh observation.                                                                                |
+
+`reason` values:
+
+- `manual`: an operator ran `/compact`. The host also sets `force: true` and `compactionTarget: "threshold"`.
+- `preflight`: the next prompt cannot be submitted until context shrinks.
+- `overflow`: the provider rejected a request for exceeding its context window.
+- `budget`: context crossed the host's compaction budget.
+- `timeout`: recovery after a model call timed out with large context.
+
+When a compaction does nothing, return `compacted: false` with a `reason` that says why. `/compact` shows that reason to the operator. Phrase known outcomes as `nothing to compact`, `already under target`, or `below threshold`, optionally followed by `: <details>`, so OpenClaw can classify the outcome and still show your details.
 
 ## Configuration reference
 

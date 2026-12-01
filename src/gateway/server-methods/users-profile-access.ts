@@ -1,8 +1,12 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
+import { resolveGatewayPersonalToolParticipant } from "../../agents/tools/gateway-caller-context.js";
+import type { OpenClawConfig } from "../../config/config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import { ensureProfileIdForEmail } from "../../state/user-profile-email.js";
+import { currentOwnerDevicePrincipal } from "../openclaw-id/tunnel-principal.js";
+import { operatorRoleSubject } from "../operator-role-enforcement.js";
 import {
   resolveGatewayOperatorRoleActor,
   resolveOperatorRolePolicyForAssignment,
@@ -11,7 +15,8 @@ import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-export async function prepareAuthenticatedProfile(
+/** Writers recheck this authority at commit; reads use prepareAuthenticatedProfile. */
+export async function prepareAuthenticatedProfileMutation(
   options: GatewayRequestHandlerOptions,
   includeProfile = false,
 ) {
@@ -69,12 +74,23 @@ export async function prepareAuthenticatedProfile(
   return { profileId: profile?.profileId, listItem: profile?.listItem, assertCurrent };
 }
 
+/** A read checks its requester once at admission and publishes with that captured profile. */
+export async function prepareAuthenticatedProfile(
+  options: GatewayRequestHandlerOptions,
+  includeProfile = false,
+) {
+  const { profileId, listItem } = await prepareAuthenticatedProfileMutation(
+    options,
+    includeProfile,
+  );
+  return { profileId, listItem };
+}
+
 export async function prepareProfileMutationAccess(
   options: GatewayRequestHandlerOptions,
   profileId: string,
 ) {
-  const requester = await prepareAuthenticatedProfile(options);
-  requester.assertCurrent();
+  const requester = await prepareAuthenticatedProfileMutation(options);
   const target = options.client?.connect.scopes?.includes(ADMIN_SCOPE)
     ? undefined
     : await prepareUserProfileRoleAuthority(profileId);
@@ -109,10 +125,36 @@ export async function prepareUserProfileAdministration(options: GatewayRequestHa
     actor?.kind === "operator" && actor.profileId
       ? await prepareUserProfileRoleAuthority(actor.profileId)
       : undefined;
+  if (
+    client?.connect &&
+    ((client.connect.role ?? "operator") !== "operator" ||
+      !client.connect.scopes?.includes("operator.admin"))
+  ) {
+    throw new Error("Profile administration requires operator.admin");
+  }
+  if (actor?.kind === "operator" && !role) {
+    throw new Error(
+      "Profile administration requires an administrator profile. Sign in and try again.",
+    );
+  }
+  const cfg = context.getRuntimeConfig();
+  const policy =
+    actor?.kind === "system" || currentOwnerDevicePrincipal(client)
+      ? undefined
+      : resolveOperatorRolePolicyForAssignment(
+          sharedOwner ? authenticatedProfileId : role?.profileId,
+          role?.role ?? null,
+          cfg,
+          role?.githubLogin ?? null,
+          operatorRoleSubject(role),
+        );
+  if (policy && !policy.scopes.includes("operator.admin")) {
+    throw new Error("Profile administration requires operator.admin");
+  }
   const assertCurrent = () => {
     assertLifetime();
     if (options.client !== client || options.context !== context) {
-      throw new Error("Gateway requester authority changed");
+      throw new Error("The profile administration request ended. Start a new request to retry.");
     }
     const currentActor = resolveGatewayOperatorRoleActor(client);
     if (
@@ -123,31 +165,45 @@ export async function prepareUserProfileAdministration(options: GatewayRequestHa
     ) {
       throw new Error("Gateway requester profile changed");
     }
-    if (
-      client?.connect &&
-      ((client.connect.role ?? "operator") !== "operator" ||
-        !client.connect.scopes?.includes("operator.admin"))
-    ) {
-      throw new Error("Profile administration requires operator.admin");
-    }
-    if (actor?.kind === "operator" && (!role || !role.isCurrent())) {
-      throw new Error("Gateway administrator profile authority changed");
-    }
     lifetime.expectedProfileBinding?.assertCurrent();
-    const cfg = context.getRuntimeConfig();
-    const policy =
-      actor?.kind === "system"
-        ? undefined
-        : resolveOperatorRolePolicyForAssignment(
-            sharedOwner ? authenticatedProfileId : role?.profileId,
-            role?.role ?? null,
-            cfg,
-            role?.githubLogin ?? null,
-          );
-    if (policy && !policy.scopes.includes("operator.admin")) {
-      throw new Error("Profile administration requires operator.admin");
-    }
   };
   assertCurrent();
   return assertCurrent;
+}
+
+/**
+ * Refuses only unknown roles. An assignment saved before gateway.roles.default exists grants
+ * nothing until a default turns enforcement on, so administrators can be chosen first.
+ */
+export function resolveUserRoleAssignmentError(
+  getConfig: () => OpenClawConfig,
+  role: string | null,
+) {
+  if (role === null) {
+    return undefined;
+  }
+  const definitions = getConfig().gateway?.roles?.definitions;
+  return definitions && Object.hasOwn(definitions, role)
+    ? undefined
+    : `unknown operator role "${role}"; define it under gateway.roles.definitions before assigning it`;
+}
+
+export function preparePersonalPreferences(client: GatewayRequestHandlerOptions["client"]) {
+  const unavailable =
+    "Personal settings are unavailable in this turn. Ask again yourself with a new message in the OpenClaw app.";
+  try {
+    const participant = resolveGatewayPersonalToolParticipant(
+      client?.internal?.agentRuntimeIdentity,
+      { requireSingleParticipant: true },
+    );
+    return () => {
+      try {
+        participant?.assertCurrent();
+      } catch {
+        throw new Error(unavailable);
+      }
+    };
+  } catch {
+    throw new Error(unavailable);
+  }
 }

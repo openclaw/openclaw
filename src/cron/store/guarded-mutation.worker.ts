@@ -4,7 +4,6 @@ import { isAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js
 import { requestSessionEntryCurrentAdmission } from "../../config/sessions/session-entry-current-admission.worker.js";
 import { operatorApprovalPublication } from "../../gateway/operator-approval-store.publication.js";
 import { consumeOperatorApprovalAllowOnceInDatabase } from "../../gateway/operator-approval-store.transitions.worker.js";
-import { assertNoPendingLegacyExecApprovals } from "../../infra/exec-approvals-migration-gate.js";
 import { snapshotFromExecApprovalsDatabase } from "../../infra/exec-approvals-sqlite.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
@@ -19,6 +18,7 @@ import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.j
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import { planCronJobMutation } from "./job-mutations.js";
+import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
 import { updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
 import {
@@ -93,7 +93,7 @@ function applyCronReceiptMutation(
     if (current?.state.runningAtMs !== undefined) {
       // Each committed edit must remain distinct when a passive editor observed an older run.
       nextJob.state.runningScheduleChangeId = randomUUID();
-    } else {
+    } else if (nextJob.schedule.kind !== "every") {
       delete nextJob.state.runningScheduleChangeId;
     }
   }
@@ -225,6 +225,11 @@ export function mutateCronJobsInWorker(
               throw new CronJobsStoreChangedError(input.storeKey);
             }
           }
+          // Before startup recovery, an edit or a declaration upsert can replace the evidence for this job.
+          const recoveredEnd =
+            expectedCurrent !== undefined &&
+            input.jobMutation.kind !== "remove" &&
+            restoreLegacyTimedEnds(db, input.storeKey, [expectedCurrent]);
           const plan = planCronJobMutation(previous, input.jobMutation, mutationSnapshot);
           const streamSecurity = input.streamSecurity;
           const unchangedDeclaration =
@@ -239,18 +244,18 @@ export function mutateCronJobsInWorker(
                   },
                   unchangedDeclaration,
                   ...(streamSecurity.checkExecPolicy && !unchangedDeclaration
-                    ? { execApprovals: snapshotFromExecApprovalsDatabase(db).file }
+                    ? {
+                        execApprovals: snapshotFromExecApprovalsDatabase(
+                          db,
+                          getSqliteWorkerStateContext().environment,
+                        ).file,
+                      }
                     : {}),
                 }
               : undefined;
           if (streamSecurity) {
             if (!streamFacts) {
               throw new Error("Stream mutation has no planned job");
-            }
-            if (streamSecurity.checkExecPolicy && !unchangedDeclaration) {
-              assertNoPendingLegacyExecApprovals({
-                env: getSqliteWorkerStateContext().environment,
-              });
             }
             requestSessionEntryCurrentAdmission(streamSecurity.sessionEntryCurrentSource, {
               stage: "transaction",
@@ -323,7 +328,7 @@ export function mutateCronJobsInWorker(
               ),
               ...(approval?.result ? { consumedStreamApproval: approval.result } : {}),
               names: inventory.names,
-              changed: changes.changedIds.size > 0,
+              changed: changes.changedIds.size > 0 || recoveredEnd,
               notifications: plan.notifications,
               logs: plan.logs,
             },

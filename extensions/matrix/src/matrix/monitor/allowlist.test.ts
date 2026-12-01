@@ -5,6 +5,7 @@ import {
   normalizeMatrixAllowList,
   resolveMatrixAllowListMatch,
   resolveMatrixContextSenderAllowed,
+  resolveMatrixDirectTarget,
 } from "./allowlist.js";
 
 describe("resolveMatrixAllowListMatch", () => {
@@ -118,5 +119,15 @@ describe("resolveMatrixContextSenderAllowed", () => {
         senderId: "@mallory:example.org",
       }),
     ).resolves.toBe(true);
+  });
+});
+
+describe("resolveMatrixDirectTarget", () => {
+  it("maps Matrix user ids to user targets", () => {
+    expect(resolveMatrixDirectTarget({ senderId: "matrix:@Alice:example.org" })).toEqual({
+      kind: "direct",
+      to: "user:@Alice:example.org",
+    });
+    expect(resolveMatrixDirectTarget({ senderId: " " })).toBeUndefined();
   });
 });

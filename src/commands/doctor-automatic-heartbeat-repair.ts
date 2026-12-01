@@ -62,7 +62,7 @@ export function normalizeHeartbeatRepairSource(snapshot: ConfigFileSnapshot) {
 }
 
 /** Admission may inspect Doctor's result, but cannot receive its writable repair plan. */
-export async function projectHeartbeatConfigForUpdateAdmission(
+export async function projectLegacyConfigForUpdateAdmission(
   snapshot: ConfigFileSnapshot,
   env: NodeJS.ProcessEnv,
   pluginContracts: boolean,
@@ -127,7 +127,7 @@ export async function prepareAutomaticHeartbeatRepair(
     const { hasPendingHeartbeatCadenceMigration } =
       await import("./doctor-heartbeat-cadence-migration.js");
     try {
-      if (!hasPendingHeartbeatCadenceMigration(snapshot.sourceConfig, env)) {
+      if (!(await hasPendingHeartbeatCadenceMigration(snapshot.sourceConfig, env))) {
         return undefined;
       }
     } catch (error) {

@@ -10,6 +10,7 @@ import {
   resolveSidebarSessionParentKey,
 } from "./app-sidebar-session-parent.ts";
 import {
+  childShowsParentWorking,
   SIDEBAR_SESSION_NO_ATTENTION,
   summarizeSidebarSessionAttention,
   type SidebarRecentSession,
@@ -29,6 +30,9 @@ function summarizeChildren(
   const unreadHiddenRuns: SidebarRecentSession[] = [];
   for (const child of children) {
     if (onlySubagents && !isSubagentSessionKey(child.key)) {
+      // Persistent children keep their own activity, but their hidden runs still fold upward.
+      runningChildCount += child.subagentSummary?.runningChildCount ?? 0;
+      queuedChildCount += child.subagentSummary?.queuedChildCount ?? 0;
       continue;
     }
     const descendants = onlySubagents ? child.subagentSummary : child;
@@ -39,9 +43,13 @@ function summarizeChildren(
         ])
       : child.attention;
     childAttention.push(attention);
-    unreadChildCount += Number(child.unread) + (descendants?.unreadChildCount ?? 0);
+    // A hidden run counts only while reading its parent can acknowledge it.
+    unreadChildCount +=
+      Number(onlySubagents ? isAcknowledgeableHiddenRun(child) : child.unread) +
+      (descendants?.unreadChildCount ?? 0);
     const visuallyActive = child.isRunVisuallyActive ?? child.hasActiveRun;
-    runningChildCount += (visuallyActive ? 1 : 0) + (descendants?.runningChildCount ?? 0);
+    runningChildCount +=
+      Number(childShowsParentWorking(child)) + (descendants?.runningChildCount ?? 0);
     queuedChildCount +=
       Number(visuallyActive && child.status === "queued") + (descendants?.queuedChildCount ?? 0);
     workspaceConflictCount += onlySubagents
@@ -194,6 +202,11 @@ export function projectSessionTree(params: {
       childLoadParentKeys: childSessionKeys.length > 0 ? [...childLoadParentKeys] : [],
       children,
       loadingChildren: [...childLoadParentKeys].some((key) => loadingChildKeys.has(key)),
+      hasRunningDescendant: descendants.some(
+        (child) =>
+          child.hasRunningDescendant ||
+          (child.status !== "queued" && childShowsParentWorking(child)),
+      ),
       containsActiveDescendant: children.some(
         (child) => child.active || child.visuallyActive || child.containsActiveDescendant,
       ),

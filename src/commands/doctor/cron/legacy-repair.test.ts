@@ -14,8 +14,9 @@ import {
 } from "../../../cron/store.js";
 import { cronStoreKey } from "../../../cron/store/key.js";
 import { makeCronStreamSandboxTarget } from "../../../cron/stream-sandbox.test-support.js";
-import type { CronJob } from "../../../cron/types.js";
+import type { CronJob, CronStoredJob } from "../../../cron/types.js";
 import { buildUpdateRehearsalPathEnv } from "../../../infra/update-rehearsal-paths.js";
+import { withInstalledOfficialProviderCustody } from "../../../plugins/provider-policy-custody.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -85,6 +86,29 @@ const updateDoctorEnv = {
 };
 
 it(
+  "persists an already usable legacy creator profile without another repair",
+  withState(async (fixture) => {
+    const storePath = fixture.statePath("cron", "jobs.json");
+    const legacy: CronStoredJob = {
+      ...job("legacy-owner", { delivery: { mode: "none" } }),
+      createdActor: { type: "human", source: "profile", id: "profile-creator" },
+    };
+    await saveJobs(storePath, legacy);
+    const before = await cronStore.loadCronJobsStoreWithConfigJobsReadOnly(storePath);
+    expect(before.configJobs[0]).not.toHaveProperty("ownerProfileId");
+    expect(before.store.jobs[0]?.ownerProfileId).toBe("profile-creator");
+
+    const { cfg, state } = await loadRepairStateForStore(storePath);
+    const result = await applyLegacyCronStoreRepair({ cfg, state });
+    expect(result.changes).toContainEqual(
+      expect.stringContaining("Saved the recorded creator profile as the owner"),
+    );
+    const after = await cronStore.loadCronJobsStoreWithConfigJobsReadOnly(storePath);
+    expect(after.configJobs[0]?.ownerProfileId).toBe("profile-creator");
+  }),
+);
+
+it(
   "leaves canonical one-shot jobs untouched without a SQLite repair backup",
   withState(async (fixture) => {
     const storePath = fixture.statePath("cron", "jobs.json");
@@ -101,7 +125,7 @@ it(
     expect(await readJobs(storePath)).toEqual([canonical]);
     expect(
       (await fs.readdir(fixture.statePath("state"))).filter((name) =>
-        name.includes(".doctor-cron-"),
+        name.startsWith("openclaw.sqlite.pre-startup-migration-"),
       ),
     ).toEqual([]);
   }),
@@ -611,4 +635,31 @@ it.each(["load", "commit"])(
         expect(await fs.readFile(`${file}.migrated`)).toEqual(bytes);
       }
     })(),
+);
+
+it(
+  "prepares an installed provider policy before checking retired models under Doctor custody",
+  withState(async (fixture) => {
+    const storePath = fixture.statePath("cron", "jobs.json");
+    await saveJobs(storePath, {
+      ...job("disabled-legacy", { enabled: false }),
+      payload: { kind: "agentTurn", message: "run", model: "anthropic/claude-sonnet-4-6" },
+    });
+    const cfg = {
+      cron: { store: storePath },
+      agents: { defaults: { modelPolicy: { allow: ["arcee/trinity-large-thinking"] } } },
+    } as OpenClawConfig;
+
+    const result = await withInstalledOfficialProviderCustody(
+      fixture.statePath("policy-owner"),
+      async () =>
+        await applyLegacyCronStoreRepair({
+          cfg,
+          state: expectDefined(await loadLegacyCronRepairState({ cfg, storePath }), "cron state"),
+          repairRetiredModelRefs: true,
+        }),
+    );
+
+    expect(result.warnings).toEqual([]);
+  }),
 );

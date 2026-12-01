@@ -155,10 +155,33 @@ export function bindPostgresSearch(
             // Version 2 queries split punctuation-joined words, so the headline must parse the
             // same split to find the matching passage. Replacing each punctuation character with
             // one space keeps character offsets, so the selected fragment is re-sliced from the
-            // original field and keeps its displayed punctuation.
+            // original field and keeps its displayed punctuation. Both OFFSET 0 fences prevent
+            // subquery pull-up from repeating the normalization and headline at each use.
             const split = sql`regexp_replace(${column}, '[[:punct:]]', ' ', 'g')`;
-            const fragment = sql`ts_headline(${sql.lit(config)}::regconfig, ${split}, ${requireQuery(query)}, ${options})`;
-            return /* kysely-allow-raw: The native headline locates bounded text inside the admitted field. */ sql<string>`left(substr(${column}, strpos(${split}, ${fragment}), length(${fragment})), ${chars})`;
+            return /* kysely-allow-raw: The native headline locates bounded text inside the admitted field. */ sql<string>`(SELECT left(substr(${column}, strpos(normalized, headline), length(headline)), ${chars}) FROM (SELECT normalized, ts_headline(${sql.lit(config)}::regconfig, normalized, ${requireQuery(query)}, ${options}) AS headline FROM (SELECT ${split} AS normalized OFFSET 0) AS headline_input OFFSET 0) AS headline_result)`;
+          },
+          postgresLocatedSnippet(index, excerpt, lineQuery, maxLines) {
+            // ts_headline can mark lexemes outside a matching phrase. Test the complete
+            // source lines overlapping its excerpt instead: slicing through a filename or
+            // token before parsing could itself create a match that the index never saw.
+            const column = relation(index, index.fields[0]);
+            const lineVector = sql`to_tsvector(${sql.lit(config)}::regconfig, ${searchText(sql`line.body`)})`;
+            return /* kysely-allow-raw: One bounded native excerpt per selected hit; only its matching line ordinals leave the database. */ sql<string>`(
+              WITH excerpt AS MATERIALIZED (SELECT ${excerpt} AS snippet),
+              located AS MATERIALIZED (
+                SELECT snippet, nullif(strpos(${column}, nullif(snippet, '')), 0) AS pos FROM excerpt
+              ), passage AS MATERIALIZED (
+                SELECT snippet, left(${column}, pos - 1) AS preceding,
+                       split_part(substr(${column}, pos + length(snippet)), chr(10), 1) AS tail
+                FROM located
+              )
+              SELECT json_build_object('snippet', snippet,
+                'firstLine', length(preceding) - length(replace(preceding, chr(10), '')),
+                'lines', ARRAY(SELECT line.n - 1 FROM string_to_table(
+                  split_part(preceding, chr(10), -1) || snippet || tail, chr(10)
+                ) WITH ORDINALITY AS line(body, n)
+                WHERE ${lineVector} @@ ${requireQuery(lineQuery)} ORDER BY line.n LIMIT ${maxLines})
+              )::text FROM passage)`;
           },
           identity: (index) =>
             /* kysely-allow-raw: The declared source identity is the native numeric row identity. */ sql<number>`${relation(index, index.postgres!.identity)}`,

@@ -29,7 +29,7 @@ import type {
   WorkerSessionPlacementStore,
   WorkerSessionPlacementRecord,
 } from "../worker-environments/placement-store.js";
-import { isCurrentWorkerWorkspacePendingResultOwner } from "../worker-environments/placement-workspace-result.js";
+import { isCurrentWorkerWorkspacePendingResultOwner } from "../worker-environments/placement-workspace-result-owner.js";
 import type { WorkerWorkspacePendingResult } from "../worker-environments/placement-workspace-result.types.js";
 import {
   prepareSessionWorkerPlacementArchiveCheckAsync,
@@ -205,7 +205,6 @@ export async function prepareSessionLifecycleDrain(
           controllerTargets: [target],
           agentId: params.agentId,
           defaultAgentId: params.defaultAgentId,
-          abortOrigin: "rpc",
           stopReason: params.action,
           stopSource: "mutation",
           requester: { isAdmin: true },

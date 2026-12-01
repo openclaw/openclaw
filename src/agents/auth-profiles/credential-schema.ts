@@ -63,5 +63,20 @@ export const inlineAuthProfileCredentialSchema = z.discriminatedUnion("type", [
     access: literalSecretSchema,
     refresh: literalSecretSchema,
     expires: z.number().positive(),
+    /** RFC 9449 device key bound to the refresh token; never leaves the enrolling host. */
+    dpop: z
+      .strictObject({
+        jwk: z.strictObject({
+          kty: z.literal("EC"),
+          crv: z.literal("P-256"),
+          x: z.string().min(1),
+          y: z.string().min(1),
+          d: z.string().min(1),
+        }),
+        nonce: z.string().min(1).optional(),
+      })
+      .optional(),
+    /** Absolute epoch milliseconds when the refresh grant ends. */
+    refreshExpiresAt: z.number().positive().optional(),
   }),
 ]);

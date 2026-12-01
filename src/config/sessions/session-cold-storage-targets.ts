@@ -1,12 +1,12 @@
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../../state/openclaw-agent-db-registry-listing.js";
-import { createOpenClawAgentDatabasePathMatcher } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawConfig } from "../types.js";
+import type { SessionStoreTargetInventoryResult } from "./session-store-target-inventory.js";
+import { captureSessionStoreTargetInventory } from "./session-store-target-routing.js";
 import {
-  prepareSessionStoreTargetInventory,
-  type SessionStoreTargetInventoryResult,
-} from "./session-store-target-inventory.js";
-import { withSessionHistoryWorkerReadCandidates } from "./session-transcript-worker-resources.js";
+  prepareSessionStoreCandidatesInWorker,
+  withSessionHistoryWorkerReadCandidates,
+} from "./session-transcript-worker-resources.js";
 import { listConfiguredSessionStoreAgentIds } from "./targets.js";
 
 export async function withSessionColdStorageInventory<T>(
@@ -19,31 +19,27 @@ export async function withSessionColdStorageInventory<T>(
   ) => T | Promise<T>,
   assertCallerCurrent?: () => void,
 ) {
-  const prepared = prepareSessionStoreTargetInventory(
+  const captured = captureSessionStoreTargetInventory(
     config,
     listConfiguredSessionStoreAgentIds(config),
     process.env,
     "configured",
   );
-  const { env, candidates } = prepared;
+  const { env } = captured;
   const context = captureOpenClawStateReadWorkerContext({ env });
   const registryRead = prepareOpenClawAgentDatabaseRegistrySnapshotRead({ env });
-  const source = createOpenClawAgentDatabasePathMatcher();
-  for (const candidate of candidates) {
-    source(candidate.path, candidate.path);
-  }
   const assertCurrent = () => {
     assertCallerCurrent?.();
     context.maintenanceScope?.assertAdmission();
     context.admission.assertCurrent();
-    if (!source.isCurrent()) {
-      throw new Error(
-        kind === "status"
-          ? "Session store changed while reading cold storage status. Retry the request."
-          : "Session store changed during cold maintenance",
-      );
-    }
   };
+  assertCurrent();
+  // SAFETY: the inventory request always returns its captured selection with qualified candidates.
+  const prepared = (await prepareSessionStoreCandidatesInWorker({ inventory: true, ...captured }))
+    .inventory!;
+  assertCurrent();
+  registryRead.assertCurrent();
+  const { candidates } = prepared;
   const result = await withSessionHistoryWorkerReadCandidates(candidates, async (discovery) => {
     const assertDiscoveryCurrent = () => {
       assertCurrent();
@@ -69,6 +65,21 @@ export async function withSessionColdStorageInventory<T>(
     }
     return operation(inventory, env, assertDiscoveryCurrent);
   });
+  try {
+    await prepareSessionStoreCandidatesInWorker({
+      validate: {
+        candidates,
+        sources: candidates.flatMap(({ path, identity }) => (identity ? [{ path, identity }] : [])),
+      },
+    });
+  } catch (error) {
+    throw new Error(
+      kind === "status"
+        ? "Session store changed while reading cold storage status. Retry the request."
+        : "Session store changed during cold maintenance",
+      { cause: error },
+    );
+  }
   assertCurrent();
   registryRead.assertCurrent();
   return { result, assertCurrent };
@@ -84,15 +95,26 @@ export async function prepareSessionColdStorageTargets(
     (inventory, env) =>
       inventory.agents.flatMap(({ result, reads }) =>
         result.available
-          ? result.targets.map((target, index) => ({
-              databaseOptions: {
-                ...reads[index]!.database,
-                // Archive paths and restore cooldowns retain the configured SQLite locator.
-                path: reads[index]!.target.storePath,
-                env,
-              },
-              ownerStorePath: target.storePath,
-            }))
+          ? result.targets.flatMap((target, index) => {
+              const read = reads[index]!;
+              // First use creates an absent database; its path identity would refuse that file.
+              if (!read.readIdentity.key.startsWith("file:")) {
+                return [];
+              }
+              return [
+                {
+                  databaseOptions: {
+                    ...read.database,
+                    // Archive paths and restore cooldowns retain the configured SQLite locator.
+                    path: read.target.storePath,
+                    env,
+                  },
+                  ownerStorePath: target.storePath,
+                  readIdentity: read.readIdentity,
+                  readCustody: read.readCustody,
+                },
+              ];
+            })
           : [],
       ),
     assertCallerCurrent,

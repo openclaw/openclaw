@@ -6,7 +6,7 @@ import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
   classifyAgentRunTerminalOutcome,
 } from "../agents/agent-run-terminal-outcome.js";
-import { prepareCliHistoryBoundary } from "../agents/cli-runner/history-boundary.js";
+import { admitCliHistoryAccount } from "../agents/cli-runner/history-boundary.js";
 import { loadCliSessionPromptContext } from "../agents/cli-runner/session-history.js";
 import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
 import { createAgentCommandLifecycle } from "../agents/command/lifecycle.js";
@@ -17,6 +17,8 @@ import {
 import { resolveEmbeddedRunTerminal } from "../agents/embedded-agent-runner/run/terminal-resolution.js";
 import { makeTerminalInput } from "../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
+import { FailoverError } from "../agents/failover-error.js";
+import { renderAssistantRequestFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
@@ -27,7 +29,6 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import { runWithCliHistoryWriter } from "../config/sessions/cli-history-boundary.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -48,7 +49,6 @@ import {
 } from "../infra/agent-events.js";
 import {
   captureAgentRunTerminalPersistence,
-  clearAgentRunTerminalWriteContext,
   drainAgentRunTerminalWrites,
 } from "../infra/agent-run-terminal-writes.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
@@ -112,6 +112,30 @@ function emitCommandResult(
   }
 }
 
+function terminalHarness(id: string) {
+  let persistence: Promise<void> | undefined;
+  const h = createAgentEventTestHarness({
+    lifecycleErrorRetryGraceMs: 0,
+    persistGatewaySessionLifecycleEventForEvent: (params) =>
+      persistGatewaySessionLifecycleEvent({ ...params, ...target }),
+    trackTrackedRunTerminalPersistence: (params) => {
+      persistence = params.persistence;
+    },
+  });
+  onTestFinished(() => h.handler.dispose());
+  h.register(id, target.sessionKey, id, { agentId: target.agentId });
+  const deliveries: Promise<void>[] = [];
+  function deliver({ stream, data }: Pick<AgentEventPayload, "stream" | "data">) {
+    deliveries.push(Promise.resolve(h.emit(id, stream, data, { ...target, seq: 2, ts: 2_000 })));
+  }
+  async function persisted() {
+    await Promise.all(deliveries);
+    assert(persistence);
+    await persistence;
+  }
+  return { h, deliver, persisted };
+}
+
 describe("durable pre-reply run failure", () => {
   it.each(["embedded", "command-rpc"] as const)(
     "keeps an internal missing result failed without blaming the prior successful user request through %s",
@@ -155,18 +179,7 @@ describe("durable pre-reply run failure", () => {
             terminalReplyExpectation: "result-required",
             error: { kind: "incomplete_turn" },
           });
-          let persistence: Promise<void> | undefined;
-          const h = createAgentEventTestHarness({
-            lifecycleErrorRetryGraceMs: 0,
-            persistGatewaySessionLifecycleEventForEvent: (params) =>
-              persistGatewaySessionLifecycleEvent({ ...params, ...target }),
-            trackTrackedRunTerminalPersistence: (params) => {
-              persistence = params.persistence;
-            },
-          });
-          onTestFinished(() => h.handler.dispose());
-          h.register(attemptRunId, target.sessionKey, attemptRunId, { agentId: target.agentId });
-          const deliveries: Promise<void>[] = [];
+          const { h, deliver, persisted } = terminalHarness(attemptRunId);
           const onTerminalEvent = (terminalEvent: Pick<AgentEventPayload, "stream" | "data">) => {
             expect(
               classifyAgentRunTerminalOutcome(
@@ -176,15 +189,7 @@ describe("durable pre-reply run failure", () => {
                 }),
               ),
             ).toBe("failure");
-            deliveries.push(
-              Promise.resolve(
-                h.emit(attemptRunId, terminalEvent.stream, terminalEvent.data, {
-                  ...target,
-                  seq: 2,
-                  ts: 2_000,
-                }),
-              ),
-            );
+            deliver(terminalEvent);
           };
           if (route === "command-rpc") {
             emitCommandResult(resolved.result, attemptRunId, onTerminalEvent);
@@ -203,8 +208,7 @@ describe("durable pre-reply run failure", () => {
               resolveAgentLifecycleTerminalMetadata(resolved.result.meta),
             );
           }
-          await Promise.all(deliveries);
-          await persistence;
+          await persisted();
           expect(h.chat().map(([, payload]) => payload)).toMatchObject([
             { state: "error", suppressErrorNotice: true },
           ]);
@@ -285,33 +289,9 @@ describe("durable pre-reply run failure", () => {
       assert(resolved.action === "complete");
       const result = resolved.result;
       const notice = "No answer was returned. Ask again if you still need one.";
-      let persistence: Promise<void> | undefined;
-      const h = createAgentEventTestHarness({
-        lifecycleErrorRetryGraceMs: 0,
-        persistGatewaySessionLifecycleEventForEvent: (params) =>
-          persistGatewaySessionLifecycleEvent({ ...params, ...target }),
-        trackTrackedRunTerminalPersistence: (params) => {
-          persistence = params.persistence;
-        },
-      });
-      onTestFinished(() => h.handler.dispose());
-      h.register(runId, target.sessionKey, runId, {
-        agentId: target.agentId,
-      });
-      const deliveries: Promise<void>[] = [];
-      emitCommandResult(result, runId, (terminalEvent) => {
-        deliveries.push(
-          Promise.resolve(
-            h.emit(runId, terminalEvent.stream, terminalEvent.data, {
-              ...target,
-              seq: 2,
-              ts: 2_000,
-            }),
-          ),
-        );
-      });
-      await Promise.all(deliveries);
-      await persistence;
+      const { h, deliver, persisted } = terminalHarness(runId);
+      emitCommandResult(result, runId, deliver);
+      await persisted();
 
       expect(h.chat().map(([, payload]) => payload)).toEqual([
         expect.objectContaining({ runId, state: "error", errorMessage: notice }),
@@ -385,7 +365,6 @@ describe("durable pre-reply run failure", () => {
           expect(
             abortChatRunById(ops, {
               runId: queuedRunId,
-              sessionKey: target.sessionKey,
               stopReason,
             }),
           ).toEqual({ aborted: true });
@@ -473,7 +452,7 @@ describe("durable pre-reply run failure", () => {
         id: "failure-goal",
         status: "paused",
         pausedAt: 2_000,
-        lastStatusNote: `Paused after an error. Resume to continue. ${error}`,
+        lastStatusNote: `Paused after an error. ${error}`,
       });
       expect(await reports()).toMatchObject([
         {
@@ -499,29 +478,106 @@ describe("durable pre-reply run failure", () => {
     });
   });
 
-  it("keeps provider authentication copy separate from its redacted diagnostic", async () => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot({});
-      await seed();
-      const secret = "synthetic-provider-diagnostic-secret";
-      const providerError = `unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, request id: req_401, Authorization: Bearer ${secret}`;
-      await persistGatewaySessionLifecycleEvent({
-        ...target,
-        event: { ...event, data: { ...event.data, error: providerError } },
-      });
-      const [report] = await reports();
-      const failureCopy =
-        "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the Control UI or run `openclaw configure`.";
-      expect(report).toMatchObject({
-        content: failureCopy,
-        details: {
+  it.each(["raw", "auth", "auth_permanent", "api_key_expired", "route_unavailable"] as const)(
+    "keeps %s provider guidance through terminal persistence and history",
+    async (kind) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const secret = "synthetic-provider-diagnostic-secret";
+        const reason = kind === "raw" || kind === "api_key_expired" ? "auth" : kind;
+        const code = kind === "api_key_expired" ? kind : undefined;
+        const providerError =
+          kind === "route_unavailable"
+            ? `400 Your credit balance is too low. Authorization: Bearer ${secret}`
+            : `unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, request id: req_401, Authorization: Bearer ${secret}`;
+        const failureCopy =
+          kind === "api_key_expired"
+            ? "⚠️ This API key has expired. Create a new API key in your provider's console and replace it in OpenClaw or its secret store. Signing in again will not renew this key."
+            : kind === "route_unavailable"
+              ? "⚠️ The provider cannot serve this model right now. Choose another model."
+              : kind === "auth_permanent"
+                ? "⚠️ The AI service isn't accepting your login. Sign in again under Models in the OpenClaw app or run `openclaw configure`."
+                : "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
+        const canonicalCopy = renderAssistantRequestFailureCopy({
+          reason,
+          code,
+        });
+        assert(canonicalCopy);
+        const terminalError =
+          kind === "raw"
+            ? new Error(providerError)
+            : new FailoverError(canonicalCopy, {
+                reason,
+                status: reason === "route_unavailable" ? 400 : reason === "auth" ? 401 : 403,
+                rawError: providerError,
+              });
+        let persistence: Promise<void> | undefined;
+        const terminal = createAgentLifecycleTerminalBackstop({
           runId,
-          error: expect.stringContaining("Missing bearer or basic authentication"),
-        },
+          sessionKey: target.sessionKey,
+          getLifecycleGeneration: getAgentEventLifecycleGeneration,
+          resolveTerminationFields: () => ({}),
+          onTerminalEvent: (terminalEvent) => {
+            persistence = persistGatewaySessionLifecycleEvent({
+              ...target,
+              event: { ...terminalEvent, ts: Date.now() },
+            });
+          },
+        });
+        terminal.emit("error", terminalError);
+        await persistence;
+        const [report] = await reports();
+        expect(report).toMatchObject({ content: failureCopy, details: { runId } });
+        if (kind === "raw") {
+          expect(report).toMatchObject({
+            details: { error: expect.stringContaining("Missing bearer or basic authentication") },
+          });
+        }
+        const visible = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, { mode: "full", reason: "failure presentation" }),
+        );
+        expect(visible.at(-1)).toMatchObject({
+          openclawRunError: { runId, summary: failureCopy },
+        });
+        expect(JSON.stringify(report)).not.toContain(secret);
+        expect(JSON.stringify(visible)).not.toContain(secret);
       });
-      expect(JSON.stringify(report)).not.toContain(secret);
-    });
-  });
+    },
+  );
+
+  it.each(["full", "incomplete"])(
+    "presents a %s placeholder refusal through a goal failure",
+    async (kind) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const prefix =
+          "unexpected status 403 Forbidden: A credential placeholder in the request body cannot be forwarded.";
+        const full = kind === "full";
+        const raw = full
+          ? `${prefix} Remove the reference from conversation history or restore provider access; body credential rewriting is disabled., url: https://example.invalid/responses, request id: req_fixture`
+          : prefix;
+        const guidance =
+          "A credential placeholder blocked the request. Check what ran. If the placeholder is in history, start a new chat without that output.";
+        const expected = full ? guidance : prefix;
+        const { h, deliver, persisted } = terminalHarness(runId);
+        deliver({ stream: "lifecycle", data: { ...event.data, error: raw } });
+        await persisted();
+        expect(h.chat().map(([, payload]) => payload)).toMatchObject([
+          { state: "error", errorMessage: expected },
+        ]);
+        expect(loadSessionEntry(target)).toMatchObject({
+          status: "failed",
+          lastRunError: expected,
+          goal: { status: "paused", lastStatusNote: `Paused after an error. ${expected}` },
+        });
+        expect(await reports()).toMatchObject([
+          { content: full ? guidance : expect.not.stringContaining(guidance) },
+        ]);
+      });
+    },
+  );
 
   it("keeps verbose provider format diagnostics out of normal notices", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -547,7 +603,7 @@ describe("durable pre-reply run failure", () => {
         openclawRunError: {
           runId,
           summary:
-            "⚠️ The AI service couldn't accept this request. Try a new conversation with /new, or choose another model in the Control UI.",
+            "⚠️ The AI service couldn't accept this request. Try a new conversation with /new, or choose another model in the OpenClaw app.",
         },
       });
       expect(JSON.stringify(visible)).not.toContain("PRIVATEPROVIDERDETAIL");
@@ -820,14 +876,11 @@ async function createCliHistoryFixture() {
     timeoutMs: 1_000,
   };
   const credential = { type: "token" as const, provider: "test-cli", token: "account-a" };
-  const writer = await prepareCliHistoryBoundary(params, { credential });
-  expect(writer).toBeDefined();
-  runWithCliHistoryWriter(writer, () => {
-    SessionManager.open(scope).appendMessage({
-      role: "user",
-      content: "Prior account-owned request",
-      timestamp: 1_000,
-    });
+  expect((await admitCliHistoryAccount(params, { credential }))?.replaysHistory).toBe(true);
+  SessionManager.open(scope).appendMessage({
+    role: "user",
+    content: "Prior account-owned request",
+    timestamp: 1_000,
   });
   const owner = createSessionLifecyclePersistenceOwner();
   const captured = captureAgentRunTerminalPersistence(cliRunId).writeContext;
@@ -860,13 +913,13 @@ async function createCliHistoryFixture() {
         runId: "next-cli-run",
         admittedRunContext: await next.admit("embedded"),
       };
-      const nextWriter = await prepareCliHistoryBoundary(nextParams, {
+      const admitted = await admitCliHistoryAccount(nextParams, {
         credential: { ...credential, token },
       });
       return await loadCliSessionPromptContext({
         ...nextParams,
         allowRawTranscriptReseed: true,
-        rawTranscriptReseedReason: nextWriter ? "missing-transcript" : "auth-unknown",
+        rawTranscriptReseedReason: admitted?.replaysHistory ? "missing-transcript" : "auth-unknown",
       });
     } finally {
       next.close();
@@ -941,36 +994,20 @@ describe("CLI history through Gateway terminal persistence", () => {
     });
   });
 
-  it.each(["close", "fallback"] as const)(
-    "settles a closed writer but rejects a replaced candidate: %s",
-    async (revoke) => {
-      await withOpenClawTestState({ scenario: "minimal" }, async () => {
-        setRuntimeConfigSnapshot({});
-        const f = await createCliHistoryFixture();
-        const before = await loadTranscriptEvents(f.cliTarget);
-        const pending = f.persist("end");
-        if (revoke === "close") {
-          f.admission.close();
-        } else {
-          clearAgentRunTerminalWriteContext(f.admission.operationalRunInstance);
-        }
-        try {
-          if (revoke === "fallback") {
-            await expect(pending).rejects.toThrow("Terminal write owner changed");
-            expect(await loadTranscriptEvents(f.cliTarget)).toEqual(before);
-          } else {
-            await pending;
-            await f.persist("error");
-            expect(loadSessionEntry(f.cliTarget)?.status).toBe("timeout");
-            expect(await loadTranscriptEvents(f.cliTarget)).toHaveLength(before.length + 1);
-            expect((await f.laterContext("account-a")).reseedMessages).toContainEqual(
-              expect.objectContaining({ role: "user", content: "Prior account-owned request" }),
-            );
-          }
-        } finally {
-          f.admission.close();
-        }
-      });
-    },
-  );
+  it("settles a closed writer", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const f = await createCliHistoryFixture();
+      const before = await loadTranscriptEvents(f.cliTarget);
+      const pending = f.persist("end");
+      f.admission.close();
+      await pending;
+      await f.persist("error");
+      expect(loadSessionEntry(f.cliTarget)?.status).toBe("timeout");
+      expect(await loadTranscriptEvents(f.cliTarget)).toHaveLength(before.length + 1);
+      expect((await f.laterContext("account-a")).reseedMessages).toContainEqual(
+        expect.objectContaining({ role: "user", content: "Prior account-owned request" }),
+      );
+    });
+  });
 });
