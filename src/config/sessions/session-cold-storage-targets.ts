@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../../state/openclaw-agent-db-registry-listing.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawConfig } from "../types.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import type { SessionStoreTargetInventoryResult } from "./session-store-target-inventory.js";
 import { captureSessionStoreTargetInventory } from "./session-store-target-routing.js";
 import {
@@ -46,7 +47,11 @@ export async function withSessionColdStorageInventory<T>(
       ),
     );
     const present = captured.agentIds.filter(
-      (agentId) => !absent.has(resolve(captured.paths.get(agentId)!.configured)),
+      (agentId) =>
+        !absent.has(
+          resolveUnsuffixedSqliteTargetFromSessionStorePath(captured.paths.get(agentId)!.configured)
+            .path,
+        ),
     );
     if (present.length < captured.agentIds.length) {
       captured = capture(present);
@@ -113,17 +118,26 @@ export async function prepareSessionColdStorageTargets(
     (inventory, env) =>
       inventory.agents.flatMap(({ result, reads }) =>
         result.available
-          ? result.targets.map((target, index) => ({
-              databaseOptions: {
-                ...reads[index]!.database,
-                // Archive paths and restore cooldowns retain the configured SQLite locator.
-                path: reads[index]!.target.storePath,
-                env,
-              },
-              ownerStorePath: target.storePath,
-              readIdentity: reads[index]!.readIdentity,
-              readCustody: reads[index]!.readCustody,
-            }))
+          ? result.targets.flatMap((target, index) => {
+              const read = reads[index]!;
+              // First use creates an absent database; its path identity would refuse that file.
+              if (!read.readIdentity.key.startsWith("file:")) {
+                return [];
+              }
+              return [
+                {
+                  databaseOptions: {
+                    ...read.database,
+                    // Archive paths and restore cooldowns retain the configured SQLite locator.
+                    path: read.target.storePath,
+                    env,
+                  },
+                  ownerStorePath: target.storePath,
+                  readIdentity: read.readIdentity,
+                  readCustody: read.readCustody,
+                },
+              ];
+            })
           : [],
       ),
     assertCallerCurrent,
