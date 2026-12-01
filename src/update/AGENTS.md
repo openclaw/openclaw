@@ -2,7 +2,7 @@
 
 `src/update/` owns updates of Git checkouts and npm, pnpm and Bun global installs on Linux, macOS and Windows. The Gateway's `update.run` and `openclaw update` both call it. The flow and the rules for changes are in the [update implementation contract](../../docs/install/updating.md#update-implementation-contract); read it before you change update behavior.
 
-Non-test TypeScript here has a line budget in `config/update-lines-baseline.txt`; `pnpm check:update-lines-ratchet` enforces that it only falls. A change adding lines must name what it removes, and a smaller total must lower the baseline (or run the check with `--prune`).
+Non-test TypeScript here has a line budget in `config/update-lines-baseline.txt`; `pnpm check:update-lines-ratchet` enforces that it only falls. A change adding lines must name what it removes, and a smaller total must lower the baseline (or run the check with `--prune`). (2026-12-01: the updater grew from 4,390 to 4,466 non-test lines in one week, largely from fixes that added a branch and removed nothing, e.g. #209092 and #209316; #209739 adds the budget.)
 
 | File                                   | Step                                                                                                   |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------ |
