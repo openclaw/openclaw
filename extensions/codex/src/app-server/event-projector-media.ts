@@ -423,8 +423,6 @@ export class CodexGeneratedMediaProjection {
   }
 
   projectDelivery(params: {
-    silentReply: boolean;
-    finalSourceReplyDelivered?: true;
     toolMediaUrls?: string[];
     messagingToolSentMediaUrls: string[];
     messagingToolSentTargets: MessagingToolSend[];
@@ -432,13 +430,17 @@ export class CodexGeneratedMediaProjection {
       AgentHarnessToolResultTelemetry["confirmedMediaDeliveries"]
     >;
   }) {
-    const pendingMedia = new Map<string, boolean>();
+    // Tool-output images, such as a `view_image` result, are what the model looked at.
+    // Only generated images join the reply; the model attaches anything else on purpose.
+    const pendingGeneratedMedia = new Set<string>();
     const projectedUrlBySource = new Map<string, string>();
     for (const { mediaUrl, savedPath, generated } of this.mediaByItemId.values()) {
       if (!mediaUrl) {
         continue;
       }
-      pendingMedia.set(mediaUrl, generated === true);
+      if (generated) {
+        pendingGeneratedMedia.add(mediaUrl);
+      }
       projectedUrlBySource.set(normalizeMediaReferenceForComparison(mediaUrl), mediaUrl);
       if (savedPath) {
         projectedUrlBySource.set(normalizeMediaReferenceForComparison(savedPath), mediaUrl);
@@ -456,7 +458,7 @@ export class CodexGeneratedMediaProjection {
         }
         if (delivery.kind === "sourceReply") {
           // The source reply already owns its real attachment and transcript mirror.
-          pendingMedia.delete(projectedUrl);
+          pendingGeneratedMedia.delete(projectedUrl);
         } else {
           const targetUrls = projectedUrlsByTarget.get(delivery.target) ?? new Set<string>();
           targetUrls.add(projectedUrl);
@@ -466,17 +468,9 @@ export class CodexGeneratedMediaProjection {
       }
     }
     const mediaUrls = new Set(params.toolMediaUrls?.map((url) => url.trim()).filter(Boolean) ?? []);
-    const generatedUrls: string[] = [];
-    for (const [mediaUrl, generated] of pendingMedia) {
-      // A screenshot can accompany an ordinary reply, not one the message tool already sent
-      // or a silent reply: the model only looked at it.
-      if (!generated && (params.finalSourceReplyDelivered || params.silentReply)) {
-        continue;
-      }
+    const generatedUrls = [...pendingGeneratedMedia];
+    for (const mediaUrl of generatedUrls) {
       mediaUrls.add(mediaUrl);
-      if (generated) {
-        generatedUrls.push(mediaUrl);
-      }
     }
     return {
       toolMediaUrls: mediaUrls.size > 0 ? [...mediaUrls] : params.toolMediaUrls,

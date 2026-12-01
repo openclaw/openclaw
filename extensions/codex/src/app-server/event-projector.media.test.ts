@@ -273,26 +273,29 @@ describe("CodexAppServerEventProjector media projection", () => {
     },
   );
 
-  it("drops inspected screenshots from silent replies but keeps generated images", async () => {
-    const { projector, events } = await createProjection();
-    await events.raw({
-      type: "custom_tool_call_output",
-      call_id: "inspect-reference",
-      output: [{ type: "input_image", image_url: `data:image/png;base64,${SECOND_PNG_BASE64}` }],
-    });
-    await events.completed(codexImage("generated-final"));
-    await projector.handleNotification(assistantEvent("final", "NO_REPLY"));
-    await events.complete();
-    const generated = [await expectImage(events)];
-    const afterFinal = events.result({
-      ...buildEmptyToolTelemetry(),
-      finalSourceReplyDelivered: true,
-    });
-    expect(afterFinal.toolMediaUrls).toEqual(generated);
-    expect(afterFinal.hostOwnedToolMediaUrls).toEqual(generated);
-  });
+  it.each(["The receipt total is 16.20.", "NO_REPLY"])(
+    "keeps inspected images out of the reply but delivers generated images: %s",
+    async (finalText) => {
+      const { projector, events } = await createProjection();
+      await events.raw({
+        type: "custom_tool_call_output",
+        call_id: "inspect-reference",
+        output: [{ type: "input_image", image_url: `data:image/png;base64,${SECOND_PNG_BASE64}` }],
+      });
+      await events.completed(codexImage("generated-final"));
+      await projector.handleNotification(assistantEvent("final", finalText));
+      await events.complete();
+      const generated = [await expectImage(events)];
+      const afterFinal = events.result({
+        ...buildEmptyToolTelemetry(),
+        finalSourceReplyDelivered: true,
+      });
+      expect(afterFinal.toolMediaUrls).toEqual(generated);
+      expect(afterFinal.hostOwnedToolMediaUrls).toEqual(generated);
+    },
+  );
 
-  it("preserves screenshot media and route-specific identity after sending first to chat-source", async () => {
+  it("keeps route-specific identity for a viewed image sent to chat-source", async () => {
     const { events, bridge, execute, sources } = await createRemoteMediaDelivery(async () =>
       messageResult({
         messageDelivery: { ...receipt(), primaryPlatformMessageId: "sent-media-1" },
@@ -307,34 +310,26 @@ describe("CodexAppServerEventProjector media projection", () => {
     await events.complete();
     const result = events.result(bridge.telemetry);
 
+    expect(result.toolMediaUrls).toEqual([]);
     expect(result.hostOwnedToolMediaUrls).toBeUndefined();
-    const screenshots = await readImages(result.toolMediaUrls);
-    const first = screenshots.find((image) => image.base64 === tinyPngBase64);
-    const second = screenshots.find((image) => image.base64 === SECOND_PNG_BASE64);
-    expect(screenshots.map(({ base64 }) => base64).toSorted()).toEqual(
-      [tinyPngBase64, SECOND_PNG_BASE64].toSorted(),
-    );
     expect(result.messagingToolSentTargets).toEqual([
-      expect.objectContaining({
-        provider: "telegram",
-        to: "chat-source",
-        mediaUrls: expect.arrayContaining([stagedPath, first?.url]),
-      }),
+      expect.objectContaining({ provider: "telegram", to: "chat-source" }),
     ]);
-    expect(result.messagingToolSentMediaUrls).toEqual(
-      result.messagingToolSentTargets?.[0]?.mediaUrls,
-    );
-    expect(result.messagingToolSentMediaUrls).not.toContain(second?.url);
+    const sentMediaUrls = result.messagingToolSentTargets?.[0]?.mediaUrls ?? [];
+    expect(sentMediaUrls).toContain(stagedPath);
+    const aliases = await readImages(sentMediaUrls.filter((url) => url !== stagedPath));
+    expect(aliases.map(({ base64 }) => base64)).toEqual([tinyPngBase64]);
+    expect(result.messagingToolSentMediaUrls).toEqual(sentMediaUrls);
   });
 
   it.each([
-    { presentation: "file-url", final: false, remaining: [SECOND_PNG_BASE64] },
-    { presentation: "error", final: false, remaining: [tinyPngBase64, SECOND_PNG_BASE64] },
-    { presentation: "file-url", final: true, remaining: [] },
-    { presentation: "error", final: true, remaining: [] },
+    { presentation: "file-url", final: false },
+    { presentation: "error", final: false },
+    { presentation: "file-url", final: true },
+    { presentation: "error", final: true },
   ])(
     "preserves the processed internal UI attachment: $presentation, final=$final",
-    async ({ presentation, final, remaining }) => {
+    async ({ presentation, final }) => {
       installCodexToolResultMiddleware((event) => {
         if (presentation === "error") {
           return { ...event.result, details: { status: "error" } };
@@ -370,8 +365,7 @@ describe("CodexAppServerEventProjector media projection", () => {
       expect(result.messagingToolSentMediaUrls).toEqual([]);
       expect(result.messagingToolSentTexts).toEqual([]);
       expect(result.hostOwnedToolMediaUrls).toBeUndefined();
-      const remainingImages = (await readImages(result.toolMediaUrls)).map((image) => image.base64);
-      expect(remainingImages.toSorted()).toEqual(remaining.toSorted());
+      expect(result.toolMediaUrls).toEqual([]);
     },
   );
 

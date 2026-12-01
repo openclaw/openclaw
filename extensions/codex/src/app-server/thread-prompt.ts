@@ -324,6 +324,9 @@ export function buildDeveloperInstructions(
     policyInDeveloperCarrier
       ? "You are a personal agent running inside OpenClaw. OpenClaw has dynamic tools for OpenClaw-owned messaging, cron, sessions, media, gateway, and nodes."
       : "OpenClaw has dynamic tools for OpenClaw-owned messaging, cron, sessions, media, gateway, and nodes.",
+    params.disableTools !== true
+      ? "Images you open with `view_image` or code-mode `image()` are shown only to you. To show the user an image, put `MEDIA:<path-or-url>` on its own line in your reply, or attach it to the `message` send that delivers your reply."
+      : undefined,
     deferredToolNames.size > 0
       ? `Deferred searchable OpenClaw dynamic tools available: ${[...deferredToolNames]
           .toSorted((left, right) => left.localeCompare(right))
