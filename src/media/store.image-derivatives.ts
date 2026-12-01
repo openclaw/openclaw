@@ -45,17 +45,22 @@ export async function readInboundImageDerivative(
     : undefined;
 }
 
-/** Stores the JPEG our image sanitizer produced from an inbound original for `variant`. */
+/**
+ * Stores the JPEG our image sanitizer produced from an inbound original for `variant`. The copy
+ * takes the original's timestamps, so the media TTL prune retires both together.
+ */
 export async function writeInboundImageDerivative(
   id: string,
   variant: string,
   buffer: Buffer,
 ): Promise<void> {
-  await openStore().write(derivativePath(id, variant), buffer, {
+  const original = await fs.stat(path.join(getMediaDir(), "inbound", id));
+  const written = await openStore().write(derivativePath(id, variant), buffer, {
     maxBytes: MAX_IMAGE_BYTES,
     tempPrefix: "image-derivative",
     durable: false,
   });
+  await fs.utimes(written, original.atime, original.mtime);
 }
 
 /** Removes every derivative of an inbound original; the original's deletion owns the call. */

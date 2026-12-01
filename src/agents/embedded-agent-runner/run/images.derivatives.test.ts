@@ -81,6 +81,10 @@ it("resizes each managed history image once and sends its stored copy on every l
     } as unknown as AgentMessage);
   }
 
+  // An attachment first resized late in its retention window.
+  const aged = new Date(Date.now() - 23 * 60 * 60_000);
+  await fs.utimes(path.join(inboundDir, "shot-1.png"), aged, aged);
+
   const sent: ImageContent[][] = [];
   for (let request = 0; request < 5; request++) {
     sent.push(
@@ -99,10 +103,16 @@ it("resizes each managed history image once and sends its stored copy on every l
     expect(later).toEqual(sent[0]);
   }
 
+  // The media TTL prune expires by mtime: the copy must not outlive its original.
+  const derivatives = path.join(stateDir, "media", "image-derivatives", "inbound");
+  const [original, copy] = await Promise.all([
+    fs.stat(path.join(inboundDir, "shot-1.png")),
+    fs.stat(path.join(derivatives, "shot-1.png", "1200x5242880.jpg")),
+  ]);
+  expect(copy.mtimeMs).toBe(original.mtimeMs);
+
   await deleteMediaBuffer("shot-0.png");
-  await expect(
-    fs.readdir(path.join(stateDir, "media", "image-derivatives", "inbound", "shot-0.png")),
-  ).resolves.toEqual([]);
+  await expect(fs.readdir(path.join(derivatives, "shot-0.png"))).resolves.toEqual([]);
 });
 
 it("still sanitizes an inline image that has no stored copy", async () => {
