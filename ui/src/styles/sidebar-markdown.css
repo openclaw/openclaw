@@ -135,8 +135,11 @@
    Scoped to the reader on purpose: `.sidebar-markdown` is shared with the
    skills, session-progress-card and agent status-file previews, and those do
    not opt into a document direction. Only the chat preview sets `dir`, so only
-   it gets line-level bidi resolution. */
-.sidebar-markdown-reader pre {
+   it gets line-level bidi resolution. In attachments, mixed-language prose
+   can also have headings and paragraphs in a different direction from the
+   surrounding document. */
+.sidebar-markdown-reader pre,
+.sidebar-attachment-preview__markdown.sidebar-markdown-reader :where(h1, h2, h3, h4, h5, h6, p) {
   unicode-bidi: plaintext;
 }
 

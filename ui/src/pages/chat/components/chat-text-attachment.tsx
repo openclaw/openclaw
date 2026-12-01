@@ -446,6 +446,7 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
                     ) : (
                       <pre
                         class="sidebar-attachment-preview__text"
+                        dir={previewKind() === "markdown" ? "auto" : undefined}
                         tabindex={0}
                         aria-label={props.label}
                         hidden={htmlDocument() && !source()}

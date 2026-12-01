@@ -1257,9 +1257,11 @@ file declares `text/csv; header=absent`, every record appears as a data row.
 Use **View raw text** to see the original CSV. Files with malformed quoting or
 more than 10,000 cells open directly as raw text.
 
-Markdown attachments render as documents with interactive code blocks. When an
-open attachment refreshes with unchanged text, its code blocks keep your
-expansion and wrapping choices after loading.
+Markdown attachments render as documents with interactive code blocks. Headings
+and paragraphs follow their own reading direction in mixed-language documents.
+**View raw text** uses the reading direction of each line. When an open
+attachment refreshes with unchanged text, its code blocks keep your expansion
+and wrapping choices after loading.
 A different attachment or changed text starts with fresh controls. Long previews
 scroll inside their file tab; switching tabs preserves your reading position. HTML files
 (`.html`, `.htm`, or `text/html`, including MIME parameters) render as a sandboxed
