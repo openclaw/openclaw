@@ -33,8 +33,8 @@ export async function prepareHarnessContextMedia(params: {
   sessionId?: string;
   channelId?: string;
   accountId?: string;
-  /** Whether the session is sandboxed (with or without a bridge); omitted keeps session roots. */
-  sandboxEnabled?: boolean;
+  /** Whether the attempt's prepared filesystem policy is Full access; omitted keeps session roots. */
+  fullAccess?: boolean;
   sandbox?: { root: string; bridge: SandboxFsBridge };
   assertCurrent: () => void;
   signal?: AbortSignal;
@@ -154,16 +154,16 @@ export async function prepareHarnessContextMedia(params: {
 }
 
 /**
- * Host roots for a retained-media read. A sandboxed session keeps the session-scoped roots: its
- * own sandbox workspace, without the shared agent workspace. A full-access session keeps the
- * agent-scoped roots and adds only its own workspace, so a session running in a worktree still
- * reads media retained from the canonical workspace before it moved there.
+ * Host roots for a retained-media read. Only a Full-access attempt keeps the agent-scoped roots
+ * and adds its own workspace, so a session running in a worktree still reads media retained from
+ * the canonical workspace before it moved there. Any other attempt (sandboxed, workspace-confined
+ * or unstated) keeps the session-scoped roots: its own workspace, without the shared one.
  */
 function resolveContextMediaLocalRoots(
   params: Parameters<typeof prepareHarnessContextMedia>[0],
 ): readonly string[] {
   const config = params.config ?? {};
-  if (params.sandboxEnabled !== false) {
+  if (params.fullAccess !== true) {
     return getAgentScopedMediaLocalRoots(config, params.agentId, params.workspaceDir);
   }
   const roots = getAgentScopedMediaLocalRoots(config, params.agentId);
