@@ -269,6 +269,13 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
       () => components()?.skillDetails ?? components()?.skills.map((name) => ({ name })) ?? [],
     );
     const settings = () => page().state.installedDetailTab === "configuration";
+    const canReturnToOverview = createMemo(
+      () =>
+        settings() &&
+        page().state.result?.plugins.some(
+          (plugin) => plugin.id === detailProps.pluginId && plugin.installed,
+        ),
+    );
     const manageToolBlocks = () =>
       page().surface === "settings" &&
       !settings() &&
@@ -374,7 +381,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           }
           settingsHref={`${settingsLocation().pathname ?? ""}${settingsLocation().search}`}
           backHref={
-            settings()
+            canReturnToOverview()
               ? `${overviewLocation().pathname ?? ""}${overviewLocation().search}`
               : pathForRoute(
                   page().surface === "discovery" ? "plugins" : settingsParentRoute(),
@@ -384,7 +391,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           backLabel={t("tabs.plugins")}
           tab={page().state.installedDetailTab}
           onBack={() => {
-            if (settings()) {
+            if (canReturnToOverview()) {
               actions.selectInstalledDetailTab("readme");
             } else if (page().surface === "discovery") {
               page().closeCatalogDetail();

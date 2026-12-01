@@ -369,7 +369,8 @@ only after the Gateway returns the final result.
 Ready new plugins become enabled; missing required configuration or an existing
 disabled choice keeps them disabled. **Settings** opens an addressable
 editor with plugin configuration and editable **Permissions** controls; Back returns
-to the overview.
+to the overview. If the plugin is no longer installed, **Plugins** instead returns
+to the list the link came from: the catalog or the installed inventory.
 Existing `#configuration` links still open the editor. Local controls and the
 installed README remain available when optional ClawHub metadata cannot load.
 The **Featured** shelf and its **View all** list keep ClawHub’s curated order.
