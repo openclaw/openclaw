@@ -16,13 +16,10 @@ import { CodexAppServerClient } from "./client.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
 import { CodexInferenceAuthorizationError } from "./inference-dispatch.js";
 import { createCodexInferenceProxy } from "./inference-proxy.js";
-import {
-  hasCodexLocalAuthorizationRefusal,
-  recordCodexLocalAuthorizationRefusal,
-} from "./local-authorization-refusals.js";
+import { recordCodexLocalAuthorizationRefusal } from "./local-authorization-refusals.js";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import { isJsonObject, type CodexUserInput, type JsonObject } from "./protocol.js";
-import { resolveCodexPromptError } from "./usage-limit-error.js";
+import { buildCodexPromptErrorRuntime, resolveCodexPromptError } from "./usage-limit-error.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 const transport = vi.hoisted(() => ({
@@ -755,15 +752,11 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
       expect(
         resolveCodexPromptError(
           { message: httpNativeError?.message, codexErrorInfo: httpNativeError?.codexErrorInfo },
-          {
+          buildCodexPromptErrorRuntime(httpState.client!, {
             model: "gpt-5.5",
-            hasLocalAuthorizationRefusal: (message) =>
-              hasCodexLocalAuthorizationRefusal(httpState.client!, {
-                threadId: httpRefused.thread.id,
-                turnId: httpRefusedStart.turn.id,
-                message,
-              }),
-          },
+            threadId: httpRefused.thread.id,
+            turnId: httpRefusedStart.turn.id,
+          }),
         ) instanceof AgentHarnessModelRequestPolicyError,
       ).toBe(true);
 
@@ -801,15 +794,11 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
       ).thread.turns?.at(-1)?.error;
       const httpUpResolved = resolveCodexPromptError(
         { message: httpUpError?.message, codexErrorInfo: httpUpError?.codexErrorInfo },
-        {
+        buildCodexPromptErrorRuntime(httpState.client!, {
           model: "gpt-5.5",
-          hasLocalAuthorizationRefusal: (message) =>
-            hasCodexLocalAuthorizationRefusal(httpState.client!, {
-              threadId: httpUp.thread.id,
-              turnId: httpUpStart.turn.id,
-              message,
-            }),
-        },
+          threadId: httpUp.thread.id,
+          turnId: httpUpStart.turn.id,
+        }),
       );
       expect(httpUpResolved instanceof AgentHarnessModelRequestPolicyError).toBe(false);
       expect(httpUpResolved).toMatchObject({ status: 403 });
@@ -914,15 +903,11 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
         expect(
           resolveCodexPromptError(
             { message, codexErrorInfo: wsNativeError?.codexErrorInfo },
-            {
+            buildCodexPromptErrorRuntime(wsState.client!, {
               model: "gpt-5.5",
-              hasLocalAuthorizationRefusal: (expected) =>
-                hasCodexLocalAuthorizationRefusal(wsState.client!, {
-                  threadId: wsFirst.thread.id,
-                  turnId: wsRefusedStart.turn.id,
-                  message: expected,
-                }),
-            },
+              threadId: wsFirst.thread.id,
+              turnId: wsRefusedStart.turn.id,
+            }),
           ) instanceof AgentHarnessModelRequestPolicyError,
         ).toBe(true);
       }
