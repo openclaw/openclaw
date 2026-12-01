@@ -12,22 +12,27 @@ struct OpenClawPaths {
     let stateDirectory: URL
     let config: URL
 
-    init(
-        profile: AppProfile,
-        environment: [String: String],
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser)
-    {
+    init(profile: AppProfile, environment: [String: String]) {
         // A profile switch must not carry the previous profile's paths into the child.
         let selected = profile == AppProfile(environment: environment) ? environment : [:]
-        self.stateDirectory = selected["OPENCLAW_STATE_DIR"]?.nonEmpty.map {
-            URL(fileURLWithPath: $0, isDirectory: true)
-        } ?? profile.stateDirectoryURL(homeDirectory: homeDirectory)
-        self.config = selected["OPENCLAW_CONFIG_PATH"]?.nonEmpty.map { URL(fileURLWithPath: $0) }
+        self.init(
+            profile: profile,
+            statePath: selected["OPENCLAW_STATE_DIR"]?.nonEmpty,
+            configPath: selected["OPENCLAW_CONFIG_PATH"]?.nonEmpty)
+    }
+
+    private init(profile: AppProfile, statePath: String?, configPath: String?) {
+        self.stateDirectory = statePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? profile.stateDirectoryURL()
+        self.config = configPath.map { URL(fileURLWithPath: $0) }
             ?? self.stateDirectory.appendingPathComponent("openclaw.json")
     }
 
     static var current: Self {
-        Self(profile: .current, environment: ProcessInfo.processInfo.environment)
+        Self(
+            profile: .current,
+            statePath: OpenClawEnv.path("OPENCLAW_STATE_DIR"),
+            configPath: OpenClawEnv.path("OPENCLAW_CONFIG_PATH"))
     }
 
     static var stateDirURL: URL {
@@ -39,17 +44,14 @@ struct OpenClawPaths {
     }
 
     func usesServicePaths(for profile: AppProfile) -> Bool {
-        self.matches(Self(profile: profile, environment: [:], homeDirectory: LaunchAgentPlist.homeDirectoryURL))
-    }
-
-    private func matches(_ other: Self) -> Bool {
+        let standard = Self(profile: profile, statePath: nil, configPath: nil)
         func resolvedPath(_ url: URL) -> String {
             url.resolvingSymlinksInPath().standardizedFileURL.path
         }
         // Relative includes follow the selected file's parent, even when the file is a symlink.
-        return resolvedPath(self.stateDirectory) == resolvedPath(other.stateDirectory) &&
+        return resolvedPath(self.stateDirectory) == resolvedPath(standard.stateDirectory) &&
             resolvedPath(self.config.deletingLastPathComponent()) ==
-            resolvedPath(other.config.deletingLastPathComponent()) &&
-            resolvedPath(self.config) == resolvedPath(other.config)
+            resolvedPath(standard.config.deletingLastPathComponent()) &&
+            resolvedPath(self.config) == resolvedPath(standard.config)
     }
 }
