@@ -1956,14 +1956,14 @@ describe("frozen admission workflow barriers", () => {
       job: "validate_selected_ref",
       multiline: {
         docker_lanes: "published-upgrade-survivor",
-        published_upgrade_survivor_baseline: "openclaw@2026.9.1",
-        published_upgrade_survivor_baselines: "openclaw@2026.9.1\r\nopenclaw@2026.7.33",
+        published_upgrade_survivor_baseline: "openclaw@2026.9.3",
+        published_upgrade_survivor_baselines: "openclaw@2026.9.3\r\nopenclaw@2026.9.4",
         published_upgrade_survivor_scenarios: "base\nabandoned-update",
       },
       normalized: {
         docker_lanes: "published-upgrade-survivor",
-        published_upgrade_survivor_baseline: "openclaw@2026.9.1",
-        published_upgrade_survivor_baselines: "openclaw@2026.9.1,openclaw@2026.7.33",
+        published_upgrade_survivor_baseline: "openclaw@2026.9.3",
+        published_upgrade_survivor_baselines: "openclaw@2026.9.3,openclaw@2026.9.4",
         published_upgrade_survivor_scenarios: "base,abandoned-update",
       },
     },
