@@ -114,7 +114,7 @@ export async function executeNodeHostCommand(
     nodeSecurity === undefined ? hostSecurity : minSecurity(hostSecurity, nodeSecurity);
   const effectiveAsk = nodeAsk === undefined ? hostAsk : maxAsk(hostAsk, nodeAsk);
   if (effectiveSecurity === "deny") {
-    throw new Error("exec denied: host=node security=deny");
+    throw execHostShared.execDeniedError("exec denied: host=node security=deny");
   }
   const requiresAsk =
     requiresExecApproval({
@@ -129,7 +129,7 @@ export async function executeNodeHostCommand(
     effectiveSecurity === "allowlist" &&
     !(durableApprovalSatisfied || (analysisOk && allowlistSatisfied))
   ) {
-    throw new Error("exec denied: host=node allowlist miss (ask=off)");
+    throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
   }
   if (requiresAsk && params.nonInteractiveApproval) {
     const text = `Exec denied (approval_required): ${params.command}`;
@@ -377,7 +377,7 @@ export async function executeNodeHostCommand(
         const inlineDecision = approvalRoute.state;
         const currentFallback = inlineDecision.timeoutContext;
         if (inlineDecision.deniedReason || !inlineDecision.approvedByAsk) {
-          throw new Error(
+          throw execHostShared.execDeniedError(
             execHostShared.buildHeadlessExecApprovalDeniedMessage({
               trigger: params.trigger,
               host: "node",
@@ -405,13 +405,15 @@ export async function executeNodeHostCommand(
         });
         params.signal?.throwIfAborted();
         if (outcome.kind !== "resolved") {
-          throw new Error(
+          throw execHostShared.execDeniedError(
             `exec denied: ${outcome.kind}\n${formatExecDeniedReasonMessage(outcome.kind)}`,
           );
         }
         if (outcome.state.deniedReason || !outcome.state.approvedByAsk) {
           const reason = outcome.state.deniedReason ?? "approval-required";
-          throw new Error(`exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`);
+          throw execHostShared.execDeniedError(
+            `exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`,
+          );
         }
         inlineApprovedByAsk = true;
         inlineApprovalId = approvalId;

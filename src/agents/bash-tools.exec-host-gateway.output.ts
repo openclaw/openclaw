@@ -161,6 +161,7 @@ export function buildGatewayExecApprovalDeniedToolResult(params: {
     details: {
       status: "failed",
       exitCode: null,
+      code: "SYSTEM_RUN_DENIED",
       durationMs: 0,
       aggregated: text,
       timedOut: params.deniedReason.includes("timeout"),
