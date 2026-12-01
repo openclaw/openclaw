@@ -169,7 +169,14 @@ describe("discordMessageActions", () => {
       cfg: discordCfg({ token: "Bot token-main" }),
     });
     expect(fieldsOf(defaults)).toEqual(
-      expect.arrayContaining(["guildId", "authorIds", "emojiName", "stickerName", "position"]),
+      expect.arrayContaining([
+        "guildId",
+        "authorIds",
+        "emojiName",
+        "stickerName",
+        "position",
+        "availableTags",
+      ]),
     );
     // Role and moderation actions default off, so their fields stay out too.
     for (const field of ["roleId", "deleteDays", "durationMin", "until"]) {
@@ -182,6 +189,34 @@ describe("discordMessageActions", () => {
       actions: expect.arrayContaining(["channel-move", "category-delete"]),
       visibility: "all-configured",
       properties: { categoryId: { type: "string" }, clearParent: { type: "boolean" } },
+    });
+
+    const channelEditSchema = [defaults?.schema ?? []]
+      .flat()
+      .find(
+        (entry) =>
+          entry.actions?.includes("channel-edit") &&
+          Object.hasOwn(entry.properties, "availableTags"),
+      );
+    expect(channelEditSchema).toMatchObject({
+      actions: ["channel-edit"],
+      visibility: "all-configured",
+      properties: {
+        availableTags: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["name"],
+            properties: {
+              id: { type: "string" },
+              name: { type: "string" },
+              moderated: { type: "boolean" },
+              emoji_id: { anyOf: [{ type: "string" }, { type: "null" }] },
+              emoji_name: { anyOf: [{ type: "string" }, { type: "null" }] },
+            },
+          },
+        },
+      },
     });
 
     const admin = discordMessageActions.describeMessageTool?.({
