@@ -12,6 +12,7 @@ import { registerMaintenanceCommands } from "./register.maintenance.js";
 const mocks = vi.hoisted(() => ({
   doctorCommand: vi.fn(),
   prepareStartupClientCredentials: vi.fn(),
+  prepareLegacyMacIdentityCredentials: vi.fn(),
   triageCommand: vi.fn(),
   dashboardCommand: vi.fn(),
   runtime: { log: vi.fn(), error: vi.fn(), writeJson: vi.fn(), exit: vi.fn() },
@@ -27,6 +28,7 @@ vi.mock("../../commands/doctor.js", () => ({ doctorCommand: mocks.doctorCommand 
 // mock-isolation: Verify the narrow credential dispatch without accessing operator credentials.
 vi.mock("../../commands/startup-client-credentials.js", () => ({
   prepareStartupClientCredentials: mocks.prepareStartupClientCredentials,
+  prepareLegacyMacIdentityCredentials: mocks.prepareLegacyMacIdentityCredentials,
 }));
 // mock-isolation: Capture dispatch without collecting diagnostics or launching agents.
 vi.mock("../../commands/triage.js", () => ({ triageCommand: mocks.triageCommand }));
@@ -104,15 +106,6 @@ describe("registered maintenance commands", () => {
     expect(mocks.requestOneShotSettledExitWatchdog).toHaveBeenCalledOnce();
   });
 
-  it("passes the upgrade publication directory through Doctor's repair options", async () => {
-    await runCli("doctor --fix --non-interactive --state-upgrade-live-state-dir /state/live");
-    expectDoctorOptions({
-      repair: true,
-      nonInteractive: true,
-      stateUpgradeLiveStateDir: "/state/live",
-    });
-  });
-
   const mapping = JSON.stringify({
     from: "openai/gpt-daybreak-blue-latest",
     to: "openai/gpt-6.1-sol",
@@ -185,6 +178,16 @@ describe("registered maintenance commands", () => {
       expect(runtime.exit).toHaveBeenCalledWith(0);
     },
   );
+
+  it("dispatches the separate macOS identity source without Gateway runtime preparation", async () => {
+    await runCli("doctor --client-credentials macos-identity --repair --non-interactive --json");
+    expect(mocks.prepareLegacyMacIdentityCredentials).toHaveBeenCalledExactlyOnceWith(
+      process.env,
+      runtime,
+    );
+    expectNoCalls(mocks.prepareStartupClientCredentials, doctorCommand);
+    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ ok: true });
+  });
 
   it.each([
     ["--repair", "requires --repair (or --fix) and --non-interactive."],

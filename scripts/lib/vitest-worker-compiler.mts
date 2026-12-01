@@ -12,9 +12,10 @@ import { createPublicSessionLocalesPlugin } from "./public-session-locales.mts";
 import { runtimeProcessBuildEntries } from "./runtime-process-build-entries.mts";
 import {
   getStandaloneRuntimeProcessOutputOptions,
+  sharedRuntimeChunkFileNames,
   sharedRuntimeProcessBuildEntries,
   shouldBundleRuntimeSqliteDependency,
-  standaloneRuntimeProcessBuildEntries,
+  standaloneRuntimeProcessBuildGroups,
 } from "./runtime-process-core-build-entries.mts";
 import { createSqliteSchemaAssetsPlugin } from "./sqlite-schema-assets.mts";
 import { createStateSchemaInlinePlugin } from "./state-schema-inline-plugin.mts";
@@ -142,6 +143,7 @@ async function compileVitestWorkerArtifacts(
       ? [
           "scripts/lib/vitest-batch-runner.mts",
           "scripts/test-projects.mts",
+          "scripts/ci-failed-tests.mts",
           "scripts/ci-refit-test-timings.mts",
         ]
       : preset === "runtime"
@@ -399,19 +401,16 @@ async function compileVitestWorkerArtifacts(
     ],
   };
   const compileShared = async () => {
-    await build(config);
+    await build({ ...config, outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames } });
     reportPhase("shared entries compiled");
     if (preset === "tooling") {
       return;
     }
-    for (const [name, source] of Object.entries(entry)) {
-      if (!Object.hasOwn(standaloneRuntimeProcessBuildEntries, name)) {
-        continue;
-      }
+    for (const group of standaloneRuntimeProcessBuildGroups(entry)) {
       await build({
         ...config,
-        entry: { [name]: source },
-        outputOptions: getStandaloneRuntimeProcessOutputOptions(name),
+        entry: group,
+        outputOptions: getStandaloneRuntimeProcessOutputOptions(Object.keys(group)[0]!),
       });
     }
     reportPhase("standalone workers compiled");

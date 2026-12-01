@@ -621,13 +621,7 @@ describe("session controller executable pilot", () => {
     "conserves overflow identities against the existing %s queue boundary",
     (dropPolicy) => {
       let model: PilotMailbox = { capacity: 2, waiting: [], retired: [] };
-      const queue = {
-        cap: 2,
-        items: [] as PilotInput[],
-        dropPolicy,
-        droppedCount: 0,
-        summaryLines: [] as string[],
-      };
+      const queue = { cap: 2, items: [] as PilotInput[], dropPolicy };
       const retired: string[] = [];
       for (let n = 0; n < 6; n++) {
         const input = { id: "mail-" + n, authority: n % 2 ? "alice-policy" : "bob-policy" };
@@ -635,7 +629,6 @@ describe("session controller executable pilot", () => {
         if (
           applyQueueDropPolicy({
             queue,
-            summarize: (item) => item.id,
             onDrop: (items) => retired.push(...items.map((item) => item.id)),
           })
         ) {

@@ -4,10 +4,8 @@ import type {
   SessionCatalogHost,
 } from "../../../packages/gateway-protocol/src/index.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
-import {
-  mergeSessionCatalogPage,
-  refetchExpandedSessionCatalogPages,
-} from "./app-sidebar-session-catalog-state.ts";
+import { mergeSessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
+import { refetchExpandedSessionCatalogPages } from "./app-sidebar-session-catalog-state.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 
 function catalog(ids: string[], details: Partial<SessionCatalogHost> = {}): SessionCatalog {
@@ -34,11 +32,15 @@ function catalog(ids: string[], details: Partial<SessionCatalogHost> = {}): Sess
   };
 }
 
-it.each(["host", "catalog"] as const)(
-  "retains a truncated final page with a %s warning through pagination and refresh",
-  async (warningScope) => {
+it.each([
+  ["host", "DISCOVERY_TRUNCATED"],
+  ["catalog", "DISCOVERY_TRUNCATED"],
+  ["host", "FILTER_PARTIAL"],
+] as const)(
+  "retains a partial final page with a %s %s warning through pagination and refresh",
+  async (warningScope, code) => {
     const first = catalog(["first"], { nextCursor: "retry" });
-    const error = { code: "DISCOVERY_TRUNCATED", message: "Search by exact session ID." };
+    const error = { code, message: "Partial results; check the source." };
     const last = catalog(["last"], warningScope === "host" ? { error } : {});
     if (warningScope === "catalog") {
       last.error = error;
@@ -66,3 +68,25 @@ it.each(["host", "catalog"] as const)(
     }
   },
 );
+
+it("publishes fresh authorized fallback rows instead of wiping a fresh-list catalog", async () => {
+  const fresh = {
+    ...catalog(["authorized"], {
+      error: { code: "FILTER_PARTIAL", message: "Client-side matching" },
+    }),
+    requiresFreshList: true as const,
+  };
+  const result = await refetchExpandedSessionCatalogPages({
+    catalogs: [fresh],
+    previousCatalogs: [catalog(["previous"])],
+    client: createTestGatewayClient(async () => {
+      throw new Error("Unexpected refetch");
+    }),
+    agentId: "main",
+    pageDepths: new Map(),
+    isCurrent: () => true,
+    canRequestPage: () => true,
+  });
+  expect(result[0]?.hosts[0]?.sessions.map(({ threadId }) => threadId)).toEqual(["authorized"]);
+  expect(result[0]?.hosts[0]?.error?.code).toBe("FILTER_PARTIAL");
+});

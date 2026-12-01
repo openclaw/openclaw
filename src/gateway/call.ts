@@ -3,6 +3,7 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
 import { resolvePreauthHandshakeTimeoutMs } from "../../packages/gateway-client/src/timeouts.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
@@ -40,10 +41,13 @@ import type {
   CallGatewayBaseOptions,
   CallGatewayCliOptions,
   CallGatewayOptions,
-  GatewayRequestFunction,
 } from "./call-options.js";
 import { ensureGatewaySupportsRequiredFeatures } from "./call-required-features.js";
-import { fitScopesToStoredDeviceGrant, resolveCliScopeRetry } from "./call-scopes.js";
+import {
+  fitScopesToStoredDeviceGrant,
+  resolveCliScopeRetry,
+  resolveDefaultCliScopes,
+} from "./call-scopes.js";
 import { isReadOnlyGatewayCliCall } from "./cli-read-policy.js";
 import {
   ensureExplicitGatewayAuth,
@@ -63,6 +67,7 @@ import {
   projectGatewayUrlForDiagnostics,
   type GatewayConnectionDetails,
 } from "./connection-details.js";
+import { resolveGatewayCredentialsWithSecretInputs } from "./credentials-secret-inputs.js";
 import {
   isGatewaySecretRefUnavailableError,
   resolveExplicitGatewayAuth,
@@ -398,10 +403,9 @@ async function resolveGatewayCallContext(
   };
 }
 
-/** Whether the caller selected the configured local Gateway without a URL override. */
-export async function isImplicitLocalGatewayTarget(
+async function resolveImplicitLocalGatewayConfig(
   opts: GatewayTargetClassificationOptions,
-): Promise<boolean> {
+): Promise<OpenClawConfig | undefined> {
   const urlOverride = resolveGatewayUrlOverride({
     gatewayUrl: opts.url,
     env: process.env,
@@ -409,10 +413,32 @@ export async function isImplicitLocalGatewayTarget(
     localPortOverride: opts.localPortOverride,
   });
   if (urlOverride.url) {
-    return false;
+    return undefined;
   }
   const config = opts.config ?? (await loadGatewayConfig());
-  return opts.localPortOverride !== undefined || config.gateway?.mode !== "remote";
+  return opts.localPortOverride !== undefined || config.gateway?.mode !== "remote"
+    ? config
+    : undefined;
+}
+
+/** Whether the caller selected the configured local Gateway without a URL override. */
+export async function isImplicitLocalGatewayTarget(
+  opts: GatewayTargetClassificationOptions,
+): Promise<boolean> {
+  return (await resolveImplicitLocalGatewayConfig(opts)) !== undefined;
+}
+
+/** Bind one local operation to its target and shared auth before a Gateway restart. */
+export async function prepareLocalGatewayRestartConnection() {
+  const config = await resolveImplicitLocalGatewayConfig({});
+  // Reading config can populate OPENCLAW_GATEWAY_URL in the command environment.
+  if (!config || resolveGatewayUrlOverride({}).url) {
+    return undefined;
+  }
+  const localPortOverride = resolveGatewayPort(config);
+  const auth = await resolveGatewayCredentialsWithSecretInputs({ config });
+  // Keep local TLS and auth-mode inference without rereading config or shared auth on reconnect.
+  return { config, localPortOverride, ...auth, skipImplicitAuth: true };
 }
 
 function gatewayCallBootstrapOptions(
@@ -456,7 +482,7 @@ function ensureRemoteModeUrlConfigured(params: {
   );
 }
 
-export { resolveGatewayCredentialsWithSecretInputs } from "./credentials-secret-inputs.js";
+export { resolveGatewayCredentialsWithSecretInputs };
 
 function createGatewayRequestAbortError(method: string): Error {
   return createAbortError(`gateway request aborted for ${method}`);
@@ -687,9 +713,8 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         stopAfterAbortHook();
         return;
       }
-      const request: GatewayRequestFunction = client.request.bind(client);
       void Promise.resolve()
-        .then(() => opts.onSignalAbort?.(request))
+        .then(() => opts.onSignalAbort?.(client.request.bind(client)))
         .catch(() => {})
         .finally(stopAfterAbortHook);
     };
@@ -708,7 +733,12 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       clientName: opts.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
       clientDisplayName: resolveGatewayClientDisplayName(opts),
       clientVersion: opts.clientVersion ?? VERSION,
-      caps: ["ultrafast", ...(opts.caps ?? [])],
+      caps: [
+        GATEWAY_CLIENT_CAPS.ULTRAFAST,
+        GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
+        ...(opts.caps ?? []),
+      ],
+      onEvent: opts.onEvent,
       platform: opts.platform,
       mode: opts.mode ?? GATEWAY_CLIENT_MODES.CLI,
       ...(opts.approvalRuntimeToken ? { approvalRuntimeToken: opts.approvalRuntimeToken } : {}),
@@ -769,7 +799,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
             if (opts.onResponse) {
               const onResponse = opts.onResponse;
               responseWork = Promise.resolve().then(() =>
-                onResponse(client.request.bind(client), startAbort.signal),
+                onResponse(client.request.bind(client), startAbort.signal, result),
               );
               await responseWork;
             }
@@ -936,14 +966,7 @@ export async function callGatewayCli<T = Record<string, unknown>>(
   if (Array.isArray(input.scopes)) {
     return await callGatewayWithScopes(opts, input.scopes, { explicitScopes: true });
   }
-  const {
-    CLI_DEFAULT_OPERATOR_SCOPES,
-    isGatewayMethodClassified,
-    resolveLeastPrivilegeOperatorScopesForMethod,
-  } = await import("./method-scopes.js");
-  const scopes = isGatewayMethodClassified(input.method)
-    ? resolveLeastPrivilegeOperatorScopesForMethod(input.method, input.params)
-    : CLI_DEFAULT_OPERATOR_SCOPES;
+  const scopes = await resolveDefaultCliScopes(input);
   if (input.method === "chat.abort" || input.method === "sessions.abort") {
     return await callGatewayWithScopes(opts, scopes, { localCliAbort: true });
   }

@@ -1,4 +1,5 @@
-import type { CronJob } from "../../api/types.ts";
+import { readCronJobNotFoundError } from "@openclaw/gateway-protocol/gateway-error-details";
+import type { CronJob, CronRunResult } from "../../api/types.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { formatUiError } from "../format-error.ts";
 import { canCallGatewayMethod } from "../gateway-methods.ts";
@@ -9,14 +10,15 @@ import { patchCronJobDefinition } from "./job-definition.ts";
 type CardJob = Pick<
   CronJob,
   "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName"
-> & { schedule?: CronJob["schedule"] };
+> & { schedule?: CronJob["schedule"]; payloadSource?: CronJob["payloadSource"] };
 export type CronJobObservation = {
   job?: CardJob;
   loading: boolean;
   writable: boolean;
   saving?: boolean;
+  running?: boolean;
   error?: string;
-  retryable?: true;
+  readFailure?: "not-found" | "retryable";
 };
 
 /** A mounted exact-job reader, independent of the Automations page's filters and draft. */
@@ -77,15 +79,19 @@ export function watchCronJobDefinition(
         return;
       }
       if (job?.id !== id) {
-        update({ loading: false, writable: false, retryable: true });
+        update({ loading: false, writable: false, readFailure: "retryable" });
         return;
       }
       awaitingWriteReconciliation = false;
       update({ job, loading: false, writable: writable(job), error: state.error });
-    } catch {
+    } catch (error) {
       if (!request.signal.aborted) {
-        // Removed and inaccessible jobs intentionally have the same Gateway read contract.
-        update({ loading: false, writable: false, retryable: true, error: state.error });
+        // An exact miss is final for this view, not proof of deletion for every viewer.
+        if (readCronJobNotFoundError(error)?.jobId === id) {
+          update({ loading: false, writable: false, readFailure: "not-found" });
+        } else {
+          update({ loading: false, writable: false, readFailure: "retryable", error: state.error });
+        }
       }
     }
   }
@@ -109,11 +115,7 @@ export function watchCronJobDefinition(
     }
   });
   const stopEvents = gateway.subscribeEvents((event) => {
-    if (
-      client &&
-      state.saving === undefined &&
-      isCronInventoryInvalidation(event, gateway.snapshot)
-    ) {
+    if (client && state.saving === undefined && isCronInventoryInvalidation(event)) {
       void read(true);
     }
   });
@@ -149,6 +151,30 @@ export function watchCronJobDefinition(
         (error: unknown) => reconcile({ error: formatUiError(error) }),
       );
       return true;
+    },
+    /** Starts one forced run; the caller presents the Gateway's answer. */
+    run(): Promise<CronRunResult> | undefined {
+      const source = client;
+      if (
+        !active ||
+        !state.job ||
+        !source ||
+        source !== clientForRead() ||
+        !state.writable ||
+        state.running
+      ) {
+        return undefined;
+      }
+      const scope = generation;
+      update({ ...state, running: true });
+      const settle = () => {
+        if (active && generation === scope) {
+          update({ ...state, running: undefined });
+        }
+      };
+      const request = source.request<CronRunResult>("cron.run", { id, mode: "force" });
+      void request.then(settle, settle);
+      return request;
     },
     dispose() {
       active = false;
