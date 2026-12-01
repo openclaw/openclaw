@@ -176,13 +176,18 @@ function normalizeEnvelope(
   decisionRejection: DecisionRejection | undefined,
 ): LobsterEnvelope {
   if (!envelope.ok) {
-    const error = new Error(envelope.error?.message ?? "lobster runtime failed");
+    const baseMessage = envelope.error?.message ?? "lobster runtime failed";
+    if (!decisionRejection) {
+      throw new Error(baseMessage);
+    }
     // Inside a workflow file the engine reports a halted stage as a failed envelope and drops the
-    // halted item, so the bridge's per-run record is the only source of the reason here. Attach it
-    // to the caller-visible channel: the gateway keeps its generic message and appends this.
-    throw decisionRejection
-      ? attachCallerErrorDiagnostic(error, rejectionDiagnostic(decisionRejection))
-      : error;
+    // halted item, so the bridge's per-run record is the only source of the reason here. The
+    // engine's own message names the halted stage but not the reason, so append the record: the
+    // agent-visible `err.message` then names both, exactly as the inline path already does. The
+    // same text is the caller-visible diagnostic, which the gateway appends to its generic
+    // message; that channel masks and truncates it.
+    const diagnostic = rejectionDiagnostic(decisionRejection);
+    throw attachCallerErrorDiagnostic(new Error(`${baseMessage}\n${diagnostic}`), diagnostic);
   }
   // A bridge rejection is terminal: inside a workflow file a halted stage makes the engine
   // throw, but on the inline-pipeline path the engine reports a non-approval halt as `ok` with
