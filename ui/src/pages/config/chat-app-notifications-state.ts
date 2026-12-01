@@ -1,5 +1,8 @@
 import type { ChannelsStatusResult } from "../../../../packages/gateway-protocol/src/schema/channels.ts";
-import type { WebPushDetailLevel } from "../../../../packages/gateway-protocol/src/schema/push.ts";
+import type {
+  NotificationSessionScope,
+  WebPushDetailLevel,
+} from "../../../../packages/gateway-protocol/src/schema/push.ts";
 import {
   GATEWAY_OWNER_PROFILE_ID,
   type UsersChannelIdentityResult,
@@ -28,12 +31,15 @@ export type ChatAppAccount = {
   accountId: string;
   senderId: string;
   channelLabel: string;
+  /** Why the Gateway cannot deliver notifications to this account, when it knows. */
+  unreachable?: string;
 };
 
 export type ChatAppAccountSettings = {
   enabled?: boolean;
   categories?: Partial<Record<ChatAppCategory, boolean>>;
   detailLevel?: WebPushDetailLevel;
+  sessionScope?: NotificationSessionScope;
 };
 
 type StoredSettings = {
@@ -151,12 +157,18 @@ export class ChatAppNotificationsState {
             channelId,
           });
           return (result.accounts ?? []).flatMap((account) =>
-            account.senderIds.map((senderId) => ({
-              channelId,
-              accountId: account.accountId,
-              senderId,
-              channelLabel: status.channelLabels[channelId] ?? channelId,
-            })),
+            account.senderIds.map((senderId) => {
+              const unreachable = account.unreachable?.find(
+                (entry) => entry.senderId === senderId,
+              )?.reason;
+              return {
+                channelId,
+                accountId: account.accountId,
+                senderId,
+                channelLabel: status.channelLabels[channelId] ?? channelId,
+                ...(unreachable ? { unreachable } : {}),
+              };
+            }),
           );
         }),
       );

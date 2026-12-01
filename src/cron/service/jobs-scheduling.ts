@@ -132,10 +132,14 @@ export function resolveJobLastRunStatus(job: Pick<CronJob, "state">) {
   return job.state.lastRunStatus ?? job.state.lastStatus;
 }
 
+export function isRecurringTimeSchedule(schedule: CronSchedule): boolean {
+  return schedule.kind === "every" || schedule.kind === "cron";
+}
+
 function lastRunAtMsForSchedule(job: CronJob): number | undefined {
   // Recovery retains the edit marker until the next launch. The interrupted run is
   // still visible in history, but it cannot anchor or delay the replacement cadence.
-  return job.schedule.kind === "every" &&
+  return isRecurringTimeSchedule(job.schedule) &&
     job.state.runningAtMs === undefined &&
     job.state.runningScheduleChangeId
     ? undefined

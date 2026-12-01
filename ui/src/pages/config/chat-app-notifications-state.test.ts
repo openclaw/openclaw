@@ -22,6 +22,7 @@ function harness(params: {
   allowFrom: string[];
   admin: boolean;
   stored?: unknown;
+  unreachable?: Array<{ senderId: string; reason: string }>;
 }) {
   const request = vi.fn(async (method: string, body: Record<string, unknown>) => {
     switch (method) {
@@ -30,7 +31,14 @@ function harness(params: {
       case "users.channelIdentity":
         return {
           status: "ready",
-          accounts: [{ accountId: "default", available: true, senderIds: params.links }],
+          accounts: [
+            {
+              accountId: "default",
+              available: true,
+              senderIds: params.links,
+              ...(params.unreachable ? { unreachable: params.unreachable } : {}),
+            },
+          ],
         };
       case "users.prefs.get":
         return {
@@ -62,6 +70,19 @@ describe("chat app notification settings", () => {
     expect(chatAppAccountKey({ channelId: "slack", accountId: "work", senderId: "U1" })).toBe(
       '["slack","work","U1"]',
     );
+  });
+
+  it("shows why the Gateway cannot reach a linked account", async () => {
+    const reason =
+      "Telegram won't let this bot message you until you open it in Telegram and press Start.";
+    const { state } = harness({
+      links: ["42", "43"],
+      allowFrom: [],
+      admin: false,
+      unreachable: [{ senderId: "43", reason }],
+    });
+    await vi.waitFor(() => expect(state.accounts).toHaveLength(2));
+    expect(state.accounts.map((account) => account.unreachable)).toEqual([undefined, reason]);
   });
 
   it("offers only a concrete allowlist entry", async () => {

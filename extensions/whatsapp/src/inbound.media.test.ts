@@ -15,6 +15,7 @@ import {
   mockIsJidGroup,
   mockNormalizeMessageContent,
 } from "../../../test/mocks/baileys.js";
+import { createInboundWorkDrain } from "./inbound-work.test-support.js";
 import { lookupInboundMessageMeta } from "./quoted-message.js";
 
 type MockMessageInput = Parameters<typeof mockNormalizeMessageContent>[0];
@@ -220,14 +221,11 @@ const LOG_PATH = path.join(os.tmpdir(), `openclaw-inbound-media-${crypto.randomU
 const DIRECT_SYNTHETIC_BEARER = "synthetic-direct-bearer-never-real";
 const QUOTED_SYNTHETIC_API_KEY = "synthetic-quoted-api-key-never-real";
 const DEPLOYMENT_REDACTION_SENTINEL = "deployment-secret-never-real";
+const inboundWork = createInboundWorkDrain();
 
 async function waitForMessage(onMessage: ReturnType<typeof vi.fn>) {
-  // Saturated no-isolate suite runs can stall the worker (sync module fetches
-  // against the shared transform queue) well past a 2s delivery budget.
-  await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(1), {
-    interval: 1,
-    timeout: 5_000,
-  });
+  await inboundWork.waitForDrained();
+  expect(onMessage).toHaveBeenCalledTimes(1);
   return onMessage.mock.calls[0]?.[0];
 }
 
@@ -331,6 +329,7 @@ describe("web inbound media saves with extension", () => {
       cfg: { channels: { whatsapp: { allowFrom: ["*"] } } },
       verbose: false,
       onMessage,
+      onPendingWorkChanged: inboundWork.trackListener(),
       accountId: "default",
       authDir: path.join(HOME, "wa-auth"),
       ...(mediaMaxMb === undefined ? {} : { mediaMaxMb }),
@@ -350,6 +349,7 @@ describe("web inbound media saves with extension", () => {
   beforeEach(() => {
     vi.stubEnv("HOME", HOME);
     vi.useRealTimers();
+    inboundWork.reset();
     currentMockSocket = undefined;
     downloadMediaMessageMock.mockClear();
     observedConsoleWarnings.mockClear();

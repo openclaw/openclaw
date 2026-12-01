@@ -151,7 +151,7 @@ export async function proveStoppedLocalWorkspaceCheckpoint(
   const spec = await backend.buildExecSpec(command());
   const laterSpec = await backend.buildExecSpec(command());
   await writeSource(projection.workspaceDir, "stopped guest edit\n");
-  const reason = createAgentRunDirectAbortError();
+  const reason = createAgentRunDirectAbortError("rpc");
   controller.abort(reason);
   if (disposeBeforeCheckpoint) {
     projection[Symbol.dispose]();
@@ -318,7 +318,7 @@ export async function proveStoppedSandboxAuthority(
         const accepted = await backend.buildExecSpec(command());
         const pending = await backend.buildExecSpec(command());
         await writeSource(sandbox.workspaceDir, "accepted guest edit\n");
-        const reason = createAgentRunDirectAbortError();
+        const reason = createAgentRunDirectAbortError("rpc");
         controller.abort(reason);
         admission.close();
         captured.release();
@@ -369,7 +369,7 @@ async function proveAttemptPreparationWhileLeaseHeld(
   const projectionPath = seed.workspaceDir;
   seed[Symbol.dispose]();
   const controller = new AbortController();
-  const reason = createAgentRunDirectAbortError();
+  const reason = createAgentRunDirectAbortError("rpc");
   const entered = createDeferred();
   const release = createDeferred();
   const waited = createDeferred();

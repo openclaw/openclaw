@@ -57,6 +57,15 @@ By default, approval request and resolution notifications and [OpenClaw ID accou
 
 Selecting an attention notification opens its question, conversation, or automation run on the Gateway that produced it. **Agent finished** waits for completion. A parent waiting for child agents does not count as finished. The device currently showing that conversation does not receive its **Agent finished** push; other subscribed devices still do. Hiding the conversation or opening another one restores normal notification delivery for that device. Automation failures use **Scheduled task failures**, without also generating a **Background task failures** alert for the same run.
 
+**Agent finished** is sent only when an agent actually replied. A message addressed only to people doesn't start the agent, so it sends a mention but no **Agent finished**. An injected message doesn't send it either.
+
+**Sessions** chooses which sessions' **Agent finished** and agent question notifications reach you:
+
+- **Sessions involving me** (default): sessions you own, have prompted, or were mentioned in. This is the sidebar's [Involving me](/concepts/multi-user) filter for your signed-in profile, including **Hide from Involving me** and **Show in Involving me**.
+- **All sessions**: every session you can see.
+
+Either way, the Gateway rechecks that you can still see the session before it sends. Mentions and approvals that ask you personally always reach you, whatever **Sessions** is set to. Account security and **Scheduled task failures** aren't about one session, so **Sessions** doesn't apply to them. **Sessions** is an account default shared by browsers and chat apps; an installed app or a linked chat account can override it.
+
 Automation runs never send **Agent finished**, in browsers or chat apps. That covers runs in an automation's own session and runs an automation starts in an existing conversation. When you send a message into that run, its reply counts as an ordinary reply and notifies normally. A failed automation still alerts through **Scheduled task failures**.
 
 The detail levels are:
@@ -152,7 +161,7 @@ Each channel renders the presentation natively where it can. For example, an **A
 ]
 ```
 
-Telegram sends a bold link as the title, and Discord a bold Markdown link in message components. A channel without rich message support receives the same content as plain text:
+Telegram sends a bold link as the title, and Discord a bold Markdown link in message components. Session titles and summaries are escaped for each channel, so their punctuation shows as written and cannot break the link. A channel without rich message support receives the same content as plain text:
 
 ```text
 Login fix
@@ -160,13 +169,16 @@ Fixed the redirect loop and pushed the branch. Nothing is needed from you.
 https://claw.example/chat/research/login-fix
 ```
 
-Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, and Matrix or Google Chat need an existing direct message. Those sends fail and are logged once; OpenClaw does not retry them.
+Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, and Matrix or Google Chat need an existing direct message. Those sends fail once per notification; OpenClaw does not retry them.
+
+When a linked account can't be reached, its row under **Chat apps** says why, for example **Not delivered: Telegram won't let this bot message you until you open it in Telegram and press Start.** The Gateway logs the reason once, when it first appears, and clears it when a later message to that account succeeds. A reason that comes from a refused send is kept in Gateway memory, so after a restart it shows again only once the next send is refused. A link the channel can never reach, such as a Telegram username instead of the numeric user ID, shows its reason right away.
 
 Before every message, the Gateway rechecks that the link still exists, that your profile still exists, and that your current named operator role grants the notification's scopes and your current access to the session. Chat app delivery starts from a person, not a paired device, so it uses the profile's role only. Without named operator roles (`gateway.roles`), only alerts that need no access, such as the OpenClaw ID owner alert, are sent.
 
 Some notifications are skipped because you already see them:
 
 - The chat account the conversation is happening in. A mention inside a Slack thread does not also arrive as a Slack DM on that workspace account.
+- For **Agent finished**, the chat conversation the run's reply went to. A turn you start from a Slack DM already answers you there, so it sends no extra Slack DM; a turn you start from the Control UI in the same session still does, and so does a turn answered in a Slack channel. Browser notifications are unaffected.
 - Any session you are currently viewing in the Control UI.
 - Approvals that [approval forwarding](/tools/exec-approvals-advanced) already sends to that direct message, or that a channel account's native approval handler delivers.
 
@@ -260,6 +272,16 @@ subscribe again. Other failures retain the subscription. Failed events are not
 automatically retried; `retry=false` records that decision. A cleanup warning
 means removal failed, so the stale subscription may be attempted on the next
 event. Correct the reported storage problem before testing again.
+
+### A chat app account says Not delivered
+
+The reason comes from the chat app. For Telegram:
+
+- **Open it in Telegram and press Start**: you have never started this bot, so Telegram refuses to let it message you. Open the bot, press **Start**, and the next notification arrives. Linking through a DM pairing approval or a `link` code already does this, because you messaged the bot to link.
+- **You blocked this Telegram bot**: unblock the bot in Telegram.
+- **Use the numeric user ID**: the account was linked by username. Telegram bots can't open a DM by username; link the numeric user ID instead.
+
+In a [multi-account Telegram setup](/channels/telegram#multi-agent-account-ownership), each bot is a separate account: starting one bot does not let another message you.
 
 ### Tests arrive but approval requests do not
 

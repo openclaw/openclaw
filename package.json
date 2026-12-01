@@ -1903,6 +1903,7 @@
     "check:test-lines-ratchet": "node --import ./scripts/tsx.mjs scripts/check-test-lines-ratchet.mts",
     "check:test-mock-exports": "node --import ./scripts/tsx.mjs scripts/check-test-mock-exports.mts",
     "check:test-timeout-race-ratchet": "node --import ./scripts/tsx.mjs scripts/check-test-timeout-race-ratchet.mts",
+    "check:update-lines-ratchet": "node --import ./scripts/tsx.mjs scripts/check-update-lines-ratchet.mts",
     "check:test-types": "pnpm tsgo:test",
     "check:timed": "node --import ./scripts/tsx.mjs scripts/check-timed.mts",
     "check:timed:all-types": "node --import ./scripts/tsx.mjs scripts/check-timed.mts --include-test-types",

@@ -591,6 +591,20 @@ public enum OpenClawChatGatewayRequests {
             timeoutMs: 4000)
     }
 
+    public static func fullMessage(
+        sessionKey: String,
+        agentID: String?,
+        messageID: String) -> OpenClawChatGatewayRequest
+    {
+        var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
+        params["messageId"] = AnyCodable(messageID)
+        params["maxChars"] = AnyCodable(500_000)
+        return OpenClawChatGatewayRequest(
+            method: "chat.message.get",
+            params: params,
+            timeoutMs: self.defaultTimeoutMs)
+    }
+
     public static func history(
         sessionKey: String,
         agentID: String?,

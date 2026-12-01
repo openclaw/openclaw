@@ -103,7 +103,11 @@ describe("chat selection popup", () => {
     sibling.className = "chat-bubble";
     sibling.textContent = "Second message";
     selectRange(thread.querySelector(".chat-text")!.firstChild as Text, 0, 6);
+    await pointerUp(thread);
+    expect(popup()).not.toBeNull();
     window.getSelection()!.getRangeAt(0).setEnd(sibling.firstChild!, 6);
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(popup()).toBeNull();
     await pointerUp(thread);
     expect(popup()).toBeNull();
   });
@@ -125,6 +129,20 @@ describe("chat selection popup", () => {
     );
     expect(window.getSelection()?.isCollapsed).toBe(true);
     expect(popup()).toBeNull();
+  });
+
+  it("adds the current passage and its offsets after the toolbar opens", async () => {
+    const thread = selection("Review the deployment checklist.", 6);
+    const onAddToChat = vi.fn();
+    await pointerUp(thread, { onAddToChat });
+    selectRange(thread.querySelector(".chat-text")!.firstChild as Text, 0, 21);
+    document.dispatchEvent(new Event("selectionchange"));
+    popup()!.querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!.click();
+    expect(onAddToChat.mock.lastCall?.[0]).toMatchObject({
+      text: "Review the deployment",
+      start: 0,
+      end: 21,
+    });
   });
 
   it("swaps Ask in side chat for Add to Home agent when Home sidebar is active", async () => {
@@ -174,14 +192,18 @@ describe("chat selection popup", () => {
     expect(window.getSelection()?.isCollapsed).toBe(true);
   });
 
-  it.each(["scroll", "collapse"])("dismisses the toolbar on %s", async (action) => {
+  it.each(["scroll", "collapse", "whitespace"])("dismisses the toolbar on %s", async (action) => {
     const thread = selection("dismiss me later", 7);
     await pointerUp(thread);
     expect(popup()).not.toBeNull();
     if (action === "scroll") {
       scrollTranscript();
     } else {
-      window.getSelection()?.removeAllRanges();
+      if (action === "whitespace") {
+        selectRange(thread.querySelector(".chat-text")!.firstChild as Text, 7, 8);
+      } else {
+        window.getSelection()?.removeAllRanges();
+      }
       document.dispatchEvent(new Event("selectionchange"));
     }
     expect(popup()).toBeNull();

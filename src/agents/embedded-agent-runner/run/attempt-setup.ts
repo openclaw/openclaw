@@ -1,5 +1,8 @@
 import path from "node:path";
-import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import {
+  providerToolResultObserver,
+  resolveCompactionThreshold,
+} from "@openclaw/ai/internal/shared";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { getRuntimeConfigSnapshot } from "../../../config/config.js";
@@ -419,6 +422,10 @@ export function installEmbeddedAttemptContextGuards(input: {
     input.sandbox?.enabled && input.sandbox.fsBridge
       ? { sandbox: { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge } }
       : { owner: input.spillOwner };
+  const previousProviderToolResult = providerToolResultObserver.get(activeSession.agent);
+  providerToolResultObserver.set(activeSession.agent, (result) =>
+    attempt.onToolOutcome?.({ ...result, toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.() }),
+  );
   const previousAfterToolCall = activeSession.agent.afterToolCall;
   activeSession.agent.afterToolCall = async (context, signal) => {
     const update = await previousAfterToolCall?.call(activeSession.agent, context, signal);
@@ -548,6 +555,7 @@ export function installEmbeddedAttemptContextGuards(input: {
     remove: () => {
       activeSession.agent.transformContext = previousContextTransform;
       activeSession.agent.afterToolCall = previousAfterToolCall;
+      providerToolResultObserver.set(activeSession.agent, previousProviderToolResult);
       removeToolResultGuard();
       removeContextEngineLoopHook?.();
       activeSession.agent.transformContext = previousCacheTtlTransform;

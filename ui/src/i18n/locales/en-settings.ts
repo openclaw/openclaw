@@ -1980,6 +1980,12 @@ const enSettings = {
       accountSecurity: "Account security",
       lockScreenDetail: "Lock-screen detail",
       lockScreenDetailHint: "Private hides names; detailed content is sanitized.",
+      sessionScope: "Sessions",
+      sessionScopeHint:
+        "Which sessions' agent replies and questions notify you. Mentions and approvals for you always do.",
+      sessionScopeInvolvingMe: "Sessions involving me",
+      sessionScopeAll: "All sessions",
+      inheritSessionScope: "Use account sessions setting",
       private: "Private",
       namesOnly: "Names only",
       detailed: "Detailed",
@@ -2008,6 +2014,7 @@ const enSettings = {
       chatAppsHint:
         "Send notifications as direct messages to your linked chat accounts. Each account is off until you turn it on, and uses the account defaults above unless you override them.",
       chatAppsAccountHint: "Direct messages from the {account} account",
+      chatAppsUnreachable: "Not delivered: {reason}",
       chatAppsDetail: "Message detail",
       chatAppsNone: "No linked chat accounts",
       chatAppsNoneHint: "Link a chat account to your profile to receive notifications there.",

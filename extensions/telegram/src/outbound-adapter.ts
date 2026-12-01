@@ -197,6 +197,7 @@ export async function sendTelegramPayloadMessages(params: {
   const payload = canonicalizeTelegramPresentationPayload(params.payload, {
     allowWebAppButtons: parseTelegramTarget(params.to).chatType === "direct",
     richTables: richMessages,
+    htmlText: params.baseOpts.textMode === "html",
   });
   const telegramData = payload.channelData?.telegram as TelegramPayloadData | undefined;
   const quote = {
@@ -403,6 +404,7 @@ export function createTelegramOutboundAdapter(
             accountId: ctx.accountId,
             htmlTextMode: ctx.formatting?.parseMode === "HTML",
           }),
+          htmlText: ctx.formatting?.parseMode === "HTML",
         },
       ),
     afterDeliverPayload: ({ cfg, target, payload, results }) => {
