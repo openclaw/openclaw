@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import {
   generateNarrationWithUtilityModel,
@@ -27,11 +28,17 @@ const utilityConfig = {
   },
   plugins: { enabled: false },
 };
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
+  // Model preparation reads plugin discovery state. A shared SQLite reader owns an idle timer.
+  vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-narration-"));
   vi.useFakeTimers();
   complete.mockReset();
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 it.each(["fallback", "exhausted", "direct", "aborted"] as const)(
   "narration completion: %s",
