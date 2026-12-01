@@ -246,7 +246,9 @@ export async function upgradeStateDirectory(params: {
           );
         } catch (error) {
           dataPlanningFailed = true;
-          warnMigration("automation migration planning", error);
+          if (outdated.length === 0) {
+            warnMigration("automation migration planning", error);
+          }
         }
       }
       const pendingDatabasePaths = new Set(
@@ -497,31 +499,9 @@ export async function upgradeStateDirectory(params: {
             } finally {
               await closeOpenClawStateDatabaseAsync();
             }
-            admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
-            if (upgraded || heartbeatMigration || dataPlanningFailed) {
-              try {
-                dataMigrations = await planDoctorStartupMigrations({ cfg: config, env });
-              } catch (error) {
-                warnMigration("automation migration planning", error);
-              }
-            }
-            const beforeConvergence = upgraded;
-            let rollback: (() => Promise<void>) | undefined;
             let migrationName = "config migration";
-            try {
-              if (
-                convergenceNeeded &&
-                (configWritePending ||
-                  includeRepair ||
-                  dataMigrations.some((owner) => owner.pending === "work"))
-              ) {
-                rollback = await captureStateUpgradeConvergenceRestore({
-                  stateDir,
-                  generation: buildId ?? VERSION,
-                  targets: restoreTargets,
-                  config,
-                });
-              }
+            const applyConfigRepairs = async () => {
+              migrationName = "config migration";
               if (configRepair && (configWritePending || heartbeatMigration)) {
                 await commitAutomaticConfigRepair(
                   configRepair,
@@ -557,6 +537,38 @@ export async function upgradeStateDirectory(params: {
                   log.warn(warning);
                 }
               }
+            };
+            // Existing invalid-config repair is mandatory, not optional convergence.
+            if (!snapshot.valid) {
+              await applyConfigRepairs();
+            }
+            admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
+            if (upgraded || heartbeatMigration || dataPlanningFailed) {
+              try {
+                dataMigrations = await planDoctorStartupMigrations({ cfg: config, env });
+              } catch (error) {
+                warnMigration("automation migration planning", error);
+              }
+            }
+            const beforeConvergence = upgraded;
+            let rollback: (() => Promise<void>) | undefined;
+            try {
+              if (
+                convergenceNeeded &&
+                ((snapshot.valid && (configWritePending || includeRepair)) ||
+                  dataMigrations.some((owner) => owner.pending === "work"))
+              ) {
+                migrationName = "startup convergence backup";
+                rollback = await captureStateUpgradeConvergenceRestore({
+                  stateDir,
+                  generation: buildId ?? VERSION,
+                  targets: restoreTargets,
+                  config,
+                });
+              }
+              if (snapshot.valid) {
+                await applyConfigRepairs();
+              }
               for (const owner of dataMigrations) {
                 if (owner.pending === "none") {
                   continue;
@@ -575,13 +587,11 @@ export async function upgradeStateDirectory(params: {
                 try {
                   await rollback();
                 } catch (restoreError) {
-                  warnMigration("convergence restore", restoreError);
+                  bestEffortOnly = false;
+                  return { status: "refused", reason: formatErrorMessage(restoreError) };
                 }
               }
               upgraded = beforeConvergence;
-              if (!snapshot.valid) {
-                throw error;
-              }
               warnMigration(migrationName, error);
               log.warn(
                 "Startup convergence was rolled back, including earlier migration changes; the next start will retry.",

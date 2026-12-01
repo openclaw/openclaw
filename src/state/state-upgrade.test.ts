@@ -44,6 +44,7 @@ import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.j
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import * as startupRestore from "./state-upgrade-restore.js";
 import { upgradeStateOnGatewayStart } from "./state-upgrade-startup.js";
 import { upgradeStateDirectory } from "./state-upgrade.js";
 
@@ -144,79 +145,118 @@ it("preserves the implicit OpenAI primary in valid older config at first start",
   );
 });
 
-it("retains valid config after a failed migration and retries on the next start", async () => {
-  await withOpenClawTestState(
-    { label: "boot-migration-retry", env: { OPENAI_API_KEY: "synthetic-openai-key" } },
-    async (state) => {
-      await state.writeConfig({ plugins: { enabled: false } });
-      openOpenClawStateDatabase({ env: state.env });
-      await closeOpenClawStateDatabaseAsync();
-      const authored = JSON.stringify({
-        meta: { lastTouchedVersion: "2026.11.6" },
-        plugins: { enabled: false },
-      });
-      fs.writeFileSync(state.configPath, authored);
-      const fail = vi.spyOn(startupMigrations, "planDoctorStartupMigrations").mockResolvedValue([
-        {
-          id: "cron-payloads",
-          pending: "work",
-          databasePaths: [state.statePath("state", "openclaw.sqlite")],
-          apply: async () => {
-            throw new Error("forced cron migration failure");
+it.each(["valid", "invalid", "restore-fails"] as const)(
+  "recovers an owner failure after config repair: %s",
+  async (mode) => {
+    await withOpenClawTestState(
+      { label: "boot-migration-retry", env: { OPENAI_API_KEY: "synthetic-openai-key" } },
+      async (state) => {
+        await state.writeConfig({ plugins: { enabled: false } });
+        openOpenClawStateDatabase({ env: state.env });
+        await closeOpenClawStateDatabaseAsync();
+        const authored = JSON.stringify({
+          meta: { lastTouchedVersion: "2026.11.6" },
+          plugins: { enabled: false },
+          ...(mode === "invalid" ? { session: { idleMinutes: 45 } } : {}),
+        });
+        fs.writeFileSync(state.configPath, authored);
+        const fail = vi.spyOn(startupMigrations, "planDoctorStartupMigrations").mockResolvedValue([
+          {
+            id: "cron-payloads",
+            pending: "work",
+            databasePaths: [state.statePath("state", "openclaw.sqlite")],
+            apply: async () => {
+              throw new Error("forced cron migration failure");
+            },
           },
-        },
-      ]);
-      const warn = vi.fn();
-      const lock = await acquireGatewayLock({
-        env: state.env,
-        role: "sqlite-maintenance",
-        allowInTests: true,
-      });
-      try {
-        await expect(
-          lock!.run(() =>
-            upgradeStateDirectory({
-              env: state.env,
-              log: { info() {}, warn },
-            }),
-          ),
-        ).resolves.toEqual({ status: "current" });
-      } finally {
-        await lock?.release();
-      }
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("cron-payloads"));
-      expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
-      {
-        using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"), {
-          readOnly: true,
+        ]);
+        const images: string[] = [];
+        if (mode === "restore-fails") {
+          const capture = startupRestore.captureStateUpgradeConvergenceRestore;
+          vi.spyOn(startupRestore, "captureStateUpgradeConvergenceRestore").mockImplementation(
+            async (params) => {
+              await capture(params);
+              images.push(
+                ...params.targets
+                  .map((target) => `${target.path}.pre-${params.generation}.convergence`)
+                  .filter((file) => fs.existsSync(file)),
+              );
+              return async () => {
+                throw new Error("forced restore failure");
+              };
+            },
+          );
+        }
+        const warn = vi.fn();
+        const lock = await acquireGatewayLock({
+          env: state.env,
+          role: "sqlite-maintenance",
+          allowInTests: true,
         });
-        expect(
-          db
-            .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
-            .get("state.upgrade.convergedBuild"),
-        ).toBeUndefined();
-      }
-      fail.mockRestore();
-      await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toMatchObject({
-        status: "upgraded",
-      });
-      expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toHaveProperty(
-        "agents.defaults.model.primary",
-        "openai/gpt-6-astra",
-      );
-      {
-        using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"), {
-          readOnly: true,
+        try {
+          await expect(
+            lock!.run(() =>
+              upgradeStateDirectory({
+                env: state.env,
+                log: { info() {}, warn },
+              }),
+            ),
+          ).resolves.toMatchObject(
+            mode === "restore-fails"
+              ? { status: "refused", reason: expect.stringContaining("forced restore failure") }
+              : { status: mode === "invalid" ? "upgraded" : "current" },
+          );
+        } finally {
+          await lock?.release();
+        }
+        if (mode !== "restore-fails") {
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining("cron-payloads"));
+          if (mode === "invalid") {
+            expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toHaveProperty(
+              "session.reset.idleMinutes",
+              45,
+            );
+          } else {
+            expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+          }
+        }
+        {
+          using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"), {
+            readOnly: true,
+          });
+          expect(
+            db
+              .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
+              .get("state.upgrade.convergedBuild"),
+          ).toBeUndefined();
+        }
+        if (mode === "restore-fails") {
+          expect(images.length).toBeGreaterThan(0);
+          expect(images.every((file) => fs.existsSync(file))).toBe(true);
+          return;
+        }
+        fail.mockRestore();
+        await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toMatchObject({
+          status: mode === "invalid" ? "current" : "upgraded",
         });
-        expect(
-          db
-            .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
-            .get("state.upgrade.convergedBuild"),
-        ).toBeDefined();
-      }
-    },
-  );
-});
+        expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toHaveProperty(
+          "agents.defaults.model.primary",
+          "openai/gpt-6-astra",
+        );
+        {
+          using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"), {
+            readOnly: true,
+          });
+          expect(
+            db
+              .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
+              .get("state.upgrade.convergedBuild"),
+          ).toBeDefined();
+        }
+      },
+    );
+  },
+);
 
 it("reports a config warning once and skips planning on the next boot", async () => {
   await withOpenClawTestState({ label: "boot-config-warning" }, async (state) => {

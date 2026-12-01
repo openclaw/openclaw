@@ -340,7 +340,7 @@ export async function captureStateUpgradeConvergenceRestore(params: {
   return async () => {
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
-    const exclusions = [];
+    const exclusions: Array<{ release: () => void }> = [];
     try {
       for (const target of params.targets) {
         if (target.engine !== "file") {
