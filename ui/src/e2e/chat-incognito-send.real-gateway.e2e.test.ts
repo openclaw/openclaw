@@ -1,10 +1,12 @@
 import { createServer } from "node:http";
+import { text as readText } from "node:stream/consumers";
 import { expect, it } from "vitest";
 import { isIncognitoSessionKey } from "../../../packages/session-url-contract/src/session-key.js";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { observeBackgroundWorkRpc } from "./background-work.real-gateway.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
@@ -18,6 +20,8 @@ import {
 // must classify its expected leaf without a database worker.
 let instance: OpenClawTestInstance;
 let modelTurns = 0;
+const thirdStarted = Promise.withResolvers<void>();
+const finishThird = Promise.withResolvers<void>();
 const suite = createControlUiE2eSuite({
   name: "Incognito chat sends through a real Gateway",
   startServerBeforeBrowser: true,
@@ -26,11 +30,8 @@ const suite = createControlUiE2eSuite({
       offsets: [0],
       createListener: () =>
         createServer((request, response) => {
-          let body = "";
-          request.on("data", (chunk) => {
-            body += chunk.toString();
-          });
-          request.once("end", () => {
+          const respond = async () => {
+            const body = await readText(request);
             if (request.method !== "POST" || request.url !== "/v1/responses") {
               response.writeHead(404).end();
               return;
@@ -44,12 +45,19 @@ const suite = createControlUiE2eSuite({
               });
               return;
             }
-            modelTurns += 1;
+            const turn = ++modelTurns;
+            if (turn === 3) {
+              thirdStarted.resolve();
+              await finishThird.promise;
+            }
             writeOpenAiResponsesText(response, {
-              text: `Private reply ${modelTurns}.`,
-              messageId: `incognito-message-${modelTurns}`,
-              responseId: `incognito-response-${modelTurns}`,
+              text: `Private reply ${turn}.`,
+              messageId: `incognito-message-${turn}`,
+              responseId: `incognito-response-${turn}`,
             });
+          };
+          void respond().catch((error: unknown) => {
+            response.destroy(error instanceof Error ? error : new Error(String(error)));
           });
         }),
     });
@@ -121,21 +129,53 @@ suite.define(() => {
 
             await composer.fill("Third private message");
             await send.click();
+            await thirdStarted.promise;
+            try {
+              // Keep the next input in the Gateway mailbox, not the browser's local queue.
+              await evaluateControlUiContext(
+                page,
+                (ctx, key) =>
+                  ctx.gateway.snapshot.client!.request("chat.send", {
+                    sessionKey: key,
+                    message: "Queued private message",
+                    idempotencyKey: crypto.randomUUID(),
+                    queueMode: "followup",
+                  }),
+                sessionKey,
+              );
+              await expect
+                .poll(() =>
+                  evaluateControlUiContext(
+                    page,
+                    async (ctx, key) => {
+                      const history = await ctx.gateway.snapshot.client!.request<{
+                        pendingInputs?: { queuedCount: number };
+                      }>("chat.history", { sessionKey: key });
+                      return history.pendingInputs?.queuedCount;
+                    },
+                    sessionKey,
+                  ),
+                )
+                .toBe(1);
+            } finally {
+              finishThird.resolve();
+            }
             await reply("Private reply 3.");
+            await reply("Private reply 4.");
             await expect
               .poll(() => wire.completed.filter((rpc) => rpc.request.method === "chat.send").length)
-              .toBe(2);
+              .toBe(3);
 
             const sends = wire.completed.filter((rpc) => rpc.request.method === "chat.send");
-            expect(sends.map((rpc) => rpc.response.ok)).toEqual([true, true]);
-            for (const rpc of sends) {
+            expect(sends.map((rpc) => rpc.response.ok)).toEqual([true, true, true]);
+            for (const rpc of sends.slice(0, 2)) {
               expect(rpc.request.params).toMatchObject({
                 sessionKey,
                 expectedLeafEntryId: expect.any(String),
               });
             }
             expect(await pane.getByText("Not sent", { exact: true }).count()).toBe(0);
-            expect(modelTurns).toBe(3);
+            expect(modelTurns).toBe(4);
           }),
       }),
     240_000,

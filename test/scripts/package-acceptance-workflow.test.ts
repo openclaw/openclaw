@@ -194,6 +194,7 @@ const RUN_TESTBOX_WITH_FAILURE_REPORTING =
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const templateDirs = useAutoCleanupTempDirTracker(afterAll);
 const toolingTemplates = new Map<string, { directory: string; sha: string }>();
+const targetTemplates = new Map<string, { directory: string; sha: string }>();
 let packageToolingTemplate:
   | { directory: string; capturedSha: string; advancedSha: string }
   | undefined;
@@ -389,19 +390,29 @@ function frozenWorkflowFixture(
 ) {
   const root = tempDirs.make("frozen-workflow-");
   const target = join(root, "target");
-  mkdirSync(target);
-  for (const [path, value] of Object.entries({
+  const targetFiles = Object.entries({
     "package.json": '{"type":"module","version":"2026.7.33"}',
     ...files,
-  })) {
-    mkdirSync(dirname(join(target, path)), { recursive: true });
-    writeFileSync(join(target, path), value);
+  }).toSorted(([left], [right]) => left.localeCompare(right));
+  // PATH is part of the seed identity so guarded Git backends are still exercised.
+  const targetKey = JSON.stringify([process.env.PATH, targetFiles]);
+  let targetTemplate = targetTemplates.get(targetKey);
+  if (!targetTemplate) {
+    const directory = templateDirs.make("frozen-workflow-target-template-");
+    for (const [path, value] of targetFiles) {
+      mkdirSync(dirname(join(directory, path)), { recursive: true });
+      writeFileSync(join(directory, path), value);
+    }
+    frozenFixtureGit(directory, "init", "-q");
+    frozenFixtureGit(directory, "add", ".");
+    frozenFixtureGit(directory, "commit", "-qm", "fixture");
+    targetTemplate = { directory, sha: frozenFixtureGit(directory, "rev-parse", "HEAD") };
+    targetTemplates.set(targetKey, targetTemplate);
   }
+  // Sparse-object faults need private loose objects, config and index in every copy.
+  cpSync(targetTemplate.directory, target, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   const git = (...args: string[]) => frozenFixtureGit(target, ...args);
-  git("init", "-q");
-  git("add", ".");
-  git("commit", "-qm", "fixture");
-  const sha = git("rev-parse", "HEAD");
+  const sha = targetTemplate.sha;
   const { tooling, toolingSha } = frozenToolingFixture(root, toolingPaths);
   const toolingGit = (...args: string[]) => frozenFixtureGit(tooling, ...args);
   const job = workflowJob(file, jobName);
@@ -925,6 +936,19 @@ function packageToolingCheckoutFixture() {
 }
 
 describe("frozen admission workflow barriers", () => {
+  it("keeps selected source config and loose objects private to each fixture", () => {
+    const first = liveAdmissionFixture({});
+    const sibling = liveAdmissionFixture({});
+    first.git("config", "fixture.private", "true");
+    const oid = first.git("rev-parse", first.sha + ":package.json");
+    unlinkSync(join(first.target, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
+    const fresh = liveAdmissionFixture({});
+    for (const fixture of [sibling, fresh]) {
+      expect(fixture.git("config", "--list")).not.toContain("fixture.private");
+      expect(fixture.git("cat-file", "-p", oid)).toBe('{"type":"module","version":"2026.7.33"}');
+    }
+  });
+
   it("keeps admission artifacts distinct across the owned nested release callers", () => {
     const jobs = Object.values(readWorkflow(RELEASE_CHECKS_WORKFLOW).jobs ?? {});
     const callers = jobs.filter(
@@ -1419,8 +1443,20 @@ describe("frozen admission workflow barriers", () => {
       ["scripts/e2e/lib"],
     );
     f.selection();
+    const gitCalls = join(f.root, "tooling-bootstrap-calls");
+    const countedGit = join(f.root, "counted-git");
+    mkdirSync(countedGit);
+    const priorPath = f.env.PATH;
+    writeExecutable(
+      join(countedGit, "git"),
+      `#!/bin/sh\ncase "$*" in *"ls-tree -z ${f.toolingSha} -- scripts/preflight-frozen-target-contracts.mjs") printf 'bootstrap\\n' >> ${shellEscape(gitCalls)};; esac\nexport PATH=${shellEscape(priorPath)}\nexec ${shellEscape(join(f.root, "git-bin", "git"))} "$@"\n`,
+    );
+    f.env.PATH = `${countedGit}:${priorPath}`;
     const result = f.admit();
+    f.env.PATH = priorPath;
     expect(result.status, result.stderr).toBe(0);
+    // The adapter bootstraps once; planning and evaluation share one verified tooling read.
+    expect(readFileSync(gitCalls, "utf8").trim().split("\n")).toHaveLength(2);
     const record = f.readJson();
     const children = reconstructAdmissionEvaluations(record);
     expect(children).toHaveLength(3);
@@ -16107,7 +16143,14 @@ ${operation} plugin-clawhub-new.yml 123 "${expectedSha}" || status=$?
   });
 
   it("documents checked extended-stable dispatch instead of a raw-SHA workflow ref", () => {
-    const releaseCi = readFileSync(".agents/skills/release-openclaw-ci/SKILL.md", "utf8");
+    const readSkillDocs = (skillRoot: string) =>
+      listDirectoryTreeStrictSync(skillRoot)
+        .map((walkEntry) => walkEntry.relativePath)
+        .filter((name) => name.endsWith(".md"))
+        .toSorted()
+        .map((name) => readFileSync(`${skillRoot}/${name}`, "utf8"))
+        .join("\n");
+    const releaseCi = readSkillDocs(".agents/skills/release-openclaw-ci");
     // The CI page is an index over docs/ci/**. Read the whole tree so this
     // assertion follows the content instead of a single file path. The walk is
     // recursive because docs/ci pages are themselves split into subdirectories
@@ -16130,7 +16173,7 @@ ${operation} plugin-clawhub-new.yml 123 "${expectedSha}" || status=$?
         .toSorted()
         .map((name) => readFileSync(`docs/reference/full-release-validation/${name}`, "utf8")),
     ].join("\n");
-    const liveUpdater = readFileSync(".agents/skills/openclaw-live-updater/SKILL.md", "utf8");
+    const liveUpdater = readSkillDocs(".agents/skills/openclaw-live-updater");
 
     const canonicalExtendedStableDispatch = [
       'VALIDATION_SHA="<exact-candidate-sha>"',

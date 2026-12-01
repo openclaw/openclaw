@@ -27,6 +27,7 @@ export default {
       title: "WhatsApp",
       subtitle: "Link WhatsApp Web and monitor connection health.",
       phoneNumber: "Phone number",
+      logoutNamedTitle: "Log out of {name} on WhatsApp?",
       logoutConfirmTitle: "Log out of WhatsApp account {accountId}?",
       logoutConfirmMessage:
         "Logging out of account {accountId} stops its listener and deletes its saved credentials.",

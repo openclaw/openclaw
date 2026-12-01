@@ -201,7 +201,6 @@ export function createInternalAgentTurnFacade(
             abortChatRunById(context, {
               runId,
               expectedEntry: owner,
-              sessionKey: getRpcSourceIdentity(owner).sessionKey,
               stopReason: "timeout",
             }).aborted,
         });
@@ -215,7 +214,6 @@ export function createInternalAgentTurnFacade(
         }
         abortChatRunById(context, {
           runId: owner.runId,
-          sessionKey: getRpcSourceIdentity(owner.entry).sessionKey,
           expectedEntry: owner.entry,
           stopReason: pendingCancelReason,
         });

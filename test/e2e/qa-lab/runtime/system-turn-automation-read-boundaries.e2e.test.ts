@@ -539,8 +539,8 @@ it(
         await live.client.request("cron.remove", { id: jobs.owned.id });
         releaseHold();
         const removedOutcome = await observe(removed.promise);
-        // Removal retires the notice's restored operator source. Wait for the original
-        // notice to settle and prove it cannot make another provider request.
+        // Removal cancels the original notice without changing its admitted grant.
+        // Wait for that notice to settle before allowing the next provider request.
         await observe(noticeReceipt(jobs.owned).settled);
         expect(step).toBe(17);
         expect(outputs.has("runs_removed")).toBe(false);

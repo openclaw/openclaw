@@ -20,10 +20,6 @@ import {
 import { descendantAbortError } from "./chat-abort-descendants.js";
 import type { ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
 import {
-  abortedPartialPersistenceError,
-  withAbortedPartialPersistenceWarning,
-} from "./chat-aborted-partial.js";
-import {
   respondChatSendAdmissionError,
   respondChatSessionRoutingChanged,
 } from "./chat-send-admission-errors.js";
@@ -384,7 +380,12 @@ export async function runChatSendPreAdmission(
   }
 
   if (stopCommand) {
-    const stopRequester = resolveChatAbortRequester(client);
+    // Same requester as chat.abort, so the person who started a turn may stop it with /stop.
+    const stopRequester = resolveChatAbortRequester(
+      client,
+      params.sessionMutationAuthorization,
+      params.sessionMutationAuthorization?.assertCurrent,
+    );
 
     const stopStorePath = session.readSource?.path ?? storePath;
     const guard: { failure?: { error: unknown } } = {};
@@ -430,7 +431,6 @@ export async function runChatSendPreAdmission(
           },
         },
         defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
-        abortOrigin: "stop-command",
         stopReason: "stop",
         requester: stopRequester,
         stopSource: "channel-user",
@@ -456,15 +456,11 @@ export async function runChatSendPreAdmission(
         // A Gateway chat.send "/stop" is an explicit user Stop.
         announceRunStopped: true,
       });
-      try {
-        // Descendant cancellation can aggregate a later authority failure.
-        assertCurrent();
-      } catch (error) {
-        throw abortedPartialPersistenceError(error, res.warning);
-      }
+      // Descendant cancellation can aggregate a later authority failure.
+      assertCurrent();
     } catch (error) {
       const admissionError = guard.failure ? guard.failure.error : error;
-      // Settlement retains the warning-bearing persistence failure as its cause.
+      // Settlement retains the persistence failure as its cause.
       const reportedError =
         guard.failure && error instanceof AggregateError && error.cause instanceof Error
           ? error.cause
@@ -479,7 +475,7 @@ export async function runChatSendPreAdmission(
             });
       }
       respondChatSendAdmissionError(admissionError, (ok, payload, failure) => {
-        // Classify the original admission error without discarding an attached save warning.
+        // Classify the original admission error without discarding an attached cause.
         respond(
           ok,
           payload,
@@ -494,14 +490,13 @@ export async function runChatSendPreAdmission(
       ? errorShape(ErrorCodes.INVALID_REQUEST, "unauthorized")
       : (res.error ?? descendantAbortError(res.descendants, "Session"));
     if (error) {
-      respond(false, undefined, withAbortedPartialPersistenceWarning(error, res.warning));
+      respond(false, undefined, error);
       return false;
     }
     respond(true, {
       ok: true,
       aborted: res.aborted,
       runIds: res.runIds,
-      ...(res.warning ? { warning: res.warning } : {}),
     });
     return false;
   }

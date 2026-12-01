@@ -47,6 +47,11 @@ same attempt reports its final failure or cancellation. A newer recorded attempt
 can also replace it. Intentional cancellations, already-current installs, and
 updates still in progress do not start triage.
 
+If a package update reports `missing-tool` for npm, the Gateway service may not
+see the npm executable your shell uses. Install npm alongside the Node.js
+executable in the directory named by the updater, then retry from the Gateway.
+You do not need to copy your shell's entire `PATH` into the service.
+
 When a managed-service update cannot hand off to its helper, the saved attempt
 includes a bounded failure kind and a next step: runtime or spawn failure,
 permission or service refusal, ownership refusal, payload/control-channel

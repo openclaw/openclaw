@@ -385,6 +385,8 @@ export const zh_CN = {
       failureTimeout: "Completion 超时。",
       failureUnavailable: "此 AI 路由目前不可用。",
       failureUnknown: "Completion 因未知原因失败。",
+      savedSignInModel: "使用已保存的 {provider} 登录验证的模型 ID（不含提供商前缀）",
+      savedSignInModelNoProfile: "只输入模型 ID。已保存的登录信息保持不变。",
       foundNothing: "未在此机器上检测到现有 AI 访问方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "推荐安装",
@@ -559,6 +561,8 @@ export const zh_CN = {
       commandOwnerUserId: "你的个人 {label} 用户 ID（不是机器人、服务器或频道 ID）",
       commandOwnerInvalidId: "请输入一个不含空格或通配符的用户 ID。",
       commandOwnerConfirm: "这是我的账号：允许 {owner} 管理此安装？",
+      commandOwnerLinkProfile:
+        "同时将 {owner} 关联到你的个人资料（{profile}），让 OpenClaw 知道这个聊天账号是你？",
       account: "{label} 账号",
       configuredAction: "{label} 已配置。你想怎么处理？",
       configuredDeleteUnsupported: "{label} 不支持删除配置项。",
