@@ -2,12 +2,78 @@ import { writeFile } from "node:fs/promises";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI composer reconnect" });
 
 suite.define(() => {
+  it("keeps the model and effort controls in place when Talk becomes ready after a reload", async () => {
+    await suite.withPage({ viewport: { width: 1719, height: 1000 } }, async ({ page }) => {
+      const sessionKey = "agent:main:chat:aabbccdd-1234-4321-9876-123456789abc";
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        authMethod: "trusted-proxy",
+        authMode: "trusted-proxy",
+        deferredMethods: ["talk.catalog"],
+        agentModel: "openai/reasoning-example",
+        models: [
+          {
+            id: "reasoning-example",
+            name: "Reasoning example",
+            provider: "openai",
+            reasoning: true,
+            thinkingDefault: "medium",
+            thinkingLevels: [
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium" },
+              { id: "high", label: "High" },
+            ],
+          },
+        ],
+        sessions: [
+          createControlUiSessionRow(sessionKey, "Talk layout", 1, {
+            modelProvider: "openai",
+            model: "reasoning-example",
+            modelOverrideSource: "user",
+            thinkingLevel: "high",
+            fastMode: true,
+            effectiveFastMode: true,
+          }),
+        ],
+        historyMessages: [{ role: "assistant", content: "The conversation is ready for Talk." }],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const model = pane.locator("[data-chat-model-select]");
+      const effort = pane.locator("[data-chat-thinking-select]");
+      const talk = pane.getByRole("button", { name: "Tap to talk", exact: true });
+      const positions = () =>
+        Promise.all(
+          [model, effort].map((control) => control.evaluate((el) => el.getBoundingClientRect().x)),
+        );
+
+      await gateway.waitForRequest("talk.catalog");
+      await gateway.resolveDeferred("talk.catalog");
+      await talk.waitFor();
+      await page.getByText("The conversation is ready for Talk.", { exact: true }).waitFor();
+      await effort.waitFor();
+      await pane.evaluate((el) => Reflect.get(el, "sessionSnapshotStore").flush());
+      await page.reload();
+
+      await gateway.waitForRequest("talk.catalog");
+      await expect.poll(() => model.getAttribute("aria-disabled")).toBe("false");
+      await effort.waitFor();
+      expect(await talk.isVisible()).toBe(false);
+      const pending = await positions();
+      await gateway.resolveDeferred("talk.catalog");
+      await talk.waitFor();
+      const ready = await positions();
+      expect(Math.max(...ready.map((x, i) => Math.abs(x - pending[i])))).toBeLessThanOrEqual(1);
+    });
+  });
+
   it("retains the known effort and session menu while reconnecting", async () => {
     const artifactRoot = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
     const artifactDir = artifactRoot
