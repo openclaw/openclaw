@@ -49,6 +49,7 @@ export type SidebarSessionListOwner = {
  *  this idle state with the owner of those reads on first use. */
 export type SidebarPagesState = {
   readonly status: ReadonlyMap<string, string>;
+  readonly held: ReadonlyMap<string, unknown>;
   result(): SessionListSnapshot["result"];
   presentation(): unknown[];
   retire(): void;
@@ -59,6 +60,7 @@ export function idleSidebarPages(
 ): SidebarPagesState {
   return {
     status: new Map(),
+    held: new Map(),
     result: () => owner.sessionsResult,
     presentation: () => [owner.sessionsResult?.hasMore],
     retire: () => {},

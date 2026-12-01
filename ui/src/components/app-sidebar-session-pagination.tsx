@@ -4,6 +4,7 @@ import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import {
   createSidebarSearch,
   loadMoreSidebarSection,
+  releaseSidebarSection,
   sidebarSectionHasMore,
 } from "./app-sidebar-session-paging.ts";
 import type {
@@ -25,7 +26,11 @@ export default function SessionPagination(params: {
   const host = createMemo(() => params.host),
     section = createMemo(() => params.section);
   let search: ReturnType<typeof createSidebarSearch> | undefined;
-  const canReveal = createMemo(() => section().visibleRowCount < section().totalRowCount);
+  const canReveal = createMemo(
+    () =>
+      section().visibleRowCount < section().totalRowCount ||
+      host().sessionData.sidebarPages.held.has(section().id),
+  );
   const canShowMore = createMemo(() => canReveal() || sidebarSectionHasMore(host(), section().id));
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
@@ -42,6 +47,7 @@ export default function SessionPagination(params: {
   );
   const showMore = async () => {
     if (canReveal()) {
+      releaseSidebarSection(host(), section().id);
       host().setVisibleSessionLimit(
         section().id,
         section().visibleLimit + SIDEBAR_SESSION_PAGE_SIZE,
@@ -52,11 +58,31 @@ export default function SessionPagination(params: {
       search.stop();
       return;
     }
+    const anchor = end.closest("[data-session-section]");
+    const top = anchor?.getBoundingClientRect().top;
+    const scroller = scroll?.element();
+    let frames = 30;
+    let at: number | undefined;
+    const keep = () => {
+      if (!anchor?.isConnected || top === undefined || !scroller || scroller.scrollTop !== at) {
+        return;
+      }
+      scroller.scrollTop += anchor.getBoundingClientRect().top - top;
+      at = scroller.scrollTop;
+      if (--frames > 0) {
+        requestAnimationFrame(keep);
+      }
+    };
     search = createSidebarSearch();
-    await loadMoreSidebarSection(host(), section().id, search);
+    // Sections found during the search appear without moving this one, over the frames
+    // the list takes to lay them out, until the reader scrolls.
+    if (await loadMoreSidebarSection(host(), section().id, search)) {
+      at = scroller?.scrollTop;
+      requestAnimationFrame(keep);
+    }
     search = undefined;
-    // When Show more leaves, keyboard focus stays on this group's status.
     requestAnimationFrame(() => {
+      // When Show more leaves, keyboard focus stays on this group's status.
       if (document.activeElement === document.body) {
         statusElement?.focus({ preventScroll: true });
       }

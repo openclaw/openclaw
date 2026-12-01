@@ -211,9 +211,10 @@ export function memoizedSidebarSections(
         catalogIds: catalogs.map((catalog) => catalog.id),
         collapsedSections,
         // A group with no loaded rows may still hold older sessions on the Gateway.
-        emptyGroupsMode: host.sessionData.sessionsResult?.hasMore
-          ? "never"
-          : host.sessionsEmptyGroupsMode,
+        emptyGroupsMode:
+          grouping === "category" && host.sessionData.sessionsResult?.hasMore
+            ? "never"
+            : host.sessionsEmptyGroupsMode,
         showEmptyOther,
         draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive

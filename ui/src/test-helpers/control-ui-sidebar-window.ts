@@ -26,7 +26,11 @@ export async function revealSidebarTarget(
       }
       await viewport.evaluate((element) => {
         const bottom = Math.max(0, element.scrollHeight - element.clientHeight);
-        element.scrollTop = Math.min(bottom, element.scrollTop + element.clientHeight * 0.75);
+        // A target that mounts above an earlier pass is found on the next pass from the top.
+        element.scrollTop =
+          element.scrollTop >= bottom
+            ? 0
+            : Math.min(bottom, element.scrollTop + element.clientHeight * 0.75);
       });
       // Scroll publication and measured-height reconciliation occupy separate frames.
       await commit();

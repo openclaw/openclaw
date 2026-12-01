@@ -429,7 +429,8 @@ export function renderSessionSection(params: {
               // Show more decides whether this section's own source has more.
               (!/^(?:pinned|agent:)/u.test(section().id) &&
                 host().sessionData.sessionsResult?.hasMore) ||
-              host().sessionData.sidebarPages.status.has(section().id)
+              host().sessionData.sidebarPages.status.has(section().id) ||
+              host().sessionData.sidebarPages.held.has(section().id)
             }
           >
             <SidebarViewBoundary fallback={false}>
