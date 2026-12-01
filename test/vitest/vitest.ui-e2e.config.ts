@@ -144,6 +144,7 @@ export const uiE2eRuntimeBudgetTestFile = resolveUiTypeScriptPath(
 // These independent fixture/build owners do not share the source optimizer cache.
 // New files stay bundled unless they own every UI server they use.
 export const uiE2eProductionArtifactTestFiles = [
+  "ui/src/e2e/about-build-info.production.e2e.test.ts",
   "ui/src/e2e/gateway-fresh-visit.http.e2e.test.ts",
   "ui/src/e2e/service-worker-update.e2e.test.ts",
   "ui/src/e2e/phone-stale-build-recovery.e2e.test.ts",

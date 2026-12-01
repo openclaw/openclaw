@@ -3440,14 +3440,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   opacity: 1;
 }
 
-.sidebar-build-hover-card__gateway-state {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: var(--radius-full);
-  background: var(--ok);
-}
-
 /* One presentation serves the footer, mobile breadcrumb, and native header. */
 .gateway-status-tooltip,
 .gateway-status,

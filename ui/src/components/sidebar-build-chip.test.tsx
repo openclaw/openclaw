@@ -68,7 +68,7 @@ describe("sidebar build commit copy", () => {
       pending.resolve();
       await vi.advanceTimersByTimeAsync(0);
       flush();
-      expect(writeText).toHaveBeenCalledExactlyOnceWith("0123456789ab");
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("0123456789abcdef0123456789abcdef01234567");
       expect(button.getAttribute("aria-label")).toBe("Commit hash copied");
 
       await vi.advanceTimersByTimeAsync(1_000);
