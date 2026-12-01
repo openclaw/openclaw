@@ -151,14 +151,11 @@ async function readConfigPreflightSnapshot(
           const automaticRepair =
             params.purpose === "startup" &&
             isStartupConfigStateRead() &&
+            !result.snapshot.valid &&
             !isConfigReadFailure(result.snapshot)
               ? await import("./doctor/shared/automatic-config-repair.js")
               : undefined;
-          if (
-            automaticRepair &&
-            (!result.snapshot.valid ||
-              automaticRepair.canPlanAutomaticConfigRepair(result.snapshot))
-          ) {
+          if (automaticRepair) {
             const [
               { normalizeHeartbeatRepairSource },
               { tryProjectRetiredHeartbeatConfig },
@@ -195,6 +192,7 @@ async function readConfigPreflightSnapshot(
             const repair = await automaticRepair.planAutomaticConfigRepair(
               captured.snapshot,
               heartbeatMigration,
+              env,
             );
             const includeRepair =
               !repair && !heartbeatMigration && captured.snapshot.includedPaths?.length
@@ -325,7 +323,7 @@ export async function readAdmittedConfigSnapshot(params: {
         await import("../infra/device-identity-async.js");
       await loadDeviceIdentityIfPresentAsync({ env });
     });
-  const admitted = await withLiveStateReads(() =>
+  let admitted = await withLiveStateReads(() =>
     withArtifactPreservingStateReads(async () => {
       await measureDoctorConfigPreflightStep("admission.live-owner", () =>
         refuseStartupMigrationsForLiveGatewayOwner(params.env),
@@ -460,7 +458,7 @@ export async function readAdmittedConfigSnapshot(params: {
           const { getGatewayStartGuardErrors } =
             await import("../cli/gateway-cli/pre-bootstrap.js");
           const { upgradeStateOnGatewayStart } = await import("../state/state-upgrade-startup.js");
-          await upgradeStateOnGatewayStart(
+          const upgrade = await upgradeStateOnGatewayStart(
             env,
             () =>
               getGatewayStartGuardErrors({
@@ -468,6 +466,14 @@ export async function readAdmittedConfigSnapshot(params: {
                 mode: admitted.snapshot.config.gateway?.mode,
               }).length === 0,
           );
+          if (upgrade?.status === "upgraded") {
+            // The migration owner changed the live file after admission read it.
+            // Refresh only on that published fact, never on an ordinary restart.
+            admitted = { ...admitted, ...(await params.readSnapshot({ isolateEnv: true })) };
+            if (!admitted.snapshot.valid) {
+              return;
+            }
+          }
           // Only completed maintenance shortens the launcher's preparation trial.
           if (env.OPENCLAW_LAUNCHER_IPC === "1" && process.connected && process.send) {
             process.send({ type: "openclaw.trial", phase: "trial" }, () => {});

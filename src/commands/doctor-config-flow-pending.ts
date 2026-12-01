@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PreparedAgentDatabaseMigrationDiscovery } from "../infra/state-migrations.media-persistence-targets.js";
@@ -197,11 +198,11 @@ function doctorConfigFlowPendingInputs(
         }
         const { canPlanAutomaticConfigRepair, planAutomaticConfigRepair } =
           await import("./doctor/shared/automatic-config-repair.js");
-        if (
-          canPlanAutomaticConfigRepair(snapshot) &&
-          (await planAutomaticConfigRepair(snapshot)) !== null
-        ) {
-          return "work";
+        if (canPlanAutomaticConfigRepair(snapshot)) {
+          const plan = await planAutomaticConfigRepair(snapshot, undefined, env);
+          if (plan && !isDeepStrictEqual(plan.config, snapshot.sourceConfig)) {
+            return "work";
+          }
         }
         // A suspicious valid config is restored from its backup before any other repair.
         return decideLive([], async () => decided(await hasDoctorConfigRecoveryWork(snapshot)));

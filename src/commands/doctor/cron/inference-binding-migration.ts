@@ -15,6 +15,7 @@ import {
   isStoredCredentialCompatibleWithAuthProvider,
   resolveAuthProfileOrderWithMetadata,
 } from "../../../agents/auth-profiles/order.js";
+import { authProfileRuntimeMode } from "../../../agents/auth-profiles/runtime-scope.js";
 import { resolveAuthProfileDatabasePath } from "../../../agents/auth-profiles/sqlite.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../../../agents/auth-profiles/store-runtime.js";
 import { resolveProviderModelAuthPolicy } from "../../../agents/model-auth-policy.js";
@@ -66,6 +67,8 @@ export async function maybeRepairCronInferenceBindings(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<{ changes: string[]; warnings: string[] }> {
   const env = params.env ?? process.env;
+  const withAgentAuthEnv = <T>(agentDir: string, run: () => T): T =>
+    authProfileRuntimeMode.run({ kind: "agent-dir", agentDir, env }, run);
   const warnings: string[] = [];
   const retained: AuthProfileAuthorization[] = [];
   const changes: Array<{
@@ -156,6 +159,7 @@ export async function maybeRepairCronInferenceBindings(params: {
         const session = await prepareCronInferenceDiagnosticSession({
           cfg: config,
           agentId,
+          env,
           job: { ...job, id: stored.id },
         });
         if (session.initialSessionEntry?.modelSelectionLocked === true) {
@@ -167,8 +171,8 @@ export async function maybeRepairCronInferenceBindings(params: {
         const selected = await resolveCronModelSelection({
           cfg: config,
           agentId,
-          agentDir: resolveAgentDir(config, agentId),
-          workspaceDir: resolveAgentWorkspaceDir(config, agentId),
+          agentDir: resolveAgentDir(config, agentId, env),
+          workspaceDir: resolveAgentWorkspaceDir(config, agentId, env),
           agentConfigOverride: resolveAgentConfig(config, agentId),
           sessionEntry: session.sessionEntry,
           payloadKind: payload.kind,
@@ -184,13 +188,15 @@ export async function maybeRepairCronInferenceBindings(params: {
           shadowRoots ??= readAppliedUpgradeShadowRoots(resolveStateDir(env));
           // With no receipt, the owner can confirm the current binding but cannot repair a mismatch.
           verifyingSavedAccount = true;
-          const authority = await captureAuthProfileAuthorization({
-            cfg,
-            agentDir: selected.owner.agentDir,
-            profileId: previous.profileId,
-            upgradeRecovery: { recordedId: previous.authorizationId, shadowRoots },
-            assertCurrent() {},
-          });
+          const authority = await withAgentAuthEnv(selected.owner.agentDir, () =>
+            captureAuthProfileAuthorization({
+              cfg,
+              agentDir: selected.owner.agentDir,
+              profileId: previous.profileId,
+              upgradeRecovery: { recordedId: previous.authorizationId, shadowRoots },
+              assertCurrent() {},
+            }),
+          );
           if (authority.authorizationId === previous.authorizationId) {
             authority.dispose();
             continue;
@@ -206,16 +212,19 @@ export async function maybeRepairCronInferenceBindings(params: {
           );
           continue;
         }
-        const account = await inspectCronInferenceAccount({
-          cfg: selected.cfgWithAgentDefaults,
-          agentId,
-          agentDir: selected.owner.agentDir,
-          job: { id: stored.id, name: job.name, payload },
-          provider: selected.provider,
-          model: selected.model,
-          configuredProfileId: selected.configuredProfileId,
-          session,
-        });
+        const account = await withAgentAuthEnv(selected.owner.agentDir, () =>
+          inspectCronInferenceAccount({
+            cfg: selected.cfgWithAgentDefaults,
+            agentId,
+            agentDir: selected.owner.agentDir,
+            env,
+            job: { id: stored.id, name: job.name, payload },
+            provider: selected.provider,
+            model: selected.model,
+            configuredProfileId: selected.configuredProfileId,
+            session,
+          }),
+        );
         if (account.cliExecution) {
           if (account.warning) {
             warnings.push(account.warning);
@@ -250,8 +259,8 @@ export async function maybeRepairCronInferenceBindings(params: {
                 harnessAuthBootstrap: "harness" as const,
               }
             : {};
-        const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(
-          selected.owner.agentDir,
+        const store = await withAgentAuthEnv(selected.owner.agentDir, () =>
+          loadAuthProfileStoreWithoutExternalProfilesAsync(selected.owner.agentDir, { env }),
         );
         const sessionPin = resolveSessionAuthProfileOverrideSource(session.sessionEntry);
         const sessionProfileId = session.sessionEntry.authProfileOverride;
@@ -272,6 +281,7 @@ export async function maybeRepairCronInferenceBindings(params: {
             : undefined);
         const explicitUserSelection = Boolean(explicitProfileId);
         const currentAuth = prepareAgentRuntimeAuth({
+          env,
           ...runtimeAuth,
           config: cfg,
           provider: selected.provider,
@@ -359,6 +369,7 @@ export async function maybeRepairCronInferenceBindings(params: {
         for (const profileId of order) {
           try {
             const prepared = prepareAgentRuntimeAuth({
+              env,
               ...runtimeAuth,
               config: cfg,
               provider: selected.provider,
@@ -391,6 +402,7 @@ export async function maybeRepairCronInferenceBindings(params: {
         }
         if (candidates.length === 0 && !explicitProfileId) {
           const prepared = prepareAgentRuntimeAuth({
+            env,
             ...runtimeAuth,
             config: cfg,
             provider: selected.provider,
@@ -448,13 +460,15 @@ export async function maybeRepairCronInferenceBindings(params: {
           );
           continue;
         }
-        const authority = await captureAuthProfileAuthorization({
-          profileId: candidate.profileId,
-          agentDir: selected.owner.agentDir,
-          cfg,
-          // The credential owner captures and revalidates the Doctor maintenance scope.
-          assertCurrent() {},
-        });
+        const authority = await withAgentAuthEnv(selected.owner.agentDir, () =>
+          captureAuthProfileAuthorization({
+            profileId: candidate.profileId,
+            agentDir: selected.owner.agentDir,
+            cfg,
+            // The credential owner captures and revalidates the Doctor maintenance scope.
+            assertCurrent() {},
+          }),
+        );
         retained.push(authority);
         authority.assertCurrent();
         changes.push({

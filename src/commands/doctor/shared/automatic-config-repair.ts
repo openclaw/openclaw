@@ -10,19 +10,20 @@ import {
   preserveDeferredPluginMigrationConfig,
   setDeferredPluginMigrationConfigFacts,
 } from "../../../config/deferred-plugin-migration-config.js";
+import { createConfigIO } from "../../../config/io.factory.js";
 import { stampConfigWriteMetadata } from "../../../config/io.meta.js";
 import { containsConfigIncludeDirective } from "../../../config/io.read-helpers.js";
 import { createConfigValidationFailedError } from "../../../config/io.write-errors.js";
 import { prepareConfigWriteTopology } from "../../../config/io.write-topology.js";
 import { inheritLegacyDefaultAgentId } from "../../../config/legacy.default-agent-owner.js";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
-import { findLegacyConfigRuleIssues } from "../../../config/legacy.shared.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../../../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.js";
 import {
   validateConfigObjectRaw,
   validateConfigObjectWithPlugins,
 } from "../../../config/validation.js";
+import { withConfigWriteLock } from "../../../config/write-lock.js";
 import { preparePluginDoctorContractModules } from "../../../plugins/doctor-contract-preparation.js";
 import { withDeferredPluginDoctorMigrations } from "../../../plugins/doctor-contract-registry.js";
 import { dedupeByKey } from "../../../shared/dedupe-by-key.js";
@@ -31,22 +32,20 @@ import {
   prepareDoctorConfigReferenceSource,
   restoreDoctorConfigEnvRefs,
 } from "./config-flow-steps.js";
+import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
-import { LEGACY_TALK_VOICE_CALL_INHERITANCE } from "./legacy-talk-config-normalizer.js";
 import { findRetiredConfigUpgradeRequirement } from "./retired-config-formats.js";
 
-type AutomaticConfigRepairPlan = {
+export type AutomaticConfigRepairPlan = {
   config: OpenClawConfig;
   snapshot: ConfigFileSnapshot;
   changes: string[];
   writeConfig: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
 };
 
-export function canPlanAutomaticConfigRepair(
-  snapshot: ConfigFileSnapshot,
-  pendingStateMigration = false,
-): boolean {
+export function canPlanAutomaticConfigRepair(snapshot: ConfigFileSnapshot): boolean {
   return (
     snapshot.exists &&
     snapshot.raw !== null &&
@@ -54,21 +53,14 @@ export function canPlanAutomaticConfigRepair(
       snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
     ) &&
     (snapshot.includedPaths?.length ?? 0) === 0 &&
-    !containsConfigIncludeDirective(snapshot.parsed) &&
-    // Voice Call remains valid telephony config after its runtime Talk inheritance retires.
-    (pendingStateMigration ||
-      !snapshot.valid ||
-      findLegacyConfigRuleIssues(
-        snapshot.sourceConfig,
-        LEGACY_TALK_VOICE_CALL_INHERITANCE.legacyRules ?? [],
-        snapshot.parsed,
-      ).length > 0)
+    !containsConfigIncludeDirective(snapshot.parsed)
   );
 }
 
 async function prepareAutomaticConfigRepairWrite(
   snapshot: ConfigFileSnapshot,
   config: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
 ) {
   const unsetPaths = resolveManagedUnsetPathsForWrite(undefined);
   const topology = await prepareConfigWriteTopology({
@@ -76,7 +68,7 @@ async function prepareAutomaticConfigRepairWrite(
     nextConfig: config,
     options: { persistCanonicalAgentRoster: true },
     unsetPaths,
-    env: process.env,
+    env,
   });
   return stampConfigWriteMetadata(
     applyUnsetPathsForWrite(topology.nextConfig, unsetPaths),
@@ -91,14 +83,16 @@ async function planConfigRepair(
     pluginContracts,
     backupDiscovery,
     reportValidationFailure,
+    env = process.env,
   }: {
     pluginContracts: boolean;
     backupDiscovery?: true;
     reportValidationFailure?: true;
+    env?: NodeJS.ProcessEnv;
   },
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
 ): Promise<AutomaticConfigRepairPlan | null> {
-  if (!canPlanAutomaticConfigRepair(snapshot, additionalMigration?.pendingStateMigration)) {
+  if (!canPlanAutomaticConfigRepair(snapshot)) {
     return null;
   }
   const deferredPluginMigrations = getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig);
@@ -112,7 +106,11 @@ async function planConfigRepair(
   const migrationSource = additionalMigration?.config ?? snapshot.sourceConfig;
   if (pluginContracts) {
     await withPluginContracts(() =>
-      preparePluginDoctorContractModules({ config: migrationSource, surfaces: ["configRepair"] }),
+      preparePluginDoctorContractModules({
+        config: migrationSource,
+        env,
+        surfaces: ["configRepair"],
+      }),
     );
   }
   const migration = withPluginContracts(() =>
@@ -128,14 +126,20 @@ async function planConfigRepair(
     pending: deferredPluginMigrations ?? [],
   });
   const normalized = inheritLegacyDefaultAgentId(migration.next ?? migrationSource, migrated);
+  const primary = pluginContracts
+    ? await preserveImplicitOpenAIPrimary(normalized, { env })
+    : { config: normalized, changes: [] };
   // Backup discovers owners before durable heartbeat retirement; its view must
   // never become the writable repair or replace the captured original bytes.
-  const config = backupDiscovery ? tryProjectRetiredHeartbeatConfig(normalized) : normalized;
+  const config = backupDiscovery
+    ? tryProjectRetiredHeartbeatConfig(primary.config)
+    : primary.config;
   if (!config) {
     return null;
   }
   if (
     !additionalMigration?.pendingStateMigration &&
+    !migration.warnings?.length &&
     isDeepStrictEqual(config, snapshot.sourceConfig)
   ) {
     return null;
@@ -152,7 +156,7 @@ async function planConfigRepair(
     const validationConfig = omitDeferredPluginMigrationConfig(config, deferredPluginMigrations);
     const validated = pluginContracts
       ? validateConfigObjectWithPlugins(
-          await prepareAutomaticConfigRepairWrite(snapshot, writeConfig),
+          await prepareAutomaticConfigRepairWrite(snapshot, writeConfig, env),
           {
             deferredPluginMigrations,
           },
@@ -180,18 +184,18 @@ async function planConfigRepair(
   return {
     config,
     writeConfig,
-    changes: [
-      ...(additionalMigration?.changes ?? []),
-      ...migration.changes,
-      ...(migration.warnings ?? []),
-    ],
+    env,
+    changes: [...(additionalMigration?.changes ?? []), ...migration.changes, ...primary.changes],
     snapshot: {
       ...snapshot,
       sourceConfig: config,
       resolved: config,
       runtimeConfig,
       config: runtimeConfig,
-      warnings: validation.warnings,
+      warnings: [
+        ...validation.warnings,
+        ...(migration.warnings ?? []).map((message) => ({ path: "", message })),
+      ],
       valid: true,
       issues: [],
       legacyIssues: [],
@@ -203,8 +207,9 @@ async function planConfigRepair(
 export async function planAutomaticConfigRepair(
   snapshot: ConfigFileSnapshot,
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<AutomaticConfigRepairPlan | null> {
-  return planConfigRepair(snapshot, { pluginContracts: true }, additionalMigration);
+  return planConfigRepair(snapshot, { pluginContracts: true, env }, additionalMigration);
 }
 
 /** Core-only admission can inspect a candidate without obtaining a writable repair plan. */
@@ -239,37 +244,45 @@ export async function commitAutomaticConfigRepair(
   snapshot: ConfigFileSnapshot,
   beforeWrite?: (snapshot: ConfigFileSnapshot) => Promise<void>,
 ): Promise<void> {
-  await transformConfigFile({
-    baseHash: resolveConfigSnapshotHash(snapshot) ?? undefined,
-    // Preflight can commit before the later Doctor health write. Preserve moved
-    // references here, under the same snapshot/hash and read-time environment.
-    transform: async (_current, { snapshot: currentSnapshot }) => {
-      await beforeWrite?.(currentSnapshot);
-      const { repairLegacyCronOwnersBeforeConfigWrite } = await import("../cron/legacy-owner.js");
-      const changes = await repairLegacyCronOwnersBeforeConfigWrite({
-        snapshot: currentSnapshot,
-        nextConfig: plan.writeConfig,
-      });
-      if (changes.length > 0) {
-        const { note } = await import("../../../../packages/terminal-core/src/note.js");
-        note(changes.join("\n"), "Doctor changes");
-      }
-      return {
-        nextConfig: plan.writeConfig,
-      };
-    },
-    afterWrite: { mode: "none", reason: "automatic migration" },
-    writeOptions: {
-      expectedConfigPath: snapshot.path,
-      auditOrigin: "doctor",
-      // Writes no longer read the migration ledger. Carry the admitted pending
-      // facts so a deferred plugin's legacy settings stay preserved, not rejected.
-      deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
-      skipOutputLogs: true,
-      skipRuntimeSnapshotRefresh: true,
-      // Doctor retired legacy markers; persist their canonical owners in this write.
-      // Planning above validates the same writer topology preparation.
-      persistCanonicalAgentRoster: true,
-    },
-  });
+  if (!beforeWrite && isDeepStrictEqual(plan.config, snapshot.sourceConfig)) {
+    return;
+  }
+  const io = createConfigIO({ env: plan.env, configPath: snapshot.path });
+  await withConfigWriteLock(snapshot.path, () =>
+    transformConfigFile({
+      io: { ...io, env: plan.env },
+      baseHash: resolveConfigSnapshotHash(snapshot) ?? undefined,
+      // Preflight can commit before the later Doctor health write. Preserve moved
+      // references here, under the same snapshot/hash and read-time environment.
+      transform: async (_current, { snapshot: currentSnapshot }) => {
+        await beforeWrite?.(currentSnapshot);
+        const { repairLegacyCronOwnersBeforeConfigWrite } = await import("../cron/legacy-owner.js");
+        const changes = await repairLegacyCronOwnersBeforeConfigWrite({
+          snapshot: currentSnapshot,
+          nextConfig: plan.writeConfig,
+          env: plan.env,
+        });
+        if (changes.length > 0) {
+          const { note } = await import("../../../../packages/terminal-core/src/note.js");
+          note(changes.join("\n"), "Doctor changes");
+        }
+        return {
+          nextConfig: plan.writeConfig,
+        };
+      },
+      afterWrite: { mode: "none", reason: "automatic migration" },
+      writeOptions: {
+        expectedConfigPath: snapshot.path,
+        auditOrigin: "doctor",
+        // Writes no longer read the migration ledger. Carry the admitted pending
+        // facts so a deferred plugin's legacy settings stay preserved, not rejected.
+        deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
+        skipOutputLogs: true,
+        skipRuntimeSnapshotRefresh: true,
+        // Doctor retired legacy markers; persist their canonical owners in this write.
+        // Planning above validates the same writer topology preparation.
+        persistCanonicalAgentRoster: true,
+      },
+    }),
+  );
 }

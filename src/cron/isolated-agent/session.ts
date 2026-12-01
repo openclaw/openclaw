@@ -138,6 +138,7 @@ export function loadCronSessionEntryLatest(
 
 type CronSessionParams = {
   cfg: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
   sessionKey: string;
   sourceSessionKey?: string;
   skillLibrarySelections?: SessionEntry["skillLibrarySelections"];
@@ -161,10 +162,12 @@ type CronSessionParams = {
 export async function prepareCronSession(params: CronSessionParams) {
   const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
     agentId: params.agentId,
+    env: params.env,
   });
   const sourceSessionKey = params.sourceSessionKey?.trim();
   const prepared = await readSessionEntriesFromStoreInWorker({
     agentId: params.agentId,
+    env: params.env,
     storePath,
     sessionKeys: [params.sessionKey, ...(sourceSessionKey ? [sourceSessionKey] : [])].filter(
       (sessionKey) => !isInternalSessionEffectsKey(sessionKey),
@@ -192,6 +195,7 @@ export function resolveCronSession(
     params.storePath ??
     resolveSessionStorePathCore(sessionCfg?.store, {
       agentId: params.agentId,
+      env: params.env,
     });
   const store = params.store;
   const sourceSessionKey = params.sourceSessionKey?.trim();

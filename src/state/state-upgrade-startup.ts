@@ -6,7 +6,11 @@ import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { ExitError } from "../runtime.js";
 import { replayInterruptedStateUpgrade } from "./state-upgrade-replay.js";
-import { explainMachineFailure, upgradeStateDirectory } from "./state-upgrade.js";
+import {
+  explainMachineFailure,
+  upgradeStateDirectory,
+  type StateUpgradeResult,
+} from "./state-upgrade.js";
 
 const log = createSubsystemLogger("state/upgrade");
 
@@ -18,7 +22,7 @@ const log = createSubsystemLogger("state/upgrade");
 export async function upgradeStateOnGatewayStart(
   env: NodeJS.ProcessEnv,
   admits: (start: { configExists: boolean; mode: string | undefined }) => boolean,
-): Promise<void> {
+): Promise<StateUpgradeResult | undefined> {
   try {
     await replayInterruptedStateUpgrade(env, resolveStateDir(env), log);
   } catch (error) {
@@ -55,6 +59,7 @@ export async function upgradeStateOnGatewayStart(
       console.error(result.reason);
       throw new ExitError(78, result.reason);
     }
+    return result;
   } finally {
     await lock?.release();
   }

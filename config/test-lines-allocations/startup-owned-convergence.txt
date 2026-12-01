@@ -1,0 +1,5 @@
+# Startup convergence: real admitted config and trial restore; warning-once/no-op boot;
+# nonfatal failure/retry; Linux single-file mounts; creator ownership and paused defaults;
+# transactional cron failure and cross-store inference-enrollment compensation; explicit env.
+# These exercise distinct persistence, custody, and startup boundaries rather than helper calls.
+149

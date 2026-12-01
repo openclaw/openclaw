@@ -6,6 +6,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { prepareCronInferenceDiagnosticSession } from "../inference-diagnostics.js";
 import { prepareCronSession } from "./session.js";
 
 let state: OpenClawTestState;
@@ -55,6 +56,7 @@ it.each(["admission", "cron discovery"] as const)(
         const prepared = await prepareCronSession({
           cfg: { session: { store: storePath, reset: { mode: "none" } } },
           agentId: "main",
+          env: state.env,
           sessionKey,
           nowMs: 2,
         });
@@ -64,6 +66,38 @@ it.each(["admission", "cron discovery"] as const)(
       }
     } finally {
       windowsEnv.mockRestore();
+    }
+  },
+);
+
+it.each(["session preparation", "inference diagnostic"] as const)(
+  "uses the supplied state root for %s instead of the process environment",
+  async (mode) => {
+    const other = await createOpenClawTestState({ applyEnv: false });
+    try {
+      const sessionKey = "agent:main:main";
+      const entry = { sessionId: "other-root-session", updatedAt: 1, sessionStartedAt: 1 };
+      replaceSessionEntrySync({ env: other.env, agentId: "main", sessionKey }, entry);
+      const cfg = { session: { reset: { mode: "none" as const } } };
+      const prepared =
+        mode === "session preparation"
+          ? await prepareCronSession({
+              cfg,
+              env: other.env,
+              agentId: "main",
+              sessionKey,
+              nowMs: 2,
+            })
+          : await prepareCronInferenceDiagnosticSession({
+              cfg,
+              env: other.env,
+              agentId: "main",
+              job: { id: "other-root", sessionTarget: "main" },
+            });
+      expect(prepared.initialSessionEntry).toMatchObject(entry);
+      expect(prepared.isNewSession).toBe(false);
+    } finally {
+      await other.cleanup();
     }
   },
 );

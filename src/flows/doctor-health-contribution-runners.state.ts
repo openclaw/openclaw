@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
+import { planDoctorStartupMigrations } from "../commands/doctor-startup-migrations.js";
 import { isLegacyParentWritableUpdateDoctorPass } from "../commands/doctor/shared/update-phase.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../config/resolution-facts.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
@@ -189,17 +190,47 @@ export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise
       prompter: ctx.prompter,
     }),
   );
-  const { maybeRepairCronInferenceBindings } =
-    await import("../commands/doctor/cron/inference-binding-migration.js");
-  const inference = await measureGatewayBootstrapStep("doctor.legacy-cron.inference", () =>
-    maybeRepairCronInferenceBindings({
+  let inferenceMigrationFailed = false;
+  if (ctx.prompter.shouldRepair) {
+    // The earlier legacy-store owner remains responsible for imports, quarantine,
+    // prompts, and their advisories. Its canonical rewrites make the shared list's
+    // payload owner a no-op here; do not run either physical repair twice.
+    const migrations = await planDoctorStartupMigrations({
       cfg: ctx.cfg,
-      env: ctx.env,
-      shouldRepair: ctx.prompter.shouldRepair,
-    }),
-  );
-  noteDoctorRepairResult(inference);
-  recordDoctorHealthWarnings(ctx, [], inference.warnings);
+      env: ctx.env ?? process.env,
+    });
+    for (const migration of migrations) {
+      if (migration.pending === "none") {
+        continue;
+      }
+      const result = await measureGatewayBootstrapStep(
+        `doctor.legacy-cron.${migration.id}`,
+        migration.apply,
+      );
+      noteDoctorRepairResult(result);
+      recordDoctorHealthWarnings(ctx, [], result.warnings);
+      if (migration.id === "cron-inference-bindings" && result.warnings.length > 0) {
+        inferenceMigrationFailed = true;
+      }
+    }
+  }
+  if (!inferenceMigrationFailed) {
+    const { maybeRepairCronInferenceBindings } =
+      await import("../commands/doctor/cron/inference-binding-migration.js");
+    // Doctor also verifies already-bound account lifetimes and old upgrade-path
+    // recovery receipts. That health/repair contract is deliberately not boot work.
+    // The existing owner has no bound-only selector; a successful migration above
+    // is idempotent here. Never retry an unclean migration in the same Doctor pass.
+    const inference = await measureGatewayBootstrapStep("doctor.legacy-cron.inference", () =>
+      maybeRepairCronInferenceBindings({
+        cfg: ctx.cfg,
+        env: ctx.env,
+        shouldRepair: ctx.prompter.shouldRepair,
+      }),
+    );
+    noteDoctorRepairResult(inference);
+    recordDoctorHealthWarnings(ctx, [], inference.warnings);
+  }
   const { noteScheduledContextReport } =
     await import("../commands/doctor/cron/execution-context-check.js");
   await measureGatewayBootstrapStep("doctor.legacy-cron.execution-context", () =>

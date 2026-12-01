@@ -29,6 +29,7 @@ import type { CronStoredJob } from "./types.js";
 export async function prepareCronInferenceDiagnosticSession(params: {
   cfg: OpenClawConfig;
   agentId: string;
+  env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   job: Pick<CronStoredJob, "id" | "sessionTarget" | "sessionKey">;
 }) {
@@ -45,8 +46,9 @@ export async function prepareCronInferenceDiagnosticSession(params: {
     // Session-event admission pins the existing incarnation even after configured expiry.
     const read = await readSessionEntriesFromStoreInWorker({
       agentId,
+      env: params.env,
       sessionKeys: [sessionKey],
-      storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+      storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId, env: params.env }),
     });
     signal?.throwIfAborted();
     const entry = read.entries[0]?.entry;
@@ -58,6 +60,7 @@ export async function prepareCronInferenceDiagnosticSession(params: {
   return prepareCronSession({
     cfg,
     agentId,
+    env: params.env,
     sessionKey,
     sourceSessionKey:
       job.sessionTarget === "current" && job.sessionKey
@@ -74,6 +77,7 @@ export async function inspectCronInferenceAccount(params: {
   cfg: OpenClawConfig;
   agentId: string;
   agentDir: string;
+  env?: NodeJS.ProcessEnv;
   job: Pick<CronStoredJob, "id" | "name" | "payload">;
   provider: string;
   model: string;
@@ -95,7 +99,7 @@ export async function inspectCronInferenceAccount(params: {
   params.signal?.throwIfAborted();
   // Compatibility is checked on the read-only snapshot, never persisted as a repair.
   const store = session.sessionEntry.authProfileOverride
-    ? await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir)
+    ? await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, { env: params.env })
     : undefined;
   params.signal?.throwIfAborted();
   const sessionProfileId =
@@ -149,7 +153,8 @@ export async function inspectCronInferenceAccount(params: {
   }
   params.signal?.throwIfAborted();
   const authStore =
-    store ?? (await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir));
+    store ??
+    (await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, { env: params.env }));
   params.signal?.throwIfAborted();
   const selected = selectCliExecutionAuthProfile({
     cliExecutionProvider: execution.executionProvider,
