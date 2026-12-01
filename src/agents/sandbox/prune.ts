@@ -5,7 +5,6 @@
  */
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { detectBinary } from "../../infra/detect-binary.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -13,6 +12,7 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { hasActiveContainerUsage } from "./container-usage.js";
 import { dockerSandboxBackendManager, podmanSandboxBackendManager } from "./docker-backend.js";
@@ -126,7 +126,7 @@ async function pruneSandboxContainers(
 ) {
   const assertCurrent = guard.beforeLegacyApply;
   let idleStops = 0;
-  let dockerAvailable: boolean | undefined;
+  let dockerMissing = false;
   await pruneSandboxRegistryEntries({
     config,
     assertCurrent,
@@ -179,7 +179,7 @@ async function pruneSandboxContainers(
         }),
       );
     },
-    remove: async (entry, prune, assertPruneCurrent) => {
+    remove: (entry, prune, assertPruneCurrent) => {
       const assertRemovalCurrent = () => {
         assertCurrent?.();
         assertPruneCurrent();
@@ -188,22 +188,6 @@ async function pruneSandboxContainers(
         return import("./dependency-template.js").then(({ retireSandboxDependencyBuilder }) =>
           retireSandboxDependencyBuilder(entry, assertRemovalCurrent, true, undefined, guard),
         );
-      }
-      if (
-        (entry.backendId ?? "docker") === "docker" &&
-        getSandboxBackendManager("docker") === dockerSandboxBackendManager
-      ) {
-        dockerAvailable ??= await detectBinary("docker");
-        if (!dockerAvailable) {
-          if (!cursor.dockerCleanupDeferred) {
-            defaultRuntime.error?.(
-              'Sandbox maintenance deferred: Docker is not in PATH. Expired Docker containers remain registered; cleanup resumes when the "docker" command is available.',
-            );
-            cursor.dockerCleanupDeferred = true;
-          }
-          return;
-        }
-        cursor.dockerCleanupDeferred = false;
       }
       return removeSandboxRegistryRuntime(
         entry,
@@ -231,9 +215,23 @@ async function pruneSandboxContainers(
           guard: { ...guard, beforeLegacyApply: assertRemovalCurrent },
           preservePersistentExecs: true,
         },
-      );
+      ).catch((error: unknown) => {
+        if (
+          !(error instanceof SandboxContainerEngineNotFoundError) ||
+          error.engineId !== "docker"
+        ) {
+          throw error;
+        }
+        dockerMissing = true;
+      });
     },
   });
+  if (dockerMissing && !cursor.dockerCleanupDeferred) {
+    defaultRuntime.error?.(
+      'Sandbox maintenance deferred: Docker is not in PATH. Expired Docker containers remain registered; cleanup resumes when the "docker" command is available.',
+    );
+  }
+  cursor.dockerCleanupDeferred = dockerMissing;
 }
 
 /** Prunes browser bridge containers and closes matching in-process bridge servers. */

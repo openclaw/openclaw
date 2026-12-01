@@ -134,8 +134,9 @@ writable layer persist. The next turn starts the same container without rerunnin
 one-time setup. Prepared dependency templates remain available for warm reuse.
 The existing `sandbox.prune` policy separately removes old containers; disabling
 removal does not disable idle stopping. If the Gateway cannot find `docker` in
-its PATH, it reports the deferral once and keeps expired Docker tool containers
-registered. Restore the Docker CLI on the Gateway host; the next housekeeping
+its PATH, housekeeping still marks expired Docker tool containers for removal,
+so new work cannot reuse them. It reports the missing CLI once instead of on
+every sweep. Restore the Docker CLI on the Gateway host; the next housekeeping
 sweep resumes removal. Turning sandbox mode off does not discard cleanup records.
 
 Container creation-policy changes are checked on the next use of each sandbox,
