@@ -8124,22 +8124,32 @@ class ChatController internal constructor(
     val seen = mutableSetOf<String>()
     // Hidden rows before the first visible message still require current exhaustion evidence.
     val floor = if (throughBeginning) 0L else target?.rawSeq ?: 0L
-    var remaining = if (positioned) boundary.rawSeq - floor else firstOverlap.toLong()
+    var visibleRemaining = firstOverlap.toLong()
+    var remaining = if (positioned) boundary.rawSeq - floor else visibleRemaining
     val pages = mutableListOf<List<ChatMessage>>()
     var page = tail
     while (throughBeginning || remaining > 0) {
       val cursor = page.olderCursor ?: break
       // Hidden rows and placeholders can advance a cursor without exposing its physical offset.
       if (!seen.add(cursor)) throw InvalidHistoryCursor()
-      val count = remaining.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
+      // Imported rows advance the merged cursor, not the local sequence. Size their pages by the
+      // missing visible prefix, or use a normal page if new imports have exhausted that estimate.
+      val pageSize =
+        if (positioned && page.messages.firstOrNull()?.displayPosition == null) {
+          maxOf(remaining, visibleRemaining.takeIf { it > 0 } ?: CHAT_HISTORY_DEFAULT_ENTRIES.toLong())
+        } else {
+          remaining
+        }
+      val count = pageSize.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
       page = readPage(cursor, count, null)
       if (page.sessionId != tail.sessionId || page.isDelta || page.olderCursor in seen) throw InvalidHistoryCursor()
+      visibleRemaining -= page.messages.size
       val next = page.oldestPagingRow()?.displayPosition
       if (positioned && next != null) {
         if (next.source != target.source) throw InvalidHistoryCursor()
         remaining = next.rawSeq - floor
       } else if (!positioned) {
-        remaining -= page.messages.size
+        remaining = visibleRemaining
       }
       pages.add(page.messages)
       if (!throughBeginning && reachesBoundary(page)) break

@@ -283,9 +283,20 @@ class ChatControllerHistoryCursorTest {
 
   @Test
   fun refreshStopsWhenAMixedOlderPageContainsTheLoadedBoundary() =
+    checkMixedPageRefresh(listOf(201, 203, 204), appended = 3, firstLoaded = 200)
+
+  @Test
+  fun refreshBatchesImportedRowsBetweenAdjacentLocalPositions() =
+    checkMixedPageRefresh(listOf(201, 302), appended = 101, firstLoaded = 201)
+
+  private fun checkMixedPageRefresh(
+    localNotes: List<Int>,
+    appended: Int,
+    firstLoaded: Int,
+  ) =
     runTest {
       val ids = (1..600).map { "note-$it" }.toMutableList()
-      val positions = mapOf("note-201" to 1, "note-203" to 2, "note-204" to 3)
+      val positions = localNotes.mapIndexed { index, note -> "note-$note" to index + 1 }.toMap()
       var olderReads = 0
       val controller =
         openChatAndLoadOlder { cursor, limit ->
@@ -298,11 +309,11 @@ class ChatControllerHistoryCursorTest {
         }
       assertEquals(ids.drop(200), controller.messages.value.map { it.entryId })
       olderReads = 0
-      ids.addAll(listOf("note-601", "note-602", "note-603"))
+      ids.addAll((601..(600 + appended)).map { "note-$it" })
       controller.refresh()
       runCurrent()
-      assertEquals("Refresh must stop on the page containing note-201", 2, olderReads)
-      assertEquals(ids.drop(199), controller.messages.value.map { it.entryId })
+      assertEquals(2, olderReads)
+      assertEquals(ids.drop(firstLoaded - 1), controller.messages.value.map { it.entryId })
       assertTrue(controller.historyPaging.value.hasOlder)
     }
 
