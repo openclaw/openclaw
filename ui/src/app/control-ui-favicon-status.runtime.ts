@@ -112,7 +112,6 @@ export function connectControlUiFavicon(
           nextActive.set(row.key, row.sessionId);
         } else if (
           row.status === "done" &&
-          row.unread === true &&
           activeRosterSessions.has(row.key) &&
           activeRosterSessions.get(row.key) === row.sessionId &&
           document.visibilityState === "hidden"
