@@ -144,7 +144,7 @@ describe("dispatchReplyFromConfig", () => {
       activeOperation,
       sessionId,
       sessionKey,
-      createCtx: (overrides: Partial<MsgContext> = {}) =>
+      createCtx: (overrides: Partial<MsgContext>) =>
         buildTestCtx({
           Provider: "slack",
           Surface: "slack",
@@ -899,7 +899,7 @@ describe("dispatchReplyFromConfig", () => {
           identities: [sessionKey, sessionId],
           kind: "reset",
           policy: "preempt",
-          preempt: { activeRun: "abort", waitingInputs: "cancel" },
+          preempt: { cause: "reset", activeRun: "abort", waitingInputs: "cancel" },
           run: async () => {
             mutationRan = true;
           },

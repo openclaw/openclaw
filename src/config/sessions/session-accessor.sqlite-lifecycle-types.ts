@@ -268,6 +268,7 @@ export type SqliteSessionReclamationPlan =
       kind: "archive-publish-prepare";
       archiveDirectory: string;
       requested: readonly Pick<TranscriptArchivePublishPlan, "sessionId" | "generation">[];
+      recoverySessionKeys?: readonly string[];
     })
   | (SessionReclamationPlanBase & {
       kind: "archive-publish-record";

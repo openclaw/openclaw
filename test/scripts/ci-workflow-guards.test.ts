@@ -1110,10 +1110,19 @@ AFTER_CD
   it("publishes changed timing refits only after planner admission and retains failed reports", () => {
     const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
       .steps as WorkflowStep[];
+    const collect = requiredWorkflowStep(steps, "Collect measured test timings");
+    const checkout = requiredWorkflowStep(steps, "Checkout replay source");
+    const setup = requiredWorkflowStep(steps, "Setup replay Node environment");
     const refit = requiredWorkflowStep(steps, "Refit measured test timings");
     const admission = requiredWorkflowStep(steps, "Validate refit planner admission");
     const report = requiredWorkflowStep(steps, "Upload full timing refit report");
     const publish = requiredWorkflowStep(steps, "Update standing refit pull request");
+    expect(steps.indexOf(collect)).toBeLessThan(steps.indexOf(checkout));
+    expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(setup));
+    expect(steps.indexOf(setup)).toBeLessThan(steps.indexOf(refit));
+    expect(checkout.with?.ref).toBe("main");
+    expect(collect.run).toContain('--capture "$RUNNER_TEMP/ci-test-timings-capture.json"');
+    expect(refit.run).toContain('--replay "$RUNNER_TEMP/ci-test-timings-capture.json"');
     expect(steps.indexOf(refit)).toBeLessThan(steps.indexOf(admission));
     expect(steps.indexOf(admission)).toBeLessThan(steps.indexOf(report));
     expect(steps.indexOf(report)).toBeLessThan(steps.indexOf(publish));
@@ -1145,6 +1154,7 @@ AFTER_CD
       const context = {
         cancelled: () => false,
         steps: {
+          [collect.id!]: { outcome: "success" },
           [refit.id!]: { outputs: { changed }, outcome: "success" },
           [admission.id!]: { outcome },
         },
@@ -1163,7 +1173,7 @@ AFTER_CD
       expect(
         runInNewContext(report.if!.replace(/^\$\{\{|\}\}$/gu, ""), {
           cancelled: () => cancelled,
-          steps: { [refit.id!]: { outcome } },
+          steps: { [collect.id!]: { outcome } },
         }),
       ).toBe(shouldReport);
     }
@@ -4018,6 +4028,37 @@ server.listen(0, "127.0.0.1", () => {
     expect(existsSync(path.join(store, "stale-package"))).toBe(false);
     for (const directory of modules) {
       expect(existsSync(path.join(root, directory))).toBe(false);
+    }
+  });
+
+  it("retains and publishes source workers from hosted cache warming", () => {
+    const steps = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.warm
+      .steps as WorkflowStep[];
+    const setup = requiredWorkflowStep(steps, "Setup Node environment");
+    const warm = requiredWorkflowStep(steps, "Warm transform and compile caches");
+    const save = requiredWorkflowStep(steps, "Save hosted compiled Vitest workers");
+    expect(setup.with?.["vitest-worker-cache"]).toBe("true");
+    expect(warm.env?.OPENCLAW_VITEST_WORKER_CACHE).toBe("1");
+    expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(warm));
+    expect(save.uses).toBe(CACHE_SAVE_V5);
+    expect(save.with).toEqual(requiredWorkflowStep(steps, "Save compiled Vitest workers").with);
+    for (const [platform, mode, outcome, expected] of [
+      ["linux-hosted", "read-write", "success", true],
+      ["linux", "read-write", "success", false],
+      ["linux-hosted", "read-only", "success", false],
+      ["linux-hosted", "read-write", "failure", false],
+    ] as const) {
+      expect(
+        evaluateWorkflowExpression(expectDefined(save.if, "hosted worker publication"), {
+          matrix: { platform },
+          steps: {
+            "setup-node-env": {
+              outputs: { "cache-mode": mode, "vitest-worker-cache-key": "source-worker-key" },
+            },
+            "warm-caches": { outputs: {}, outcome },
+          },
+        }),
+      ).toBe(expected);
     }
   });
 

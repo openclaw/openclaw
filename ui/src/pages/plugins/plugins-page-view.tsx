@@ -428,7 +428,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
         {page().surface === "discovery" ? (
           <div {...pluginsHubPanel("plugins")}>
             <Show when={page().state.catalogDetail && page().loading && !hasInventory()}>
-              <div class="muted" role="status">
+              <div class={page().state.catalogDetail?.result ? "muted" : "sr-only"} role="status">
                 {t("pluginsPage.loading")}
               </div>
             </Show>

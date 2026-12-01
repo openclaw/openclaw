@@ -666,6 +666,13 @@ export async function prepareGatewayRunBootstrap(params: GatewayRunGuardParams):
   return preparedGatewayRunBootstrap !== undefined;
 }
 
+/** Startup's validated post-migration read is the guard's new authored revision. */
+export function publishGatewayRunConfigMigration(snapshot: ConfigFileSnapshot): void {
+  if (preparedGatewayRunBootstrap) {
+    preparedGatewayRunBootstrap.snapshot = snapshot;
+  }
+}
+
 export async function recheckGatewayRunBootstrap(
   params: GatewayRunGuardParams & {
     snapshot?: ConfigFileSnapshot;

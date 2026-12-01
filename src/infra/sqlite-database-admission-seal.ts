@@ -97,6 +97,18 @@ function decodeSealValue(_key: string, value: unknown): unknown {
   return value;
 }
 
+// A checkpoint can include DDL from another process, outside our in-memory revisions.
+// Offset 40 is the schema cookie in SQLite's main file header. Use our retained fd:
+// closing an extra descriptor can release this process's SQLite locks.
+function matchesCheckpointedCatalog(descriptor: number, schema: unknown): boolean {
+  const cookie = Buffer.alloc(4);
+  return (
+    isRecord(schema) &&
+    fs.readSync(descriptor, cookie, 0, cookie.length, 40) === cookie.length &&
+    cookie.readInt32BE() === schema.schemaVersion
+  );
+}
+
 export class SqliteDatabaseCleanCloseSeals {
   private readonly loaded = new WeakMap<
     Admission | SqliteDatabaseDescriptorCustody,
@@ -239,7 +251,10 @@ export class SqliteDatabaseCleanCloseSeals {
       if (!(schema.tableSql instanceof Map)) {
         return;
       }
-      if (hasPendingAgentStartupColumns(schema.tableSql)) {
+      if (
+        !matchesCheckpointedCatalog(record.descriptor, schema) ||
+        hasPendingAgentStartupColumns(schema.tableSql)
+      ) {
         record.cleanCloseRefusal = "schema-mismatch";
         return;
       }
@@ -304,7 +319,8 @@ export class SqliteDatabaseCleanCloseSeals {
     const facts = [...record.facts].filter(
       ([name, fact]) => isSealedKey(name) && valid(record, fact),
     );
-    if (!facts.some(([name]) => name === "sqlite-schema")) {
+    const catalog = facts.find(([name]) => name === "sqlite-schema")?.[1].value;
+    if (!catalog) {
       return () => false;
     }
     const serialized = JSON.stringify(
@@ -329,7 +345,10 @@ export class SqliteDatabaseCleanCloseSeals {
       }
       try {
         const file = fs.fstatSync(record.descriptor, { bigint: true });
-        if (identity(fs.statSync(record.location, { bigint: true })) !== record.identity) {
+        if (
+          identity(fs.statSync(record.location, { bigint: true })) !== record.identity ||
+          !matchesCheckpointedCatalog(record.descriptor, catalog)
+        ) {
           return false;
         }
         const written = writeSqliteCleanCloseSeal(record.location, schema.schemaIdentity, file, {
