@@ -19,11 +19,12 @@ import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import { SubagentAnnouncePreparationConflictError } from "../announce/subagent-announce-result.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
+import { settleRequesterBatchMemberDelivery } from "../completion/subagent-completion-mutation.kernel.js";
 import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.js";
 import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
-import { hasConsumedRequesterInput, markSubagentDelivered } from "./subagent-delivery-state.js";
+import { hasConsumedRequesterInput } from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
 import type {
   RequesterSettleWakeEvaluation,
@@ -135,15 +136,12 @@ export async function retireSubagentObligationsInContext(
         return { value: undefined };
       }
       const next = { ...current };
-      // A result already committed to the requester transcript was delivered; a retirement
-      // that races its bookkeeping (a Stop during the resumed turn) must not leave it pending.
-      if (
-        current.delivery &&
-        hasConsumedRequesterInput(current) &&
-        current.delivery.status !== "delivered"
-      ) {
+      // A result already committed to the requester transcript reached requester history; a
+      // retirement that races its bookkeeping (a Stop during the resumed turn) settles it
+      // through the kernel's batch rule, so a result that was never owed keeps its status.
+      if (current.delivery && hasConsumedRequesterInput(current)) {
         next.delivery = { ...current.delivery };
-        markSubagentDelivered(next, Date.now());
+        settleRequesterBatchMemberDelivery(next, Date.now());
       }
       const keepsCohort =
         !requesterNotified &&
