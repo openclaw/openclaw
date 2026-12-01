@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import * as questionDispatch from "../../agents/harness/gateway-question-dispatch.js";
@@ -6,8 +7,13 @@ import * as gatewayTransport from "../../agents/tools/gateway.js";
 import { createSecretsTool } from "../../agents/tools/secrets-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
+import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
+import { acquireGatewayLock } from "../../infra/gateway-lock.js";
+import { gatewayOwnerPayload } from "../../infra/gateway-owner-payload.test-support.js";
+import * as gatewayStateOwner from "../../infra/gateway-state-owner.js";
 import * as secretRuntime from "../../secrets/runtime.js";
 import * as secretStore from "../../secrets/store/secret-store.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import * as testState from "../../test-utils/openclaw-test-state.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
@@ -26,6 +32,7 @@ let handlers: ReturnType<typeof createSecretsHandlers>;
 let reloadSecrets = vi.fn<Parameters<typeof createSecretsHandlers>[0]["reloadSecrets"]>();
 let storeWriteService: ReturnType<typeof createSecretStoreWriteService>;
 let log: { debug?: () => void };
+let stateOwnerId: (() => string | undefined) | undefined;
 
 async function invoke(
   method: string,
@@ -59,11 +66,13 @@ function withState(run: (state: testState.OpenClawTestState) => Promise<void>) {
     setRuntimeConfigSnapshot({});
     reloadSecrets = vi.fn(async () => ({ warningCount: 0 }));
     log = {};
+    stateOwnerId = undefined;
     storeWriteService = createSecretStoreWriteService({ reloadSecrets });
     handlers = createSecretsHandlers({
       reloadSecrets,
       resolveSecrets,
       storeWriteService,
+      getStateOwnerId: () => stateOwnerId?.(),
       log,
     });
     await run(state);
@@ -267,4 +276,180 @@ describe("secret store mutation lifecycle", () => {
       });
     },
   );
+
+  it("imports mixed entries atomically, preserves existing protected kind and allowedHosts, and rejects bad batches or stale owners", async () => {
+    await withState(async (state) => {
+      const stateOwner = gatewayStateOwner.acquireGatewayStateOwner({
+        databasePath: resolveOpenClawStateSqlitePath(state.env),
+        payload: gatewayOwnerPayload(state, readGatewayLockProcessNamespace),
+      });
+      stateOwnerId = () => stateOwner.ownerId;
+      await using _ = {
+        [Symbol.asyncDispose]: () => state.restoreEnv().finally(stateOwner.release),
+      };
+
+      // Seed a custom-named protected secret whose name does not match sensitive-name heuristics.
+      await secretStore.writeSecretStoreEntry({
+        scope,
+        name: "CUSTOM_HANDLE",
+        value: "initial-protected-value",
+        kind: "secret",
+        allowedHosts: ["api.example.com", "uploads.example.com"],
+        updatedBy: "test",
+      });
+
+      const captureSpy = vi.spyOn(gatewayStateOwner, "captureGatewayStateOwner");
+      const listResponse = await invoke("secrets.store.list", {});
+      expect(listResponse?.[0]).toBe(true);
+      const listPayload = listResponse?.[1] as {
+        entries: Array<{ name: string; kind: string; allowedHosts?: string[] }>;
+        ownerId?: string;
+      };
+      expect(listPayload.ownerId).toBe(stateOwner.ownerId);
+      expect(listPayload.ownerId).toBeTruthy();
+      expect(captureSpy).not.toHaveBeenCalled();
+      captureSpy.mockRestore();
+      const ownerId = listPayload.ownerId!;
+
+      // Re-importing CUSTOM_HANDLE with kind: "env" and inheritExistingKind: true keeps kind: "secret" and allowedHosts.
+      expect(
+        await invoke("secrets.store.import", {
+          expectedOwnerId: ownerId,
+          inheritExistingKind: true,
+          entries: [
+            { name: "CUSTOM_HANDLE", value: "rotated-protected-value", kind: "env" },
+            { name: "NEW_API_KEY", value: "fresh-secret-value", kind: "secret" },
+            { name: "PUBLIC_REGION", value: "eu-central-1", kind: "env" },
+          ],
+        }),
+      ).toMatchObject([true, { ok: true, reloaded: false }]);
+
+      const afterImport = await secretStore.listSecretStoreEntries({ scope });
+      expect(afterImport.find((entry) => entry.name === "CUSTOM_HANDLE")).toMatchObject({
+        kind: "secret",
+        allowedHosts: ["api.example.com", "uploads.example.com"],
+      });
+      expect(afterImport.find((entry) => entry.name === "NEW_API_KEY")).toMatchObject({
+        kind: "secret",
+        allowedHosts: [],
+      });
+      expect(afterImport.find((entry) => entry.name === "PUBLIC_REGION")).toMatchObject({
+        kind: "env",
+        valuePreview: "eu-central-1",
+      });
+      expect(await readSecret("CUSTOM_HANDLE")).toEqual({
+        ok: true,
+        value: "rotated-protected-value",
+      });
+
+      // A rejected entry inside a batch writes 0 entries atomically.
+      expect(
+        await invoke("secrets.store.import", {
+          expectedOwnerId: ownerId,
+          inheritExistingKind: true,
+          entries: [
+            { name: "SHOULD_NOT_COMMIT", value: "must-roll-back", kind: "env" },
+            { name: "CUSTOM_HANDLE", value: "", kind: "env" },
+          ],
+        }),
+      ).toMatchObject([false, undefined, { code: "INVALID_REQUEST" }]);
+      expect((await readSecret("SHOULD_NOT_COMMIT")).ok).toBe(false);
+      expect(await readSecret("CUSTOM_HANDLE")).toEqual({
+        ok: true,
+        value: "rotated-protected-value",
+      });
+
+      // A mismatched expectedOwnerId is rejected with STATE_OWNER_CHANGED and writes 0 entries.
+      expect(
+        await invoke("secrets.store.import", {
+          expectedOwnerId: "stale-owner-id",
+          inheritExistingKind: true,
+          entries: [{ name: "STALE_OWNER_KEY", value: "never-written", kind: "env" }],
+        }),
+      ).toMatchObject([
+        false,
+        undefined,
+        {
+          code: "UNAVAILABLE",
+          details: { reason: "STATE_OWNER_CHANGED", mutationAccepted: false },
+        },
+      ]);
+      expect((await readSecret("STALE_OWNER_KEY")).ok).toBe(false);
+
+      // secrets.store.allowedHosts rejects a mismatched ownerId without changing hosts.
+      expect(
+        await invoke("secrets.store.allowedHosts", {
+          expectedOwnerId: "stale-owner-id",
+          name: "CUSTOM_HANDLE",
+          allowedHosts: ["other.example.com"],
+        }),
+      ).toMatchObject([
+        false,
+        undefined,
+        {
+          code: "UNAVAILABLE",
+          details: { reason: "STATE_OWNER_CHANGED", mutationAccepted: false },
+        },
+      ]);
+
+      // secrets.store.allowedHosts updates hosts on an existing protected secret without changing its value.
+      expect(
+        await invoke("secrets.store.allowedHosts", {
+          expectedOwnerId: ownerId,
+          name: "CUSTOM_HANDLE",
+          allowedHosts: ["hooks.example.com"],
+        }),
+      ).toMatchObject([true, { ok: true, reloaded: false }]);
+      expect(
+        (await secretStore.listSecretStoreEntries({ scope })).find(
+          (entry) => entry.name === "CUSTOM_HANDLE",
+        ),
+      ).toMatchObject({ kind: "secret", allowedHosts: ["hooks.example.com"] });
+      expect(await readSecret("CUSTOM_HANDLE")).toEqual({
+        ok: true,
+        value: "rotated-protected-value",
+      });
+    });
+  });
+
+  it("reads ownerId from the retained Gateway lock handle without request-time realpath probes and clears it on release", async () => {
+    await withState(async (state) => {
+      const lock = await acquireGatewayLock({
+        env: state.env,
+        allowInTests: true,
+        timeoutMs: 0,
+      });
+      expect(lock).not.toBeNull();
+      const retainedLock = lock!;
+      expect(retainedLock.ownerId).toBeTruthy();
+      stateOwnerId = () => retainedLock.ownerId;
+      let released = false;
+      try {
+        // Warm SQLite once before verifying repeated list requests perform zero owner realpath probes.
+        expect(await invoke("secrets.store.list", {})).toMatchObject([
+          true,
+          { entries: [], ownerId: retainedLock.ownerId },
+        ]);
+        const captureSpy = vi.spyOn(gatewayStateOwner, "captureGatewayStateOwner");
+        const realpathSpy = vi.spyOn(fs, "realpathSync");
+        const secondList = await invoke("secrets.store.list", {});
+        expect(secondList).toMatchObject([true, { entries: [], ownerId: retainedLock.ownerId }]);
+        expect(captureSpy).not.toHaveBeenCalled();
+        expect(realpathSpy).not.toHaveBeenCalled();
+        captureSpy.mockRestore();
+        realpathSpy.mockRestore();
+
+        await retainedLock.release();
+        released = true;
+        expect(retainedLock.ownerId).toBeUndefined();
+        const afterRelease = await invoke("secrets.store.list", {});
+        expect(afterRelease?.[0]).toBe(true);
+        expect((afterRelease?.[1] as { ownerId?: string } | undefined)?.ownerId).toBeUndefined();
+      } finally {
+        if (!released) {
+          await retainedLock.release();
+        }
+      }
+    });
+  });
 });

@@ -65,6 +65,7 @@ export const SecretsStoreListParamsSchema = closedObject({});
 
 export const SecretsStoreListResultSchema = closedObject({
   entries: Type.Array(SecretStoreEntrySchema),
+  ownerId: Type.Optional(withSince("2026.11", Type.String({ minLength: 1 }))),
 });
 
 /** Create or replace one team secret-store entry. */
@@ -117,6 +118,8 @@ export type SecretStoreEntry = Static<typeof SecretStoreEntrySchema>;
 export type SecretsStoreListResult = Static<typeof SecretsStoreListResultSchema>;
 export type SecretsStoreSetParams = Static<typeof SecretsStoreSetParamsSchema>;
 export type SecretsStoreDeleteParams = Static<typeof SecretsStoreDeleteParamsSchema>;
+export type SecretsStoreImportParams = Static<typeof SecretsStoreImportParamsSchema>;
+export type SecretsStoreAllowedHostsParams = Static<typeof SecretsStoreAllowedHostsParamsSchema>;
 export type SecretsStoreMutationResult = Static<typeof SecretsStoreMutationResultSchema>;
 
 /** Request payload for resolving the secrets needed by one command invocation. */

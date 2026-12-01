@@ -74,7 +74,13 @@ const saved = { ok: true, reloaded: false };
 
 async function openStore(
   page: Page,
-  responses: { list: unknown; set?: unknown; delete?: unknown },
+  responses: {
+    list: unknown;
+    set?: unknown;
+    delete?: unknown;
+    import?: unknown;
+    allowedHosts?: unknown;
+  },
   advertisedOnly: string[] = [],
 ) {
   const methodResponses = Object.fromEntries(
@@ -93,7 +99,7 @@ async function openDialog(page: Page, label: string, title = label) {
   return modal(page, title);
 }
 
-async function rowAction(page: Page, name: string, action: "edit" | "delete") {
+async function rowAction(page: Page, name: string, action: "edit" | "hosts" | "delete") {
   const row = page.getByRole("listitem", { name: new RegExp(name, "u") });
   await button(row, `Actions: ${name}`).click();
   await row.locator(`.oc-menu-item[data-value="${action}"]`).click();
@@ -223,29 +229,43 @@ suite.define(() => {
     },
   );
 
-  it("validates and saves protected, environment, and mixed bulk entries", async () => {
+  it("validates and saves protected, environment, host-only, and atomic bulk entries", async () => {
     await suite.withPage({ colorScheme: "dark" }, async ({ page }) => {
       const gateway = await openStore(page, {
-        list: { entries: [envEntry, secretEntry] },
-        set: { sequence: [{ ok: true, reloaded: true, warningCount: 2 }, saved, saved, saved] },
+        list: { entries: [envEntry, secretEntry], ownerId: "e2e-owner-1" },
+        set: { sequence: [{ ok: true, reloaded: true, warningCount: 2 }, saved] },
+        import: saved,
+        allowedHosts: saved,
       });
       expect(await tableBodyContrast(page)).toBeGreaterThanOrEqual(9.5);
 
-      async function reject(dialog: Locator, text = "Enter a value.") {
+      async function reject(dialog: Locator, text = "Enter a value.", saveLabel = "Save") {
         // Complete the modal's opening transition before submitting its form.
         await dialog.locator('dialog[data-phase="open"]').waitFor();
-        await button(dialog, "Save").click();
+        await button(dialog, saveLabel).click();
         await dialog.getByRole("alert").getByText(text).waitFor();
         expect(await gateway.getRequests("secrets.store.set")).toHaveLength(0);
+        expect(await gateway.getRequests("secrets.store.import")).toHaveLength(0);
         await button(dialog, "Cancel").click();
       }
       await rowAction(page, "SERVICE_API_KEY", "edit");
-      await reject(modal(page, "Edit secret"));
+      await reject(modal(page, "Replace secret value"));
+
+      await rowAction(page, "SERVICE_API_KEY", "hosts");
+      const hostsDialog = modal(page, "Edit allowed hosts");
+      await hostsDialog.locator('dialog[data-phase="open"]').waitFor();
+      await hostsDialog.locator('textarea[name="allowed-hosts"]').fill("hooks.example.com");
+      await button(hostsDialog, "Save").click();
+      await notice(page, "Updated allowed hosts for SERVICE_API_KEY.");
 
       const protectedBulk = await openDialog(page, "Bulk add");
       await bulkValue(protectedBulk).fill("EMPTY_API_KEY=\nEMPTY_ENV=");
       await protectedBulk.getByText("1 protected secret detected").waitFor();
-      await reject(protectedBulk, "EMPTY_API_KEY: Enter a value.");
+      await reject(
+        protectedBulk,
+        "EMPTY_API_KEY: Enter a value.",
+        "Save 1 protected and 1 agent-readable entries",
+      );
 
       const invalidName = await openDialog(page, "Add", "Add secret");
       await field(invalidName, "Name").fill("A".repeat(129));
@@ -254,16 +274,46 @@ suite.define(() => {
         "Use 1–128 characters: start with A–Z, then use A–Z, 0–9, or underscores.",
       );
 
+      const pemValue = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----";
       const secret = await openDialog(page, "Add", "Add secret");
       await field(secret, "Name").fill("SERVICE_API_KEY");
-      await field(secret, "Value").fill("super-secret-material");
+      const valueInput = field(secret, "Value");
+      await valueInput.fill(pemValue);
+      await secret.locator("[data-sensitive-mask]").waitFor({ state: "visible" });
+      expect(await secret.locator("[data-sensitive-mask-text]").textContent()).toBe(
+        `${"*".repeat(27)}\n***\n${"*".repeat(25)}`,
+      );
+      await secret.locator(".oc-sensitive-toggle").click();
+      await secret.locator("[data-sensitive-mask]").waitFor({ state: "hidden" });
+      expect(await valueInput.inputValue()).toBe(pemValue);
+      await secret.locator(".oc-sensitive-toggle").click();
+      await secret.locator("[data-sensitive-mask]").waitFor({ state: "visible" });
+      expect(await valueInput.inputValue()).toBe(pemValue);
+
+      await page.emulateMedia({ forcedColors: "active" });
+      expect(
+        await secret
+          .locator("[data-sensitive-mask]")
+          .evaluate((el) => getComputedStyle(el).display),
+      ).toBe("flex");
+      expect(await valueInput.evaluate((el) => getComputedStyle(el).color)).toBe(
+        "rgba(0, 0, 0, 0)",
+      );
+      await secret.locator(".oc-sensitive-toggle").click();
+      await secret.locator("[data-sensitive-mask]").waitFor({ state: "hidden" });
+      expect(await valueInput.evaluate((el) => getComputedStyle(el).color)).not.toBe(
+        "rgba(0, 0, 0, 0)",
+      );
+      await secret.locator(".oc-sensitive-toggle").click();
+      await secret.locator("[data-sensitive-mask]").waitFor({ state: "visible" });
+      await page.emulateMedia({ forcedColors: "none" });
       await secret.locator('textarea[name="allowed-hosts"]').fill("api.example.com");
       await field(secret, "Name").press("Enter");
       await notice(
         page,
         "Saved SERVICE_API_KEY as Protected secret. Add a SecretRef or enable destination-bound Gateway egress to use it. Runtime warnings: 2.",
       );
-      expect(await page.content()).not.toContain("super-secret-material");
+      expect(await page.content()).not.toContain("BEGIN PRIVATE KEY");
 
       const addEnv = await openDialog(page, "Add", "Add secret");
       await field(addEnv, "Name").fill("EMPTY_ENV");
@@ -279,7 +329,7 @@ suite.define(() => {
       await envBulk.getByText("0 protected secrets detected").waitFor();
       await bulkValue(envBulk).fill('BULK_PRIVATE_KEY="line one\nline two"\nEMPTY_BULK_ENV=');
       await envBulk.getByText("1 protected secret detected").waitFor();
-      await button(envBulk, "Save").click();
+      await button(envBulk, "Save 1 protected and 1 agent-readable entries").click();
       await notice(
         page,
         "Entries saved: 2 (1 protected, 1 agent-readable). Protected secrets need a SecretRef or enabled destination-bound Gateway egress; agent-readable environment values reach Gateway-hosted agent commands from the next reply.",
@@ -288,44 +338,121 @@ suite.define(() => {
       expect((await gateway.getRequests("secrets.store.set")).map(({ params }) => params)).toEqual([
         {
           name: "SERVICE_API_KEY",
-          value: "super-secret-material",
+          value: pemValue,
           kind: "secret",
           allowedHosts: ["api.example.com"],
         },
         { name: "EMPTY_ENV", value: "", kind: "env" },
-        { name: "BULK_PRIVATE_KEY", value: "line one\nline two", kind: "secret" },
-        { name: "EMPTY_BULK_ENV", value: "", kind: "env" },
+      ]);
+      expect(
+        (await gateway.getRequests("secrets.store.allowedHosts")).map(({ params }) => params),
+      ).toEqual([
+        {
+          expectedOwnerId: "e2e-owner-1",
+          name: "SERVICE_API_KEY",
+          allowedHosts: ["hooks.example.com"],
+        },
+      ]);
+      expect(
+        (await gateway.getRequests("secrets.store.import")).map(({ params }) => params),
+      ).toEqual([
+        {
+          expectedOwnerId: "e2e-owner-1",
+          inheritExistingKind: true,
+          entries: [
+            { name: "BULK_PRIVATE_KEY", value: "line one\nline two", kind: "secret" },
+            { name: "EMPTY_BULK_ENV", value: "", kind: "env" },
+          ],
+        },
       ]);
     });
   });
 
-  it("keeps partial counts conservative when a saved write returns an error", async () => {
+  it("reports atomic import errors without falling back to secrets.store.set", async () => {
     await suite.withPage({}, async ({ page }) => {
       const savedEntry = entry("AUDIT_URL", "https://service.example.test");
-      const gateway = await openStore(page, {
-        list: { sequence: [[], [savedEntry], [savedEntry]].map((entries) => ({ entries })) },
-        set: {
-          __mockError: {
-            code: "UNAVAILABLE",
-            message:
-              "Secret store entry was saved, but post-write runtime refresh failed. Resolve provider errors and retry secrets.reload.",
+      const gateway = await openStore(
+        page,
+        {
+          list: {
+            sequence: [[], [savedEntry], [savedEntry]].map((entries) => ({
+              entries,
+              ownerId: "e2e-owner-1",
+            })),
+          },
+          import: {
+            __mockError: {
+              code: "UNAVAILABLE",
+              message:
+                "Secret store entry was saved, but post-write runtime refresh failed. Resolve provider errors and retry secrets.reload.",
+            },
           },
         },
-      });
+        ["secrets.store.set"],
+      );
       const dialog = await openDialog(page, "Bulk add");
       await dialog.locator('dialog[data-phase="open"]').waitFor();
       await bulkValue(dialog).fill("AUDIT_URL=https://service.example.test");
-      await button(dialog, "Save").click();
+      await button(dialog, "Save 1 agent-readable entry").click();
       const failure = dialog.getByRole("alert");
       await failure.waitFor();
-      expect(await failure.textContent()).toContain("Confirmed saves before the error: 0 of 1.");
       expect(await failure.textContent()).toContain("entry was saved");
       expect(await page.getByRole("listitem", { name: "AUDIT_URL", exact: true }).count()).toBe(1);
       await button(dialog, "Cancel").click();
       await button(page, "Retry").click();
       await page.getByRole("listitem", { name: "AUDIT_URL", exact: true }).waitFor();
-      expect(await gateway.getRequests("secrets.store.set")).toHaveLength(1);
+      expect(await gateway.getRequests("secrets.store.import")).toHaveLength(1);
+      expect(await gateway.getRequests("secrets.store.set")).toHaveLength(0);
       expect(await gateway.getRequests("secrets.store.list")).toHaveLength(3);
+    });
+  });
+
+  it("disables Bulk add until secrets.store.list resolves with a nonempty ownerId and recovers via Retry", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: [
+          "secrets.store.list",
+          "secrets.store.set",
+          "secrets.store.import",
+          "secrets.store.allowedHosts",
+        ],
+        heldMethods: ["secrets.store.list"],
+        methodResponses: {
+          "secrets.store.list": { entries: [envEntry], ownerId: "e2e-owner-retry" },
+          "secrets.store.import": saved,
+        },
+      });
+      await openSecrets(page);
+      await gateway.waitForRequest("secrets.store.list");
+
+      const bulkBtn = button(page, "Bulk add");
+      await expect.poll(() => bulkBtn.isDisabled()).toBe(true);
+
+      await gateway.rejectDeferred("secrets.store.list", {
+        message: "Initial inventory unavailable",
+      });
+      await page.getByRole("alert").getByText("Initial inventory unavailable").waitFor();
+      expect(await bulkBtn.isDisabled()).toBe(true);
+      expect(await gateway.getRequests("secrets.store.import")).toHaveLength(0);
+
+      await button(page, "Retry").click();
+      await page.getByRole("listitem", { name: envEntry.name, exact: true }).waitFor();
+      await expect.poll(() => bulkBtn.isDisabled()).toBe(false);
+
+      const bulkDialog = await openDialog(page, "Bulk add");
+      await bulkDialog.locator('dialog[data-phase="open"]').waitFor();
+      await bulkValue(bulkDialog).fill("PUBLIC_REGION=eu-central-1");
+      await button(bulkDialog, "Save 1 agent-readable entry").click();
+      await notice(page, /Entries saved: 1 \(0 protected, 1 agent-readable\)/u);
+      expect(
+        (await gateway.getRequests("secrets.store.import")).map(({ params }) => params),
+      ).toEqual([
+        {
+          expectedOwnerId: "e2e-owner-retry",
+          inheritExistingKind: true,
+          entries: [{ name: "PUBLIC_REGION", value: "eu-central-1", kind: "env" }],
+        },
+      ]);
     });
   });
 

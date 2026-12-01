@@ -1,7 +1,11 @@
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
+import { NonEmptyString } from "./primitives.js";
 import {
+  SecretsResolveParamsSchema,
+  SecretsStoreAllowedHostsParamsSchema,
   SecretsStoreDeleteParamsSchema,
+  SecretsStoreImportParamsSchema,
   SecretsStoreListResultSchema,
   SecretsStoreMutationResultSchema,
   SecretsStoreSetParamsSchema,
@@ -76,11 +80,61 @@ describe("secret store protocol schemas", () => {
     ).toBe(false);
     expect(Value.Check(SecretsStoreDeleteParamsSchema, { name: "github-setup-token" })).toBe(false);
     expect(
+      Value.Check(SecretsStoreListResultSchema, {
+        entries: [
+          { ...metadata, kind: "secret", allowedHosts: ["api.example.com"] },
+          { ...metadata, name: "SERVICE_URL", kind: "env", value: "https://service.test" },
+        ],
+        ownerId: "owner-123",
+      }),
+    ).toBe(true);
+    expect(
+      Value.Check(SecretsStoreListResultSchema, {
+        entries: [],
+        ownerId: "",
+      }),
+    ).toBe(false);
+    expect(
+      Value.Check(SecretsStoreImportParamsSchema, {
+        expectedOwnerId: "owner-123",
+        inheritExistingKind: true,
+        entries: [{ name: "SERVICE_URL", value: "https://service.test", kind: "env" }],
+      }),
+    ).toBe(true);
+    expect(
+      Value.Check(SecretsStoreImportParamsSchema, {
+        inheritExistingKind: true,
+        entries: [{ name: "SERVICE_URL", value: "https://service.test", kind: "env" }],
+      }),
+    ).toBe(false);
+    expect(
+      Value.Check(SecretsStoreAllowedHostsParamsSchema, {
+        expectedOwnerId: "owner-123",
+        name: "SERVICE_API_KEY",
+        allowedHosts: ["api.example.com"],
+      }),
+    ).toBe(true);
+    expect(
+      Value.Check(SecretsStoreAllowedHostsParamsSchema, {
+        name: "SERVICE_API_KEY",
+        allowedHosts: ["api.example.com"],
+      }),
+    ).toBe(false);
+    expect(
       Value.Check(SecretsStoreMutationResultSchema, {
         ok: true,
         reloaded: true,
         warningCount: 1,
       }),
     ).toBe(true);
+  });
+
+  it("keeps ownerId protocol-vintage metadata field-local without mutating NonEmptyString", () => {
+    expect("x-openclaw-since" in NonEmptyString).toBe(false);
+    expect("x-openclaw-since" in SecretsResolveParamsSchema.properties.commandName).toBe(false);
+    expect("x-openclaw-since" in SecretsResolveParamsSchema.properties.targetIds.items).toBe(false);
+    expect(SecretsStoreListResultSchema.properties.ownerId).toMatchObject({
+      "x-openclaw-since": "2026.11",
+    });
   });
 });

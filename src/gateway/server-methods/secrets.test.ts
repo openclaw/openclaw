@@ -2,9 +2,11 @@
  * Tests for gateway secret resolution and redacted secret method responses.
  */
 
+import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import * as gatewayStateOwner from "../../infra/gateway-state-owner.js";
 
 const storeMocks = vi.hoisted(() => ({
   deleteEntry: vi.fn(),
@@ -261,6 +263,7 @@ describe("secrets handlers", () => {
       diagnostics: string[];
       inactiveRefPaths: string[];
     }>;
+    getStateOwnerId?: () => string | undefined;
     log?: { warn?: (message: string) => void };
   }) {
     const reloadSecrets = overrides?.reloadSecrets ?? (async () => ({ warningCount: 0 }));
@@ -275,6 +278,7 @@ describe("secrets handlers", () => {
       reloadSecrets,
       storeWriteService: createSecretStoreWriteService({ reloadSecrets, log: overrides?.log }),
       resolveSecrets,
+      getStateOwnerId: overrides?.getStateOwnerId,
       log: overrides?.log,
     });
   }
@@ -432,6 +436,41 @@ describe("secrets handlers", () => {
       ],
     });
     expect(JSON.stringify(respond.mock.calls[0]?.[1])).not.toContain("malicious-leak");
+  });
+
+  it("reads retained state ownerId on secrets.store.list without filesystem realpath probes", async () => {
+    let activeOwnerId: string | undefined = "owner-retained-1";
+    const captureSpy = vi.spyOn(gatewayStateOwner, "captureGatewayStateOwner");
+    const realpathSpy = vi.spyOn(fs, "realpathSync");
+    try {
+      const handlers = createHandlers({ getStateOwnerId: () => activeOwnerId });
+      const respond = vi.fn();
+      await invokeStoreMethod({
+        handlers,
+        method: "secrets.store.list",
+        requestParams: {},
+        respond,
+      });
+      expect(respond).toHaveBeenCalledWith(true, {
+        entries: [],
+        ownerId: "owner-retained-1",
+      });
+
+      activeOwnerId = undefined;
+      const respondRetired = vi.fn();
+      await invokeStoreMethod({
+        handlers,
+        method: "secrets.store.list",
+        requestParams: {},
+        respond: respondRetired,
+      });
+      expect(respondRetired).toHaveBeenCalledWith(true, { entries: [] });
+      expect(captureSpy).not.toHaveBeenCalled();
+      expect(realpathSpy).not.toHaveBeenCalled();
+    } finally {
+      captureSpy.mockRestore();
+      realpathSpy.mockRestore();
+    }
   });
 
   it("refreshes the runtime only after mutations of referenced store names", async () => {

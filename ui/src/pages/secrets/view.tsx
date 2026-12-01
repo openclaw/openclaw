@@ -1,5 +1,6 @@
 import { createMemo, For, Loading, Show } from "solid-js";
 import type { SecretStoreEntry } from "../../../../packages/gateway-protocol/src/index.js";
+import { SensitiveInput } from "../../components/sensitive-input.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -18,7 +19,10 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { formatRelativeTimestamp } from "../../lib/reactive/format.ts";
 import { getLocale, t } from "../../lib/reactive/i18n.ts";
-import type { SecretsStoreState } from "../../lib/secrets-store/index.ts";
+import type {
+  SecretsStoreBulkPreviewEntry,
+  SecretsStoreState,
+} from "../../lib/secrets-store/index.ts";
 import "../../styles/secrets-store.css";
 import type { JSX as SolidJSX } from "../../types/solid-elements.d.ts";
 import type { SecretsPageState } from "./state.ts";
@@ -30,36 +34,32 @@ type SecretsStoreViewProps = {
   busy: boolean;
   onSubmit: (bulk: boolean) => void;
   onRemove: (entry: SecretStoreEntry) => void;
+  bulkEntries?: readonly SecretsStoreBulkPreviewEntry[];
   bulkSecretCount: number;
   bulkEntryCount: number;
   bulkInvalidNames: readonly string[];
 };
 
 const DOCS_URL = "https://docs.openclaw.ai/gateway/secrets#shared-secret-store";
+const MASKED_PREVIEW_VALUE = "••••••••";
 
 function TextAreaField(props: {
   view: SecretsStoreViewProps;
-  field: "value" | "hosts" | "bulk";
+  field: "hosts" | "bulk";
+  autofocus?: boolean;
   onInputRef?: (element: HTMLTextAreaElement) => void;
 }) {
-  const name = () =>
-    props.field === "hosts" ? "allowed-hosts" : props.field === "bulk" ? "bulk-values" : "value";
+  const name = () => (props.field === "hosts" ? "allowed-hosts" : "bulk-values");
   const value = () =>
-    props.field === "hosts"
-      ? props.view.state.draft.allowedHosts
-      : props.field === "bulk"
-        ? props.view.state.bulkRaw
-        : props.view.state.draft.value;
+    props.field === "hosts" ? props.view.state.draft.allowedHosts : props.view.state.bulkRaw;
   const input = (next: string) => {
     if (props.field === "hosts") {
       props.view.state.act((state) => state.patchDraft({ allowedHosts: next }));
-    } else if (props.field === "bulk") {
+    } else {
       props.view.state.act((state) => {
         state.bulkRaw = next;
         state.formError = null;
       });
-    } else {
-      props.view.state.act((state) => state.patchDraft({ value: next }));
     }
   };
   return (
@@ -75,7 +75,7 @@ function TextAreaField(props: {
         name={name()}
         autocomplete="off"
         spellcheck="false"
-        autofocus={props.field === "bulk"}
+        autofocus={props.autofocus ?? props.field === "bulk"}
         placeholder={
           props.field === "hosts" ? t("secretsStore.allowedHostsPlaceholder") : undefined
         }
@@ -90,6 +90,24 @@ function TextAreaField(props: {
   );
 }
 
+function SecretValueField(props: { view: SecretsStoreViewProps }) {
+  return (
+    <div class="secrets-store-field">
+      <label for="secrets-store-value">{t("secretsStore.value")}</label>
+      <SensitiveInput
+        id="secrets-store-value"
+        name="value"
+        multiline
+        value={props.view.state.draft.value}
+        revealed={props.view.state.valueRevealed}
+        disabled={props.view.busy}
+        onInput={(next) => props.view.state.act((state) => state.patchDraft({ value: next }))}
+        onToggle={() => props.view.state.act((state) => state.toggleValueRevealed())}
+      />
+    </div>
+  );
+}
+
 function updatedLabel(entry: SecretStoreEntry): string {
   const relative = formatRelativeTimestamp(entry.updatedAtMs, { fallback: t("common.unknown") });
   return entry.updatedBy
@@ -98,13 +116,11 @@ function updatedLabel(entry: SecretStoreEntry): string {
 }
 
 function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry }) {
+  const canSet = () => props.view.state.canCall("secrets.store.set");
+  const canHosts = () => props.entry.kind === "secret" && props.view.state.canEditAllowedHosts;
+  const canDelete = () => props.view.state.canCall("secrets.store.delete");
   return (
-    <Show
-      when={
-        props.view.state.canCall("secrets.store.set") ||
-        props.view.state.canCall("secrets.store.delete")
-      }
-    >
+    <Show when={canSet() || canHosts() || canDelete()}>
       <Menu
         id={`secret-actions-${props.entry.name}`}
         lazy
@@ -116,18 +132,31 @@ function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry
         trigger={<Icon name="moreHorizontal" />}
         disabled={props.view.busy}
         items={[
-          ...(props.view.state.canCall("secrets.store.set")
-            ? [{ id: "edit", label: t("secretsStore.edit") }]
+          ...(canSet()
+            ? [
+                {
+                  id: "edit",
+                  label: t(
+                    props.entry.kind === "secret"
+                      ? "secretsStore.replaceValue"
+                      : "secretsStore.edit",
+                  ),
+                },
+              ]
             : []),
-          ...(props.view.state.canCall("secrets.store.delete")
+          ...(canHosts() ? [{ id: "hosts", label: t("secretsStore.editAllowedHosts") }] : []),
+          ...(canDelete()
             ? [{ id: "delete", label: t("common.delete"), variant: "danger" as const }]
             : []),
         ]}
         onSelect={(item) => {
-          if (item.id === "edit" && props.view.state.canCall("secrets.store.set")) {
+          if (item.id === "edit" && canSet()) {
             const entry = props.entry;
             props.view.state.act((state) => state.openEntry(entry));
-          } else if (item.id === "delete" && props.view.state.canCall("secrets.store.delete")) {
+          } else if (item.id === "hosts" && canHosts()) {
+            const entry = props.entry;
+            props.view.state.act((state) => state.openAllowedHosts(entry));
+          } else if (item.id === "delete" && canDelete()) {
             props.view.onRemove(props.entry);
           }
         }}
@@ -270,6 +299,28 @@ function SecretsTable(props: SecretsStoreViewProps) {
   );
 }
 
+function bulkSubmitLabel(protectedCount: number, readableCount: number): string {
+  if (protectedCount > 0 && readableCount > 0) {
+    return t("secretsStore.bulkSaveMixed", {
+      protected: String(protectedCount),
+      readable: String(readableCount),
+    });
+  }
+  if (protectedCount > 0) {
+    return t(
+      protectedCount === 1 ? "secretsStore.bulkSaveProtectedOne" : "secretsStore.bulkSaveProtected",
+      { count: String(protectedCount) },
+    );
+  }
+  if (readableCount > 0) {
+    return t(
+      readableCount === 1 ? "secretsStore.bulkSaveReadableOne" : "secretsStore.bulkSaveReadable",
+      { count: String(readableCount) },
+    );
+  }
+  return t("common.save");
+}
+
 function SecretDialog(props: {
   view: SecretsStoreViewProps;
   bulk?: boolean;
@@ -280,10 +331,24 @@ function SecretDialog(props: {
     t(
       props.bulk
         ? "secretsStore.bulk"
-        : props.view.state.dialogMode === "edit"
-          ? "secretsStore.editDialogTitle"
-          : "secretsStore.addDialogTitle",
+        : props.view.state.dialogMode === "hosts"
+          ? "secretsStore.editAllowedHosts"
+          : props.view.state.dialogMode === "edit"
+            ? props.view.state.editingEntryKind === "secret"
+              ? "secretsStore.replaceDialogTitle"
+              : "secretsStore.editDialogTitle"
+            : "secretsStore.addDialogTitle",
     );
+  const submitLabel = () => {
+    if (props.view.busy) {
+      return t("common.saving");
+    }
+    if (props.bulk) {
+      const readableCount = Math.max(0, props.view.bulkEntryCount - props.view.bulkSecretCount);
+      return bulkSubmitLabel(props.view.bulkSecretCount, readableCount);
+    }
+    return t("common.save");
+  };
   const close = () => {
     const bulk = props.bulk;
     props.view.state.act((state) => state.closeDialog(bulk));
@@ -292,7 +357,9 @@ function SecretDialog(props: {
     <openclaw-modal-dialog
       prop:initialFocus={props.initialFocus}
       label={title()}
-      description={props.bulk ? undefined : t("secretsStore.hint")}
+      description={
+        props.bulk || props.view.state.dialogMode === "hosts" ? undefined : t("secretsStore.hint")
+      }
       onModal-cancel={close}
     >
       <form
@@ -321,13 +388,18 @@ function SecretDialog(props: {
             type="submit"
             disabled={
               props.view.busy ||
+              (!props.bulk &&
+                props.view.state.dialogMode === "hosts" &&
+                !props.view.state.canEditAllowedHosts) ||
               Boolean(
                 props.bulk &&
-                (!props.view.bulkEntryCount || props.view.bulkInvalidNames.length > 0),
+                (!props.view.state.canBulkImport ||
+                  !props.view.bulkEntryCount ||
+                  props.view.bulkInvalidNames.length > 0),
               )
             }
           >
-            {props.view.busy ? t("common.saving") : t("common.save")}
+            {submitLabel()}
           </button>
         </openclaw-modal-actions>
       </form>
@@ -337,9 +409,11 @@ function SecretDialog(props: {
 
 function EntryDialog(props: SecretsStoreViewProps) {
   let nameInput!: HTMLInputElement;
+  let hostsInput!: HTMLTextAreaElement;
+  const hostsOnly = () => props.state.dialogMode === "hosts";
   return (
     <Show when={props.state.dialogMode}>
-      <SecretDialog view={props} initialFocus={() => nameInput}>
+      <SecretDialog view={props} initialFocus={() => (hostsOnly() ? hostsInput : nameInput)}>
         <label class="secrets-store-field">
           <span>{t("secretsStore.name")}</span>
           <input
@@ -350,8 +424,8 @@ function EntryDialog(props: SecretsStoreViewProps) {
             name="name"
             autocomplete="off"
             spellcheck="false"
-            autofocus
-            readonly={props.state.dialogMode === "edit"}
+            autofocus={!hostsOnly()}
+            readonly={props.state.dialogMode !== "add"}
             disabled={props.busy}
             value={props.state.draft.name}
             onInput={(event) =>
@@ -359,59 +433,129 @@ function EntryDialog(props: SecretsStoreViewProps) {
             }
           />
         </label>
-        <TextAreaField view={props} field="value" />
-        <fieldset class="secrets-store-modes">
-          <legend>{t("secretsStore.accessMode")}</legend>
-          <For each={["secret", "env"] as const} keyed={false}>
-            {(kind) => (
-              <Radio
-                class={[
-                  "secrets-store-mode",
-                  {
-                    "secrets-store-mode--selected": props.state.draft.kind === kind(),
-                    "secrets-store-mode--risk":
-                      props.state.draft.kind === kind() && kind() === "env",
-                  },
-                ]}
-                name="access-mode"
-                value={kind()}
-                checked={props.state.draft.kind === kind()}
-                disabled={props.busy}
-                onChange={() => {
-                  const selectedKind = kind();
-                  props.state.act((state) => state.patchDraft({ kind: selectedKind }));
-                }}
-              >
-                <span>
-                  <strong>
-                    {t(
-                      kind() === "secret"
-                        ? "secretsStore.protectedSecret"
-                        : "secretsStore.agentReadable",
-                    )}
-                  </strong>
-                  <small>
-                    {t(
-                      kind() === "secret"
-                        ? "secretsStore.protectedSecretHint"
-                        : "secretsStore.agentReadableHint",
-                    )}
-                  </small>
-                </span>
-              </Radio>
-            )}
-          </For>
-        </fieldset>
-        <Show when={props.state.draft.kind === "secret"}>
-          <TextAreaField view={props} field="hosts" />
+        <Show
+          when={!hostsOnly()}
+          fallback={
+            <TextAreaField
+              view={props}
+              field="hosts"
+              autofocus
+              onInputRef={(element) => {
+                hostsInput = element;
+              }}
+            />
+          }
+        >
+          <SecretValueField view={props} />
+          <Show
+            when={
+              props.state.dialogMode === "edit" &&
+              props.state.editingEntryKind === "secret" &&
+              props.state.canEditAllowedHosts
+            }
+          >
+            <button
+              class="settings-row__desc-action secrets-store-dialog__hosts-link"
+              type="button"
+              disabled={props.busy}
+              onClick={() => props.state.act((state) => state.switchEditToAllowedHosts())}
+            >
+              {t("secretsStore.editAllowedHostsOnly")}
+            </button>
+          </Show>
+          <fieldset class="secrets-store-modes">
+            <legend>{t("secretsStore.accessMode")}</legend>
+            <For each={["secret", "env"] as const} keyed={false}>
+              {(kind) => (
+                <Radio
+                  class={[
+                    "secrets-store-mode",
+                    {
+                      "secrets-store-mode--selected": props.state.draft.kind === kind(),
+                      "secrets-store-mode--risk":
+                        props.state.draft.kind === kind() && kind() === "env",
+                    },
+                  ]}
+                  name="access-mode"
+                  value={kind()}
+                  checked={props.state.draft.kind === kind()}
+                  disabled={props.busy}
+                  onChange={() => {
+                    const selectedKind = kind();
+                    props.state.act((state) => state.patchDraft({ kind: selectedKind }));
+                  }}
+                >
+                  <span>
+                    <strong>
+                      {t(
+                        kind() === "secret"
+                          ? "secretsStore.protectedSecret"
+                          : "secretsStore.agentReadable",
+                      )}
+                    </strong>
+                    <small>
+                      {t(
+                        kind() === "secret"
+                          ? "secretsStore.protectedSecretHint"
+                          : "secretsStore.agentReadableHint",
+                      )}
+                    </small>
+                  </span>
+                </Radio>
+              )}
+            </For>
+          </fieldset>
+          <Show when={props.state.draft.kind === "secret"}>
+            <TextAreaField view={props} field="hosts" />
+          </Show>
         </Show>
       </SecretDialog>
     </Show>
   );
 }
 
+function BulkPreviewGroup(props: {
+  title: string;
+  entries: readonly SecretsStoreBulkPreviewEntry[];
+  kind: "secret" | "env";
+}) {
+  return (
+    <div class="secrets-store-bulk__group" data-bulk-preview-group={props.kind}>
+      <span class="secrets-store-bulk__group-title">{props.title}</span>
+      <ul class="secrets-store-bulk__list">
+        <For each={props.entries} keyed={(entry) => entry.name}>
+          {(entry) => (
+            <li class="secrets-store-bulk__item">
+              <code class="secrets-store-bulk__item-name">{entry().name}</code>
+              <span class="secrets-store-bulk__item-meta">
+                <Show when={entry().preservedKind}>
+                  <span class="secrets-store-bulk__kept">
+                    {t(
+                      entry().kind === "secret"
+                        ? "secretsStore.bulkPreviewKeptProtected"
+                        : "secretsStore.bulkPreviewKeptReadable",
+                    )}
+                  </span>{" "}
+                </Show>
+                <span class="secrets-store-bulk__mask">
+                  {entry().value.length > 0
+                    ? MASKED_PREVIEW_VALUE
+                    : t("secretsStore.bulkPreviewEmptyValue")}
+                </span>
+              </span>
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  );
+}
+
 function BulkDialog(props: SecretsStoreViewProps) {
   let bulkInput!: HTMLTextAreaElement;
+  const entries = createMemo(() => props.bulkEntries ?? props.state.bulkParsed.entries);
+  const readableEntries = createMemo(() => entries().filter((entry) => entry.kind === "env"));
+  const protectedEntries = createMemo(() => entries().filter((entry) => entry.kind === "secret"));
   return (
     <Show when={props.state.bulkOpen}>
       <SecretDialog view={props} bulk initialFocus={() => bulkInput}>
@@ -422,11 +566,13 @@ function BulkDialog(props: SecretsStoreViewProps) {
             bulkInput = element;
           }}
         />
-        <div class="secrets-store-bulk__summary" aria-live="polite">
-          {t(props.bulkSecretCount === 1 ? "secretsStore.detectedOne" : "secretsStore.detected", {
-            count: String(props.bulkSecretCount),
-          })}
-        </div>
+        <Show when={props.state.canBulkImport}>
+          <div class="secrets-store-bulk__summary" aria-live="polite">
+            {t(props.bulkSecretCount === 1 ? "secretsStore.detectedOne" : "secretsStore.detected", {
+              count: String(props.bulkSecretCount),
+            })}
+          </div>
+        </Show>
         <label class="secrets-store-checkbox">
           <Checkbox
             checked={props.state.bulkAutoDetect}
@@ -442,6 +588,35 @@ function BulkDialog(props: SecretsStoreViewProps) {
             <strong>{t("secretsStore.detect")}</strong>
           </span>
         </label>
+        <Show
+          when={
+            props.state.canBulkImport && entries().length > 0 && props.bulkInvalidNames.length === 0
+          }
+        >
+          <div class="secrets-store-bulk__preview" aria-label={t("secretsStore.bulkPreviewTitle")}>
+            <Show when={readableEntries().length > 0}>
+              <InlineAlert tone="warning">
+                {t("secretsStore.bulkPreviewAgentReadableWarning")}
+              </InlineAlert>
+              <BulkPreviewGroup
+                kind="env"
+                title={t("secretsStore.bulkPreviewAgentReadable", {
+                  count: String(readableEntries().length),
+                })}
+                entries={readableEntries()}
+              />
+            </Show>
+            <Show when={protectedEntries().length > 0}>
+              <BulkPreviewGroup
+                kind="secret"
+                title={t("secretsStore.bulkPreviewProtected", {
+                  count: String(protectedEntries().length),
+                })}
+                entries={protectedEntries()}
+              />
+            </Show>
+          </div>
+        </Show>
         <Show when={props.bulkInvalidNames.length > 0}>
           <InlineAlert tone="danger" role="alert">
             {t("secretsStore.badName")} {props.bulkInvalidNames.join(", ")}
@@ -491,7 +666,7 @@ export function SecretsStore(props: SecretsStoreViewProps) {
                 <button
                   class="btn btn--sm"
                   type="button"
-                  disabled={props.busy}
+                  disabled={props.busy || !props.state.canBulkImport}
                   onClick={() => props.state.act((state) => state.openBulk())}
                 >
                   {t("secretsStore.bulk")}

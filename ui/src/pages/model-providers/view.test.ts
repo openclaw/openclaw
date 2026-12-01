@@ -501,7 +501,7 @@ describe("renderModelProviders", () => {
           "select, input, button:not(.oc-dialog__close)",
         ) ?? []),
       ].map((control) => control.disabled),
-    ).toEqual([true, false, true]);
+    ).toEqual([true, true, false, true]);
   });
 
   it("locks an already-open provider form after mutation access is revoked", async () => {
@@ -532,7 +532,7 @@ describe("renderModelProviders", () => {
       ) ?? []),
     ];
 
-    expect(controls.map((control) => control.disabled)).toEqual([true, false, true]);
+    expect(controls.map((control) => control.disabled)).toEqual([true, true, false, true]);
     const defaults = container.querySelector(".model-providers__defaults");
     await updatePickers(container);
     const primary = settingsRow(defaults!, "Model").querySelector<HTMLButtonElement>("button")!;

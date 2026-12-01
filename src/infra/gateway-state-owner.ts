@@ -55,6 +55,7 @@ export { GatewayStateOwnerContentionError } from "./gateway-state-owner-record.j
 
 export type StateDatabaseSchemaLease = {
   readonly path: string;
+  readonly ownerId?: string;
   assertCurrent(this: void): void;
   assertDatabaseAccess(this: void, databasePath: string): void;
   run<T>(this: void, operation: () => T): T;
@@ -254,6 +255,12 @@ export function acquireGatewayStateOwner(params: {
   }
   return {
     path: pathname,
+    get ownerId() {
+      if (owner.lost.signal.aborted || !owner.accepting || owners.get(owner.key) !== owner) {
+        return undefined;
+      }
+      return owner.payload.ownerId;
+    },
     assertCurrent() {
       owner.lost.signal.throwIfAborted();
       if (!owner.accepting || owners.get(owner.key) !== owner) {
