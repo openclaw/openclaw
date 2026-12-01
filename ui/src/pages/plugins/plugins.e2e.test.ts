@@ -225,7 +225,7 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     await calendar.waitFor();
   });
 
-  it("keeps the inventory loading status offscreen and Install disabled until ready", async () => {
+  it("shows inventory loading feedback only after the plugin detail loads", async () => {
     const { page, gateway } = await setup(
       {},
       { heldMethods: ["plugins.list", "plugins.catalog.get"], awaitInitialRoster: false },
@@ -243,6 +243,7 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     const install = role(page, "button", "Install");
     await install.waitFor();
     expect(await install.isDisabled()).toBe(true);
+    expect((await loading.boundingBox())?.height).toBeGreaterThan(1);
 
     await gateway.resolveDeferred("plugins.list");
     await expect.poll(() => install.isEnabled()).toBe(true);
