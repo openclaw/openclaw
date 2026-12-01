@@ -1,12 +1,14 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CliSessionBinding, InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   sessionEntryCommitGuardOptions,
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import { formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -213,17 +215,37 @@ export async function persistCliCompactionCheckpoint(
     assertCommitAllowed?: SessionSourceAssertion;
   },
 ): Promise<void> {
+  const checkpointId = params.binding.resumeCheckpointId;
+  let compactionAnchor: CliSessionBinding["compactionAnchor"];
+  if (checkpointId && params.sessionKey && params.storePath) {
+    // The backend reported a forkable summary. Pair its native pin with the copied transcript.
+    try {
+      const reader = prepareSessionTranscriptHydration({
+        agentId: params.agentId,
+        sessionId: params.expectedSession.sessionId,
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+      });
+      const [last] = await reader.readRecentActiveEvents(1);
+      if (isIndexedSessionEntry(last)) {
+        compactionAnchor = { checkpointId, entryId: last.id };
+      }
+    } catch {
+      // Compaction already succeeded. Keep the new pin even when local replay is unavailable.
+      createSubsystemLogger("agents/cli-runner").warn(
+        "Could not anchor the native summary in local history",
+      );
+    }
+  }
   await patchCliSessionBindingInStore({
     ...params,
     preserveActivity: true,
     skipMaintenance: true,
     update: (entry) => {
       const current = getResumedCliSessionBinding(entry, params.provider, params.binding);
-      if (
-        !current ||
-        current.forkNextResume ||
-        current.resumeCheckpointId === params.binding.resumeCheckpointId
-      ) {
+      if (current && !current.forkNextResume && current.resumeCheckpointId !== checkpointId) {
+        current.compactionAnchor = compactionAnchor;
+      } else {
         return false;
       }
       setCliSessionBinding(entry, params.provider, {
