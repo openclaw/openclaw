@@ -768,3 +768,138 @@ describe("warm summary admission at the request boundary", () => {
     expect(sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(warmSent);
   });
 });
+
+describe("a turn's first request after measured history", () => {
+  // Production refusal, scaled to this 32k window: the provider measured 234,265 tokens at
+  // the end of the previous turn, the next turn added an 8 KB result, and the local estimate
+  // of the whole history (268,521) refused it at a 260,000 budget before any request was sent.
+  const denseReport = (part: number) =>
+    Array.from(
+      { length: 120 },
+      (_, row) =>
+        `{"sha":"${(part * 7_919 + row * 104_729).toString(16).padStart(40, "a")}","n":${row * 7_919},"path":"src/m${row % 17}/f${row}.ts"}`,
+    ).join("\n");
+
+  it.each`
+    name                                      | series                      | fits
+    ${"pinned prompt reuses the measurement"} | ${"pinned"}                 | ${true}
+    ${"restarted prompt is priced locally"}   | ${"restarted:model-change"} | ${false}
+  `("$name", async ({ series, fits }: { series: string; fits: boolean }) => {
+    const fixture = await createFixture({ exerciseTerminalMerges: false });
+    const model = { ...testModel, contextWindow: 32_768, maxTokens: 1_024 };
+    // One report per result: each stays under the per-result projection cap.
+    const reports = Array.from({ length: 10 }, (_, part) => denseReport(part));
+    const measured = 1_000 + Math.ceil(reports.join("\n").length / 4);
+    const sessionManager = SessionManager.inMemory();
+    await sessionManager.appendMessageAsync({
+      role: "user",
+      content: "Read the reports.",
+      timestamp: 1,
+    });
+    for (const [part, report] of reports.entries()) {
+      const call = { type: "toolCall" as const, id: `read-${part}`, name: "read", arguments: {} };
+      await sessionManager.appendMessageAsync(createAssistant(model, [call], "toolUse", 1_000));
+      await sessionManager.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: call.id,
+        toolName: call.name,
+        content: [{ type: "text", text: report }],
+        isError: false,
+        timestamp: 1,
+      });
+    }
+    await sessionManager.appendMessageAsync(
+      createAssistant(model, "The reports are read.", "stop", measured),
+    );
+    const settingsManager = SettingsManager.inMemory({
+      compaction: { enabled: false, reserveTokens: 0 },
+      retry: { enabled: false },
+    });
+    const { session } = await createTestSession({
+      model,
+      systemPrompt: "Answer from the reports.",
+      sessionManager,
+      settingsManager,
+      contextOverflowRecoveryOwner: "caller",
+    });
+    Object.assign(fixture.input.attempt, {
+      config: {},
+      contextTokenBudget: model.contextWindow,
+      model,
+      modelId: model.id,
+      provider: model.provider,
+      sessionId: session.sessionId,
+    });
+    const projectionState = createToolResultPromptProjectionState();
+    const guards = installEmbeddedAttemptContextGuards({
+      activeContextEngine: undefined,
+      activeSession: session,
+      agentDir: "/fixture/agent",
+      attempt: fixture.input.attempt,
+      computerContextEpoch: { value: 0 },
+      dropThinkingBlocksForEstimate: false,
+      effectiveCwd: "/fixture",
+      effectiveFsWorkspaceOnly: true,
+      effectiveWorkspace: "/fixture",
+      getPrePromptMessageCount: () => 0,
+      getPromptCache: () => undefined,
+      getPromptCacheRetention: () => "none",
+      getCompactionReplayEnabled: () => false,
+      getServerToolClearingEnabled: () => false,
+      toolResultPromptProjectionState: projectionState,
+      getSystemPrompt: () => session.agent.state.systemPrompt,
+      isOpenAIResponsesApi: true,
+      repairToolUseResultPairing: false,
+      sessionAgentId: "main",
+      sessionManager,
+      settingsManager,
+    });
+    onTestFinished(() => guards.remove());
+    const runtime = fixture.input.prepared.sessionRuntime;
+    runtime.agentSession.activeSession = session;
+    runtime.contextGuards = guards;
+    runtime.sessionManager = sessionManager;
+    runtime.anthropicPayloadLogger = null;
+    runtime.cacheTrace = null;
+    runtime.isOpenAIResponsesApi = true;
+    runtime.transcriptPolicy = { ...runtime.transcriptPolicy, repairToolUseResultPairing: false };
+    Object.assign(runtime.state, { systemPromptSeries: series });
+    const requests: Context[] = [];
+    session.agent.streamFn = (_model, context) => {
+      requests.push(context);
+      return createAssistantResultStream(
+        createAssistant(model, "Answered.", "stop", measured + 20),
+      );
+    };
+    const streamGuards = installEmbeddedAttemptStreamGuards(fixture.input, {
+      onRejectedProviderReplayRepaired: vi.fn(),
+      isToolBoundarySafe: () => true,
+      onIdleTimeout: vi.fn(),
+      diagnosticOwner: createDiagnosticEmbeddedRunOwner({
+        runId: fixture.input.attempt.runId,
+        sessionId: session.sessionId,
+      }),
+    });
+    await submitEmbeddedAttemptPrompt({
+      ...createBaseInput(),
+      attempt: fixture.input.attempt,
+      activeSession: session,
+      contextTokenBudget: model.contextWindow,
+      systemPrompt: "Answer from the reports.",
+      modelPrompt: "Which report is newest?",
+      transcriptPrompt: "Which report is newest?",
+      prependContext: undefined,
+      appendContext: undefined,
+      toolResultMaxChars: 200_000,
+      toolResultAggregateMaxChars: 800_000,
+      toolResultPromptProjectionState: projectionState,
+      prepareRequestTokenPressure: createFixedRequestTokenEstimator(),
+      onModelRequest: streamGuards.onModelRequest,
+      normalizeToolCallIds: streamGuards.normalizeToolCallIds,
+      promptActiveSession: (prompt, options) => session.prompt(prompt, options),
+    });
+    const pending = guards.takePendingMidTurnPrecheckRequest();
+    expect(requests, JSON.stringify(pending)).toHaveLength(fits ? 1 : 0);
+    expect(pending?.pressure).toBe(fits ? undefined : "overflow");
+  });
+});
