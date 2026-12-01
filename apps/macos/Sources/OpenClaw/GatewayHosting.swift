@@ -6,6 +6,10 @@ enum GatewayHosting: String, Sendable {
 
     static let defaultsKey = "gatewayHosting"
 
+    static let servicePathsRequired =
+        "Background hosting requires the profile’s standard config and state directory. " +
+        "Use app hosting for alternate paths, or move the Gateway settings into the standard config."
+
     static func usesSeededGateway(
         hasService: Bool,
         installedCLI: GatewayLaunchAgentManager.InstalledServiceCLI?,

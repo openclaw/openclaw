@@ -88,6 +88,9 @@ extension GatewayProcessManager {
         _ = try? await self.bundledUpdateTask?.value
         await self.waitForStartupAttempt()
         guard !self.isTerminating, isAuthorized() else { throw CancellationError() }
+        if hosting == .service, !OpenClawPaths.current.usesServicePaths(for: .current) {
+            throw GatewayHostingError(message: GatewayHosting.servicePathsRequired)
+        }
         try self.loadRetainedServiceForResume()
         guard self.keepGatewayRunningAvailable else {
             throw GatewayHostingError(message: "This Gateway is not hosted by OpenClaw.app.")

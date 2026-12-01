@@ -577,7 +577,7 @@ final class GatewayProcessManager {
         // First try to attach to an already-running Gateway before enabling launchd.
         self.beginGatewayStartTask(generation: startGeneration) { [weak self] in
             guard let self else { return }
-            await self.attemptManagedNodeMigration(generation: startGeneration)
+            guard await self.prepareGatewayStartup(startGeneration, appRuntime: appRuntime) else { return }
             if await self.attachExistingGatewayAfterPendingDisable(startGeneration: startGeneration) {
                 return
             }
@@ -855,7 +855,7 @@ final class GatewayProcessManager {
         return true
     }
 
-    private func failProfilePortOwnership(port: Int, startGeneration: UInt64) async {
+    func failProfilePortOwnership(port: Int, startGeneration: UInt64) async {
         guard self.isCurrentGatewayStart(startGeneration) else { return }
         let message = "Gateway port \(port) is already owned by another process or OpenClaw profile. " +
             "To use a separately started Gateway, configure this app to connect in Remote mode. " +

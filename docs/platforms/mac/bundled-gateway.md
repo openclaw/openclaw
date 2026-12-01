@@ -391,11 +391,11 @@ Keep OpenClaw state on a local, non-synced disk. Avoid iCloud Drive and other
 cloud-synced folders; sync latency and file locks can affect sessions,
 credentials, and Gateway state.
 
-To use a separate Gateway config, set `OPENCLAW_CONFIG_PATH` when launching the
-app. The app uses that file for its child Gateway and when installing a new
-background service. For example, the file can select PostgreSQL while the
-profile's default config selects SQLite. To manage an existing service, launch
-the app with the config that service uses.
+For app hosting, set `OPENCLAW_CONFIG_PATH` when launching the app to use a
+separate config file. The child Gateway reads that file and uses credentials
+from the selected config or app environment. For background hosting, select
+PostgreSQL in the profile's standard `openclaw.json`. A named profile can keep
+its PostgreSQL Gateway separate from another profile's SQLite Gateway.
 
 Set `OPENCLAW_STATE_DIR` to a local path only when you need an override.
 `openclaw doctor` warns about common cloud-synced state paths and recommends

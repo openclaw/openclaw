@@ -19,24 +19,6 @@ extension GatewayLaunchAgentManager {
             return nil
         }
 
-        func configSelectionError(retaining previous: InstalledServiceCLI?) -> String? {
-            let serviceEnvironment: [String: String]
-            if self.definition.plist != nil {
-                guard let service = LaunchAgentPlist.snapshot(
-                    url: self.plist,
-                    generatedEnvironmentFileURL: self.environment,
-                    generatedEnvironmentWrapperURL: self.wrapper)
-                else { return "The Gateway service could not be inspected; repair it before retrying." }
-                serviceEnvironment = service.environment
-            } else if let previous {
-                serviceEnvironment = previous.environment
-            } else {
-                return nil
-            }
-            return GatewayLaunchAgentManager.serviceUsesSelectedConfig(serviceEnvironment)
-                ? nil : GatewayLaunchAgentManager.differentServiceConfig
-        }
-
         var afterUninstall: Self {
             var authority = self
             authority.definition = self.definition.withoutPlist
@@ -63,23 +45,6 @@ extension GatewayLaunchAgentManager {
             definition.plist = nil
             return definition
         }
-    }
-
-    static let differentServiceConfig =
-        "This Gateway service uses a different config file. Open the app with that config or use a separate profile."
-
-    static func serviceUsesSelectedConfig(
-        _ serviceEnvironment: [String: String],
-        profile: AppProfile = .current,
-        appEnvironment: [String: String] = ProcessInfo.processInfo.environment) -> Bool
-    {
-        let directory = profile.stateDirectoryURL()
-        let serviceConfig = OpenClawPaths.configURL(stateDirectory: directory, environment: serviceEnvironment)
-        let selectedConfig = OpenClawPaths.configURL(
-            stateDirectory: directory,
-            environment: appEnvironment,
-            profile: profile)
-        return serviceConfig.standardizedFileURL == selectedConfig.standardizedFileURL
     }
 
     struct ServiceFileCapture: Equatable, Sendable {
