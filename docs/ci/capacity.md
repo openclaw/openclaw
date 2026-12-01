@@ -885,8 +885,10 @@ single run only for tooling, preserves all other timing maps, and records the
 seed run IDs and merge-ref provenance in `source`. The initial tooling seed uses
 run `35506602947`; subsequent daily samples replace it under the ordinary rules.
 
-It also samples up to five successful manual runs of each release-check workflow
-that owns Gateway E2E. Run searches remain bounded by 25 pages and GitHub's
+It also samples up to five successful manual runs with parsed Gateway E2E
+measurements from each release-check workflow. Successful preparation or targeted
+runs without those measurements do not fill the sample quota. Run searches
+remain bounded by 25 pages and GitHub's
 1,000-result filtered-query limit. Incomplete pagination fails without writing.
 Main pages contain up to 100 runs so cancelled tips do not exhaust that search
 before contributing runs; the requested contributor quota remains unchanged.
