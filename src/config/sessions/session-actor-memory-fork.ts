@@ -109,6 +109,7 @@ function commitParentFork(
       totalTokensVersion: undefined,
       cliSessionBindings: forkCliSessionBindings(
         parentEntry,
+        sessionId,
         (provider) => callbacks?.supportsCliFork?.(provider) ?? false,
       ),
       cliSessionIds: undefined,

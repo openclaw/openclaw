@@ -182,7 +182,7 @@ function commitEntry(
     },
     params,
     { parentEntry, base },
-    forkCliSessionBindings(parentEntry, (provider) => providers.has(normalizeProviderId(provider))),
+    (provider) => providers.has(normalizeProviderId(provider)),
     forkedPatch,
     patch?.preserveVisibility,
   );
@@ -203,7 +203,7 @@ function forkSessionEntryInTransaction(
   resolved: ResolvedSqliteScope,
   params: ParentForkEntryParams,
   prepared: { parentEntry: SessionEntry; base: SessionEntry },
-  cliSessionBindings: SessionEntry["cliSessionBindings"],
+  supportsCliFork: (provider: string) => boolean,
   patch?: Partial<SessionEntry>,
   preserveVisibility?: boolean,
 ):
@@ -255,7 +255,11 @@ function forkSessionEntryInTransaction(
     totalTokens: undefined,
     totalTokensFresh: false,
     totalTokensVersion: undefined,
-    cliSessionBindings,
+    cliSessionBindings: forkCliSessionBindings(
+      freshParent,
+      fork.transcript.sessionId,
+      supportsCliFork,
+    ),
     cliHistoryBoundary: forkCliHistoryBoundary(freshParent, fork.transcript.sessionId),
     cliSessionIds: undefined,
     claudeCliSessionId: undefined,

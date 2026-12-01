@@ -3,7 +3,8 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry as TranscriptEntry } from "../../agents/sessions/session-manager-types.js";
-import type { CliSessionBinding, CliSessionReseedReceipt, SessionEntry } from "./types.js";
+import type { CliSessionBinding, CliSessionReseedReceipt } from "./cli-session-binding.types.js";
+import type { SessionEntry } from "./types.js";
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 type CliSessionBindingEntry = Pick<SessionEntry, "cliSessionBindings" | "cliSessionIds">;
@@ -27,10 +28,17 @@ export function resolveCliTranscriptResumeStart(params: {
 }): number | undefined {
   const { entries, binding, localSessionId, lastOrdinaryReply, windowStart } = params;
   if (binding?.forkNextResume) {
-    if (!binding.resumeCheckpointId) {
+    const checkpointId = binding.resumeCheckpointId;
+    if (!checkpointId) {
       return undefined;
     }
     const checkpoint = entries.findLastIndex((entry) => {
+      if (
+        binding.compactionAnchor?.checkpointId === checkpointId &&
+        entry.id === binding.compactionAnchor.entryId
+      ) {
+        return true;
+      }
       if (
         entry.type !== "message" ||
         entry.message.role !== "assistant" ||
@@ -42,10 +50,19 @@ export function resolveCliTranscriptResumeStart(params: {
       return (
         meta?.importedFrom === "claude-cli" &&
         meta.cliSessionId === binding.sessionId &&
-        meta.externalId === binding.resumeCheckpointId
+        meta.externalId === checkpointId
       );
     });
-    return checkpoint >= windowStart ? checkpoint + 1 : undefined;
+    if (checkpoint >= windowStart) {
+      return checkpoint + 1;
+    }
+    // A summary pinned to the closing reset resumes at the first post-reset entry.
+    const marker = entries[checkpoint];
+    return marker?.type === "reset" &&
+      checkpoint + 1 === windowStart &&
+      marker === entries.findLast((entry) => entry.type === "reset")
+      ? windowStart
+      : undefined;
   }
 
   const cursor = binding?.transcriptCursor;
@@ -138,6 +155,9 @@ export function getCliSessionBinding(
     return {
       sessionId: bindingSessionId,
       resumeCheckpointId: normalizeOptionalString(fromBindings?.resumeCheckpointId),
+      ...(fromBindings?.compactionAnchor
+        ? { compactionAnchor: fromBindings.compactionAnchor }
+        : {}),
       ...(fromBindings?.forceReuse === true ? { forceReuse: true } : {}),
       ...(fromBindings?.forkNextResume === true ? { forkNextResume: true } : {}),
       authProfileId: normalizeOptionalString(fromBindings?.authProfileId),
@@ -162,26 +182,36 @@ export function getCliSessionBinding(
 }
 
 // A copied binding must branch at the recorded checkpoint even if the parent advances.
-// Retain account/environment validation; force-reuse and reseed receipts belong to the parent.
+// Cursors and force-reuse belong to the parent. An omission applies to the copied native
+// prefix, but a receipt for a persisted input belongs to the transcript that recorded it.
 export function forkCliSessionBindings(
-  parent: CliSessionBindingEntry | undefined,
+  parent: Pick<SessionEntry, "sessionId" | "cliSessionBindings" | "cliSessionIds">,
+  childSessionId: string | undefined,
   supportsFork: (provider: string) => boolean,
 ): Record<string, CliSessionBinding> | undefined {
   const providers = new Set([
-    ...Object.keys(parent?.cliSessionBindings ?? {}),
-    ...Object.keys(parent?.cliSessionIds ?? {}),
+    ...Object.keys(parent.cliSessionBindings ?? {}),
+    ...Object.keys(parent.cliSessionIds ?? {}),
   ]);
   const forked: Record<string, CliSessionBinding> = {};
   for (const provider of providers) {
     const binding = getCliSessionBinding(parent, provider);
     if (binding?.resumeCheckpointId && supportsFork(provider)) {
       const {
-        reseedReceipt: _reseedReceipt,
+        reseedReceipt,
         transcriptCursor: _transcriptCursor,
         forceReuse: _forceReuse,
         ...inherited
       } = binding;
-      forked[normalizeProviderId(provider)] = { ...inherited, forkNextResume: true };
+      forked[normalizeProviderId(provider)] = {
+        ...inherited,
+        forkNextResume: true,
+        ...(childSessionId &&
+        reseedReceipt?.userTurnDisposition === "omitted" &&
+        reseedReceipt.localSessionId === parent.sessionId
+          ? { reseedReceipt: { ...reseedReceipt, localSessionId: childSessionId } }
+          : {}),
+      };
     }
   }
   return Object.keys(forked).length > 0 ? forked : undefined;

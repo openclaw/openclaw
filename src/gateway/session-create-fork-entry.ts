@@ -27,7 +27,11 @@ export function buildForkedGatewaySessionEntry(
     totalTokensVersion: undefined,
     // Native CLI backends keep their own context; branch it alongside the transcript.
     // Legacy ids are dropped too, so a reused target cannot resume an unrelated session.
-    cliSessionBindings: forkCliSessionBindings(parent.entry, cliBackendSupportsSessionFork),
+    cliSessionBindings: forkCliSessionBindings(
+      parent.entry,
+      fork.sessionId,
+      cliBackendSupportsSessionFork,
+    ),
     cliHistoryBoundary: forkCliHistoryBoundary(parent.entry, fork.sessionId),
     cliSessionIds: undefined,
     claudeCliSessionId: undefined,

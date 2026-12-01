@@ -134,6 +134,7 @@ function renderHistoryMessage(entry: CliSessionReseedMessage): string | undefine
 export function renderCliSessionHistory(
   messages: CliSessionReseedMessage[],
   historyBudget = MAX_CLI_SESSION_RESEED_HISTORY_CHARS,
+  truncationNotice = "",
 ): string | undefined {
   if (historyBudget <= 0) {
     return undefined;
@@ -148,30 +149,27 @@ export function renderCliSessionHistory(
 
   const tailRaw = tailMessages.map(renderHistoryMessage).filter(Boolean).join("\n\n").trim();
 
-  const truncationMarker = "[OpenClaw reseed history truncated; older turns dropped]";
+  const noticePrefix = truncationNotice && `${truncationNotice}\n`;
   const renderTruncatedTail = (raw: string, budget: number): string => {
-    if (budget <= truncationMarker.length + "\n".length) {
-      return sliceUtf16Safe(raw, -budget).trimStart();
-    }
-    const tailBudget = budget - truncationMarker.length - "\n".length;
-    return `${truncationMarker}\n${sliceUtf16Safe(raw, -tailBudget).trimStart()}`;
+    const prefix = budget > noticePrefix.length ? noticePrefix : "";
+    return prefix + sliceUtf16Safe(raw, -(budget - prefix.length)).trimStart();
   };
   const renderTruncatedSummaryWithTail = (renderedSummary: string): string => {
-    if (historyBudget <= truncationMarker.length + "\n".length) {
+    if (historyBudget <= noticePrefix.length) {
       return tailRaw.length > 0
         ? sliceUtf16Safe(tailRaw, -historyBudget).trimStart()
         : truncateUtf16Safe(renderedSummary, historyBudget).trimEnd();
     }
     const tailBudget =
       tailRaw.length > 0 ? Math.min(tailRaw.length, Math.floor(historyBudget / 2)) : 0;
-    const separatorBudget = tailBudget > 0 ? 2 : 1;
+    const separatorBudget = tailBudget > 0 ? 1 : 0;
     const summaryBudget = Math.max(
       0,
-      historyBudget - truncationMarker.length - separatorBudget - tailBudget,
+      historyBudget - noticePrefix.length - separatorBudget - tailBudget,
     );
     const summaryTruncated = truncateUtf16Safe(renderedSummary, summaryBudget).trimEnd();
     const tailTruncated = tailBudget > 0 ? sliceUtf16Safe(tailRaw, -tailBudget).trimStart() : "";
-    return [truncationMarker, summaryTruncated, tailTruncated].filter(Boolean).join("\n");
+    return [truncationNotice, summaryTruncated, tailTruncated].filter(Boolean).join("\n");
   };
 
   let renderedHistory: string;
@@ -186,8 +184,8 @@ export function renderCliSessionHistory(
       const remainingBudget = historyBudget - summaryBlock.length;
       if (tailRaw.length <= remainingBudget) {
         renderedHistory = `${summaryBlock}${tailRaw}`;
-      } else if (remainingBudget <= truncationMarker.length + "\n".length) {
-        // Share the budget with the tail when the truncation marker would not fit.
+      } else if (remainingBudget <= noticePrefix.length) {
+        // Share the budget rather than dropping the latest turn.
         renderedHistory = renderTruncatedSummaryWithTail(summaryRendered);
       } else {
         renderedHistory = `${summaryBlock}${renderTruncatedTail(tailRaw, remainingBudget)}`;
@@ -210,6 +208,7 @@ export function buildCliSessionHistoryPrompt(params: {
   const renderedHistory = renderCliSessionHistory(
     params.messages,
     maxHistoryChars - CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length - "\n".length,
+    "[OpenClaw reseed history truncated; older turns dropped]",
   );
   return renderedHistory && wrapCliReseedPrompt(renderedHistory, params.prompt);
 }

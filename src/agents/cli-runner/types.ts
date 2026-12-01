@@ -135,7 +135,10 @@ export type RunCliAgentParams = Pick<
   /** Persist the successor ID as soon as the CLI reports the forked session. */
   persistCliSessionForkSuccessor?: (
     sessionId: string,
-    checkpoint?: Pick<CliSessionBinding, "resumeCheckpointId" | "reseedReceipt">,
+    checkpoint?: Pick<
+      CliSessionBinding,
+      "resumeCheckpointId" | "reseedReceipt" | "compactionAnchor"
+    >,
   ) => Promise<void>;
   /** Bind a directly stopped first turn's flushed native session into an empty binding. */
   persistStoppedFirstCliSession?: (binding: CliSessionBinding) => Promise<void>;

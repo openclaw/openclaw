@@ -6,11 +6,14 @@ import {
   forkSessionFromParentTranscript,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
 import type { CliBackendExecuteContext } from "../../plugins/cli-backend.types.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
+import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import {
@@ -22,9 +25,9 @@ import { executePreparedCliRun } from "./execute.js";
 import { buildCliCurrentPrompt } from "./prompt-context.js";
 import { loadCliSessionPromptContext } from "./session-history.js";
 
-it("sends the stopped turn after the pinned checkpoint to a full Claude fork", async ({
-  onTestFinished,
-}) => {
+const forkAt = it.for(["reply", "compaction summary", "summary at reset"] as const);
+
+forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTestFinished }) => {
   const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-fork-history-").make();
   const { context } = await createExecution({
     config: {},
@@ -38,7 +41,7 @@ it("sends the stopped turn after the pinned checkpoint to a full Claude fork", a
     sessionId: "parent",
     storePath: path.join(dir, "openclaw-agent.sqlite"),
   };
-  const parentEntry = {
+  let parentEntry: InternalSessionEntry = {
     sessionId: parent.sessionId,
     updatedAt: 1,
     cliSessionBindings: { "claude-cli": native },
@@ -57,6 +60,31 @@ it("sends the stopped turn after the pinned checkpoint to a full Claude fork", a
     nativeIdentity: { cliSessionId: native.sessionId, externalId: native.resumeCheckpointId },
   });
   assert(seed.owned);
+  if (checkpoint !== "reply") {
+    await appendUser("before compaction", "old-stop:user");
+    const before = await appendInjectedAssistantMessageToTranscript({
+      ...parent,
+      message: "old stopped reply",
+      abortMeta: { aborted: true, origin: "rpc", runId: "old-stop" },
+    });
+    assert(before.ok);
+    if (checkpoint === "summary at reset") {
+      const manager = await SessionManager.openAsync(parent);
+      await manager.appendResetBoundaryAsync("reset");
+    }
+    await persistCliCompactionCheckpoint({
+      ...parent,
+      provider: "claude-cli",
+      expectedSession: parentEntry,
+      binding: { ...native, resumeCheckpointId: "summary-checkpoint" },
+    });
+    const saved = await readSessionEntryReadOnlyInWorker({
+      ...parent,
+      readConsistency: "latest",
+    });
+    assert(saved?.cliSessionBindings?.["claude-cli"]?.resumeCheckpointId === "summary-checkpoint");
+    parentEntry = saved;
+  }
   await appendUser("Remember STOPPED-123", "stopped:user");
   const partial = await appendInjectedAssistantMessageToTranscript({
     ...parent,
@@ -90,7 +118,7 @@ it("sends the stopped turn after the pinned checkpoint to a full Claude fork", a
   const target = { ...parent, sessionKey, sessionId: fork.transcript.sessionId };
   await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
   await appendUser("parent only after fork");
-  const binding = forkCliSessionBindings(parentEntry, () => true)?.["claude-cli"];
+  const binding = forkCliSessionBindings(parentEntry, target.sessionId, () => true)?.["claude-cli"];
   assert(binding?.forkNextResume);
   context.params = {
     ...context.params,
@@ -142,7 +170,9 @@ it("sends the stopped turn after the pinned checkpoint to a full Claude fork", a
   const args = [...request.args];
   expect(requireArgAfter(args, "--resume")).toBe(native.sessionId);
   expect(request.args).toContain("--fork-session");
-  expect(requireArgAfter(args, "--resume-session-at")).toBe(native.resumeCheckpointId);
+  expect(requireArgAfter(args, "--resume-session-at")).toBe(
+    checkpoint === "reply" ? native.resumeCheckpointId : "summary-checkpoint",
+  );
   expect(request.prompt).toBe("What was stopped?");
   expect(request.promptContext?.prependContext ?? "").toContain("Remember STOPPED-123");
   expect(request.promptContext?.prependContext).toContain("BEGIN-FABLE");
@@ -154,12 +184,20 @@ it("sends the stopped turn after the pinned checkpoint to a full Claude fork", a
   expect.soft(partialText).toContain("…[truncated]");
   expect.soft(partialText.endsWith(STOPPED_PARTIAL_MODEL_TAG)).toBe(true);
   expect.soft(partialText.length).toBeLessThanOrEqual(2_000);
-  expect.soft(quoted).toContain('using "other-cli/other-model"');
-  expect
-    .soft(quoted)
-    .toContain(`mcp__openclaw__sessions_history(${JSON.stringify({ sessionKey, limit: 100 })})`);
+  if (checkpoint !== "summary at reset") {
+    expect
+      .soft(quoted)
+      .toContain(
+        checkpoint === "reply"
+          ? 'using "other-cli/other-model"'
+          : 'using "openclaw/gateway-injected", "other-cli/other-model"',
+      );
+    expect
+      .soft(quoted)
+      .toContain(`mcp__openclaw__sessions_history(${JSON.stringify({ sessionKey, limit: 100 })})`);
+  }
   expect(quoted).not.toMatch(/other model (question|answer)/u);
   expect(request.promptContext?.prependContext).not.toMatch(
-    /already at checkpoint|saved anchor|parent only after fork|unrelated queued input/,
+    /already at checkpoint|saved anchor|parent only after fork|unrelated queued input|before compaction|old stopped reply/,
   );
 });

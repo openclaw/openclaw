@@ -8,9 +8,11 @@ import {
 } from "../agents/cli-image-turn-correlation.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
+import { forkCliSessionBindings } from "../config/sessions/cli-session-binding.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import { mergeCliHistoryWithLookupStats } from "./cli-session-history-lookup.test-support.js";
+import { resolveClaudeCliHistoryBinding } from "./cli-session-history.claude.js";
 import {
   readClaudeCliSessionMessagesAsync,
   mergeImportedChatHistoryMessages,
@@ -402,6 +404,32 @@ describe("cli session history", () => {
     );
     expect(messages).toHaveLength(2);
     expect(JSON.stringify(messages)).toContain(importedSecret);
+  });
+
+  it("keeps the restored prefix hidden in a fork, not a later identical user turn", async () => {
+    await withClaudeProjectsDir(async ({ filePath, readMessages, sessionId }) => {
+      const data = "User: original question\n\nAssistant: original answer";
+      const native = {
+        sessionId,
+        resumeCheckpointId: "copied",
+        reseedReceipt: { ...receipt(data, "parent"), userTurnDisposition: "omitted" as const },
+      };
+      const cliSessionBindings = forkCliSessionBindings(
+        { sessionId: "parent", cliSessionBindings: { "claude-cli": native } },
+        "child",
+        () => true,
+      );
+      const binding = resolveClaudeCliHistoryBinding({ cliSessionBindings });
+      const options = { ...binding, localSessionId: "child" };
+      await writeClaudeEntries(filePath, [
+        claudeUser(data, { uuid: "copied" }),
+        claudeUser(data, { uuid: "typed" }),
+      ]);
+      expect(await readMessages(options)).toEqual([]);
+      expect(await readMessages({ ...options, throughCheckpointId: undefined })).toMatchObject([
+        { role: "user", content: data, __openclaw: { externalId: "typed" } },
+      ]);
+    });
   });
 
   it("applies a bound receipt only to the first eligible user turn", async () => {

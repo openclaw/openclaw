@@ -294,7 +294,8 @@ export async function forkParentEntryInWorker(
         const { cliBackendSupportsSessionFork } = await import("../../agents/cli-backends.js");
         owner.assertCurrent();
         cliForkProviders = Object.keys(
-          forkCliSessionBindings(prepared.parentEntry, cliBackendSupportsSessionFork) ?? {},
+          forkCliSessionBindings(prepared.parentEntry, undefined, cliBackendSupportsSessionFork) ??
+            {},
         );
       }
       const result = await owner.commit({

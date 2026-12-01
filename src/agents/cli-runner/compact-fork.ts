@@ -32,7 +32,8 @@ export async function runCliControlOperation<T>(
   ) {
     return { attempt: await executeAttempt(sessionId), sessionId };
   }
-  const checkpointId = params.cliSessionBinding?.resumeCheckpointId;
+  const source = params.cliSessionBinding;
+  const checkpointId = source?.resumeCheckpointId;
   if (!checkpointId || !params.persistCliSessionForkSuccessor) {
     throw new Error("Claude fork compaction requires a pinned checkpoint and a successor writer.");
   }
@@ -70,6 +71,11 @@ export async function runCliControlOperation<T>(
     workspaceDir: context.cwd ?? context.workspaceDir,
   });
   let reseedReceipt: CliSessionBinding["reseedReceipt"];
+  // The SDK remaps the verified native pin without moving its position in the copied transcript.
+  let anchorEntryId =
+    source.compactionAnchor?.checkpointId === checkpointId
+      ? source.compactionAnchor.entryId
+      : undefined;
   if (!child) {
     const target = context.cliHistoryAdmission?.target;
     if (!target) {
@@ -77,7 +83,7 @@ export async function runCliControlOperation<T>(
         "Claude fork checkpoint is missing and its saved history cannot be restored.",
       );
     }
-    const { reseedMessages } = await loadCliSessionPromptContext({
+    const { reseedMessages, transcriptCursor } = await loadCliSessionPromptContext({
       ...params,
       sessionTarget: target,
       allowRawTranscriptReseed: preparedBackend.backend.reseedFromRawTranscriptWhenUncompacted,
@@ -111,6 +117,7 @@ export async function runCliControlOperation<T>(
       throw new Error("Claude did not acknowledge the restored history.");
     }
     child = { sessionId: appended.sessionId, resumeCheckpointId: appended.resumeCheckpointId };
+    anchorEntryId = transcriptCursor?.entryId ?? undefined;
     reseedReceipt = {
       version: 1,
       promptHash: hashCliReseedPrompt(data),
@@ -121,7 +128,10 @@ export async function runCliControlOperation<T>(
   // This receipt is final even if the following /compact finds too little history.
   await params.persistCliSessionForkSuccessor(child.sessionId, {
     resumeCheckpointId: child.resumeCheckpointId,
-    reseedReceipt,
+    ...(reseedReceipt ? { reseedReceipt } : {}),
+    compactionAnchor: anchorEntryId
+      ? { checkpointId: child.resumeCheckpointId, entryId: anchorEntryId }
+      : undefined,
   });
   return {
     attempt: await executeAttempt(child.sessionId, {
