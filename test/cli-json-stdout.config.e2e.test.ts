@@ -89,6 +89,48 @@ it.each([
   });
 });
 
+it("prints the fallback schema when the root config is malformed", async () => {
+  await withCliHome(async (home) => {
+    const configPath = path.join(home, "openclaw.json");
+    const stateDir = path.join(home, "selected-state");
+    const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+    const malformed = "{\n  gateway: { port: 18789 },\n";
+    // An unresolved engine must not make schema inspection open this as SQLite.
+    const unopened = "not a SQLite database";
+    await fs.writeFile(configPath, malformed);
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    await fs.writeFile(databasePath, unopened);
+
+    const result = runBuiltCli(
+      home,
+      ["config", "schema"],
+      {
+        OPENCLAW_CONFIG_PATH: configPath,
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_TEST_FAST: undefined,
+        TMPDIR: home,
+        TMP: home,
+        TEMP: home,
+      },
+      { inheritEnvironment: false },
+    );
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      type: "object",
+      properties: {
+        $schema: { type: "string" },
+        gateway: { properties: { port: { type: "integer" } } },
+        channels: { properties: { telegram: { type: "object" } } },
+      },
+    });
+    expect(await fs.readFile(configPath, "utf8")).toBe(malformed);
+    expect(await fs.readFile(databasePath, "utf8")).toBe(unopened);
+    expect(await fs.readdir(path.dirname(databasePath))).toEqual(["openclaw.sqlite"]);
+  });
+});
+
 it.each([
   cliCase("node identity --json", {
     overrides: {},
