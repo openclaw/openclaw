@@ -33,12 +33,14 @@ vi.mock("../../flows/channel-setup.js", () => ({
     return { ...cfg, commands: { ownerAllowFrom: ["discord:" + identity.senderId] } };
   },
 }));
+// mock-isolation: Records the config commit without writing a real config file.
 vi.mock("./plugin-config-persistence.js", () => ({
   persistChannelPluginConfig: async () => {
     events.push("config committed");
     return { path: "/tmp/openclaw.json" };
   },
 }));
+// mock-isolation: No agents are configured, so routing prompts stay out of this flow.
 vi.mock("../agents.config.js", () => ({ buildAgentSummaries: async () => [] }));
 
 beforeEach(() => {

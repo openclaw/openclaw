@@ -22,6 +22,8 @@ import { readCurrentConfigForPolicyCheckAsync } from "../../config/io.runtime.js
 import { formatErrorMessage } from "../../infra/errors.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
+import { UserChannelIdentityConflictError } from "../../state/user-channel-identities.js";
+import { changeCanonicalUserChannelIdentity } from "../../state/user-channel-identity-operations.js";
 import type { UserChannelIdentity } from "../../state/user-profiles.types.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import { describeBinding } from "../agents.binding-format.js";
@@ -139,11 +141,6 @@ async function linkOperatorAccount(
   identity: UserChannelIdentity,
   prompter: WizardPrompter,
 ) {
-  const [{ changeCanonicalUserChannelIdentity }, { UserChannelIdentityConflictError }] =
-    await Promise.all([
-      import("../../state/user-channel-identity-operations.js"),
-      import("../../state/user-channel-identities.js"),
-    ]);
   const account = `${identity.channelId}:${identity.senderId}`;
   try {
     await changeCanonicalUserChannelIdentity("link", profile.profileId, identity);
