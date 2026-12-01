@@ -76,6 +76,7 @@ describe("release preparation", () => {
   });
 
   it("builds the pinned revision in a detached worktree without changing the checkout", async () => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
     const target = await repository();
     const staging = path.join(root, "staging");
     const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
@@ -86,6 +87,9 @@ describe("release preparation", () => {
     expect(await fs.readFile(path.join(staging, "openclaw", "ui-builds.txt"), "utf8")).toBe("ui\n");
     expect(await fs.readFile(path.join(staging, "openclaw", "steps.txt"), "utf8")).toBe(
       "install --frozen-lockfile\nbuild\n",
+    );
+    expect(await fs.readFile(path.join(staging, "openclaw", "build-context.txt"), "utf8")).toBe(
+      "1",
     );
     expect((await exec("git", ["-C", target.checkout, "status", "--porcelain"])).stdout).toBe("");
     expect(

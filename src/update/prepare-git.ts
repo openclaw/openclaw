@@ -178,15 +178,14 @@ export async function prepareGit(params: {
       );
     }
     cleanupManager = manager.cleanup;
-    const candidate = await prepareCandidateCommandEnv(
+    const { env: pnpmEnv, restoreWorkspace: restorer } = await prepareCandidateCommandEnv(
       "pnpm",
       manager.env ?? env,
       releaseRoot,
       runCommand,
       remaining(),
     );
-    restoreWorkspace = candidate.restoreWorkspace;
-    const pnpmEnv = candidate.env;
+    restoreWorkspace = restorer;
     await run(
       "install",
       [
@@ -198,7 +197,8 @@ export async function prepareGit(params: {
       releaseRoot,
       pnpmEnv,
     );
-    await run("build", ["pnpm", "build"], releaseRoot, pnpmEnv);
+    const buildEnv = { ...pnpmEnv, OPENCLAW_UPDATE_IN_PROGRESS: "1" };
+    await run("build", ["pnpm", "build"], releaseRoot, buildEnv);
     reason = IROH_BUILD_STEP + "-failed";
     const binary = irohNativeBinaryName();
     const iroh = await selectIrohArtifact(

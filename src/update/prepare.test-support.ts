@@ -124,6 +124,9 @@ if (args[0] === 'install') {
   process.exit(0);
 }
 const pkg = JSON.parse(fs.readFileSync('package.json'));
+if (args[0] === 'build') {
+  fs.writeFileSync('build-context.txt', process.env.OPENCLAW_UPDATE_IN_PROGRESS ?? '');
+}
 const result = cp.spawnSync(pkg.scripts[args[0]], {shell:true, stdio:'inherit'});
 process.exit(result.status ?? 1);
 `,
