@@ -74,16 +74,6 @@ suite.define(() => {
         .toEqual({ status: "ok", entries: { [preference]: true } });
       await page.reload();
       await disable.waitFor();
-      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-        const frame = await takeControlUiScreenshotFrame(page, block, [block.locator("pre code")], {
-          animations: "disabled",
-          elements: [block],
-        });
-        await writeFile(
-          path.join(suite.artifactDir, "word-wrap-after.png"),
-          frame.elements[0]!.png,
-        );
-      }
       await page.goto(url + "/main/dashboard/another-wrap-chat");
       await disable.waitFor();
 
@@ -110,6 +100,23 @@ suite.define(() => {
       await page.goto(url + "/main/dashboard/another-wrap-chat");
       await enable.waitFor();
       expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+    });
+  });
+
+  it("shows a failed wrap save and keeps the last saved choice", async () => {
+    await suite.withPage(desktop, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        operatorScopes: ["operator.sessions.read"],
+        presenceUsers: [{ id: "profile-morgan", name: "Morgan", self: true }],
+        historyMessages: [chatMessage("assistant", wideFence)],
+        methodResponses: { "users.prefs.set": { status: "no_durable_identity" } },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const enable = page.getByRole("button", { name: "Enable word wrap", exact: true });
+      await enable.click();
+      await gateway.waitForRequest("users.prefs.set");
+      await page.getByText("Couldn't save word wrap", { exact: true }).waitFor({ timeout: 5000 });
+      expect(await enable.getAttribute("aria-pressed")).toBe("false");
     });
   });
 

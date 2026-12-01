@@ -18,7 +18,6 @@ describe("user preference protocol schemas", () => {
     [keys.accent, ["theme"], ["#abc", "#12345g", { color: "#123456" }]],
     [keys.fontUi, ["geist", "system"], ["theme"]],
     [keys.fontChat, ["lora"], ["unknown-font", { family: "lora" }]],
-    [keys.chatCodeBlockWrap, [true, false], ["true", 1, null]],
     [
       keys.tabIcon,
       [

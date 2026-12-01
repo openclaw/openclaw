@@ -23,7 +23,6 @@ import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
-import { chatCodeBlockWrapControls } from "./chat-code-block-wrap.ts";
 import { bindChatGoalActions, chatGoalRecovery, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
@@ -361,7 +360,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       sessionKey: state.sessionKey,
       announceTranscript: this.active && this.presented,
       showThinking: state.settings.chatShowThinking,
-      ...chatCodeBlockWrapControls(this.context.gateway),
       showToolCalls: state.settings.chatShowToolCalls,
       persistCommentary: state.settings.chatPersistCommentary !== false,
       loading: catalogKey

@@ -56,22 +56,21 @@ export function markdownBlocksRef(
   presented: () => PresentationValue,
   onFileLinks?: (links: HTMLElement[]) => void,
   fileLinkScope?: () => string | undefined,
-  codeBlockWrap?: () => boolean | undefined,
+  codeBlockWrap?: ConstructorParameters<typeof MarkdownBlocks>[2],
 ): (element: HTMLElement) => void {
   const [element, setElement] = createSignal<HTMLElement>();
   const owner = createMemo(() => {
     const root = element();
-    const current = root && new MarkdownBlocks(root, onFileLinks);
+    const current = root && new MarkdownBlocks(root, onFileLinks, codeBlockWrap);
     onCleanup(() => current?.dispose());
     return current;
   });
   const readPresentation = createPresentationReader(() => owner()?.update(false));
   createEffect(
-    () => [owner(), presented(), fileLinkScope?.(), codeBlockWrap?.()] as const,
-    ([current, value, scope, wrapped]) => {
+    () => [owner(), presented(), fileLinkScope?.()] as const,
+    ([current, value, scope]) => {
       const active = readPresentation(value);
       current?.refreshFileLinks(scope);
-      current?.setCodeBlockWrap(wrapped);
       current?.update(active);
     },
   );

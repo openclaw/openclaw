@@ -3,16 +3,12 @@ import type { BackgroundPreference } from "../../../packages/gateway-protocol/sr
 import type { ConfigPatchAck } from "../lib/config/config-draft-model.ts";
 import { showToast } from "../lib/toast.ts";
 import { readConfirmedPrefs, publishConfirmedPrefs } from "./server-prefs-confirmation.ts";
-import {
-  foldSidebarEntriesBase,
-  hasSidebarOrderIntent,
-  pendingUiPrefKeys,
-  prefIntentMatches,
-} from "./server-prefs-intent.ts";
+import { foldSidebarEntriesBase, hasSidebarOrderIntent } from "./server-prefs-intent.ts";
 import {
   resolveProfileAppearancePrefs,
   resolveProfileAppearanceProfileId,
   invalidateProfileAppearanceReads,
+  recordProfileAppearanceCommit,
 } from "./server-prefs-profile.ts";
 import {
   refreshProfileAppearancePrefs,
@@ -23,13 +19,11 @@ import {
   SYNCED_PREFS,
   prefValuesEqual,
   isAppearancePref,
-  isProfilePref,
   clearSidebarEntriesMetadata,
   type ServerUiPrefs,
 } from "./server-prefs-state.ts";
 import type { ServerUiPrefsWriter } from "./server-prefs-sync-contract.ts";
 import {
-  recordProfileAppearanceCommit,
   selectProfileUiPrefs,
   removePendingUiPrefsBatch,
   serverUiPrefsCommittedSnapshot,
@@ -37,17 +31,6 @@ import {
 import type { serverUiPrefsOutbox } from "./server-prefs.ts";
 import type { UiSettings } from "./settings-contract.ts";
 import { invalidateUserPreferences } from "./user-prefs-cache.ts";
-
-function batchIsCurrent(current: ServerUiPrefs | null, batch: ServerUiPrefs): boolean {
-  return Boolean(
-    current &&
-    pendingUiPrefKeys(batch).every(
-      (key) =>
-        !Object.hasOwn(batch, key) ||
-        (Object.hasOwn(current, key) && prefIntentMatches(current, batch, key)),
-    ),
-  );
-}
 
 // Operation-only code: the synchronous preference owner retains its outbox and
 // all generation/authority facts, exposed live across every awaited boundary.
@@ -65,24 +48,14 @@ export async function drainPendingPrefs(
     if (!sync.pendingPrefs) {
       return;
     }
-    // This personal write may run on a session-reader connection. Leave intent
-    // queued for wider access instead of retiring it as device-local.
-    const wrapOnly = writer.canPatch === false && !sync.pushCanWrite;
-    if (
-      wrapOnly &&
-      (!sync.canWriteProfilePref("chatCodeBlockWrap") ||
-        sync.pendingPrefs.chatCodeBlockWrap === undefined)
-    ) {
-      return;
-    }
-    const localOnlyKeys = (wrapOnly ? [] : SYNCED_PREF_KEYS).filter(
+    const localOnlyKeys = SYNCED_PREF_KEYS.filter(
       (key) =>
         sync.pendingPrefs?.[key] !== undefined &&
         (SYNCED_PREFS[key].configSync === false ||
           (key === "theme" &&
             typeof sync.pendingPrefs.theme === "string" &&
             sync.pendingPrefs.theme.includes("/"))) &&
-        !sync.canWriteProfilePref(key),
+        !(sync.pushProfileId && sync.pushCanWrite),
     );
     if (localOnlyKeys.length) {
       if (!writer.state.connected) {
@@ -95,7 +68,7 @@ export async function drainPendingPrefs(
       sync.pushAfterCommit?.({ needsRefresh: false, retainedLocal: true });
       continue;
     }
-    if (!wrapOnly && sync.pushProfileId && sync.pendingPrefs.theme === "custom") {
+    if (sync.pushProfileId && sync.pendingPrefs.theme === "custom") {
       // Offline-queued custom theme reaching a profile connection: browser-local
       // by contract, so retain it here instead of syncing it to the profile.
       sync.cancelPendingKeys(sync.pendingScope, ["theme"]);
@@ -103,12 +76,7 @@ export async function drainPendingPrefs(
       continue;
     }
     const profileBatch =
-      sync.pushCanWrite && sync.pushProfileId
-        ? selectProfileUiPrefs(sync.pendingPrefs)
-        : sync.canWriteProfilePref("chatCodeBlockWrap") &&
-            sync.pendingPrefs.chatCodeBlockWrap !== undefined
-          ? { chatCodeBlockWrap: sync.pendingPrefs.chatCodeBlockWrap }
-          : {};
+      sync.pushProfileId && sync.pushCanWrite ? selectProfileUiPrefs(sync.pendingPrefs) : {};
     const useProfile = Object.keys(profileBatch).length > 0;
     let batch = useProfile ? profileBatch : { ...sync.pendingPrefs };
     if (!useProfile) {
@@ -156,7 +124,7 @@ export async function drainPendingPrefs(
             return;
           }
         } catch (error) {
-          if (profileIsCurrent() && batchIsCurrent(sync.pendingPrefs, batch)) {
+          if (profileIsCurrent() && sync.batchIsCurrent(batch)) {
             sync.recordPreferenceWriteFailures(
               sync.pendingScope,
               { background: batch.background },
@@ -167,7 +135,7 @@ export async function drainPendingPrefs(
           return;
         }
         sync.reconcilePersistedPendingPrefs();
-        if (!batchIsCurrent(sync.pendingPrefs, batch)) {
+        if (!sync.batchIsCurrent(batch)) {
           continue;
         }
         profile = resolveProfileAppearancePrefs(gatewayScope, profileId);
@@ -224,16 +192,11 @@ export async function drainPendingPrefs(
                   writer.state.client,
                   batch,
                   () => {
-                    if (
-                      !profileIsCurrent() ||
-                      Object.keys(batch).some(
-                        (key) => isProfilePref(key) && !sync.canWriteProfilePref(key),
-                      )
-                    ) {
+                    if (!profileIsCurrent() || !sync.pushCanWrite) {
                       return false;
                     }
                     sync.reconcilePersistedPendingPrefs();
-                    if (batchIsCurrent(sync.pendingPrefs, batch)) {
+                    if (sync.batchIsCurrent(batch)) {
                       if (navigationReceipt) {
                         lastSeenAtDispatch = readConfirmedPrefs(sync, sync.pendingScope) ?? {};
                       }
@@ -269,7 +232,7 @@ export async function drainPendingPrefs(
                     return false;
                   }
                   sync.reconcilePersistedPendingPrefs();
-                  if (batchIsCurrent(sync.pendingPrefs, batch)) {
+                  if (sync.batchIsCurrent(batch)) {
                     return true;
                   }
                   sync.drainRequested = Boolean(sync.pendingPrefs);
@@ -507,11 +470,7 @@ export async function drainPendingPrefs(
             );
           }
           const localPins = SYNCED_PREFS.sidebarEntries.extract(failed.sidebarEntries);
-          if (
-            result.reason === "rejected" &&
-            localPins &&
-            batchIsCurrent(sync.pendingPrefs, acknowledgedBatch)
-          ) {
+          if (result.reason === "rejected" && localPins && sync.batchIsCurrent(acknowledgedBatch)) {
             // Preserve the choice in the existing profile mirror before retiring its
             // unwritable outbox entry; other preferences must still be allowed to drain.
             sync.applyServerPrefsPatch({ sidebarEntries: localPins });
@@ -523,7 +482,7 @@ export async function drainPendingPrefs(
         if (
           result.reason === "unavailable" &&
           writer.state.connected &&
-          !batchIsCurrent(sync.pendingPrefs, dispatchedBatch)
+          !sync.batchIsCurrent(dispatchedBatch)
         ) {
           break;
         }

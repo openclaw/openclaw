@@ -177,8 +177,6 @@ export type ChatThreadProps = Omit<
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
     chatBubbleMode?: boolean;
-    codeBlockWrap?: boolean;
-    onCodeBlockWrapChange?: (wrapped: boolean) => void;
     showThinking: boolean;
     showToolCalls: boolean;
     inlineCommands?: InlineCommandPresentation;

@@ -25,7 +25,6 @@ export const UI_APPEARANCE_PREFERENCE_KEYS = {
   fontChat: "ui.fontChat",
   background: "ui.background",
   tabIcon: "ui.tabIcon",
-  chatCodeBlockWrap: "ui.chatCodeBlockWrap",
 } as const;
 
 export type UiAppearancePreferenceValues = {
@@ -36,7 +35,6 @@ export type UiAppearancePreferenceValues = {
   "ui.fontChat": (typeof UI_APPEARANCE_TYPEFACE_VALUES)[number];
   "ui.background": BackgroundPreference;
   "ui.tabIcon": TabIconPreference;
-  "ui.chatCodeBlockWrap": boolean;
 };
 export type UiAppearancePreferenceKey = keyof UiAppearancePreferenceValues;
 
@@ -58,7 +56,6 @@ const normalizers: {
   "ui.fontChat": normalizeTypeface,
   "ui.background": normalizeBackgroundPreference,
   "ui.tabIcon": normalizeTabIconPreference,
-  "ui.chatCodeBlockWrap": (value) => (typeof value === "boolean" ? value : undefined),
 };
 
 export function normalizeUiAppearancePreference<K extends UiAppearancePreferenceKey>(

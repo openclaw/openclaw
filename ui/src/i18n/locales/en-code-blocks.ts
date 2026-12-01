@@ -11,6 +11,7 @@ const enCodeBlocks = {
       showHiddenLines: "Show {count} hidden lines",
       enableWrap: "Enable word wrap",
       disableWrap: "Disable word wrap",
+      saveWrapFailed: "Couldn't save word wrap",
       jsonView: "JSON view",
       jsonTree: "Tree",
       jsonRaw: "Raw",

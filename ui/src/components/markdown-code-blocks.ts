@@ -79,7 +79,7 @@ export function readMarkdownCodeBlockCopyText(button: HTMLElement): string {
  */
 export function handleMarkdownCodeBlockClick(
   event: Event,
-  onWrapChange?: (wrapped: boolean) => void,
+  onWrapChange?: (wrapped: boolean) => boolean,
 ): void {
   const target = event.target;
   if (!(target instanceof Element)) {
@@ -110,7 +110,7 @@ export function handleMarkdownCodeBlockClick(
 
 function handleCodeBlockDisclosure(
   target: Element,
-  onWrapChange?: (wrapped: boolean) => void,
+  onWrapChange?: (wrapped: boolean) => boolean,
 ): void {
   const wrapper = target.closest<HTMLElement>(".code-block-wrapper");
   if (!wrapper) {
@@ -149,9 +149,8 @@ function handleCodeBlockDisclosure(
     return;
   }
   const wrapped = !wrapper.classList.contains("is-wrapped");
-  setMarkdownCodeBlockWrap(wrapper, wrapButton, wrapped);
-  if (isProfileWrapButton(wrapper, wrapButton)) {
-    onWrapChange?.(wrapped);
+  if (!(onWrapChange && isProfileWrapButton(wrapper, wrapButton) && onWrapChange(wrapped))) {
+    setMarkdownCodeBlockWrap(wrapper, wrapButton, wrapped);
   }
 }
 

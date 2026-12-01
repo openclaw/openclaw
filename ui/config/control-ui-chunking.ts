@@ -93,6 +93,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
   }
 
   switch (controlUiBootManifestKey(id)) {
+    case "ui/src/components/markdown-code-highlight.ts":
+      // The worker-backed enhancer is only needed after a long fence is rendered.
+      return "markdown-long-fence-runtime";
     case "ui/src/components/solid/registry-category-icon.tsx":
     case "ui/src/pages/plugins/catalog-grid.tsx":
     case "ui/src/pages/plugins/plugin-card.tsx":

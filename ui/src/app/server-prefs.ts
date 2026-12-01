@@ -3,7 +3,6 @@
 // stays authoritative when this client cannot write config (viewer scope, offline). Pending local
 // intent shadows server snapshots until the hash-free LWW ack; failed pushes degrade device-local.
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { canPresentGatewayMethod } from "../lib/gateway-methods.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 import { hasOperatorWriteAccess } from "./operator-access.ts";
 import {
@@ -75,13 +74,6 @@ class ServerUiPrefsOutbox {
   pushClient: GatewayBrowserClient | null = null;
   pushProfileId: string | null = null;
   pushCanWrite = false;
-  pushCanWriteChatCodeBlockWrap = false;
-  canWriteProfilePref(key: string): boolean {
-    return Boolean(
-      this.pushProfileId &&
-      (this.pushCanWrite || (key === "chatCodeBlockWrap" && this.pushCanWriteChatCodeBlockWrap)),
-    );
-  }
   pushAfterCommit: ((commit: ServerUiPrefsCommit) => void) | undefined;
   pushDraining = false;
   drainRequested = false;
@@ -102,6 +94,7 @@ class ServerUiPrefsOutbox {
   publishPreferenceWrites = publishPreferenceWrites;
   mergePendingIntoStorage = mergePendingIntoStorage;
   startPendingDrain = startPendingDrain;
+  batchIsCurrent = batchIsCurrent;
   applyServerPrefsPatch = applyServerPrefsPatch;
 }
 // One owner survives lazy dispatch, resets, and connection changes.
@@ -261,6 +254,17 @@ function reconcilePersistedPendingPrefs(adoptKeys: readonly SyncedPrefKey[] = []
   }
   sync.pendingPrefs = Object.keys(pending).length ? pending : null;
 }
+function batchIsCurrent(batch: ServerUiPrefs): boolean {
+  const current = sync.pendingPrefs;
+  return Boolean(
+    current &&
+    pendingUiPrefKeys(batch).every(
+      (key) =>
+        !Object.hasOwn(batch, key) ||
+        (Object.hasOwn(current, key) && prefIntentMatches(current, batch, key)),
+    ),
+  );
+}
 export function resetServerUiPrefsSync() {
   sync.applyingServerPrefs = sync.pushDraining = sync.drainRequested = false;
   sync.pendingScope = "";
@@ -271,7 +275,6 @@ export function resetServerUiPrefsSync() {
   sync.pushClient = null;
   sync.pushProfileId = null;
   sync.pushCanWrite = false;
-  sync.pushCanWriteChatCodeBlockWrap = false;
   sync.confirmedPrefsFallback = null;
   sync.lastReconciledScope = null;
   sync.lastReconciledConfigObject = null;
@@ -300,13 +303,6 @@ function adoptPushWriter(writer: ServerUiPrefsWriter, hooks: ServerUiPrefsPushHo
   }
   const scope = resolveProfilePreferenceScope(gatewayScope, profileId);
   sync.pushCanWrite = hooks.canWrite ?? hasOperatorWriteAccess(hooks.profile?.hello?.auth ?? null);
-  // Unlike theme and operator configuration, the wrap choice only needs personal prefs access.
-  sync.pushCanWriteChatCodeBlockWrap = canPresentGatewayMethod(
-    hooks.profile,
-    "users.prefs.set",
-    "operator.read",
-    { requireAdvertisement: false },
-  );
   if (
     sync.pushWriter === writer &&
     sync.pushScope === scope &&
@@ -362,9 +358,7 @@ function startPendingDrain(writer: ServerUiPrefsWriter): void {
   }
   if (
     writer.canPatch === false &&
-    !Object.keys(sync.pendingPrefs).some(
-      (key) => isProfilePref(key) && sync.canWriteProfilePref(key),
-    )
+    !(sync.pushProfileId && sync.pushCanWrite && Object.keys(sync.pendingPrefs).some(isProfilePref))
   ) {
     return;
   }
@@ -408,7 +402,7 @@ export function pushServerUiPrefs(
         if (sync.pushProfileId && isProfilePref(key)) {
           // Imported custom palettes are browser-local by contract; a profile
           // must never carry a theme another browser cannot render.
-          return !sync.canWriteProfilePref(key) || (key === "theme" && prefs.theme === "custom");
+          return !sync.pushCanWrite || (key === "theme" && prefs.theme === "custom");
         }
         return writer.canPatch === false;
       })

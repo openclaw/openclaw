@@ -4,11 +4,8 @@ import { registerCodeBlocksEnglish } from "../i18n/locales/en-code-blocks.ts";
 import { cancelLayout, scheduleLayout } from "../lib/layout-frame.ts";
 import { subscribeDocumentVisibility } from "../lib/reactive/platform.ts";
 import { isMarkdownBlockParked } from "./markdown-block-presentation.ts";
-import {
-  applyMarkdownCodeBlockWrap,
-  measureCodeBlockWidthOverflow,
-} from "./markdown-code-blocks.ts";
-import { MarkdownCodeHighlights } from "./markdown-code-highlight.ts";
+import { measureCodeBlockWidthOverflow } from "./markdown-code-blocks.ts";
+import type { MarkdownCodeHighlights } from "./markdown-code-highlight.ts";
 import { enhanceMarkdownTables, releaseMarkdownTables } from "./markdown-tables.ts";
 
 registerCodeBlocksEnglish();
@@ -24,7 +21,7 @@ export class MarkdownBlocks {
   #active = false;
   #disposed = false;
   #codeHighlights: MarkdownCodeHighlights | undefined;
-  #codeBlockWrap: boolean | undefined;
+  #loadingCodeHighlights = false;
 
   readonly #stopVisibility: () => void;
 
@@ -32,7 +29,14 @@ export class MarkdownBlocks {
   readonly #onFileLinks: ((links: HTMLElement[]) => void) | undefined;
 
   /** `onFileLinks` receives rendered file links once their message has stopped streaming. */
-  constructor(root: HTMLElement, onFileLinks?: (links: HTMLElement[]) => void) {
+  constructor(
+    root: HTMLElement,
+    onFileLinks?: (links: HTMLElement[]) => void,
+    private codeBlockWrap?: {
+      sync: (root: HTMLElement, wrapper: HTMLElement) => void;
+      dispose: () => void;
+    },
+  ) {
     this.#root = root;
     this.#onFileLinks = onFileLinks;
     // Solid refs can still belong to an inert template document before adoption.
@@ -125,21 +129,6 @@ export class MarkdownBlocks {
     this.#collectBlocks(this.#root, fileLinkSelector);
   }
 
-  setCodeBlockWrap(wrapped: boolean | undefined): void {
-    if (this.#codeBlockWrap === wrapped) {
-      return;
-    }
-    this.#codeBlockWrap = wrapped;
-    this.#collectBlocks(this.#root, blockSelector);
-    if (wrapped === undefined) {
-      // Clear the departing profile's presentation, including parked rows.
-      for (const block of this.#pendingBlocks) {
-        applyMarkdownCodeBlockWrap(block, false);
-      }
-    }
-    this.#scheduleScan();
-  }
-
   update(presented: boolean): void {
     // Every caller, including attachment previews, shares this gate. Keep pane
     // intent separate so revealing the browser tab cannot reactivate a hidden pane.
@@ -156,6 +145,7 @@ export class MarkdownBlocks {
   dispose(): void {
     this.#disposed = true;
     this.#stopVisibility();
+    this.codeBlockWrap?.dispose();
     this.#release();
     this.#codeHighlights?.dispose();
   }
@@ -238,11 +228,25 @@ export class MarkdownBlocks {
       if (!viewport || !code) {
         continue;
       }
-      if (this.#codeBlockWrap !== undefined) {
-        applyMarkdownCodeBlockWrap(wrapper, this.#codeBlockWrap);
-      }
+      this.codeBlockWrap?.sync(root, wrapper);
       if (code.hasAttribute("data-code-highlight")) {
-        (this.#codeHighlights ??= new MarkdownCodeHighlights(root)).sync(wrapper, viewport, code);
+        if (this.#codeHighlights) {
+          this.#codeHighlights.sync(wrapper, viewport, code);
+        } else if (!this.#loadingCodeHighlights) {
+          this.#loadingCodeHighlights = true;
+          void import("./markdown-code-highlight.ts").then(
+            ({ MarkdownCodeHighlights }) => {
+              if (this.#disposed) return;
+              this.#codeHighlights = new MarkdownCodeHighlights(root);
+              if (!this.#active) this.#codeHighlights.pause();
+              this.#collectBlocks(root);
+              this.#scheduleScan();
+            },
+            () => {
+              // The plain code and disclosure remain available without highlighting.
+            },
+          );
+        }
       }
       // Short streaming fences gain an Expand control without replacing their
       // wrapper. Bind the control when it appears, not only on the first scan.

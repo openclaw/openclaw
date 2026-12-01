@@ -370,11 +370,35 @@ function ChatThreadContent(
     current().projection.showLoadingSkeleton ? false : (input.props.transcriptVisible ?? true),
     Boolean(input.props.gatewayClient?.connected),
   ]);
+  type Wrap = ReturnType<typeof import("../chat-code-block-wrap.ts").bindChatCodeBlockWrap>;
+  let wrap: Wrap | undefined;
+  let wrapRoot: HTMLElement | undefined;
   const markdownRef = createMarkdownBlocksRef(
     () => input.props.transcriptVisible ?? true,
     (links) => input.props.onWorkspaceFileLinks?.(links),
     () => input.props.workspaceFileLinkScope,
-    () => input.props.codeBlockWrap,
+    {
+      sync(root, block) {
+        wrap?.sync(block);
+        const gateway = input.props.applicationContext?.gateway;
+        if (wrapRoot || !gateway || !block.querySelector(".code-block-wrap + .code-block-copy"))
+          return;
+        wrapRoot = root;
+        void import("../chat-code-block-wrap.ts").then(
+          ({ bindChatCodeBlockWrap }) => {
+            if (wrapRoot === root) wrap = bindChatCodeBlockWrap(gateway, root);
+          },
+          () => {
+            if (wrapRoot === root) wrapRoot = undefined;
+          },
+        );
+      },
+      dispose() {
+        wrapRoot = undefined;
+        wrap?.dispose();
+        wrap = undefined;
+      },
+    },
   );
   // The supplement takes the header only once the transcript has no earlier page,
   // so its controls never stack under the history boundary.
@@ -533,7 +557,10 @@ function ChatThreadContent(
         onTouchEnd={(event) => input.props.onHistoryIntent?.(event)}
         onTouchCancel={(event) => input.props.onHistoryIntent?.(event)}
         onClick={(event) => {
-          handleMarkdownCodeBlockClick(event, input.props.onCodeBlockWrapChange);
+          handleMarkdownCodeBlockClick(
+            event,
+            (wrapped) => wrap?.change(wrapped) ?? Boolean(wrapRoot),
+          );
           handleMarkdownTableInteraction(event);
           const navigation = shouldHandleNavigationClick(event);
           if (
