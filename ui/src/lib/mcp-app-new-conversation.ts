@@ -39,6 +39,7 @@ export async function sendMcpAppNewConversation(
         agentId,
         message: turn.text,
         attachments: buildChatApiAttachments(turn.attachments),
+        widgetPrompt: true,
       },
       { signal },
     );

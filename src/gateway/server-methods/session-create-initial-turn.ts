@@ -30,6 +30,7 @@ export function resolveSessionCreateInitialTurn(params: {
   attachments?: unknown[];
   message?: unknown;
   task?: unknown;
+  widgetPrompt?: unknown;
 }) {
   const message = readNonBlankString(params.task) ?? readNonBlankString(params.message);
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(
@@ -43,6 +44,8 @@ export function resolveSessionCreateInitialTurn(params: {
     attachments,
     hasInitialTurn: message !== undefined || attachments !== undefined,
     message,
+    // Agent-authored widget prompts never become commands or directives, matching chat.send.
+    widgetPrompt: params.widgetPrompt === true ? (true as const) : undefined,
   };
 }
 
@@ -76,6 +79,7 @@ export async function dispatchSessionCreateInitialTurn(
         message: initialTurn.message ?? "",
         idempotencyKey: params.runId,
         ...opening.internalInput,
+        ...(initialTurn.widgetPrompt ? { widgetPrompt: true } : {}),
         ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
         ...(request.mentions ? { mentions: request.mentions } : {}),
         ...(initialTurn.attachments ? { attachments: initialTurn.attachments } : {}),
