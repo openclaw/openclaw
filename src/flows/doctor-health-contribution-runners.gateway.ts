@@ -61,7 +61,11 @@ export async function checkGatewayServicesRepairPending(
     return strayJobs;
   }
   const { checkNodeServiceRepairPending } = await import("../commands/doctor-node-services.js");
-  return checkNodeServiceRepairPending(env);
+  const { pending, warning } = await checkNodeServiceRepairPending(env);
+  if (warning) {
+    recordDoctorHealthWarnings(ctx, [], [warning]);
+  }
+  return pending;
 }
 
 export async function runGatewayServicesHealth(ctx: DoctorHealthFlowContext): Promise<void> {
@@ -76,7 +80,14 @@ export async function runGatewayServicesHealth(ctx: DoctorHealthFlowContext): Pr
   // Maintenance pins the Gateway launcher fingerprint; its platform check stays read-only.
   await noteMacGatewayPlatformWarnings(ctx.cfg, undefined, ctx.env ?? process.env);
   const { maybeRepairNodeServiceConfig } = await import("../commands/doctor-node-services.js");
-  await maybeRepairNodeServiceConfig(ctx.runtime, ctx.prompter, ctx.env ?? process.env);
+  const nodeWarning = await maybeRepairNodeServiceConfig(
+    ctx.runtime,
+    ctx.prompter,
+    ctx.env ?? process.env,
+  );
+  if (nodeWarning) {
+    recordDoctorHealthWarnings(ctx, [], [nodeWarning]);
+  }
   if (ctx.gatewayMaintenanceActive || !(await shouldManageGatewayService(ctx.env ?? process.env))) {
     return;
   }
