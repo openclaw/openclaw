@@ -471,3 +471,66 @@ it("finds retained snapshots outside recent history and preserves internal-id pr
     });
   }
 });
+
+it("keeps restore order when the host clock steps backward mid-call", async () => {
+  // Synthetic future clock: stamps seeded by earlier tests in this file stay below it.
+  vi.useFakeTimers({ now: new Date("2027-01-15T18:59:15.153Z") });
+  const listening = await saveCall("call-clock-step", { state: "listening" });
+  // WSL2 clock correction: the terminal snapshot now stamps ~4s earlier than the previous write.
+  vi.setSystemTime(new Date("2027-01-15T18:59:11.000Z"));
+  const ended = await saveCall("call-clock-step", {
+    state: "hangup-bot",
+    endReason: "hangup-bot",
+    endedAt: Date.now(),
+  });
+
+  await expectHistory([listening, ended]);
+  const restored = await restore(storePath);
+
+  expect(restored.activeCalls.has("call-clock-step")).toBe(false);
+  expect(await findCall(storePath, "call-clock-step")).toEqual(ended);
+});
+
+it("orders new snapshots after stored stamps when the clock is behind them", async () => {
+  const FUTURE_STAMP = 1_900_000_000_000;
+  const env = { OPENCLAW_STATE_DIR: storePath };
+  vi.useFakeTimers({ now: new Date("2027-02-01T10:00:00.000Z") });
+  const stored = makeCall({ callId: "call-ahead", state: "listening" });
+  const bytes = Buffer.from(JSON.stringify(stored));
+  const eventKey = `event:${FUTURE_STAMP.toString(36)}:000007:stored-ahead`;
+  importPluginStateEntriesForDoctorForTests(
+    "voice-call",
+    { namespace: EVENTS, maxEntries: 1_100, env },
+    [
+      {
+        key: eventKey,
+        createdAt: 1,
+        value: { chunkCount: 1, byteLength: bytes.length, persistedAt: FUTURE_STAMP, sequence: 7 },
+      },
+    ],
+  );
+  importPluginStateEntriesForDoctorForTests(
+    "voice-call",
+    { namespace: CHUNKS, maxEntries: CHUNK_LIMIT, env },
+    [
+      {
+        key: `${eventKey}:chunk:0000`,
+        createdAt: 1,
+        value: { index: 0, dataBase64: bytes.toString("base64") },
+      },
+    ],
+  );
+
+  // Restarting seeds the ordering clock from stored snapshots before accepting new writes.
+  await restore(storePath);
+  const ended = await saveCall("call-ahead", {
+    state: "hangup-bot",
+    endReason: "hangup-bot",
+    endedAt: Date.now(),
+  });
+
+  const restored = await restore(storePath);
+
+  expect(restored.activeCalls.has("call-ahead")).toBe(false);
+  expect(await findCall(storePath, "call-ahead")).toEqual(ended);
+});

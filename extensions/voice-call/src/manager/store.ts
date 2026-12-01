@@ -20,6 +20,11 @@ const CALL_RECORD_CHUNK_MAX_ENTRIES =
 const RAW_CALL_RECORD_CHUNK_BYTES = 47 * 1024;
 const CALL_RECORD_READ_BATCH_KEYS = 128;
 let callRecordEventSequence = 0;
+/**
+ * Newest ordering stamp this process has produced or read. Host clocks can step backward (seen on
+ * WSL2), so raw wall-clock stamps would let a later snapshot sort before an earlier one.
+ */
+let lastCallRecordPersistedAt = 0;
 
 type CallRecordEventMeta = {
   chunkCount: number;
@@ -88,11 +93,17 @@ function buildChunkKey(eventKey: string, index: number): string {
   return `${eventKey}:chunk:${String(index).padStart(4, "0")}`;
 }
 
-/** Allocate monotonic ordering metadata for newly persisted call records. */
+/**
+ * Allocate monotonic ordering metadata for newly persisted call records.
+ *
+ * `persistedAt` must advance on every write even when the host clock steps backward, so restore
+ * order keeps matching write order and an ended call cannot be resurrected by an older snapshot.
+ */
 function nextCallRecordOrder(): { persistedAt: number; sequence: number } {
   const sequence = callRecordEventSequence;
   callRecordEventSequence = (callRecordEventSequence + 1) % 1_000_000;
-  return { persistedAt: Date.now(), sequence };
+  lastCallRecordPersistedAt = Math.max(Date.now(), lastCallRecordPersistedAt + 1);
+  return { persistedAt: lastCallRecordPersistedAt, sequence };
 }
 
 function parseEventKeySequence(key: string): number {
@@ -283,7 +294,12 @@ async function readCallRecordEvents(stores: CallRecordStateStores): Promise<Call
         a.sequence - b.sequence ||
         a.orderKey.localeCompare(b.orderKey),
     )
-    .map((entry) => entry.call);
+    .map((entry) => {
+      // Seed the monotonic stamp so a clock that stepped back before this restart still cannot
+      // persist a snapshot older than the newest one already on disk.
+      lastCallRecordPersistedAt = Math.max(lastCallRecordPersistedAt, entry.persistedAt);
+      return entry.call;
+    });
 }
 
 export async function persistCallRecord(
