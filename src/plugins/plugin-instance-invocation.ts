@@ -7,7 +7,6 @@ import type {
   PluginExecutionScopes,
   PluginInstanceInvocation,
 } from "./plugin-instance-invocation.types.js";
-import type { PluginInstanceHandle } from "./plugin-instance-scope.js";
 import type { PluginInstanceCallLease, PluginInvocationInstance } from "./plugin-instance.types.js";
 
 export class InvocationFrame implements PluginExecutionFrame {
@@ -109,7 +108,10 @@ export function assertPluginInspectionAdmission(
 
 /** The terminal CLI owns the deadline of a read-only inspection, not its raw callback promise. */
 export function runCliPluginInspection<T>(
-  instance: PluginInstanceHandle,
+  instance: {
+    readonly hasActiveCall: boolean;
+    runInRegistry<T>(registry: undefined, run: () => T): T;
+  },
   run: (expire: () => void) => Promise<T>,
 ): Promise<T> {
   if (instance.hasActiveCall) {
