@@ -266,11 +266,9 @@ export async function handleSendChat(
   }
 
   if (!intent) {
-    // Natural stop aliases require a run; explicit /stop is always available.
-    if (
-      isChatStopCommand(userMessage) &&
-      (userMessage.startsWith("/") || hasAbortableSessionRun(host))
-    ) {
+    // Widget-prompt input is conversational text: skip the local stop-alias abort.
+    const stopAliasCommand = !opts?.widgetPrompt && isChatStopCommand(userMessage);
+    if (stopAliasCommand && (userMessage.startsWith("/") || hasAbortableSessionRun(host))) {
       if (host.connected && !requireChatSessionAction(host, "abort")) {
         return undefined;
       }

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { ChatQueueItem } from "../chat-types.ts";
-import { normalizeStoredQueueItem, sameQueuedDeliveryVersion } from "./outbox-store-codec.ts";
+import type { ChatQueueItem } from "./chat-types.ts";
+import {
+  normalizeStoredQueueItem,
+  normalizeStoredSession,
+  sameQueuedDeliveryVersion,
+} from "./outbox-store-codec.ts";
 
 function baseStoredItem(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -43,5 +47,37 @@ describe("outbox queue codec widget-prompt compatibility", () => {
     expect(
       sameQueuedDeliveryVersion(item({ widgetPrompt: true }), item({ widgetPrompt: true })),
     ).toBe(true);
+  });
+
+  it("loads a pre-upgrade stored composer session, queue items, and drafts unchanged", () => {
+    // A stored session exactly as a pre-widgetPrompt release could have persisted
+    // it: drafts plus queued and failed rows. It must load and normalize cleanly.
+    const legacySession = normalizeStoredSession({
+      draft: "Unfinished draft",
+      draftMentions: [],
+      queue: [
+        baseStoredItem({ id: "legacy-queued", sendState: "waiting-idle" }),
+        baseStoredItem({
+          id: "legacy-failed",
+          text: "Retry me",
+          sendState: "failed",
+          sendError: "Interrupted",
+        }),
+      ],
+      updatedAt: 5,
+    });
+    expect(legacySession).not.toBeNull();
+    expect(legacySession?.draft).toBe("Unfinished draft");
+    expect(legacySession?.queue).toHaveLength(2);
+    for (const row of legacySession?.queue ?? []) {
+      expect(row.widgetPrompt).toBeUndefined();
+    }
+    // A marked item stored by the new release also round-trips through the
+    // whole stored-session path, so a reload preserves the marker for retry.
+    const modernSession = normalizeStoredSession({
+      queue: [baseStoredItem({ id: "marked", widgetPrompt: true })],
+      updatedAt: 6,
+    });
+    expect(modernSession?.queue[0]).toMatchObject({ id: "marked", widgetPrompt: true });
   });
 });
