@@ -87,9 +87,6 @@ export function connectControlUiFavicon(
       if (
         unseen &&
         completion.phase === "done" &&
-        context.sessions.state.result?.sessions.some(
-          (row) => row.key === completion.sessionKey && row.unread === true,
-        ) &&
         completion.occurredAt >= scopeStartedAt &&
         document.visibilityState === "hidden"
       ) {
