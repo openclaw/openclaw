@@ -98,12 +98,17 @@ import {
 import { prepareEmbeddedRunSession } from "./run/session-bootstrap.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
+import { createSideEffectBudgetState } from "../../../packages/agent-core/src/tool-repeat-guard.js";
 
 const EMPTY_EMBEDDED_AGENT_CONFIG: OpenClawConfig = Object.freeze({});
 
 export function runEmbeddedAgent(
   internalParamsInput: RunEmbeddedAgentInternalParams,
 ): Promise<EmbeddedAgentRunResult> {
+  // One completed-effect budget map per logical run (#204076). Created here so
+  // recovery attempts and continuations within this run share the same charge;
+  // it threads through params to the attempt assembly and Agent session.
+  const sideEffectBudgetState = createSideEffectBudgetState();
   const config = resolveEmbeddedRunConfig(internalParamsInput);
   const lifecycleGeneration =
     internalParamsInput.lifecycleGeneration ??
@@ -126,6 +131,9 @@ export function runEmbeddedAgent(
       withAgentRunLifecycleGeneration(lifecycleGeneration, async () => {
         const prepared = await prepareEmbeddedRunSession({
           ...internalParamsInput,
+          // Host-owned budget map unless the caller already supplied one.
+          sideEffectBudgetState:
+            internalParamsInput.sideEffectBudgetState ?? sideEffectBudgetState,
           config,
           lifecycleGeneration,
           ...(pluginGeneration ? { pluginGeneration } : {}),

@@ -88,6 +88,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   installedSkills?: OpenClawCodingToolsOptions["installedSkills"];
   reviewTranscript?: NonNullable<OpenClawCodingToolsOptions["exec"]>["reviewTranscript"];
   toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor;
+  /** Shared completed-effect budget map adopted by the Agent and shared with catalog dispatch. */
+  sideEffectBudgetState?: import("../../tool-search-types.js").SideEffectBudgetState;
 }) {
   const { attempt } = params;
   let getRunAbortDeadlineAtMs: (() => number | undefined) | undefined;
@@ -544,6 +546,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       bindRunAbortDeadline: (source: () => number | undefined) => {
         getRunAbortDeadlineAtMs = source;
       },
+      sideEffectBudgetState: params.sideEffectBudgetState,
       toolHookContext,
       get toolAbortSignal() {
         return toolAbortSignal;

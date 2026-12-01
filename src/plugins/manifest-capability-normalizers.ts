@@ -430,6 +430,11 @@ export function normalizePluginToolMetadata(
       ...(profiles.length > 0 ? { profiles } : {}),
       ...(rawMetadata.replaySafe === true ? { replaySafe: true } : {}),
       ...(rawMetadata.sideEffecting === true ? { sideEffecting: true } : {}),
+      ...(typeof rawMetadata.sideEffectBudget === "number" && rawMetadata.sideEffectBudget >= 1
+        ? { sideEffectBudget: Math.floor(rawMetadata.sideEffectBudget) }
+        : rawMetadata.sideEffectBudget === true
+          ? { sideEffectBudget: true }
+          : {}),
     } satisfies PluginManifestToolMetadata;
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   });

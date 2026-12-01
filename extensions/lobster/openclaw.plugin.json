@@ -12,7 +12,9 @@
   },
   "toolMetadata": {
     "lobster": {
-      "optional": true
+      "optional": true,
+      "sideEffecting": true,
+      "sideEffectBudget": true
     }
   },
   "configSchema": {

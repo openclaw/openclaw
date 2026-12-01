@@ -94,6 +94,7 @@ async function plan(
     const seed = surface.compactTools(uncompactedTools);
     const preparedToolBase = {
       bindRunAbortDeadline() {},
+      sideEffectBudgetState: undefined,
       toolHookContext: {
         getRunAbortDeadlineAtMs: () => undefined,
         awaitSessionDiffBaseline: undefined,

@@ -57,11 +57,21 @@ import {
 } from "./tool-call-outcome.js";
 import { captureAgentToolInputScope } from "./tool-execution-context.js";
 import {
+  SIDE_EFFECT_BUDGET_CODE,
   TOOL_REPEAT_LIMIT_CODE,
+  createSideEffectBudgetState,
+  createSideEffectBudgetStopResult,
   createToolRepeatState,
   createToolRepeatStopResult,
+  formatSideEffectBudgetStopMessage,
   formatToolRepeatStopMessage,
+  observeSideEffectBudget,
+  releaseSideEffectReservation,
+  reserveSideEffectBudget,
+  resetSideEffectBudgetState,
   resetToolRepeatState,
+  type SideEffectBudgetState,
+  type SideEffectVerdict,
   type ToolRepeatState,
   type ToolRepeatVerdict,
 } from "./tool-repeat-guard.js";
@@ -95,14 +105,16 @@ export async function runAgentLoop(
 ): Promise<AgentMessage[]> {
   const newMessages: AgentMessage[] = [];
   const repeatState = config.toolRepeatState ?? createToolRepeatState();
+  const budgetState = config.sideEffectBudgetState ?? createSideEffectBudgetState();
   const state = { context: { ...context, messages: [...context.messages] } };
   const promptContext = prompts.filter(isOpenClawSystemUpdateMessage);
   const inputPrompts = prompts.filter((message) => !isOpenClawSystemUpdateMessage(message));
   await emit({ type: "agent_start" });
   await emit({ type: "turn_start" });
-  await commitInputMessages(inputPrompts, state.context, config, emit, newMessages, () =>
-    resetToolRepeatState(repeatState),
-  );
+  await commitInputMessages(inputPrompts, state.context, config, emit, newMessages, () => {
+    resetToolRepeatState(repeatState);
+    resetSideEffectBudgetState(budgetState);
+  });
   if (inputPrompts.length > 0 && newMessages.length === 0) {
     // A drained queue batch can be cancelled while turn_start listeners settle.
     // Close without a provider call so cancelled input cannot become an empty continuation.
@@ -112,7 +124,7 @@ export async function runAgentLoop(
   return runLoop(
     state,
     newMessages,
-    { ...config, toolRepeatState: repeatState },
+    { ...config, toolRepeatState: repeatState, sideEffectBudgetState: budgetState },
     signal,
     emit,
     streamFn,
@@ -163,6 +175,8 @@ async function runLoop(
   let turnOpen = true;
   let turnTainted = isActiveTurnTainted(state.context.messages);
   const toolRepeatState = initialConfig.toolRepeatState ?? createToolRepeatState();
+  const sideEffectBudgetState =
+    initialConfig.sideEffectBudgetState ?? createSideEffectBudgetState();
   let pendingMessages: AgentMessage[] = [];
   const stopIfAborted = async (): Promise<boolean> => {
     if (!signal?.aborted) {
@@ -203,6 +217,7 @@ async function runLoop(
     return commitInputMessages(messagesToInject, state.context, config, emit, newMessages, () => {
       turnTainted = false;
       resetToolRepeatState(toolRepeatState);
+      resetSideEffectBudgetState(sideEffectBudgetState);
     });
   };
   while (true) {
@@ -296,6 +311,7 @@ async function runLoop(
             executionSignal,
             toolEmit,
             toolRepeatState,
+            sideEffectBudgetState,
             toolPlan,
             toolCalls,
             scheduling,
@@ -326,6 +342,7 @@ async function runLoop(
               signal,
               emit,
               toolRepeatState,
+              sideEffectBudgetState,
               toolPlan,
               remainingToolCalls,
               undefined,
@@ -374,10 +391,16 @@ async function runLoop(
         return newMessages;
       }
       if (executedToolBatch?.repeatStop) {
-        const reason = formatToolRepeatStopMessage(executedToolBatch.repeatStop);
+        const sideEffectReason = isSideEffectBudgetVerdict(executedToolBatch.repeatStop)
+          ? formatSideEffectBudgetStopMessage(executedToolBatch.repeatStop)
+          : undefined;
+        const reason =
+          sideEffectReason ?? formatToolRepeatStopMessage(executedToolBatch.repeatStop);
         const terminalMessage = {
           ...createFailureMessage(config.model, new Error(reason), false),
-          errorCode: TOOL_REPEAT_LIMIT_CODE,
+          errorCode: isSideEffectBudgetVerdict(executedToolBatch.repeatStop)
+            ? SIDE_EFFECT_BUDGET_CODE
+            : TOOL_REPEAT_LIMIT_CODE,
           content: [{ type: "text" as const, text: reason }],
         };
         state.context.messages.push(terminalMessage);
@@ -475,6 +498,7 @@ async function executeToolCalls(
   signal: AbortSignal | undefined,
   emit: AgentEventSink,
   toolRepeatState: ToolRepeatState,
+  sideEffectBudgetState: SideEffectBudgetState,
   toolPlan: ToolPlanState,
   toolCalls = assistantMessage.content.filter((c) => c.type === "toolCall"),
   scheduling?: AsyncToolBatchScheduling,
@@ -494,6 +518,7 @@ async function executeToolCalls(
     signal,
     emit,
     resolved: new Map(),
+    sideEffectBudgetState,
     onParallelStarted: scheduling?.onParallelStarted,
     onTerminalLoop: scheduling?.onTerminalLoop,
     hasUnobservedAsyncToolResults,
@@ -539,6 +564,9 @@ export type ToolBatchContext = {
   signal: AbortSignal | undefined;
   emit: AgentEventSink;
   resolved: Map<AgentToolCall, ResolvedToolCallOutcome>;
+  sideEffectBudgetState?: SideEffectBudgetState;
+  /** Calls admitted with a pending capacity reservation still outstanding. */
+  sideEffectReserved?: Set<AgentToolCall>;
   repeatNotes?: ToolRepeatVerdict[];
   repeatBlocks?: Map<AgentToolCall, ToolRepeatVerdict>;
   onParallelStarted?: () => void;
@@ -554,6 +582,9 @@ async function executeToolCallGroups(
   toolCalls: AgentToolCall[],
   sequential: boolean,
 ): Promise<ExecutedToolCallBatch> {
+  // Terminal side-effect budget verdict for this batch when a call was refused before execution.
+  let sideEffectStopVerdict: SideEffectVerdict | undefined;
+
   const finalizedCalls: FinalizedToolCallOutcome[] = [];
   const messages: ToolResultMessage[] = [];
   let steeringMessages: AgentMessage[] = [];
@@ -594,6 +625,7 @@ async function executeToolCallGroups(
           const entry = await prepareToolCallEntry(batch, toolCall);
           entries.push(entry);
           if (!("kind" in entry)) {
+            sideEffectStopVerdict ??= budgetStopVerdictForToolCall(batch, entry);
             await emitToolExecutionEnd(entry, batch);
           }
           if (sequential || batch.signal?.aborted) {
@@ -634,6 +666,9 @@ async function executeToolCallGroups(
       if (steeringMessages.length > 0) {
         for (const entry of entries) {
           if ("kind" in entry) {
+            // The body never runs after disposal; free its capacity now so a
+            // later retry of the same tool is not refused on stale occupancy.
+            releaseAdmittedReservation(batch, entry.toolCall);
             entry.execution.dispose();
           }
         }
@@ -646,6 +681,9 @@ async function executeToolCallGroups(
         // A sequential admission failure retains preparation until its synthetic
         // transcript commits; parallel and steering skips release before outcome hooks.
         if (!sequential) {
+          // Disposed before launch: free the reservation (started bodies release
+          // through finalizeToolCallOutcome on settle).
+          releaseAdmittedReservation(batch, entry.toolCall);
           entry.execution.dispose();
         }
         ordered[index] = await completeUnstartedToolCall(batch, entry.toolCall, {
@@ -721,6 +759,17 @@ async function executeToolCallGroups(
     throw mergeToolExecutionFailure(fatal, error).error;
   }
 
+  if (sideEffectStopVerdict && finalizedCalls.length > 0) {
+    batch.onTerminalLoop?.();
+    return {
+      messages,
+      steeringMessages,
+      terminalToolCallIds: finalizedCalls.map((f) => f.toolCall.id),
+      terminate: true,
+      repeatStop: { ...sideEffectStopVerdict, count: sideEffectStopVerdict.completedCount },
+      ...(fatal ? { fatal } : {}),
+    };
+  }
   return {
     messages,
     steeringMessages,
@@ -731,11 +780,92 @@ async function executeToolCallGroups(
 
 type ValidatedToolCallOutcome = PreparedToolCall | ImmediateToolCallOutcome;
 
+/** Narrow a batch stop verdict to the completed-effect budget shape (#204076). */
+function isSideEffectBudgetVerdict(
+  verdict: ToolRepeatVerdict | (SideEffectVerdict & { count: number }),
+): verdict is SideEffectVerdict & { count: number } {
+  return typeof (verdict as { completedCount?: unknown }).completedCount === "number";
+}
+
+/**
+ * Returns the side-effect budget verdict for a finalized call that was refused
+ * before execution because its tool's completed-effect budget was spent.
+ */
+function budgetStopVerdictForToolCall(
+  batch: ToolBatchContext,
+  finalized: FinalizedToolCallOutcome,
+): SideEffectVerdict | undefined {
+  if (!batch.sideEffectBudgetState || finalized.executionStarted) {
+    return undefined;
+  }
+  const block = finalized.result.details as { deniedReason?: unknown } | undefined;
+  if (block?.deniedReason !== SIDE_EFFECT_BUDGET_CODE) {
+    return undefined;
+  }
+  return (
+    observeSideEffectBudget(batch.sideEffectBudgetState, finalized.toolCall, undefined) ?? {
+      kind: "stop",
+      toolCallId: finalized.toolCall.id,
+      toolName: finalized.toolCall.name,
+      completedCount: batch.sideEffectBudgetState.counts.get(finalized.toolCall.name) ?? 0,
+    }
+  );
+}
+
+/** Free an outstanding side-effect capacity reservation for a call that will
+ * never settle through the outcome path (steered away or disposed unstarted). */
+function releaseAdmittedReservation(batch: ToolBatchContext, toolCall: AgentToolCall): void {
+  if (batch.sideEffectReserved?.delete(toolCall) && batch.sideEffectBudgetState) {
+    releaseSideEffectReservation(batch.sideEffectBudgetState, toolCall.name);
+  }
+}
+
 async function prepareToolCallEntry(
   batch: ToolBatchContext,
   toolCall: AgentToolCall,
 ): Promise<FinalizedToolCallEntry> {
   const hideFromChannelProgress = hidesToolCallFromChannelProgress(batch, toolCall);
+  // Completed-effect budget admission happens per call immediately before this
+  // call starts, so several calls to the same opted-in tool in one assistant
+  // message cannot all pass a batch-level pre-check and exceed the cap.
+  if (batch.sideEffectBudgetState) {
+    const resolution = await resolveToolCallTool(batch, toolCall);
+    const budgetVerdict = observeSideEffectBudget(
+      batch.sideEffectBudgetState,
+      toolCall,
+      resolution.kind === "resolved" ? resolution.tool : undefined,
+    );
+    if (budgetVerdict) {
+      batch.config.onSideEffectBudget?.(budgetVerdict);
+      const stopResult = createSideEffectBudgetStopResult(budgetVerdict);
+      await emitToolExecutionStart(batch, toolCall, hideFromChannelProgress);
+      return await finalizeToolCallOutcome(
+        batch,
+        {
+          toolCall,
+          result: stopResult,
+          isError: true,
+          executionStarted: false,
+          ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
+        },
+        toolCall.arguments,
+      );
+    }
+    // Admitted calls occupy capacity (pending) until they settle or are freed:
+    // a parallel group prepares every call before any body completes, so
+    // completions alone under-count occupancy (#204076 P1). Started bodies
+    // release via finalizeToolCallOutcome's reservation-aware charge; skipped
+    // and disposed entries free via releaseAdmittedReservation below.
+    if (
+      reserveSideEffectBudget(
+        batch.sideEffectBudgetState,
+        toolCall.name,
+        resolution.kind === "resolved" ? resolution.tool : undefined,
+      ) !== undefined
+    ) {
+      (batch.sideEffectReserved ??= new Set()).add(toolCall);
+    }
+  }
   await emitToolExecutionStart(batch, toolCall, hideFromChannelProgress);
   const preparation = await prepareToolCall(batch, toolCall);
   if (preparation.kind === "immediate") {

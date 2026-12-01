@@ -109,6 +109,7 @@ async function prepareRoute(route: {
   const toolBase = await prepareEmbeddedAttemptToolBase({
     attempt,
     agentDir: "/agent",
+    sideEffectBudgetState: undefined,
     setup,
     markCoreToolStage: () => {},
     onYield: async () => {},

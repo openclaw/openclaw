@@ -656,6 +656,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     toolAuthorityFingerprint: params.toolAuthorityFingerprint,
     sessionPersistence: params.sessionPersistence,
     providerStateScope: params.providerStateScope,
+    // Thread the run-owner's shared map into both consumers; created once per
+    // logical run in runEmbeddedAgent, with an attempt-local fallback for
+    // callers that assemble attempts directly (#204076).
+    ...(params.sideEffectBudgetState ? { sideEffectBudgetState: params.sideEffectBudgetState } : {}),
     // The host loop settles all completed counts, including default/SDK runs.
     compactionCountOwner: "caller",
     onContextAccountingEvent: params.onContextAccountingEvent,

@@ -110,6 +110,15 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
 };
 
 export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
+  /**
+   * Shared completed-effect budget map for this run. Created once by the run
+   * owner and threaded to both the Agent session and the Tool Search catalog
+   * dispatch context so dispatcher indirection cannot evade budgets. Without
+   * it each consumer creates a private map and enforcement never engages.
+   * The harness handoff is the one path that does not spread this object, so
+   * built-in harnesses must mirror it into their attempt params explicitly.
+   */
+  sideEffectBudgetState?: import("../../tool-search-types.js").SideEffectBudgetState;
   /** Resume an admitted turn's history without re-admitting its original input after steering. */
   replayCurrentTranscript?: true;
   /** Set only by prompt admission after validating an already-delivered input. */
