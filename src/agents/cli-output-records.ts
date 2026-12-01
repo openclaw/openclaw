@@ -370,7 +370,8 @@ export function isClaudeStopHookFeedbackRecord(parsed: Record<string, unknown>):
   return (
     parsed.type === "system" &&
     parsed.subtype === "notification" &&
-    parsed.key === "stop-hook-error"
+    parsed.key === "stop-hook-error" &&
+    !isClaudeSubagentRecord(parsed)
   );
 }
 

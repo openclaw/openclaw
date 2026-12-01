@@ -124,6 +124,8 @@ it("keeps earlier replies across a native session rotation, in native order", as
   await session.run([
     init("native-a"),
     reply("native-a", "a-1", "Here is the diagnosis. Which option do you want?"),
+    reply("native-a", "draft", "Rejected draft.", true),
+    { type: "system", subtype: "notification", key: "stop-hook-error" },
     reply("native-a", "a-2", "First final."),
     result("native-a", "First final."),
   ]);

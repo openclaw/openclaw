@@ -123,8 +123,9 @@ export function collectCliNativeReplies(runParams: RunCliAgentParams, modelId: s
   const replies = new Map<string, CliNativeReply>();
   return {
     replies,
-    add: (reply: CliNativeReply) => {
-      replies.set(reply.externalId, reply);
+    callbacks: {
+      onNativeReply: (reply: CliNativeReply) => replies.set(reply.externalId, reply),
+      onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
     },
     persistFailed: (error: unknown) =>
       persistCliAssistantTranscript({

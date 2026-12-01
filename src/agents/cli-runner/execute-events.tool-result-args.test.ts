@@ -572,6 +572,60 @@ describe("CLI plan channel bridge", () => {
 });
 
 describe("CLI prepared live output", () => {
+  it.each([
+    { prior: "", commentary: false, deltaFirst: true },
+    { prior: "Earlier answer.", commentary: false, deltaFirst: false },
+    { prior: "Earlier answer.", commentary: true, deltaFirst: false },
+  ])(
+    "retracts only the rejected live draft before Stop (%j)",
+    ({ prior, commentary, deltaFirst }) => {
+      const { handlers, data } = eventFixture(buildContext("stop-hook-abort"));
+      const parser = createCliJsonlStreamingParser({
+        providerId: "claude-cli",
+        backend: { command: "claude", output: "jsonl", jsonlDialect: "claude-stream-json" },
+        onAssistantDelta: handlers.emitCliAssistantDelta,
+        ...(commentary ? { onCommentaryText: handlers.emitCliCommentaryText } : {}),
+      });
+      const push = (record: unknown) => parser.push(JSON.stringify(record) + "\n");
+      const snapshot = (id: string, text: string) =>
+        push({
+          type: "assistant",
+          uuid: id,
+          session_id: "native",
+          message: { id, role: "assistant", stop_reason: null, content: [{ type: "text", text }] },
+        });
+      if (prior) {
+        snapshot("earlier", prior);
+      }
+      if (deltaFirst) {
+        push({
+          type: "stream_event",
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "Rejected draft." },
+          },
+        });
+      }
+      snapshot("draft", "Rejected draft.");
+      push({ type: "stream_event", event: { type: "message_stop" } });
+      const draft = data("assistant").at(-1);
+      expect(draft?.text).toContain("Rejected draft.");
+      push({ type: "system", subtype: "notification", key: "stop-hook-error" });
+      expect(data("assistant").at(-1)).toMatchObject({
+        itemId: draft?.itemId,
+        text: prior,
+        delta: "",
+        replace: true,
+      });
+      snapshot("rewrite", "Accepted rewrite.");
+      push({ type: "stream_event", event: { type: "message_stop" } });
+      const repaired = String(data("assistant").at(-1)?.text);
+      expect(repaired).not.toContain("Rejected draft.");
+      expect(repaired.startsWith(prior) && repaired.endsWith("Accepted rewrite.")).toBe(true);
+    },
+  );
+
   it("uses the current output replacements for commentary, streaming, and completion", () => {
     const context = buildContext("cli-live-output-policy");
     context.backendResolved.textTransforms = { output: [{ from: /MARKER/g, to: "first" }] };

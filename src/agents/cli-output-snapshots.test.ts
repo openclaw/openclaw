@@ -28,6 +28,42 @@ describe("Claude CLI assistant snapshots", () => {
     expect(parser.getOutput()?.pendingNativeText).toBe("and then");
   });
 
+  it("rejects only the parent draft and keeps a partial rewrite on interruption", () => {
+    const replies = new Set<string>();
+    const parser = createClaudeParser({
+      onNativeReply: ({ externalId }) => replies.add(externalId),
+      onNativeReplyRejected: (id) => replies.delete(id),
+    });
+    const snapshot = (id: string, uuid: string) => ({
+      ...claudePartialSnapshot(id, [{ type: "text", text: uuid }]),
+      uuid,
+    });
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "native" },
+        snapshot("prior", "earlier-reply"),
+        snapshot("draft", "first-block"),
+        {
+          type: "stream_event",
+          parent_tool_use_id: "child",
+          event: { type: "message_start", message: { id: "nested" } },
+        },
+        snapshot("draft", "second-block"),
+        { type: "system", subtype: "notification", key: "stop-hook-error" },
+        "",
+      ),
+    );
+    expect([...replies]).toEqual(["earlier-reply"]);
+    expect(parser.getOutput()).toMatchObject({ text: "", partialOutputRejected: true });
+    parser.push(joinJsonlFrames(claudeTextDelta("partial rewrite"), ""));
+    const partial = parser.getOutput();
+    expect(partial).toMatchObject({
+      text: "partial rewrite",
+      pendingNativeText: "partial rewrite",
+    });
+    expect(partial?.resumeCheckpointId).toBeUndefined();
+  });
+
   it("streams cumulative snapshots as incremental deltas", () => {
     const deltas: Array<{ text: string; delta: string }> = [];
     const parser = createClaudeParser({

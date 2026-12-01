@@ -24,6 +24,10 @@ import {
   getCliSessionBinding,
   normalizeCliSessionReseedReceipt,
 } from "../config/sessions/cli-session-binding.js";
+import {
+  bufferClaudeStopHookDraft,
+  type ClaudeHistoryEntryVisitor,
+} from "./cli-session-history.claude-stop-hook.js";
 import { attachOpenClawTranscriptMeta } from "./session-transcript-entry-message.js";
 
 const CLAUDE_CLI_PROVIDER = "claude-cli";
@@ -36,12 +40,18 @@ export type ClaudeCliProjectEntry = {
   timestamp?: unknown;
   uuid?: unknown;
   parentUuid?: unknown;
+  attachment?: { type?: unknown };
+  rowSource?: unknown;
+  hookText?: unknown;
+  hookErrors?: unknown;
+  hasOutput?: unknown;
   isSidechain?: unknown;
   isMeta?: unknown;
   isCompactSummary?: unknown;
   isVisibleInTranscriptOnly?: unknown;
   origin?: unknown;
   message?: {
+    id?: unknown;
     role?: unknown;
     content?: unknown;
     model?: unknown;
@@ -524,27 +534,68 @@ export async function resolveClaudeCliSessionFilePathAsync(params: {
   return undefined;
 }
 
-/** Accumulated rows are usable only if the requested fork point was found. */
+/** Visit accepted native history, using only evidence through the requested fork point. */
 export async function visitClaudeCliProjectEntries(
   filePath: string,
   throughCheckpointId: string | undefined,
-  visit: (entry: ClaudeCliProjectEntry, lineNumber: number, lineChars: number) => void,
+  visit: ClaudeHistoryEntryVisitor,
   byteLength?: number,
 ): Promise<boolean> {
   if (byteLength === 0) {
     return throughCheckpointId === undefined;
   }
-  const input = fs.createReadStream(filePath, {
-    encoding: "utf8",
-    ...(byteLength === undefined ? {} : { end: byteLength - 1 }),
-  });
-  const lines = readline.createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
+  const file = await fs.promises.open(filePath, "r");
+  // Both cursors read the original opened file, even if the CLI replaces its path.
+  const openCursor = () => {
+    const input = file.createReadStream({
+      start: 0,
+      autoClose: false,
+      encoding: "utf8",
+      ...(byteLength === undefined ? {} : { end: byteLength - 1 }),
+    });
+    const lines = readline.createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
+    return {
+      lines,
+      close() {
+        lines.close();
+        input.destroy();
+      },
+    };
+  };
+  const primary = openCursor();
+  let replayCursor: ReturnType<typeof openCursor> | undefined;
+  let rewind: AsyncIterator<string> | undefined;
+  let rewindLine = 0;
   let lineNumber = 0;
   let bytesSinceYield = 0;
+  const draft = bufferClaudeStopHookDraft(visit, async (from, through) => {
+    // A lazy second cursor moves only forward, and decodes only accepted spilled ranges.
+    replayCursor ??= openCursor();
+    rewind ??= replayCursor.lines[Symbol.asyncIterator]();
+    while (rewindLine < through) {
+      const next = await rewind.next();
+      if (next.done) {
+        throw new Error("Claude history ended before its buffered reply");
+      }
+      if (++rewindLine < from) {
+        continue;
+      }
+      let entry: ClaudeCliProjectEntry;
+      try {
+        entry = decodeClaudeCliProjectEntry(next.value);
+      } catch {
+        continue;
+      }
+      if (entry.isSidechain !== true) {
+        visit(entry, rewindLine, next.value.length);
+      }
+    }
+  });
   try {
-    for await (const line of lines) {
+    for await (const line of primary.lines) {
       lineNumber++;
-      bytesSinceYield += Buffer.byteLength(line, "utf8") + 1;
+      const lineBytes = Buffer.byteLength(line, "utf8");
+      bytesSinceYield += lineBytes + 1;
       if (bytesSinceYield >= 256 * 1024) {
         bytesSinceYield = 0;
         await yieldToEventLoop();
@@ -558,15 +609,18 @@ export async function visitClaudeCliProjectEntries(
       } catch {
         continue;
       }
-      visit(entry, lineNumber, line.length);
+      await draft.accept(entry, lineNumber, line.length, lineBytes);
       if (throughCheckpointId !== undefined && entry.uuid === throughCheckpointId) {
+        await draft.flush();
         return true;
       }
     }
+    await draft.flush();
     return throughCheckpointId === undefined;
   } finally {
-    lines.close();
-    input.destroy();
+    replayCursor?.close();
+    primary.close();
+    await file.close();
   }
 }
 
