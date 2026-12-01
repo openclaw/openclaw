@@ -124,6 +124,7 @@ export const WorktreesBranchesResultSchema = closedObject({
 
 export const WorktreesRestoreParamsSchema = closedObject({
   id: NonEmptyString,
+  sessionKey: Type.Optional(NonEmptyString),
   recoverExactState: Type.Optional(WorktreeExactStateSchema),
   expectedOwnerId: Type.Optional(NonEmptyString),
 });

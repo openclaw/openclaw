@@ -619,6 +619,7 @@ export function authorizeSessionSharingTarget(
   params: SessionSharingRoleParams & {
     requireOwner?: boolean;
     ownerAction?: string;
+    ownerRefusalMessage?: string;
     participation?: boolean;
   },
   prepared?: {
@@ -641,7 +642,8 @@ export function authorizeSessionSharingTarget(
   if (params.requireOwner && !canManageSessionSharing(role)) {
     return errorShape(
       ErrorCodes.FORBIDDEN,
-      `Only the session creator or an admin can ${params.ownerAction ?? "archive or restore this session"}.`,
+      params.ownerRefusalMessage ??
+        `Only the session creator or an admin can ${params.ownerAction ?? "archive or restore this session"}.`,
     );
   }
   const policy = !prepared && params.cfg && resolveOperatorRolePolicy(params.client, params.cfg);
@@ -685,6 +687,7 @@ export function authorizeSessionMutationTargetPolicy(
     method: string;
     requireOwner?: boolean;
     ownerAction?: string;
+    ownerRefusalMessage?: string;
     policy?: Pick<
       ReturnType<typeof import("./session-sharing-read.js").prepareProjectedSessionSharing>,
       "sessionCap" | "roleForTarget" | "accessForTarget"

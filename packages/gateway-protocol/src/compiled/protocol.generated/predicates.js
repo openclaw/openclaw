@@ -1810,7 +1810,7 @@ var External = [
     /(^id$|^force$|^retryPreserved$|^ifLossless$|^exactState$|^expectedOwnerId$)/u,
     /(^ownerKind$|^ownerId$|^createdAt$|^lastActiveAt$|^head$|^branchHead$|^indexSha256$)/u,
     /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u,
-    /(^id$|^recoverExactState$|^expectedOwnerId$)/u,
+    /(^id$|^sessionKey$|^recoverExactState$|^expectedOwnerId$)/u,
     /(^expectedOwnerId$|^jobId$|^retryDeferred$)/u,
     /(^sessionKey$|^path$|^recoveryId$|^expectedOwnerId$)/u,
     /(^id$|^snapshot$|^expectedOwnerId$)/u,
@@ -22617,6 +22617,7 @@ var External = [
       (unique_2350, unique_2351) => External[1187].test(unique_2350) || check_2(value[unique_2350]),
     ) &&
     check_6(value.id) &&
+    (value.sessionKey === void 0 || !("sessionKey" in value) || check_65(value.sessionKey)) &&
     (value.recoverExactState === void 0 ||
       !("recoverExactState" in value) ||
       check_3387(value.recoverExactState)) &&
