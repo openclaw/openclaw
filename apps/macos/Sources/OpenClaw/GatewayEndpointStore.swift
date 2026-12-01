@@ -98,7 +98,7 @@ actor GatewayEndpointStore {
             token: { GatewayEndpointStore.resolveGatewayCredential(.token) },
             password: { GatewayEndpointStore.resolveGatewayCredential(.password) },
             localPort: { GatewayEnvironment.gatewayPort() },
-            localUnavailableReason: { GatewayEnvironment.localGatewayConflict() },
+            localUnavailableReason: { GatewayEnvironment.localGatewayConflict()?.errorDescription },
             remoteRouteIfRunning: { await RemoteTunnelManager.shared.controlTunnelRouteIfRunning() },
             remoteRouteIsCurrent: { await RemoteTunnelManager.shared.isCurrentRoute($0) },
             canStartRemoteTunnel: { GatewayEndpointStore.primaryAppLaunchAdmitted.withValue { $0 } },
@@ -1103,18 +1103,16 @@ extension GatewayEndpointStore {
         root: [String: Any] = OpenClawConfigFile.loadDict()) throws -> GatewayConnection.EndpointSnapshot
     {
         let port = GatewayEnvironment.gatewayPort(root: root)
-        var conflict = GatewayEnvironment.localGatewayConflict()
+        if let conflict = GatewayEnvironment.localGatewayConflict() { throw conflict }
         let remoteURL = GatewayRemoteConfig.resolveGatewayUrl(root: root)
         let primaryUsesLoopback = GatewayRemoteConfig.resolveTransport(root: root) == .ssh ||
             remoteURL?.host.map(LoopbackHost.isLoopbackHost) == true
-        if conflict == nil, hostingBesideRemotePrimary,
+        if hostingBesideRemotePrimary,
            primaryUsesLoopback, port == RemotePortTunnel.localPort(root: root)
         {
-            conflict = "Local Gateway port \(port) is also used by the remote primary connection. " +
-                "Use distinct ports for gateway.port and gateway.remote.url, then retry."
-        }
-        if let conflict {
-            throw LocalPortConflict(message: conflict)
+            throw LocalPortConflict(
+                message: "Local Gateway port \(port) is also used by the remote primary connection. " +
+                    "Use distinct ports for gateway.port and gateway.remote.url, then retry.")
         }
         return try self.localEndpoint(
             config: self.localConfig(

@@ -103,10 +103,12 @@ enum GatewayEnvironment {
         return self.profilePortReservation.port
     }
 
-    static func localGatewayConflict() -> String? {
-        if AppProfile.current.isActive, let conflict = self.profilePortReservation.conflict { return conflict }
+    static func localGatewayConflict() -> (any LocalizedError)? {
+        if AppProfile.current.isActive, let conflict = self.profilePortReservation.conflict {
+            return GatewayEndpointStore.LocalPortConflict(message: conflict)
+        }
         if GatewayHosting.usesAlternateAppPaths, GatewayHosting.configured() == .service {
-            return GatewayHosting.servicePathsRequired
+            return GatewayHostingError(message: GatewayHosting.servicePathsRequired)
         }
         return nil
     }
