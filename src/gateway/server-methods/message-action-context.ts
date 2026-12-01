@@ -8,6 +8,7 @@ import {
   isFencedProviderReadAction,
   isScheduledMessageWriteAction,
 } from "../../channels/plugins/message-action-dispatch.js";
+import { scheduledDestinationReadAccount } from "../../channels/scheduled-read-destination.js";
 import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -62,7 +63,7 @@ export function createMessageActionRuntimeAuthority(
     Parameters<GatewayRequestHandlers["message.action"]>[0],
     "client" | "sessionMutationCommitGuard"
   > & {
-    request: Pick<MessageActionParams, "action" | "accountId" | "params">;
+    request: Pick<MessageActionParams, "action" | "accountId" | "params"> & { channel?: string };
     authorization?: MessageActionAuthorization;
     assertClientUploadAllowed?: () => void;
   },
@@ -128,6 +129,12 @@ export function createMessageActionRuntimeAuthority(
     routeAccountId:
       normalizeOptionalString(params.request.accountId) ??
       normalizeOptionalString(params.request.params.accountId) ??
+      scheduledDestinationReadAccount(
+        params.authorization?.scheduled?.readDestination,
+        params.request.action,
+        params.request.channel,
+        params.request.params.channelId ?? params.request.params.to,
+      ) ??
       (scheduledPolicy?.mode === "account" ? scheduledPolicy.ownerAccountId : undefined),
     assertDirectAdapterHandoff,
   };

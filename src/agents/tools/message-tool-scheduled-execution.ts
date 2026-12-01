@@ -1,8 +1,28 @@
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
+import { scheduledDestinationReadAccount } from "../../channels/scheduled-read-destination.js";
+import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
 import { projectMessageActionPartialDelivery } from "../../infra/outbound/message-action-execution.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { readToolStringParam } from "./common.js";
+
+/** Select the same account for secret resolution and the outbound adapter. */
+export function resolveScheduledActionAccount(
+  grant: MessageActionAuthorization["scheduled"],
+  params: Record<string, unknown>,
+): string | undefined {
+  if (grant?.policy.mode !== "account") {
+    return undefined;
+  }
+  return (
+    scheduledDestinationReadAccount(
+      grant.readDestination,
+      params.action,
+      params.channel,
+      params.channelId ?? params.to ?? params.target,
+    ) ?? grant.policy.ownerAccountId
+  );
+}
 
 export function projectScheduledMessageActionPartialResult(params: {
   error: unknown;

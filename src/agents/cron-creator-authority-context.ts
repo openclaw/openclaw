@@ -187,6 +187,9 @@ export function bindCronManagementGrant(runId: string | undefined, config?: Open
     return undefined;
   }
   const managementOnly = scope.callerOrigin.kind === "unknown" && !scope.callerScopedCreation;
+  const creatorProfileId = managementOnly
+    ? undefined
+    : requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin);
   return {
     managementOnly,
     mint: (method: string, signal?: AbortSignal) => {
@@ -198,7 +201,15 @@ export function bindCronManagementGrant(runId: string | undefined, config?: Open
         }
         return undefined;
       }
-      return mintCronCreatorAuthorityGrant(scope, signal, undefined, { method, authority });
+      return mintCronCreatorAuthorityGrant(
+        scope,
+        signal,
+        undefined,
+        { method, authority },
+        "runtime",
+        undefined,
+        creatorProfileId,
+      );
     },
   };
 }

@@ -237,18 +237,30 @@ it("separates generic sends, source reads, and simulated writes", async () => {
 it.each([
   ["edit", "ops"],
   ["send", "delivery"],
+  ["read", "delivery"],
 ] as const)("selects the scheduled %s account %s", async (action, account) => {
   const capability = grant({
     policy: {
       version: 1,
       mode: "account",
-      ownerSessionKey: "agent:main:discord:channel:creator",
-      ownerAccountId: "ops",
-      ownerOrigin: { kind: "external", channel: "discord" },
+      ownerSessionKey:
+        action === "read" ? "agent:main:dashboard:watch" : "agent:main:discord:channel:creator",
+      ownerAccountId: action === "read" ? "default" : "ops",
+      ownerOrigin:
+        action === "read" ? { kind: "unknown" } : { kind: "external", channel: "discord" },
     },
+    ...(action === "read"
+      ? {
+          readDestination: {
+            channel: "discord",
+            accountId: "delivery",
+            channelId: "100000000000000001",
+          },
+        }
+      : {}),
     assertCurrent() {},
   });
-  registerDiscord(["send", "edit"], {
+  registerDiscord(["send", "edit", "read"], {
     listAccountIds: (cfg) => Object.keys(cfg.channels?.discord?.accounts ?? {}),
     resolveAccount: (cfg, id) => cfg.channels?.discord?.accounts?.[id ?? "delivery"],
   });

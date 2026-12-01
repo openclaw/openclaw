@@ -109,6 +109,8 @@ apply. Delivery settings do not grant read access. Script payloads and condition
 use the same recorded creator origin at message-action admission; the channel
 still enforces its own restrictions on reads and mutations.
 
+A dashboard-created watch can also read the exact Discord channel or thread it announces to when the same verified person owns the job and has owner access through the linked Discord bot account. This covers message history only, not searches, DMs, other channels, or Discord writes. Existing watches with a restorable owner grant use this on their next run after updating. If an older watch cannot prove who authorized its current definition, ask the agent to re-save the same tool list from an authenticated owner chat. Keep the existing job, ID, and schedule; a paused job stays paused.
+
 Scheduled agent turns can inspect their own job and remove it when finished,
 even without an interactive sender. This self-scoped `automations` tool does not
 grant administrator access or control over other jobs, and explicit tool-policy

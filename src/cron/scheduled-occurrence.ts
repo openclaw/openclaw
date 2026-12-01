@@ -7,6 +7,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import type { ScheduledReadDestination } from "../channels/scheduled-read-destination.js";
 import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -40,6 +41,7 @@ type ScheduledOccurrenceRun = {
 
 export type MintedScheduledExecution = Readonly<{
   result: ScheduledExecutionContextResult;
+  readDestination?: ScheduledReadDestination;
   /** Binds the context to the admitted run; the admission owner reads it through `current`. */
   bind: (run: OperationalRunInstanceRef, assertAdmitted: () => void) => void;
   current: () => ScheduledExecutionContext | undefined;

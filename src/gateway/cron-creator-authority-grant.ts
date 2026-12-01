@@ -44,6 +44,7 @@ type CronManagementCaller = {
 };
 const activeManagement = new AsyncLocalStorage<{
   identity: CronManagementCaller;
+  creatorProfileId?: string;
   assertActive: () => void;
   callerOrigin?: CronScheduledToolCallerOrigin;
   channelRequester?: CronAuthenticatedChannelRequester;
@@ -462,6 +463,7 @@ export async function withCronManagementGrant<T>(
         ? { callerOrigin: { ...entry.scope.callerOrigin } }
         : {}),
       channelRequester: channelRequestersByScope.get(entry.scope),
+      creatorProfileId: entry.creatorProfileId,
       execPolicy: entry.execPolicy,
     },
     run,
@@ -482,6 +484,13 @@ export function getCronManagementStreamExecPolicy(
   return management?.identity === identity
     ? bindCronStreamExecPolicyCurrentness(management.execPolicy, management.assertActive)
     : undefined;
+}
+
+export function getCronManagementCreatorProfileId(
+  identity: CronManagementCaller,
+): string | undefined {
+  const management = activeManagement.getStore();
+  return management?.identity === identity ? management.creatorProfileId : undefined;
 }
 
 export function getCronManagementChannelRequester(

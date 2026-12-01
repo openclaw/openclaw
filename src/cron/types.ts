@@ -446,7 +446,10 @@ export type CronJob = CronJobBase<
 };
 
 /** Store-only proof omitted from public Gateway results and the CronJob wire/type contract. */
-export type CronToolsAllowProvenance =
+export type CronToolsAllowProvenance = {
+  /** Profile that authorized this definition; a selector, not a provider credential. */
+  readOwnerProfileId?: string;
+} & (
   | {
       version: 1;
       source: "final-executable-surface";
@@ -467,7 +470,8 @@ export type CronToolsAllowProvenance =
           callerOrigin?: never;
           channelRequester: CronAuthenticatedChannelRequester;
         }
-    ));
+    ))
+);
 
 /** Persisted row shape; public Gateway and wire contracts use CronJob. */
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {

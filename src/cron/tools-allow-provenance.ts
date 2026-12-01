@@ -50,17 +50,20 @@ export function normalizeCronToolsAllowProvenance(
     return undefined;
   }
   const channelRequester = normalizeCronAuthenticatedChannelRequester(input.channelRequester);
+  const readOwnerProfileId = normalizeOptionalString(input.readOwnerProfileId);
+  const readOwner = readOwnerProfileId ? { readOwnerProfileId } : {};
   const normalizedCallerOrigin = normalizeCronScheduledToolCallerOrigin(
     snapshotProvenanceRecord(input.callerOrigin),
   );
   const callerOrigin =
     normalizedCallerOrigin.kind === "unknown" ? undefined : normalizedCallerOrigin;
   if (input.source === "authenticated-requester") {
-    if (callerOrigin) {
+    if (callerOrigin || readOwnerProfileId) {
       return {
         version: 1,
         source: "authenticated-requester",
-        callerOrigin,
+        callerOrigin: normalizedCallerOrigin,
+        ...readOwner,
         ...(channelRequester ? { channelRequester } : {}),
       };
     }
@@ -75,6 +78,7 @@ export function normalizeCronToolsAllowProvenance(
     version: 1,
     source: "final-executable-surface",
     callerOrigin: normalizedCallerOrigin,
+    ...readOwner,
     ...(channelRequester ? { channelRequester } : {}),
   };
 }

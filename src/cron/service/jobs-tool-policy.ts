@@ -4,6 +4,7 @@ import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { isCronScriptClonerSource } from "../human-owner.js";
+import { cronDiscordReadChannel } from "../message-read-target.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime-authority.js";
 import {
@@ -55,6 +56,7 @@ function resolveCronJobMessageActionAuthorityInputs(job: CronStoredJob) {
     ...(policy.mode === "account"
       ? {
           callerOrigin,
+          readOwnerProfileId: job.toolsAllowProvenance?.readOwnerProfileId,
           ...(channelRequester || callerOrigin.kind !== "unknown"
             ? {
                 ...(channelRequester ? { channelRequester } : {}),
@@ -225,7 +227,10 @@ export function reconcileCronChannelRequesterAuthority(params: {
     !previousJob?.toolsAllowProvenance?.callerOrigin &&
     !previousJob?.toolsAllowProvenance?.channelRequester &&
     !params.toolsAllowProvenance?.callerOrigin &&
-    !params.toolsAllowProvenance?.channelRequester
+    !params.toolsAllowProvenance?.channelRequester &&
+    !params.toolsAllowProvenance?.readOwnerProfileId &&
+    !previousJob?.toolsAllowProvenance?.readOwnerProfileId &&
+    !job.toolsAllowProvenance?.readOwnerProfileId
   ) {
     return;
   }
@@ -251,6 +256,22 @@ export function reconcileCronChannelRequesterAuthority(params: {
     isDeepStrictEqual(previousJob.state.triggerState, job.state.triggerState);
   const acceptsCapture = !executionUnchanged || params.reauthorize === true;
   const acceptsCallerOriginCapture = !executionUnchanged || params.reauthorizeCallerOrigin === true;
+  const confirmedProfileId = acceptsCapture ? captured?.readOwnerProfileId : undefined;
+  const previousReadOwner = previous?.readOwnerProfileId;
+  const readDefinitionUnchanged =
+    executionUnchanged ||
+    Boolean(
+      previousReadOwner &&
+      previousJob &&
+      job.enabled !== previousJob.enabled &&
+      resolveCronOperatorExecutionRevision(job) ===
+        resolveCronOperatorExecutionRevision(previousJob) &&
+      isDeepStrictEqual(previousJob.state.triggerState, job.state.triggerState),
+    );
+  const readOwnerProfileId = cronDiscordReadChannel(job)
+    ? (confirmedProfileId ?? (readDefinitionUnchanged ? previousReadOwner : undefined))
+    : undefined;
+  const readOwner = readOwnerProfileId ? { readOwnerProfileId } : {};
   let callerOrigin =
     cronJobUsesToolRuntime(job) && acceptsCallerOriginCapture
       ? resolveCronAuthenticatedCallerOrigin({ ...job, toolsAllowProvenance: captured })
@@ -297,18 +318,21 @@ export function reconcileCronChannelRequesterAuthority(params: {
     const {
       callerOrigin: _previousOrigin,
       channelRequester: _previousRequester,
+      readOwnerProfileId: _previousReadOwner,
       ...provenance
     } = fullSurface;
     job.toolsAllowProvenance = {
       ...provenance,
+      ...readOwner,
       callerOrigin: callerOrigin ?? operatorOrigin ?? { kind: "unknown" },
       ...(channelRequester ? { channelRequester } : {}),
     };
-  } else if (callerOrigin) {
+  } else if (callerOrigin || readOwnerProfileId) {
     job.toolsAllowProvenance = {
       version: 1,
       source: "authenticated-requester",
-      callerOrigin,
+      callerOrigin: callerOrigin ?? { kind: "unknown" },
+      ...readOwner,
       ...(channelRequester ? { channelRequester } : {}),
     };
   } else if (channelRequester) {

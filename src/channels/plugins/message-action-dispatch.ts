@@ -7,6 +7,7 @@ import { stampAgentControls } from "../../interactive/agent-control.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-normalize.js";
+import { scheduledDestinationReadAccount } from "../scheduled-read-destination.js";
 import { normalizeConversationReadInvocationOrigin } from "./conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "./helpers.js";
 import {
@@ -134,6 +135,7 @@ function resolveScheduledMessageActionAccess(params: {
   action: ChannelMessageActionName;
   channel: string;
   accountId?: string | null;
+  readTarget?: unknown;
 }): ScheduledMessageActionAccess | undefined {
   const authority = params.authorization?.scheduled;
   if (!authority) {
@@ -144,6 +146,19 @@ function resolveScheduledMessageActionAccess(params: {
   const policy = authority.policy;
   if (policy.mode === "trusted") {
     return { kind: "trusted-operator", assertCurrent };
+  }
+  const destinationAccount = scheduledDestinationReadAccount(
+    authority.readDestination,
+    params.action,
+    params.channel,
+    params.readTarget,
+  );
+  if (
+    destinationAccount &&
+    params.accountId &&
+    normalizeAccountId(params.accountId) === destinationAccount
+  ) {
+    return { kind: "account", assertCurrent };
   }
   if (!params.accountId || normalizeAccountId(params.accountId) !== policy.ownerAccountId) {
     throw new Error(
@@ -304,6 +319,7 @@ function prepareMessageActionReadContext(
           action,
           channel: ctx.channel,
           accountId: ctx.accountId,
+          readTarget: ctx.params.channelId ?? ctx.params.to,
         })
       : undefined;
   const origin = (

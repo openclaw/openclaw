@@ -33,6 +33,7 @@ import {
   getCronManagementAuthority,
   getCronManagementCallerOrigin,
   getCronManagementChannelRequester,
+  getCronManagementCreatorProfileId,
   resolveCronCreatorAuthorityGrantProvenance,
 } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityGrant } from "../cron-creator-authority-grant.types.js";
@@ -240,6 +241,8 @@ export function readCronCallerScope(
     ? getCronManagementCallerOrigin(identity)
     : grantProvenance?.callerOrigin;
   const callerOrigin = authenticatedCallerOrigin ?? fallbackCallerOrigin;
+  const readOwnerProfileId =
+    grantProvenance?.creatorProfileId ?? getCronManagementCreatorProfileId(identity);
   const channelRequester =
     requester &&
     requester.channel === sourceChannel &&
@@ -250,20 +253,21 @@ export function readCronCallerScope(
     identity.cronToolsAllowCapture === "final-executable-surface"
       ? { version: 1, source: "final-executable-surface", callerOrigin }
       : undefined;
-  const authenticatedRequesterProvenance = authenticatedCallerOrigin
-    ? ({
-        version: 1,
-        source: "authenticated-requester",
-        callerOrigin: authenticatedCallerOrigin,
-        ...(channelRequester ? { channelRequester } : {}),
-      } satisfies CronToolsAllowProvenance)
-    : channelRequester
+  const authenticatedRequesterProvenance =
+    authenticatedCallerOrigin || readOwnerProfileId
       ? ({
           version: 1,
           source: "authenticated-requester",
-          channelRequester,
+          callerOrigin: authenticatedCallerOrigin ?? { kind: "unknown" },
+          ...(channelRequester ? { channelRequester } : {}),
         } satisfies CronToolsAllowProvenance)
-      : undefined;
+      : channelRequester
+        ? ({
+            version: 1,
+            source: "authenticated-requester",
+            channelRequester,
+          } satisfies CronToolsAllowProvenance)
+        : undefined;
   const toolsAllowProvenance = surfaceProvenance
     ? {
         ...surfaceProvenance,
@@ -280,7 +284,14 @@ export function readCronCallerScope(
     accountId: normalizeAccountId(identity.turnSourceAccountId),
     currentJobId,
     manageAll,
-    ...(toolsAllowProvenance ? { toolsAllowProvenance } : {}),
+    ...(toolsAllowProvenance
+      ? {
+          toolsAllowProvenance: {
+            ...toolsAllowProvenance,
+            ...(readOwnerProfileId ? { readOwnerProfileId } : {}),
+          },
+        }
+      : {}),
     ...(surfaceProvenance && identity.cronExecToolTarget?.host === "gateway"
       ? {
           toolsAllowExecTarget: {
@@ -321,7 +332,14 @@ export function resolveCronRequesterProvenanceForJob(
     return surfaceProvenance;
   }
   return provenance.callerOrigin
-    ? { version: 1, source: "authenticated-requester", callerOrigin: provenance.callerOrigin }
+    ? {
+        version: 1,
+        source: "authenticated-requester",
+        callerOrigin: provenance.callerOrigin,
+        ...(provenance.readOwnerProfileId
+          ? { readOwnerProfileId: provenance.readOwnerProfileId }
+          : {}),
+      }
     : undefined;
 }
 

@@ -34,10 +34,12 @@ import {
   type ScheduledRequesterRef,
 } from "./execution-context.js";
 import { cronExecutionActor, hasTransferredCronOwner } from "./human-owner.js";
+import { admitCronMessageReadDestination } from "./message-read-destination.js";
 import { readCronOperatorSnapshot } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
   failedScheduledExecution,
+  type MintedScheduledExecution,
   type ScheduledExecutionContext,
   type ScheduledOccurrence,
   unadmittedScheduledOccurrence,
@@ -282,6 +284,7 @@ export async function admitScheduledOccurrence(
     ...(childParent ? { childParent } : {}),
     async mint(run) {
       let result: ScheduledExecutionContextResult;
+      let readDestination: MintedScheduledExecution["readDestination"];
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       try {
         // Stored operator sources carry the owner from their run admission's grant.
@@ -312,6 +315,24 @@ export async function admitScheduledOccurrence(
             : requesterGrant?.owner,
         );
         result = buildScheduledExecutionContext(job, facts);
+        if (params.trigger === "cron" && result.status === "ready") {
+          const profileId = job.ownerProfileId;
+          const restoredProfileId = operatorSourceRequester
+            ? run.operatorAuthority?.profileId
+            : undefined;
+          readDestination = await admitCronMessageReadDestination({
+            cfg: run.cfg,
+            agentId: run.agentId,
+            job,
+            toolsAllow: run.toolsAllow,
+            restoredProfileId,
+            profileOwner: operatorSourceRequester
+              ? restoredProfileId === profileId && run.operatorAuthority?.grant.owner === true
+              : requester?.kind === "profile" && requester.profileId === profileId
+                ? requesterGrant?.owner === true
+                : undefined,
+          });
+        }
         if (
           result.status === "ready" &&
           (params.trigger === "cron" ||
@@ -335,6 +356,7 @@ export async function admitScheduledOccurrence(
       let unbind = () => {};
       return {
         result,
+        ...(readDestination ? { readDestination } : {}),
         bind(admittedRun, assertAdmitted) {
           if (result.status !== "ready") {
             return;

@@ -70,6 +70,7 @@ import {
 } from "./message-tool-idempotency.js";
 import {
   projectScheduledMessageActionPartialResult,
+  resolveScheduledActionAccount,
   shouldRevalidateCompletedMessageAction,
 } from "./message-tool-scheduled-execution.js";
 import { MessageToolSchema } from "./message-tool-schema.js";
@@ -280,24 +281,17 @@ function* createMessageToolSteps(
           ? decisions.executionIdentityToken
           : undefined;
       const deliveryRunId = options?.runId ?? executionIdentityToken?.runId;
-      const scheduledWrite = isScheduledMessageWriteAction(action)
-        ? messageActionAuthorization.scheduled
-        : undefined;
-      const scheduledPolicy = (scheduledRead ?? scheduledWrite)?.policy;
-      const scheduledAccountId =
-        scheduledPolicy?.mode === "account" ? scheduledPolicy.ownerAccountId : undefined;
+      const scopedGrant =
+        scheduledRead ??
+        (isScheduledMessageWriteAction(action) ? messageActionAuthorization.scheduled : undefined);
+      const scheduledAccountId = resolveScheduledActionAccount(scopedGrant, params);
       if (normalizeOptionalString(options?.messageActionTurnCapability) && !trustedTurnContext) {
         decisions.recordTurnCapabilityInactive();
         throw new Error("message action turn capability is no longer active");
       }
       const scheduled = messageActionAuthorization.scheduled;
       const assertActionCurrent = composeSessionSourceAssertion(
-        [
-          assertCaller,
-          (scheduledRead ?? scheduledWrite)
-            ? (scheduled?.assertSourceCurrent ?? scheduled?.assertCurrent)
-            : scheduled?.assertCurrent,
-        ],
+        [assertCaller, scopedGrant?.assertSourceCurrent ?? scheduled?.assertCurrent],
         (assertSources) => {
           turnAuthority.assertCurrent();
           assertSources();

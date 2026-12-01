@@ -7,12 +7,22 @@ import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  admitScheduledOccurrence,
+  resolveCronJobToolPolicyContext,
+} from "../../cron/execution-context-admission.js";
+import { createTestCronOperatorSource } from "../../cron/execution-context.test-support.js";
+import { prepareCronRunAdmission } from "../../cron/run-admission.js";
+import type { CronStoredJob } from "../../cron/types.js";
+import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
+import { linkUserChannelIdentity } from "../../state/user-channel-identities.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   type OpenClawTestState,
@@ -24,6 +34,7 @@ import {
   resolveMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../message-action-turn-capability.js";
+import { decideTurnGrant } from "../operator-admission.js";
 import {
   createAgentRuntimeGatewayClientForTests,
   createDeferredJsonResponse,
@@ -164,6 +175,7 @@ async function createFixture(state: OpenClawTestState) {
       idempotencyKey: string;
       accountId?: string;
       paramsAccountId?: string;
+      targetChannelId?: string;
       client?: GatewayClient;
     },
   ): Promise<Parameters<RespondFn>> => {
@@ -174,7 +186,7 @@ async function createFixture(state: OpenClawTestState) {
         channel: "discord",
         action,
         params: {
-          channelId,
+          channelId: options.targetChannelId ?? channelId,
           ...(action === "read" ? { limit: 1 } : { messageId }),
           ...(options.paramsAccountId ? { accountId: options.paramsAccountId } : {}),
         },
@@ -202,6 +214,166 @@ async function createFixture(state: OpenClawTestState) {
     },
     unexpectedRequests,
     createClient,
+    async withDashboardWatch(runRead: (client: GatewayClient) => Promise<void>) {
+      const profile = ensureProfileForEmail("watch-owner@example.test");
+      const senderId = "100000000000000004";
+      linkUserChannelIdentity(profile.id, { channelId: "discord", accountId: "creator", senderId });
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      cfg = { ...cfg, commands: { ownerAllowFrom: [`discord:${senderId}`] } };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg, cfg);
+      const parent = "agent:main:dashboard:watch";
+      const tools = ["message"];
+      const priorSource = createTestCronOperatorSource(parent);
+      const job: CronStoredJob = {
+        id: "watch",
+        name: "Watch a Discord channel",
+        enabled: true,
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        schedule: { kind: "every", everyMs: 28_800_000 },
+        wakeMode: "now",
+        sessionTarget: `session:${sessionKey}`,
+        owner: { sessionKey: parent, agentId: "main", accountId: "default" },
+        ownerProfileId: profile.id,
+        operatorSource: {
+          executionRevision: priorSource.executionRevision,
+          source: {
+            version: 1,
+            kind: "gateway",
+            agentId: "main",
+            sourceRunId: priorSource.source.sourceRunId,
+            snapshot: { ...priorSource.source.snapshot, profileId: profile.id },
+          },
+        },
+        payload: { kind: "agentTurn", message: "Read this thread", toolsAllow: tools },
+        delivery: { mode: "announce", channel: "discord", to: `channel:${channelId}` },
+        state: {},
+        scheduledToolPolicy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: parent,
+          ownerAccountId: "default",
+        },
+        toolsAllowProvenance: {
+          version: 1,
+          source: "final-executable-surface",
+          callerOrigin: { kind: "local" },
+        },
+      };
+      const occurrence = await admitScheduledOccurrence({
+        job,
+        cfg,
+        agentId: "main",
+        trigger: "cron",
+      });
+      const run = { ...identity, runId: "dashboard-watch-run" };
+      const mint = () =>
+        occurrence.mint({
+          ...run,
+          cfg,
+          runSessionKey: sessionKey,
+          toolsAllow: tools,
+          operatorAuthority: job.operatorSource
+            ? {
+                profileId: profile.id,
+                canonicalIdentity: { profileId: profile.id },
+                scopes: ["operator.admin"],
+                grant: decideTurnGrant(["operator.admin"]),
+              }
+            : undefined,
+        });
+      try {
+        // Reload a previously saved dashboard job: no new profile marker, no explicit delivery account.
+        const minted = await mint();
+        const admission = prepareCronRunAdmission({
+          ...run,
+          cfg,
+          jobId: job.id,
+          toolsAllow: tools,
+          scheduledToolPolicy: resolveCronJobToolPolicyContext(job, tools),
+          scheduledExecution: minted,
+          deliveryAttemptFence: {
+            beforeAttempt: async () => {},
+            assertCurrent: () => permission.signal.throwIfAborted(),
+          },
+        });
+        try {
+          const active = await admission.preparedRunAdmission.admit("embedded");
+          const delegated = claimAgentRunDelegatedAuthority(active.operationalRunInstance);
+          try {
+            const token = expectDefined(
+              admission.messageActionTurnCapability,
+              "cron read capability",
+            );
+            const messageActionContext = expectDefined(
+              resolveMessageActionTurnCapability({ ...run, token }),
+              "admitted run",
+            );
+            await runRead(
+              createAgentRuntimeGatewayClientForTests({
+                kind: "agentRuntime",
+                agentId: "main",
+                sessionKey,
+                operationalRunInstance: active.operationalRunInstance,
+                delegatedAuthority: { kind: "local", ...delegated },
+                messageActionContext: { ...messageActionContext, turnCapability: token },
+              }),
+            );
+          } finally {
+            releaseAgentRunDelegatedAuthority(delegated);
+          }
+        } finally {
+          admission.close();
+        }
+        // The same saved row can be confirmed from Team without borrowing a different editor's profile.
+        delete job.operatorSource;
+        job.updatedAtMs = 2;
+        job.toolsAllowProvenance = {
+          version: 1,
+          source: "final-executable-surface",
+          callerOrigin: { kind: "unknown" },
+          readOwnerProfileId: profile.id,
+        };
+        const checkedRoute = async () => {
+          const next = await admitScheduledOccurrence({
+            job,
+            cfg,
+            agentId: "main",
+            trigger: "cron",
+          });
+          try {
+            const m = await next.mint({
+              ...run,
+              cfg,
+              runSessionKey: sessionKey,
+              toolsAllow: tools,
+            });
+            try {
+              return m.readDestination;
+            } finally {
+              m.release();
+            }
+          } finally {
+            next.release();
+          }
+        };
+        expect(await checkedRoute()).toEqual({
+          channel: "discord",
+          accountId: "creator",
+          channelId,
+        });
+        cfg = { ...cfg, commands: { ownerAllowFrom: ["discord:100000000000000005"] } };
+        expect(await checkedRoute()).toBeUndefined();
+        cfg = { ...cfg, commands: { ownerAllowFrom: [`discord:${senderId}`] } };
+        job.toolsAllowProvenance.readOwnerProfileId = "other-owner";
+        expect(await checkedRoute()).toBeUndefined();
+        delete job.toolsAllowProvenance.readOwnerProfileId;
+        expect(await checkedRoute()).toBeUndefined();
+      } finally {
+        occurrence.release();
+      }
+    },
     localClient: () =>
       createClient({ ...accountPolicy(), ownerOrigin: { kind: "local" as const } }),
     revoke: () => permission.abort(new Error("scheduled message permission revoked")),
@@ -306,6 +478,37 @@ describe("Gateway scheduled message actions through an installed Discord plugin"
         deferred.release.resolve();
         await Promise.allSettled([first, repeated]);
       }
+    }));
+
+  it("reads the authorized Discord destination of a dashboard watch without changing its creator account", async () =>
+    await withFixture(async (fixture) => {
+      await fixture.withDashboardWatch(async (client) => {
+        expectRead(await fixture.read({ client }), "fresh-1");
+        expectRead(await fixture.read({ client, accountId: "creator" }), "fresh-2");
+        expect(
+          fixture.httpRequests.every((request) => request.authorization === creatorAuthorization),
+        ).toBe(true);
+        const providerReads = fixture.httpRequests.length;
+        expectDenied(await fixture.read({ client, accountId: "other" }), "another creator account");
+        expectDenied(
+          await fixture.invokeAction("read", {
+            client,
+            accountId: "creator",
+            targetChannelId: "100000000000000009",
+            idempotencyKey: "elsewhere",
+          }),
+          "another creator account",
+        );
+        expectDenied(
+          await fixture.invokeAction("pin", {
+            client,
+            accountId: "creator",
+            idempotencyKey: "dashboard-read-only",
+          }),
+          "another creator account",
+        );
+        expect(fixture.httpRequests).toHaveLength(providerReads);
+      });
     }));
 
   it.each([

@@ -926,8 +926,7 @@ destination, action, and requester policies, remain in force.
 Account-created scheduled reads use the live job's recorded creator account and origin.
 An external creator origin restricts reads to that provider; a missing or unknown origin
 cannot authorize a read. Omitting `accountId` selects the recorded creator account,
-including after the provider's default account changes. Provider destination and action
-policies remain in force. See [Scheduled tool policy](/automation/cron-jobs/payloads#agent-turn-options)
+including after the provider's default account changes. For a dashboard watch of its own Discord announcement channel, a [verified owner read](/automation/cron-jobs/payloads#agent-turn-options) selects the linked bot account for that channel only. Provider destination and action policies remain in force. See [Scheduled tool policy](/automation/cron-jobs/payloads#agent-turn-options)
 for reauthorization and execution rules.
 
 An adapter lists actions that support the lifetime fence in `actions.readAuthorityActions`.

@@ -151,12 +151,19 @@ it.each([
         { source: "channel-owner" },
       );
       try {
-        const grant = mintCronCreatorAuthorityGrant(scope, undefined, undefined, {
-          method: "cron.update",
-          authority,
-        });
+        const profile = turnSourceChannel ? "linked-chat-owner" : undefined;
+        const grant = mintCronCreatorAuthorityGrant(
+          scope,
+          undefined,
+          undefined,
+          { method: "cron.update", authority },
+          "runtime",
+          undefined,
+          profile,
+        );
         await withCronManagementGrant(grant, identity, "cron.update", async () => {
           const callerScope = readCronCallerScope(client);
+          expect(callerScope?.toolsAllowProvenance?.readOwnerProfileId).toBe(profile);
           await cron.update(
             job.id,
             { payload: { kind: "agentTurn", message: "edited" } },
@@ -197,7 +204,15 @@ it.each([
 it("uses an admitted local grant over its webchat transport label", () => {
   const runId = "local-webchat-run";
   const run = createCronCreatorAuthorityRunScope(runId, { kind: "local" });
-  const grant = mintCronCreatorAuthorityGrant(run, undefined, undefined, undefined, "requester");
+  const grant = mintCronCreatorAuthorityGrant(
+    run,
+    undefined,
+    undefined,
+    undefined,
+    "requester",
+    undefined,
+    "dashboard-owner",
+  );
   const scope = readScope({
     sessionKey: "agent:main:control-ui",
     turnSourceChannel: "webchat",
@@ -209,6 +224,7 @@ it("uses an admitted local grant over its webchat transport label", () => {
     version: 1,
     source: "authenticated-requester",
     callerOrigin: { kind: "local" },
+    readOwnerProfileId: "dashboard-owner",
   });
   revokeCronCreatorAuthorityRunScope(run);
 });

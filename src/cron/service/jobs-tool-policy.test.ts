@@ -59,6 +59,49 @@ it.each(["operator", "owned", "external-content", "unknown", "external"])(
   },
 );
 
+it("keeps an owner confirmation on a display edit, not on an unconfirmed executable edit", () => {
+  const owner = { sessionKey: "agent:main:dashboard:watch", accountId: "default" };
+  const previous: CronStoredJob = {
+    ...toolJob(["message"]),
+    owner,
+    delivery: { mode: "announce", channel: "discord", to: "channel:100000000000000002" },
+    scheduledToolPolicy: {
+      version: 1,
+      mode: "account",
+      ownerSessionKey: owner.sessionKey,
+      ownerAccountId: owner.accountId,
+    },
+    payload: { kind: "agentTurn", message: "read the destination", toolsAllow: ["message"] },
+    toolsAllowProvenance: {
+      version: 1,
+      source: "final-executable-surface",
+      callerOrigin: { kind: "unknown" },
+      readOwnerProfileId: "original-owner",
+    },
+  };
+  const job = structuredClone(previous);
+  job.displayName = "Local watch";
+  reconcileCronChannelRequesterAuthority({ job, previousJob: previous });
+  expect(job.toolsAllowProvenance?.readOwnerProfileId).toBe("original-owner");
+  job.enabled = !previous.enabled;
+  reconcileCronChannelRequesterAuthority({ job, previousJob: previous });
+  expect(job.toolsAllowProvenance?.readOwnerProfileId).toBe("original-owner");
+  job.payload = { kind: "agentTurn", message: "changed", toolsAllow: ["message"] };
+  reconcileCronChannelRequesterAuthority({ job, previousJob: previous });
+  expect(job.toolsAllowProvenance?.readOwnerProfileId).toBeUndefined();
+  reconcileCronChannelRequesterAuthority({
+    job,
+    previousJob: previous,
+    toolsAllowProvenance: {
+      version: 1,
+      source: "authenticated-requester",
+      callerOrigin: { kind: "external", channel: "discord" },
+      readOwnerProfileId: "actual-editor",
+    },
+  });
+  expect(job.toolsAllowProvenance?.readOwnerProfileId).toBe("actual-editor");
+});
+
 const gateway = { version: 1, host: "gateway" } satisfies CronToolsAllowExecTarget;
 const pinned = { ...gateway, ask: "always" } satisfies CronToolsAllowExecTarget;
 it.each([
