@@ -57,12 +57,17 @@ it.each([false, true])(
   async (priv) => {
     const read = properties({
       PrivateTmp: "b " + priv,
-      ExecStartPreEx: command("/usr/bin/true", 0),
+      ExecStartPreEx: priv
+        ? command("/usr/bin/true", 0)
+        : ex + ' 1 "/bin/sleep" 2 "/bin/sleep" "0.2" 0 0 0 0 0 0 0 0',
     });
     const verifyNoopPreStart = vi.fn(async () => true);
     const profile = await readSystemdNextLaunchProfile({ ...unit, verifyNoopPreStart }, read);
     expect(profile.kind).toBe(priv ? "private-tmp" : "shared");
-    expect(verifyNoopPreStart).toHaveBeenCalledOnce();
+    expect(verifyNoopPreStart).toHaveBeenCalledWith(
+      expect.objectContaining({ uid: "999" }),
+      priv ? "/usr/bin/true" : "/bin/sleep",
+    );
     expect(read.mock.calls.flatMap((call) => Object.keys(call[2]))).not.toContain("MainPID");
     await expect(
       readSystemdNextLaunchProfile({ ...unit, verifyNoopPreStart: async () => false }, read),

@@ -172,8 +172,9 @@ checks the configured next start, not the running process. It uses the system
 manager's root and the service account; a private probe gets fresh temporary
 directories, not the host's or the running service's files. It does not start
 a temporary service or run the unit's hooks. Unknown setup commands, mounts,
-or credentials prevent the package-only update. A plain `/usr/bin/true` pre-start
-is supported when its system executable and loader can be verified.
+or credentials prevent the package-only update. A direct `true` or `sleep` with
+a numeric delay (such as `ExecStartPre=/bin/sleep 0.2`) is supported when its
+system executable and loader can be verified.
 A single read-only file bind at the runtime path still needs an identifiable
 running launcher. The updater verifies its bind source and drops privileges
 before executing anything in that mount namespace. If the unit is stopped,

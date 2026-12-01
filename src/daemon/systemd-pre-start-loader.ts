@@ -89,7 +89,9 @@ def cmd(argv):
     return subprocess.check_output(argv, cwd='/', env={'LC_ALL':'C'}, stderr=subprocess.DEVNULL, text=True, timeout=2)
 
 def verify():
-    uid, gid, directory = json.load(sys.stdin)
+    uid, gid, configured, directory = json.load(sys.stdin)
+    need(configured in ('/bin/true', '/usr/bin/true', '/bin/sleep', '/usr/bin/sleep'))
+    name = Path(configured).name
     need(uid > 0 and gid > 0 and os.getresuid()==(uid,)*3 and os.getresgid()==(gid,)*3 and set(os.getgroups()) <= {gid})
     status = dict(line.split(':',1) for line in Path('/proc/self/status').read_text().splitlines())
     need(status['NoNewPrivs'].strip()=='1' and all(int(status[c],16)==0 for c in ('CapInh','CapPrm','CapEff','CapAmb')))
@@ -97,10 +99,10 @@ def verify():
     except FileNotFoundError: pass
     root = '/usr/lib/x86_64-linux-gnu/'
     interp = '/lib64/ld-linux-x86-64.so.2'
-    exe = regular(protected('/usr/bin/true')); ld = regular(protected(interp)); libc = regular(protected(root+'libc.so.6'))
-    need(os.uname().machine=='x86_64' and str(exe) in ('/usr/bin/true','/usr/bin/gnutrue') and str(ld)==root+'ld-linux-x86-64.so.2' and str(libc)==root+'libc.so.6')
+    exe = regular(protected(configured)); ld = regular(protected(interp)); libc = regular(protected(root+'libc.so.6'))
+    need(os.uname().machine=='x86_64' and str(exe) in ('/usr/bin/'+name,'/usr/bin/gnu'+name) and str(ld)==root+'ld-linux-x86-64.so.2' and str(libc)==root+'libc.so.6')
     need(not exe.stat().st_mode & 0o6000 and 'security.capability' not in os.listxattr(exe) and os.access(exe, os.X_OK))
-    packaged(exe, 'gnu-coreutils' if exe.name=='gnutrue' else 'coreutils', {'usr/bin/'+exe.name,'bin/'+exe.name})
+    packaged(exe, 'gnu-coreutils' if exe.name=='gnu'+name else 'coreutils', {'usr/bin/'+exe.name,'bin/'+exe.name})
     for obj in (ld, libc): packaged(obj, 'libc6:amd64', {str(obj)[1:], str(obj)[5:]})
     # Verify the actual kernel interpreter before using the distribution interpreter's
     # clean --list mode. It prints the closure, without transferring control to true.
@@ -128,6 +130,7 @@ sys.exit(0 if ok else 1)
 
 export async function verifyNoopPreCommand(params: {
   identity: { uid: string; gid: string };
+  executable: string;
   loader: ReturnType<typeof preStartLoader>;
   // Supplied by the existing view/credential owner, including no-new-privs and
   // cleared groups/caps. It must NOT contain service argv or switch via PAM.
@@ -156,6 +159,7 @@ export async function verifyNoopPreCommand(params: {
         input: JSON.stringify([
           Number(params.identity.uid),
           Number(params.identity.gid),
+          params.executable,
           params.loader.directory ?? null,
         ]),
         timeoutMs: params.timeoutMs,

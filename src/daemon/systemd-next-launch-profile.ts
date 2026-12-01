@@ -81,7 +81,7 @@ export async function readSystemdNextLaunchProfile(
     account: string;
     executable: string;
     programArguments: readonly string[];
-    verifyNoopPreStart?: (identity: Identity) => Promise<boolean>;
+    verifyNoopPreStart?: (identity: Identity, executable: string) => Promise<boolean>;
   },
   read: Reader,
 ): Promise<Profile> {
@@ -169,9 +169,11 @@ export async function readSystemdNextLaunchProfile(
       );
     };
     const command: unknown = start[0];
+    const before: unknown = pre[0];
+    const beforePath: unknown = Array.isArray(before) ? before[0] : undefined;
+    const beforeArgs: unknown = Array.isArray(before) ? before[1] : undefined;
     if (
       !direct(command, params.executable, params.programArguments) ||
-      (pre.length && !direct(pre[0], "/usr/bin/true", ["/usr/bin/true"])) ||
       typeof user !== "string" ||
       !user ||
       !params.account ||
@@ -219,11 +221,22 @@ export async function readSystemdNextLaunchProfile(
       throw unavailable();
     }
     const identity = { name, uid, gid, groupName };
-    if (
-      pre.length &&
-      (!params.verifyNoopPreStart || !(await params.verifyNoopPreStart(identity)))
-    ) {
-      throw unavailable();
+    if (pre.length) {
+      if (
+        typeof beforePath !== "string" ||
+        !Array.isArray(beforeArgs) ||
+        !beforeArgs.every((arg): arg is string => typeof arg === "string") ||
+        !direct(before, beforePath, beforeArgs) ||
+        !(
+          (["/bin/true", "/usr/bin/true"].includes(beforePath) && beforeArgs.length === 1) ||
+          (["/bin/sleep", "/usr/bin/sleep"].includes(beforePath) &&
+            beforeArgs.length === 2 &&
+            /^[0-9]+(?:[.][0-9]+)?$/u.test(beforeArgs[1] ?? ""))
+        ) ||
+        !(await params.verifyNoopPreStart?.(identity, beforePath))
+      ) {
+        throw unavailable();
+      }
     }
     const bindLogSockets = version >= 257 && bindLogs === true;
     if (!binds.length) {

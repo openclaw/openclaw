@@ -81,9 +81,10 @@ export async function withSystemdRuntimeFilesystem<T>(
     const profile = await readSystemdNextLaunchProfile(
       {
         ...params,
-        verifyNoopPreStart: (identity) =>
+        verifyNoopPreStart: (identity, executable) =>
           verifyNoopPreCommand({
             identity,
+            executable,
             loader: params.preLoader,
             droppedPrefix: drop(identity),
             timeoutMs: params.timeoutMs,
