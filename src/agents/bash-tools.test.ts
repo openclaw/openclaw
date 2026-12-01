@@ -16,6 +16,7 @@ import {
 } from "../infra/system-events.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import type { SpawnInput } from "../process/supervisor/types.js";
+import { SessionWatchdogError } from "../sessions/session-controller.watchdog-error.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -285,6 +286,55 @@ it("awaits terminal shell results past the yield window without enabling notific
   await expect(
     execute(tool, shellEcho("detached"), { awaitResults: true, background: true }),
   ).rejects.toThrow("cannot be detached");
+});
+
+it("hands off a quiet required exec and keeps its eventual output", async () => {
+  const tool = createTool({ notifyOnExit: false, sessionKey });
+  const controller = new AbortController();
+  const sessionId = await heldExit(async (exit) => {
+    const execution = tool.execute(
+      "required-handoff",
+      { command: shellEcho("finished"), awaitResults: true, timeoutSeconds: 0 },
+      controller.signal,
+    );
+    await Promise.race([exit.waitStarted, execution]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    // Do not block the base revision waiting for the deliberately held process to exit.
+    const result = await Promise.race([execution, Promise.resolve(undefined)]);
+    expect(result?.details).toMatchObject({ status: "running", sessionId: expect.any(String) });
+    controller.abort(); // The finished invocation no longer owns the process.
+    return runningSession(expectDefined(result, "running exec result").details).sessionId;
+  });
+  const poll = await processAction({ action: "poll", sessionId });
+  expect(poll.details).toMatchObject({ status: "completed", exitCode: 0 });
+  expect(text(poll)).toContain("finished");
+  expect(peekSystemEvents(sessionKey)).toEqual([]);
+});
+
+it("keeps partial output when reply recovery cancels a foreground command", async () => {
+  const tool = createTool({ notifyOnExit: true, sessionKey });
+  const controller = new AbortController();
+  let rejected: Promise<void> | undefined;
+  await heldExit(async (exit) => {
+    const execution = tool.execute(
+      "watchdog-stop",
+      { command: shellEcho("partial output"), awaitResults: true },
+      controller.signal,
+    );
+    rejected = expect(execution).rejects.toThrow("Tool execution was aborted");
+    await Promise.race([exit.waitStarted, execution]);
+    controller.abort(new SessionWatchdogError("Reply operation stalled", "no_activity", []));
+  });
+  await rejected;
+  const list = await processAction({ action: "list" });
+  expect(list.details).toMatchObject({ sessions: [{ sessionId: expect.any(String) }] });
+  const session = list.details.sessions?.[0];
+  const log = await processAction({
+    action: "log",
+    sessionId: expectDefined(session, "exec session").sessionId,
+  });
+  expect(text(log)).toContain("partial output");
+  expect(peekSystemEvents(sessionKey)).toEqual([]);
 });
 
 it("rejects elevated requests when not allowed", async () => {

@@ -92,6 +92,8 @@ export interface ProcessSession {
   operatorSource?: QueuedOperatorRecoverySource;
   /** One-shot run (hidden subagent, cron run): the exit continues it only after sessions_yield. */
   exitWakeAfterYield?: true;
+  /** Required exec handoff in a subagent can wake on exit even without a command timer. */
+  requiredSubagentHandoff?: true;
   /** sessions_yield awaits this command, so its exit resumes the yielded origin run. */
   resumesYieldedRun?: true;
   notifyOnExit?: boolean;
@@ -134,6 +136,8 @@ export interface ProcessSession {
   exitReason?: TerminationReason;
   /** Explicit process/task stop intent; the terminal reason still owns confirmation. */
   cancellationRequested?: boolean;
+  /** Keep partial output for a foreground call canceled by reply recovery, without waking it. */
+  retainAfterExit?: boolean;
   requestCancelled?: boolean;
   cleanupUncertain?: boolean;
   /** Cleanup failure prevents an intentional stop from being treated as successful observation. */
@@ -667,7 +671,7 @@ function moveToFinished(session: ProcessSession) {
     delete session.stdin;
   }
 
-  if (!session.backgrounded) {
+  if (!session.backgrounded && !session.retainAfterExit) {
     return;
   }
   // Keep full completed logs; evict older records rather than silently

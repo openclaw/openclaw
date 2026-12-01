@@ -65,13 +65,15 @@ type ExitWakeFacts = {
   notifySessionTarget?: object;
   sessionKey?: string;
   exitWakeAfterYield?: true;
+  requiredSubagentHandoff?: true;
   processActivity?: { deadlineAtMs?: number };
 };
 
 /**
  * Whether every exit, silent success included, wakes the conversation after the originating turn
  * ends. In a one-shot run the exit resumes the run only after sessions_yield awaits the command,
- * so the command's deadline must bound that wait.
+ * normally bounded by the command deadline. Required exec handoffs in a subagent
+ * also honor an explicitly disabled command timeout.
  */
 export function hasExitWake(session: ExitWakeFacts): boolean {
   return (
@@ -80,7 +82,8 @@ export function hasExitWake(session: ExitWakeFacts): boolean {
     session.notifyOnExitEmptySuccess === true &&
     session.notifySessionTarget !== undefined &&
     (session.exitWakeAfterYield === true
-      ? session.processActivity?.deadlineAtMs !== undefined
+      ? session.processActivity?.deadlineAtMs !== undefined ||
+        session.requiredSubagentHandoff === true
       : // A one-shot run's exit resumes it only through sessions_yield.
         !isOneShotRunSessionKey(session.sessionKey))
   );

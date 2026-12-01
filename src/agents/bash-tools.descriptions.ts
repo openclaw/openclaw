@@ -13,7 +13,7 @@ export function describeExecTool(params?: {
       ? ["Run shell and wait for completion."]
       : [
           "Run shell now; background continuation supported.",
-          "For bounded tests/builds whose result is needed before continuing, use awaitResults=true instead of a short yieldMs followed by polling.",
+          "For bounded tests/builds whose result is needed before continuing, use awaitResults=true instead of polling. On supported hosts it returns a process handle if the command is still running after two minutes.",
           "Completed calls return command output directly. Use process only when exec reports running with a sessionId; output text alone is not a process handle.",
           `Long run: a command still running at yieldMs returns a handle. If only waiting remains, follow the running result: end the turn for an exit wake, call sessions_yield if directed, otherwise collect with process poll. ${EXEC_WAIT_RECIPE} Output while still running does not start another turn. Background commands can outlive the turn; use process kill when no longer needed. This is not a saved, restartable automation.`,
         ];

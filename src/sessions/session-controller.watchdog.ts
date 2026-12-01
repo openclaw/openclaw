@@ -3,7 +3,10 @@ import {
   createWatchdogAssessment,
   type WatchdogAssessmentBackend,
 } from "./session-controller.watchdog-assessment.js";
-import { SessionWatchdogError } from "./session-controller.watchdog-error.js";
+import {
+  describeWatchdogStop,
+  type SessionWatchdogError,
+} from "./session-controller.watchdog-error.js";
 import {
   decideSessionWatchdog,
   SESSION_WATCHDOG_ABORT_FLOOR_MS,
@@ -86,7 +89,7 @@ export function createSessionControllerWatchdog(params: {
   let blockedReported = false;
   let recovery: SessionWatchdogSnapshot["recovery"];
   let recoveryPendingTools: SessionWatchdogError["pendingTools"] | undefined;
-  let recoveryAction: "stop" | "expire_cleanup" | undefined;
+  let recoveryDecision: SessionWatchdogDecision | undefined;
   let pendingTick:
     | { decision: SessionWatchdogDecision; resolve: (decision: SessionWatchdogDecision) => void }
     | undefined;
@@ -221,6 +224,12 @@ export function createSessionControllerWatchdog(params: {
             deadlineAtMs,
           }))
         : undefined,
+      hasRunningExecWithoutDeadline: [...tools].some((tool) =>
+        tool.awaiting?.some(
+          (wait) =>
+            wait.kind === "exec" && wait.phase === "running" && wait.deadlineSource === "none",
+        ),
+      ),
       tools: [...tools].map(
         ({ toolName, toolCallId, startedAtMs, explicitDeadlineAtMs, deadlineAtMs }) => ({
           toolName,
@@ -257,14 +266,14 @@ export function createSessionControllerWatchdog(params: {
     const phase = params.readPhase();
     if (
       recovery?.status === "blocked" &&
-      recoveryAction === "stop" &&
+      recoveryDecision?.action === "stop" &&
       (phase === "finishing" || phase === "terminal") &&
       cleanupDeadlineAtMs !== undefined &&
       at >= cleanupDeadlineAtMs
     ) {
       recovery = undefined;
       recoveryPendingTools = undefined;
-      recoveryAction = undefined;
+      recoveryDecision = undefined;
       blockedReported = false;
     }
     const decision = decide(at);
@@ -351,7 +360,7 @@ export function createSessionControllerWatchdog(params: {
     recovery = ownedRecovery;
     // Recovery can abort and drain tools before abortForStall describes this stop.
     recoveryPendingTools = readPendingTools();
-    recoveryAction = decision.action;
+    recoveryDecision = decision;
     let ownedPendingTick: typeof pendingTick;
     const deadlineResult = new Promise<SessionWatchdogDecision>((resolve) => {
       ownedPendingTick = { decision, resolve };
@@ -366,7 +375,7 @@ export function createSessionControllerWatchdog(params: {
           if (recovery === ownedRecovery && current()) {
             recovery = undefined;
             recoveryPendingTools = undefined;
-            recoveryAction = undefined;
+            recoveryDecision = undefined;
             if (!effect.isCurrent()) {
               assessment.clear();
             } else {
@@ -442,7 +451,7 @@ export function createSessionControllerWatchdog(params: {
       pendingTick = undefined;
       closed = true;
       assessment.clear();
-      recoveryAction = undefined;
+      recoveryDecision = undefined;
       recoveryPendingTools = undefined;
       started = false;
       clearTimeout(timer);
@@ -467,21 +476,13 @@ export function createSessionControllerWatchdog(params: {
         (wait) =>
           wait.kind === "retry" && wait.rateLimitStopMessage !== undefined && live(wait.isCurrent),
       )?.rateLimitStopMessage;
-      const result = assessment.result();
-      const staleReason = rateLimitMessage === undefined ? "no_activity" : "rate_limited";
-      const pendingTools = recoveryPendingTools ?? readPendingTools();
-      return {
-        staleReason,
-        error: new SessionWatchdogError(
-          rateLimitMessage ??
-            (result?.state === "closed"
-              ? "Reply backend closed before completing"
-              : "Reply operation stalled"),
-          staleReason,
-          pendingTools,
-          result,
-        ),
-      };
+      const error = describeWatchdogStop(
+        recoveryPendingTools ?? readPendingTools(),
+        assessment.result(),
+        rateLimitMessage,
+        recoveryDecision?.reason === "execution_deadline",
+      );
+      return { staleReason: error.staleReason, error };
     },
     beginFinalization: beginCleanup,
     beginTerminal(deadlineAtMs) {
