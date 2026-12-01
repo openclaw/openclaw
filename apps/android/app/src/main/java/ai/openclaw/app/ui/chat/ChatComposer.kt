@@ -50,6 +50,7 @@ internal class ChatComposerTextDraftStore(
 ) {
   private val drafts = mutableStateMapOf<ChatComposerOwner, String>()
   private val recency = ArrayDeque<ChatComposerOwner>()
+
   // Only live rewind/fork requests and their pending deliveries retain a guard.
   private val restoreGuards = WeakHashMap<ChatDraftTextGuard, ChatComposerOwner>()
   private val pendingSends = LinkedHashMap<String, PendingChatComposerSend>()
