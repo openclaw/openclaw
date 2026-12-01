@@ -235,47 +235,47 @@ describe("cron terminal error persistence", () => {
         message: { stopReason: "error", errorMessage: failure },
       });
     });
+  });
 
-    it.each<[string, string]>([
-      ["generic HTTP 503", "Synthetic failure HTTP 503"],
-      ["timeout copy", "LLM request timed out."],
-      ["retry-limit copy", "Request failed after repeated internal retries."],
-    ])("keeps returned %s text unknown and non-retryable", async (_name, errorMessage) => {
-      const sessionSuffix = errorMessage.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-      harness.runEmbeddedAgentMock.mockImplementationOnce(async () => ({
-        payloads: [],
-        meta: {
-          durationMs: 1,
-          status: "error",
-          error: { kind: "test", message: errorMessage },
-          agentMeta: {
-            sessionId: `synthetic-${sessionSuffix}`,
-            provider: "openai",
-            model: "gpt-5.4",
-          },
-        },
-      }));
-      const result = await runCron(
-        makeIsolatedAgentParamsFixture({
-          sessionKey: `cron:return-error-${sessionSuffix}`,
-          job: makeIsolatedAgentJobFixture({
-            id: `returned-error-${sessionSuffix}`,
-            delivery: { mode: "none" },
-          }),
-        }),
-      );
-      expect(result).toMatchObject({
+  it.each<[string, string]>([
+    ["generic HTTP 503", "Synthetic failure HTTP 503"],
+    ["timeout copy", "LLM request timed out."],
+    ["retry-limit copy", "Request failed after repeated internal retries."],
+  ])("keeps returned %s text unknown and non-retryable", async (_name, errorMessage) => {
+    const sessionSuffix = errorMessage.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    harness.runEmbeddedAgentMock.mockImplementationOnce(async () => ({
+      payloads: [],
+      meta: {
+        durationMs: 1,
         status: "error",
-        errorClassification: { kind: "reason", reason: "unknown" },
-      });
-      expect(
-        resolveTransientCronRetryDecision({
-          error: result.status === "error" ? result.error : undefined,
-          errorClassification: result.status === "error" ? result.errorClassification : undefined,
-          executionStarted: true,
-          consecutiveErrors: 0,
+        error: { kind: "test", message: errorMessage },
+        agentMeta: {
+          sessionId: `synthetic-${sessionSuffix}`,
+          provider: "openai",
+          model: "gpt-5.4",
+        },
+      },
+    }));
+    const result = await runCron(
+      makeIsolatedAgentParamsFixture({
+        sessionKey: `cron:return-error-${sessionSuffix}`,
+        job: makeIsolatedAgentJobFixture({
+          id: `returned-error-${sessionSuffix}`,
+          delivery: { mode: "none" },
         }),
-      ).toMatchObject({ retryable: false, reason: "permanent error" });
+      }),
+    );
+    expect(result).toMatchObject({
+      status: "error",
+      errorClassification: { kind: "reason", reason: "unknown" },
     });
+    expect(
+      resolveTransientCronRetryDecision({
+        error: result.status === "error" ? result.error : undefined,
+        errorClassification: result.status === "error" ? result.errorClassification : undefined,
+        executionStarted: true,
+        consecutiveErrors: 0,
+      }),
+    ).toMatchObject({ retryable: false, reason: "permanent error" });
   });
 });
