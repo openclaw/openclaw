@@ -217,12 +217,8 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       const { page } = await fixture(viewport);
       const detail = await openDetail(page);
       const rail = detail.locator(".plugin-catalog-detail__sidebar");
-      await capture(
-        page,
-        `detail-rail-${viewport.name}`,
-        rail.locator("dl").last(),
-        rail.locator("dl").last(),
-      );
+      const detailFacts = rail.locator("dl").last();
+      await capture(page, `detail-rail-${viewport.name}`, detailFacts, detailFacts);
       const audit = rail.locator(".plugin-catalog-detail__security");
       expect(await audit.getByRole("link").getAttribute("href")).toBe(auditUrl);
       await audit.getByText("Clean", { exact: true }).waitFor();
