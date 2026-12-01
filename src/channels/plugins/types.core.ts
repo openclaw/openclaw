@@ -440,7 +440,7 @@ export type ChannelDirectTarget = {
 };
 
 /** Result of mapping a channel user id to a direct-message target. */
-export type ChannelDirectTargetResolution =
+type ChannelDirectTargetResolution =
   | ChannelDirectTarget
   | {
       /** The id names a user this channel knows it cannot message directly. */
