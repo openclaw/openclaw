@@ -174,12 +174,17 @@ function setMarkdownCodeBlockWrap(
   updateCodeBlockWidthOverflow(wrapper);
 }
 
+export function findProfileCodeBlockWrapButton(wrapper: HTMLElement): HTMLButtonElement | null {
+  const button = wrapper.querySelector<HTMLButtonElement>(".code-block-wrap");
+  return button && isProfileWrapButton(wrapper, button) ? button : null;
+}
+
 export function applyMarkdownCodeBlockWrap(wrapper: HTMLElement, wrapped: boolean): void {
   if (wrapper.classList.contains("is-wrapped") === wrapped) {
     return;
   }
-  const button = wrapper.querySelector<HTMLButtonElement>(".code-block-wrap");
-  if (button && isProfileWrapButton(wrapper, button)) {
+  const button = findProfileCodeBlockWrapButton(wrapper);
+  if (button) {
     setMarkdownCodeBlockWrap(wrapper, button, wrapped);
   }
 }

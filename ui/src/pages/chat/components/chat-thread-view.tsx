@@ -1,7 +1,19 @@
 import type { JSX } from "@solidjs/web";
-import { Loading, Show, lazy, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import {
+  Loading,
+  Show,
+  lazy,
+  lazyModule,
+  createMemo,
+  createSignal,
+  onSettled,
+  useContext,
+} from "solid-js";
 import { routeIdFromPath } from "../../../app-route-paths.ts";
-import { handleMarkdownCodeBlockClick } from "../../../components/markdown-code-blocks.ts";
+import {
+  findProfileCodeBlockWrapButton,
+  handleMarkdownCodeBlockClick,
+} from "../../../components/markdown-code-blocks.ts";
 import {
   linkReaderPrefetchRef as createLinkReaderPrefetchRef,
   markdownBlocksRef as createMarkdownBlocksRef,
@@ -77,6 +89,8 @@ const TemplateReferenceView = lazy(
 const ChatCommentPins = lazy(() => import("./chat-comment-pins.tsx"), {
   export: "ChatCommentPins",
 });
+
+const loadCodeBlockWrap = lazyModule(() => import("../chat-code-block-wrap.ts"));
 
 const EMPTY_ENTRY_KEYS: ReadonlyMap<string, string> = new Map();
 
@@ -372,29 +386,36 @@ function ChatThreadContent(
   ]);
   type Wrap = ReturnType<typeof import("../chat-code-block-wrap.ts").bindChatCodeBlockWrap>;
   let wrap: Wrap | undefined;
-  let wrapRoot: HTMLElement | undefined;
+  let wrapOwner:
+    | Parameters<typeof import("../chat-code-block-wrap.ts").bindChatCodeBlockWrap>[1]
+    | undefined;
   const markdownRef = createMarkdownBlocksRef(
     () => input.props.transcriptVisible ?? true,
     (links) => input.props.onWorkspaceFileLinks?.(links),
     () => input.props.workspaceFileLinkScope,
     {
-      sync(root, block) {
+      sync(blocks, block) {
         wrap?.sync(block);
         const gateway = input.props.applicationContext?.gateway;
-        if (wrapRoot || !gateway || !block.querySelector(".code-block-wrap + .code-block-copy"))
+        if (wrapOwner || !gateway || !findProfileCodeBlockWrapButton(block)) {
           return;
-        wrapRoot = root;
-        void import("../chat-code-block-wrap.ts").then(
+        }
+        wrapOwner = blocks;
+        void loadCodeBlockWrap().then(
           ({ bindChatCodeBlockWrap }) => {
-            if (wrapRoot === root) wrap = bindChatCodeBlockWrap(gateway, root);
+            if (wrapOwner === blocks) {
+              wrap = bindChatCodeBlockWrap(gateway, blocks);
+            }
           },
           () => {
-            if (wrapRoot === root) wrapRoot = undefined;
+            if (wrapOwner === blocks) {
+              wrapOwner = undefined;
+            }
           },
         );
       },
       dispose() {
-        wrapRoot = undefined;
+        wrapOwner = undefined;
         wrap?.dispose();
         wrap = undefined;
       },
@@ -559,7 +580,7 @@ function ChatThreadContent(
         onClick={(event) => {
           handleMarkdownCodeBlockClick(
             event,
-            (wrapped) => wrap?.change(wrapped) ?? Boolean(wrapRoot),
+            (wrapped) => wrap?.change(wrapped) ?? Boolean(wrapOwner),
           );
           handleMarkdownTableInteraction(event);
           const navigation = shouldHandleNavigationClick(event);

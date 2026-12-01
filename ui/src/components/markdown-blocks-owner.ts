@@ -1,10 +1,14 @@
 // One lifecycle owner for interactive Markdown in transcripts and previews.
+import { lazyModule } from "solid-js";
 import { t } from "../i18n/index.ts";
 import { registerCodeBlocksEnglish } from "../i18n/locales/en-code-blocks.ts";
 import { cancelLayout, scheduleLayout } from "../lib/layout-frame.ts";
 import { subscribeDocumentVisibility } from "../lib/reactive/platform.ts";
 import { isMarkdownBlockParked } from "./markdown-block-presentation.ts";
-import { measureCodeBlockWidthOverflow } from "./markdown-code-blocks.ts";
+import {
+  applyMarkdownCodeBlockWrap,
+  measureCodeBlockWidthOverflow,
+} from "./markdown-code-blocks.ts";
 import type { MarkdownCodeHighlights } from "./markdown-code-highlight.ts";
 import { enhanceMarkdownTables, releaseMarkdownTables } from "./markdown-tables.ts";
 
@@ -12,6 +16,7 @@ registerCodeBlocksEnglish();
 
 let codeBlockRegionSequence = 0;
 const blockSelector = ".code-block-wrapper, .markdown-mermaid";
+const loadCodeHighlights = lazyModule(() => import("./markdown-code-highlight.ts"));
 const fileLinkSelector = "a[data-file-path], span[data-file-path]";
 export class MarkdownBlocks {
   #fileLinkScope: string | undefined;
@@ -33,7 +38,7 @@ export class MarkdownBlocks {
     root: HTMLElement,
     onFileLinks?: (links: HTMLElement[]) => void,
     private codeBlockWrap?: {
-      sync: (root: HTMLElement, wrapper: HTMLElement) => void;
+      sync: (blocks: MarkdownBlocks, wrapper: HTMLElement) => void;
       dispose: () => void;
     },
   ) {
@@ -127,6 +132,15 @@ export class MarkdownBlocks {
     this.#fileLinkScope = scope;
     // Only availability answers changed; settled code blocks keep their enhancements.
     this.#collectBlocks(this.#root, fileLinkSelector);
+  }
+
+  applyCodeBlockWrap(wrapped: boolean): void {
+    this.#collectBlocks(this.#root, blockSelector);
+    // Clear the departing profile's choice on retained, parked rows too.
+    for (const block of this.#pendingBlocks) {
+      applyMarkdownCodeBlockWrap(block, wrapped);
+    }
+    this.#scheduleScan();
   }
 
   update(presented: boolean): void {
@@ -228,17 +242,21 @@ export class MarkdownBlocks {
       if (!viewport || !code) {
         continue;
       }
-      this.codeBlockWrap?.sync(root, wrapper);
+      this.codeBlockWrap?.sync(this, wrapper);
       if (code.hasAttribute("data-code-highlight")) {
         if (this.#codeHighlights) {
           this.#codeHighlights.sync(wrapper, viewport, code);
         } else if (!this.#loadingCodeHighlights) {
           this.#loadingCodeHighlights = true;
-          void import("./markdown-code-highlight.ts").then(
+          void loadCodeHighlights().then(
             ({ MarkdownCodeHighlights }) => {
-              if (this.#disposed) return;
+              if (this.#disposed) {
+                return;
+              }
               this.#codeHighlights = new MarkdownCodeHighlights(root);
-              if (!this.#active) this.#codeHighlights.pause();
+              if (!this.#active) {
+                this.#codeHighlights.pause();
+              }
               this.#collectBlocks(root);
               this.#scheduleScan();
             },
