@@ -239,6 +239,8 @@ describe("runCodexAppServerAttempt context-engine overflow recovery", () => {
                 }),
               ]);
               expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
+                "account/read",
+                "model/list",
                 "configRequirements/read",
                 "config/read",
                 "configRequirements/read",
@@ -431,6 +433,8 @@ describe("runCodexAppServerAttempt context-engine overflow recovery", () => {
 
     expect(compact).not.toHaveBeenCalled();
     expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
+      "account/read",
+      "model/list",
       "configRequirements/read",
       "config/read",
       "configRequirements/read",
@@ -472,6 +476,8 @@ describe("runCodexAppServerAttempt context-engine overflow recovery", () => {
     expect(compact).not.toHaveBeenCalled();
     expect(assemble).toHaveBeenCalledTimes(1);
     expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
+      "account/read",
+      "model/list",
       "configRequirements/read",
       "config/read",
       "configRequirements/read",
@@ -513,6 +519,8 @@ describe("runCodexAppServerAttempt context-engine overflow recovery", () => {
     expect(compact).not.toHaveBeenCalled();
     expect(assemble).toHaveBeenCalledTimes(1);
     expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
+      "account/read",
+      "model/list",
       "configRequirements/read",
       "config/read",
       "configRequirements/read",

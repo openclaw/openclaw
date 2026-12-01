@@ -36,6 +36,7 @@ import {
 } from "./native-tool-catalog.js";
 import { CodexCompactionPlanState } from "./plan-compaction-state.js";
 import { requestPluginApprovalOutcome } from "./plugin-approval-roundtrip.js";
+import { resolveCodexNativeCodeModeAvailable } from "./provider-capabilities.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
 import { emitCodexAppServerEvent, runCodexCleanupStep } from "./run-attempt-lifecycle.js";
 import type { CodexAttemptRuntime } from "./run-attempt-runtime.js";
@@ -61,6 +62,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     authenticatedScheduledMode,
     configuredMcpSurface,
     canResolveScheduledConfiguredMcpCreatorAuthority,
+    clientOptions,
   } = runtime;
   const {
     params,
@@ -80,6 +82,26 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     profilerEnabled,
     agentDir,
   } = connection;
+  // One catalog read decides both tool loading and the thread's code mode. It runs while
+  // tools are prepared, against the client startup prewarms.
+  const nativeCodeModeAvailable =
+    nativeToolSurfaceEnabled &&
+    !connection.appServer.codeModeOnly &&
+    !connection.usesSupervisionConnection &&
+    !isCodexResponsesOAuth(connection.startupPreparedAuth)
+      ? resolveCodexNativeCodeModeAvailable({
+          clientFactory: connection.attemptClientFactory,
+          callerOwnedClient: connection.callerOwnedAttemptClient,
+          clientOptions: {
+            ...clientOptions,
+            assertCurrent: connection.assertCurrent,
+            agentId: sessionAgentId,
+          },
+          model: effectiveRuntimeModelId,
+          timeoutMs: Math.min(connection.appServer.requestTimeoutMs, 2500),
+          signal: runAbortController.signal,
+        })
+      : Promise.resolve(true);
   const preDynamicSummary = preDynamicStartupStages.snapshot();
   if (shouldWarnCodexDynamicToolBuildStageSummary(preDynamicSummary, profilerEnabled)) {
     embeddedAgentLog.warn(
@@ -534,6 +556,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         ? { turnSourceThreadId: params.currentThreadTs }
         : {}),
     };
+    const codeModeAvailable = await nativeCodeModeAvailable;
     const toolBridge = createCodexDynamicToolBridge({
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
       tools: toolsWithScopedMcp,
@@ -549,6 +572,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         : resolveCodexDynamicToolsLoadingForRuntime(pluginConfig, effectiveRuntimeModelId, {
             connectionClass: connection.appServer.connectionClass,
             nativeToolSurfaceEnabled,
+            nativeCodeModeAvailable: codeModeAvailable,
           }),
       directToolNames: resolveCodexDynamicToolDirectNames(
         params,
@@ -673,6 +697,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       computerContextEpoch,
       toolBridge,
       toolState,
+      nativeCodeModeAvailable: codeModeAvailable,
       toolOutcomeOrdinals,
       suppressedDynamicToolOutcomeOrdinals,
       allocateCodexToolOutcomeOrdinal,
