@@ -66,8 +66,7 @@ vi.mock("../agents/tools/in-process-gateway.js", async (importOriginal) => ({
 
 const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent-tools.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
-const { createAdmittedHostCapabilityTestFixture } =
-  await import("../agents/harness/host-capability.test-support.js");
+const { createAgentHarnessHostCapabilities } = await import("../agents/harness/host-capability.js");
 const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
 const { resolveScheduledSenderBit } = await import("./execution-context-registry.js");
 const { prepareCronRunAdmission } = await import("./run-admission.js");
@@ -231,20 +230,24 @@ async function embeddedTools(run: Run) {
   });
 }
 
-// Codex builds its dynamic tools through the harness host from the same attempt bit;
-// the host stays open while the tools are probed.
+// Codex builds its dynamic tools from the same admitted occurrence and sender bit.
+// A synthetic system admission would not carry the occurrence's scoped automations grant.
 async function codexOwnerOnly(run: Run) {
-  const host = await createAdmittedHostCapabilityTestFixture({
-    runId: "codex-run",
-    agentId: "main",
-    sessionId: "run-session",
-    sessionKey: RUN_KEY,
-    workspaceDir: "/workspace",
-    config: CFG,
+  const host = createAgentHarnessHostCapabilities({
+    pluginId: "codex",
+    attempt: {
+      admittedRunContext: run.admitted,
+      runId: "run-1",
+      agentId: "main",
+      sessionId: "run-session",
+      sessionKey: RUN_KEY,
+      workspaceDir: "/workspace",
+      config: CFG,
+    },
   });
   try {
     const tools =
-      (await host.hostCapabilities.createToolSurfaceAsync?.({
+      (await host.capabilities.createToolSurfaceAsync?.({
         sessionKey: RUN_KEY,
         trigger: "cron",
         jobId: "job-1",
@@ -259,8 +262,7 @@ async function codexOwnerOnly(run: Run) {
       })) ?? [];
     return await callableOwnerOnly(tools);
   } finally {
-    host.closeHost();
-    host.closeAdmission();
+    host.close();
   }
 }
 
@@ -308,8 +310,8 @@ describe("scheduled owner authority", () => {
       const run = await admitRun(principal.job);
       expect(run.senderIsOwner).toBe(principal.senderIsOwner);
       const embedded = await callableOwnerOnly(await embeddedTools(run));
-      const codex = await codexOwnerOnly(run);
       const cli = await callableOwnerOnly(await cliTools(run));
+      const codex = await codexOwnerOnly(run);
       expect(codex).toEqual(embedded);
       // The CLI loopback carries the same self-scoped automations grant.
       expect(cli).toEqual(embedded);
