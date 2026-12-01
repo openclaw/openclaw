@@ -1,8 +1,11 @@
+import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
+
 export const MAX_BEFORE_AGENT_FINALIZE_REVISIONS = 3;
 
 export type EmbeddedRunCompletionCheck = {
   unfinishedPlan: boolean;
   checked: boolean;
+  conversationScribe?: ConversationScribeWork;
 };
 
 export type EmbeddedRunTerminalRetryState = {

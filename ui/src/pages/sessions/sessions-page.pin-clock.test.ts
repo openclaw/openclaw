@@ -80,8 +80,8 @@ it("adopts a verified profile in place and keeps local edits live before the nex
   await page.updateComplete;
   expect(order()).toEqual(["Anchor", "Recent", "Archived", "Child", "Target"]);
   expect(page.querySelector("thead [aria-sort='ascending']")?.textContent).toContain("Session");
-  expect(page.querySelector("tbody input:checked")?.getAttribute("aria-label")).toContain(
-    target.key,
+  expect(page.querySelector("tbody input:checked")?.getAttribute("aria-label")).toBe(
+    "Select session: Target",
   );
 });
 

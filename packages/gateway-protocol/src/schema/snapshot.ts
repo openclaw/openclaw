@@ -127,6 +127,8 @@ const HealthSnapshotSchema = closedObject({
           queueName: Type.String(),
           count: Type.Integer({ minimum: 0 }),
           oldestFailedAt: Type.Optional(Type.Integer({ minimum: 0 })),
+          retainedCount: Type.Optional(Type.Integer({ minimum: 0 })),
+          oldestUnresolvedAt: Type.Optional(Type.Integer({ minimum: 0 })),
         }),
       ),
       ingressFailed: Type.Optional(

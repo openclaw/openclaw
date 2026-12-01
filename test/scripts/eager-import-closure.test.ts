@@ -121,6 +121,15 @@ it("keeps update lease payload schemas out of Gateway ownership checks", () => {
   expect(files).not.toContain("src/infra/update-managed-service-handoff-schema.ts");
 });
 
+it("keeps legacy lease inspection out of the file-lock heartbeat", () => {
+  const files = collectRuntimeImportClosure(process.cwd(), [
+    "src/infra/gateway-state-owner-heartbeat.runtime.ts",
+  ]);
+  expect(files).toContain("src/infra/gateway-lock-payload.ts");
+  expect(files).not.toContain("src/infra/kysely-sync.ts");
+  expect(files).not.toContain("src/infra/node-sqlite.ts");
+});
+
 it("keeps the PR wrapper inventory closed over runtime imports", () => {
   const components = readFileSync(wrapperInventory, "utf8").trim().split("\n");
   const stale = components.filter((file) => !existsSync(file)).toSorted();
@@ -748,6 +757,11 @@ const deferredOwnerCases: Array<[string, string[], string[], boolean?]> = [
       "src/config/sessions/session-cold-storage-source-guard.worker.ts",
       "src/config/sessions/session-source-predicate.worker.ts",
     ],
+  ],
+  [
+    "agent database read-only access",
+    ["src/state/openclaw-agent-db-readonly.ts"],
+    ["src/state/openclaw-agent-db-schema.ts", "src/state/openclaw-agent-db-schema-helpers.ts"],
   ],
   [
     "cold archive preparation",

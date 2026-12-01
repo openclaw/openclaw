@@ -147,9 +147,12 @@ test.each(["needle", "会"])(
         "allowed-recall",
         viewer,
         `needle 明天下午开会讨论 ${"context ".repeat(30)}`,
+        { archivedAt: 1 },
       );
       for (let index = 0; index < 27; index++) {
-        await seed("main", `hidden-recall-${index}`, "foreign", "needle 明天下午开会讨论");
+        await seed("main", `hidden-recall-${index}`, "foreign", "needle 明天下午开会讨论", {
+          archivedAt: 1,
+        });
       }
       const client = identifiedClient(viewer);
       client.connect.scopes = ["operator.read"];
@@ -168,7 +171,11 @@ test.each(["needle", "会"])(
               }),
           ),
       );
-      const result = await search(requestContext(cfg), client, {
+      const context = requestContext(cfg);
+      await initializeSessionReadContext(context);
+      const projection = expectDefined(getSessionRowProjection(context), "session rows");
+      const materialized = projection.materializedCount;
+      const result = await search(context, client, {
         query,
         limit: 1,
         recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:main" },
@@ -179,6 +186,7 @@ test.each(["needle", "会"])(
       expect(batches).toBeGreaterThan(0);
       // Transcript recall already has the matching keys and needs no list presentation.
       expect(prepare).not.toHaveBeenCalled();
+      expect(projection.materializedCount - materialized).toBe(0);
     });
   },
 );
