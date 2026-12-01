@@ -217,6 +217,12 @@ it("skips exchanges for incoming groups that cannot join another bin", () => {
   expect(canShare).toHaveBeenCalledTimes(3);
 });
 
+it("does not exchange singleton bins after direct placement rejects them", () => {
+  const canShare = vi.fn(() => false);
+  expect(packNodeTestGroups(["a", "b", "c"], canShare, true)).toEqual([["a"], ["b"], ["c"]]);
+  expect(canShare).toHaveBeenCalledTimes(3);
+});
+
 it("exchanges eligible incoming groups in admission order", () => {
   const groups = [4, 4, 6, 6].map((seconds, index) => ({
     name: String.fromCharCode(97 + index),
