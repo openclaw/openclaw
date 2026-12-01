@@ -33,6 +33,7 @@ import {
 import {
   buildCliSessionForkRunParams,
   persistCliCompactionCheckpoint,
+  readCliCompactionInputTip,
 } from "../cli-session-store.js";
 import { resolveCliSessionAuthMismatch } from "../cli-session.js";
 import type { CompactionSummaryRefusalMode } from "../compaction-summary-refusal.js";
@@ -196,8 +197,8 @@ export async function compactNativeCliSession(params: {
     const runControlOperation = async (entry?: InternalSessionEntry) => {
       const target = params.compactParams.sessionTarget;
       const forkOnResume = cliSessionBinding?.forkNextResume === true;
-      const forkTarget =
-        forkOnResume && target?.storePath && target.sessionKey
+      const storeTarget =
+        target?.storePath && target.sessionKey
           ? {
               agentId: sessionAgentId,
               sessionKey: target.sessionKey,
@@ -209,6 +210,10 @@ export async function compactNativeCliSession(params: {
         params.compactParams,
         sessionAgentId,
       );
+      const inputTip =
+        !forkOnResume && entry && storeTarget
+          ? await readCliCompactionInputTip(storeTarget)
+          : undefined;
       const result = await runCliAgent({
         replyOperation: params.replyOperation,
         preparedRunAdmission,
@@ -229,10 +234,10 @@ export async function compactNativeCliSession(params: {
         runId,
         cliSessionId,
         forkCliSessionOnResume: forkOnResume,
-        sessionTarget: forkTarget,
-        ...(forkTarget
+        sessionTarget: forkOnResume ? storeTarget : undefined,
+        ...(forkOnResume && storeTarget
           ? buildCliSessionForkRunParams({
-              ...forkTarget,
+              ...storeTarget,
               provider: runtime,
               expectedSession: entry,
               expectedCliSessionId: cliSessionId,
@@ -272,13 +277,12 @@ export async function compactNativeCliSession(params: {
       if (compactedMeta?.compactionCount === 0) {
         return; // The transcript was not rewritten; its checkpoint is still current.
       }
-      if (entry && target?.storePath && target.sessionKey && compactedMeta?.cliSessionBinding) {
+      if (entry && storeTarget && compactedMeta?.cliSessionBinding) {
         await persistCliCompactionCheckpoint({
-          agentId: sessionAgentId,
+          ...storeTarget,
           provider: runtime,
-          storePath: target.storePath,
-          sessionKey: target.sessionKey,
           expectedSession: entry,
+          inputTip,
           binding: compactedMeta.cliSessionBinding,
           assertCommitAllowed: () => params.compactParams.abortSignal?.throwIfAborted(),
         });

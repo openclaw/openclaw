@@ -13,7 +13,7 @@ import type { CliBackendExecuteContext } from "../../plugins/cli-backend.types.j
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
-import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
+import { persistCliCompactionCheckpoint, readCliCompactionInputTip } from "../cli-session-store.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import {
@@ -23,7 +23,7 @@ import {
 } from "./execute-plugin.test-support.js";
 import { executePreparedCliRun } from "./execute.js";
 import { buildCliCurrentPrompt } from "./prompt-context.js";
-import { loadCliSessionPromptContext } from "./session-history.js";
+import { loadCliSessionPromptContext, readCliForkCheckpointEntryId } from "./session-history.js";
 
 const forkAt = it.for(["reply", "compaction summary", "summary at reset"] as const);
 
@@ -60,6 +60,22 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     nativeIdentity: { cliSessionId: native.sessionId, externalId: native.resumeCheckpointId },
   });
   assert(seed.owned);
+  const replyTip = await readCliCompactionInputTip(parent);
+  const rewrite = async (pin: string, inputTip?: typeof replyTip) => {
+    await persistCliCompactionCheckpoint({
+      ...parent,
+      provider: "claude-cli",
+      expectedSession: parentEntry,
+      inputTip,
+      binding: { ...native, resumeCheckpointId: pin },
+    });
+    const saved = await readSessionEntryReadOnlyInWorker({
+      ...parent,
+      readConsistency: "latest",
+    });
+    assert(saved?.cliSessionBindings?.["claude-cli"]?.resumeCheckpointId === pin);
+    parentEntry = saved;
+  };
   if (checkpoint !== "reply") {
     await appendUser("before compaction", "old-stop:user");
     const before = await appendInjectedAssistantMessageToTranscript({
@@ -69,21 +85,11 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     });
     assert(before.ok);
     if (checkpoint === "summary at reset") {
+      await rewrite("previous-summary", replyTip);
       const manager = await SessionManager.openAsync(parent);
       await manager.appendResetBoundaryAsync("reset");
     }
-    await persistCliCompactionCheckpoint({
-      ...parent,
-      provider: "claude-cli",
-      expectedSession: parentEntry,
-      binding: { ...native, resumeCheckpointId: "summary-checkpoint" },
-    });
-    const saved = await readSessionEntryReadOnlyInWorker({
-      ...parent,
-      readConsistency: "latest",
-    });
-    assert(saved?.cliSessionBindings?.["claude-cli"]?.resumeCheckpointId === "summary-checkpoint");
-    parentEntry = saved;
+    await rewrite("summary-checkpoint", await readCliCompactionInputTip(parent));
   }
   await appendUser("Remember STOPPED-123", "stopped:user");
   const partial = await appendInjectedAssistantMessageToTranscript({
@@ -92,6 +98,9 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     abortMeta: { aborted: true, origin: "rpc", runId: "stopped" },
   });
   assert(partial.ok);
+  if (checkpoint === "compaction summary") {
+    await rewrite("next-summary"); // Rewriting the native prefix did not consume the local stop.
+  }
   await appendUser("other model question");
   const other = await persistCliAssistantTranscript({
     runParams: {
@@ -120,6 +129,9 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   await appendUser("parent only after fork");
   const binding = forkCliSessionBindings(parentEntry, target.sessionId, () => true)?.["claude-cli"];
   assert(binding?.forkNextResume);
+  if (checkpoint === "reply") {
+    expect(await readCliForkCheckpointEntryId(target, binding)).toBe(replyTip?.id);
+  }
   context.params = {
     ...context.params,
     ...target,
@@ -171,7 +183,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   expect(requireArgAfter(args, "--resume")).toBe(native.sessionId);
   expect(request.args).toContain("--fork-session");
   expect(requireArgAfter(args, "--resume-session-at")).toBe(
-    checkpoint === "reply" ? native.resumeCheckpointId : "summary-checkpoint",
+    parentEntry.cliSessionBindings?.["claude-cli"]?.resumeCheckpointId,
   );
   expect(request.prompt).toBe("What was stopped?");
   expect(request.promptContext?.prependContext ?? "").toContain("Remember STOPPED-123");

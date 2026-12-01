@@ -218,50 +218,55 @@ function getResumedCliSessionBinding(
   return stored?.sessionId === resultBinding?.sessionId ? stored : undefined;
 }
 
+/** Only an unrestricted native compact may use the local input tip. A pinned fork has a narrower prefix. */
+export async function readCliCompactionInputTip(target: {
+  agentId: string;
+  sessionId: string;
+  sessionKey: string;
+  storePath: string;
+}) {
+  try {
+    const [last] = await prepareSessionTranscriptHydration(target).readRecentActiveEvents(1);
+    return isIndexedSessionEntry(last) ? { id: last.id, type: last.type } : undefined;
+  } catch {
+    createSubsystemLogger("agents/cli-runner").warn(
+      "Could not anchor the native summary in local history",
+    );
+    return undefined;
+  }
+}
+
 /** Compaction rewrites the native transcript, not its account, cursor, or reuse fingerprints. */
 export async function persistCliCompactionCheckpoint(
   params: CliSessionStoreTarget & {
     expectedSession: InternalSessionEntry;
     binding: CliSessionBinding;
+    inputTip: Awaited<ReturnType<typeof readCliCompactionInputTip>>;
     assertCommitAllowed?: SessionSourceAssertion;
   },
 ): Promise<void> {
   const checkpointId = params.binding.resumeCheckpointId;
-  let compactionAnchor: CliSessionBinding["compactionAnchor"];
-  if (checkpointId && params.sessionKey && params.storePath) {
-    // The backend reported a forkable summary. Pair its native pin with the copied transcript.
-    try {
-      const reader = prepareSessionTranscriptHydration({
-        agentId: params.agentId,
-        sessionId: params.expectedSession.sessionId,
-        sessionKey: params.sessionKey,
-        storePath: params.storePath,
-      });
-      const [last] = await reader.readRecentActiveEvents(1);
-      if (isIndexedSessionEntry(last)) {
-        compactionAnchor = { checkpointId, entryId: last.id };
-      }
-    } catch {
-      // Compaction already succeeded. Keep the new pin even when local replay is unavailable.
-      createSubsystemLogger("agents/cli-runner").warn(
-        "Could not anchor the native summary in local history",
-      );
-    }
-  }
   await patchCliSessionBindingInStore({
     ...params,
     preserveActivity: true,
     skipMaintenance: true,
     update: (entry) => {
       const current = getResumedCliSessionBinding(entry, params.provider, params.binding);
-      if (current && !current.forkNextResume && current.resumeCheckpointId !== checkpointId) {
-        current.compactionAnchor = compactionAnchor;
-      } else {
+      if (!current || current.forkNextResume || current.resumeCheckpointId === checkpointId) {
         return false;
       }
+      // A saved successor already identifies the input prefix; a rewrite does not consume later local rows.
+      const covered =
+        current.compactionAnchor?.checkpointId === current.resumeCheckpointId
+          ? current.compactionAnchor?.entryId
+          : undefined;
+      const tip = params.inputTip;
+      // A directly observed reset closes the previous local window; it is not a message.
+      const entryId = tip?.type === "reset" ? tip.id : (covered ?? tip?.id);
       setCliSessionBinding(entry, params.provider, {
         ...current,
-        resumeCheckpointId: params.binding.resumeCheckpointId,
+        resumeCheckpointId: checkpointId,
+        compactionAnchor: checkpointId && entryId ? { checkpointId, entryId } : undefined,
       });
       return true;
     },

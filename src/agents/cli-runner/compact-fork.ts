@@ -5,6 +5,7 @@ import { resolveCliChildEnv } from "./execution-env.js";
 import { hashCliReseedPrompt } from "./reseed-envelope.js";
 import {
   loadCliSessionPromptContext,
+  readCliForkCheckpointEntryId,
   renderCliSessionHistory,
   resolveAutoCliSessionReseedHistoryChars,
 } from "./session-history.js";
@@ -76,8 +77,10 @@ export async function runCliControlOperation<T>(
     source.compactionAnchor?.checkpointId === checkpointId
       ? source.compactionAnchor.entryId
       : undefined;
-  if (!child) {
-    const target = context.cliHistoryAdmission?.target;
+  const target = context.cliHistoryAdmission?.target;
+  if (child && !anchorEntryId && target) {
+    anchorEntryId = await readCliForkCheckpointEntryId(target, source, params.abortSignal);
+  } else if (!child) {
     if (!target) {
       throw new Error(
         "Claude fork checkpoint is missing and its saved history cannot be restored.",

@@ -7,6 +7,7 @@ import {
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { formatContextJsonBlock } from "../../auto-reply/reply/channel-prompt-context.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
+import { resolveCliTranscriptResumeStart } from "../../config/sessions/cli-session-binding.js";
 import {
   waitForSessionTranscriptProjection,
   type SessionTranscriptRuntimeTarget,
@@ -149,54 +150,31 @@ export function renderCliSessionHistory(
 
   const tailRaw = tailMessages.map(renderHistoryMessage).filter(Boolean).join("\n\n").trim();
 
-  const noticePrefix = truncationNotice && `${truncationNotice}\n`;
-  const renderTruncatedTail = (raw: string, budget: number): string => {
-    const prefix = budget > noticePrefix.length ? noticePrefix : "";
-    return prefix + sliceUtf16Safe(raw, -(budget - prefix.length)).trimStart();
-  };
-  const renderTruncatedSummaryWithTail = (renderedSummary: string): string => {
-    if (historyBudget <= noticePrefix.length) {
-      return tailRaw.length > 0
-        ? sliceUtf16Safe(tailRaw, -historyBudget).trimStart()
-        : truncateUtf16Safe(renderedSummary, historyBudget).trimEnd();
-    }
-    const tailBudget =
-      tailRaw.length > 0 ? Math.min(tailRaw.length, Math.floor(historyBudget / 2)) : 0;
-    const separatorBudget = tailBudget > 0 ? 1 : 0;
-    const summaryBudget = Math.max(
-      0,
-      historyBudget - noticePrefix.length - separatorBudget - tailBudget,
-    );
-    const summaryTruncated = truncateUtf16Safe(renderedSummary, summaryBudget).trimEnd();
-    const tailTruncated = tailBudget > 0 ? sliceUtf16Safe(tailRaw, -tailBudget).trimStart() : "";
-    return [truncationNotice, summaryTruncated, tailTruncated].filter(Boolean).join("\n");
-  };
-
-  let renderedHistory: string;
-  if (summaryRendered) {
-    if (summaryRendered.length >= historyBudget) {
-      // Oversize summaries must still leave room for recent exact turns.
-      renderedHistory = renderTruncatedSummaryWithTail(summaryRendered);
-    } else if (tailRaw.length === 0) {
-      renderedHistory = summaryRendered;
-    } else {
-      const summaryBlock = `${summaryRendered}\n\n`;
-      const remainingBudget = historyBudget - summaryBlock.length;
-      if (tailRaw.length <= remainingBudget) {
-        renderedHistory = `${summaryBlock}${tailRaw}`;
-      } else if (remainingBudget <= noticePrefix.length) {
-        // Share the budget rather than dropping the latest turn.
-        renderedHistory = renderTruncatedSummaryWithTail(summaryRendered);
-      } else {
-        renderedHistory = `${summaryBlock}${renderTruncatedTail(tailRaw, remainingBudget)}`;
-      }
-    }
-  } else {
-    renderedHistory =
-      tailRaw.length > historyBudget ? renderTruncatedTail(tailRaw, historyBudget) : tailRaw;
+  const summary = summaryRendered ?? "";
+  const gap = summary && tailRaw ? "\n\n" : "";
+  if (summary.length + gap.length + tailRaw.length <= historyBudget) {
+    return summary + gap + tailRaw || undefined;
   }
 
-  return renderedHistory || undefined;
+  // Reserve recent turns before allocating space to the summary or an optional notice.
+  // If either side is short, the other gets its unused space.
+  const recentReserve = Math.min(tailRaw.length, Math.ceil(historyBudget / 2));
+  const prefix =
+    truncationNotice && truncationNotice.length + 1 < historyBudget - recentReserve
+      ? `${truncationNotice}\n`
+      : "";
+  const available = historyBudget - prefix.length;
+  const head = truncateUtf16Safe(
+    summary,
+    Math.max(0, available - recentReserve - gap.length),
+  ).trimEnd();
+  const separator = head && tailRaw ? gap : "";
+  const tailRoom = available - head.length - separator.length;
+  const tail = tailRaw && tailRoom > 0 ? sliceUtf16Safe(tailRaw, -tailRoom).trimStart() : "";
+  // Mark the first truncated part in ordinary reseed prompts; native restores are data only.
+  return head && head === summary
+    ? head + separator + prefix + tail
+    : prefix + head + separator + tail || undefined;
 }
 
 export function buildCliSessionHistoryPrompt(params: {
@@ -321,6 +299,30 @@ async function loadCliSessionEntries({
       return [];
     }
     throw error;
+  }
+}
+
+/** Map a retained native fork pin on the copied branch, before the SDK's UUID remap. */
+export async function readCliForkCheckpointEntryId(
+  target: SessionTranscriptRuntimeTarget,
+  binding: CliSessionBinding,
+  abortSignal?: AbortSignal,
+) {
+  if (!binding.forkNextResume) {
+    return undefined;
+  }
+  try {
+    const entries = await loadCliSessionEntries({ sessionTarget: target, abortSignal });
+    const start = resolveCliTranscriptResumeStart({
+      entries,
+      binding,
+      windowStart: resolveResetWindowStart(entries),
+    });
+    return start === undefined ? undefined : entries[start - 1]?.id;
+  } catch {
+    abortSignal?.throwIfAborted();
+    cliBackendLog.warn("Could not locate the native fork point in the copied transcript");
+    return undefined;
   }
 }
 
