@@ -789,25 +789,51 @@ describe("CI timing sampler provenance", () => {
     expect(fixture.contents()).toBe(updated);
   });
 
-  it("requires two PR runs before repricing tooling from compact logs", () => {
-    const runs = [1, 2, 3, 4].map((id) =>
-      Object.assign(compactRun(id, samplerToolingLog(id * 10), "blacksmith-8vcpu-ubuntu-2404"), {
-        pullRequestMergeRef: id > 2,
-        completeInventory: id <= 2,
-      }),
+  it.each([
+    { sources: "main", pullRequests: [false, false, false] },
+    { sources: "main and PR", pullRequests: [false, true, true] },
+    { sources: "PR", pullRequests: [true, true, true] },
+  ])("requires two independent $sources runs before repricing tooling", ({ pullRequests }) => {
+    const previous = {
+      ...baseline,
+      toolingFileSeconds: { blacksmith: { unobserved: 90 }, github: {}, boat: {} },
+    };
+    const runs = pullRequests.map((pullRequestMergeRef, index) => ({
+      ...compactRun(index + 1, samplerToolingLog((index + 1) * 10), "blacksmith-8vcpu-ubuntu-2404"),
+      pullRequestMergeRef,
+      completeInventory: !pullRequestMergeRef,
+    }));
+    expect(refitTestTimings(runs.slice(0, 1), previous).timings.toolingFileSeconds).toEqual(
+      previous.toolingFileSeconds,
     );
-    expect(refitTestTimings(runs.slice(0, 3)).timings.toolingFileSeconds).toEqual({
-      blacksmith: {},
-      boat: {},
-      github: {},
-    });
-    const result = refitTestTimings(runs);
+    const result = refitTestTimings(runs.slice(0, 2), previous);
     expect(result.timings.toolingFileSeconds).toEqual({
-      blacksmith: { [toolingFile]: 35 },
+      blacksmith: { unobserved: 90, [toolingFile]: 15 },
       boat: {},
       github: {},
     });
-    expect(result.contributingRunIds.toolingBlacksmith).toEqual([3, 4]);
+    expect(result.contributingRunIds.toolingBlacksmith).toEqual([1, 2]);
+    expect(refitTestTimings(runs, previous).timings.toolingFileSeconds.blacksmith).toEqual({
+      unobserved: 90,
+      [toolingFile]: 20,
+    });
+  });
+
+  it("writes tooling file measurements collected from scheduled main jobs", () => {
+    const fixture = makeFixture({
+      baseline: {
+        ...retained,
+        toolingFileSeconds: { blacksmith: { unobserved: 90 }, github: {}, boat: {} },
+      },
+      jobs: [1, 2].map((id) => samplerJob(id * 10, id, { log: samplerToolingLog(id * 20) })),
+    });
+    const result = invoke(fixture);
+    expect(readTimings(fixture).toolingFileSeconds).toEqual({
+      blacksmith: { unobserved: 90, [toolingFile]: 30 },
+      github: {},
+      boat: {},
+    });
+    expect(result.stdout).toContain("Independent tooling contributors: 2");
   });
 
   it("collects successful jobs from failed PR workflows without pruning absent timings", () => {
@@ -859,7 +885,7 @@ describe("CI timing sampler provenance", () => {
       github: {},
       boat: {},
     });
-    expect(result.stdout).toContain("Independent PR tooling contributors: 2");
+    expect(result.stdout).toContain("Independent tooling contributors: 2");
     const requests = fixture.requestUrls();
     const prPages = requests.filter((url) => url.includes("event=pull_request"));
     expect(prPages).toHaveLength(2);
