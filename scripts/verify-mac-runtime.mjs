@@ -377,6 +377,14 @@ try {
   proveBrowserSetupRuntime(home);
   const database = new DatabaseSync(":memory:", { allowExtension: true });
   try {
+    const sqlitePin = JSON.parse(
+      fs.readFileSync(new URL("./lib/sqlite-macos.json", import.meta.url), "utf8"),
+    );
+    assert.equal(
+      database.prepare("SELECT sqlite_version() AS version").get().version,
+      sqlitePin.version,
+      "Bundled node:sqlite must load the pinned SQLite library",
+    );
     database.loadExtension(require("sqlite-vec").getLoadablePath());
     assert.equal(
       typeof database.prepare("SELECT vec_version() AS version").get().version,

@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, readFileSync, realpathSync, rmSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { sqliteRuntimeVersionFailure } from "../node-sqlite-capabilities.mjs";
+import { detectCurrentSqliteCapabilities } from "../node-sqlite.mjs";
 import {
   isNodeVersionAtLeast,
   MINIMUM_BUN_VERSION,
@@ -22,6 +24,7 @@ const PACKAGE_CLI_NODE_PROBE_TIMEOUT_MS = 10_000;
  *   version: string | null;
  *   bunVersion: string | null;
  *   execPath: string | null;
+ *   sqliteVersion?: string | null;
  * }} PackageCliNodeRuntime
  */
 
@@ -109,6 +112,7 @@ function parseNodeRuntimeProbeOutput(value) {
       version: normalizeEnvValue(parsed.version) || null,
       bunVersion: normalizeEnvValue(parsed.bunVersion) || null,
       execPath: normalizeEnvValue(parsed.execPath) || null,
+      sqliteVersion: normalizeEnvValue(parsed.sqliteVersion) || null,
     };
   } catch {
     return null;
@@ -328,6 +332,7 @@ export function probePackageCliNodeRuntime(options = {}) {
  *   bunVersion?: string | null;
  *   engine?: string | null;
  *   execPath?: string | null;
+ *   sqliteVersion?: string | null;
  *   probeNodeRuntime?: () => PackageCliNodeRuntime | null;
  * }} [options]
  * @param {(...data: unknown[]) => void} [reportError]
@@ -340,12 +345,13 @@ export function enforceSupportedNodeRuntime(
     engine = readPackageNodeEngine(),
     execPath = process.execPath,
     probeNodeRuntime = probePackageCliNodeRuntime,
+    sqliteVersion,
   } = {},
   reportError = console.error,
 ) {
   const detectedRuntime = normalizeEnvValue(bunVersion)
     ? probeNodeRuntime()
-    : { version, execPath };
+    : { version, execPath, sqliteVersion };
   if (detectedRuntime?.bunVersion) {
     if (
       isNodeVersionAtLeast(parseNodeReleaseVersion(detectedRuntime.bunVersion), MINIMUM_BUN_VERSION)
@@ -358,6 +364,12 @@ export function enforceSupportedNodeRuntime(
     return false;
   }
   if (nodeVersionSatisfiesPackageEngine(detectedRuntime?.version ?? null, engine)) {
+    const failure =
+      detectedRuntime?.sqliteVersion && sqliteRuntimeVersionFailure(detectedRuntime.sqliteVersion);
+    if (failure) {
+      reportError(`[openclaw] error: Node ${detectedRuntime.version}: ${failure}`);
+      return false;
+    }
     return true;
   }
 
@@ -469,10 +481,14 @@ export function warnIfNonPnpmLifecycle(env = process.env, warn = console.warn) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  // A Bun lifecycle can launch a different Node, or select a custom SQLite at startup.
+  const sqliteVersion = process.versions.bun
+    ? null
+    : (await detectCurrentSqliteCapabilities()).version;
   // `npm exec` hides lifecycle output and failures, and replaces no installed release.
   // Let its throwaway install finish so the launcher can report the runtime problem.
   if (
-    (enforceSupportedNodeRuntime() || process.env.npm_command === "exec") &&
+    (enforceSupportedNodeRuntime({ sqliteVersion }) || process.env.npm_command === "exec") &&
     removeLegacyPackageInstallGuard()
   ) {
     warnIfNonPnpmLifecycle();

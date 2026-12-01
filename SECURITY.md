@@ -345,7 +345,7 @@ OpenClaw's web interface (Gateway Control UI + HTTP endpoints) is intended for *
 
 ### Node.js Version
 
-OpenClaw requires **Node.js 24.22.3+ on 24.x or Node.js 26.12.0+**, with a working, lossless `node:sqlite` binding and a WAL-reset-safe SQLite library. The separate fix for keys compromised in the October 2026 eMudhra incident shipped in Node 24.22.1 and 26.12.1. Every supported Node 24 release includes it. Node 26.12.0 can still trust certificates signed with those keys, so use **26.12.1+** on Node 26. Startup prefers an already-installed patched Node; if none is available, it warns on stderr and continues without downloading a runtime solely for the missing certificate patch. Node 26 is recommended; Node 24 is the supported LTS line. Node 22, 23, and 25 are unsupported.
+OpenClaw requires **Node.js 24.22.3+ on 24.x or Node.js 26.12.0+**, with a lossless `node:sqlite` binding and a loaded library that passes the [WAL-reset and mapped-index checks](docs/install/node-compatibility.md#why-the-floors-exist). The separate fix for keys compromised in the October 2026 eMudhra incident shipped in Node 24.22.1 and 26.12.1. Every supported Node 24 release includes it. Node 26.12.0 can still trust certificates signed with those keys, so use **26.12.1+** on Node 26. Startup prefers an already-installed patched Node; if none is available, it warns on stderr and continues without downloading a runtime solely for the missing certificate patch. Node 26 is recommended; Node 24 is the supported LTS line. Node 22, 23, and 25 are unsupported.
 
 Verify your Node.js version:
 

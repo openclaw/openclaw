@@ -318,8 +318,8 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         stdout: JSON.stringify({
           nodeVersion:
             file === systemNode ? systemNodeVersion : file === oldNode ? "24.15.0" : "26.12.1",
-          sqliteVersion: "3.51.3",
-          sqliteProbe: { available: true, version: "3.51.3", text: true, blob: true, json: true },
+          sqliteVersion: "3.54.0",
+          sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true },
         }),
         stderr: "",
       };

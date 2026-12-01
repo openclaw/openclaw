@@ -58,6 +58,8 @@ same compiler. This keeps export discovery independent of the bundler's resolver
 cache. Unexpected resolution failures stop the build before an incomplete
 export map or executable can be published.
 
+On Linux, standalone staging refuses a Bun executable that statically links an unsupported SQLite release. The current production fork embeds 3.53.4; a Linux standalone release needs a newly qualified fork with supported SQLite. Updating a system library cannot repair that artifact.
+
 On macOS, the builder uses `scripts/build-mac-sqlite.sh` and the pin in
 `scripts/lib/sqlite-macos.json` to include `runtime/lib/libsqlite3.dylib` for the
 target architecture. It respects `OPENCLAW_MACOS_DEPLOYMENT_TARGET` (default

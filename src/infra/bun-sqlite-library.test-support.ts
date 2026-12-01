@@ -139,7 +139,7 @@ export function mockBunSqliteNativeBoundary(
   native.closeProbe.mockReset();
   native.exists = vi.fn(options.exists ?? (() => true));
   native.probe = vi.fn(
-    options.probe ?? (() => ({ version: "3.53.4", extensionLoadingSupported: true })),
+    options.probe ?? (() => ({ version: "3.54.1", extensionLoadingSupported: true })),
   );
   native.spawn.mockReset().mockImplementation((_command: string, args: string[]) => {
     try {

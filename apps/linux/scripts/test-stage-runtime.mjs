@@ -64,8 +64,8 @@ test("runtime-only fixture staging preserves Bun without building the disposable
   fs.symlinkSync(fileURLToPath(new URL("../../../scripts/lib/bun-standalone-sqlite.mjs", import.meta.url)), path.join(root, "scripts/lib/bun-standalone-sqlite.mjs"));
   const pin = { tag: "test-pin", commit: "a".repeat(40), revision: "test-revision" };
   fs.writeFileSync(path.join(root, "scripts/lib/openclaw-bun.json"), JSON.stringify(pin));
-  fs.writeFileSync(path.join(root, "scripts/lib/sqlite-macos.json"), JSON.stringify({ version: "3.53.4" }));
-  const bun = Buffer.from('#!/bin/sh\nprintf \'{"version":"3.53.4","extensionLoadingSupported":true,"compileOptions":[]}\\n\'\n');
+  fs.writeFileSync(path.join(root, "scripts/lib/sqlite-macos.json"), JSON.stringify({ version: "3.54.1" }));
+  const bun = Buffer.from('#!/bin/sh\nprintf \'{"version":"3.54.1","extensionLoadingSupported":true,"compileOptions":[]}\\n\'\n');
   fs.writeFileSync(path.join(root, "scripts/synthetic-bun"), bun);
   fs.writeFileSync(path.join(root, "scripts/stage-openclaw-bun.sh"), '#!/bin/sh\nmkdir -p "$1/bin"\ncp scripts/synthetic-bun "$1/bin/bun"\nchmod +x "$1/bin/bun"\nprintf "{}" > "$1/bun-manifest.json"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(root, "scripts/build-mac-sqlite.sh"), '#!/bin/sh\nmkdir -p "$2/lib"\nprintf "synthetic sqlite" > "$2/lib/libsqlite3.dylib"\n');

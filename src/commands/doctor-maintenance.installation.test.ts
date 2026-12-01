@@ -130,8 +130,8 @@ vi.mock("../daemon/runtime-paths.js", async (importOriginal) => ({
   resolveNodeRuntimeInfo: async () => ({
     status: "supported" as const,
     version: "26.12.1",
-    sqliteVersion: "3.53.4",
-    sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
+    sqliteVersion: "3.54.0",
+    sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true },
     nodeSharedSqlite: false,
   }),
 }));

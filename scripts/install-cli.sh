@@ -773,7 +773,7 @@ install_alpine_node() {
       installed_version="$("${APK_NODE_BIN_DIR}/node" -v 2>/dev/null || echo unknown)"
       required_version="$(required_node_version)"
       sqlite_version="$(node_binary_sqlite_version "${APK_NODE_BIN_DIR}/node")"
-      fail "Alpine Node package must provide Node >= ${required_version} with WAL-reset-safe SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x; found Node ${installed_version}, SQLite ${sqlite_version}."
+      fail "Alpine Node package must provide Node >= ${required_version} with supported SQLite (3.54.0+ or 3.44.6+ within 3.44.x); found Node ${installed_version}, SQLite ${sqlite_version}."
     fi
     link_node_runtime_paths "${APK_NODE_BIN_DIR}/node" "${APK_NODE_BIN_DIR}/npm"
   elif ! try_link_usable_node_runtime_from_path; then
@@ -966,7 +966,7 @@ install_node() {
     # FreeBSD has no official Node binary archive. Validate the package-owned
     # runtime before publishing links so a failed prerequisite leaves the CLI intact.
     if ! linked_node_is_usable "$system_node" "$system_npm"; then
-      fail "FreeBSD requires ${SUPPORTED_NODE_VERSION_LABEL}, working npm, and WAL-reset-safe SQLite. Ask the system administrator to install or update node24 and npm-node24 with pkg, then retry with node and npm on PATH."
+      fail "FreeBSD requires ${SUPPORTED_NODE_VERSION_LABEL}, working npm, and supported SQLite. Ask the system administrator to install or update node24 and npm-node24 with pkg, then retry with node and npm on PATH."
     fi
     system_node="$("$system_node" -p 'process.execPath')"
     system_npm="$("$system_node" -p 'require("node:fs").realpathSync(process.argv[1])' "$system_npm")"
@@ -1037,7 +1037,7 @@ install_node() {
     installed_version="$("$stage/bin/node" -v 2>/dev/null || echo unknown)"
     required_version="$(required_node_version)"
     sqlite_version="$(node_binary_sqlite_version "$stage/bin/node")"
-    fail "Installed Node ${NODE_VERSION} must provide Node >= ${required_version} with WAL-reset-safe SQLite; found Node ${installed_version}, SQLite ${sqlite_version}. Re-run with --node-version ${DEFAULT_NODE_VERSION} (or newer)"
+    fail "Installed Node ${NODE_VERSION} must provide Node >= ${required_version} with supported SQLite; found Node ${installed_version}, SQLite ${sqlite_version}. Re-run with --node-version ${DEFAULT_NODE_VERSION} (or newer)"
   fi
   if [[ ! -e "$dir" ]]; then
     mv "$stage" "$dir"

@@ -81,7 +81,7 @@ function runtimeDetails(
     execPath: `/usr/bin/${kind}`,
     pathEnv: "/usr/bin",
     hasNodeSqlite: true,
-    sqliteVersion: "3.53.2",
+    sqliteVersion: "3.54.1",
     ...overrides,
   };
 }
@@ -100,7 +100,7 @@ describe("runtime-guard", () => {
     try {
       const details = runtimeDetails("node", {
         version: "26.12.0",
-        sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
+        sqliteProbe: { available: true, version: "3.54.1", text: true, blob: true, json: true },
       });
       await assertSupportedRuntime(runtime, details, undefined, false);
       expect(runtime.error).not.toHaveBeenCalled();
@@ -140,8 +140,8 @@ describe("runtime-guard", () => {
     const runtime = createRuntime();
     const details = runtimeDetails("node", {
       version,
-      sqliteVersion: "3.51.3",
-      sqliteProbe: { available: true, version: "3.51.3", text: lossless, blob: true, json: true },
+      sqliteVersion: "3.54.0",
+      sqliteProbe: { available: true, version: "3.54.0", text: lossless, blob: true, json: true },
     });
     await assertSupportedRuntime(runtime, details);
     expect(runtime.exit).toHaveBeenCalledTimes(admitted ? 0 : 1);
@@ -333,8 +333,8 @@ describe("runtime-guard", () => {
     ...["24.22.3", "26.12.0", "26.12.1"].map((version) =>
       runtimeDetails("node", {
         version,
-        sqliteVersion: "3.53.3",
-        sqliteProbe: { available: true, version: "3.53.3", text: true, blob: true, json: true },
+        sqliteVersion: "3.54.1",
+        sqliteProbe: { available: true, version: "3.54.1", text: true, blob: true, json: true },
       }),
     ),
     runtimeDetails("bun"),
@@ -359,7 +359,7 @@ describe("runtime-guard", () => {
     await assertSupportedRuntime(
       runtime,
       runtimeDetails("bun", {
-        sqliteVersion: "3.53.4",
+        sqliteVersion: "3.54.1",
         sqliteSelectionError,
       }),
     );
@@ -380,7 +380,7 @@ describe("runtime-guard", () => {
     await expect(assertSupportedRuntime(runtime, details)).rejects.toThrow("exit");
     expect(runtime.error).toHaveBeenCalledWith(
       [
-        "openclaw requires Bun 1.4.4 or newer with WAL-reset-safe node:sqlite (SQLite 3.51.3+ or a patched 3.50.x/3.44.x release).",
+        "openclaw requires Bun 1.4.4 or newer with supported node:sqlite.",
         "Detected: bun 1.4.4 (exec: /usr/bin/bun).",
         "Detected SQLite: unavailable.",
         "PATH searched: /usr/bin",
@@ -395,6 +395,7 @@ describe("runtime-guard", () => {
     { version: "1.4.1", sqliteVersion: "3.53.2" },
     { version: "1.4.2", sqliteVersion: "3.53.2" },
     { version: "1.4.4", sqliteVersion: "3.51.2" },
+    { version: "1.4.4", sqliteVersion: "3.53.4" },
   ])("rejects Bun $version with SQLite $sqliteVersion", async (details) => {
     const runtime = createExitingRuntime();
     await expect(assertSupportedRuntime(runtime, runtimeDetails("bun", details))).rejects.toThrow(
@@ -402,8 +403,10 @@ describe("runtime-guard", () => {
     );
     if (details.sqliteVersion === "3.51.2") {
       expect(runtime.error).toHaveBeenCalledWith(
-        expect.stringContaining("Detected SQLite: 3.51.2."),
+        expect.stringContaining("SQLite 3.51.2 is not WAL-reset-safe"),
       );
+    } else if (details.sqliteVersion === "3.53.4") {
+      expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("mapped WAL index"));
     }
   });
 });

@@ -79,7 +79,7 @@ vi.mock("./windows-encoding.js", async (importOriginal) => ({
 
 const sqlite = (text: boolean) => ({
   available: true,
-  version: "3.51.3",
+  version: "3.54.0",
   text,
   blob: true,
   json: true,
@@ -393,7 +393,7 @@ describe("runtime recovery discovery", () => {
         childProcess.spawnSync = (command) => {
           result.probes.push(command);
           return { status: [${JSON.stringify(installedNode)}, ${JSON.stringify(workspaceNode)}].includes(command) ? 0 : 1,
-            stdout: JSON.stringify({ nodeVersion: "24.22.3", sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true } }) };
+            stdout: JSON.stringify({ nodeVersion: "24.22.3", sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true } }) };
         };
         childProcess.spawn = (command) => {
           result.selected = command;

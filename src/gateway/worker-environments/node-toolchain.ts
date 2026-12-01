@@ -7,6 +7,24 @@ const DEFAULT_NODE_SHA256 = {
   arm64: "261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8",
 };
 
+// Runs before the package is transferred. Provisioning and SSH preflight must accept the same Node.
+export const NODE_RUNTIME_CHECK_JS = String.raw`function checkRuntime() {
+  const nodeSafe = ${PROCESS_NODE_VERSION_CHECK};
+  if (!nodeSafe) return 1;
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    const version = db.prepare("SELECT sqlite_version() AS version").get()?.version;
+    const match = typeof version === "string" && /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
+    const [major, minor, patch] = match ? match.slice(1).map(Number) : [];
+    if ([major, minor, patch].every(Number.isSafeInteger) &&
+        (major > 3 || (major === 3 && (minor >= 54 || (minor === 44 && patch >= 6))))) return 0;
+    console.error("OPENCLAW_WORKER_SQLITE_UNSUPPORTED: " + (match ? match[0] : "unknown"));
+    return 1;
+  } finally { db.close(); }
+}
+try { process.exitCode = checkRuntime(); } catch { process.exitCode = 1; }`;
+
 /** Shared installer body for bootstrap and repository releases; stdout is the bin path. */
 export const NODE_TOOLCHAIN_INSTALL_SH = `set -eu
 openclaw_install_node() (
@@ -53,7 +71,7 @@ openclaw_install_node() (
 function createNodeToolchainSetup(requirePackageManagers: boolean) {
   return `${NODE_TOOLCHAIN_INSTALL_SH}
 if [ "$(uname -s)" = Linux ]; then
-  if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(${PROCESS_NODE_VERSION_CHECK} ? 0 : 1)'${requirePackageManagers ? " || ! command -v npm >/dev/null 2>&1 || ! command -v npx >/dev/null 2>&1 || ! command -v corepack >/dev/null 2>&1" : ""}; then
+  if ! command -v node >/dev/null 2>&1 || ! node -e '${NODE_RUNTIME_CHECK_JS}'${requirePackageManagers ? " || ! command -v npm >/dev/null 2>&1 || ! command -v npx >/dev/null 2>&1 || ! command -v corepack >/dev/null 2>&1" : ""}; then
     case "$(uname -m)" in
       x86_64) node_digest=${DEFAULT_NODE_SHA256.x64};;
       aarch64|arm64) node_digest=${DEFAULT_NODE_SHA256.arm64};;

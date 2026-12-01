@@ -43,9 +43,11 @@ it.each(["supported", "unsupported"] as const)(
       vi.spyOn(runtimePaths, "resolveBunRuntimeInfo").mockResolvedValue({
         status,
         version: "1.4.5",
-        sqliteVersion: status === "supported" ? "3.51.3" : "3.50.0",
+        sqliteVersion: status === "supported" ? "3.54.0" : "3.53.4",
+        capabilityError:
+          status === "unsupported" ? "SQLite 3.53.4 cannot recover a mapped WAL index." : undefined,
         nodeSharedSqlite: false,
-        sqliteProbe: { available: true, version: "3.51.3", text: true, blob: true, json: true },
+        sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true },
       });
       const result = await preflight({
         kind: "package",
@@ -64,7 +66,7 @@ it.each(["supported", "unsupported"] as const)(
         status === "supported" ? { ok: true } : { ok: false, reason: "bun-runtime-unsupported" },
       );
       if (!result.ok) {
-        expect(result.message).toContain("Bun 1.4.4+ with WAL-reset-safe node:sqlite is required.");
+        expect(result.message).toBe("SQLite 3.53.4 cannot recover a mapped WAL index.");
       }
     });
   },

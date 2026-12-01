@@ -14,17 +14,16 @@ Plugin resolution stays with Bun's native/Jiti loader and `Bun.plugin` on Bun, e
 
 Node fallback and build processes accept Node **24.22.3+ on 24.x, or 26.12.0+**. Every supported Node 24 release includes the eMudhra compromised-key fix. On Node 26, use **26.12.1+** for that fix. Node 26.12.0 warns at startup, during updates, and in Doctor and security audit instead of refusing to run. Updating Node does not change Bun's independent TLS verifier or its release qualification.
 
-OpenClaw supports only the **latest stable Bun release (currently 1.4.4)** and the **pinned OpenClaw Bun fork**. Older stock releases are rejected before CLI or Gateway work, even if their SQLite checks pass. Both supported runtimes require an available **`node:sqlite`** API and the same [WAL-safe SQLite floor as Node](/install/node-compatibility#why-the-floors-exist).
+OpenClaw supports only the **latest stable Bun release** and the **pinned OpenClaw Bun fork**, subject to their loaded SQLite library. Older stock releases are rejected before CLI or Gateway work, even if their SQLite checks pass. Both require an available **`node:sqlite`** API and the same [SQLite release-line checks as Node](/install/node-compatibility#why-the-floors-exist).
 
 Stock Bun 1.4.4 adds the eMudhra compromised-key blocklist for full handshakes, but this is partial remediation: saved TLS sessions can retain earlier authorization, and QUIC early data can bypass changed trust policy. The pinned OpenClaw fork includes the current-trust session and early-data repair in [Bun #213](https://github.com/openclaw/bun/pull/213), published as `openclaw-v1.4.4-20261026-191755ec11-webkit-b82bc917e9`. Its detailed incident/session/product proof is native macOS ARM64; other release targets have build and smoke checks, with shared Windows compatibility checks on x64 and ARM64. See [the exact shared pin and qualification limits](/ci/pipeline#test-runtime-selection). Use a supported patched Node runtime or the qualified pinned fork for current compromised-key rejection. Publication and a source pin do not update an existing installation or establish fleet delivery.
 
-| Platform | SQLite library Bun uses                       | Extension loading              | What OpenClaw does                                 |
-| -------- | --------------------------------------------- | ------------------------------ | -------------------------------------------------- |
-| Linux    | Statically linked SQLite; 3.53.4 in Bun 1.4.3 | Supported                      | No additional library setup needed.                |
-| macOS    | Apple system SQLite by default                | Unavailable in Apple's library | Selects a supported library or refuses; see below. |
-| Windows  | Same static SQLite build as Linux             | Supported                      | No additional library setup needed.                |
+| Platform          | SQLite library Bun uses  | What to do                                                                                                               |
+| ----------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| Linux and Windows | Statically linked SQLite | Use a Bun build with supported SQLite, or run OpenClaw with Node. Updating system SQLite does not change a static build. |
+| macOS             | Selected SQLite dylib    | Use the private app's bundled library or a supported extension-capable library; see below.                               |
 
-The platform defaults come from [Bun's SQLite build policy](https://github.com/oven-sh/bun/blob/bun-v1.4.3/scripts/build/deps/sqlite.ts); the [Bun 1.4.3 version definition](https://github.com/oven-sh/bun/blob/bun-v1.4.3/src/jsc/bindings/sqlite/sqlite3_local.h) pins SQLite 3.53.4.
+[Bun's build policy](https://github.com/oven-sh/bun/blob/bun-v1.4.5/scripts/build/deps/sqlite.ts) selects static SQLite on Linux and Windows. [Stock Bun 1.4.5](https://github.com/oven-sh/bun/blob/bun-v1.4.5/src/jsc/bindings/sqlite/sqlite3_local.h) includes SQLite 3.54.1. The [pinned fork](https://github.com/openclaw/bun/blob/191755ec115ece3dd642eba3cb0143cecb5e5d7a/src/jsc/bindings/sqlite/sqlite3_local.h) includes 3.53.4; its static builds fail OpenClaw runtime admission. Its macOS executable can use the separately selected dylib. Source versions verified December 1, 2026.
 
 ## macOS app private runtime
 
@@ -303,7 +302,7 @@ See [Bun](/install/bun) for the workflow and lifecycle trust commands.
 
 | Release                            | Change                                                                                                                                                                                                |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unreleased (main)                  | Raises Node fallback/build minimums to 24.22.3 on 24.x and 26.12.0 for Windows WAL-index recovery. Node security patch guidance and Bun requirements are unchanged.                                   |
+| Unreleased (main)                  | Requires Node 24.22.3+ on 24.x or 26.12.0+ and rejects SQLite 3.50–3.53 on every platform for mapped WAL-index recovery, including under Bun.                                                         |
 | Unreleased (main)                  | Adopts the signed OpenClaw fork release with current-trust checks for saved TLS sessions and QUIC early data. Stock Bun 1.4.4 retains the separately documented session/early-data gaps.              |
 | Unreleased (main)                  | Requires stock Bun 1.4.4+ at startup and package preinstall, and refreshes stock acquisition pins.                                                                                                    |
 | Unreleased (main)                  | Refuses Apple's system SQLite on macOS when discovery finds no supported library, naming unloadable candidates such as an arm64 Homebrew library under x64 Rosetta Bun.                               |

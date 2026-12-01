@@ -9,7 +9,7 @@ import {
 } from "./bun-sqlite-library.js";
 import { formatErrorMessage } from "./errors.js";
 import { compareValidSemver } from "./semver.js";
-import { isSqliteWalResetSafeVersion } from "./sqlite-runtime-version.js";
+import { sqliteRuntimeVersionFailure } from "./sqlite-runtime-version.js";
 import { installProcessWarningFilter } from "./warning-filter.js";
 
 const require = createRequire(import.meta.url);
@@ -17,20 +17,21 @@ let validatedSqliteModule: typeof import("node:sqlite") | undefined;
 let extensionLoadingSupported = false;
 let jsonbSupported = false;
 
-function assertSqliteWalResetSafeVersion(version: string, nodeVersion: string): void {
-  if (isSqliteWalResetSafeVersion(version)) {
+function assertSqliteRuntimeVersion(version: string): void {
+  const failure = sqliteRuntimeVersionFailure(version);
+  if (!failure) {
     return;
+  }
+  if (process.versions.bun) {
+    throw new Error(`Bun ${process.versions.bun}: ${failure}`);
   }
   const variables: Record<string, unknown> = process.config.variables;
   const isShared = variables.node_shared_sqlite === true || variables.node_shared_sqlite === "true";
-  const wording = isShared ? "uses shared system" : "embeds";
-  const remediation = isShared
-    ? "Upgrade the system SQLite library to one of those safe versions, or use a Node build embedding a safe version."
-    : "Upgrade to Node 24.22.3+ or 26.12.1+ before retrying.";
   throw new Error(
-    `OpenClaw requires SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x for WAL safety; ` +
-      `Node ${nodeVersion} ${wording} SQLite ${version}, which is affected by the upstream WAL-reset ` +
-      `database corruption bug. ${remediation}`,
+    `Node ${process.versions.node}: ${failure}` +
+      (isShared
+        ? " This Node build uses shared system SQLite; upgrade the system library or install an official Node build."
+        : ""),
   );
 }
 
@@ -87,7 +88,7 @@ function parseSqliteNativeRuntimeAdmission(
 function safeSqliteNativeRuntimeAdmission(value: unknown) {
   try {
     const admission = parseSqliteNativeRuntimeAdmission(value);
-    return admission && isSqliteWalResetSafeVersion(admission.version) ? admission : undefined;
+    return admission && !sqliteRuntimeVersionFailure(admission.version) ? admission : undefined;
   } catch {
     // Optional transport facts must not replace an already completed database outcome.
     return undefined;
@@ -116,7 +117,7 @@ function assertSafeSqliteRuntime(sqlite: typeof import("node:sqlite")): void {
   );
   // Worker isolates share the selected native library; another process must probe its own load.
   if (inherited) {
-    assertSqliteWalResetSafeVersion(inherited.version, process.versions.node);
+    assertSqliteRuntimeVersion(inherited.version);
     jsonbSupported = (compareValidSemver(inherited.version, "3.45.0") ?? -1) >= 0;
     extensionLoadingSupported = inherited.extensionLoadingSupported;
     validatedSqliteModule = sqlite;
@@ -136,7 +137,7 @@ function assertSafeSqliteRuntime(sqlite: typeof import("node:sqlite")): void {
     );
     const row = statement.get();
     version = typeof row?.version === "string" ? row.version : "unknown";
-    assertSqliteWalResetSafeVersion(version, process.versions.node);
+    assertSqliteRuntimeVersion(version);
     // Bind restart proof to the library actually loaded, including custom builds.
     // Missing introspection disables seals, not ordinary full validation.
     if (
@@ -175,7 +176,7 @@ export function requireNodeSqlite(): typeof import("node:sqlite") {
     return sqlite;
   } catch (err) {
     const message = formatErrorMessage(err);
-    throw new Error(`SQLite support is unavailable or unsafe in this Node runtime. ${message}`, {
+    throw new Error(`SQLite support is unavailable or unsafe in this runtime. ${message}`, {
       cause: err,
     });
   }

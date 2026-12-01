@@ -1,4 +1,4 @@
-// Covers the SQLite WAL-reset corruption safety floor.
+// Covers loaded SQLite library admission and database opens.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -69,19 +69,6 @@ async function withNodeSharedSqliteValue(value: unknown, run: () => Promise<void
   } finally {
     Object.defineProperty(process, "config", originalDescriptor);
   }
-}
-
-function expectedUnsafeSqliteError(version: string, shared: boolean): string {
-  const wording = shared ? "uses shared system" : "embeds";
-  const remediation = shared
-    ? "Upgrade the system SQLite library to one of those safe versions, or use a Node build embedding a safe version."
-    : "Upgrade to Node 24.22.3+ or 26.12.1+ before retrying.";
-  return (
-    "SQLite support is unavailable or unsafe in this Node runtime. " +
-    "OpenClaw requires SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x for WAL safety; " +
-    `Node ${process.versions.node} ${wording} SQLite ${version}, which is affected by the upstream WAL-reset ` +
-    `database corruption bug. ${remediation}`
-  );
 }
 
 describe("node SQLite locations", () => {
@@ -256,6 +243,7 @@ describe("node SQLite locations", () => {
 });
 
 describe("node SQLite safety", () => {
+  const dirs = useAutoCleanupTempDirTracker(afterEach);
   let inheritedAdmission: Parameters<typeof setEnvironmentData>[1];
   beforeEach(() => {
     const workerThreads = process.getBuiltinModule("node:worker_threads");
@@ -280,12 +268,12 @@ describe("node SQLite safety", () => {
         supportsNodeSqliteExtensionLoading,
         prepare,
         executions,
-      } = await loadNodeSqliteWithVersion("3.51.3", omitted);
+      } = await loadNodeSqliteWithVersion("3.54.0", omitted);
       expect(captureSqliteNativeRuntimeAdmission()).toBeUndefined();
       expect(prepare).not.toHaveBeenCalled();
       expect(supportsNodeSqliteExtensionLoading()).toBe(omitted === 0);
       expect(captureSqliteNativeRuntimeAdmission()).toMatchObject({
-        version: "3.51.3",
+        version: "3.54.0",
         extensionLoadingSupported: omitted === 0,
       });
       expect(supportsNodeSqliteExtensionLoading()).toBe(omitted === 0);
@@ -299,7 +287,7 @@ describe("node SQLite safety", () => {
     { sourceId: null },
     { compileOptions: null },
   ])("binds seal identity to loaded library facts (%j)", async (storage) => {
-    const native = await loadNodeSqliteWithVersion("3.53.4", 0, storage);
+    const native = await loadNodeSqliteWithVersion("3.54.1", 0, storage);
     native.requireNodeSqlite();
     const identity = native.captureSqliteNativeRuntimeAdmission()?.storageIdentity;
     if (storage.sourceId === null || storage.compileOptions === null) {
@@ -314,10 +302,8 @@ describe("node SQLite safety", () => {
   });
 
   it.each([
-    ["3.51.3", true],
-    ["3.52.0", true],
+    ["3.54.0", true],
     ["4.0.0", true],
-    ["3.50.7", true],
     ["3.44.6", false],
   ] as const)(
     "accepts patched SQLite %s and reuses its JSONB capability",
@@ -336,21 +322,30 @@ describe("node SQLite safety", () => {
     "rejects vulnerable or unknown SQLite %s",
     async (version) => {
       const { requireNodeSqlite } = await loadNodeSqliteWithVersion(version);
-      expect(() => requireNodeSqlite()).toThrow(`SQLite ${version}, which is affected`);
+      expect(() => requireNodeSqlite()).toThrow(`SQLite ${version} is not WAL-reset-safe`);
     },
   );
+
+  it("refuses a mapped WAL-index build before opening the state file", async () => {
+    const native = await loadNodeSqliteWithVersion("3.53.4");
+    const file = path.join(dirs.make("sqlite-admission-"), "state.sqlite");
+    expect(() => native.openNodeSqliteDatabase(file)).toThrow(/SQLite 3\.53\.4.*mapped WAL index/);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(native.captureSqliteNativeRuntimeAdmission()).toBeUndefined();
+  });
 
   it.each([true, "true", false, "false"])(
     "rejects vulnerable SQLite with linkage-specific remediation (%j)",
     async (nodeSharedSqlite) => {
       await withNodeSharedSqliteValue(nodeSharedSqlite, async () => {
         const { requireNodeSqlite } = await loadNodeSqliteWithVersion("3.51.2");
-        expect(() => requireNodeSqlite()).toThrow(
-          expectedUnsafeSqliteError(
-            "3.51.2",
-            nodeSharedSqlite === true || nodeSharedSqlite === "true",
-          ),
-        );
+        const load = () => requireNodeSqlite();
+        expect(load).toThrow("SQLite 3.51.2 is not WAL-reset-safe");
+        if (nodeSharedSqlite === true || nodeSharedSqlite === "true") {
+          expect(load).toThrow("upgrade the system library");
+        } else {
+          expect(load).not.toThrow(/shared system SQLite/);
+        }
       });
     },
   );
@@ -394,7 +389,7 @@ describe("node SQLite safety", () => {
                       library: {
                         source: "discovered",
                         path: "/other/sqlite.dylib",
-                        version: "3.53.4",
+                        version: "3.54.1",
                         extensionLoadingSupported: true,
                       },
                     }[changed],
@@ -411,7 +406,7 @@ describe("node SQLite safety", () => {
       native.environment.set(receiptKey, forwarded);
       if (changed === "unchanged") {
         vi.resetModules();
-        const reloaded = await loadNodeSqliteWithVersion("3.53.4", 0);
+        const reloaded = await loadNodeSqliteWithVersion("3.54.1", 0);
         expect(reloaded.supportsNodeSqliteJsonb()).toBe(false);
         expect(reloaded.supportsNodeSqliteExtensionLoading()).toBe(false);
         expect(reloaded.prepare).not.toHaveBeenCalled();
@@ -419,7 +414,7 @@ describe("node SQLite safety", () => {
       }
       native.mainThread = false;
       vi.resetModules();
-      const worker = await loadNodeSqliteWithVersion("3.53.4", 0);
+      const worker = await loadNodeSqliteWithVersion("3.54.1", 0);
       expect(worker.supportsNodeSqliteJsonb()).toBe(changed !== "unchanged");
       expect(worker.supportsNodeSqliteExtensionLoading()).toBe(changed !== "unchanged");
       if (changed === "unchanged") {
@@ -431,16 +426,19 @@ describe("node SQLite safety", () => {
     },
   );
 
-  it("applies the current WAL safety floor to inherited runtime admission", async () => {
+  it.each([
+    ["3.51.2", "not WAL-reset-safe"],
+    ["3.53.4", "mapped WAL index"],
+  ])("refuses inherited SQLite %s admission", async (version, reason) => {
     const native = mockBunSqliteNativeBoundary({ isBun: false });
-    const parent = await loadNodeSqliteWithVersion("3.53.4", 0);
+    const parent = await loadNodeSqliteWithVersion("3.54.1", 0);
     parent.requireNodeSqlite();
     parent.prepare.mockRestore();
     const receiptKey = "openclaw.sqliteNativeRuntimeAdmission";
     const receipt = native.environment.get(receiptKey);
     const unsafeAdmission = {
       ...(receipt && typeof receipt === "object" ? receipt : {}),
-      version: "3.51.2",
+      version,
     };
     native.environment.delete(receiptKey);
     parent.installSqliteNativeRuntimeAdmission(unsafeAdmission);
@@ -449,15 +447,15 @@ describe("node SQLite safety", () => {
     expect(parent.captureSqliteNativeRuntimeAdmission()).toBeUndefined();
     native.mainThread = false;
     vi.resetModules();
-    const worker = await loadNodeSqliteWithVersion("3.53.4", 0);
-    expect(() => worker.requireNodeSqlite()).toThrow("SQLite 3.51.2, which is affected");
+    const worker = await loadNodeSqliteWithVersion("3.54.1", 0);
+    expect(() => worker.requireNodeSqlite()).toThrow(reason);
     expect(worker.prepare).not.toHaveBeenCalled();
   });
 });
 
 const homebrew = "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib";
 const intelHomebrew = "/usr/local/opt/sqlite/lib/libsqlite3.dylib";
-const safeProbe = { version: "3.53.4", extensionLoadingSupported: true };
+const safeProbe = { version: "3.54.1", extensionLoadingSupported: true };
 const bundled = "/standalone/runtime/lib/libsqlite3.dylib";
 const standalone = { standaloneRootUrl: "file:///standalone/runtime/" };
 const unloadable = () => {
@@ -588,7 +586,7 @@ describe("Bun SQLite library selection", () => {
     },
     {
       probe: () => ({ ...safeProbe, version: "3.51.2" }),
-      reason: "SQLite version 3.51.2 below the WAL safety floor",
+      reason: "SQLite 3.51.2 is not WAL-reset-safe",
     },
     {
       probe: () => ({ ...safeProbe, extensionLoadingSupported: false }),
@@ -601,7 +599,7 @@ describe("Bun SQLite library selection", () => {
   });
 
   it.each([
-    { ...safeProbe, version: "3.51.2" },
+    { ...safeProbe, version: "3.53.4" },
     { ...safeProbe, extensionLoadingSupported: false },
   ])("skips unusable discovered libraries (%j)", (firstProbe) => {
     const f = fixture({

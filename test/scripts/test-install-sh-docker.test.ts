@@ -302,7 +302,7 @@ function runNonrootNodePreflight(
             DatabaseSync: class {
               prepare() {
                 return {
-                  get: () => ({ version: options.sqliteVersion ?? "3.51.3" }),
+                  get: () => ({ version: options.sqliteVersion ?? "3.54.0" }),
                 };
               }
 
@@ -1024,7 +1024,12 @@ printf 'status=%s\\n' "$status"
     {
       version: "24.22.3",
       options: { sqliteVersion: "3.51.2" },
-      error: "unsupported node 24.22.3: unsafe SQLite 3.51.2",
+      error: "SQLite 3.51.2 is not WAL-reset-safe",
+    },
+    {
+      version: "24.22.3",
+      options: { sqliteVersion: "3.53.4" },
+      error: "SQLite 3.53.4 is on a release line that cannot recover a mapped WAL index",
     },
   ])("validates non-root Node $version with $options", ({ version, options, error }) => {
     const result = runNonrootNodePreflight(version, options);
@@ -1893,7 +1898,7 @@ syncBuiltinESMExports();
       `#!/usr/bin/env bash
 set -euo pipefail
 if [ "\${1:-}" = "--version" ]; then
-  echo "1.4.4"
+  echo "1.4.5"
   exit 0
 fi
 if [ "\${1:-}" = "pm" ] && [ "\${2:-}" = "-g" ] && [ "\${3:-}" = "untrusted" ]; then
@@ -2032,7 +2037,7 @@ node -e 'const fs=require("node:fs");const p=process.argv[1];const value=JSON.pa
       expect(result.stdout).not.toContain("Gateway runtime OK");
     } else if (statusExit === 0) {
       expect(result.stdout).toContain(
-        `bun-global-install-smoke: Bun 1.4.4 install with ${bunRuntime === "supported" ? "Bun" : "Node"} CLI, local agent, and Gateway runtime OK`,
+        `bun-global-install-smoke: Bun 1.4.5 install with ${bunRuntime === "supported" ? "Bun" : "Node"} CLI, local agent, and Gateway runtime OK`,
       );
     } else {
       expectIncludes(

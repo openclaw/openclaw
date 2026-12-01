@@ -68,3 +68,16 @@ export function isSqliteWalResetSafeVersion(value) {
         (minor === 44 && patch >= 6)))
   );
 }
+
+/** @param {string | null} version */
+export function sqliteRuntimeVersionFailure(version) {
+  if (!version || !isSqliteWalResetSafeVersion(version)) {
+    return `SQLite ${version ?? "unknown"} is not WAL-reset-safe; upgrade to a runtime using SQLite 3.54.0 or newer.`;
+  }
+  // The 3.44 maintenance line predates the Windows truncate regression introduced in SQLite 3.50.
+  const [major, minor] = version.split(".", 2).map(Number);
+  if (major === 3 && minor >= 50 && minor < 54) {
+    return `SQLite ${version} is on a release line that cannot recover a mapped WAL index on Windows; upgrade to a runtime using SQLite 3.54.0 or newer.`;
+  }
+  return null;
+}

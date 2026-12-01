@@ -67,7 +67,7 @@ vi.mock("../../../node-sqlite.mjs", async (original) => ({
   ...(await original<typeof import("../../../node-sqlite.mjs")>()),
   detectCurrentSqliteCapabilities: async () => ({
     available: true,
-    version: "3.53.4",
+    version: "3.54.0",
     text: state.sqliteText,
     blob: true,
     json: true,
@@ -95,7 +95,7 @@ beforeEach(() => {
   state.manager = "npm";
   state.sqliteText = true;
   vi.mocked(resolveNodeRuntimeInfo).mockReset();
-  vi.mocked(resolveBunRuntimeInfo).mockReset().mockResolvedValue(runtimeFixture("1.4.3", "3.53.4"));
+  vi.mocked(resolveBunRuntimeInfo).mockReset().mockResolvedValue(runtimeFixture("1.4.3", "3.54.0"));
 });
 afterEach(() => vi.unstubAllGlobals());
 const rootB = path.resolve(".n1-fixture/B/node_modules/openclaw");

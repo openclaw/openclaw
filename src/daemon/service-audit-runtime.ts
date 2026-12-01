@@ -65,8 +65,8 @@ export async function auditGatewayRuntime(
       detail:
         runtime.status === "probe-failed"
           ? runtime.error.message
-          : (bun || standalone) && runtime.sqliteSelectionError
-            ? `${execPath}: ${runtime.sqliteSelectionError}`
+          : (bun || standalone) && (runtime.sqliteSelectionError || runtime.capabilityError)
+            ? `${execPath}: ${runtime.sqliteSelectionError ?? runtime.capabilityError}`
             : execPath,
       level: "recommended",
     });

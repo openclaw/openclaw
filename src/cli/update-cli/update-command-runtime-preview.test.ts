@@ -70,7 +70,7 @@ it.each([true, false])(
     stubNodeRuntime();
     fixture.managedServiceNodeRunner = process.execPath;
     vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo").mockResolvedValue(
-      runtimeFixture(version, "3.53.0"),
+      runtimeFixture(version, "3.54.0"),
     );
     vi.mocked(packageMetadata.fetchNpmPackageTargetStatus).mockResolvedValue({
       ...targetMetadata,
@@ -147,7 +147,7 @@ it.each([
       }),
     );
     vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo").mockImplementation(async (node) =>
-      runtimeFixture(compatible || node === "/current/node" ? "26.12.1" : "24.22.3", "3.53.0"),
+      runtimeFixture(compatible || node === "/current/node" ? "26.12.1" : "24.22.3", "3.54.0"),
     );
     vi.mocked(packageMetadata.fetchNpmPackageTargetStatus).mockResolvedValue({
       ...targetMetadata,

@@ -579,9 +579,9 @@ describe("runDaemonInstall integration", () => {
         path: "/fixture/system/node",
         status: "supported",
         version: "26.12.1",
-        sqliteVersion: "3.53.4",
+        sqliteVersion: "3.54.0",
         nodeSharedSqlite: false,
-        sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
+        sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true },
       });
     });
     it.each(["transient-read", "validation"] as const)(

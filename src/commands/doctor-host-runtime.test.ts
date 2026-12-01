@@ -116,7 +116,7 @@ it.each(["cli", "gateway-service"] as const)(
         kind: "node",
         version: "26.12.0",
         execPath: "/fixture/node",
-        sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
+        sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true },
       });
     } else {
       setHostService(root, true);

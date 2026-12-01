@@ -35,6 +35,7 @@ export function registerBootstrapRuntimeProbeTests({
       "unsupported-node",
       "invalid-sqlite",
       "query-failed",
+      "mapped-wal-index",
       "supported",
     ] as const) {
       const close = vi.fn();
@@ -47,7 +48,13 @@ export function registerBootstrapRuntimeProbeTests({
                 if (scenario === "query-failed") {
                   throw new Error("probe failed");
                 }
-                return { version: scenario === "invalid-sqlite" ? "invalid" : "3.51.3" };
+                const version =
+                  scenario === "invalid-sqlite"
+                    ? "invalid"
+                    : scenario === "mapped-wal-index"
+                      ? "3.53.4"
+                      : "3.54.0";
+                return { version };
               },
             };
           }

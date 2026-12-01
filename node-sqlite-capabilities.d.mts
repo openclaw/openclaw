@@ -19,3 +19,4 @@ export type SqliteCapabilityDatabaseConstructor = new (
 ) => SqliteCapabilityDatabase;
 export function probeSqlite(DatabaseSync: SqliteCapabilityDatabaseConstructor): SqliteCapabilities;
 export function isSqliteWalResetSafeVersion(value: string): boolean;
+export function sqliteRuntimeVersionFailure(version: string | null): string | null;

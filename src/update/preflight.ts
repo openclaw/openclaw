@@ -153,7 +153,9 @@ export async function preflight(params: {
       if (runtime.status !== "supported") {
         return refuse(
           reason,
-          runtime.sqliteSelectionError ?? "Bun 1.4.4+ with WAL-reset-safe node:sqlite is required.",
+          runtime.sqliteSelectionError ??
+            runtime.capabilityError ??
+            "Bun 1.4.4+ with supported node:sqlite is required.",
         );
       }
     } else {

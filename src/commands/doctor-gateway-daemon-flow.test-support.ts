@@ -59,7 +59,7 @@ export function registerRunningBunFallbackTest({
       .mockResolvedValue(undefined);
     const probeBun = vi
       .spyOn(runtimePaths, "resolveBunRuntimeInfo")
-      .mockResolvedValue(runtimeFixture("1.4.4", "3.53.4"));
+      .mockResolvedValue(runtimeFixture("1.4.4", "3.54.0"));
     setPlatform("linux");
     mockGatewayInstall(service);
     // Service-install consent is separate from Doctor's --fix --non-interactive runtime selection.

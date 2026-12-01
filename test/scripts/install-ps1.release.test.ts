@@ -480,7 +480,7 @@ function Invoke-FixtureNode {
   $global:LASTEXITCODE = 0
   if ($args[0] -eq '-v') { return "v$script:fixtureVersion" }
   $input | Out-Null
-  return '{"available":true,"version":"3.51.3","text":true,"blob":true,"json":true}'
+  return '{"available":true,"version":"3.54.0","text":true,"blob":true,"json":true}'
 }
 function Invoke-NpmCommand {
   param([string[]]$Arguments)
@@ -539,7 +539,7 @@ function Invoke-FixtureNode {
   $global:LASTEXITCODE = 0
   if ($args[0] -eq '-v') { return "v$script:fixtureVersion" }
   $input | Out-Null
-  return '{"available":true,"version":"3.51.3","text":true,"blob":true,"json":true}'
+  return '{"available":true,"version":"3.54.0","text":true,"blob":true,"json":true}'
 }
 function Invoke-NpmCommand { throw 'npm ran before git build' }
 function Install-Node { $script:upgraded = $true; $script:fixtureVersion = '26.12.1'; return $true }
@@ -562,22 +562,23 @@ foreach ($case in @(
       '$script:NodePackageEngine = ">=24.22.3 <25 || >=26.12.0"',
       `$cases = ${toPowerShellSingleQuotedLiteral(
         JSON.stringify([
-          ["v24.22.3", "3.51.3", true, true],
-          ["v24.22.3", "3.51.3", false, false],
-          ["v24.22.3+vendor.1", "3.51.3", true, true],
-          ["v26.12.0", "3.51.3", true, true],
-          ["v24.22.2+vendor.1", "3.51.3", true, false],
-          ["v26.11.0+vendor.1", "3.51.3", true, false],
-          ["v22.23.2", "3.51.3", true, false],
+          ["v24.22.3", "3.54.0", true, true],
+          ["v24.22.3", "3.54.0", false, false],
+          ["v24.22.3+vendor.1", "3.54.0", true, true],
+          ["v26.12.0", "3.54.0", true, true],
+          ["v24.22.2+vendor.1", "3.54.0", true, false],
+          ["v26.11.0+vendor.1", "3.54.0", true, false],
+          ["v22.23.2", "3.54.0", true, false],
           ...Object.entries({
             "3.44.5": false,
             "3.44.6": true,
             "3.46.1": false,
             "3.50.6": false,
-            "3.50.7": true,
+            "3.50.7": false,
             "3.51.2": false,
-            "3.51.3": true,
-            "3.53.1": true,
+            "3.51.3": false,
+            "3.53.4": false,
+            "3.54.0": true,
             unavailable: false,
           }).map(([sqlite, expected]) => ["v26.12.1", sqlite, true, expected]),
         ]),
@@ -1545,7 +1546,7 @@ try {
             installerFunctions([
               "Test-NodeVersionSupported",
               "Test-NodePackageEngine",
-              "Test-NodeSqliteSupported",
+              "Get-NodeSqliteVersionFailure",
               "Check-Node",
             ]),
             "if (-not (Check-Node)) { exit 1 }",
@@ -1695,7 +1696,7 @@ describe("install.ps1 stale Winget repair", () => {
       "Test-BooleanSuccessResult",
       "Test-NodeVersionSupported",
       "Test-NodePackageEngine",
-      "Test-NodeSqliteSupported",
+      "Get-NodeSqliteVersionFailure",
       "Check-Node",
       "Invoke-NodePackageManagerInstall",
       "Install-Node",
@@ -1745,7 +1746,7 @@ function Invoke-FixtureNode {
     }
     $global:ProbeCount++
     if ($global:State -eq 'probe-error') { $global:LASTEXITCODE = 1; return }
-    $version = if ($global:State -eq 'old-sqlite') { '3.50.6' } else { '3.51.3' }
+    $version = if ($global:State -eq 'old-sqlite') { '3.50.6' } else { '3.54.0' }
     return (@{ available = $true; version = $version; text = ($global:State -ne 'text'); blob = ($global:State -ne 'blob'); json = ($global:State -ne 'json') } | ConvertTo-Json -Compress)
 }
 function winget {

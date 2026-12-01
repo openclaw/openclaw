@@ -451,6 +451,23 @@ describe("install.sh Bun runtime", () => {
     expect(existsSync(join(f.root, "effects"))).toBe(false);
   });
 
+  it("rejects affected static SQLite before Bun installs the package", () => {
+    const f = fixture();
+    const preload = join(f.root, "sqlite-version.cjs");
+    writeFileSync(
+      preload,
+      'const sqlite = require("node:sqlite"); sqlite.DatabaseSync = class extends sqlite.DatabaseSync { constructor(...args) { super(...args); this.function("sqlite_version", () => "3.53.4"); } };',
+    );
+    const result = f.run(["--runtime", "bun", "--bun-path", f.bun, "--no-onboard"], {
+      NODE_OPTIONS: `--require=${preload}`,
+    });
+    expect(result.status, output(result)).not.toBe(0);
+    expect(output(result)).toContain(
+      "SQLite 3.53.4 is on a release line that cannot recover a mapped WAL index",
+    );
+    expect(existsSync(join(f.root, "effects"))).toBe(false);
+  });
+
   it("refuses stock Bun and invalid macOS SQLite before package installation", () => {
     const f = fixture();
     const stock = join(f.root, "stock-bun");

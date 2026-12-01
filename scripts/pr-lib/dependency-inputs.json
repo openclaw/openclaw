@@ -1,6 +1,8 @@
 {
   "files": [
     "node-version.mjs",
+    "node-sqlite.mjs",
+    "node-sqlite-capabilities.mjs",
     "runtime-process-scripts.generated.mjs",
     "runtime-process-bootstrap.generated.mjs",
     "scripts/preinstall-package-manager-warning.mjs",

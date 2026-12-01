@@ -24,12 +24,12 @@ function fixture() {
   fs.mkdirSync(runtimeRoot);
   fs.writeFileSync(
     path.join(repoRoot, "scripts/lib/sqlite-macos.json"),
-    JSON.stringify({ version: "3.53.4", url: "https://sqlite.org/source.zip", sha256: "archive" }),
+    JSON.stringify({ version: "3.54.1", url: "https://sqlite.org/source.zip", sha256: "archive" }),
   );
   return { repoRoot, runtimeRoot, bunExecutable: "/compiler/bun", arch: "arm64" as const };
 }
 
-function prepare(probe = { version: "3.53.4", extensionLoadingSupported: true }) {
+function prepare(probe = { version: "3.54.1", extensionLoadingSupported: true }) {
   run.mockImplementation((command: string, args: string[]) => {
     if (command === "/bin/bash") {
       const runtimeRoot = args[2];
@@ -65,7 +65,7 @@ describe("standalone SQLite staging", () => {
       manifest: {
         source: "bundled",
         path: "lib/libsqlite3.dylib",
-        version: "3.53.4",
+        version: "3.54.1",
         extensionLoadingSupported: true,
         compileOptions: ["ENABLE_FTS5", "THREADSAFE=1"],
         sha256: "ee60932df9287c2b5eaf6a9c2e720697d1fc6f01031e1caf61928bacae7cc004",
@@ -79,8 +79,9 @@ describe("standalone SQLite staging", () => {
   });
 
   it.each([
-    { version: "3.51.2", extensionLoadingSupported: true, error: "WAL safety floor" },
-    { version: "3.53.4", extensionLoadingSupported: false, error: "SQLITE_OMIT_LOAD_EXTENSION" },
+    { version: "3.51.2", extensionLoadingSupported: true, error: "not WAL-reset-safe" },
+    { version: "3.53.4", extensionLoadingSupported: true, error: "mapped WAL index" },
+    { version: "3.54.1", extensionLoadingSupported: false, error: "SQLITE_OMIT_LOAD_EXTENSION" },
     { version: "3.54.0", extensionLoadingSupported: true, error: "differs from pin" },
   ])("rejects an unusable or unexpected compiled library: $error", ({ error, ...probe }) => {
     prepare(probe);
@@ -94,7 +95,7 @@ describe("standalone SQLite staging", () => {
     expect(result.files).toEqual([]);
     expect(result.manifest).toEqual({
       source: "bun",
-      version: "3.53.4",
+      version: "3.54.1",
       extensionLoadingSupported: true,
       compileOptions: ["ENABLE_FTS5", "THREADSAFE=1"],
       license: "public-domain",

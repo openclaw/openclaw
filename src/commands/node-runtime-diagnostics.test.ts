@@ -42,8 +42,8 @@ function mockCliRuntime(version: string, text = true) {
     execPath: "/fixture/node",
     pathEnv: "/fixture",
     hasNodeSqlite: true,
-    sqliteVersion: "3.53.4",
-    sqliteProbe: { available: true, version: "3.53.4", text, blob: true, json: true },
+    sqliteVersion: "3.54.0",
+    sqliteProbe: { available: true, version: "3.54.0", text, blob: true, json: true },
   });
 }
 

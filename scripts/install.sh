@@ -2191,7 +2191,7 @@ install_node_with_apk() {
     active_path="$(command -v node 2>/dev/null || echo "not found")"
     active_version="$(node -v 2>/dev/null || echo "missing")"
     sqlite_version="$(node_binary_sqlite_version node)"
-    ui_error "Alpine apk repositories did not provide Node.js with WAL-reset-safe SQLite; found ${active_version} with SQLite ${sqlite_version} (${active_path})"
+    ui_error "Alpine apk repositories did not provide Node.js with supported SQLite; found ${active_version} with SQLite ${sqlite_version} (${active_path})"
     echo "Use an official node:26.12.1-alpine container or a glibc-based host until Alpine ships patched SQLite, then rerun the installer."
     exit 1
 }
@@ -3565,8 +3565,7 @@ stage_bun() {
 }
 
 ensure_bun_sqlite() {
-    [[ "$OS" == "macos" ]] || return 0
-    if [[ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]]; then
+    if [[ "$OS" == "macos" && -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]]; then
         # Discover an existing Homebrew without requiring it on the caller PATH.
         if ! command -v brew >/dev/null 2>&1; then
             if [[ -x /opt/homebrew/bin/brew ]]; then prepend_path_dir /opt/homebrew/bin
@@ -3581,17 +3580,25 @@ ensure_bun_sqlite() {
         fi
         export OPENCLAW_SQLITE_LIBRARY="$HOMEBREW_PREFIX/opt/sqlite/lib/libsqlite3.dylib"
     fi
-    if [[ ! -f "$OPENCLAW_SQLITE_LIBRARY" ]] || ! "$BUN_PATH" -e '
-        const { Database } = require("bun:sqlite");
-        Database.setCustomSQLite(process.env.OPENCLAW_SQLITE_LIBRARY);
-        const db = new Database(":memory:");
-        const [a,b,c] = db.query("select sqlite_version() as v").get().v.split(".").map(Number);
-        if (!(a>3 || (a===3 && (b>51 || (b===51 && c>=3) || (b===50 && c>=7) || (b===44 && c>=6))))) process.exit(1);
-        db.close();
-        const native = new (require("node:sqlite").DatabaseSync)(":memory:", {allowExtension:true});
-        native.enableLoadExtension(true); native.close();
-    '; then
-        ui_error "Bun needs a WAL-safe, extension-capable SQLite library. Run brew install sqlite, or set OPENCLAW_SQLITE_LIBRARY to a supported libsqlite3.dylib for this architecture."
+    if [[ "$OS" == macos && ! -f "${OPENCLAW_SQLITE_LIBRARY:-}" ]] || ! "$BUN_PATH" -e "$(installer_sqlite_version_check_js)"'
+        const macos = process.argv.at(-1) === "macos";
+        if (macos) require("bun:sqlite").Database.setCustomSQLite(process.env.OPENCLAW_SQLITE_LIBRARY);
+        const db = new (require("node:sqlite").DatabaseSync)(":memory:", { allowExtension: true });
+        try {
+            const failure = sqliteVersionFailure(db.prepare("SELECT sqlite_version() AS version").get()?.version);
+            if (failure) {
+                console.error(failure);
+                process.exitCode = 1;
+            } else if (macos) {
+                db.enableLoadExtension(true);
+            }
+        } finally { db.close(); }
+    ' -- "$OS"; then
+        if [[ "$OS" == macos ]]; then
+            ui_error "Bun needs a WAL-safe, extension-capable SQLite library. Run brew install sqlite, or set OPENCLAW_SQLITE_LIBRARY to a supported libsqlite3.dylib for this architecture."
+        else
+            ui_error "This Bun build does not provide supported SQLite. Use --runtime node instead."
+        fi
         return 1
     fi
 }
@@ -3702,7 +3709,7 @@ install_with_bun() {
     ui_kv "Bun asset" "${BUN_ASSET:-provided executable}"
     ui_kv "Bun target" "$target"
     if [[ "$DRY_RUN" == 1 ]]; then
-        ui_info "Would verify and stage Bun, ensure macOS SQLite, install the trusted package, and pin any existing Gateway service."
+        ui_info "Would verify and stage Bun, check its loaded SQLite, install the trusted package, and pin any existing Gateway service."
         ui_success "Dry run complete (no changes made)"
         return 0
     fi

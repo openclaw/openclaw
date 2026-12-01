@@ -71,9 +71,9 @@ let entrypoint: string;
 let exit: ExitError;
 const originalExit = defaultRuntime.exit.getMockImplementation()!;
 const sqliteCapabilities = {
-  sqliteVersion: "3.53.4",
+  sqliteVersion: "3.54.0",
   nodeSharedSqlite: false,
-  sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
+  sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true },
 };
 
 function parseInstall(args: string[]) {

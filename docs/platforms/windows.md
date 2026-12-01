@@ -179,7 +179,10 @@ service lifecycle.
 If an older app reports “This app does not include a signed Windows Gateway
 runtime,” update to an app release with the signed Windows runtime or connect
 to a remote Gateway. Installing system Node.js does not change the
-bundled runtime's admission policy. Remote connections continue to work.
+bundled runtime's admission policy. For app builds using the new SQLite check,
+the currently pinned Windows fork embeds SQLite 3.53.4 and is refused. Connect
+to a separately installed supported Gateway rather than replacing the app's
+binary. Remote connections continue to work.
 
 Use connection settings when you already have a Gateway. Enter its URL and token
 or password, or choose an SSH connection. The app opens that Gateway's Control UI.

@@ -19,7 +19,7 @@ import {
 } from "../../node-version.mjs";
 import { ExitError, type RuntimeEnv } from "../runtime.js";
 import { ensureSqliteLibrarySelected } from "./bun-sqlite-library.js";
-import { isSqliteWalResetSafeVersion } from "./sqlite-runtime-version.js";
+import { sqliteRuntimeVersionFailure } from "./sqlite-runtime-version.js";
 
 export { isSupportedOpenClawNodeVersion as isSupportedNodeVersion } from "../../node-version.mjs";
 
@@ -87,32 +87,35 @@ export async function detectRuntime(): Promise<RuntimeDetails> {
   return details;
 }
 
-function runtimeSatisfies(details: RuntimeDetails): boolean {
+function runtimeFailure(details: RuntimeDetails): string | null {
   if (details.sqliteSelectionError) {
-    return false;
+    return details.sqliteSelectionError;
   }
-  if (details.kind === "node") {
-    return Boolean(
-      details.sqliteProbe && !nodeRuntimeFailure(details.version, details.sqliteProbe),
-    );
+  if (details.kind === "node" && details.sqliteProbe) {
+    return nodeRuntimeFailure(details.version, details.sqliteProbe);
   }
   if (details.kind === "bun") {
-    return (
-      isSupportedBunVersion(details.version) &&
-      details.hasNodeSqlite &&
-      details.sqliteVersion !== null &&
-      isSqliteWalResetSafeVersion(details.sqliteVersion)
-    );
+    return bunRuntimeFailure(details.version, details.hasNodeSqlite, details.sqliteVersion);
   }
-  return false;
+  return `openclaw requires Node ${SUPPORTED_NODE_VERSION_RANGE.replace(" || ", ", or ")}.`;
 }
 
 export async function isCurrentRuntimeSupported(): Promise<boolean> {
-  return runtimeSatisfies(await detectRuntime());
+  return !runtimeFailure(await detectRuntime());
 }
 
 export function isSupportedBunVersion(version: string | null): boolean {
   return isNodeVersionAtLeast(parseSemver(version), MINIMUM_BUN_VERSION);
+}
+
+export function bunRuntimeFailure(
+  version: string | null,
+  hasNodeSqlite: boolean,
+  sqliteVersion: string | null,
+): string | null {
+  return isSupportedBunVersion(version) && hasNodeSqlite
+    ? sqliteRuntimeVersionFailure(sqliteVersion)
+    : "openclaw requires Bun 1.4.4 or newer with supported node:sqlite.";
 }
 
 /** Returns whether a Node version satisfies a supported engine range, or null if unsupported. */
@@ -163,7 +166,8 @@ export async function assertSupportedRuntime(
   const details = providedDetails ?? (await detectRuntime());
   const writeNotice = (message: string) =>
     providedRuntime ? providedRuntime.error(message) : process.stderr.write(`${message}\n`);
-  if (runtimeSatisfies(details)) {
+  const requirement = runtimeFailure(details);
+  if (!requirement) {
     if (details.kind === "node" && emitDiagnosticWarning) {
       emitNodeSecurityWarning(details.version, writeNotice);
     }
@@ -184,7 +188,10 @@ export async function assertSupportedRuntime(
     classifyUnsupportedNodeCommand(argv)
   ) {
     if (emitDiagnosticWarning && !diagnosticWarningPrinted) {
-      const warning = formatUnsupportedNodeDiagnosticWarning(details.version);
+      const warning = formatUnsupportedNodeDiagnosticWarning(
+        details.version,
+        details.sqliteProbe ? requirement : undefined,
+      );
       writeNotice(warning);
       diagnosticWarningPrinted = true;
     }
@@ -217,11 +224,6 @@ export async function assertSupportedRuntime(
     runtime.exit(1);
     return;
   }
-  const requirement =
-    details.kind === "bun"
-      ? "openclaw requires Bun 1.4.4 or newer with WAL-reset-safe node:sqlite (SQLite 3.51.3+ or a patched 3.50.x/3.44.x release)."
-      : (details.sqliteProbe && nodeRuntimeFailure(details.version, details.sqliteProbe)) ||
-        `openclaw requires Node ${SUPPORTED_NODE_VERSION_RANGE.replace(" || ", ", or ")}.`;
   const retryHint =
     details.kind === "bun"
       ? "Upgrade Bun or run OpenClaw with a supported Node release."

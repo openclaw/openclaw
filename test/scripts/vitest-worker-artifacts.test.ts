@@ -1730,7 +1730,7 @@ export default class {
           dependency,
           `import { fixtureMajor } from "../../${privatePackage}/src/index.js";\n` +
             'import { isSqliteWalResetSafeVersion as isSafeVersion } from "../../node-sqlite.mjs";\n' +
-            "export function isSqliteWalResetSafeVersion(value: string) { return fixtureMajor === 3 && isSafeVersion(value); }\n",
+            "export function sqliteRuntimeVersionFailure(value: string) { return fixtureMajor === 3 && isSafeVersion(value) ? null : 'unsafe SQLite fixture'; }\n",
         );
         const compilerUrl = pathToFileURL(path.join(fixture, compilerModule)).href;
         const client = `

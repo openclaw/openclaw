@@ -164,7 +164,7 @@ beforeEach(async () => {
     reason: "fixture native handles require exit",
   });
   runtime.probe.mockReset().mockReturnValue({
-    version: "3.53.4",
+    version: "3.54.1",
     extensionLoadingSupported: true,
   });
   runtime.select.mockReset().mockImplementation((selectedPath) => {
@@ -302,7 +302,7 @@ describe("Bun SQLite process selection and worker inheritance", () => {
     expect(selected).toMatchObject({
       source: "env",
       path: "/fixture/sqlite.dylib",
-      version: "3.53.4",
+      version: "3.54.1",
     });
     expect([...runtime.environment.values()]).toEqual([selected]);
     expect(runtime.probe).toHaveBeenCalledExactlyOnceWith("/fixture/sqlite.dylib");

@@ -380,7 +380,12 @@ describe("bootstrapWorker", () => {
     [
       45,
       "OPENCLAW_WORKER_NODE_UNSUPPORTED: v24.14.1\n",
-      "Node >=24.22.3 <25, or >=26.12.0 with WAL-reset-safe SQLite",
+      "Node >=24.22.3 <25, or >=26.12.0 with supported SQLite",
+    ],
+    [
+      45,
+      "OPENCLAW_WORKER_SQLITE_UNSUPPORTED: 3.53.4\nOPENCLAW_WORKER_NODE_UNSUPPORTED: v27.0.0-nightly.1\n",
+      "mapped WAL index",
     ],
   ] as const)(
     "reports provider setup guidance for Node.js failure %s",

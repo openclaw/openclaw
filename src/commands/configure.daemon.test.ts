@@ -158,7 +158,7 @@ it("rejects picked Node on a Bun-only host before replacing the service", async 
     .mockResolvedValue(undefined);
   const probeBun = vi
     .spyOn(runtimePaths, "resolveBunRuntimeInfo")
-    .mockResolvedValue(runtimeFixture("1.4.4", "3.53.4"));
+    .mockResolvedValue(runtimeFixture("1.4.4", "3.54.0"));
   reinstall();
   select.mockResolvedValueOnce("node");
   buildGatewayInstallPlan.mockImplementationOnce(realPlan);

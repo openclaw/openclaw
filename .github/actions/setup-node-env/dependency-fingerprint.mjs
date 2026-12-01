@@ -43,6 +43,8 @@ const INSTALL_INPUT_FILES = [
   ".github/actions/setup-node-env/dependency-fingerprint.mjs",
   ".github/actions/setup-node-env/install-dependencies.sh",
   "node-version.mjs",
+  "node-sqlite.mjs",
+  "node-sqlite-capabilities.mjs",
   "runtime-process-bootstrap.generated.mjs",
   "runtime-process-scripts.generated.mjs",
   "scripts/lib/pnpm-lockfile-documents.mjs",

@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, expect, it, vi } from "vitest";
+import { requireNodeTool } from "../../../test/helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveExecutablePath } from "../../infra/executable-path.js";
 import { snapshotNodeWorkerEnv } from "../../node-host/node-worker-environment.js";
@@ -154,7 +155,7 @@ it.each(["npm", "corepack"])(
   "keeps bundle bootstrap offline but repairs missing %s for repository preparation",
   (missing) => {
     const f = fixture();
-    fs.symlinkSync(process.execPath, path.join(f.bin, "node"));
+    fs.symlinkSync(requireNodeTool("node"), path.join(f.bin, "node"));
     for (const name of ["wc", "tr", "mkdir", "mktemp", "rm", "tar", "sha256sum"]) {
       const executable = resolveExecutablePath(name, {
         env: process.env,
@@ -195,15 +196,21 @@ it.each(["npm", "corepack"])(
   },
 );
 
-it("rejects a default-release archive whose digest differs from the source pin", () => {
+it("replaces Node with affected SQLite only from the pinned archive", () => {
   const f = fixture();
-  write(path.join(f.bin, "node"), "#!/bin/sh\nexit 1\n");
+  fs.symlinkSync(requireNodeTool("node"), path.join(f.bin, "node"));
+  const preload = path.join(f.root, "mapped-index.cjs");
+  write(
+    preload,
+    'const sqlite = require("node:sqlite"); sqlite.DatabaseSync = class extends sqlite.DatabaseSync { constructor(...args) { super(...args); this.function("sqlite_version", () => "3.53.4"); } };',
+  );
   const result = spawnSync("sh", ["-s"], {
-    input: DEFAULT_NODE_TOOLCHAIN_SETUP_SH,
-    env: f.env,
+    input: BUNDLE_NODE_TOOLCHAIN_SETUP_SH,
+    env: { ...f.env, NODE_OPTIONS: `--require=${preload}` },
     encoding: "utf8",
   });
   expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("OPENCLAW_WORKER_SQLITE_UNSUPPORTED: 3.53.4");
   expect(result.stderr).toContain(
     "SHA-256 verification failed; check the download proxy and retry preparation",
   );

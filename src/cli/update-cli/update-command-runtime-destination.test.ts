@@ -394,7 +394,7 @@ it.each([
     const command = continuation.command;
     const launcher = `node ${quote(path.join(fixture.root, "openclaw.mjs"))} `;
     expect(command.slice(0, launcher.length)).toBe(launcher);
-    runtime.mockResolvedValue(runtimeFixture("24.22.3", "3.53.0"));
+    runtime.mockResolvedValue(runtimeFixture("24.22.3", "3.54.0"));
     const program = new Command();
     registerUpdateCli(program);
 

@@ -1,7 +1,7 @@
-import { probeSqlite, isSqliteWalResetSafeVersion } from "./node-sqlite-capabilities.mjs";
+import { probeSqlite, sqliteRuntimeVersionFailure } from "./node-sqlite-capabilities.mjs";
 import { isSupportedOpenClawNodeVersion, SUPPORTED_NODE_VERSION_RANGE } from "./node-version.mjs";
 
-export { isSqliteWalResetSafeVersion };
+export { isSqliteWalResetSafeVersion } from "./node-sqlite-capabilities.mjs";
 
 // The launcher and bundled runtime chunks share one process-local admission result.
 const capabilityCacheKey = Symbol.for("openclaw.sqliteCapabilities");
@@ -46,8 +46,9 @@ export function nodeRuntimeFailure(version, probe) {
   if (probe.error || !probe.text || !probe.blob || !probe.json) {
     return `${label}: node:sqlite NUL round-trip capability check failed; use 24.22.3+/26.12.0+ or a build with the fix.`;
   }
-  if (!probe.version || !isSqliteWalResetSafeVersion(probe.version)) {
-    return `${label}: SQLite ${probe.version ?? "unknown"} is not WAL-reset-safe; use SQLite 3.51.3+, 3.50.7+, or 3.44.6+ on its patched release line.`;
+  const sqliteFailure = sqliteRuntimeVersionFailure(probe.version);
+  if (sqliteFailure) {
+    return `${label}: ${sqliteFailure}`;
   }
   // Keep incompatible Node release lines excluded even when a vendor binding passes.
   if (!isSupportedOpenClawNodeVersion(version)) {

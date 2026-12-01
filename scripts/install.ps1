@@ -302,31 +302,19 @@ function Test-NodeVersionSupported {
     return ($major -gt 26)
 }
 
-function Test-NodeSqliteSupported {
+function Get-NodeSqliteVersionFailure {
     param([string]$Version)
 
-    if ([string]::IsNullOrWhiteSpace($Version)) {
-        return $false
+    $label = if ([string]::IsNullOrWhiteSpace($Version)) { "unavailable" } else { $Version }
+    $resetFailure = "SQLite $label is not WAL-reset-safe; upgrade to SQLite 3.54.0 or newer"
+    if ($Version -notmatch '^(\d+)\.(\d+)\.(\d+)$') { return $resetFailure }
+    $major, $minor, $patch = [double]$Matches[1], [double]$Matches[2], [double]$Matches[3]
+    if ($major -gt 9007199254740991 -or $minor -gt 9007199254740991 -or $patch -gt 9007199254740991) { return $resetFailure }
+    if ($major -gt 3 -or ($major -eq 3 -and ($minor -ge 54 -or ($minor -eq 44 -and $patch -ge 6)))) { return $null }
+    if ($major -eq 3 -and ($minor -ge 52 -or ($minor -eq 51 -and $patch -ge 3) -or ($minor -eq 50 -and $patch -ge 7))) {
+        return "SQLite $label is on a release line that cannot recover a mapped WAL index on Windows; upgrade to SQLite 3.54.0 or newer"
     }
-    $versionMatch = [regex]::Match($Version, '^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)$')
-    if (-not $versionMatch.Success) {
-        return $false
-    }
-    $major = [int]$versionMatch.Groups["major"].Value
-    $minor = [int]$versionMatch.Groups["minor"].Value
-    $patch = [int]$versionMatch.Groups["patch"].Value
-    return (
-        $major -gt 3 -or
-        (
-            $major -eq 3 -and
-            (
-                $minor -gt 51 -or
-                ($minor -eq 51 -and $patch -ge 3) -or
-                ($minor -eq 50 -and $patch -ge 7) -or
-                ($minor -eq 44 -and $patch -ge 6)
-            )
-        )
-    )
+    return $resetFailure
 }
 
 function Test-NodePackageEngine {
@@ -435,12 +423,12 @@ process.stdout.write(JSON.stringify(result));
         if ($sqliteOutput) {
             $sqlite = $sqliteOutput | ConvertFrom-Json
         }
-        $sqliteVersion = $sqlite.version
+        $sqliteFailure = Get-NodeSqliteVersionFailure -Version $sqlite.version
         if ($nodeVersion) {
             if (
                 (Test-NodeVersionSupported -Version $nodeVersion) -and
                 (Test-NodePackageEngine -Version $nodeVersion) -and
-                (Test-NodeSqliteSupported -Version $sqliteVersion) -and
+                -not $sqliteFailure -and
                 $sqlite.text -and $sqlite.blob -and $sqlite.json -and -not $sqlite.error
             ) {
                 Write-Host "[OK] Node.js $nodeVersion found" -ForegroundColor Green
@@ -463,12 +451,7 @@ process.stdout.write(JSON.stringify(result));
                 Write-Host "[!] Node $nodeVersion`: node:sqlite NUL round-trip capability check failed; use 24.22.3+/26.12.0+ or a build with the fix" -ForegroundColor Yellow
                 return $false
             } elseif (Test-NodeVersionSupported -Version $nodeVersion) {
-                $sqliteVersionLabel = if ([string]::IsNullOrWhiteSpace($sqliteVersion)) {
-                    "unavailable"
-                } else {
-                    $sqliteVersion
-                }
-                Write-Host "[!] Node.js $nodeVersion uses SQLite $sqliteVersionLabel; SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x is required" -ForegroundColor Yellow
+                Write-Host "[!] Node.js $nodeVersion`: $sqliteFailure" -ForegroundColor Yellow
                 return $false
             } else {
                 Write-Host "[!] Node.js $nodeVersion found, but Node 24.22.3+ on 24.x or Node 26.12.0+ is required" -ForegroundColor Yellow

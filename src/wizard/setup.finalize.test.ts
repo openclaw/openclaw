@@ -683,8 +683,8 @@ describe("finalizeSetupWizard", () => {
     const probeBun = vi.spyOn(runtimePaths, "resolveBunRuntimeInfo").mockResolvedValue({
       status: "supported",
       version: "1.4.4",
-      sqliteVersion: "3.53.4",
-      sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
+      sqliteVersion: "3.54.0",
+      sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true },
       nodeSharedSqlite: false,
     });
     const resolveArguments = vi

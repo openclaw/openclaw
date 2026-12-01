@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { buildSync } from "esbuild";
 import { afterEach, expect, it, vi } from "vitest";
 import { probeSqlite } from "../../node-sqlite-capabilities.mjs";
+import { nodeRuntimeFailure } from "../../node-sqlite.mjs";
 import { collectPackageRootModules } from "../../scripts/lib/package-root-modules.mts";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
@@ -22,6 +23,30 @@ function runProbe(script: string, env?: NodeJS.ProcessEnv): unknown {
     ),
   );
 }
+
+it.each([
+  ["3.44.6", null],
+  ["3.50.6", "not WAL-reset-safe"],
+  ["3.50.7", "mapped WAL index"],
+  ["3.51.3", "mapped WAL index"],
+  ["3.53.4", "mapped WAL index"],
+  ["3.54.0", null],
+] as const)("checks the loaded SQLite %s even on a future-major Node", (version, defect) => {
+  const failure = nodeRuntimeFailure("27.0.0-head", {
+    available: true,
+    version,
+    text: true,
+    blob: true,
+    json: true,
+  });
+  if (defect) {
+    expect(failure).toContain(`SQLite ${version}`);
+    expect(failure).toContain(defect);
+    expect(failure).toContain("3.54.0 or newer");
+  } else {
+    expect(failure).toBeNull();
+  }
+});
 
 it.each([
   "none",

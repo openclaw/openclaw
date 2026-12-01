@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
-import {
-  PROCESS_NODE_VERSION_CHECK,
-  SUPPORTED_NODE_VERSION_RANGE,
-} from "../../../node-version.mjs";
+import { sqliteRuntimeVersionFailure } from "../../../node-sqlite-capabilities.mjs";
+import { SUPPORTED_NODE_VERSION_RANGE } from "../../../node-version.mjs";
 import {
   type WorkerAdmissionHandshake,
   WORKER_PROTOCOL_MAX_FEATURE_LENGTH,
@@ -27,6 +25,7 @@ import {
 } from "./bootstrap-command.js";
 import { bundleTransferTimeoutMs, DEFAULT_BOOTSTRAP_TIMEOUT_MS } from "./bootstrap-timeouts.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
+import { NODE_RUNTIME_CHECK_JS } from "./node-toolchain.js";
 import {
   prepareWorkerSsh,
   type PreparedWorkerSsh,
@@ -49,21 +48,6 @@ const NPM_MISSING_MARKER = "OPENCLAW_WORKER_NPM_MISSING";
 const BOOTSTRAP_OUTPUT_TAG = "OPENCLAW_WORKER_BOOTSTRAP_V1";
 const BUNDLE_HASH_PATTERN = /^[a-f0-9]{64}$/u;
 const NPM_INTEGRITY_PATTERN = /^sha512-[A-Za-z0-9+/]{86}==$/u;
-
-const NODE_RUNTIME_CHECK_JS = String.raw`const parse = (value) => /^(\d+)\.(\d+)\.(\d+)$/.exec(value)?.slice(1).map(Number); const atLeast = (version, floor) => version[0] > floor[0] || (version[0] === floor[0] && (version[1] > floor[1] || (version[1] === floor[1] && version[2] >= floor[2])));
-function checkRuntime() {
-  const nodeSafe = ${PROCESS_NODE_VERSION_CHECK};
-  if (!nodeSafe) return 1;
-  const { DatabaseSync } = require("node:sqlite");
-  const db = new DatabaseSync(":memory:");
-  try {
-    const sqlite = parse(String(db.prepare("SELECT sqlite_version() AS version").get()?.version ?? ""));
-    if (!sqlite) return 1;
-    const sqliteSafe = atLeast(sqlite, [3, 51, 3]) || (sqlite[0] === 3 && ((sqlite[1] === 50 && sqlite[2] >= 7) || (sqlite[1] === 44 && sqlite[2] >= 6)));
-    return sqliteSafe ? 0 : 1;
-  } finally { db.close(); }
-}
-try { process.exitCode = checkRuntime(); } catch { process.exitCode = 1; }`;
 
 const RECEIPT_MATCH_JS = String.raw`const fs = require("node:fs");
 try {
@@ -587,8 +571,14 @@ function parsePreflight(
     );
   }
   if (matchesCommandFailure(result, NODE_UNSUPPORTED_EXIT_CODE, NODE_UNSUPPORTED_MARKER)) {
+    const version = /^OPENCLAW_WORKER_SQLITE_UNSUPPORTED: (\d+\.\d+\.\d+|unknown)$/mu.exec(
+      result.stderr,
+    )?.[1];
+    const reason =
+      (version && sqliteRuntimeVersionFailure(version)) ??
+      `Worker bootstrap requires Node ${SUPPORTED_NODE_VERSION_RANGE.replace(" || ", ", or ")} with supported SQLite on the leased host.`;
     throw new Error(
-      `Worker bootstrap requires Node ${SUPPORTED_NODE_VERSION_RANGE.replace(" || ", ", or ")} with WAL-reset-safe SQLite on the leased host; install a supported Node runtime in the provider setup phase and retry`,
+      `${reason} Install a supported Node runtime in the provider setup phase and retry.`,
     );
   }
   if (!isSuccess(result)) {

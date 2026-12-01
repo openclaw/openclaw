@@ -30,7 +30,7 @@ it.skipIf(process.platform === "win32").each([true, false])(
     const probe = runtimePaths.resolveNodeRuntimeInfo;
     vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo").mockImplementation((executable, ...args) =>
       executable === serviceNode || executable === current.execPath
-        ? Promise.resolve(runtimeFixture("26.12.0", "3.53.0"))
+        ? Promise.resolve(runtimeFixture("26.12.0", "3.54.0"))
         : probe(executable, ...args),
     );
     const result = await resolvePackageRuntimePreflight({

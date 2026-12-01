@@ -89,8 +89,9 @@ The Tauri companion defaults to JIT: the pinned OpenClaw Bun fork plus its
 matching OpenClaw package. Runtime admission, SQLite safety checks, and the
 fork's disabled implicit package auto-install remain enabled. Windows Tauri
 releases use the signed Windows fork from the shared pin for local setup; an
-unsigned dry-run is not shippable. See
-[Bun compatibility](/install/bun-compatibility).
+unsigned dry-run is not shippable. The current Linux and Windows fork artifacts
+embed SQLite 3.53.4, so they cannot host a Gateway with the new admission rule.
+Use a supported Node-based Gateway instead. See [Bun compatibility](/install/bun-compatibility).
 
 To build an experimental AOT companion, set `OPENCLAW_DESKTOP_RUNTIME=aot` and
 `OPENCLAW_DESKTOP_AOT_ARTIFACT` to a prebuilt

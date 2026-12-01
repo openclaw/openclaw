@@ -117,7 +117,7 @@ it.each([undefined, "Cannot use SQLite library /opt/broken/libsqlite3.dylib: mis
 it.each([false, true])("reports Node capability status (supported=%s)", async (supported) => {
   const message = "SQLite truncates TEXT at NUL.";
   resolveNodeRuntimeInfoMock.mockResolvedValue({
-    ...runtimeInfo("26.12.1", "3.53.4", supported),
+    ...runtimeInfo("26.12.1", "3.54.0", supported),
     status: supported ? "supported" : "unsupported",
     ...(!supported ? { capabilityError: message } : {}),
   });

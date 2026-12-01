@@ -778,7 +778,7 @@ NODE
       expect(result.stdout).toContain("finish-linux-node");
     } else {
       expect(result.stdout).toContain(
-        "error:Alpine apk repositories did not provide Node.js with WAL-reset-safe SQLite",
+        "error:Alpine apk repositories did not provide Node.js with supported SQLite",
       );
       expect(result.stdout).toContain(
         "Use an official node:26.12.1-alpine container or a glibc-based host",
@@ -2296,6 +2296,8 @@ EOF
       { version: "26.12.0", defect: "none", expected: 0 },
       { version: "24.22.2+vendor.1", defect: "none", expected: 1 },
       { version: "26.11.0+vendor.1", defect: "none", expected: 1 },
+      { version: "27.0.0-nightly.1", defect: "mapped", expected: 1 },
+      { version: "27.0.0-nightly.1", defect: "reset", expected: 1 },
       { version: "24.22.3", defect: "blob", expected: 1 },
       { version: "24.22.3", defect: "json", expected: 1 },
     ].flatMap(({ version, defect, expected }) =>
@@ -2312,6 +2314,8 @@ EOF
       const tmp = tempDirs.make("openclaw-installer-sqlite-");
       const nodePath = join(tmp, "node");
       const npmPath = join(tmp, "npm");
+      const sqliteVersion =
+        defect === "mapped" ? "3.53.4" : defect === "reset" ? "3.51.2" : "3.54.0";
       const fakeSqlite = `
       const originalRequire = require;
       class FakeDatabaseSync {
@@ -2321,7 +2325,7 @@ EOF
           return {
             run: (text, blob, json) => { this.row = { text_value: text, blob_value: blob, json_value: json }; },
             get: () => {
-              if (sql.includes("sqlite_version()")) return { version: "3.51.3" };
+              if (sql.includes("sqlite_version()")) return { version: ${JSON.stringify(sqliteVersion)} };
               const row = { ...this.row };
               if (process.env.SQLITE_DEFECT === "text") row.text_value = row.text_value.split("\\0")[0];
               if (process.env.SQLITE_DEFECT === "blob") row.blob_value = Buffer.from("a");
@@ -2365,6 +2369,11 @@ EOF
       if (defect === "text") {
         expect(result.stderr).toContain("node:sqlite truncates TEXT at embedded NUL");
       }
+      if (defect === "mapped" || defect === "reset") {
+        expect(result.stderr).toContain(
+          defect === "mapped" ? "mapped WAL index" : "not WAL-reset-safe",
+        );
+      }
       const powershellProbe = readFileSync("scripts/install.ps1", "utf8").match(
         /\$sqliteProbe = @'\n([\s\S]*?)\n'@/u,
       )?.[1];
@@ -2377,7 +2386,7 @@ EOF
       const probeResult: unknown = JSON.parse(probe.stdout);
       expect(probeResult).toMatchObject({
         available: true,
-        version: "3.51.3",
+        version: sqliteVersion,
         text: defect !== "text",
         blob: defect !== "blob",
         json: defect !== "json",

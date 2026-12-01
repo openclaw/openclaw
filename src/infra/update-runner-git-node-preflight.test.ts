@@ -16,9 +16,9 @@ const oldNodePath = path.resolve("fixture", "old-node", "node");
 const supported = {
   status: "supported" as const,
   version: "26.12.1",
-  sqliteVersion: "3.53.0",
+  sqliteVersion: "3.54.0",
   nodeSharedSqlite: false,
-  sqliteProbe: { available: true, version: "3.53.0", text: true, blob: true, json: true },
+  sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true },
 };
 let root: string;
 const writeEngine = (node: string) =>

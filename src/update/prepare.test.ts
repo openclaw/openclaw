@@ -758,9 +758,9 @@ if (process.argv[2] !== 'install') {
         vi.spyOn(runtimePaths, "resolveBunRuntimeInfo").mockResolvedValue({
           status: "supported",
           version: "1.4.5",
-          sqliteVersion: "3.51.3",
+          sqliteVersion: "3.54.0",
           nodeSharedSqlite: false,
-          sqliteProbe: { available: true, version: "3.51.3", text: true, blob: true, json: true },
+          sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true },
         });
       }
       vi.spyOn(targets, "resolveTarget").mockResolvedValue({

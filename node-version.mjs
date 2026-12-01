@@ -36,8 +36,10 @@ export function formatUnsupportedNodeVersionMessage(version) {
   ].join("\n");
 }
 
-export function formatUnsupportedNodeDiagnosticWarning(version) {
-  return `Running on an unsupported Node (${version}); diagnostics may show truncated text`;
+export function formatUnsupportedNodeDiagnosticWarning(version, failure) {
+  return failure
+    ? `Running diagnostics on an unsupported runtime. ${failure}`
+    : `Running on an unsupported Node (${version}); diagnostics may show truncated text`;
 }
 
 export function formatNodeSecurityWarning(value) {

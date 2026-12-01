@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { isSqliteWalResetSafeVersion } from "../../node-sqlite-capabilities.mjs";
+import { sqliteRuntimeVersionFailure } from "../../node-sqlite-capabilities.mjs";
 
 const LIBRARY_PATH = "lib/libsqlite3.dylib";
 
@@ -39,8 +39,9 @@ function probeSqlite(bunExecutable, library) {
     `,
   ]);
   const probe = JSON.parse(output);
-  if (!isSqliteWalResetSafeVersion(probe.version)) {
-    throw new Error(`Standalone SQLite ${probe.version} is below the WAL safety floor.`);
+  const failure = sqliteRuntimeVersionFailure(probe.version);
+  if (failure) {
+    throw new Error(failure);
   }
   if (!probe.extensionLoadingSupported) {
     throw new Error("Standalone SQLite was built with SQLITE_OMIT_LOAD_EXTENSION.");

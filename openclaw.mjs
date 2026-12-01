@@ -689,7 +689,9 @@ async function runLauncher() {
         emitNodeSecurityWarning(process.versions.node);
       }
       if (currentNodeRuntimeFailure) {
-        process.stderr.write(`${formatUnsupportedNodeDiagnosticWarning(process.versions.node)}\n`);
+        process.stderr.write(
+          `${formatUnsupportedNodeDiagnosticWarning(process.versions.node, currentNodeRuntimeFailure)}\n`,
+        );
       }
       return;
     }
@@ -725,7 +727,9 @@ async function runLauncher() {
         emitNodeSecurityWarning(process.versions.node);
       }
       if (currentNodeRuntimeFailure) {
-        process.stderr.write(`${formatUnsupportedNodeDiagnosticWarning(process.versions.node)}\n`);
+        process.stderr.write(
+          `${formatUnsupportedNodeDiagnosticWarning(process.versions.node, currentNodeRuntimeFailure)}\n`,
+        );
       }
     } else if (!isHelpFastPathDisabled() && tryOutputPrecomputedCommandHelp()) {
       if (!process.versions.bun && !currentNodeRuntimeFailure) {

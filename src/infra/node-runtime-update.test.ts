@@ -58,7 +58,7 @@ const probeResult = (version: string): SpawnSyncReturns<string> => ({
   stdout: JSON.stringify({
     nodeVersion: version,
     bunVersion: null,
-    sqliteProbe: { ...capabilities, version: "3.53.4" },
+    sqliteProbe: { ...capabilities, version: "3.54.0" },
   }),
 });
 

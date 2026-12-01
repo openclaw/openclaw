@@ -3,7 +3,7 @@ import type { UpdateStepResult } from "../../infra/update-step-result.js";
 
 export function runtimeFixture(
   version: string,
-  sqliteVersion = "3.51.3",
+  sqliteVersion = "3.54.0",
   status: "supported" | "unsupported" = "supported",
 ) {
   return {

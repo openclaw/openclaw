@@ -40,8 +40,13 @@ function expectRejectedProbe(options: Parameters<typeof probe>[0]) {
   expect(probe({ ...options, run })).toBeNull();
   expect(run).not.toHaveBeenCalled();
 }
-function runtimeReply(execPath: string, version: string, bunVersion: string | null = null) {
-  return { status: 0, stdout: JSON.stringify({ version, bunVersion, execPath }) };
+function runtimeReply(
+  execPath: string,
+  version: string,
+  bunVersion: string | null = null,
+  sqliteVersion: string | null = null,
+) {
+  return { status: 0, stdout: JSON.stringify({ version, bunVersion, execPath, sqliteVersion }) };
 }
 function expectPathRuntime(options: Parameters<typeof probe>[0], execPath: string) {
   const version = (command: string) => (command === "/opt/node/bin/node" ? "24.22.3" : "24.14.1");
@@ -49,6 +54,7 @@ function expectPathRuntime(options: Parameters<typeof probe>[0], execPath: strin
     execPath,
     version: version(execPath),
     bunVersion: null,
+    sqliteVersion: null,
   });
 }
 
@@ -80,6 +86,8 @@ describe("install runtime enforcement", () => {
     for (const file of [
       "scripts/preinstall-package-manager-warning.mjs",
       "scripts/lib/package-lifecycle-marker.mjs",
+      "node-sqlite.mjs",
+      "node-sqlite-capabilities.mjs",
       "node-version.mjs",
       "runtime-process-scripts.generated.mjs",
     ]) {
@@ -115,6 +123,12 @@ describe("install runtime enforcement", () => {
     { name: "relative launcher", launcher: "bin/bun" },
     { name: "old persistent Node", persistent: "old-node", error: "detected Node 24.14.1" },
     {
+      name: "persistent Node with an affected SQLite release",
+      persistent: "supported-node",
+      sqliteVersion: "3.53.4",
+      error: "Node 24.22.3: SQLite 3.53.4",
+    },
+    {
       name: "supported persistent Node",
       bun: "1.4.2",
       persistent: "supported-node",
@@ -126,6 +140,7 @@ describe("install runtime enforcement", () => {
     ({
       launcher = "/opt/bun/bin/bun",
       bun = "1.4.4",
+      sqliteVersion = null,
       persistent,
       shimMatchesBun = true,
       accepted = false,
@@ -147,6 +162,7 @@ describe("install runtime enforcement", () => {
             _command,
             isNode ? (persistent === "old-node" ? "24.14.1" : "24.22.3") : "24.3.0",
             isNode ? null : bun,
+            isNode ? sqliteVersion : null,
           );
         },
       );
@@ -266,6 +282,7 @@ describe("install runtime enforcement", () => {
         version: expect.stringMatching(/^\d+\.\d+\.\d+/u),
         bunVersion: null,
         execPath: testNodeExecPath,
+        sqliteVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/u),
       });
       expect(existsSync(probeFile)).toBe(false);
     },

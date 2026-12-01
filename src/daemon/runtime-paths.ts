@@ -12,13 +12,8 @@ import { nodeRuntimeFailure, type SqliteCapabilities } from "../../node-sqlite.m
 import { SUPPORTED_NODE_VERSIONS } from "../../node-version.mjs";
 import type { GatewayDaemonRuntime } from "../commands/daemon-runtime.js";
 import { isMissingPathError } from "../infra/errno.js";
-import {
-  isSupportedBunVersion,
-  isSupportedNodeVersion,
-  parseSemver,
-} from "../infra/runtime-guard.js";
+import { bunRuntimeFailure, isSupportedBunVersion, parseSemver } from "../infra/runtime-guard.js";
 import { prepareRuntimeProcessScriptInvocation } from "../infra/runtime-process-url.js";
-import { isSqliteWalResetSafeVersion } from "../infra/sqlite-runtime-version.js";
 import { resolveStableNodePath } from "../infra/stable-node-path.js";
 import { getWindowsProgramFilesRoots } from "../infra/windows-install-roots.js";
 import { runExec } from "../process/exec.js";
@@ -227,16 +222,9 @@ async function resolveRuntimeInfo(
         ? typeof parsed.bunVersion === "string"
           ? "The executable is Bun, not Node."
           : nodeRuntimeFailure(version, sqliteProbe)
-        : null;
-    const supportedVersion = runtime === "node" ? !capabilityError : isSupportedBunVersion(version);
+        : bunRuntimeFailure(version, sqliteProbe.available, sqliteVersion);
     return {
-      status:
-        supportedVersion &&
-        !sqliteSelectionError &&
-        sqliteVersion !== null &&
-        isSqliteWalResetSafeVersion(sqliteVersion)
-          ? "supported"
-          : "unsupported",
+      status: sqliteSelectionError || capabilityError ? "unsupported" : "supported",
       version,
       sqliteVersion,
       sqliteProbe,
@@ -388,24 +376,16 @@ export function renderSystemNodeWarning(
   if (systemNode.status === "probe-failed") {
     return `${systemNode.error.message}${selectedLabel}`;
   }
-  const versionLabel = systemNode.version;
-  if (
-    systemNode.capabilityError &&
-    (!systemNode.sqliteProbe.text || systemNode.sqliteProbe.error)
-  ) {
-    return `System Node ${versionLabel} at ${systemNode.path} failed its SQLite capability check: ${systemNode.capabilityError}${selectedLabel}`;
+  const label = `System Node ${systemNode.version} at ${systemNode.path}`;
+  if (systemNode.capabilityError) {
+    const probe = systemNode.sqliteProbe;
+    const hint =
+      systemNode.nodeSharedSqlite && probe.text && probe.blob && probe.json && !probe.error
+        ? " Upgrade the system SQLite library or install a Node build with a supported embedded library."
+        : "";
+    return `${label} failed its runtime check: ${systemNode.capabilityError}${hint}${selectedLabel}`;
   }
-  if (isSupportedNodeVersion(systemNode.version)) {
-    const sqliteLabel = systemNode.sqliteVersion ?? "unknown";
-    if (systemNode.nodeSharedSqlite) {
-      return (
-        `System Node ${versionLabel} at ${systemNode.path} uses shared system SQLite ${sqliteLabel}, which is not WAL-reset-safe.${selectedLabel} ` +
-        "Upgrade the system SQLite library to 3.51.3+ (or patched 3.50.7+/3.44.6+), or install a Node build that embeds a safe version."
-      );
-    }
-    return `System Node ${versionLabel} at ${systemNode.path} uses SQLite ${sqliteLabel}, which is not WAL-reset-safe.${selectedLabel} Install Node ${SUPPORTED_NODE_VERSIONS} from nodejs.org or Homebrew.`;
-  }
-  return `System Node ${versionLabel} at ${systemNode.path} is outside the supported range.${selectedLabel} Install Node ${SUPPORTED_NODE_VERSIONS} from nodejs.org or Homebrew.`;
+  return `${label} is outside the supported range.${selectedLabel} Install Node ${SUPPORTED_NODE_VERSIONS} from nodejs.org or Homebrew.`;
 }
 type RuntimePathOptions = {
   env?: Record<string, string | undefined>;
@@ -473,7 +453,9 @@ export async function resolvePreferredBunPath(
     if (runtime.status === "probe-failed") {
       probeFailure ??= runtime.error;
     } else {
-      selectionError ??= runtime.sqliteSelectionError;
+      selectionError ??=
+        runtime.sqliteSelectionError ??
+        (isSupportedBunVersion(runtime.version) ? runtime.capabilityError : undefined);
     }
     if (runtime.status === "supported") {
       return candidate;
@@ -552,8 +534,8 @@ export async function resolvePinnedDaemonRuntimePath(
       info.sqliteSelectionError ??
       info.capabilityError ??
       (runtime === "node"
-        ? `Node ${SUPPORTED_NODE_VERSIONS} with WAL-reset-safe SQLite is required.`
-        : "Bun 1.4.4+ with WAL-reset-safe node:sqlite is required.");
+        ? `Node ${SUPPORTED_NODE_VERSIONS} with supported SQLite is required.`
+        : "Bun 1.4.4+ with supported node:sqlite is required.");
     throw new Error(`Pinned runtime ${runtimePath} is unsupported: ${detail}`);
   }
   return runtimePath;

@@ -51,10 +51,14 @@ node -e '
         (sqliteMinor === 51 && sqlitePatch >= 3) ||
         (sqliteMinor === 50 && sqlitePatch >= 7) ||
         (sqliteMinor === 44 && sqlitePatch >= 6)));
-  if (!sqliteSafe) {
+  if (![sqliteMajor, sqliteMinor, sqlitePatch].every(Number.isSafeInteger) || !sqliteSafe) {
     process.stderr.write(
-      `unsupported node ${process.versions.node}: unsafe SQLite ${String(sqliteVersion)}\n`,
+      `unsupported node ${process.versions.node}: SQLite ${String(sqliteVersion)} is not WAL-reset-safe\n`,
     );
+    process.exit(1);
+  }
+  if (sqliteMajor === 3 && sqliteMinor >= 50 && sqliteMinor < 54) {
+    process.stderr.write(`unsupported node ${process.versions.node}: SQLite ${sqliteVersion} is on a release line that cannot recover a mapped WAL index on Windows\n`);
     process.exit(1);
   }
 '

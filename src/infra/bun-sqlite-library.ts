@@ -9,7 +9,7 @@ import { probeBunSqliteLibrary } from "./bun-sqlite-library-probe.js";
 import { PROCESS_MACHINE_IDENTITY_KEY } from "./current-machine-identity.js";
 import { parseDiagnosticEnvFlags } from "./diagnostic-flags-env.js";
 import { SQLITE_DATABASE_ADMISSIONS_KEY } from "./sqlite-database-admission-key.js";
-import { isSqliteWalResetSafeVersion } from "./sqlite-runtime-version.js";
+import { sqliteRuntimeVersionFailure } from "./sqlite-runtime-version.js";
 
 export type SqliteLibrarySelection =
   | { source: "runtime"; ignoredOverride?: string }
@@ -177,8 +177,9 @@ function createSelector() {
           present = existsSync(path);
           throw present ? error : new Error("missing file", { cause: error });
         }
-        if (!isSqliteWalResetSafeVersion(probe.version)) {
-          throw new Error(`SQLite version ${probe.version} below the WAL safety floor`);
+        const versionFailure = sqliteRuntimeVersionFailure(probe.version);
+        if (versionFailure) {
+          throw new Error(versionFailure);
         }
         if (!probe.extensionLoadingSupported) {
           throw new Error("built with SQLITE_OMIT_LOAD_EXTENSION");

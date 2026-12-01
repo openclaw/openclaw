@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { nodeRuntimeFailure } from "../../node-sqlite.mjs";
 
 // Platform fixtures do not create host files; the generated bootstrap has separate process proof.
 vi.mock("../../runtime-process-scripts.generated.mjs", async (importOriginal) => ({
@@ -51,7 +52,7 @@ function mockNodePathPresent(...nodePaths: string[]) {
 
 function nodeRuntime(
   nodeVersion: string,
-  sqliteVersion: string | null = "3.51.3",
+  sqliteVersion: string | null = "3.54.0",
   nodeSharedSqlite = false,
   text = !["22.", "24.14.", "24.15.", "25.", "26.0."].some((prefix) =>
     nodeVersion.startsWith(prefix),
@@ -66,7 +67,7 @@ function nodeRuntime(
 function bunRuntime(
   bunVersion: string | null,
   hasNodeSqlite = true,
-  sqliteVersion: string | null = hasNodeSqlite ? "3.51.3" : null,
+  sqliteVersion: string | null = hasNodeSqlite ? "3.54.0" : null,
   sqliteSelectionError: string | null = null,
   sqliteLibraryPath: string | null = null,
 ) {
@@ -134,7 +135,7 @@ describe("resolvePreferredNodePath", () => {
     async (version, lossless, expected) => {
       mockNodePathPresent("/usr/bin/node");
       vi.spyOn(processExec, "runExec").mockResolvedValue(
-        nodeRuntime(version, "3.51.3", false, lossless),
+        nodeRuntime(version, "3.54.0", false, lossless),
       );
       const result = await resolveSystemNodeInfo({ env: {}, platform: "linux" });
       expect(result).toMatchObject({
@@ -188,9 +189,9 @@ describe("resolvePreferredNodePath", () => {
 
   const upperNvm = "/home/test/.NVM/versions/node/v24/bin/node";
   it.each([
-    ["darwin", darwinNode, fnmNode, true, "3.51.3", fnmNode, 1],
+    ["darwin", darwinNode, fnmNode, true, "3.54.0", fnmNode, 1],
     ["linux", linuxSystemNode, nvmNode, false, "3.51.2", nvmNode, 2],
-    ["linux", linuxSystemNode, upperNvm, false, "3.51.3", linuxSystemNode, 2],
+    ["linux", linuxSystemNode, upperNvm, false, "3.54.0", linuxSystemNode, 2],
   ] as const)(
     "selects Node on %s from %s for %s (prefer current=%s, SQLite=%s)",
     async (platform, system, current, prefer, systemSqlite, selected, probes) => {
@@ -298,7 +299,7 @@ describe("resolvePreferredBunPath", () => {
     // Apple's SQLite would report 3.54.0 here; the selected Homebrew library is what the Gateway opens.
     const execFile = vi
       .spyOn(processExec, "runExec")
-      .mockResolvedValue(bunRuntime("1.4.4", true, "3.53.4", null, sqliteLibraryPath));
+      .mockResolvedValue(bunRuntime("1.4.4", true, "3.54.1", null, sqliteLibraryPath));
     const env = {
       PATH: "/opt/homebrew/bin",
       HOMEBREW_PREFIX: "/opt/homebrew",
@@ -310,8 +311,8 @@ describe("resolvePreferredBunPath", () => {
     await expect(resolveBunRuntimeInfo(bunPath, env)).resolves.toEqual({
       status: "supported",
       version: "1.4.4",
-      sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
-      sqliteVersion: "3.53.4",
+      sqliteProbe: { available: true, version: "3.54.1", text: true, blob: true, json: true },
+      sqliteVersion: "3.54.1",
       sqliteLibraryPath,
       nodeSharedSqlite: false,
     });
@@ -381,8 +382,8 @@ describe("resolveSystemNodeInfo", () => {
 
     expect(result).toEqual({
       path: homebrewOptNode,
-      sqliteProbe: { available: true, version: "3.51.3", text: true, blob: true, json: true },
-      sqliteVersion: "3.51.3",
+      sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true },
+      sqliteVersion: "3.54.0",
       version: "24.22.3",
       nodeSharedSqlite: false,
       status: "supported",
@@ -396,30 +397,32 @@ describe("resolveSystemNodeInfo", () => {
   });
 
   it.each([
-    ["22.23.3", "3.51.3", false, false, false, "node:sqlite truncates TEXT at embedded NUL"],
+    ["22.23.3", "3.54.0", false, false, false, "node:sqlite truncates TEXT at embedded NUL"],
     ["18.19.0", null, true, false, false, undefined],
-    ["24.22.3", "3.51.3", true, false, true, undefined],
-    ["24.22.3", "3.51.2", true, false, false, undefined],
+    ["24.22.3", "3.54.0", true, false, true, undefined],
+    ["24.22.3", "3.53.4", true, false, false, undefined],
     ["24.22.3", "3.51.2", true, true, false, undefined],
   ] as const)(
     "warns for Node %s SQLite %s (TEXT=%s, shared=%s, supported=%s)",
     (version, sqlite, text, shared, supported, error) => {
       const selected = "/Users/me/.fnm/node-22/bin/node";
+      const sqliteProbe = {
+        available: sqlite !== null,
+        version: sqlite,
+        text,
+        blob: true,
+        json: true,
+      };
       const warning = renderSystemNodeWarning(
         {
           path: error || shared ? "/usr/bin/node" : darwinNode,
           version,
           sqliteVersion: sqlite,
           nodeSharedSqlite: shared,
-          sqliteProbe: {
-            available: sqlite !== null,
-            version: sqlite,
-            text,
-            blob: true,
-            json: true,
-          },
+          sqliteProbe,
           status: supported ? "supported" : "unsupported",
-          capabilityError: error,
+          capabilityError:
+            error ?? (sqlite ? (nodeRuntimeFailure(version, sqliteProbe) ?? undefined) : undefined),
         },
         selected,
       );
@@ -433,15 +436,13 @@ describe("resolveSystemNodeInfo", () => {
           `System Node 18.19.0 at ${darwinNode} is outside the supported range. Using ${selected} for the daemon. Install Node >=24.22.3 <25, or >=26.12.0 (Node 26 recommended) from nodejs.org or Homebrew.`,
         );
       } else {
-        expect(warning).toContain(
-          shared ? "uses shared system SQLite 3.51.2" : "uses SQLite 3.51.2",
-        );
-        expect(warning).toContain("not WAL-reset-safe");
+        expect(warning).toContain(`SQLite ${sqlite}`);
+        expect(warning).toContain(sqlite === "3.53.4" ? "mapped WAL index" : "not WAL-reset-safe");
         if (shared) {
           expect(warning).toContain("Upgrade the system SQLite library");
           expect(warning).not.toContain("Install Node >=24.22.3");
         } else {
-          expect(warning).toContain("Install Node >=24.22.3");
+          expect(warning).not.toContain("Upgrade the system SQLite library");
         }
       }
     },

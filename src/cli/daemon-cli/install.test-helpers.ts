@@ -20,7 +20,7 @@ export async function createInstallPlanFixture(params?: {
   };
 }
 
-export function nodeProbeOutput(nodeVersion: string, sqliteVersion = "3.53.4") {
+export function nodeProbeOutput(nodeVersion: string, sqliteVersion = "3.54.0") {
   return {
     stdout: JSON.stringify({
       nodeVersion,

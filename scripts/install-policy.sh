@@ -74,24 +74,28 @@ warn_node_security_patch() {
     return 0
 }
 
+# The standalone Node and Bun installers probe different bindings before a package exists.
+installer_sqlite_version_check_js() {
+    printf '%s\n' '
+        function sqliteVersionFailure(value) {
+            const match = typeof value === "string" && /^(\d+)\.(\d+)\.(\d+)$/.exec(value.trim());
+            const [major, minor, patch] = match ? match.slice(1).map(Number) : [];
+            const resetSafe = major > 3 || (major === 3 && (minor > 51 ||
+                (minor === 51 && patch >= 3) || (minor === 50 && patch >= 7) || (minor === 44 && patch >= 6)));
+            if (![major, minor, patch].every(Number.isSafeInteger) || !resetSafe) return "SQLite " + value + " is not WAL-reset-safe";
+            if (major === 3 && minor >= 50 && minor < 54) return "SQLite " + value + " is on a release line that cannot recover a mapped WAL index on Windows; upgrade to SQLite 3.54.0 or newer";
+            return null;
+        }'
+}
+
 node_binary_has_safe_sqlite() {
     local node_bin="$1"
-    "$node_bin" -e '
+    "$node_bin" -e "$(installer_sqlite_version_check_js)"'
         const { DatabaseSync } = require("node:sqlite");
         const db = new DatabaseSync(":memory:");
         try {
             const value = db.prepare("SELECT sqlite_version() AS version").get()?.version;
-            const match = typeof value === "string" ? /^(\d+)\.(\d+)\.(\d+)$/.exec(value) : null;
-            const major = Number(match?.[1]);
-            const minor = Number(match?.[2]);
-            const patch = Number(match?.[3]);
-            const safe =
-                major > 3 ||
-                (major === 3 &&
-                    (minor > 51 ||
-                        (minor === 51 && patch >= 3) ||
-                        (minor === 50 && patch >= 7) ||
-                        (minor === 44 && patch >= 6)));
+            const failure = sqliteVersionFailure(value);
             const text = "a\u0000b\u0000";
             const bytes = Buffer.from(text, "utf8");
             const json = JSON.stringify({ value: text });
@@ -105,10 +109,10 @@ node_binary_has_safe_sqlite() {
                 console.error("Node " + process.versions.node + ": node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954); use 24.22.3+/26.12.0+ or a build with the fix");
             } else if (!blobSafe || !jsonSafe) {
                 console.error("Node " + process.versions.node + ": node:sqlite NUL round-trip capability check failed; use 24.22.3+/26.12.0+ or a build with the fix");
-            } else if (!safe) {
-                console.error("Node " + process.versions.node + ": SQLite " + value + " is not WAL-reset-safe");
+            } else if (failure) {
+                console.error("Node " + process.versions.node + ": " + failure);
             }
-            if (!safe || !textSafe || !blobSafe || !jsonSafe) process.exitCode = 1;
+            if (failure || !textSafe || !blobSafe || !jsonSafe) process.exitCode = 1;
         } finally {
             db.close();
         }

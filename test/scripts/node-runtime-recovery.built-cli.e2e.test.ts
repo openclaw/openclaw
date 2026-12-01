@@ -79,7 +79,7 @@ it.each([
        result.probes.push(command);
        return {
          status: command === ${JSON.stringify(node)} && path.basename(args[0] ?? "") === "daemon-runtime-probe.mjs" && args[1] === "node" ? 0 : 1,
-         stdout: JSON.stringify({ nodeVersion: "24.22.3", bunVersion: null, sqliteVersion: "3.53.4", sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true } }),
+         stdout: JSON.stringify({ nodeVersion: "24.22.3", bunVersion: null, sqliteVersion: "3.54.0", sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true } }),
        };
      };
      childProcess.spawn = (command, args, options) => {

@@ -1617,7 +1617,7 @@ esac
     const failed = install();
     expect(failed.status).toBe(1);
     expect(failed.stdout).toContain(
-      "Installed Node 24.22.3 must provide Node >= 24.22.3 with WAL-reset-safe SQLite",
+      "Installed Node 24.22.3 must provide Node >= 24.22.3 with supported SQLite",
     );
     expect(failed.stdout).toContain("found Node unknown, SQLite unavailable");
     expectActive(oldRuntime, "v22.23.2");

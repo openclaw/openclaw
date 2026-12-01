@@ -69,7 +69,7 @@ export async function collectNodeRuntimeFindings(
           source: "gateway-service",
           message: securityWarning
             ? `SECURITY WARNING: Recorded Gateway service runtime: ${securityWarning}`
-            : `Gateway service Node ${runtime.version ?? "unknown"} is unsupported. Required: ${SUPPORTED_NODE_VERSIONS}.`,
+            : `Gateway service Node ${runtime.version ?? "unknown"} is unsupported. ${runtime.capabilityError ?? `Required: ${SUPPORTED_NODE_VERSIONS}.`}`,
           requirement: securityWarning
             ? "recommended Node security patches"
             : SUPPORTED_NODE_VERSIONS,

@@ -34,7 +34,7 @@ const refreshableService: PreManagedServiceStop = {
 };
 
 const probeState = vi.hoisted(() => ({ text: true, container: false }));
-const sqliteProbe = { available: true, version: "3.51.3", text: true, blob: true, json: true };
+const sqliteProbe = { available: true, version: "3.54.0", text: true, blob: true, json: true };
 function runtimeInfo(version = "24.22.3") {
   return {
     status: "supported" as const,
@@ -136,7 +136,7 @@ describe("package runtime compatibility guidance", () => {
     });
     expect(await preflight()).toEqual({
       ok: false,
-      error: "Bun 1.4.4+ with WAL-reset-safe node:sqlite is required.",
+      error: "Bun 1.4.4+ with supported node:sqlite is required.",
     });
   });
 
@@ -173,7 +173,7 @@ describe("package runtime compatibility guidance", () => {
       if (failed) {
         vi.mocked(resolveBunRuntimeInfo).mockResolvedValue({
           status: "probe-failed",
-          error: new Error("Bun 1.4.4+ with WAL-reset-safe node:sqlite is required."),
+          error: new Error("Bun 1.4.4+ with supported node:sqlite is required."),
         });
       }
       const result = await preflight({
@@ -199,7 +199,7 @@ describe("package runtime compatibility guidance", () => {
                 },
               },
             }
-          : { ok: false, error: "Bun 1.4.4+ with WAL-reset-safe node:sqlite is required." },
+          : { ok: false, error: "Bun 1.4.4+ with supported node:sqlite is required." },
       );
       expect(resolveBunRuntimeInfo).toHaveBeenCalledWith(executable, runtimeEnv);
       if (homebrew) {

@@ -540,7 +540,7 @@ it.each([
   service.resolveNodeRuntimeInfo.mockResolvedValue({
     status: state === "unsupported" ? "unsupported" : "supported",
     version,
-    sqliteVersion: state === "unsupported" ? "3.50.2" : "3.53.0",
+    sqliteVersion: state === "unsupported" ? "3.50.2" : "3.54.0",
     nodeSharedSqlite: false,
   });
   if (state === "unsupported") {

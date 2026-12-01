@@ -79,8 +79,8 @@ export function createUpdateExecTransportFixture(params: {
           nodeVersion: process.versions.node,
           bunVersion:
             command === process.execPath ? (process.versions.bun ?? null) : isBun ? "1.4.3" : null,
-          sqliteVersion: "3.53.4",
-          sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
+          sqliteVersion: "3.54.0",
+          sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true },
           sqliteSelectionError: null,
           nodeSharedSqlite: false,
         }),

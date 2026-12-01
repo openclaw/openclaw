@@ -17,7 +17,10 @@ export const PROCESS_NODE_VERSION_CHECK: string;
 export const SUPPORTED_NODE_VERSIONS: string;
 export const SUPPORTED_NODE_VERSION_RANGE: string;
 export function formatUnsupportedNodeVersionMessage(version: string | null): string;
-export function formatUnsupportedNodeDiagnosticWarning(version: string | null): string;
+export function formatUnsupportedNodeDiagnosticWarning(
+  version: string | null,
+  failure?: string | null,
+): string;
 export function formatNodeSecurityWarning(value: unknown): string | null;
 export function emitNodeSecurityWarning(value: unknown, write?: (message: string) => void): void;
 export function classifyUnsupportedNodeCommand(

@@ -16,7 +16,7 @@ function runtimeFixture(script: string, name = "node"): string {
   return file;
 }
 
-function runtimeOutput(nodeVersion = "26.12.1", sqliteVersion = "3.53.4") {
+function runtimeOutput(nodeVersion = "26.12.1", sqliteVersion = "3.54.0") {
   const metadata = {
     nodeVersion,
     sqliteVersion,
@@ -37,8 +37,8 @@ describe.skipIf(process.platform === "win32")("runtime pin executable boundary",
           process.argv[3] !== "bun" || process.argv[4] !== root ||
           process.env.BUN_BE_BUN || process.env.NODE_OPTIONS || process.env.FIXTURE_SECRET) process.exit(9);
       process.stdout.write(JSON.stringify({
-        bunVersion: "1.4.4", sqliteVersion: "3.53.4",
-        sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true }
+        bunVersion: "1.4.4", sqliteVersion: "3.54.0",
+        sqliteProbe: { available: true, version: "3.54.0", text: true, blob: true, json: true }
       }));
     `,
       "bun",
