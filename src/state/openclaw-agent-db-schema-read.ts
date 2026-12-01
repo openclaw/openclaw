@@ -106,7 +106,11 @@ export function assertCanonicalAgentPersistenceVersion(
   }
   const isNewUnownedDatabase = userVersion === 0 && !hasAgentDatabaseApplicationSchema(db);
   if (userVersion < AGENT_MEDIA_SCHEMA_VERSION && !isNewUnownedDatabase) {
-    throw new OpenClawAgentDatabaseMediaMigrationRequiredError(pathname, userVersion);
+    throw new OpenClawAgentDatabaseMediaMigrationRequiredError(
+      pathname,
+      userVersion,
+      metadata?.role === "agent",
+    );
   }
   if (userVersion < OPENCLAW_AGENT_SCHEMA_VERSION && !isNewUnownedDatabase) {
     throw new StartupMaintenanceRequiredError(

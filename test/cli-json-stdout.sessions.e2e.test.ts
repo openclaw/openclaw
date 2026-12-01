@@ -1,6 +1,7 @@
 import "../src/test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -9,8 +10,10 @@ import {
 import {
   withCliHome,
   expectFailure,
+  expectCliError,
   runIsolatedCli,
   cliCase,
+  isolatedEnv,
 } from "./cli-json-stdout-contract.test-support.js";
 
 afterEach(() => clearRuntimeConfigSnapshot());
@@ -41,6 +44,33 @@ async function seedTrajectorySession(tempHome: string, sessionKey: string) {
 
 const invalidActive = "--active must be a positive number of minutes, for example --active 30.";
 const invalidLimit = '--limit must be a positive integer or "all", for example --limit 25.';
+
+it("does not prescribe media migration for an unidentified session database", async () => {
+  await withCliHome(async (home) => {
+    const env = isolatedEnv(home);
+    await fs.writeFile(
+      env.OPENCLAW_CONFIG_PATH,
+      JSON.stringify({ agents: { entries: { work: {} } } }),
+    );
+    const agentDir = path.join(env.OPENCLAW_STATE_DIR, "agents", "work", "agent");
+    const store = path.join(agentDir, "openclaw-agent.sqlite");
+    await fs.mkdir(agentDir, { recursive: true });
+    {
+      using database = new DatabaseSync(store);
+      database.exec("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)");
+    }
+
+    const result = runIsolatedCli(home, ["sessions", "list", "--agent", "work", "--json"], {
+      inheritEnvironment: false,
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expectCliError(
+      result.stdout,
+      expect.stringContaining(`${store} has no OpenClaw agent ownership metadata`),
+    );
+    expect(result.stdout + result.stderr).not.toContain("migrate persisted media");
+  });
+});
 
 it.each([
   cliCase("sessions --active 0", { message: invalidActive, human: true }),
