@@ -1235,6 +1235,11 @@ const enSettings = {
       partialStoredOrder: "Clear the custom order before changing priority.",
       resetOrder: "Clear custom order",
       resetOrderHint: "Use the default account order for this agent. Accounts stay connected.",
+      clearConfigOrder: "Clear auth.order for all agents",
+      clearConfigOrderHint:
+        "Remove auth.order.{provider} from the Gateway configuration. Every agent then uses the default account order. Accounts stay connected.",
+      clearConfigOrderNote: "Removed auth.order.{provider}.",
+      clearConfigOrderChanged: "auth.order.{provider} is no longer in the Gateway configuration.",
       addAccount: "Add account",
       signInAgain: "Sign in again",
       signInAgainFor: "Sign in again as {account}",
