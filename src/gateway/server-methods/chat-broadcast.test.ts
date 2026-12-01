@@ -100,7 +100,7 @@ it("emits canonical error payloads without message or agentId", () => {
 });
 
 it("carries the ending run's notification facts with a chat terminal", ({ onTestFinished }) => {
-  const context = createContext();
+  const context = createContext(0);
   const request = { context, sessionKey: "agent:main:main", agentId: "main" };
   registerAgentRunContext("run-1", {
     sessionKey: "agent:main:main",

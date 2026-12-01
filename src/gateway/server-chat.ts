@@ -482,7 +482,9 @@ export function createAgentEventHandler({
                 ...terminalDelivery,
                 notificationRun: markMediaReply(
                   notificationRun,
-                  !payload.message && terminalState === "done" && !!run?.managedMediaUrls?.size,
+                  !payload.message &&
+                    terminalState === "done" &&
+                    Boolean(run?.managedMediaUrls?.size),
                 ),
               });
               return;

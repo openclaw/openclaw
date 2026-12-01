@@ -167,23 +167,6 @@ export function readNotificationAgentName(
   );
 }
 
-/** The resident entry of an authorized session, while it is still the authorized session. */
-function readAuthorizedResidentEntry(
-  snapshot: NotificationAuthoritySnapshot,
-  sessionKey: string,
-  projection: Pick<SessionRowProjection, "readCapabilityEntry"> | undefined,
-) {
-  const authorized = snapshot.sessions.get(sessionKey)?.target;
-  const entry = authorized
-    ? projection?.readCapabilityEntry({
-        agentId: authorized.agentId,
-        storePath: authorized.storePath,
-        key: authorized.canonicalKey,
-      })?.entry
-    : undefined;
-  return entry && entry.sessionId === authorized?.entry.sessionId ? entry : undefined;
-}
-
 /**
  * True when a recipient's session scope lets a session-scoped intent through. "Sessions
  * involving me" is the sidebar's "Involving me" filter for the recipient's current profile:
@@ -209,7 +192,15 @@ export function isNotificationSessionInScope(params: {
   }
   const projection = params.readProjection();
   return intent.sessionKeys.some((sessionKey) => {
-    const entry = readAuthorizedResidentEntry(snapshot, sessionKey, projection);
+    // Read the authorized key's resident entry; a missing entry is involved in nothing.
+    const authorized = snapshot.sessions.get(sessionKey)?.target;
+    const entry = authorized
+      ? projection?.readCapabilityEntry({
+          agentId: authorized.agentId,
+          storePath: authorized.storePath,
+          key: authorized.canonicalKey,
+        })?.entry
+      : undefined;
     if (!entry) {
       return false;
     }
