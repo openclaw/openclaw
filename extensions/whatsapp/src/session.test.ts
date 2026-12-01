@@ -226,6 +226,23 @@ describe("web session", () => {
     openMock.restore();
   });
 
+  it("connects with WhatsApp's live version when the Baileys pin is outdated", async () => {
+    vi.mocked(baileys.fetchLatestBaileysVersion).mockResolvedValue({
+      version: [2, 3000, 1043857760],
+      isLatest: true,
+    });
+    vi.mocked(baileys.fetchLatestWaWebVersion).mockResolvedValue({
+      version: [2, 3000, 1056616254],
+      isLatest: true,
+    });
+
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-live-version"),
+    });
+
+    expect(readLastSocketOptions().version).toEqual([2, 3000, 1056616254]);
+  });
+
   it("creates standalone directory sockets without inbound message consumers", async () => {
     const authDir = createTempAuthDir("openclaw-wa-directory-socket");
     const ws = new EventEmitter() as EventEmitter & { close: ReturnType<typeof vi.fn> };

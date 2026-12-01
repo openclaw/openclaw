@@ -29,7 +29,6 @@ import { renderQrTerminal } from "./qr-terminal.js";
 import { getStatusCode } from "./session-errors.js";
 import {
   createBaileysSignalRepository,
-  fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
   makeWASocket,
   useMultiFileAuthState,
@@ -38,6 +37,7 @@ import {
   DEFAULT_WHATSAPP_SOCKET_TIMING,
   type WhatsAppSocketTimingOptions,
 } from "./socket-timing.js";
+import { resolveWhatsAppWebVersion } from "./web-version.js";
 export { formatError, getStatusCode } from "./session-errors.js";
 export { newConnectionId } from "./reconnect.js";
 
@@ -164,7 +164,7 @@ async function createWaSocketInternal(
   const saveCreds = async () => {
     await writeCredsJsonAtomically(authDir, state.creds);
   };
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await resolveWhatsAppWebVersion(sessionLogger);
   const waWebSocketUrl = resolveWaWebSocketUrl(opts.waWebSocketUrl) ?? resolveEnvWaWebSocketUrl();
   // The media agent owns proxy failures; an absent agent permits direct uploads.
   const fetchAgent = createNodeProxyAgent({ mode: "env", protocol: "https" });
