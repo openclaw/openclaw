@@ -12,6 +12,26 @@ import { resolveEmbeddedAgentRunRecoverySnapshot } from "./chat-history-recovery
 import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 import type { GatewayContextResolver } from "./types.js";
 
+it("keeps naming a claimed turn while it waits for global capacity", async () => {
+  const sessionKey = "agent:main:global-lane-wait";
+  const storePath = "/synthetic/global-lane-wait.sqlite";
+  const source = await registerActiveRpcSourceForTest(
+    "global-lane-turn",
+    { controlUiVisible: true },
+    { sessionKey, agentId: "main", storeScope: storePath },
+  );
+  expectDefined(source.input.claim?.operation, "claimed turn").markWaitingForGlobalLane();
+  expect(
+    resolveInFlightRunSnapshot({
+      chatRunState: createChatRunState(),
+      storePath,
+      requestedSessionKey: sessionKey,
+      canonicalSessionKey: sessionKey,
+      agentId: "main",
+    }),
+  ).toMatchObject({ runId: "global-lane-turn" });
+});
+
 it.each(["native", "quiet-native", "rpc"] as const)(
   "%s history adopts its logical store through prepared physical scope and keeps Gateway isolation",
   async (kind) => {

@@ -6,6 +6,11 @@ import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/clien
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../../acp/runtime/session-meta-fixture.test-support.js";
+import type { EmbeddedAgentQueueHandle } from "../../agents/embedded-agent-runner/run-state.js";
+import {
+  attachActiveEmbeddedRun,
+  detachActiveEmbeddedRun,
+} from "../../agents/embedded-agent-runner/runs.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -13,6 +18,7 @@ import * as sessions from "../../config/sessions/session-accessor.js";
 import * as coldStorageRead from "../../config/sessions/session-cold-storage-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureActivePluginRegistrySnapshot } from "../../plugins/runtime.js";
+import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { changeCanonicalUserChannelIdentity } from "../../state/user-channel-identity-operations.js";
 import * as modelAccounts from "../../state/user-model-accounts.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
@@ -29,7 +35,7 @@ import { withMentionInbox } from "../mention-inbox.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
-import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
+import { claimRpcSourceForTest, createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import {
   seedHistorySession as seedSession,
   expectHistorySuccess as expectSuccess,
@@ -39,7 +45,10 @@ import {
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import * as metadataCases from "./chat-metadata-ownership.test-support.js";
 import { connectChatMetadataAccount } from "./chat-metadata-runtime.test-support.js";
-import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
+import {
+  captureRpcTargetForTest,
+  registerActiveRpcSourceForTest,
+} from "./rpc-source-fixtures.test-support.js";
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
@@ -568,6 +577,50 @@ it.each(["chat.history", "chat.startup"] as const)(
     expect(completed.inFlightRun).toBeUndefined();
   }),
 );
+
+it("chat.history names the running announce instead of a waiting follow-up", () =>
+  withHistoryState(async () => {
+    const scope = await seedSession("waiting-behind-announce");
+    const target = { ...scope, storeScope: captureRpcTargetForTest(scope).storeScope };
+    const runId = "announce:v1:running";
+    const announce = await registerActiveRpcSourceForTest(runId, { kind: "agent" }, target);
+    const handle: EmbeddedAgentQueueHandle = {
+      runId,
+      startedAtMs: 1_700_000_000_000,
+      abort: vi.fn(),
+      isAborted: () => false,
+      isCompacting: () => false,
+      isStreaming: () => false,
+      queueMessage: async () => undefined,
+    };
+    attachActiveEmbeddedRun(
+      scope.sessionId,
+      handle,
+      scope.sessionKey,
+      undefined,
+      scope.agentId,
+      expectDefined(announce.input.claim?.operation, "running announce operation"),
+    );
+    try {
+      const queuedRunId = "queued-followup";
+      registerRpcSource(
+        queuedRunId,
+        createRpcSourceForTest(
+          { controlUiVisible: true },
+          { ...target, runId: queuedRunId, phase: "waiting", accepted: true },
+        ),
+      );
+      const context = await createHistoryReadContext();
+      const respond = await requestHistory(
+        "chat.history",
+        { sessionKey: scope.sessionKey },
+        context,
+      );
+      expect(expectSuccess(respond).inFlightRun).toMatchObject({ runId, sessionAbortable: true });
+    } finally {
+      detachActiveEmbeddedRun(scope.sessionId, handle);
+    }
+  }));
 
 it("previews a retained personal account with read scope without changing its cleared default", () =>
   withOpenClawTestState({ layout: "state-only", prepareProfileCatalog: true }, async () => {
