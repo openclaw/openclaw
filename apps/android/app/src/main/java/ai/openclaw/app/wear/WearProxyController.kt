@@ -37,9 +37,10 @@ internal class WearProxyGatewayException(
 ) : IllegalStateException(message)
 
 internal class WearProxyController(
-  private val requestGateway: suspend (method: String, params: JsonObject) -> JsonElement,
+  private val requestGateway: suspend (method: String, params: JsonObject, sendRoute: String?) -> JsonElement,
   private val isGatewayConnected: () -> Boolean,
   private val gatewayStatusText: () -> String,
+  private val gatewayRoute: String? = null,
   private val gatewayProblemCode: () -> String? = { null },
   private val hasOperatorAdminScope: () -> Boolean = { false },
   private val supportsSessionModelCatalog: () -> Boolean = { false },
@@ -160,6 +161,7 @@ internal class WearProxyController(
     val status = gatewayStatusText()
     return buildJsonObject {
       put("connected", connected)
+      gatewayRoute?.let { put("gatewayRoute", it) }
       put("status", status.takeCodePoints(MAX_STATUS_CHARS))
       if (!connected) put("failure", wearConnectionFailure(gatewayProblemCode(), status).wireValue)
       put(
@@ -358,6 +360,7 @@ internal class WearProxyController(
         } ?: false
     return buildJsonObject {
       put("sessions", JsonArray(sessions))
+      gatewayRoute?.let { put("gatewayRoute", it) }
       agentId?.let { put("activeAgentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
       if (selectedSessionKey != null) put("selectedSessionValid", selectedSessionValid)
       gatewayResult["nextOffset"].longPrimitiveOrNull()?.let { put("nextOffset", it) }
@@ -367,7 +370,9 @@ internal class WearProxyController(
   }
 
   private suspend fun chatHistory(params: JsonObject): JsonObject {
-    params.requireOnly("sessionKey", "limit", "maxChars", "offset")
+    params.requireOnly("sessionKey", "limit", "maxChars", "offset", "gatewayRoute")
+    val expected = params.optionalStringParam("gatewayRoute", 64)
+    if (expected != null && expected != gatewayRoute) throw WearProxyGatewayException("gateway_changed", "Chat is on another Gateway")
     val sessionKey = params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS)
     val limit = params.intParam("limit", default = DEFAULT_HISTORY_LIMIT, range = 1..MAX_HISTORY_LIMIT)
     val maxChars = params.intParam("maxChars", default = DEFAULT_HISTORY_CHARS, range = 1..MAX_HISTORY_CHARS)
@@ -383,9 +388,9 @@ internal class WearProxyController(
   }
 
   private suspend fun sendChat(params: JsonObject): JsonObject {
-    params.requireOnly("sessionKey", "message", "idempotencyKey")
+    params.requireOnly("sessionKey", "message", "idempotencyKey", "gatewayRoute")
     val result =
-      requestObject("chat.send") {
+      requestObject("chat.send", sendRoute = params.optionalStringParam("gatewayRoute", 64)) {
         put("sessionKey", params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS))
         put("message", params.stringParam("message", MAX_MESSAGE_CHARS))
         put("idempotencyKey", params.stringParam("idempotencyKey", MAX_IDEMPOTENCY_KEY_CHARS))
@@ -406,8 +411,9 @@ internal class WearProxyController(
 
   private suspend fun requestObject(
     method: String,
+    sendRoute: String? = null,
     params: JsonObjectBuilder.() -> Unit,
-  ): JsonObject = requestGateway(method, buildJsonObject(params)).asObject(method)
+  ): JsonObject = requestGateway(method, buildJsonObject(params), sendRoute).asObject(method)
 
   private fun failure(
     requestId: String,
