@@ -24,6 +24,7 @@ import { commitConfigWithPendingPluginInstalls } from "../plugins/install-record
 import { defaultRuntime } from "../runtime.js";
 import { resolveCommandConfigWithSecrets } from "./command-config-resolution.js";
 import { getScopedChannelsCommandSecretTargets } from "./command-secret-targets.js";
+import { formatUnknownChannelMessage } from "./error-format.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
@@ -137,6 +138,11 @@ export function registerDirectoryCli(program: Command) {
     const selectedChannelId = selection.channel;
     const plugin = selection.plugin;
     if (!plugin) {
+      if (explicitChannel && !selectedChannelId) {
+        throwExpectedCliError(
+          formatUnknownChannelMessage({ channel: sanitizeTerminalText(explicitChannel) }),
+        );
+      }
       throwExpectedCliError(`Unsupported channel: ${String(selectedChannelId)}`);
     }
     const channelId = selectedChannelId ?? plugin.id;

@@ -24,6 +24,9 @@ whitespace-only values fail with `--channel must not be blank` while options are
 before command bootstrap and directory setup or lookup. Scripts that pass an unset shell
 variable must omit the flag to request automatic selection.
 
+If the channel name is unknown, run `openclaw channels list --all` to find the right ID,
+then retry the lookup with a configured channel.
+
 Omit `--account` to select the channel default. Explicitly empty and whitespace-only account
 values fail with `--account must not be blank` before account setup or lookup.
 
