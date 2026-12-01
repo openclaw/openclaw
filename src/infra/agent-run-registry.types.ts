@@ -29,6 +29,8 @@ export type AgentRunContext = {
   sessionKey?: string;
   /** Resolved agent owner, including for unscoped session keys. */
   agentId?: string;
+  /** The chat conversation this run's reply is delivered to; presentation only. */
+  replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
   /** Owning run's sessionId; stamped onto lifecycle events. */
   sessionId?: string;
   /** Gateway lifecycle generation captured when the run was registered. */

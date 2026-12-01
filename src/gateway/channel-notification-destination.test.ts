@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   approvalVisible: vi.fn(() => true),
   nativeRoute: vi.fn(() => false),
   sessionLabel: undefined as string | undefined,
+  residentEntry: undefined as Record<string, unknown> | undefined,
 }));
 
 // mock-isolation: records sends instead of reaching a live channel.
@@ -168,7 +169,7 @@ async function deliver(
       ({
         readCapabilityEntry: () =>
           mocks.sessionLabel
-            ? { entry: { sessionId: "s1", label: mocks.sessionLabel } }
+            ? { entry: { sessionId: "s1", label: mocks.sessionLabel, ...mocks.residentEntry } }
             : undefined,
       }) as never,
   });
@@ -189,6 +190,7 @@ describe("channel notification destination", () => {
     mocks.preferences.clear();
     mocks.sessions.clear();
     mocks.sessionLabel = undefined;
+    mocks.residentEntry = undefined;
     mocks.nativeRoute.mockReturnValue(false);
     mocks.approvalVisible.mockReturnValue(true);
     mocks.send.mockResolvedValue({ status: "sent", results: [], receipt: {} });
@@ -244,28 +246,55 @@ describe("channel notification destination", () => {
     expect(mocks.send).not.toHaveBeenCalled();
   });
 
-  it("skips the account the session's conversation came from", async () => {
+  it("skips only the conversation the run's own reply went to", async () => {
     link("alice", SLACK, TELEGRAM);
     enable("alice", [
       [SLACK, { enabled: true, categories: agentFinishedOn }],
       [TELEGRAM, { enabled: true, categories: agentFinishedOn }],
     ]);
+    // The session is bound to Alice's Slack DM.
     mocks.sessions.set("agent:research:thread.1", {
       target: {
         entry: {
           delivery: {
             kind: "external",
-            context: { channel: "slack", accountId: "work", to: "channel:C1" },
+            context: { channel: "slack", accountId: "work", to: "user:U1" },
           },
         },
       },
       membership: new Set(),
     });
 
-    await deliver(finishedIntent());
+    // A turn from that Slack DM: its reply is already there.
+    await deliver(
+      finishedIntent({ replyOrigin: { channel: "slack", accountId: "work", to: "user:U1" } }),
+    );
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram"]);
 
-    expect(mocks.send).toHaveBeenCalledTimes(1);
-    expect(mocks.send.mock.calls[0]![0]).toMatchObject({ channel: "telegram", to: "user:42" });
+    // The turn the restart resumed carries Slack in "team:T1:user:U1" form.
+    mocks.send.mockClear();
+    await deliver(
+      finishedIntent({
+        replyOrigin: { channel: "slack", accountId: "work", to: "team:T1:user:U1" },
+      }),
+    );
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram"]);
+
+    // A reply in a Slack channel thread still sends the Slack DM.
+    mocks.send.mockClear();
+    await deliver(
+      finishedIntent({ replyOrigin: { channel: "slack", accountId: "work", to: "channel:C1" } }),
+    );
+    expect(
+      mocks.send.mock.calls.map(([call]) => call.channel).toSorted((a, b) => a.localeCompare(b)),
+    ).toEqual(["slack", "telegram"]);
+
+    // A Control UI turn in the same session reaches Slack too.
+    mocks.send.mockClear();
+    await deliver(finishedIntent());
+    expect(
+      mocks.send.mock.calls.map(([call]) => call.channel).toSorted((a, b) => a.localeCompare(b)),
+    ).toEqual(["slack", "telegram"]);
   });
 
   it("skips a person who is viewing the session", async () => {
@@ -341,6 +370,42 @@ describe("channel notification destination", () => {
     await deliver(finishedIntent());
 
     expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies each account's session scope to session news, never to mentions", async () => {
+    link("alice", SLACK);
+    link("bob", TELEGRAM);
+    enable("alice", [[SLACK, { enabled: true, categories: { agentFinished: true } }]]);
+    enable("bob", [
+      [TELEGRAM, { enabled: true, categories: { agentFinished: true, humanMentioned: true } }],
+    ]);
+    labelSession("Login fix");
+    // Alice owns the session; Bob has nothing to do with it.
+    mocks.residentEntry = { owner: { actor: { type: "human", id: "alice" } } };
+
+    await deliver(finishedIntent({ sessionScoped: true }));
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["slack"]);
+
+    // Bob's Telegram account chose all sessions.
+    mocks.send.mockClear();
+    enable("bob", [
+      [TELEGRAM, { enabled: true, sessionScope: "all", categories: { agentFinished: true } }],
+    ]);
+    await deliver(finishedIntent({ sessionScoped: true }));
+    expect(
+      mocks.send.mock.calls.map(([call]) => call.channel).toSorted((a, b) => a.localeCompare(b)),
+    ).toEqual(["slack", "telegram"]);
+
+    // A mention of Bob reaches him whatever his scope.
+    mocks.send.mockClear();
+    enable("bob", [[TELEGRAM, { enabled: true, categories: { humanMentioned: true } }]]);
+    await deliver(
+      finishedIntent({
+        category: "human-mentioned",
+        recipient: { profileId: "bob", prepare: async () => {}, isCurrent: () => true },
+      }),
+    );
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram"]);
   });
 
   it("reaches only the targeted recipient", async () => {

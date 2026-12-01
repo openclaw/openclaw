@@ -1,5 +1,8 @@
 import type { ChannelsStatusResult } from "../../../../packages/gateway-protocol/src/schema/channels.ts";
-import type { WebPushDetailLevel } from "../../../../packages/gateway-protocol/src/schema/push.ts";
+import type {
+  NotificationSessionScope,
+  WebPushDetailLevel,
+} from "../../../../packages/gateway-protocol/src/schema/push.ts";
 import {
   GATEWAY_OWNER_PROFILE_ID,
   type UsersChannelIdentityResult,
@@ -34,6 +37,7 @@ export type ChatAppAccountSettings = {
   enabled?: boolean;
   categories?: Partial<Record<ChatAppCategory, boolean>>;
   detailLevel?: WebPushDetailLevel;
+  sessionScope?: NotificationSessionScope;
 };
 
 type StoredSettings = {

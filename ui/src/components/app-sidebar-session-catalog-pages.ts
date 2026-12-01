@@ -12,7 +12,7 @@ import {
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 import type { SessionCatalogDataOwner } from "./session-data-catalog.ts";
 
-export function mergeSessionCatalogPage(params: {
+function mergeSessionCatalogPage(params: {
   current: SessionCatalog;
   page: SessionCatalog | undefined;
   cursors: Readonly<Record<string, string>>;

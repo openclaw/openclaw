@@ -322,9 +322,11 @@ export function resolveVitestRuntimeCliSelections(
   config: string,
   args: string[],
   env: NodeJS.ProcessEnv,
+  sourceMode = false,
 ): VitestRuntimeTestSelection[] {
   return resolveVitestRuntimeConfigScopes(config).map(({ file: scopedFile, configs, dir }) => ({
     configs,
+    sourceMode,
     matchesFile: (file, included, includePatterns) =>
       file === scopedFile &&
       matchesVitestCliSelection(file, included ? [file] : [], args, dir, env, includePatterns),
