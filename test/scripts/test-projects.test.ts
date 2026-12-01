@@ -640,8 +640,13 @@ export const single = {
         "src/deleted-reader.ts": 'import "./removed.js";\n',
         "src/shared.test.ts": "export const fixture = 1;\n",
         "src/shared-consumer.test.ts": 'import "./shared.test.js";\n',
+        "test/helpers/shared.test.ts": "export const fixture = 1;\n",
+        "test/helpers/consumer.test.ts": 'import "./shared.test.js";\n',
       },
       (cwd) => {
+        expect(affectedTests(["test/helpers/shared.test.ts"], cwd, { direct: true })).toEqual(
+          testFiles("test/helpers", "consumer shared"),
+        );
         for (const changed of ["src/value.ts", ["src/value.ts"]]) {
           expect(affectedTests(changed, cwd, { direct: true })).toEqual(["src/direct.test.ts"]);
         }
