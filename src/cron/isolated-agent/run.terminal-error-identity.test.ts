@@ -8,6 +8,7 @@ import { guardSessionManager } from "../../agents/session-tool-result-guard-wrap
 import { installSessionToolResultGuard } from "../../agents/session-tool-result-guard.js";
 import { SessionManager } from "../../agents/sessions/index.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -176,8 +177,15 @@ describe("cron terminal error persistence", () => {
           expect((await accessor.resolveSessionTranscriptRuntimeTarget(target)).sessionKey).toBe(
             runKey,
           );
+          const terminalPayload = setReplyPayloadMetadata(
+            { text: failure },
+            {
+              terminalProviderError: true,
+              providerFailure: { reason: "overloaded", rawError: failure },
+            },
+          );
           return {
-            payloads: [],
+            payloads: [terminalPayload],
             meta: {
               durationMs: 1,
               status: "error",
@@ -208,18 +216,6 @@ describe("cron terminal error persistence", () => {
         executionStarted: true,
         consecutiveErrors: 0,
       });
-      if (process.env.OPENCLAW_CRON_RETURNED_ERROR_PROOF === "1") {
-        console.info(
-          `[cron-returned-error-proof] ${JSON.stringify({
-            entrypoint: "runCronIsolatedAgentTurn",
-            boundary: "fixed returned agent result",
-            status: result.status,
-            errorClassification: result.status === "error" ? result.errorClassification : undefined,
-            retryDecision,
-            permanentControl,
-          })}`,
-        );
-      }
       expect(result).toMatchObject({
         status: "error",
         errorClassification: { kind: "reason", reason: "overloaded" },
@@ -238,6 +234,48 @@ describe("cron terminal error persistence", () => {
       expect(messages.at(-1)).toMatchObject({
         message: { stopReason: "error", errorMessage: failure },
       });
+    });
+
+    it.each<[string, string]>([
+      ["generic HTTP 503", "Synthetic failure HTTP 503"],
+      ["timeout copy", "LLM request timed out."],
+      ["retry-limit copy", "Request failed after repeated internal retries."],
+    ])("keeps returned %s text unknown and non-retryable", async (_name, errorMessage) => {
+      const sessionSuffix = errorMessage.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      harness.runEmbeddedAgentMock.mockImplementationOnce(async () => ({
+        payloads: [],
+        meta: {
+          durationMs: 1,
+          status: "error",
+          error: { kind: "test", message: errorMessage },
+          agentMeta: {
+            sessionId: `synthetic-${sessionSuffix}`,
+            provider: "openai",
+            model: "gpt-5.4",
+          },
+        },
+      }));
+      const result = await runCron(
+        makeIsolatedAgentParamsFixture({
+          sessionKey: `cron:return-error-${sessionSuffix}`,
+          job: makeIsolatedAgentJobFixture({
+            id: `returned-error-${sessionSuffix}`,
+            delivery: { mode: "none" },
+          }),
+        }),
+      );
+      expect(result).toMatchObject({
+        status: "error",
+        errorClassification: { kind: "reason", reason: "unknown" },
+      });
+      expect(
+        resolveTransientCronRetryDecision({
+          error: result.status === "error" ? result.error : undefined,
+          errorClassification: result.status === "error" ? result.errorClassification : undefined,
+          executionStarted: true,
+          consecutiveErrors: 0,
+        }),
+      ).toMatchObject({ retryable: false, reason: "permanent error" });
     });
   });
 });

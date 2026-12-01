@@ -474,6 +474,23 @@ describe("CronService failure repair", () => {
       }),
     );
 
+    it("schedules an overload retry after 30 seconds and holds owner notifications", () => {
+      const { job, deferredNotifications } = applyError(
+        { schedule: { kind: "every", everyMs: 3_600_000, anchorMs: runningAtMs } },
+        {
+          error: "The AI service is temporarily overloaded. Please try again in a moment.",
+          errorClassification: { kind: "reason", reason: "overloaded" },
+        },
+      );
+      const endedAt = runningAtMs + 1_000;
+      expect(job.state).toMatchObject({
+        consecutiveErrors: 2,
+        lastErrorReason: "overloaded",
+        nextRunAtMs: endedAt + 30_000,
+      });
+      expect(deferredNotifications.map((notification) => notification.kind)).toEqual([]);
+    });
+
     it.each<[string, Partial<Parameters<typeof applyJobResult>[2]>]>([
       [
         "execution watchdog",
