@@ -130,6 +130,7 @@ const runtimeOnlyUnitFiles = new Set([
 
 // These selections need only source tooling and compiled harness entries.
 const toolingOnlyUnitFiles = new Set([
+  "test/scripts/changed-lanes.test.ts",
   "test/scripts/check-runtime-process-lifecycle.test.ts",
   "test/scripts/ci-git-owner.test.ts",
   "test/scripts/ci-linux-git.test.ts",
