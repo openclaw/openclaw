@@ -10,6 +10,7 @@ import { formatPluginPackagingRuntimeOutputRecoveryHint } from "../config-recove
 export async function getServiceActionPreflightFailure(
   action: "start" | "restart" | "stop" | "uninstall",
   serviceNoun = "Gateway",
+  json?: boolean,
 ): Promise<{
   message: string;
   hints?: string[];
@@ -30,6 +31,7 @@ export async function getServiceActionPreflightFailure(
       snapshot = await readServiceStartConfig(
         () => readConfigFileSnapshot({ observe: false }),
         (value) => value,
+        json,
       );
     } else {
       snapshot = await readConfigFileSnapshot({

@@ -8,12 +8,15 @@ import {
 } from "../../infra/gateway-state-owner-errors.js";
 import { assertStateDatabaseAccessAllowed } from "../../infra/gateway-state-owner.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { formatCliCommand } from "../command-format.js";
+import { isJsonOutputModeActive } from "../json-output-mode.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 
 /** Retry the original non-observing read, never the native service action or a reduced validation. */
 export async function readServiceStartConfig<T>(
   read: () => Promise<T>,
   snapshotOf: (value: T) => ConfigFileSnapshot,
+  json?: boolean,
 ): Promise<T> {
   let held: InstanceType<typeof StateDatabaseOfflineMaintenanceError>;
   try {
@@ -41,7 +44,7 @@ export async function readServiceStartConfig<T>(
     timeoutMs: resolveGatewayStartupTiming().deadlineMs,
     signal: getAsyncWorkSignal(),
     timeoutError: new Error(
-      `Gateway service (pid ${held.holderPid}) is still preparing its state. Retry gateway start after startup finishes.`,
+      `Timed out checking the Gateway service during startup maintenance. Run ${formatCliCommand("openclaw gateway status --deep")}.`,
     ),
   });
   try {
@@ -69,8 +72,24 @@ export async function readServiceStartConfig<T>(
           throw error;
         }
       }
-      await delay(250, undefined, { signal: deadline.signal });
+      await deadline.read("startup maintenance", () =>
+        delay(250, undefined, { signal: deadline.signal }),
+      );
     }
+  } catch (error) {
+    // Only report still-starting after the native PID and the maintenance holder matched.
+    if (deadline.expiredPhase === "startup maintenance") {
+      const { createDaemonActionContext } = await import("./response.js");
+      createDaemonActionContext({
+        action: "start",
+        json: json ?? isJsonOutputModeActive(process.argv),
+      }).fail(
+        `Gateway service (pid ${held.holderPid}) is still preparing its state.`,
+        [formatCliCommand("openclaw gateway status --deep")],
+        "still-starting",
+      );
+    }
+    throw error;
   } finally {
     deadline.dispose();
   }

@@ -265,6 +265,49 @@ describe("ensureConfigReady", () => {
     }
   });
 
+  it("reports still-starting when the running service keeps its maintenance lock until the deadline", async () => {
+    const { resolveGatewayStartupTiming } =
+      await import("../../commands/gateway-startup-timing.js");
+    const services = await import("../../daemon/service.js");
+    const owners = await import("../../infra/gateway-state-owner.js");
+    const held = new StateDatabaseOfflineMaintenanceError(
+      statePath,
+      "offline maintenance",
+      42,
+      true,
+    );
+    const observed = Promise.withResolvers<void>();
+    const service = services.resolveGatewayService();
+    using resolve = vi.spyOn(services, "resolveGatewayService").mockReturnValue({
+      ...service,
+      readRuntime: async () => ({ status: "running", pid: 42 }),
+    });
+    using admission = vi
+      .spyOn(owners, "assertStateDatabaseAccessAllowed")
+      .mockImplementation(() => {
+        observed.resolve();
+        throw held;
+      });
+    preflightMock.mockRejectedValueOnce(held);
+    process.argv = ["node", "openclaw", "gateway", "start", "--json"];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const output = await captureStdout(async () => {
+        const finished = expect(guard("gateway start")).rejects.toMatchObject({ code: 2 });
+        await observed.promise;
+        await vi.advanceTimersByTimeAsync(resolveGatewayStartupTiming().deadlineMs);
+        await finished;
+      });
+      expect(JSON.parse(output)).toMatchObject({
+        action: "start",
+        ok: false,
+        result: "still-starting",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects changed state selectors before config or migration work", async () => {
     await expect(
       withExistingOpenClawStateSchema({ path: statePath }, async () => {
