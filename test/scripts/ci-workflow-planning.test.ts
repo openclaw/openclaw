@@ -10765,15 +10765,14 @@ describe("ci workflow guards", () => {
         writeFileSync(includeFile, JSON.stringify(patterns));
       }
       const outputFile = path.join(root, "output");
-      const discovery = requiredWorkflowStep(
-        readCiWorkflow().jobs["checks-ui-e2e"].steps,
-        "Discover Control UI E2E requirements",
-      );
+      const job = readCiWorkflow().jobs["checks-ui-e2e"];
+      const discovery = requiredWorkflowStep(job.steps, "Discover Control UI E2E requirements");
       const result = runWorkflowShellScript(`set -e\n${discovery.run}`, {
         cwd: root,
         env: {
           ...process.env,
           GITHUB_OUTPUT: outputFile,
+          OPENCLAW_UI_E2E_WEBKIT_FILES: job.env.OPENCLAW_UI_E2E_WEBKIT_FILES,
           OPENCLAW_VITEST_INCLUDE_FILE: patterns === null ? "" : includeFile,
         },
       });
