@@ -162,7 +162,7 @@ function describeInactiveProfileStatus(params: {
   if (isActiveUntil(blockedUntil, params.now)) {
     return `rate-limited - resets in ${formatRelativeDuration(Math.max(60_000, blockedUntil - params.now))}`;
   }
-  const unusableUntil = resolveProfileUnusableUntilForDisplay(params.store, params.profileId);
+  const unusableUntil = resolveProfileUnusableUntilForDisplay(params.store, params.profileId, null);
   if (isActiveUntil(unusableUntil, params.now)) {
     return describeFailureStatus(stats?.disabledReason ?? stats?.cooldownReason, params.credential);
   }

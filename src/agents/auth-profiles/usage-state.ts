@@ -268,14 +268,14 @@ export function getSoonestCooldownExpiry(
   options?: { now?: number; forModel?: string },
 ): number | null {
   const ts = options?.now ?? Date.now();
+  const model = options?.forModel;
   let soonest: number | null = null;
-  let latestMatchingModelCooldown: number | null = null;
+  let latestLegacyModelCooldown: number | null = null;
   for (const id of profileIds) {
     const stats = readAuthProfileUsageStats(store, id);
     if (!stats) {
       continue;
     }
-    const model = options?.forModel;
     const modelUntil = readModelCooldown(stats, model);
     if (modelUntil === undefined && shouldBypassModelScopedCooldown(stats, ts, model)) {
       continue;
@@ -284,15 +284,16 @@ export function getSoonestCooldownExpiry(
     if (until === null) {
       continue;
     }
-    const matchingModelScopedCooldown =
+    // Keep the legacy scalar aggregation, not a shared delay for independent map entries.
+    if (
       model &&
-      ((modelUntil !== undefined && !isActiveUnusableWindow(stats.cooldownUntil, ts)) ||
-        (stats.cooldownReason === "rate_limit" && stats.cooldownModel === model)) &&
+      modelUntil === undefined &&
+      stats.cooldownReason === "rate_limit" &&
+      stats.cooldownModel === model &&
       !isBlockedWindowActiveForModel(stats, ts, model) &&
-      !isActiveUnusableWindow(stats.disabledUntil, ts);
-    if (matchingModelScopedCooldown) {
-      latestMatchingModelCooldown =
-        latestMatchingModelCooldown === null ? until : Math.max(latestMatchingModelCooldown, until);
+      !isActiveUnusableWindow(stats.disabledUntil, ts)
+    ) {
+      latestLegacyModelCooldown = Math.max(latestLegacyModelCooldown ?? 0, until);
       continue;
     }
     if (soonest === null || until < soonest) {
@@ -300,12 +301,11 @@ export function getSoonestCooldownExpiry(
     }
   }
   if (soonest === null) {
-    return latestMatchingModelCooldown;
+    return latestLegacyModelCooldown;
   }
-  if (latestMatchingModelCooldown === null) {
-    return soonest;
-  }
-  return Math.min(soonest, latestMatchingModelCooldown);
+  return latestLegacyModelCooldown === null
+    ? soonest
+    : Math.min(soonest, latestLegacyModelCooldown);
 }
 
 /** Returns the next usable deadline only when its account recorded a rate limit for this model. */
@@ -481,14 +481,15 @@ export function resolveProfilesUnavailableReason(params: {
   return best;
 }
 
-/** Resolves the display-facing unusable timestamp, honoring provider bypasses. */
+/** Omit the model for any displayable hold; pass null for account-wide holds only. */
 export function resolveProfileUnusableUntilForDisplay(
   store: AuthProfileStore,
   profileId: string,
+  forModel?: string | null,
 ): number | null {
   const stats = readAuthProfileUsageStats(store, profileId);
   if (!stats) {
     return null;
   }
-  return resolveProfileUnusableUntil(stats, null);
+  return resolveProfileUnusableUntil(stats, forModel);
 }

@@ -5,7 +5,7 @@ import { resolveProfileUnusableUntilForDisplay } from "../../agents/auth-profile
 export function listUnavailableAuthProfiles(store: AuthProfileStore) {
   const now = Date.now();
   return Object.keys(store.usageStats ?? {}).flatMap((profileId) => {
-    const until = resolveProfileUnusableUntilForDisplay(store, profileId);
+    const until = resolveProfileUnusableUntilForDisplay(store, profileId, null);
     if (!until || now >= until) {
       return [];
     }

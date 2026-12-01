@@ -79,7 +79,7 @@ export function formatModelCatalogAuthLabel(
     if (lastGood === profileId) {
       flags.push("lastGood");
     }
-    const until = resolveProfileUnusableUntilForDisplay(store, profileId);
+    const until = resolveProfileUnusableUntilForDisplay(store, profileId, null);
     if (until && until > now) {
       flags.push(`cooldown ${formatRemainingShort(until - now, { underMinuteLabel: "soon" })}`);
     }

@@ -87,7 +87,8 @@ it("preserves omitted-model SDK checks without making the credential unavailable
   expect(isProfileInCooldown(store, anthropic, now, "sibling")).toBe(false);
   expect(isProfileInCooldown(store, anthropic, later)).toBe(false);
   expect(getSoonestCooldownExpiry(store, [anthropic], { now })).toBe(later);
-  expect(resolveProfileUnusableUntilForDisplay(store, anthropic)).toBeNull();
+  expect(resolveProfileUnusableUntilForDisplay(store, anthropic)).toBe(later);
+  expect(resolveProfileUnusableUntilForDisplay(store, anthropic, null)).toBeNull();
   expect(readInlineProviderApiKeyUsage(store, "anthropic").unusableUntil).toBeNull();
 });
 
@@ -240,6 +241,18 @@ it("enforces an older cooldown without attributing its deadline to a provider", 
   expect(getStoredRateLimitResetAt(store, [anthropic], sonnet)).toBeUndefined();
 });
 
+it("retries a model when the first independently limited credential is usable", () => {
+  const start = Date.now();
+  const first = start + 120_000;
+  const second = start + 1_200_000;
+  const ids = ["anthropic:first", "anthropic:second"] as const;
+  const store = makeStore({
+    [ids[0]]: { modelCooldowns: { [sonnet]: first, sibling: start + 60_000 } },
+    [ids[1]]: { modelCooldowns: { [sonnet]: second, sibling: start + 60_000 } },
+  });
+  expect(getStoredRateLimitResetAt(store, [...ids], sonnet)).toBe(first);
+});
+
 it("resolves valid account-wide timestamps and ignores model-scoped windows", () => {
   const cases: Array<[Stats, Model, number | null]> = [
     [{}, undefined, null],
@@ -308,6 +321,8 @@ it("keeps model-scoped subscription blocks while ignoring managed transient cool
   expect(isProfileInCooldown(store, profileId, now, "target")).toBe(true);
   expect(isProfileInCooldown(store, profileId, now, "sibling")).toBe(false);
   expect(isProfileInCooldown(store, profileId, now, null)).toBe(false);
+  expect(resolveProfileUnusableUntilForDisplay(store, profileId)).toBe(until);
+  expect(resolveProfileUnusableUntilForDisplay(store, profileId, null)).toBeNull();
   const reason = (forModel: string | null) =>
     resolveProfilesUnavailableReason({ store, profileIds: [profileId], now, forModel });
   expect(reason("target")).toBe("rate_limit");
