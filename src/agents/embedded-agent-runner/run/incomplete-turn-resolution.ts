@@ -14,7 +14,6 @@ import {
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import type { AuthProfileFailureReason } from "../../auth-profiles.js";
 import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
-import { sanitizeUserFacingText } from "../../embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
 import type { MessagingToolSend } from "../../embedded-agent-messaging.types.js";
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
@@ -22,7 +21,7 @@ import { renderAssistantRequestFailureCopy } from "../../failover/assistant-requ
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import {
   renderAuthProfileFailoverCopy,
-  renderRateLimitReplyCopy,
+  renderRateLimitOrOverloadedCopy,
 } from "../../failover/user-copy.js";
 import { buildProviderAuthRecoveryHint } from "../../provider-auth-recovery-hint.js";
 import {
@@ -208,12 +207,9 @@ export function resolveIncompleteTurnPayloadText(params: {
       ? (failureFacts.requestFailureText ??
         failureFacts.providerRequestError?.userMessage ??
         (failureFacts.reason === "rate_limit"
-          ? renderRateLimitReplyCopy({
-              message: formatErrorMessage(promptError),
+          ? renderRateLimitOrOverloadedCopy({
               reason: failureFacts.reason,
-              provider: failureFacts.provider ?? params.terminalFailure?.provider,
-              code: failureFacts.code,
-              sanitizeText: (text) => sanitizeUserFacingText(text, { errorContext: true }),
+              raw: formatErrorMessage(promptError),
             })
           : undefined) ??
         renderAssistantRequestFailureCopy({

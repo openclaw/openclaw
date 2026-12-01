@@ -55,7 +55,8 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     {
       name: "prefers Codex's retry time over a stale unexhausted window",
       options: {
-        message: "You've hit your usage limit. Try again at Dec 2nd, 2026 12:50 AM.",
+        message:
+          "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 2nd, 2026 12:50 AM.",
         rateLimits: {
           rateLimits: bucket({
             primary: window(13, nowSeconds + 4 * 3600),
@@ -65,8 +66,10 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         },
         nowMs,
       },
-      expected: /Codex says to try again at Dec 2nd, 2026 12:50 AM/,
-      rejected: /Next reset/,
+      // Short enough that reply rendering keeps it instead of generic retry copy.
+      expected:
+        /^Codex reported a usage or quota limit\. Codex says to try again at Dec 2nd, 2026 12:50 AM\. Wait until the retry time,/,
+      rejected: /Next reset|chatgpt\.com/,
     },
     {
       name: "names the exhausted window whose reset it reports",
@@ -81,7 +84,7 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         nowMs,
       },
       expected: /Your weekly Codex usage limit is reached\. Next reset in 2 days,/,
-      rejected: /Next reset in 4 hours|Codex says to try again/,
+      rejected: /Next reset in 4 hours|Codex says to try again|You've hit/,
     },
     {
       name: "does not borrow a sibling bucket's reset",

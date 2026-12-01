@@ -135,7 +135,9 @@ export function formatCodexUsageLimitErrorMessage(params: {
     (ordinaryUsageAllowed === undefined && !usageSummary?.blocked
       ? selectRateLimitWindowEntry(allSnapshots.flatMap(readWindowEntries), nowMs, "next")?.window
       : undefined);
-  const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX, ...(message ? [message] : [])];
+  // Codex's own prose repeats the retry time around upgrade links. With a reset to name,
+  // the notice keeps only the facts so reply rendering keeps it instead of generic copy.
+  const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX];
   let recoveryAction = "Check the active account's usage and billing details";
   const codexRetryHint = extractCodexRetryHint(message);
   // A window below 100% is only the soonest reset of a possibly stale snapshot;
@@ -158,6 +160,9 @@ export function formatCodexUsageLimitErrorMessage(params: {
     parts.push(`Codex says to try again ${codexRetryHint}.`);
     recoveryAction = "Wait until the retry time";
   } else {
+    if (message) {
+      parts.push(message);
+    }
     if (usageSummary?.blockingPeriod && usageSummary.blockingReason) {
       parts.push(`Your ${usageSummary.blockingReason}.`);
     }

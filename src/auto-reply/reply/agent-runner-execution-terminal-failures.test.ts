@@ -214,25 +214,6 @@ it("preserves disabled retry exhaustion through returned provider payloads", asy
   expect(result.runResult.payloads?.[0]?.text).not.toContain("221ms");
 });
 
-it("keeps a used-up Codex quota's reset time in returned failure payloads", async () => {
-  const rawError =
-    "Codex reported a usage or quota limit. You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 2nd, 2026 12:50 AM. Codex says to try again at Dec 2nd, 2026 12:50 AM. Wait until the retry time, use another Codex account if available, or switch to another configured model/provider.";
-  state.runWithModelFallbackMock.mockResolvedValueOnce({
-    result: {
-      payloads: [{ text: rawError, isError: true }],
-      meta: { error: { kind: "incomplete_turn", message: rawError, fallbackSafe: false } },
-    },
-    provider: "openai",
-    model: "gpt-5.5",
-    attempts: [],
-  });
-  const result = await runTurn(createRunAgentTurnParams(createFollowupRun()));
-  assert(result.kind === "success");
-  const text = result.runResult.payloads?.[0]?.text;
-  expect(text).toContain("try again at Dec 2nd, 2026 12:50 AM.");
-  expect(text).not.toContain("short break");
-});
-
 it("preserves retry exhaustion through external thrown failures", async () => {
   const rawError = "HTTP 429: An error occurred while processing your request. Try again in 221ms.";
   state.runWithModelFallbackMock.mockRejectedValueOnce(

@@ -504,9 +504,9 @@ export function renderRateLimitReplyCopy(
     usageAttempt?.error ??
     (directProvider === "openai" && directReason === "rate_limit" ? providerMessage : undefined);
   if (text) {
-    // Error-context rendering reclassifies without the provider and turns a long
-    // usage-limit notice into generic retry copy.
-    const message = renderSanitizedUserFacingText(sanitizeText?.(text) ?? text)
+    const message = renderSanitizedUserFacingText(sanitizeText?.(text) ?? text, {
+      errorContext: true,
+    })
       .split(/\r?\n/u)
       .map((line) => line.trim())
       .filter(Boolean)
@@ -525,6 +525,7 @@ export function renderRateLimitReplyCopy(
     if (params.reason === "rate_limit" && isPeriodicUsageLimitErrorMessage(providerMessage)) {
       const copy = renderSanitizedUserFacingText(
         params.sanitizeText?.(providerMessage) ?? providerMessage,
+        { errorContext: true },
       );
       return copy.startsWith("⚠️") ? copy : `⚠️ ${copy}`;
     }
