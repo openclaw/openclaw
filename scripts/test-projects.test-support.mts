@@ -2434,7 +2434,7 @@ function findDirectImporters(
 
 /** Prove an entry is unshared using the canonical targeted reverse-import scan. */
 export function hasImportGraphConsumers(
-  changedPaths: string[],
+  changedPaths: readonly string[],
   cwd = process.cwd(),
   options: ImportGraphOptions = {},
 ) {
@@ -2471,6 +2471,10 @@ export function hasImportGraphConsumers(
     return changedPaths.some((file) =>
       cached.graph.reverseImports.get(file)?.some((importer) => importer !== file),
     );
+  }
+  // Helper searches omit basenames, so only a complete cached graph can rule out sharing.
+  if (changedPaths.some((file) => file.startsWith("test/helpers/"))) {
+    return true;
   }
   const terms = [...termsByFile.values()].flat();
   const matches = listImportGraphGrepMatches(cwd, terms, options);
@@ -2546,7 +2550,11 @@ function getImportGraph(
   const missingKey = missingPaths.toSorted().join("\0");
   const cacheKey = importGraphCacheKey(cwd, options);
   const cached = cachedImportGraphs.get(cacheKey);
-  if (cached?.additionalPaths === missingKey) {
+  if (
+    cached?.additionalPaths === missingKey &&
+    cached.graph.files.length === files.length &&
+    cached.graph.files.every((file, index) => file === files[index])
+  ) {
     return cached.graph;
   }
   for (const file of missingPaths) {
