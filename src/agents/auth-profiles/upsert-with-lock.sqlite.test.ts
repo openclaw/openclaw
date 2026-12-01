@@ -234,6 +234,69 @@ it("lifts only a legacy model hold with attributable provider timing", async () 
   });
 });
 
+it.each(["without a disable", "with a billing disable"] as const)(
+  "recomputes legacy failure counts when lifting a scoped provider reset %s",
+  async (scenario) => {
+    await withAgentDir(async (agentDir) => {
+      const profileId = "openai:shared";
+      const model = "model-a";
+      const now = Date.now();
+      const deadline = now + 120_000;
+      const disabled = scenario === "with a billing disable";
+      const billing = { disabledReason: "billing", disabledUntil: now + 60_000 };
+      saveAuthProfileStore(
+        keyStore({ [profileId]: "synthetic-key" }, { lastGood: { openai: profileId } }),
+        agentDir,
+      );
+      const { db } = openOpenClawAgentDatabase({
+        agentId: "work",
+        path: resolveAuthProfileDatabasePath(agentDir),
+      });
+      const result = db.prepare("UPDATE auth_profile_state SET state_json = ?").run(
+        JSON.stringify({
+          usageStats: {
+            [profileId]: {
+              cooldownUntil: deadline,
+              cooldownReason: "rate_limit",
+              cooldownModel: model,
+              rateLimitReset: { at: deadline, model },
+              lastFailureAt: now - 60_000,
+              ...(disabled
+                ? { ...billing, failureCounts: { billing: 2, auth: 3 }, errorCount: 5 }
+                : { failureCounts: { auth: 4 }, errorCount: 4 }),
+            },
+          },
+        }),
+      );
+      assert(result.changes === 1);
+
+      const reloaded = readPersistedStore(agentDir);
+      assert(reloaded);
+      expect(reloaded.usageStats?.[profileId]).toEqual({
+        lastFailureAt: now - 60_000,
+        modelCooldowns: { [model]: deadline },
+        ...(disabled ? { ...billing, failureCounts: { billing: 2 }, errorCount: 2 } : {}),
+      });
+      if (disabled) {
+        expect(isProfileInCooldown(reloaded, profileId, now, "model-c")).toBe(true);
+      } else {
+        await markAuthProfileFailure({
+          store: reloaded,
+          agentDir,
+          profileId,
+          reason: "auth",
+          modelId: "model-c",
+        });
+        const updated = readPersistedStore(agentDir)?.usageStats?.[profileId];
+        assert(updated?.lastFailureAt !== undefined);
+        expect(updated.cooldownUntil).toBe(updated.lastFailureAt + 30_000);
+        expect(updated.failureCounts).toEqual({ auth: 1 });
+        expect(updated.modelCooldowns).toEqual({ [model]: deadline });
+      }
+    });
+  },
+);
+
 it.each(["account-wide", "model-scoped"] as const)(
   "honors a longer %s legacy rate-limit hold after a timeout relabels it",
   async (scope) => {

@@ -170,6 +170,24 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       }
     }
   }
+  if (releaseScalar && !stats.cooldownUntil) {
+    // A timed 429 could replace an expired account hold without resetting its counts.
+    const { billing, auth_permanent: authPermanent } =
+      asDateTimestampMs(stats.disabledUntil) !== undefined && (stats.disabledUntil ?? 0) > 0
+        ? (stats.failureCounts ?? {})
+        : {};
+    const remaining = (billing ?? 0) + (authPermanent ?? 0);
+    if (remaining > 0) {
+      stats.failureCounts = {
+        ...(billing ? { billing } : {}),
+        ...(authPermanent ? { auth_permanent: authPermanent } : {}),
+      };
+      stats.errorCount = remaining;
+    } else {
+      delete stats.failureCounts;
+      delete stats.errorCount;
+    }
+  }
   setStat("modelCooldowns", boundModelCooldowns([...windows]));
   return Object.keys(stats).length > 0 ? stats : undefined;
 }
