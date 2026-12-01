@@ -538,6 +538,14 @@ acknowledgement; a zero exit alone is not proof of compaction. Do not declare
 this capability for a command that creates a separate session or requires an
 ordinary model turn.
 
+A JSONL backend can implement `createJsonlValidator()` to read records beyond
+the raw capture limit. OpenClaw calls its `observeLine(line)` for each complete
+line and uses `finish()` for the validation result. Return
+`{ ok: true, resumeCheckpointId }` when a new transcript row can anchor a fork.
+Omit the checkpoint to preserve the stored value, or return `null` for the
+checkpoint when compaction invalidates it. Return `{ ok: true, compacted: false }`
+when the command skipped compaction. Include an optional `reason` to explain the skip in chat.
+
 ## MCP tool bridge
 
 CLI backends do not receive OpenClaw tools by default. If the CLI can consume

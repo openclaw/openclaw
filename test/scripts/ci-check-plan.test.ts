@@ -435,7 +435,7 @@ it.each([
         expect(plan.lint_core_matrix.include).toEqual([]);
         expect(JSON.parse(plan.central_lint_selection_json)).toMatchObject({
           rootTestFiles: [changedPath],
-          fullGroups: ["scripts"],
+          fullGroups: [],
         });
       }
     } else {

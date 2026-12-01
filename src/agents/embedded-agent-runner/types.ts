@@ -60,6 +60,11 @@ export type EmbeddedAgentRunResult = {
   /** Completed core yield settlement, not a requester-visible final reply. */
   requesterContinuationSettled?: true;
   successfulCronAdds?: number;
+  /**
+   * The latest plan this run saved still lists unfinished steps. The reply owner may queue one
+   * follow-up turn after this run's answer is delivered.
+   */
+  unfinishedPlanSaved?: true;
 };
 
 export type EmbeddedAgentCompactResult = {

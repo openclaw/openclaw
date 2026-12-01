@@ -31,7 +31,17 @@ export function neutralizeMarkdownFences(value: string): string {
   return value.replaceAll("```", "`\u200b``");
 }
 
-function sanitizeContextJsonString(value: string): string {
+function sanitizeContextJsonString(value: string, preserveSuffix?: string): string {
+  if (preserveSuffix && value.endsWith(preserveSuffix)) {
+    // Budget the rendered prefix: neutralizing a fence adds a character.
+    const prefix = neutralizeMarkdownFences(value.slice(0, MAX_CONTEXT_JSON_STRING_CHARS + 1));
+    const marker = `…[truncated]${preserveSuffix}`;
+    return truncateWithMarker(prefix, MAX_CONTEXT_JSON_STRING_CHARS, {
+      marker,
+      reserve: marker.length,
+      trimEnd: true,
+    });
+  }
   return neutralizeMarkdownFences(
     truncateWithMarker(value, MAX_CONTEXT_JSON_STRING_CHARS, {
       marker: "…[truncated]",
@@ -41,11 +51,17 @@ function sanitizeContextJsonString(value: string): string {
   );
 }
 
-export function formatContextJsonBlock(label: string, payload: unknown): string {
+export function formatContextJsonBlock(
+  label: string,
+  payload: unknown,
+  preserveSuffix?: string,
+): string {
   return [
     label,
     "```json",
-    JSON.stringify(mapNestedStrings(payload, sanitizeContextJsonString)),
+    JSON.stringify(
+      mapNestedStrings(payload, (value) => sanitizeContextJsonString(value, preserveSuffix)),
+    ),
     "```",
   ].join("\n");
 }

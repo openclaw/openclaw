@@ -17,12 +17,14 @@ import {
   hasReplyChannelData,
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
-  renderMessagePresentationChartFallbackText,
-  renderMessagePresentationTableFallbackText,
   type LegacyInteractiveReply,
   type MessagePresentation,
   type ReplyPayloadDelivery,
 } from "../../interactive/payload.js";
+import {
+  renderMessagePresentationChartFallbackText,
+  renderMessagePresentationTableFallbackText,
+} from "../../interactive/presentation-data-fallback.js";
 import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";

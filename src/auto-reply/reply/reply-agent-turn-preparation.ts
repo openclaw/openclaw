@@ -44,7 +44,7 @@ import {
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import {
-  isGoalContinuationCurrent,
+  isAutomaticSuccessorCurrent,
   isGoalContinuationPlacementCurrent,
 } from "./goal-continuation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
@@ -342,8 +342,9 @@ export async function prepareReplyAgentTurn<TConfigured>(
         admissionEntry ??
         (initialEntry?.sessionId === operation.sessionId ? initialEntry : undefined);
       const goalContinuation = params.queued.goalContinuation;
-      if (goalContinuation) {
-        const goalEntry =
+      const automaticSuccessor = Boolean(goalContinuation || params.queued.planFollowup);
+      if (automaticSuccessor) {
+        const successorEntry =
           replySessionKey && params.defaults.storePath
             ? await readSessionEntryInWorker({
                 storePath: params.defaults.storePath,
@@ -351,7 +352,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
               })
             : activeEntry;
         if (
-          !isGoalContinuationCurrent(goalContinuation, goalEntry) ||
+          !isAutomaticSuccessorCurrent(params.queued, successorEntry) ||
           getFollowupQueueDepth(replySessionKey ?? "") > 0
         ) {
           return { kind: "skipped", reason: "goal-inactive", operation } as const;
@@ -650,7 +651,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           );
         }
       }
-      if (goalContinuation) {
+      if (automaticSuccessor) {
         const currentEntry =
           replySessionKey && params.defaults.storePath
             ? await readSessionEntryInWorker({
@@ -658,17 +659,19 @@ export async function prepareReplyAgentTurn<TConfigured>(
                 sessionKey: replySessionKey,
               })
             : session.current();
-        const placementCurrent = await isGoalContinuationPlacementCurrent({
-          continuation: goalContinuation,
-          agentId: run.agentId,
-          sessionKey: replySessionKey ?? "",
-          hasOperatorAuthority: Boolean(operatorAuthority),
-          requiresWorker: Boolean(run.config?.cloudWorkers?.requiredProfile),
-        });
+        const placementCurrent =
+          !goalContinuation ||
+          (await isGoalContinuationPlacementCurrent({
+            continuation: goalContinuation,
+            agentId: run.agentId,
+            sessionKey: replySessionKey ?? "",
+            hasOperatorAuthority: Boolean(operatorAuthority),
+            requiresWorker: Boolean(run.config?.cloudWorkers?.requiredProfile),
+          }));
         if (
           !placementCurrent ||
           operation.abortSignal.aborted ||
-          !isGoalContinuationCurrent(goalContinuation, currentEntry) ||
+          !isAutomaticSuccessorCurrent(params.queued, currentEntry) ||
           getFollowupQueueDepth(replySessionKey ?? "") > 0
         ) {
           return { kind: "skipped", reason: "goal-inactive", operation } as const;
