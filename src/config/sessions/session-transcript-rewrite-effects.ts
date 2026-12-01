@@ -5,6 +5,7 @@ import {
   projectRecordedModelPrompt,
 } from "../../sessions/user-turn-transcript.message.js";
 import { normalizePersistedSteerTargetRunId } from "../../sessions/user-turn-transcript.metadata.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
 import {
   extractTranscriptIndexEntry,
   hasTranscriptMessage,
@@ -17,6 +18,24 @@ export function transcriptRewritePreservesAdmission(
 ): boolean {
   const before: unknown = JSON.parse(beforeJson);
   const after: unknown = JSON.parse(afterJson);
+  if (isRecord(before) && isRecord(before.message) && before.message.role === "assistant") {
+    // Media enrichment adds display blocks and managed media URLs beside the model's
+    // unchanged reply, so replay content and earlier completed turns keep their evidence.
+    for (const event of [before, after]) {
+      const message = isRecord(event) ? event.message : undefined;
+      if (!isRecord(message)) {
+        return false;
+      }
+      delete message[ASSISTANT_DISPLAY_CONTENT_FIELD];
+      if (isRecord(message.openclawDelivery)) {
+        delete message.openclawDelivery.mediaUrls;
+        if (Object.keys(message.openclawDelivery).length === 0) {
+          delete message.openclawDelivery;
+        }
+      }
+    }
+    return isDeepStrictEqual(before, after);
+  }
   const beforeMetadata =
     isRecord(before) && isUserMessage(before.message) ? before.message["__openclaw"] : undefined;
   const previousSteerTarget = beforeMetadata?.steerTargetRunId;

@@ -513,7 +513,8 @@ describe("generated-media transcript enrichment", () => {
           const after = snapshot();
           expect(after.rows).toHaveLength(before.rows.length);
           expect(after.watermark.maxSeq).toBe(before.watermark.maxSeq);
-          expect(after.watermark.generation).not.toBe(before.watermark.generation);
+          // Display-only media leaves earlier completed-turn anchors valid.
+          expect(after.watermark.generation).toBe(before.watermark.generation);
           for (const [index, row] of before.rows.entries()) {
             const rewritten = after.rows[index];
             if (row.event.id !== MESSAGE_ID) {

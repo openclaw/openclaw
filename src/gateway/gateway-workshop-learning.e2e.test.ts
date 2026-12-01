@@ -24,8 +24,15 @@ import { createTrackedProvider } from "./test-helpers.tracked-provider.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 type ProviderRequest = {
+  input?: Array<{ role?: string; content?: Array<{ text?: string }> | string }>;
   tools?: Array<{ name?: string }>;
 };
+
+// A 1x1 PNG the later reply delivers, so chat.send enriches that reply with display media.
+const CHART_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64",
+);
 
 async function withResponsesProvider(
   handle: (body: string, response: ServerResponse) => void | Promise<void>,
@@ -170,7 +177,7 @@ describe("Gateway automatic Workshop learning", () => {
   );
 
   it(
-    "patches a learned skill through skill_workshop and announces it without rewriting source history",
+    "patches a learned skill through skill_workshop while a later reply in the source chat gains display media",
     { timeout: 150_000 },
     async () => {
       const state = await createOpenClawTestState({
@@ -183,6 +190,9 @@ describe("Gateway automatic Workshop learning", () => {
       const releaseReview = createDeferred();
       let reviewActions: Array<{ name: string; args: Record<string, unknown> }> = [];
       let foregroundRequests = 0;
+      const laterMessage = "LATER_MEDIA_FOLLOW_UP: send the chart.";
+      const laterReplyText = "Here is the chart.";
+      const laterRequests: ProviderRequest[] = [];
       const outsideFile = path.join(state.workspaceDir, "operator-owned.txt");
       const outsideContent = "OUTSIDE_WORKSHOP_SENTINEL_MUST_NOT_ENTER_REVIEW\n";
       const oldRule = "Declare publication complete when the health check is green.";
@@ -203,6 +213,7 @@ Retain the distinct rollback procedure after verifying the previous public gener
       const originalSupport = `# Activation\n\n${oldRule}\nKeep the activation receipt until verification completes.\n`;
       try {
         await fs.writeFile(outsideFile, outsideContent);
+        await fs.writeFile(path.join(state.workspaceDir, "chart.png"), CHART_PNG);
         await Promise.all(
           Array.from({ length: 9 }, (_, index) =>
             fs.writeFile(
@@ -214,6 +225,24 @@ Retain the distinct rollback procedure after verifying the previous public gener
         await withResponsesProvider(
           async (body, response) => {
             const payload = JSON.parse(body) as ProviderRequest;
+            if (
+              payload.input?.some(
+                (item) =>
+                  item.role === "user" &&
+                  (typeof item.content === "string"
+                    ? item.content.includes(laterMessage)
+                    : item.content?.some((part) => part.text?.includes(laterMessage))),
+              ) &&
+              !body.includes("Background skill review")
+            ) {
+              laterRequests.push(payload);
+              writeOpenAiResponsesText(response, {
+                text: `${laterReplyText}\nMEDIA:./chart.png`,
+                messageId: "later_media_done",
+                responseId: "later_media_done",
+              });
+              return;
+            }
             if (foregroundRequests < 10) {
               foregroundRequests += 1;
               if (foregroundRequests < 10) {
@@ -344,7 +373,37 @@ Retain the distinct rollback procedure after verifying the previous public gener
               45_000,
               "The idle Workshop review did not reach the provider.",
             );
-            releaseReview.resolve();
+            try {
+              // A later chat.send turn whose reply delivers media; its completion rewrites
+              // that reply in place with display-only media while the review is running.
+              const later = await gateway!.client.request<{ runId: string }>("chat.send", {
+                sessionKey,
+                message: laterMessage,
+                idempotencyKey: randomUUID(),
+              });
+              const laterCompleted = await gateway!.client.request<{ status: string }>(
+                "agent.wait",
+                { runId: later.runId, timeoutMs: 30_000 },
+                { timeoutMs: 35_000 },
+              );
+              expect(laterCompleted.status).toBe("ok");
+              expect(laterRequests).toHaveLength(1);
+              expect(reviewRequests).toHaveLength(1);
+              await expect
+                .poll(() => JSON.stringify(loadTranscriptEventsSync(source)), {
+                  timeout: 10_000,
+                  interval: 100,
+                })
+                .toContain(`"openclawDisplayContent":[{"type":"text","text":"${laterReplyText}"}`);
+              // Chat history still shows the delivered image after the in-place rewrite.
+              const history = await gateway!.client.request<{ messages: unknown[] }>(
+                "chat.history",
+                { sessionKey },
+              );
+              expect(JSON.stringify(history.messages.at(-1))).toContain("artifact_managed_image_");
+            } finally {
+              releaseReview.resolve();
+            }
             await expect
               .poll(() => JSON.stringify(loadTranscriptEventsSync(source)), {
                 timeout: 80_000,

@@ -30,8 +30,12 @@ import {
   readCurrentProjectionSnapshot,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
 import { readActiveTranscriptEntryAnchorFromProjection } from "./session-accessor.sqlite-transcript-anchor.js";
-import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import {
+  appendTranscriptEventsInTransaction,
+  rewriteSqliteTranscriptEventRowsInTransaction,
+} from "./session-accessor.sqlite-transcript-store.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import {
@@ -547,6 +551,68 @@ it("validates a through-anchor in one statement and observes later source writes
 
   await replaceTranscriptEvents(scope, events);
   expect(read).toThrow("Completed-turn transcript anchor changed");
+});
+
+it("keeps a completed-turn anchor across a later reply's display media for open and reopened readers", async ({
+  scope,
+}) => {
+  const entry = {
+    sessionId: scope.sessionId,
+    updatedAt: 1,
+    lifecycleRevision: "original",
+    permissionMode: "full" as const,
+  };
+  const { database, resolved, writeEntry, append } = await seedDatabase(scope);
+  writeEntry(entry);
+  const through = readFacts(database, resolved, { entryIds: ["answer"] }).anchors[0]!;
+  const selection = { entryIds: [], contextValidation: { through, expectedAuthority: entry } };
+  const later = message("later", "answer", "Here is the chart.\nMEDIA:./chart.png", "later-run");
+  append(later);
+  const rewriteLater = (db: typeof database, patch: Record<string, unknown>) => {
+    const row = readTranscriptEventRows(db, scope.sessionId).find(
+      (candidate) => JSON.parse(candidate.eventJson).id === "later",
+    )!;
+    const current = JSON.parse(row.eventJson);
+    runSqliteImmediateTransactionSync(db.db, () =>
+      rewriteSqliteTranscriptEventRowsInTransaction(db, resolved, [
+        {
+          seq: row.seq,
+          expectedEventJson: row.eventJson,
+          event: { ...current, message: { ...current.message, ...patch } },
+        },
+      ]),
+    );
+  };
+  // Chat media enrichment keeps the model reply and adds display blocks and managed URLs.
+  rewriteLater(database, {
+    openclawDisplayContent: [
+      { type: "text", text: "Here is the chart." },
+      { type: "image", artifactId: "artifact_managed_image_chart", mimeType: "image/png" },
+    ],
+    openclawDelivery: { mediaUrls: ["./chart.png"] },
+  });
+  expect(readFacts(database, resolved, selection).contextValidated).toBe(true);
+  await expect(readAnchors(scope, selection)).resolves.toMatchObject({ contextValidated: true });
+  await closeOpenClawAgentDatabaseByPathAsync(scope.storePath);
+  await expect(readAnchors(scope, selection)).resolves.toMatchObject({ contextValidated: true });
+
+  // Model-visible changes to the later reply still revoke the earlier anchor.
+  const reopened = openDatabase(scope);
+  for (const patch of [
+    { content: "A different chart." },
+    { openclawDelivery: { mediaUrls: ["./chart.png"], tts: { tagged: true, text: "spoken" } } },
+  ]) {
+    const current = readFacts(reopened, resolved, { entryIds: ["answer"] }).anchors[0]!;
+    const fenced = {
+      entryIds: [],
+      contextValidation: { through: current, expectedAuthority: entry },
+    };
+    expect(readFacts(reopened, resolved, fenced).contextValidated).toBe(true);
+    rewriteLater(reopened, patch);
+    expect(() => readFacts(reopened, resolved, fenced)).toThrow(
+      "Completed-turn transcript anchor changed",
+    );
+  }
 });
 
 it("reads a standalone watermark in one statement and observes committed appends and rewrites", async ({
