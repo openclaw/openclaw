@@ -169,7 +169,12 @@ async function resolveSourceUri(
     dispatcherPolicy:
       dispatcherPolicy?.mode === "explicit-proxy"
         ? { mode: "explicit-proxy", proxyUrl: dispatcherPolicy.proxyUrl }
-        : { mode: dispatcherPolicy?.mode ?? "env-proxy" },
+        : {
+            ...dispatcherPolicy,
+            mode: dispatcherPolicy?.mode ?? "env-proxy",
+            connect: undefined,
+            pinnedHostname: undefined,
+          },
     timeoutMs: upload.timeoutMs(),
   });
   try {

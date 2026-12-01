@@ -71,7 +71,7 @@ it("denies private polling without needing a proxy override", async () => {
   await expectBlocked(privateNetworkConfig(false, "http://127.0.0.1:9"));
 });
 
-it("uploads the local clip before submitting its Runway URI", async () => {
+it("uploads the local clip with proxy TLS before submitting its Runway URI", async () => {
   const buffer = Buffer.alloc(4 * 1024 * 1024, 0x75);
   const uploadUrl = "https://storage.example.com/upload";
   const runwayUri = "runway://test-upload";
@@ -90,7 +90,20 @@ it("uploads the local clip before submitting its Runway URI", async () => {
       provider: "runway",
       model: "aleph2",
       prompt: "lobster",
-      cfg: {},
+      cfg: {
+        models: {
+          providers: {
+            runway: {
+              baseUrl: "https://api.dev.runwayml.com",
+              models: [],
+              request: {
+                proxy: { mode: "env-proxy", tls: { ca: "test-proxy-ca" } },
+                tls: { serverName: "runway-api.test" },
+              },
+            },
+          },
+        },
+      },
       inputVideos: [{ buffer, mimeType: "video/webm" }],
     }),
   ).rejects.toBe(submitted);
@@ -100,6 +113,10 @@ it("uploads the local clip before submitting its Runway URI", async () => {
   });
   const request = storage.mock.calls[0]?.[0];
   expect(request).toMatchObject({ url: uploadUrl, init: { method: "POST" } });
+  expect(request?.dispatcherPolicy).toEqual({
+    mode: "env-proxy",
+    proxyTls: { ca: "test-proxy-ca" },
+  });
   expect(new Headers(request?.init?.headers).has("authorization")).toBe(false);
   const form = request?.init?.body;
   assert(form instanceof FormData);
