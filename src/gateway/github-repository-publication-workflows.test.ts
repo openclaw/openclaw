@@ -58,8 +58,10 @@ const createFixture = async (
 };
 const rejected = {
   status: "failed",
-  code: "github_rejected",
-  nextAction: expect.stringMatching(/Ask a (Gateway admin to do it|maintainer to publish)/),
+  code: "workflow_changes_forbidden",
+  nextAction: expect.stringMatching(
+    /Ask a Gateway admin to do it.*contributor-owned fork.*exclude the workflow edits/u,
+  ),
 };
 const writes = () => mocks.runCommand.mock.calls.filter(([args]) => args.includes("POST"));
 const treeReads = () =>
@@ -291,9 +293,17 @@ describe("repository checkpoint workflow authority", () => {
     const result = await f.publish("refreshed");
     const expected = incomplete
       ? { status: "failed", code: "unavailable" }
-      : ambiguous || limited
-        ? rejected
-        : published;
+      : limited
+        ? {
+            status: "failed",
+            code: "github_rejected",
+            nextAction: expect.stringContaining(
+              history === "commit-budget" ? "source-history limit" : "ancestry-boundary limit",
+            ),
+          }
+        : ambiguous
+          ? rejected
+          : published;
     expect(result, JSON.stringify(result)).toMatchObject(expected);
     const paged = history.startsWith("paged-");
     expect(sourcePages).toEqual(history === "previous-head" ? [1, 1] : paged ? [1, 2] : [1]);
