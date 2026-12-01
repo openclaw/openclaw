@@ -162,9 +162,20 @@ function resolveAgentScopedMediaAccess(
     ? captureAgentWorkspaceOutboundMedia(resolvedWorkspaceDir)
     : undefined;
   const managedLocalRoots = getManagedMediaLocalRoots(params.mediaSources);
-  const configuredHostLocalRoots =
-    params.mediaAccess?.localRoots ??
-    (registeredMedia
+  // Pre-set localRoots (Gateway RPC bindings, tool bindings) name where the caller
+  // may already read; they are a base to expand from, not a cap on this send's own
+  // media sources. Expansion only applies while root expansion is allowed, so
+  // workspaceOnly presets stay authoritative.
+  const configuredHostLocalRoots = params.mediaAccess?.localRoots
+    ? getAgentScopedMediaLocalRootsForSources({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        mediaSources: params.mediaSources,
+        sessionWorkspaceDir: params.sessionWorkspaceDir,
+        workspaceOnly: params.workspaceOnly,
+        baseRoots: params.mediaAccess.localRoots,
+      })
+    : registeredMedia
       ? getAgentScopedMediaLocalRoots(params.cfg, params.agentId, params.sessionWorkspaceDir)
       : getAgentScopedMediaLocalRootsForSources({
           cfg: params.cfg,
@@ -172,7 +183,7 @@ function resolveAgentScopedMediaAccess(
           mediaSources: params.mediaSources,
           sessionWorkspaceDir: params.sessionWorkspaceDir,
           workspaceOnly: params.workspaceOnly,
-        }));
+        });
   // The remote reader intercepts these namespaces. Native host reads also exclude
   // their opened real paths, so granted ancestor roots can still serve sibling files.
   const registeredRoots =

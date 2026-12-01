@@ -173,12 +173,12 @@ export function getAgentScopedMediaLocalRootsForSources(params: {
   mediaSources?: readonly string[];
   sessionWorkspaceDir?: string;
   workspaceOnly?: boolean;
+  /** Pre-resolved roots to expand from instead of the default agent-scoped base. */
+  baseRoots?: readonly string[];
 }): readonly string[] {
-  const roots = getAgentScopedMediaLocalRoots(
-    params.cfg,
-    params.agentId,
-    params.sessionWorkspaceDir,
-  );
+  const roots = params.baseRoots
+    ? Array.from(new Set(params.baseRoots.map((root) => path.resolve(root))))
+    : getAgentScopedMediaLocalRoots(params.cfg, params.agentId, params.sessionWorkspaceDir);
   if (!resolveEffectiveToolFsRootExpansionAllowed(params)) {
     return roots;
   }

@@ -343,17 +343,18 @@ async function handleInternalSourceReplySendAction(
     sources: mediaSources,
     assertCurrent: input.assertDirectAdapterHandoff,
   });
-  const mediaAccess =
-    input.mediaAccess ??
-    resolveAgentScopedOutboundMediaAccess({
-      cfg: input.cfg,
-      agentId,
-      workspaceDir: input.workspaceDir,
-      mediaSources,
-      ...messageActionRequesterMediaContext(input),
-      messageProvider: input.sessionKey ? undefined : INTERNAL_MESSAGE_CHANNEL,
-      accountId: input.sessionKey ? input.requesterAccountId : undefined,
-    });
+  const mediaAccess = resolveAgentScopedOutboundMediaAccess({
+    cfg: input.cfg,
+    agentId,
+    workspaceDir: input.workspaceDir,
+    mediaSources,
+    // Pre-set access funnels through the resolver so media sources still expand
+    // the allowed roots.
+    mediaAccess: input.mediaAccess,
+    ...messageActionRequesterMediaContext(input),
+    messageProvider: input.sessionKey ? undefined : INTERNAL_MESSAGE_CHANNEL,
+    accountId: input.sessionKey ? input.requesterAccountId : undefined,
+  });
   const sandboxMediaReadFile = input.workspaceMediaAccess?.readFile
     ? mediaAccess.readFile
     : undefined;
@@ -605,16 +606,17 @@ export async function runMessageAction(input: MessageActionInput): Promise<Messa
             assertCurrent: route.assertTargetAuthorityCurrent ?? input.assertDirectAdapterHandoff,
           });
 
-          const mediaAccess =
-            input.mediaAccess ??
-            resolveAgentScopedOutboundMediaAccess({
-              cfg,
-              agentId: resolvedAgentId,
-              mediaSources,
-              ...messageActionRequesterMediaContext(input),
-              messageProvider: input.sessionKey ? undefined : channel,
-              accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
-            });
+          const mediaAccess = resolveAgentScopedOutboundMediaAccess({
+            cfg,
+            agentId: resolvedAgentId,
+            mediaSources,
+            // Pre-set access (Gateway RPC / tool binding) funnels through the resolver
+            // so this action's media sources still expand the allowed roots.
+            mediaAccess: input.mediaAccess,
+            ...messageActionRequesterMediaContext(input),
+            messageProvider: input.sessionKey ? undefined : channel,
+            accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
+          });
           const sandboxMediaReadFile = input.workspaceMediaAccess?.readFile
             ? mediaAccess.readFile
             : undefined;

@@ -618,4 +618,46 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
 
     expect(result.readFile).toBeTypeOf("function");
   });
+
+  it("expands pre-set localRoots for the media sources of the send", async () => {
+    const base = tempDirs.make("media-preset-roots-expansion-");
+    const stateDir = path.join(base, "state");
+    const workspaceDir = path.join(base, "workspace-main");
+    const outsideFile = path.join(base, "outside-data", "report.txt");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.mkdir(path.dirname(outsideFile), { recursive: true });
+    await fs.writeFile(outsideFile, "outside attachment");
+    const cfg = { tools: { allow: ["read"] } } as OpenClawConfig;
+
+    // Binding-time resolution has no sources yet (Gateway RPC / tool binding shape):
+    // its roots cover the workspace but not this send's own media source.
+    const preset = resolveAgentScopedOutboundMediaAccess({ cfg, workspaceDir });
+    expect(preset.localRoots).not.toContain(path.dirname(outsideFile));
+
+    const resolved = resolveAgentScopedOutboundMediaAccess({
+      cfg,
+      workspaceDir,
+      mediaSources: [outsideFile],
+      mediaAccess: { localRoots: preset.localRoots },
+    });
+    expect(resolved.localRoots).toContain(path.resolve(path.dirname(outsideFile)));
+    const loaded = await loadWebMediaRaw(
+      outsideFile,
+      buildOutboundMediaLoadOptions({ mediaAccess: resolved }),
+    );
+    expect(loaded.buffer.toString()).toBe("outside attachment");
+
+    // With root expansion disabled the pre-set roots stay authoritative.
+    const workspaceOnly = resolveAgentScopedOutboundMediaAccess({
+      cfg: { tools: { allow: ["read"], fs: { workspaceOnly: true } } } as OpenClawConfig,
+      workspaceDir,
+      mediaSources: [outsideFile],
+      mediaAccess: { localRoots: preset.localRoots },
+    });
+    expect(workspaceOnly.localRoots).not.toContain(path.resolve(path.dirname(outsideFile)));
+    await expect(
+      loadWebMediaRaw(outsideFile, buildOutboundMediaLoadOptions({ mediaAccess: workspaceOnly })),
+    ).rejects.toThrow(/not under an allowed directory/i);
+  });
 });

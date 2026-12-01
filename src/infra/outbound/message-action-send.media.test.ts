@@ -292,4 +292,39 @@ describe("runMessageAction media access", () => {
       });
     });
   });
+
+  describe("pre-set media access", () => {
+    beforeEach(() => {
+      setTestPlugin(workspacePlugin, "workspace");
+    });
+
+    it("expands pre-set media access roots for the send's media source", async () => {
+      await withOpenClawTestState(
+        { layout: "state-only", prefix: "msg-preset-media-" },
+        async () => {
+          const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), "msg-preset-outside-"));
+          try {
+            const outsideFile = path.join(outsideDir, "file.pdf");
+            await fs.writeFile(outsideFile, "preset-outside");
+            // Pre-set access mirrors a Gateway RPC / tool binding: resolved without
+            // sources, its roots cover only the default media roots.
+            const result = await runMessageAction({
+              cfg: workspaceConfig,
+              action: "send",
+              dryRun: true,
+              params: { channel: "workspace", target: "12345678", media: outsideFile, message: "" },
+              mediaAccess: { localRoots: [path.resolve(resolvePreferredOpenClawTmpDir())] },
+            });
+
+            sendResult(result);
+            const sendCtx = requireRecord(sendArgs().ctx);
+            const localRoots = requireRecord(sendCtx.mediaAccess).localRoots;
+            expect(localRoots).toContain(path.resolve(outsideDir));
+          } finally {
+            await fs.rm(outsideDir, { recursive: true, force: true });
+          }
+        },
+      );
+    });
+  });
 });
