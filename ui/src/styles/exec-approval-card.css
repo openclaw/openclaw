@@ -519,9 +519,7 @@
 
 .exec-approval-list__item {
   display: grid;
-  --exec-approval-row-bg: var(--card);
-
-  grid-template-columns: 20px minmax(0, 1fr);
+  grid-template-columns: 20px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   width: 100%;
@@ -536,10 +534,8 @@
 
 .exec-approval-list__item:hover,
 .exec-approval-list__item:focus-visible {
-  --exec-approval-row-bg: var(--secondary);
-
   border-color: var(--border);
-  background: var(--exec-approval-row-bg);
+  background: var(--secondary);
 }
 
 .exec-approval-list__item:focus-visible {
@@ -555,23 +551,29 @@
   font-size: 10px;
 }
 
-.exec-approval-list__command {
+.exec-approval-list__request {
   grid-column: 2;
   grid-row: 1;
+  display: grid;
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
   font-size: 12px;
 }
 
+.exec-approval-list__name,
+.exec-approval-list__command {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.exec-approval-list__name {
+  font-weight: 600;
+}
+
 .exec-approval-list__expiry {
-  grid-column: 2;
+  grid-column: 3;
   grid-row: 1;
   justify-self: end;
-  z-index: 1;
-  min-width: calc(6ch + 24px);
-  padding-inline-start: 24px;
-  background: linear-gradient(to right, transparent, var(--exec-approval-row-bg) 24px);
   color: var(--warn);
   font: 11px/1.2 var(--mono);
   font-variant-numeric: tabular-nums;

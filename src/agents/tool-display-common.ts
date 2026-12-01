@@ -185,7 +185,7 @@ function resolveWriteDetail(toolKey: string, record: Record<string, unknown>): s
   return `${destinationPrefix} ${path}`;
 }
 
-function resolveWebSearchDetail(record: Record<string, unknown>): string | undefined {
+export function resolveWebSearchDetail(record: Record<string, unknown>): string | undefined {
   const queries = collectWebSearchQueries(record);
   const count =
     asPositiveFiniteNumber(record.count) ??

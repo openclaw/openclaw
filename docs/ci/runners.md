@@ -616,8 +616,12 @@ row in Boat mode. Other files retain their Boat placement. The hosted row bypass
 release runner groups and keeps its two-worker limit, preparation, and original
 job deadline; the test's 30-second child limit is unchanged.
 
-Boat uses store-only dependency setup. Scheduled cache warmers stay on hosted
-Ubuntu and retain the existing hosted namespace; a cache miss is valid. The
+Boat uses store-only dependency setup. Code warming stays on hosted Ubuntu.
+The dependency warmer also publishes Blacksmith's separate pnpm store for
+Testboxes, without exact dependency archives, Bun, or Chromium. This adds one
+2-class Blacksmith job per admitted warmer run, including the hourly schedule,
+with the existing 20-minute deadline. Testboxes only restore the store; a cache
+miss remains valid. The
 former build and named Node-row pilots are replaced by this general route.
 Failed-job-only retries retain their emitted plan but execute on hosted runners
 without the Boat CPU cap. Mixed ordinary runs retain the existing hybrid retry

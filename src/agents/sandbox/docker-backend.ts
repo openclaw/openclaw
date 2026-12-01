@@ -186,7 +186,7 @@ async function createContainerSandboxBackend(
         runtimeId: containerName,
         runtimeLabel: containerName,
         workdir: defaultWorkdir,
-        env: scratchEnv,
+        env: configuredEnv,
         configLabel: image,
         configLabelKind: "Image",
         capabilities: {
@@ -242,12 +242,28 @@ async function createContainerSandboxBackend(
             const pathExport = prependPath
               ? 'export PATH="${OPENCLAW_PREPEND_PATH}:$PATH"; unset OPENCLAW_PREPEND_PATH; '
               : "";
+            // Only implicit scratch variables may fall back. Check as the container UID,
+            // not the Gateway user, without another engine exec or changing the mount.
+            const defaults = (["TMPDIR", "TMP", "TEMP"] as const).filter(
+              (key) => configuredEnv?.[key] === undefined && requestedEnv[key] === undefined,
+            );
+            const fallback =
+              tempDir !== "/tmp" && defaults.length > 0
+                ? `if (
+  d="$${defaults[0]}"
+  while [ ! -e "$d" ] && [ ! -L "$d" ]; do
+    case "$d" in */*) d=\${d%/*} ;; *) exit 1 ;; esac
+    [ -n "$d" ] || d=/
+  done
+  [ -d "$d" ] && { [ ! -w "$d" ] || [ ! -x "$d" ]; }
+); then export ${defaults.map((key) => `${key}=/tmp`).join(" ")}; fi; `
+                : "";
             // Use absolute path for sh to avoid dependency on PATH resolution during exec.
             argv.push(
               containerId,
               "/bin/sh",
               "-lc",
-              `${pathExport}mkdir -p -- "$TMPDIR" || exit; ${command}`,
+              `${pathExport}${fallback}mkdir -p -- "$TMPDIR" || exit; ${command}`,
             );
             const hostEnv = { ...(boundEngine.baseEnv ?? process.env) };
             stripGatewayAllocatorEnv(hostEnv);

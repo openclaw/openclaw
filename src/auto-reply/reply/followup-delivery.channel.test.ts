@@ -358,6 +358,21 @@ describe("follow-up delivery channel boundary", () => {
     );
   });
 
+  it("keeps queued compaction notices at the DM root when reply threading is off", async () => {
+    const turn = createTurn("slack");
+    turn.queued.originatingChatType = "direct";
+    turn.queued.originatingTo = "channel:D1";
+    turn.queued.originatingReplyToMode = "off";
+    turn.queued.messageId = currentReply.replyToId;
+    channelState.outcomes = ["delivered"];
+    await sendToOrigin(turn, [currentReply], { kind: "block" });
+    expect(channelState.deliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ replyToId: null, threadId: null }),
+      undefined,
+      undefined,
+    );
+  });
+
   it("dedupes a current-reply status against its actual thread root", () => {
     registerCurrentReplyThreading();
     expect(
