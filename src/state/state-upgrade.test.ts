@@ -15,7 +15,7 @@ import * as legacyConfig from "../commands/doctor/shared/legacy-config-compat.js
 import { createConfigIO } from "../config/io.factory.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { loadCronJobsStore, saveCronJobsStore } from "../cron/store.js";
+import { loadCronJobsStore, saveCronJobsStore, saveCronQuarantinedJobs } from "../cron/store.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import { acquireGatewayLock, type GatewayLockHandle } from "../infra/gateway-lock.js";
@@ -32,6 +32,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { readConfigMachineState } from "./config-machine-state.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
@@ -339,71 +340,93 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
-it("adopts a legacy automation account during boot without Doctor", async () => {
-  await withOpenClawTestState(
-    { label: "boot-cron-adoption", env: { OPENAI_API_KEY: undefined } },
-    async (state) => {
-      const cfg: OpenClawConfig = {
-        agents: {
-          entries: { main: { agentDir: state.agentDir(), workspace: state.workspaceDir } },
-          defaults: { model: "openai/gpt-5.5" },
-        },
-        plugins: { allow: ["openai"], slots: { memory: "none" } },
-      };
-      await state.writeConfig(cfg);
-      setRuntimeConfigSnapshot(cfg);
-      await persistAuthProfileBatch({
-        profiles: [
-          {
-            profileId: "openai:default",
-            credential: { type: "api_key", provider: "openai", key: "synthetic-boot-key" },
+it.each([false, true])(
+  "adopts a legacy automation account during boot without Doctor (quarantined: %s)",
+  async (quarantined) => {
+    await withOpenClawTestState(
+      { label: "boot-cron-adoption", env: { OPENAI_API_KEY: undefined } },
+      async (state) => {
+        const cfg: OpenClawConfig = {
+          agents: {
+            entries: { main: { agentDir: state.agentDir(), workspace: state.workspaceDir } },
+            defaults: { model: "openai/gpt-5.5" },
           },
-        ],
-      });
-      const storePath = state.statePath("cron", "jobs.json");
-      await saveCronJobsStore(storePath, {
-        version: 1,
-        jobs: [
-          {
-            id: "legacy-job",
-            agentId: "main",
-            name: "Legacy automation",
-            enabled: true,
-            ownerProfileId: "fixture-owner",
-            createdAtMs: 1,
-            updatedAtMs: 1,
-            schedule: { kind: "every", everyMs: 60_000 },
-            sessionTarget: "isolated",
-            wakeMode: "now",
-            payload: { kind: "agentTurn", message: "Synthetic work" },
-            delivery: { mode: "none" },
-            state: { lastRunAtMs: 123, lastRunStatus: "ok" },
-          },
-        ],
-      });
-      const before = (await loadCronJobsStore(storePath)).jobs[0];
-      const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline proof"));
-      const adoption = vi.spyOn(cronAdoption, "maybeRepairCronInferenceBindings");
-      await upgradeStateOnGatewayStart(state.env, () => true);
-      expect((await loadCronJobsStore(storePath)).jobs[0]).toEqual({
-        ...before,
-        inferenceBinding: {
+          plugins: { allow: ["openai"], slots: { memory: "none" } },
+        };
+        await state.writeConfig(cfg);
+        setRuntimeConfigSnapshot(cfg);
+        await persistAuthProfileBatch({
+          profiles: [
+            {
+              profileId: "openai:default",
+              credential: { type: "api_key", provider: "openai", key: "synthetic-boot-key" },
+            },
+          ],
+        });
+        const storePath = state.statePath("cron", "jobs.json");
+        await saveCronJobsStore(storePath, {
           version: 1,
-          provider: "openai",
-          profileId: "openai:default",
-          authorizationId: expect.any(String),
-          authRequirement: "api-key",
-          source: "auto",
-        },
-      });
-      const adopted = (await loadCronJobsStore(storePath)).jobs;
-      await upgradeStateOnGatewayStart(state.env, () => true);
-      expect(adoption).toHaveBeenCalledOnce();
-      expect(fetch).not.toHaveBeenCalled();
-      expect((await loadCronJobsStore(storePath)).jobs).toEqual(adopted);
-    },
-  );
-});
+          jobs: [
+            {
+              id: "legacy-job",
+              agentId: "main",
+              name: "Legacy automation",
+              enabled: true,
+              ownerProfileId: "fixture-owner",
+              createdAtMs: 1,
+              updatedAtMs: 1,
+              schedule: { kind: "every", everyMs: 60_000, anchorMs: 1 },
+              sessionTarget: "isolated",
+              wakeMode: "now",
+              payload: { kind: "agentTurn", message: "Synthetic work" },
+              delivery: { mode: "none" },
+              state: { lastRunAtMs: 123, lastRunStatus: "ok" },
+            },
+          ],
+        });
+        const before = (await loadCronJobsStore(storePath)).jobs[0];
+        if (quarantined && before) {
+          await saveCronJobsStore(storePath, { version: 1, jobs: [] });
+          await saveCronQuarantinedJobs({
+            storePath,
+            nowMs: 1,
+            entries: [{ sourceIndex: 0, reason: "invalid-schedule", job: { ...before } }],
+          });
+        }
+        const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline proof"));
+        const adoption = vi.spyOn(cronAdoption, "maybeRepairCronInferenceBindings");
+        await upgradeStateOnGatewayStart(state.env, () => true);
+        const expected = {
+          ...before,
+          inferenceBinding: {
+            version: 1,
+            provider: "openai",
+            profileId: "openai:default",
+            authorizationId: expect.any(String),
+            authRequirement: "api-key",
+            source: "auto",
+          },
+        };
+        expect((await loadCronJobsStore(storePath)).jobs[0]).toEqual(
+          quarantined
+            ? expect.objectContaining({
+                id: "legacy-job",
+                inferenceBinding: expected.inferenceBinding,
+              })
+            : expected,
+        );
+        expect(readConfigMachineState("state.upgrade.convergedBuild", { env: state.env })).toEqual(
+          expect.any(String),
+        );
+        const adopted = (await loadCronJobsStore(storePath)).jobs;
+        await upgradeStateOnGatewayStart(state.env, () => true);
+        expect(adoption).toHaveBeenCalledOnce();
+        expect(fetch).not.toHaveBeenCalled();
+        expect((await loadCronJobsStore(storePath)).jobs).toEqual(adopted);
+      },
+    );
+  },
+);
 
 describe("startup retained deletion", () => {
   it.each([

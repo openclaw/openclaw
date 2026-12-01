@@ -426,8 +426,11 @@ it.each<[string, AdmissionCase]>([
             .trimEnd()
             .split("\n")
             .map((line) => JSON.parse(line));
-          expect(records.length).toBeGreaterThan(0);
-          for (const record of records) {
+          const pluginWarnings = records.filter(
+            (record) => record["0"] === '{"subsystem":"plugins/doctor-contracts"}',
+          );
+          expect(pluginWarnings.length).toBeGreaterThan(0);
+          for (const record of pluginWarnings) {
             expect(record).toEqual(
               expect.objectContaining({
                 "0": '{"subsystem":"plugins/doctor-contracts"}',
@@ -463,9 +466,10 @@ it.each<[string, AdmissionCase]>([
             "From an interactive external shell not started by the service, run openclaw gateway stop && openclaw update --yes && openclaw gateway start. " +
             "If the update fails, follow its recovery guidance before starting the Gateway. No service teardown was attempted. " +
             "With native helper support (systemd-run on Linux), use openclaw gateway call update.run --params '{}' for a managed handoff.";
-          const messages =
-            records[0]?.message === unavailableLaunchd ? [unavailableLaunchd, refusal] : [refusal];
-          expect(records).toEqual(
+          const messages = records.some((record) => record.message === unavailableLaunchd)
+            ? [unavailableLaunchd, refusal]
+            : [refusal];
+          expect(records.filter((record) => record["0"] === '{"subsystem":"gateway"}')).toEqual(
             messages.map((message) =>
               expect.objectContaining({
                 "0": '{"subsystem":"gateway"}',

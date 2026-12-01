@@ -52,9 +52,12 @@ export async function planDoctorStartupMigrations(params: {
       ? "work"
       : "none";
   const inventory = await inspectCronJobsForDoctor({ env });
-  const inferencePending = inventory.jobs.some(
-    ({ definition }) => definition && definition.inferenceBinding === undefined,
-  );
+  // Payload recovery can make previously quarantined jobs eligible for binding.
+  const inferencePending =
+    payloadPending === "work" ||
+    inventory.jobs.some(
+      ({ definition }) => definition && definition.inferenceBinding === undefined,
+    );
   return [
     {
       id: "cron-payloads",

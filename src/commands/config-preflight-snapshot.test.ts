@@ -45,6 +45,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   createConfigPreflightSnapshotReader,
@@ -275,6 +276,7 @@ it.each([
 it("waits through temporary schema custody before reading startup configuration once", async () => {
   await withDoctorConfigPreflightHome(async (home) => {
     const configPath = writeConfig(home);
+    await upgradeStateOnGatewayStart(process.env, () => true);
     const databasePath = await retiredDatabase();
     const before = fs.readFileSync(databasePath);
     const marker = resolveGatewayStateOwnerPath(databasePath);

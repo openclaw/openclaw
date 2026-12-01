@@ -38,7 +38,7 @@ export async function upgradeStateOnGatewayStart(
     gateway && typeof gateway === "object" && "mode" in gateway ? gateway.mode : undefined;
   const mode = typeof modeValue === "string" ? modeValue : undefined;
   if (!admits({ configExists: raw !== undefined, mode })) {
-    return;
+    return undefined;
   }
   let lock: Awaited<ReturnType<typeof acquireGatewayLock>>;
   try {

@@ -119,7 +119,7 @@ export async function upgradeStateDirectory(params: {
   if (snapshot.valid && buildId) {
     try {
       const selection = await resolveDatabaseEngineSelection(snapshot.config, env);
-      convergedBuild = await withDatabaseEngineSelection(selection, () =>
+      convergedBuild = withDatabaseEngineSelection(selection, () =>
         readConfigMachineState<string>(CONVERGED_BUILD_KEY, { env }),
       );
     } catch {
@@ -230,6 +230,7 @@ export async function upgradeStateDirectory(params: {
     };
   }
   const config = configRepair?.config ?? includeRepair?.config ?? snapshot.config;
+  const mandatoryConfig = snapshot.valid ? snapshot.config : config;
   const selection = await resolveDatabaseEngineSelection(config, env);
   const result = await withDatabaseEngineSelection(
     selection,
@@ -256,9 +257,8 @@ export async function upgradeStateDirectory(params: {
           .filter((owner) => owner.pending === "work")
           .flatMap((owner) => owner.databasePaths),
       );
-      // The build receipt must roll back with the code, even when schemas did
-      // not change. Data owners publish their pending stores before mutation.
-      if (convergenceNeeded && convergenceClean && buildId) {
+      // Protect the receipt with real migration artifacts, not a metadata-only pass.
+      if (convergenceNeeded && buildId && (configWritePending || includeRepair)) {
         pendingDatabasePaths.add(resolveOpenClawStateSqlitePath(env));
       }
       for (const target of inventory.targets) {
@@ -276,7 +276,12 @@ export async function upgradeStateDirectory(params: {
       let restore: StateUpgradeRestore | undefined;
       try {
         restore = await beginStateUpgradeRestore(env);
-        legacySources = await hasLegacyStateSources(stateDir, config, env, inventory.targets);
+        legacySources = await hasLegacyStateSources(
+          stateDir,
+          mandatoryConfig,
+          env,
+          inventory.targets,
+        );
         if (legacySources || dataPlanningFailed) {
           // A legacy import can create jobs before the data list is refreshed.
           // Preserve its possible credential stores before any owner writes.
@@ -456,9 +461,12 @@ export async function upgradeStateDirectory(params: {
                 heartbeatMigration ||
                 legacySources
               ) {
-                const legacySessionSurfaces = await prepareLegacySessionSurfaces({ config, env });
+                const legacySessionSurfaces = await prepareLegacySessionSurfaces({
+                  config: mandatoryConfig,
+                  env,
+                });
                 const legacyState = await detectLegacyStateMigrations({
-                  cfg: config,
+                  cfg: mandatoryConfig,
                   env,
                   doctorOnlyStateMigrations: true,
                   legacySessionSurfaces,
@@ -469,7 +477,7 @@ export async function upgradeStateDirectory(params: {
                 if (legacyWork) {
                   const legacy = await autoMigrateLegacyState({
                     reuseCleanCloseIntegrity: true,
-                    cfg: config,
+                    cfg: mandatoryConfig,
                     env,
                     doctorOnlyStateMigrations: true,
                     configIncludedPaths: snapshot.includedPaths,
@@ -480,7 +488,7 @@ export async function upgradeStateDirectory(params: {
                   const { noteSessionTranscriptHealth } =
                     await import("../commands/doctor-session-transcripts.js");
                   await noteSessionTranscriptHealth({
-                    cfg: config,
+                    cfg: mandatoryConfig,
                     env,
                     shouldRepair: true,
                     ...(legacy.postSessionPluginMigration

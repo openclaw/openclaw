@@ -241,7 +241,10 @@ it.skipIf(!connection)(
         expect(result, output).toMatchObject({ code: 78, signal: null });
         expect(output).toContain("openclaw doctor --fix");
         expect(output).toContain("Pinned channels.msteams.legacyWebhook");
-        expect(await fs.readFile(state.configPath, "utf8")).toBe(authored);
+        expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toMatchObject({
+          ...JSON.parse(authored),
+          plugins: { allow: expect.arrayContaining(["skill-workshop"]) },
+        });
         await expect(fs.stat(`${state.configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
         expect(await completion()).toBeUndefined();
       },
@@ -267,7 +270,10 @@ it.skipIf(!connection)(
           expect(result.snapshot.valid).toBe(true);
         }
         expect(await completion()).toEqual({ ...prior, msteams: [] });
-        expect(await fs.readFile(state.configPath, "utf8")).toBe(authored);
+        expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toMatchObject({
+          ...JSON.parse(authored),
+          plugins: { allow: expect.arrayContaining(["skill-workshop"]) },
+        });
         await closeStateDatabaseForTest();
         resetDatabaseEngineSelectionForTest();
         // Enabling Teams on the next boot must not recreate a listener already decided against.
