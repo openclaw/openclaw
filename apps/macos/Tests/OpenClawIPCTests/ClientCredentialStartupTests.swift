@@ -135,12 +135,32 @@ struct ClientCredentialStartupTests {
 
     @Test func `only a separately managed service is offered the CLI update`() {
         let refusal = ClientCredentialStartup.GatewayServiceSchemaRefusal(message: "service recovery")
-        let serviceRecovery = AppDelegate.credentialStartupRecovery(for: refusal, replacingAppManagedService: false)
+        let external = GatewayLaunchAgentManager.InstalledServiceCLI(
+            prefix: ["/opt/homebrew/bin/node", "/opt/homebrew/lib/node_modules/openclaw/openclaw.mjs"],
+            sqliteLibrary: nil)
+        let serviceRecovery = AppDelegate.credentialStartupRecovery(for: refusal, installedService: external)
         #expect(serviceRecovery == refusal.message)
-        #expect(AppDelegate.credentialStartupRecovery(for: refusal, replacingAppManagedService: true) == nil)
+        #expect(AppDelegate.credentialStartupRecovery(for: refusal, installedService: nil) == nil)
         #expect(AppDelegate.credentialStartupRecovery(
             for: OpenClawNativeStateError("Local client credential schema does not match version 1"),
-            replacingAppManagedService: false) == nil)
+            installedService: external) == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func `app-owned service keeps generic recovery when replacement is ineligible`(paused: Bool) {
+        let root = AppProfile.current.stateDirectoryURL().appendingPathComponent("runtime/old")
+        let installed = GatewayLaunchAgentManager.InstalledServiceCLI(
+            prefix: [root.appendingPathComponent("bin/bun").path,
+                     root.appendingPathComponent("lib/node_modules/openclaw/openclaw.mjs").path],
+            sqliteLibrary: nil)
+        #expect(installed.usesAppManagedCLI)
+        #expect(!StaleGatewayServiceReplacement.admits(
+            connectionMode: .local, hostsLocalGateway: true, isPaused: paused,
+            launchAgentUsesManagedCLI: installed.usesAppManagedCLI,
+            gatewayUpdateChannel: paused ? nil : "extended-stable", installPolicy: nil,
+            launchAgentWriteDisabled: false))
+        let refusal = ClientCredentialStartup.GatewayServiceSchemaRefusal(message: "run openclaw update")
+        #expect(AppDelegate.credentialStartupRecovery(for: refusal, installedService: installed) == nil)
     }
 
     private struct Fixture {

@@ -344,7 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.credentialStartupTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.credentialStartupTask = nil }
-            var replacingAppManagedService = false
+            var installedService: GatewayLaunchAgentManager.InstalledServiceCLI?
             do {
                 let root = DeviceIdentityStore.stateDirectoryURL
                 let executionRoot = OpenClawPaths.stateDirURL
@@ -354,8 +354,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             executionRoot: executionRoot,
                             configURL: OpenClawPaths.configURL)
                     }
-                    if let replacement = await StaleGatewayServiceReplacement.detect() {
-                        replacingAppManagedService = true
+                    installedService = GatewayLaunchAgentManager.installedServiceCLI()
+                    if let replacement = await StaleGatewayServiceReplacement.detect(previous: installedService) {
                         self.credentialLogger
                             .info("Replacing the previous build's Gateway service before credential preparation")
                         if let error = try await replacement.run(prepareCredentials: prepare) {
@@ -400,14 +400,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showCredentialStartupFailure(
                     schemaMismatch: error as? NewerStateSchemaError,
                     serviceRecovery: Self.credentialStartupRecovery(
-                        for: error, replacingAppManagedService: replacingAppManagedService))
+                        for: error, installedService: installedService))
             }
         }
     }
 
-    static func credentialStartupRecovery(for error: Error, replacingAppManagedService: Bool) -> String? {
-        // An app-owned service cannot use the CLI's update instruction.
-        guard !replacingAppManagedService else { return nil }
+    static func credentialStartupRecovery(
+        for error: Error, installedService: GatewayLaunchAgentManager.InstalledServiceCLI?) -> String?
+    {
+        guard let installedService, !installedService.usesAppManagedCLI else { return nil }
         return (error as? ClientCredentialStartup.GatewayServiceSchemaRefusal)?.recoverySuggestion
     }
 

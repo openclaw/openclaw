@@ -18,6 +18,10 @@ enum GatewayLaunchAgentManager {
         var sourcePrefix: [String]?
         var serviceAuthority: ServiceAuthority?
 
+        @MainActor var usesAppManagedCLI: Bool {
+            CLIInstallPrompter.launchAgentUsesManagedCLI(programArguments: self.prefix + ["gateway"])
+        }
+
         /// Flags remain exact invocation custody; bundle identity uses its concrete packaged files.
         func matchesBundledRuntime(_ runtime: BundledRuntime) -> Bool {
             let concrete = GatewayLaunchAgentManager.concreteServicePrefix(self.prefix)
