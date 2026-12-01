@@ -197,6 +197,7 @@ export const preservedModuleBuildSources = [
   "src/config/sessions/session-sqlite-target.ts",
   "src/commands/sessions-display-model.ts",
   "scripts/build-all.mts",
+  "scripts/ci-failed-tests.mts",
   "scripts/ci-refit-test-timings.mts",
   "scripts/test-group-report.mts",
   "src/agents/mcp-ui-resource.ts",

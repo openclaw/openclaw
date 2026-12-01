@@ -20,6 +20,7 @@ import {
   withReadySessionRows,
   type SessionRowReadView,
 } from "../session-row-prepared-read.js";
+import { selectionRow } from "../session-row-projection-record.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import { selectUniqueSessionRow } from "../session-row-selection.js";
 import { prepareProjectedSessionSharing } from "../session-sharing.js";
@@ -36,6 +37,7 @@ export async function searchRecallSessionTranscripts(params: {
   onResult: (result: SessionsSearchResult) => void;
 }): Promise<void> {
   const { projection, recall } = params;
+  const metadata = { metadataOnly: true };
   const prepareTargets = () =>
     withReadySessionRows(
       projection,
@@ -119,9 +121,10 @@ export async function searchRecallSessionTranscripts(params: {
       }
       // Global has no agent prefix: authorize the physical transcript owner, not
       // another store's federated copy of the same sentinel.
+      const physical = key === "global" ? projection.capture({ ...target, key }) : undefined;
       const row =
         key === "global"
-          ? read.describe({ ...target, key })
+          ? physical && selectionRow(physical)
           : selectUniqueSessionRow(cfg, scope, projection.selectEntries({ key, sortBy: null }));
       if (
         !row ||
@@ -155,6 +158,7 @@ export async function searchRecallSessionTranscripts(params: {
       projection,
       () => keys.map((key) => ({ ...target, key })),
       (read) => authorize(target, keys, read),
+      metadata,
     );
   const limit = params.limit ?? 10;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -224,6 +228,7 @@ export async function searchRecallSessionTranscripts(params: {
         });
         return true;
       },
+      metadata,
     );
     if (published) {
       return;

@@ -305,6 +305,27 @@ suite.define(() => {
     });
   });
 
+  it("keeps a settled empty history visible during the next event refresh", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const gateway = await installCronGateway(page);
+      await page.goto(`${suite.server.baseUrl}cron?activity`);
+      const history = page.locator(".cron-runs");
+      const empty = history.getByText("No activity yet.", { exact: true });
+      await empty.waitFor();
+      const after = await gateway.deferNext("cron.runs");
+      await gateway.emitGatewayEvent("cron", { jobId: "museum-inventory", action: "finished" });
+      await gateway.waitForRequest("cron.runs", { after });
+      await expect.poll(() => history.getAttribute("aria-busy")).toBe("true");
+      expect(await empty.isVisible()).toBe(true);
+      await gateway.resolveDeferred(
+        "cron.runs",
+        runsPage([run(1, "museum-inventory", "Counted the exhibits.")]),
+      );
+      await history.getByText("Counted the exhibits.", { exact: true }).waitFor();
+      expect(await empty.count()).toBe(0);
+    });
+  });
+
   it("keeps filtered history on page zero while replacement results are pending", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const museumRun = (ts: number, summary: string) => ({

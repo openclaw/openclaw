@@ -1,4 +1,280 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+
 // Stable declaration key for built-in Knowledge jobs, also the prefix of the
 // Control UI start request's idempotency key. Existing jobs keep this key even
 // when their prompt or display name changes.
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
+
+export function isKnowledgeConversationScribe(
+  runId: string | undefined,
+  sessionKey: string | undefined,
+  scheduled: boolean,
+) {
+  return (
+    scheduled ||
+    Boolean(sessionKey && runId?.startsWith(KNOWLEDGE_CONVERSATION_SCRIBE + ":" + sessionKey + ":"))
+  );
+}
+
+/** Run-local evidence only: the session tools still own every read, and Knowledge owns publication. */
+export class ConversationScribeWork {
+  private readonly listed = new Map<string, number | undefined>();
+  private readonly covered = new Map<string, number>();
+  private readonly pending = new Map<string, number | undefined>();
+  private readonly missing = new Set<string>();
+  private readonly readThrough = new Map<string, number>();
+  private readonly published = new Map<string, number>();
+  private readonly completeHistory = new Set<string>();
+  private readonly previousCursors = new Map<string, number>();
+  private readonly nextHistoryOffset = new Map<string, number>();
+  private planned = false;
+  private more = true;
+  private lastHint?: string;
+  private stalls = 0;
+  failure?: string;
+
+  private constructor(
+    private readonly sessionKey: string,
+    private readonly eligible: (row: Record<string, unknown>) => boolean,
+  ) {}
+
+  static fromPrompt(
+    sessionKey: string,
+    prompt: string,
+    timezone?: string,
+    now = Date.now(),
+  ): ConversationScribeWork | undefined {
+    if (!prompt.includes("knowledge_plan_conversations")) {
+      return undefined;
+    }
+    const settings =
+      /^- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.$/m.exec(
+        prompt,
+      );
+    if (!settings) {
+      return undefined;
+    }
+    const activeOnly = settings[1] === "active only";
+    const earliest = settings[3] ? now - Number(settings[3]) * 86_400_000 : undefined;
+    const day = settings[2]?.startsWith("from today")
+      ? new Intl.DateTimeFormat("en-CA", {
+          timeZone: timezone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        })
+      : undefined;
+    const today = day?.format(now);
+    return new ConversationScribeWork(sessionKey, (row) => {
+      if (activeOnly && row.archived === true) {
+        return false;
+      }
+      if (earliest === undefined && !day) {
+        return true;
+      }
+      if (typeof row.updatedAt !== "number" || !Number.isFinite(row.updatedAt)) {
+        return false;
+      }
+      return earliest !== undefined
+        ? row.updatedAt >= earliest
+        : day?.format(row.updatedAt) === today;
+    });
+  }
+
+  observe(name: string, result: unknown, error: boolean) {
+    const data = asOptionalRecord(asOptionalRecord(result)?.details);
+    if (!data) {
+      return;
+    }
+    if (name === "sessions_list" && !error && Array.isArray(data.sessions)) {
+      this.more = data.hasMore === true;
+      for (const value of data.sessions) {
+        const row = asOptionalRecord(value);
+        if (
+          typeof row?.key === "string" &&
+          row.key !== this.sessionKey &&
+          this.eligible(row) &&
+          ![row.displayName, row.label].some(
+            (s) => typeof s === "string" && s.startsWith("Scribe · "),
+          )
+        ) {
+          this.listed.set(row.key, typeof row.updatedAt === "number" ? row.updatedAt : undefined);
+        }
+      }
+    } else if (
+      name === "knowledge_plan_conversations" &&
+      !error &&
+      Array.isArray(data.pending) &&
+      Array.isArray(data.covered)
+    ) {
+      if (!data.pending.every((key) => typeof key === "string" && this.listed.has(key))) {
+        return;
+      }
+      this.planned = true;
+      for (const key of data.pending) {
+        if (typeof key === "string" && !this.pending.has(key)) {
+          this.pending.set(key, this.listed.get(key));
+        }
+      }
+      for (const value of Array.isArray(data.previousCursors) ? data.previousCursors : []) {
+        const cursor = asOptionalRecord(value);
+        if (
+          typeof cursor?.sessionKey === "string" &&
+          this.pending.has(cursor.sessionKey) &&
+          typeof cursor.through === "number" &&
+          Number.isSafeInteger(cursor.through)
+        ) {
+          this.previousCursors.set(cursor.sessionKey, cursor.through);
+        }
+      }
+      for (const value of data.covered) {
+        const row = asOptionalRecord(value);
+        if (typeof row?.sessionKey !== "string" || typeof row.through !== "number") {
+          continue;
+        }
+        const updatedAt = this.listed.get(row.sessionKey);
+        if (updatedAt !== undefined && row.updatedAt === updatedAt) {
+          this.covered.set(row.sessionKey, row.through);
+        }
+      }
+    } else if (name === "sessions_history") {
+      if (
+        data.status === "error" &&
+        typeof data.error === "string" &&
+        data.error.startsWith("No session found: ")
+      ) {
+        const key = data.error.slice("No session found: ".length);
+        if (this.listed.has(key)) {
+          this.missing.add(key);
+        }
+      } else if (
+        !error &&
+        typeof data.sessionKey === "string" &&
+        this.listed.has(data.sessionKey) &&
+        Array.isArray(data.messages) &&
+        data.truncated !== true
+      ) {
+        const key = data.sessionKey;
+        if (data.offset === 0) {
+          this.completeHistory.delete(key);
+          this.readThrough.delete(key);
+          this.nextHistoryOffset.delete(key);
+        }
+        if (data.offset !== (this.nextHistoryOffset.get(key) ?? 0) || data.windowReset === true) {
+          return;
+        }
+        if (
+          data.hasMore === true &&
+          typeof data.nextOffset === "number" &&
+          data.nextOffset > data.offset
+        ) {
+          this.nextHistoryOffset.set(key, data.nextOffset);
+        } else if (data.hasMore === false) {
+          this.completeHistory.add(key);
+        } else {
+          return;
+        }
+        if (data.messages.length === 0 && !data.hasMore && !this.readThrough.has(data.sessionKey)) {
+          this.readThrough.set(data.sessionKey, this.previousCursors.get(key) ?? 0);
+        }
+        for (const message of data.messages) {
+          const stamp = asOptionalRecord(message)?.timestamp;
+          if (typeof stamp === "number" && Number.isSafeInteger(stamp)) {
+            this.readThrough.set(
+              data.sessionKey,
+              Math.max(stamp, this.readThrough.get(data.sessionKey) ?? 0),
+            );
+          }
+        }
+      }
+    } else if (
+      name === "knowledge_finish_conversation" &&
+      !error &&
+      typeof data.sessionKey === "string" &&
+      typeof data.through === "number" &&
+      data.state === "published" &&
+      Array.isArray(data.items) &&
+      data.items.some((item) => asOptionalRecord(item)?.key === "checkpoint")
+    ) {
+      if (data.through === this.readThrough.get(data.sessionKey)) {
+        this.published.set(data.sessionKey, data.through);
+      }
+    }
+  }
+
+  historyAfter(key: string): number | undefined {
+    return this.previousCursors.get(key);
+  }
+
+  isListedAt(key: string, updatedAt: number): boolean {
+    return (
+      this.listed.has(key) &&
+      (this.listed.get(key) === undefined || this.listed.get(key) === updatedAt)
+    );
+  }
+
+  publicationWindow(key: string, through: number): number | "covered" | undefined {
+    if (this.covered.get(key) === through) {
+      return "covered";
+    }
+    if (
+      !this.pending.has(key) ||
+      this.missing.has(key) ||
+      !this.completeHistory.has(key) ||
+      this.readThrough.get(key) !== through
+    ) {
+      throw new Error(
+        "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
+      );
+    }
+    return this.pending.get(key);
+  }
+
+  check(): string | undefined {
+    let hint: string | undefined;
+    if (this.more) {
+      hint = "Finish the in-scope sessions_list pagination before ending.";
+    } else if (!this.planned) {
+      hint =
+        "Call knowledge_plan_conversations for the eligible rows from your in-scope session list before ending.";
+    } else {
+      for (const key of this.listed.keys()) {
+        if (this.missing.has(key) || this.covered.has(key)) {
+          continue;
+        }
+        if (!this.pending.has(key)) {
+          hint =
+            "The plan has not accounted for every scoped list row. Compare the original settings and checkpoint; submit the unplanned eligible rows with knowledge_plan_conversations. Never read outside the selected scope.";
+          break;
+        }
+        const through = this.readThrough.get(key);
+        if (through === undefined || !this.completeHistory.has(key)) {
+          hint =
+            "Call sessions_history on the next unread planned source: " +
+            JSON.stringify(key) +
+            " with offset " +
+            (this.nextHistoryOffset.get(key) ?? 0) +
+            ". Do not retry the vanished source.";
+          break;
+        }
+        if (this.published.get(key) !== through) {
+          hint =
+            "The readable source " +
+            JSON.stringify(key) +
+            " does not have a published checkpoint for its last read. Finish its window with knowledge_finish_conversation, or report the genuine failure. Do not repeat completed writes.";
+          break;
+        }
+      }
+    }
+    if (!hint) {
+      return undefined;
+    }
+    this.stalls = this.lastHint === hint ? this.stalls + 1 : 1;
+    this.lastHint = hint;
+    if (this.stalls > 2) {
+      this.failure =
+        "Scribe status: failed — the run stopped with planned source work still unverified.";
+    }
+    return hint;
+  }
+}

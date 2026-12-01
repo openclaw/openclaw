@@ -61,10 +61,10 @@ export async function createDelegateCompactionFixture(
     storePath: join(workspaceDir, "alternate", "openclaw-agent.sqlite"),
   };
   const configuredStore = join(workspaceDir, "configured", "openclaw-agent.sqlite");
-  await accessor.upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+  accessor.replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
   // The same physical id in another store must not redirect partial-target resolution.
   const decoy = { ...target, storePath: configuredStore };
-  await accessor.upsertSessionEntryCore(decoy, { sessionId: target.sessionId, updatedAt: 1 });
+  accessor.replaceSessionEntrySync(decoy, { sessionId: target.sessionId, updatedAt: 1 });
   const decoyManager = sessions.SessionManager.open(decoy, workspaceDir);
   decoyManager.appendMessage({ role: "user", content: "Unrelated store history", timestamp: 1 });
   decoyManager.flushPendingPersistence();

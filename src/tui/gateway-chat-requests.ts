@@ -130,6 +130,33 @@ export class GatewayChatRequests {
     }
   }
 
+  async abortSession(opts: { sessionKey: string; agentId?: string }) {
+    this.cancelPending(opts);
+    try {
+      const result = await this.client.request<{ abortedRunId?: string | null; status?: string }>(
+        "sessions.abort",
+        // As in the Control UI: Stop all also retires the session's MCP runtime.
+        {
+          key: opts.sessionKey,
+          ...(opts.agentId ? { agentId: opts.agentId } : {}),
+          clearQueued: true,
+        },
+      );
+      return {
+        ok: true,
+        aborted: result.status === "aborted",
+        runIds: result.abortedRunId ? [result.abortedRunId] : [],
+      };
+    } catch (err) {
+      // FORBIDDEN: this caller may not manage the session (missing write scope, or an
+      // invited member who is not its creator or an admin) but may still stop their own turn.
+      if (!(err instanceof GatewayClientRequestError) || err.gatewayCode !== "FORBIDDEN") {
+        throw err;
+      }
+      return { ...(await this.abortChat(opts)), turnOnly: true as const };
+    }
+  }
+
   async loadHistory(opts: { sessionKey: string; agentId?: string; limit?: number }) {
     const history = await this.requestHistory(opts);
     const sessionId = readStringField(asOptionalRecord(history), "sessionId");
