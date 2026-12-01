@@ -14,10 +14,11 @@ import {
 const mocks = vi.hoisted(() => ({
   readConfigFileSnapshot: vi.fn(),
   replaceConfigFile: vi.fn(),
-  loadModelsConfig: vi.fn(),
+  readRuntimeConfig: vi.fn(),
 }));
 
 vi.mock("../../config/config.js", () => ({
+  captureRuntimeConfigAsyncReader: () => mocks.readRuntimeConfig,
   readConfigFileSnapshot: (...args: unknown[]) => mocks.readConfigFileSnapshot(...args),
   transformConfigFile: async ({ transform }: TransformConfigFileParams<unknown>) => {
     const loaded = await mocks.readConfigFileSnapshot();
@@ -35,10 +36,6 @@ vi.mock("../../config/config.js", () => ({
     await mocks.replaceConfigFile({ sourceConfig: nextConfig, baseHash: writeSnapshot.hash });
     return { nextConfig, result };
   },
-}));
-
-vi.mock("./load-config.js", () => ({
-  loadModelsConfig: (...args: unknown[]) => mocks.loadModelsConfig(...args),
 }));
 
 // Real provider activation is covered by model-selection.runtime.test.ts.
@@ -73,7 +70,7 @@ function modelConfig(
 }
 
 function configure(cfg: OpenClawConfig) {
-  mocks.loadModelsConfig.mockResolvedValue(cfg);
+  mocks.readRuntimeConfig.mockResolvedValue(cfg);
   mocks.readConfigFileSnapshot.mockResolvedValue(snapshot(cfg));
 }
 
@@ -91,7 +88,7 @@ beforeEach(() => {
   runtime = makeRuntime();
   mocks.readConfigFileSnapshot.mockReset();
   mocks.replaceConfigFile.mockReset().mockResolvedValue(undefined);
-  mocks.loadModelsConfig.mockReset();
+  mocks.readRuntimeConfig.mockReset();
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -205,7 +202,7 @@ it("resolves alias targets from the CAS-fenced snapshot", async () => {
     "openai/gpt-5.6-sol": { params: { temperature: 0.2 } },
     "anthropic/claude-opus-5": { alias: "old-alias" },
   });
-  mocks.loadModelsConfig.mockResolvedValue(staleCfg);
+  mocks.readRuntimeConfig.mockResolvedValue(staleCfg);
   mocks.readConfigFileSnapshot.mockResolvedValue({
     ...snapshot(currentCfg),
     hash: "current-hash",
