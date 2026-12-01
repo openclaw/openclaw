@@ -11,7 +11,7 @@
 
 /* Keep the title on one line and give the header link the remaining space. */
 .oc-dialog__header:has(.agent-create-dialog__templates) {
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
 }
 
 a.agent-create-dialog__templates {
