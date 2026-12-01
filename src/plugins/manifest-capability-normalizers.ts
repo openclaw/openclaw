@@ -430,7 +430,12 @@ export function normalizePluginToolMetadata(
       ...(profiles.length > 0 ? { profiles } : {}),
       ...(rawMetadata.replaySafe === true ? { replaySafe: true } : {}),
       ...(rawMetadata.sideEffecting === true ? { sideEffecting: true } : {}),
-      ...(typeof rawMetadata.sideEffectBudget === "number" && rawMetadata.sideEffectBudget >= 1
+      // Keep the enrolled numeric domain identical to the worker wire contract
+      // (Integer 1..64) so a value accepted at load time cannot fail only when
+      // tool placement moves to a worker (#204076 review finding).
+      ...(typeof rawMetadata.sideEffectBudget === "number" &&
+      rawMetadata.sideEffectBudget >= 1 &&
+      Math.floor(rawMetadata.sideEffectBudget) <= 64
         ? { sideEffectBudget: Math.floor(rawMetadata.sideEffectBudget) }
         : rawMetadata.sideEffectBudget === true
           ? { sideEffectBudget: true }
