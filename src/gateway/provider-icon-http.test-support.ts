@@ -9,6 +9,10 @@ import { resolveProviderPresentation } from "./provider-presentation.js";
 import { AUTH_TOKEN, sendRequest, withGatewayServer } from "./server-http.test-harness.js";
 
 const AUTH = "Bearer test-token";
+// Each test spies on a different global; leave the next test a clean global to spy on.
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 export const PROVIDER_ICON_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGMwSJiAFTEMLQkACmxIAasRElQAAAAASUVORK5CYII=",
   "base64",
