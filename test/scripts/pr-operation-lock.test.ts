@@ -387,6 +387,19 @@ function installRequiredPrCommandStubs(binDir: string) {
   }
 }
 
+function installGcRgFixture(binDir: string) {
+  const rg = writeFixtureFile(binDir, "rg", [
+    "#!/usr/bin/env bash",
+    "set -euo pipefail",
+    'if [ "$#" -ne 4 ] || [ "$1" != "-n" ] || [ "$2" != "-i" ]; then',
+    '  echo "unexpected fixture rg call: $*" >&2',
+    "  exit 99",
+    "fi",
+    'exec grep -n -i -E -- "$3" "$4"',
+  ]);
+  chmodSync(rg, 0o755);
+}
+
 function commitPrCliFixture(repoDir: string, sources: string[]) {
   execFileSync("git", ["add", "--", ...sources], { cwd: repoDir });
   execFileSync("git", ["commit", "-qm", "test: admit fixture wrapper"], { cwd: repoDir });
@@ -1231,6 +1244,7 @@ exec ${shellQuote(mktemp)} "$@"
   it("reports removed GC worktrees when local branch cleanup is incomplete", () => {
     const repoDir = createRepo();
     const { binDir, cli, wrapperSources } = installPrCliFixture(repoDir);
+    installGcRgFixture(binDir);
     commitPrCliFixture(repoDir, wrapperSources);
     const git = (...args: string[]) => gitOutput(repoDir, args).trim();
     const canonicalHead = git("rev-parse", "HEAD");
@@ -1299,16 +1313,7 @@ exec ${shellQuote(mktemp)} "$@"
     (failure) => {
       const repoDir = createRepo();
       const { binDir, wrapperSources } = installPrCliFixture(repoDir);
-      const rg = writeFixtureFile(binDir, "rg", [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        'if [ "$#" -ne 4 ] || [ "$1" != "-n" ] || [ "$2" != "-i" ]; then',
-        '  echo "unexpected fixture rg call: $*" >&2',
-        "  exit 99",
-        "fi",
-        'exec grep -n -i -E -- "$3" "$4"',
-      ]);
-      chmodSync(rg, 0o755);
+      installGcRgFixture(binDir);
       linkPrWrapperDependencies(repoDir);
       const git = (...args: string[]) => gitOutput(repoDir, args).trim();
       const lifecycle = join(repoDir, "lifecycle.log");
