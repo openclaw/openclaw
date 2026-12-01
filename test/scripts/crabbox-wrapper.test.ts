@@ -5004,7 +5004,10 @@ require('node:module').syncBuiltinESMExports();`,
           'const {execFileSync}=require("node:child_process");',
           'const fs=require("node:fs");',
           'const git=(args)=>execFileSync("git",args,{encoding:"utf8"}).trim();',
-          'console.log(JSON.stringify({head:git(["rev-parse","HEAD"]),parent:git(["rev-parse","HEAD^"]),owner:fs.readFileSync("owner.txt","utf8"),args:process.argv.slice(1)}));',
+          'const status=git(["status","--porcelain","--untracked-files=all"]);',
+          'fs.writeFileSync("payload-untracked.txt","probe\\n");',
+          'let untracked;try{untracked=git(["status","--porcelain","--untracked-files=all"]);}finally{fs.unlinkSync("payload-untracked.txt");}',
+          'console.log(JSON.stringify({head:git(["rev-parse","HEAD"]),parent:git(["rev-parse","HEAD^"]),owner:fs.readFileSync("owner.txt","utf8"),args:process.argv.slice(1),status,untracked}));',
         ].join("");
         for (const mode of ["direct", "shell", "script", "stdin"] as const) {
           writeFileSync(path.join(producer, "owner.txt"), mode + " source\n");
@@ -5041,6 +5044,8 @@ require('node:module').syncBuiltinESMExports();`,
             parent: base,
             owner: mode + " source\n",
             args: [special],
+            status: "",
+            untracked: "?? payload-untracked.txt",
           });
           expect(observed.head).not.toBe(nativeHead);
           expect(lstatSync(path.join(receiver, "mode.sh")).mode & 0o100).toBe(
