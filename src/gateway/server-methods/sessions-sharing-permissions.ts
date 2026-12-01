@@ -31,7 +31,7 @@ import {
 import {
   authorizeOwnSessionMutation,
   authorizeSessionAgentRun,
-  readSessionRunVisibility,
+  wasSessionSendAdmitted,
   resolveSessionVisibility,
   type SessionSharingTarget,
 } from "../session-sharing-policy.js";
@@ -65,16 +65,16 @@ export function stopWorkLosingSessionWrite(
     profileId: identityId,
     sessionKey: target.canonicalKey,
     stopReason: remainingAccess === undefined ? "access-removed" : "access-reduced",
-    lostWriteAccess({ scopes, readCurrentRoleFacts, openclawIdPrincipal, invocation }) {
+    lostWriteAccess(initiator) {
+      const { scopes, readCurrentRoleFacts, openclawIdPrincipal } = initiator;
       const canSend = (
         member: SessionMemberAccessFacts["member"],
         policy: SessionMemberAccessFacts["policy"],
         effectiveScopes: readonly string[],
-        visibility: SessionMemberAccessFacts["visibility"],
       ) => {
         const access = resolveSessionMemberAccess({
           ...facts,
-          visibility,
+          visibility: currentVisibility,
           policy,
           scopes: effectiveScopes,
           admin: effectiveScopes.includes("operator.admin"),
@@ -82,14 +82,12 @@ export function stopWorkLosingSessionWrite(
         });
         return access.canRead && (access.level === "send" || access.access === "send");
       };
-      if (
-        !canSend(
-          { present: true, access: previousAccess },
-          readCurrentRoleFacts?.().policy,
-          scopes,
-          readSessionRunVisibility(invocation, target) ?? currentVisibility,
-        )
-      ) {
+      // A replacement membership cannot describe an admitted send. Other work, such as a
+      // channel command, can have a personal initiator without a Gateway send admission.
+      const wasAllowed =
+        wasSessionSendAdmitted(initiator, target) ||
+        canSend({ present: true, access: previousAccess }, readCurrentRoleFacts?.().policy, scopes);
+      if (!wasAllowed) {
         return false;
       }
       // A linked owner device acts on its certificate, not on the role of its personal profile.
@@ -102,7 +100,6 @@ export function stopWorkLosingSessionWrite(
           { present: remainingAccess !== undefined, access: remainingAccess },
           policy,
           policy ? intersectOperatorScopes(scopes, policy.scopes) : scopes,
-          currentVisibility,
         ) || authorizeSessionAgentRun({ cfg, client: null, target }, { policy }) !== null
       );
     },

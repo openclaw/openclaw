@@ -7,11 +7,15 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionMemberPermissionLevel } from "../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
-import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import {
+  assertAdmittedRunOperatorAuthority,
+  type AdmittedRunOperatorAuthority,
+} from "../agents/admitted-run-context.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
+import { isSessionParticipationSourceTarget } from "../config/sessions/session-participation-source.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -27,7 +31,7 @@ import {
   authenticatedProfileUnavailableError,
   isGatewayClientProfilePending,
 } from "./server-methods/gateway-client-identity.js";
-import type { GatewayClient } from "./server-methods/types.js";
+import type { GatewayClient, SessionMutationAuthorization } from "./server-methods/types.js";
 import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
 import {
@@ -64,42 +68,25 @@ export function resolveSessionVisibility(
   return entry.visibility ?? "shared";
 }
 
-const runVisibility = Symbol.for("openclaw.gateway.admittedSessionVisibility");
-type RunVisibilityBinding = object & {
-  [runVisibility]?: Readonly<{
-    agentId: string;
-    sessionKey: string;
-    sessionId: string;
-    visibility: SessionVisibility;
-  }>;
-};
+/** Successful send admission for this exact target; private to the retained invocation. */
+export const admittedSessionSend = Symbol.for("openclaw.gateway.admittedSessionSend");
 
-/** Private facts on the retained invocation travel with both the send and its command owners. */
-export function captureSessionRunVisibility(
-  target: SessionSharingTarget | null | undefined,
-): RunVisibilityBinding {
-  return target
-    ? {
-        [runVisibility]: Object.freeze({
-          agentId: target.agentId,
-          sessionKey: target.canonicalKey,
-          sessionId: target.entry.sessionId,
-          visibility: resolveSessionVisibility(target.entry),
-        }),
-      }
-    : {};
-}
-
-export function readSessionRunVisibility(
-  invocation: RunVisibilityBinding | undefined,
+export function wasSessionSendAdmitted(
+  initiator: AdmittedRunOperatorAuthority,
   target: SessionSharingTarget,
-) {
-  const admitted = invocation?.[runVisibility];
-  return admitted?.agentId === target.agentId &&
-    admitted.sessionKey === target.canonicalKey &&
-    admitted.sessionId === target.entry.sessionId
-    ? admitted.visibility
-    : undefined;
+): boolean {
+  const invocation:
+    | (object & { [admittedSessionSend]?: SessionMutationAuthorization["admittedTarget"] })
+    | undefined = initiator.invocation;
+  const admitted = invocation?.[admittedSessionSend];
+  const ceiling = initiator.participationCeiling;
+  return (
+    (admitted?.agentId === target.agentId &&
+      admitted.sessionKey === target.canonicalKey &&
+      admitted.sessionId === target.entry.sessionId) ||
+    (ceiling?.profileId === initiator.profileId &&
+      isSessionParticipationSourceTarget(ceiling, target))
+  );
 }
 
 /** Compare access facts only after the caller has preserved the canonical target. */
