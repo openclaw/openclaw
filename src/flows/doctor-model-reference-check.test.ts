@@ -36,14 +36,15 @@ it.each(["published", "other-provider", "offline"])(
         models: [
           {
             provider: catalogState === "published" ? "google" : "ollama",
-            id: "gemini-flash-lite-latest",
+            id: "doctor-runtime-only-fixture",
             name: "Runtime model",
           },
         ],
       });
     }
-    const ref = "google/gemini-flash-lite-latest";
-    const typo = "google/gemini-flash-lite-lates";
+    // A shipped model can become known offline and stop testing runtime-only discovery.
+    const ref = "google/doctor-runtime-only-fixture";
+    const typo = "google/doctor-runtime-only-fixtur";
     const findings = await detect(
       { agents: { defaults: { imageModel: { primary: ref, fallbacks: [typo] } } } },
       {},

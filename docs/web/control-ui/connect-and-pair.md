@@ -33,6 +33,8 @@ After gateway auth succeeds, connecting from a new browser or device usually req
   </Step>
 </Steps>
 
+If the Gateway runs under a named CLI profile, use that profile on the host. For example, for a Gateway started with `--profile work`, run `openclaw --profile work devices approve <requestId>` to approve the browser or `openclaw --profile work gateway auth-token --show` to retrieve its token. Without `--profile`, a fresh shell targets the default profile.
+
 Keep the page open while approval is pending. It waits for the decision and connects on its own once the request is approved; **Check now** lets you retry immediately.
 
 If the operator rejects this browser's request from the CLI or **Devices**, the

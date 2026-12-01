@@ -690,7 +690,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       },
       onDeviceRotate: (device, role, scopes) =>
         void dialogs.reportRotationOutcome(device, role, scopes),
-      onDeviceRevoke: (deviceId, role) => void dialogs.confirmTokenRevoke(deviceId, role),
+      onDeviceRevoke: (device, role) => void dialogs.confirmTokenRevoke(device, role),
       onDeviceRename: (device) => void dialogs.editAlias(device),
       onLoadConfig: () => void context.runtimeConfig.discardDraft({ reloadOnly: true }),
       onLoadExecApprovals: refreshExecApprovals,

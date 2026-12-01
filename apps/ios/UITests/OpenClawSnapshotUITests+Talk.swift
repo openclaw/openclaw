@@ -25,9 +25,9 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(status.label, "Listening")
         XCTAssertEqual(talk.label, "End voice conversation")
         XCTAssertEqual(talk.value as? String, "Listening")
-        // One place says the state: no strip above the card, no Model sign-in under it.
+        // One place says the state: no strip above the card or idle sign-in row under it.
         XCTAssertFalse(app.otherElements["chat-talk-activity"].exists)
-        XCTAssertFalse(app.buttons["Model sign-in"].exists)
+        XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
         XCTAssertEqual(surface.frame.height, restingHeight, accuracy: 1, "Talk keeps the card's height")
         self.assertMinimumTouchTarget(app.buttons["chat-talk-microphone"].firstMatch)
         self.assertMinimumTouchTarget(talk)
@@ -38,6 +38,29 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(input.waitForExistence(timeout: 3))
         XCTAssertEqual(talk.label, "Start voice conversation")
         XCTAssertEqual(surface.frame.height, restingHeight, accuracy: 1)
+    }
+
+    func testTalkKeepsSignInOneTapAwayWhenModelAuthFails() throws {
+        let app = try self.launchTalkFixture(
+            "listening",
+            live: false,
+            extra: [
+                "--openclaw-selected-model-auth-failure-fixture",
+                "--openclaw-model-sign-in-fixture", "ordinary",
+            ])
+        let talk = app.buttons["chat-realtime-control"].firstMatch
+        XCTAssertTrue(talk.waitForExistence(timeout: 8))
+        talk.tap()
+        XCTAssertTrue(app.staticTexts["chat-talk-status"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Sign-in failed for this model."].exists)
+        // Talk hides the model chip; the row under the card takes its place.
+        XCTAssertFalse(app.buttons["chat-composer-inline-model"].exists)
+        let signIn = app.buttons["chat-model-sign-in"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 3))
+        XCTAssertEqual(signIn.label, "Sign in again")
+        self.attachScreenshot(named: "talk-model-auth-failed")
+        signIn.tap()
+        XCTAssertTrue(app.navigationBars["Provider accounts"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
     func testTalkSaysEachStateInOnePlace() throws {
@@ -66,6 +89,43 @@ extension OpenClawSnapshotUITests {
             self.attachScreenshot(named: "talk-\(state)")
             app.terminate()
         }
+    }
+
+    func testTalkSeparatesStopFromEndCall() throws {
+        let app = try self.launchTalkFixture("listening", live: true, extra: ["--openclaw-external-run-fixture"])
+        let row = app.otherElements["chat-talk-row"]
+        let talk = row.buttons.matching(identifier: "chat-realtime-control")
+        let stop = row.buttons["chat-stop-response"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        XCTAssertTrue(stop.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        XCTAssertEqual(talk.count, 1)
+        XCTAssertEqual(talk.firstMatch.label, "End voice conversation")
+        XCTAssertLessThan(talk.firstMatch.frame.midX, stop.frame.midX)
+        let primaryX = stop.frame.midX
+        self.attachScreenshot(named: "talk-live-running")
+
+        talk.firstMatch.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 3))
+        let detachedStop = app.buttons["chat-stop-response"].firstMatch
+        let start = app.buttons["chat-realtime-control"].firstMatch
+        XCTAssertTrue(detachedStop.exists)
+        XCTAssertTrue(detachedStop.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        XCTAssertEqual(start.label, "Start voice conversation")
+        XCTAssertLessThan(start.frame.midX, detachedStop.frame.midX)
+        XCTAssertEqual(detachedStop.frame.midX, primaryX, accuracy: 1)
+        self.attachScreenshot(named: "talk-ended-running")
+
+        start.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        XCTAssertTrue(stop.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(row.exists)
+        XCTAssertEqual(talk.count, 1)
+        XCTAssertEqual(talk.firstMatch.label, "End voice conversation")
+        XCTAssertEqual(talk.firstMatch.frame.midX, primaryX, accuracy: 1)
+        self.attachScreenshot(named: "talk-live-idle")
     }
 
     func testMuteReadsAsSelectedAndLeavesTalkOn() throws {

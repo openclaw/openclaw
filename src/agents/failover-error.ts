@@ -653,6 +653,7 @@ export function coerceToFailoverError(
           status,
           code: err.code,
           userMessage: err.userMessage,
+          providerAuthoredUserMessage: err.providerAuthoredUserMessage,
           rawError:
             err.rawError ??
             (context?.rateLimitRetriesExhausted !== undefined ? message : undefined),
@@ -666,6 +667,7 @@ export function coerceToFailoverError(
           cliTimeout: err.cliTimeout,
           timeout: err.timeout ?? context?.timeout,
           attempts: err.attempts,
+          requested: err.requested,
           soonestCooldownExpiry: err.soonestCooldownExpiry,
           rateLimitResetAt: err.rateLimitResetAt,
         },

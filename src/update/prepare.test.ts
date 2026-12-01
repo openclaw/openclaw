@@ -154,6 +154,9 @@ process.exit(result.status ?? 1);
     expect(result.reason).toBe("build-failed");
     expect(result.stderrTail).toContain("fixture build failed");
     expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
+    expect(await fs.readFile(path.join(staging, "openclaw", "pnpm-workspace.yaml"), "utf8")).toBe(
+      "packages: [.]\n",
+    );
   });
 
   it("stores and reports the actual build error after ANSI-colored warnings", async () => {
@@ -217,9 +220,16 @@ process.exit(result.status ?? 1);
       maintained: false,
     },
     { version: VERSION, state: undefined, agent: undefined, maintained: false },
+    {
+      version: "2026.11.6",
+      runningVersion: "2026.11.5",
+      state: undefined,
+      agent: undefined,
+      maintained: false,
+    },
   ])(
     "maintains downgrade plugins before a trial only without a newer schema ($version, state=$state, agent=$agent)",
-    async ({ version, state, agent, maintained }) => {
+    async ({ version, runningVersion = VERSION, state, agent, maintained }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const marker = path.join(root, "plugin-maintained");
       const { checkout } = await repository(
@@ -232,7 +242,10 @@ process.exit(result.status ?? 1);
         version,
       );
       try {
-        const run = await createUpdateRunAsync({ trigger: "cli", before: { version: VERSION } });
+        const run = await createUpdateRunAsync({
+          trigger: "cli",
+          before: { version: runningVersion },
+        });
         const database = openOpenClawStateDatabase({ env: process.env });
         // An older candidate must be readable; keep its fixture's live schema at its version.
         if (state !== undefined && state < OPENCLAW_STATE_SCHEMA_VERSION) {
@@ -245,7 +258,7 @@ process.exit(result.status ?? 1);
           await prepareUpdate({
             runId: run.runId,
             runningRoot: checkout,
-            runningVersion: "2026.11.5",
+            runningVersion,
             channel: "dev",
             node,
           }),
@@ -318,7 +331,7 @@ process.exit(result.status ?? 1);
       await owner.run(async () => {
         const run = await createUpdateRunAsync({
           trigger: "cli",
-          before: { version: "2026.11.6" },
+          before: { version: VERSION },
         });
         // Keep the serving handles and ledger alive, but expose an older on-disk schema
         // to the separate candidate process, whose compiled schema contract is current.
@@ -329,7 +342,7 @@ process.exit(result.status ?? 1);
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot: checkout,
-          runningVersion: "2026.11.6",
+          runningVersion: VERSION,
           channel: "dev",
           node,
           acceptCapabilities: true,
@@ -921,6 +934,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
         node,
@@ -936,6 +950,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         kind: "package",
+        runningRoot: root,
         target: {
           kind: "package",
           spec: path.join(root, "release.tgz"),
@@ -954,6 +969,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
         env: { ...process.env, PATH: bin },
@@ -967,6 +983,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
         node,
@@ -978,6 +995,7 @@ describe("update preflight", () => {
     const target = await repository();
     const params = {
       kind: "git" as const,
+      runningRoot: target.checkout,
       target: { kind: "git" as const, ...target, version: "2026.11.21" },
       prefix: root,
       node,
@@ -1000,6 +1018,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
         node,

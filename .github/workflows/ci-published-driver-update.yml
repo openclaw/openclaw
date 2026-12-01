@@ -17,7 +17,7 @@ on:
         default: openclaw-candidate.tgz
         type: string
       native_systemd_mode:
-        description: Native service scope (user or system)
+        description: Native service scope (system proves the 2026.11.12 manual hop then candidate root updater)
         default: user
         type: string
       target_context_ref:
@@ -225,7 +225,7 @@ jobs:
           node scripts/e2e/lib/upgrade-survivor/published-driver-postgres.mjs \
             .artifacts/published-driver-package/openclaw-candidate.tgz .artifacts/published-driver-update/postgres
       - name: Update published baseline under native systemd
-        timeout-minutes: 15
+        timeout-minutes: 25
         env:
           NATIVE_SYSTEMD_MODE: ${{ inputs.native_systemd_mode || 'user' }}
         run: |
@@ -233,13 +233,26 @@ jobs:
           mode=()
           case "$NATIVE_SYSTEMD_MODE" in
             user) ;;
-            system) mode=(--system) ;;
+            system)
+              mode=(--system)
+              sudo apt-get install --yes strace
+              ;;
             *) echo "::error::Unknown native systemd mode"; exit 1 ;;
           esac
-          sudo "$(command -v node)" scripts/e2e/lib/upgrade-survivor/native-systemd.mjs \
+          cell_exit=0
+          sudo env -i PATH="$PATH" "$(command -v node)" scripts/e2e/lib/upgrade-survivor/native-systemd.mjs \
             "${mode[@]}" \
             "$PWD/.artifacts/published-driver-package/openclaw-candidate.tgz" \
-            "$PWD/.artifacts/published-driver-update/native-systemd"
+            "$PWD/.artifacts/published-driver-update/native-systemd" || cell_exit=$?
+          if [ -f .artifacts/published-driver-update/native-systemd/summary.json ]; then
+            {
+              echo '### Native systemd receipt'
+              echo '```json'
+              cat .artifacts/published-driver-update/native-systemd/summary.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$cell_exit"
       - name: Preserve synthetic update diagnostics
         if: always()
         timeout-minutes: 1

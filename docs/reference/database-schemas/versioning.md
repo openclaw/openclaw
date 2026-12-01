@@ -689,8 +689,11 @@ Scheduling edits made while a run awaits reconciliation record a private
 `runningScheduleChangeId` in the existing job runtime state, in the same
 transaction as the edit. The fresh value distinguishes successive committed
 edits even when a passive editor's snapshot spans two runs. Completion and
-recovery preserve the edited scheduling state; a new run and pending-run cleanup
-clear the marker. This adds no table, column, or public job field.
+recovery preserve the edited scheduling state. When an interrupted interval has
+a replacement slot, recovery retains the marker so the old run cannot impose
+backoff or shift the edited cadence. A new run clears the marker at launch;
+other pending-run cleanup clears it immediately. This adds no table, column, or
+public job field.
 
 Pending runs without this marker retain their previous recovery behavior.
 Edits acknowledged by older builds cannot be reconstructed reliably from

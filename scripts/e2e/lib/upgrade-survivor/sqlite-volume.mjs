@@ -36,6 +36,11 @@ const PREEXISTING_SESSION_FIXTURES = [
     sessionKey: "agent:main:slack:channel:cupgrade",
     sessionId: "upgrade-group-session",
   },
+  {
+    agentId: "main",
+    sessionKey: "agent:main:subagent:upgrade-policy-child",
+    sessionId: "upgrade-policy-child",
+  },
 ];
 
 export function measureVolumeDoctorBudget(stateDir) {

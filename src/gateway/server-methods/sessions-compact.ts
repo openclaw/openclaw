@@ -152,7 +152,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         canonicalKey: target.canonicalKey,
         sessionId,
         agentId: requestedAgentId,
-        defaultAgentId: compatibilityDefaultAgentId,
         signal: abortSignal,
         liveRuns: "preempt",
       });

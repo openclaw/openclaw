@@ -1,18 +1,14 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveActiveEmbeddedRunOwnerForOperation } from "../../agents/embedded-agent-runner/runs.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
-import {
-  activeSessionOperations,
-  getSessionControllerEntryForOperation,
-} from "../../sessions/session-controller.state.js";
+import { findSessionControllerEntries } from "../../sessions/session-controller.state.js";
 import { projectInFlightRunSnapshot } from "../chat-inflight-snapshot.js";
 import { selectInFlightRun } from "../chat-inflight-snapshot.runtime.js";
-import { chatRunBelongsToSelectedAgent } from "../chat-run-owner.js";
 import type { ChatRunState } from "../server-chat-state.js";
 import { resolveSessionHistoryUnavailableMessage } from "../session-history-error.js";
 import {
   captureGatewayScopeMatcher,
-  captureSessionStoreScopeMatcher,
+  captureRuntimeSessionTarget,
   type SessionRuntimeScope,
 } from "../session-runtime-scope.js";
 import type { GatewaySessionRow } from "../session-utils.types.js";
@@ -24,39 +20,28 @@ export function selectEmbeddedAgentRecoveryRun(
     chatRunState: Pick<ChatRunState, "registry">;
     requestedSessionKey: string;
     canonicalSessionKey: string;
-    sessionId?: string;
     agentId?: string;
     defaultAgentId?: string;
   },
 ) {
-  const matchesStore = captureSessionStoreScopeMatcher(params);
   const matchesGateway = captureGatewayScopeMatcher(params.resolveGatewayContext);
-  const operations = Array.from(activeSessionOperations()).filter((operation) => {
-    const controller = getSessionControllerEntryForOperation(operation);
-    const target = controller.target;
-    return (
-      target !== undefined &&
-      controller.attachment?.projectSessionActive !== false &&
-      matchesStore(target.storeScope, operation.agentId) &&
-      matchesGateway(operation) &&
-      !operation.result &&
-      (params.sessionId === undefined || operation.sessionId === params.sessionId) &&
-      (controller.aliases.has(params.requestedSessionKey) ||
-        controller.aliases.has(params.canonicalSessionKey)) &&
-      chatRunBelongsToSelectedAgent({
-        agentId: operation.agentId,
-        sessionKey: operation.key,
-        selectedAgentId: params.agentId ?? target.agentId ?? params.defaultAgentId,
-        defaultAgentId: params.defaultAgentId,
-      })
-    );
+  const chat = captureRuntimeSessionTarget(params, {
+    sessionKey: params.canonicalSessionKey,
+    aliases: [params.requestedSessionKey],
+    agentId: params.agentId ?? params.defaultAgentId,
   });
+  // The chat's controller entry owns its active turn; a rewind or reset does not move it.
+  const operations = findSessionControllerEntries(chat.sessionKey, chat).flatMap((entry) =>
+    entry.target !== undefined &&
+    entry.active &&
+    entry.attachment?.projectSessionActive !== false &&
+    matchesGateway(entry.active) &&
+    !entry.active.result
+      ? [entry.active]
+      : [],
+  );
   const operation = operations.length === 1 ? operations[0] : undefined;
-  const target = operation && getSessionControllerEntryForOperation(operation).target;
-  if (!operation || !target) {
-    return undefined;
-  }
-  const owner = resolveActiveEmbeddedRunOwnerForOperation(operation);
+  const owner = operation && resolveActiveEmbeddedRunOwnerForOperation(operation);
   if (!owner) {
     return undefined;
   }
@@ -65,18 +50,9 @@ export function selectEmbeddedAgentRecoveryRun(
   const registration = params.chatRunState.registry.peek(owner.runId);
   const source =
     registration &&
-    getRpcSourceForGateway(registration.clientRunId, params.resolveGatewayContext, target);
+    getRpcSourceForGateway(registration.clientRunId, params.resolveGatewayContext, chat);
   const runId =
-    registration &&
-    source?.input.claim?.operation === operation &&
-    (registration.sessionKey === params.requestedSessionKey ||
-      registration.sessionKey === params.canonicalSessionKey) &&
-    chatRunBelongsToSelectedAgent({
-      agentId: registration.agentId,
-      sessionKey: registration.sessionKey,
-      selectedAgentId: params.agentId,
-      defaultAgentId: params.defaultAgentId,
-    })
+    registration && source?.input.claim?.operation === operation
       ? registration.clientRunId
       : owner.runId;
   return { runId, startedAtMs: owner.startedAtMs, sessionAbortable: true };

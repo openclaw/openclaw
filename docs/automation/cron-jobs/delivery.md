@@ -100,6 +100,10 @@ When announce delivery uses `channel: "last"` or omits `channel`, a provider-pre
 
 For isolated jobs, chat delivery is shared: if a chat route is available, the agent can use the `message` tool even with `--no-deliver`. If the agent sends to the configured/current target, OpenClaw skips the fallback announce. Otherwise `announce`, `webhook`, and `none` only control what the runner does with the final reply after the agent turn.
 
+A cron job can use the `message` tool with its agent’s own Telegram bots, shared bots, and bots without an account-wide agent binding. On another agent’s bot, the job can post to a chat or topic bound to its agent. A wildcard peer binding covers chats of the matching kind. For example, if Alpha has `peer: { kind: "group", id: "*" }` on Beta’s bot, Alpha can post in a group that has no individual binding. A more-specific chat or topic binding takes precedence, so a post to Beta’s topic is refused. OpenClaw captures these decisions when the run starts.
+
+This applies to every cron session target, implicit bot selection, and each destination in a broadcast. Event-triggered runs follow the same rule in isolation or in a session without a saved external chat destination. Configured announcements use the job’s delivery settings.
+
 For Claude CLI runs, text-only announcements on channels that prefer the final
 answer use that final message, not earlier progress narration. Silence and
 structured-media delivery keep their existing rules.

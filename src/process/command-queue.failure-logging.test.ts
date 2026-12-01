@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FailoverError } from "../agents/failover/error.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../agents/run-termination.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence-error.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import { enqueueCommandInLane, GatewayDrainingError } from "./command-queue.js";
@@ -48,6 +52,11 @@ it("does not report a session authority refusal as a model fallback candidate", 
 
 it.each([
   ["Gateway shutdown", () => new GatewayDrainingError()],
+  ["Stop", () => createAgentRunDirectAbortError(true)],
+  [
+    "client Stop RPC",
+    () => Object.assign(createAgentRunDirectAbortError(), { gatewayStopReason: "rpc" }),
+  ],
   [
     "unavailable memory persistence tools",
     () =>
@@ -82,14 +91,44 @@ it.each([
   );
 });
 
+it("reports the owner's aborted operation as interrupted", async () => {
+  const owner = new AbortController();
+  const reason = new DOMException("review cancelled", "AbortError");
+  const wrapper = Object.assign(new Error("Operation aborted", { cause: reason }), {
+    name: "AbortError",
+  });
+  await expect(
+    enqueueCommandInLane(
+      "nested",
+      async () => {
+        owner.abort(reason);
+        throw wrapper;
+      },
+      { abortSignal: owner.signal },
+    ),
+  ).rejects.toBe(wrapper);
+  expect(diag.error).not.toHaveBeenCalled();
+  expect(diag.debug).toHaveBeenCalledWith(expect.stringContaining("lane task interrupted:"));
+});
+
 it.each([
+  createAgentRunDirectAbortError(),
+  createAgentRunRestartAbortError(),
+  new DOMException("deadline", "TimeoutError"),
+  new DOMException("unrelated provider abort", "AbortError"),
   new AggregateError([new GatewayDrainingError(), new Error("database close failed")]),
   new FailoverError("No model response completed", { reason: "rate_limit" }),
 ])("reports terminal task failures: %s", async (error) => {
+  const owner = new AbortController();
   await expect(
-    enqueueCommandInLane("nested", async () => {
-      throw error;
-    }),
+    enqueueCommandInLane(
+      "nested",
+      async () => {
+        owner.abort(new DOMException("review cancelled", "AbortError"));
+        throw error;
+      },
+      { abortSignal: owner.signal },
+    ),
   ).rejects.toBe(error);
 
   expect(diag.error).toHaveBeenCalledWith(

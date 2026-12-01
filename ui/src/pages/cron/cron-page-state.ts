@@ -17,7 +17,6 @@ import {
   invalidateCronMutation,
   invalidateCronRefresh,
   loadCronJobsPage,
-  loadCronStatus,
   removeCronJob,
   runCronJob,
   startCronClone,
@@ -58,6 +57,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   // `?activity` shows every automation's runs in place of the overview.
   const [activityOpen, setActivityOpen] = createSignal(false);
   const [detailTab, setDetailTab] = createSignal<CronDetailTab>("history");
+  const readingHistory = () => detailTab() === "history";
   let active = false;
   const cleanups: Array<() => void> = [];
   const gateway = createGatewayConnectionLifecycle({ client: null, phase: "stopped" });
@@ -70,6 +70,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     connection: gateway,
     context,
     active: () => active,
+    readingJob: readingHistory,
     modelAgentId: resolveModelAgentId,
     publish: publishCronState,
   });
@@ -263,9 +264,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     });
     nextCron.canRefresh = () => canRefreshCron(nextCron);
     nextCron.canRefreshRuns = () =>
-      nextCron.cronEditingJob
-        ? detailTab() === "history"
-        : !nextCron.cronCreateOpen && activityOpen();
+      nextCron.cronEditingJob ? readingHistory() : !nextCron.cronCreateOpen && activityOpen();
     cron = nextCron;
     routeSelection.requested = false;
     cron.cronAgentId = context().agentSelection.state.scopeId;
@@ -317,7 +316,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
 
   // The settled tab is authoritative; setters may still expose the previous tab.
   const isEditorOpen = () =>
-    cron.cronCreateOpen || (Boolean(cron.cronEditingJob) && detailTab() !== "history");
+    cron.cronCreateOpen || (Boolean(cron.cronEditingJob) && !readingHistory());
   const canReadEditorSources = () =>
     isEditorOpen() && canRefreshCron() && cron.connected && Boolean(cron.client);
 
@@ -362,6 +361,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     cron.cronError = null;
     cron.cronNotice = null;
     const routeData = cronRoute.resolveCronRouteData(search);
+    if (routeData.jobId && routeData.jobId !== cron.cronEditingJob?.id) {
+      // The previous automation's editor and actions don't belong to the new link.
+      resetEditor(false);
+      selectCronRunsForJob(cron, null);
+    }
     setActivityOpen(Boolean(routeData.activity));
     setDetailTab("history");
     routeSelection.target = routeData.jobId ? routeData : null;
@@ -424,10 +428,8 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     // Scope and tab setters can share this turn; optional reads follow their committed surface.
     onSettled(() => void presentation.runTask((current) => loadCronRuns(current, options)));
     await Promise.all([
-      presentation.runTask((current) => loadCronStatus(current, options)),
-      presentation.runTask((current) =>
-        loadCronJobsPage(current, { ...options, tableFilters: true }),
-      ),
+      presentation.refreshStatus(options),
+      presentation.runTask((state) => loadCronJobsPage(state, { ...options, tableFilters: true })),
     ]);
   }
 
@@ -617,7 +619,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     // Synchronize the revision-bound catalog before validating a possibly replaced definition.
     eventSource.sync();
-    const eventErrors = validateCronEventSelection(cron.cronForm, eventSource.view);
+    const source = eventSource.view;
+    if (source.loading) {
+      return;
+    }
+    const eventErrors = validateCronEventSelection(cron.cronForm, source);
     const persistedPayload = cron.cronEditingJob?.payload;
     const modelErrors = validateCronModelThinkingSelection(
       cron.cronForm,
@@ -678,7 +684,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     setDetailTab(tab);
     onSettled(() => {
       ensureEditorSources();
-      void presentation.runTask(loadCronRuns);
+      if (readingHistory()) {
+        void presentation.refreshStatus({ coalesce: true });
+        void presentation.runTask(loadCronRuns);
+      }
     });
   }
 
@@ -735,6 +744,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     cronModelCatalog: presentation.modelCatalog,
     resolveModelAgentId,
     activityOpen,
+    unresolvedJob: () => Boolean(routeSelection.target?.jobId && !cron.cronEditingJob),
     detailTab,
     actions,
     deliveryDirectory,

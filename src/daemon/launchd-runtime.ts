@@ -69,8 +69,9 @@ export type LoadedLaunchAgentState = GatewayServiceState & {
 
 function parseLoadedLaunchAgentEnvironment(block: string): Record<string, string> {
   const environment = new Map<string, string>();
-  for (const line of block.split("\n").filter(Boolean)) {
-    const match = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)$/.exec(line);
+  // launchctl prints values verbatim, then writes one newline before the next entry or brace.
+  for (const entry of block.split(/(?=^\t\t\S+ => )/m).filter(Boolean)) {
+    const match = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)\n$/s.exec(entry);
     if (!match || environment.has(match[1]!)) {
       throw new Error("Loaded LaunchAgent environment is unavailable.");
     }
@@ -79,27 +80,48 @@ function parseLoadedLaunchAgentEnvironment(block: string): Record<string, string
   return Object.fromEntries(environment);
 }
 
-function launchAgentEnvironmentMatches(
+function withLaunchAgentEnvironmentMetadata(
   environment: Record<string, string>,
   loaded: Readonly<Record<string, string>>,
   label: string,
-): boolean {
-  const loadedEnvironment = { ...loaded };
+): Record<string, string> {
+  const expected = { ...environment };
   // launchd-current-service recognizes this native label marker. It is not a user override.
-  if (
-    !Object.hasOwn(environment, "XPC_SERVICE_NAME") &&
-    loadedEnvironment.XPC_SERVICE_NAME === label
-  ) {
-    delete loadedEnvironment.XPC_SERVICE_NAME;
+  if (!Object.hasOwn(environment, "XPC_SERVICE_NAME") && loaded.XPC_SERVICE_NAME === label) {
+    expected.XPC_SERVICE_NAME = label;
   }
   // launchd adds logging metadata even when the plist declares no environment.
-  if (!Object.hasOwn(environment, "OSLogRateLimit")) {
-    delete loadedEnvironment.OSLogRateLimit;
+  if (!Object.hasOwn(environment, "OSLogRateLimit") && loaded.OSLogRateLimit !== undefined) {
+    expected.OSLogRateLimit = loaded.OSLogRateLimit;
   }
-  return isDeepStrictEqual(environment, loadedEnvironment);
+  return expected;
 }
 
-/** kickstart retains the loaded arguments and inline environment. */
+function launchAgentPrintMatchesEnvironment(
+  block: string,
+  environment: Record<string, string>,
+  label: string,
+): boolean {
+  const observed = parseLoadedLaunchAgentEnvironment(block);
+  const expected = withLaunchAgentEnvironmentMetadata(environment, observed, label);
+  const remaining = new Set(Object.keys(environment));
+  let offset = 0;
+  // launchctl prints values verbatim. Consume each staged entry whole so a line
+  // inside its value cannot introduce another variable at the comparison boundary.
+  for (const key of Object.keys(observed)) {
+    if (!Object.hasOwn(expected, key)) {
+      continue;
+    }
+    const entry = `\t\t${key} => ${expected[key]}\n`;
+    if (block.startsWith(entry, offset)) {
+      offset += entry.length;
+      remaining.delete(key);
+    }
+  }
+  return offset === block.length && remaining.size === 0;
+}
+
+/** kickstart retains the registered executable, arguments and inline environment. */
 export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2_000): boolean {
   const label = resolveLaunchAgentLabel(env);
   const target = `${resolveLaunchAgentGuiDomain()}/${label}`;
@@ -128,6 +150,16 @@ export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2
     if (!isStringArray(args) || !args.length || !job.arguments?.length) {
       return false;
     }
+    const program = definition?.Program ?? args[0];
+    const loadedProgram = job.fields.get("program") ?? "";
+    if (
+      typeof program === "string" &&
+      path.isAbsolute(program) &&
+      path.isAbsolute(loadedProgram) &&
+      program !== loadedProgram
+    ) {
+      return true;
+    }
     if (!isDeepStrictEqual(args, job.arguments)) {
       return true;
     }
@@ -135,11 +167,7 @@ export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2
     return (
       job.environment !== undefined &&
       isStringRecord(environment) &&
-      !launchAgentEnvironmentMatches(
-        environment,
-        parseLoadedLaunchAgentEnvironment(job.environment),
-        label,
-      )
+      !launchAgentPrintMatchesEnvironment(job.environment, environment, label)
     );
   } catch {
     return false;
@@ -244,7 +272,10 @@ export async function readCorrespondingLaunchAgentCommand(
   if (
     !isDeepStrictEqual(args, observation.programArguments) ||
     (plist?.WorkingDirectory || undefined) !== observation.workingDirectory ||
-    !launchAgentEnvironmentMatches(environment, observation.environment, label)
+    !isDeepStrictEqual(
+      withLaunchAgentEnvironmentMetadata(environment, observation.environment, label),
+      observation.environment,
+    )
   ) {
     return null;
   }

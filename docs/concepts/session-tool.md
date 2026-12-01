@@ -161,9 +161,9 @@ Use the returned `sessionId` as `expectedSessionId` when the `sessions` tool arc
 
 For conservative cleanup, combine explicit `hasBoard: false` with `updatedAt`, pin/archive state, visible parent/child links, and current run status. Confirm the session actually completed the associated work through permitted history/search and verify any PR is merged at its source; a title or PR mention alone is not proof. Preserve running or queued sessions, active descendants, pending inputs, and ambiguous work. Inventory rows and `activeOnly` are observations, not atomic archival preconditions: refresh candidates and active work immediately before archiving with the listed `sessionId` as `expectedSessionId`. This metadata does not grant archival permission or change existing session access checks.
 
-`sessions_history` reads a session's transcript. By default, it keeps calls and omits tool-result messages. `includeTools: true` adds results; `conversationOnly: true` takes precedence, removing structured calls, results and empty thinking while retaining anchors. `limit` bounds each window. Start with `offset: 0` for pagination metadata; follow `nextOffset` backward through OpenClaw history, not raw transcript files.
+`sessions_history` reads a transcript. It keeps calls; `includeTools` adds results. `conversationOnly` takes precedence, hiding calls, results and empty thinking while retaining anchors. `limit` bounds the window. Pass `olderCursor` or `newerCursor` as `cursor` to continue from the same source row despite appends. On `windowReset`, start over.
 
-Eligible bound external CLI messages produce a merged snapshot, not offset pages, even with `offset`. These report `hasMore: false` but remain byte-bounded: terminal does not mean complete. Offset paging applies only without surviving external messages.
+Indexed CLI imports use the same paging contract. For ID-less rows or numeric callers, use `offset: 0` then `nextOffset`. Offsets are tail-relative and can shift on append. A terminal page can still contain clipped text.
 
 Unanchored reads use the current reset-relative view. An anchor in that view, including a retained pre-reset row, keeps it. A retained active-path `messageId` outside it opens the original closed interval, excluding later post-reset turns. Missing or off-path anchors return empty history, not the tail.
 
@@ -207,7 +207,7 @@ The returned view is intentionally bounded:
 - text, including tool results and credentials, is returned without secret masking
 - thinking signatures, reasoning replay payloads, and inline image data are omitted
 - visible text defaults to 4000 characters per field; `maxChars: 1..64000` changes this limit, not tool/reasoning previews. Clipped text has a truncation marker; stripping `usage`, `cost`, and `details` metadata does not set `truncated` or `contentTruncated`
-- the whole response is capped at 80 KiB; older rows can be dropped or an oversized row replaced with `[sessions_history omitted: message too large]` and remain incomplete
+- `bytes` measures the whole JSON result (80 KiB max). Oversized minimum windows retain references marked `[sessions_history omitted: message too large]`
 - the tool reports summary flags such as `truncated`, `droppedMessages`, `contentTruncated`, `contentRedacted`, `bytes`, and pagination metadata
 
 Unlike [`/subagents log`](/tools/subagents#slash-command), recall preserves readable reasoning and embedded text: reasoning tags, `<relevant-memories>` / `<relevant_memories>` markup, tool-call XML (including malformed MiniMax XML), downgraded tool markers, and model control tokens. Tool filtering applies to structured history, not markup in prose.

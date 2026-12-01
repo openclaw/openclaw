@@ -8,6 +8,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/update/plugins.test.ts",
   "src/update/legacy-trial.test.ts",
   "src/update/prepare.test.ts",
+  "src/update/prepare-serving-release.test.ts",
   "src/update/prepare-failure.test.ts",
   "src/state/state-upgrade.large-agent-db.test.ts",
   "src/state/state-upgrade.test.ts",
@@ -37,6 +38,8 @@ export const databaseWorkerCoreTestFiles = [
   // Real fork recap delivery uses the host-owned SQLite broker.
   "src/auto-reply/reply/commands-fork.test.ts",
   "src/auto-reply/reply/commands-fork.authorization.test.ts",
+  // Direct-message link codes write the canonical channel identity link.
+  "src/auto-reply/reply/channel-link-code.test.ts",
   "src/agents/openclaw-tools.workshop-contract.test.ts",
   "src/agents/harness/context-media-runtime.test.ts",
   "src/agents/subagents/registry/subagent-controller-inputs.test.ts",
@@ -91,6 +94,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/embedded-agent-runner/session-prompt-state.tool-usage.worker.test.ts",
   "src/agents/embedded-agent-runner.responses-cold-prefix.test.ts",
   "src/agents/embedded-agent-runner.settled-recovery-prefix.test.ts",
+  "src/agents/embedded-agent-subscribe.tool-lifecycle.committed.test.ts",
   "src/agents/workspace-sandbox.test.ts",
   "src/agents/workspace-sandbox.restore.test.ts",
   "src/agents/bash-tools.exec-approval-followup.incognito.test.ts",
@@ -677,6 +681,7 @@ export const databaseWorkerCoreTestFiles = [
   "test/loopback-ask-user-telegram-channel.test.ts",
   "test/slack-outbound-permanent-rejection-loopback.test.ts",
   "test/slack-queued-dm-thread.integration.test.ts",
+  "test/whatsapp-queued-swipe-quote.integration.test.ts",
   "test/telegram-outbound-permanent-rejection-loopback.test.ts",
   "src/agents/bash-tools.exec-cron-grant.test.ts",
   "src/agents/bash-tools.exec-host-gateway.test.ts",

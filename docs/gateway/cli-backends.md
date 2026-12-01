@@ -579,7 +579,11 @@ bindings without a checkpoint start from their last ordinary backend reply. A mi
 anchor after reset or bounded history truncation withholds the handoff.
 
 This handoff applies only to an actual resume of the same native session, including
-opaque native logins. It never accompanies a fresh recovery attempt or a fork.
+opaque native logins. It never accompanies a fresh recovery attempt. A Claude CLI
+conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
+is present in the copied chat history and the history account boundary permits replay,
+the fork also receives stopped replies after it and their matching chat prompts.
+It does not receive the parent's later messages or the ordinary same-session handoff.
 The resumed session already holds this conversation; supplying its newly committed
 rows does not grant permission to seed another native session with older history.
 Fresh-session seeding, saved notes, and interrupted-input recovery retain the
@@ -630,6 +634,7 @@ A `claude-cli` attempt can fail over to a non-CLI candidate in [`agents.defaults
 - The prelude prefers the latest `/compact` summary or `compact_boundary` marker, then appends the most recent post-boundary turns up to a char budget. Pre-boundary turns are dropped because the summary already represents them.
 - Tool blocks are coalesced to compact `(tool call: name)` and `(tool result: …)` hints to keep the prompt budget honest. An oversized summary is truncated and labeled `(truncated)`.
 - Same-provider `claude-cli` to `claude-cli` fallbacks rely on Claude's own `--resume` and skip the prelude.
+- Until a fork has its own native session, chat history and the fallback prelude read the parent’s native transcript only through the saved fork checkpoint. If Claude no longer has that checkpoint, OpenClaw uses the fork’s copied chat history without importing from the parent.
 - The seed reuses the existing Claude session-file path validation, so arbitrary paths cannot be read.
 - A turn that called a tool and then exceeded the stream output limit (`CLI JSONL output exceeded …`) does not fall back. Another model would run the user message again and repeat the completed tool calls, so the run fails with that error instead.
 

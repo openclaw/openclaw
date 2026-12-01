@@ -1,16 +1,22 @@
 // Route parity at the CLI boundary: `agent --local` and the Gateway route prepare the same
-// turn the same way (workspace seeding, run deadline). Only model I/O is synthetic.
+// turn the same way (workspace seeding, run deadline, waiting for a yielded turn's
+// follow-up). Only model I/O is synthetic.
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { runCliProcessChild } from "../../src/cli/cli-process-child.test-helpers.js";
+import { writeToolCall } from "../../src/gateway/gateway-provider-fixture.test-support.js";
 import { readRequestText } from "../helpers/gateway-integration-fixtures.js";
 import {
   createOpenAiResponsesModelConfig,
   startOpenAiResponsesModelServer,
 } from "../helpers/openai-responses-model-fixture.js";
-import { writeOpenAiResponsesText } from "../helpers/openai-responses-sse.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "../helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "../helpers/openclaw-test-instance.js";
 
 it(
@@ -147,6 +153,92 @@ it(
       expect(gateway.stdout + gateway.stderr).toContain(timedOut);
       expect(gateway.stdout).not.toContain("ROUTE_DEADLINE_LATE_REPLY");
       expect(gateway.code).toBe(local.code);
+    } finally {
+      await instance.cleanup();
+      await model.close();
+    }
+  },
+);
+
+it(
+  "returns a Gateway --json turn that yields to a subagent only after the session resumes",
+  { timeout: 180_000 },
+  async () => {
+    const parentPrompt = "ROUTE_YIELD_PARENT";
+    const childTask = "ROUTE_YIELD_CHILD";
+    const childAnswer = "ROUTE_YIELD_CHILD_323";
+    const cliExited = new AbortController();
+    let resumedWhileCliRunning: boolean | undefined;
+    const model = await startOpenAiResponsesModelServer({
+      modelId: "route-yield",
+      bindError: "synthetic model did not bind",
+      onRequest: async (request, response) => {
+        const body = await readRequestText(request);
+        const parsed = JSON.parse(body) as { input?: unknown[]; tools?: Array<{ name?: string }> };
+        const input = JSON.stringify(parsed.input ?? []);
+        const tools = (parsed.tools ?? []).map((tool) => tool.name);
+        const reply = (text: string) =>
+          writeOpenAiResponsesText(response, {
+            text,
+            messageId: `message_${randomUUID()}`,
+            responseId: `response_${randomUUID()}`,
+          });
+        // Deferred tools are reached through dispatch_action, as the real catalog exposes them.
+        const call = (name: string, args: Record<string, unknown>) =>
+          tools.includes(name)
+            ? writeToolCall(response, name, args)
+            : writeToolCall(response, "dispatch_action", { id: name, args });
+        if (tools.length === 0 || isCompletionCheckRequest(body)) {
+          reply("NO_REPLY");
+        } else if (input.includes(childTask) && !input.includes(parentPrompt)) {
+          // The child answers once the CLI has exited, or after 3 s: a CLI that returns at the
+          // yield exits first, while one that waits sees the resumed turn.
+          await delay(3_000, undefined, { signal: cliExited.signal }).catch(() => undefined);
+          reply(childAnswer);
+        } else if (input.includes(childAnswer)) {
+          resumedWhileCliRunning = !cliExited.signal.aborted;
+          reply("ROUTE_YIELD_FINAL");
+        } else if (!input.includes(childTask)) {
+          call("sessions_spawn", { task: childTask, label: "route-yield-child", mode: "run" });
+        } else {
+          call("sessions_yield", { acknowledgment: "Waiting for the helper." });
+        }
+      },
+    });
+    const config = createOpenAiResponsesModelConfig({
+      baseUrl: model.baseUrl,
+      providerId: "route-yield",
+      modelId: "route-yield",
+      reasoning: false,
+      toolProfile: "full",
+    });
+    // The minimal profile registers no session tools; allow only the two this turn uses.
+    config.tools = { ...config.tools, allow: ["sessions_spawn", "sessions_yield"] };
+    const instance = await createOpenClawTestInstance({
+      name: "agent-route-yield",
+      config,
+      entrypoint: ["dist/index.js"],
+      env: {
+        OPENCLAW_SKIP_PROVIDERS: undefined,
+        OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+        NO_PROXY: "127.0.0.1,localhost",
+        no_proxy: "127.0.0.1,localhost",
+      },
+    });
+    try {
+      await instance.startGateway();
+      const gateway = await instance
+        .cli(["agent", "--json", "--session-key", "agent:main:main", "-m", parentPrompt], {
+          timeoutMs: 120_000,
+        })
+        .finally(() => cliExited.abort());
+      expect(gateway.code, gateway.stdout + gateway.stderr).toBe(0);
+      // One document: the yielding turn's response, written after the session resumed.
+      const output = JSON.parse(gateway.stdout) as { result?: { meta?: { yielded?: boolean } } };
+      expect(output.result?.meta?.yielded).toBe(true);
+      await vi.waitFor(() => expect(resumedWhileCliRunning).toBeDefined(), { timeout: 30_000 });
+      expect(resumedWhileCliRunning).toBe(true);
     } finally {
       await instance.cleanup();
       await model.close();

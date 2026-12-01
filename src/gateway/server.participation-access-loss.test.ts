@@ -527,44 +527,88 @@ it("deletes a session on the first call while its reply is streaming", async ({ 
   );
 });
 
-it("never runs a message accepted just before a downgrade with the old access", async ({
-  signal,
-}) => {
+it("refuses a queued message when access is downgraded before its turn", async ({ signal }) => {
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
-      holdReplies(fixture);
-      const sessionKey = await sharedSession(fixture, signal, "Race");
-      // Accepted, not yet executing: its start is admitted again and refused. A turn already
-      // executing is stopped instead (first test).
-      await startHeld(fixture, signal, "invited", sessionKey, "hold-race");
-      await fixture.sender.request(
-        "session.members.setAccess",
-        { agentId: "main", sessionKey, identityId: fixture.carol.id, access: "read" },
-        { signal },
-      );
-      await until(
-        () =>
-          chatEvents(fixture, "hold-race").some((event) =>
-            ["aborted", "error", "final"].includes(event.state ?? ""),
-          ),
-        "race outcome",
-      );
-      const states = chatEvents(fixture, "hold-race").map((event) => event.state);
-      expect(states).not.toContain("final");
-      await expect(
-        fixture.invited.request(
+      const replies = holdReplies(fixture);
+      const sessionKey = await sharedSession(fixture, signal, "Queued downgrade");
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-predecessor");
+      try {
+        await until(() => replies.held("hold-predecessor"), "predecessor streaming");
+        await fixture.invited.request(
           "chat.send",
-          { agentId: "main", sessionKey, message: "as reader", idempotencyKey: "as-reader" },
+          {
+            agentId: "main",
+            sessionKey,
+            message: "Reply to hold-queued",
+            idempotencyKey: "hold-queued",
+            queueMode: "followup",
+          },
           { signal },
-        ),
-      ).rejects.toThrow();
+        );
+        // An ACK alone does not prove queuing; observe the admitted input before the write.
+        await expect(
+          fixture.sender.request(
+            "agent.wait",
+            { runId: "hold-queued", timeoutMs: 10_000 },
+            { signal },
+          ),
+        ).resolves.toMatchObject({
+          status: "pending",
+          timeoutPhase: "queue",
+          providerStarted: false,
+        });
+        const queuedSource = getRpcSource("hold-queued");
+        assert.isDefined(queuedSource);
+        const queuedCustody = queuedSource.input.custody;
+        await fixture.sender.request(
+          "session.members.setAccess",
+          { agentId: "main", sessionKey, identityId: fixture.carol.id, access: "read" },
+          { signal },
+        );
+        replies.release("hold-predecessor");
+        await until(
+          () =>
+            chatEvents(fixture, "hold-queued").some((event) =>
+              ["aborted", "error", "final"].includes(event.state ?? ""),
+            ),
+          "queued message refused",
+        );
+        await until(
+          () => getRpcSource("hold-queued") === undefined,
+          "refused queued input retired",
+        );
+        expect(queuedCustody.failure).toMatchObject({
+          message: `Session "${sessionKey}" was not found.`,
+        });
+        expect(chatEvents(fixture, "hold-queued").map((event) => event.state)).not.toContain(
+          "final",
+        );
+        expect(
+          fixture.providerRequests.some(
+            (body) =>
+              !body.includes("Generate a concise session title") &&
+              body.includes("Reply to hold-queued"),
+          ),
+        ).toBe(false);
+        await expect(
+          fixture.invited.request(
+            "chat.send",
+            { agentId: "main", sessionKey, message: "as reader", idempotencyKey: "as-reader" },
+            { signal },
+          ),
+        ).rejects.toThrow();
+      } finally {
+        replies.release("hold-predecessor");
+        replies.release("hold-queued");
+      }
     },
     { maxInvitedAccess: "send" },
   );
 });
 
-it("stops nothing on an equal access write or a role upgrade, and every session on a role downgrade", async ({
+it("stops nothing on an equal access write or a role upgrade, the lowered session's run on an access downgrade, and every other session on a role downgrade", async ({
   signal,
 }) => {
   await withInvitedGuestGateway(
@@ -573,29 +617,48 @@ it("stops nothing on an equal access write or a role upgrade, and every session 
       const replies = holdReplies(fixture);
       const first = await sharedSession(fixture, signal, "First");
       const second = await sharedSession(fixture, signal, "Second");
+      const third = await sharedSession(fixture, signal, "Third");
+      const runs = ["hold-first", "hold-second", "hold-third"];
       await startHeld(fixture, signal, "invited", first, "hold-first");
       await startHeld(fixture, signal, "invited", second, "hold-second");
-      await until(() => replies.held("hold-first") && replies.held("hold-second"), "runs");
+      await startHeld(fixture, signal, "invited", third, "hold-third");
+      // A streaming run passed admission, which recorded Carol as its requester. Accepted edge
+      // (chat-abort-stop-work.ts): a run admitted in the same instant as a write is not recorded
+      // yet and finishes; no test pins that window.
+      await until(() => runs.every(replies.held), "runs");
 
       await fixture.sender.request(
         "session.members.setAccess",
         { agentId: "main", sessionKey: first, identityId: fixture.carol.id, access: "send" },
         { signal },
       );
+      expect(aborted(fixture, "hold-first")).toBeUndefined();
+
+      await fixture.sender.request(
+        "session.members.setAccess",
+        { agentId: "main", sessionKey: first, identityId: fixture.carol.id, access: "read" },
+        { signal },
+      );
+      expect(aborted(fixture, "hold-first")).toMatchObject({ stopReason: "access-reduced" });
+      for (const runId of runs.slice(1)) {
+        expect(aborted(fixture, runId)).toBeUndefined();
+      }
+
       await fixture.sender.request(
         "users.setRole",
         { profileId: fixture.carol.id, role: "administrator" },
         { signal },
       );
-      expect(aborted(fixture, "hold-first")).toBeUndefined();
-      expect(aborted(fixture, "hold-second")).toBeUndefined();
+      for (const runId of runs.slice(1)) {
+        expect(aborted(fixture, runId)).toBeUndefined();
+      }
 
       await fixture.sender.request(
         "users.setRole",
         { profileId: fixture.carol.id, role: "guest" },
         { signal },
       );
-      for (const runId of ["hold-first", "hold-second"]) {
+      for (const runId of runs.slice(1)) {
         expect(aborted(fixture, runId)).toMatchObject({ stopReason: "access-reduced" });
       }
     },

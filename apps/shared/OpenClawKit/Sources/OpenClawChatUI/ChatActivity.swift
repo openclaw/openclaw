@@ -324,7 +324,8 @@ enum ChatActivityRules {
                 tone: .problem,
                 label: String(localized: "Reply failed; plan saved"))
         case .stopped:
-            .init(mark: .symbol("stop.fill"), tone: .problem, label: String(localized: "Reply stopped; plan saved"))
+            // Stopping is the person's choice, not a failure; it keeps the quiet ink.
+            .init(mark: .symbol("stop.fill"), tone: .muted, label: String(localized: "Reply stopped; plan saved"))
         case .waiting:
             .init(mark: .symbol("clock"), tone: .muted, label: String(localized: "Pending"))
         }

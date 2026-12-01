@@ -55,6 +55,9 @@ entire older job graph requires both runs to identify the requested PR and head
 uniquely, with matching workflow, event, and check-suite evidence. A shared head
 SHA alone is insufficient because different PR bases can select different jobs.
 Unique jobs, including cancelled jobs, remain visible without that proof.
+The watcher ignores a cancelled check only when GitHub's per-PR required-check
+marker explicitly says it is optional. Required or unknown cancellations and
+all failure conclusions still block. REST lacks that marker and remains conservative.
 The watcher has no PR-bound replacement evidence for `pull_request_target` graphs,
 so their unique jobs remain visible too. Missing or ambiguous PR associations
 prevent whole-graph replacement while the attached run is monitored; same-name,
@@ -187,6 +190,9 @@ failed jobs with scheduled `main` CI. After a run fails:
 2. Fix new failures and investigate unknown ones. Use
    `pnpm test:ci-failed <pr> --run` until the selected tests pass locally.
 3. Push the repair once. Let the new head's PR CI provide broad proof.
+
+Each invocation revalidates run and job metadata. It also accepts colored job
+logs for parsing when the installed GitHub CLI supports that option.
 
 Do not run the full local suite or use `gh run rerun` to chase green. Pre-existing
 failures follow the

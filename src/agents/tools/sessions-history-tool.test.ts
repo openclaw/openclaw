@@ -10,17 +10,16 @@ import {
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
-import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
 import { compactToolOutputHint } from "../tool-schema-hints.js";
 import {
-  type CallGatewayRequest,
+  historyFixture,
+  readHistory,
   readHistoryDetails,
   readMessageId,
   requireGatewayRequest,
 } from "./sessions-history-tool.test-support.js";
 
-let createSessionsHistoryTool: typeof import("./sessions-history-tool.js").createSessionsHistoryTool;
 let previousConfigPath: string | undefined;
 let tempDir: string | undefined;
 const SESSION_LINK_BASE = "http://127.0.0.1:18789/control";
@@ -47,29 +46,6 @@ function writeSessionStore(
     replaceSessionEntrySync({ storePath, sessionKey }, entry);
   }
   return storePath;
-}
-
-function historyFixture(
-  reply: Record<string, unknown> | ((request: CallGatewayRequest) => unknown),
-  options: Parameters<typeof createSessionsHistoryTool>[0] = {},
-) {
-  const requests: CallGatewayRequest[] = [];
-  const tool = createSessionsHistoryTool({
-    config: {},
-    ...options,
-    callGateway: async <T = Record<string, unknown>>(request: CallGatewayRequest): Promise<T> => {
-      requests.push(request);
-      return (typeof reply === "function" ? reply(request) : reply) as T;
-    },
-  });
-  return { tool, requests };
-}
-
-async function readHistory(
-  tool: ReturnType<typeof historyFixture>["tool"],
-  params: Record<string, unknown> = {},
-) {
-  return readHistoryDetails(await tool.execute("history", { sessionKey: "main", ...params }));
 }
 
 async function projectedHistoryFixture(source: unknown) {
@@ -173,11 +149,10 @@ function childHistoryFixture(name: string, replace = false) {
   return { ...fixture, targetSessionKey };
 }
 
-beforeAll(async () => {
+beforeAll(() => {
   previousConfigPath = process.env.OPENCLAW_CONFIG_PATH;
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-sessions-history-redact-"));
   useLoggingConfig("redaction-off.json", { redactSensitive: "off" });
-  ({ createSessionsHistoryTool } = await import("./sessions-history-tool.js"));
 });
 
 afterAll(() => {
@@ -246,7 +221,7 @@ it("declares complete success and closed error contracts", async () => {
   ).toBe(false);
   // Compact hints cap literal text; validation still enforces the closed end-cause enum.
   expect(compactToolOutputHint(tool.outputSchema)).toBe(
-    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; nextOffset?: number; offset?: number; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; sessionLinkRule?: string; totalMessages?: number; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
+    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; sessionLinkRule?: string; totalMessages?: number; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
   );
 });
 
@@ -285,7 +260,7 @@ it("returns an empty history for an existing explicit key", async () => {
   expect(result.details).toMatchObject({
     sessionKey,
     messages: [],
-    bytes: 2,
+    bytes: Buffer.byteLength(JSON.stringify(result.details)),
   });
   expect(requests.map((request) => request.method)).toEqual(["sessions.resolve", "chat.history"]);
 });
@@ -410,57 +385,13 @@ it("keeps accepted inputs separate, bounded, and addressable by their own cursor
 
 it.each([
   { args: { limit: 0 }, error: "limit must be a positive integer" },
+  { args: { cursor: "not-a-page" }, error: "Use a returned history page cursor" },
   { args: { offset: "1abc" }, error: "offset must be a non-negative integer" },
   { args: { sessionId: "session-1" }, error: "sessionId requires messageId" },
 ])("rejects invalid history arguments: $error", async ({ args, error }) => {
   const { tool, requests } = historyFixture({ messages: [] });
   await expect(tool.execute("call-1", { sessionKey: "main", ...args })).rejects.toThrow(error);
   expect(requests).toEqual([]);
-});
-
-it("finishes the new window at the saved cursor even when older text was clipped", async () => {
-  const work = ConversationScribeWork.fromPrompt(
-    "agent:main:scribe",
-    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
-  )!;
-  work.observe(
-    "sessions_list",
-    { details: { sessions: [{ key: "main", updatedAt: 1046 }], hasMore: false } },
-    false,
-  );
-  work.observe(
-    "knowledge_plan_conversations",
-    {
-      details: {
-        pending: ["main"],
-        covered: [],
-        previousCursors: [{ sessionKey: "main", through: 900 }],
-      },
-    },
-    false,
-  );
-  const { tool } = historyFixture(
-    {
-      messages: [
-        { role: "user", timestamp: 900, content: "old".repeat(3000) },
-        { role: "user", timestamp: 1000, content: "new decision" },
-      ],
-      offset: 0,
-      nextOffset: 2,
-      hasMore: true,
-      totalMessages: 20,
-    },
-    { historyAfter: (key) => work.historyAfter(key) },
-  );
-  const page = await tool.execute("after-checkpoint", { sessionKey: "main", offset: 0 });
-  expect(page.details).toMatchObject({
-    messages: [{ timestamp: 1000, content: "new decision" }],
-    truncated: false,
-    hasMore: false,
-  });
-  expect(page.details).not.toHaveProperty("nextOffset");
-  work.observe("sessions_history", page, false);
-  expect(work.publicationWindow("main", 1000)).toBe(1046);
 });
 
 it("requests explicit offset pages and returns continuation metadata", async () => {
@@ -532,7 +463,11 @@ it("keeps the anchored message when the history byte cap trims neighbors", async
     content: `message-${index + 1} ${"x".repeat(4_000)}`,
     __openclaw: { id: `message-${index + 1}`, seq: index + 1 },
   }));
-  const { tool } = historyFixture({ messages, offset: 0, totalMessages: messages.length });
+  const { tool } = historyFixture((request) => {
+    const limit = (request.params as { limit?: number }).limit ?? messages.length;
+    const start = Math.max(0, 9 - Math.floor(limit / 2));
+    return { messages: messages.slice(start, start + limit), totalMessages: messages.length };
+  });
 
   const result = await tool.execute("call-1", {
     sessionKey: "main",
@@ -611,7 +546,7 @@ it("paginates history with default filtering and explicit tool inclusion", async
     expect(details.messages).toEqual(params.conversationOnly ? visibleMessages : messages.slice(3));
     expect(details).toMatchObject({
       offset: 0,
-      nextOffset: 4,
+      nextOffset: 7,
       hasMore: true,
       totalMessages: 10,
     });
@@ -844,12 +779,13 @@ it("replays locally omitted expanded rows without skipping source positions", as
     if (request.method !== "chat.history") {
       return {};
     }
-    const offset = (request.params as { offset?: number }).offset ?? 0;
+    const { offset = 0, limit = 3 } = request.params as { offset?: number; limit?: number };
+    const start = Math.max(0, 3 - offset - limit);
     return {
-      messages: messages.slice(0, 3 - offset),
+      messages: messages.slice(start, 3 - offset),
       offset,
-      nextOffset: 3,
-      hasMore: false,
+      nextOffset: 3 - start,
+      hasMore: start > 0,
       totalMessages: 3,
     };
   });
@@ -1005,7 +941,8 @@ it("marks a locally split source-row group incomplete rather than silently skipp
   const { tool } = historyFixture({ messages, offset: 0, totalMessages: 1, hasMore: false });
   const details = await readHistory(tool, { offset: 0, maxChars: 64000 });
   expect(details).toMatchObject({ truncated: true, droppedMessages: true });
-  expect(details.messages).toHaveLength(1);
+  expect((details.messages as unknown[]).map(readMessageId)).toEqual(messages.map(readMessageId));
+  expect(details.contentTruncated).toBe(true);
   expect(JSON.stringify(details.messages)).toContain("message too large");
 });
 

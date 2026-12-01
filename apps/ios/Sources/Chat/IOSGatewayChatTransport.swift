@@ -706,11 +706,12 @@ ChatPRReaderTransport {
         let data = try await gateway.request(request, ifCurrentRoute: route)
         let response = try JSONDecoder().decode(ArtifactsDownloadResult.self, from: data)
         guard await self.gateway.currentRoute() == route else { throw CancellationError() }
-        let loaded = try await mediaArtifactLoader.load(
-            response: response,
-            kind: kind,
-            playback: playback,
-            expectedGatewayID: gatewayID)
+        let loaded: OpenClawChatLoadedMedia = if kind == .image, playback == nil {
+            try await mediaArtifactLoader.transcriptImage(from: response, expectedGatewayID: gatewayID)
+        } else {
+            try await mediaArtifactLoader.load(
+                response: response, kind: kind, playback: playback, expectedGatewayID: gatewayID)
+        }
         guard await self.gateway.currentRoute() == route else { throw CancellationError() }
         return loaded
     }

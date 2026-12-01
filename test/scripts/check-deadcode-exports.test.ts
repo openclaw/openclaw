@@ -16,6 +16,7 @@ import { readUpdateCompatibilityInventory } from "../../scripts/lib/update-compa
 import { vitestWorkerBuildEntries } from "../../scripts/lib/vitest-worker-build-entries.mts";
 import { vitestWorkerDeclarationEntries } from "../../scripts/lib/vitest-worker-declarations.mts";
 import {
+  runtimeProcessDeployManifest,
   runtimeProcessScriptEntrypoints,
   runtimeProcessToolingEntrypoints,
 } from "../../src/infra/runtime-process-manifest.ts";
@@ -79,6 +80,30 @@ describe("check-deadcode-exports", () => {
     }
   });
 
+  it("models the native system inspector from its generated child import", () => {
+    const consumer = path.resolve("scripts/e2e/lib/upgrade-survivor/native-systemd.mjs");
+    const source = fs.readFileSync(consumer, "utf8");
+    const compile = createDynamicConsumerCompiler();
+    const edge =
+      /import \{ inspectNativeSystemState as __dynamic\d+_0 \} from "\.\.\/scripts\/e2e\/lib\/upgrade-survivor\/native-systemd-contract\.mjs";/u;
+    expect(compile()).toMatch(edge);
+    for (const removed of [
+      replaceFixture(source, "import { inspectNativeSystemState } from ", ""),
+      replaceFixture(
+        source,
+        'path.join(inspectorRoot, "e2e/lib/upgrade-survivor/native-systemd-contract.mjs")',
+        'path.join(inspectorRoot, "e2e/lib/upgrade-survivor/other-contract.mjs")',
+      ),
+      replaceFixture(
+        source,
+        'fs.copyFileSync(path.resolve(harness, "../../..", relative), destination);',
+        "",
+      ),
+    ]) {
+      expect(compile(new Map([[consumer, removed]]))).not.toMatch(edge);
+    }
+  });
+
   it("models both compiled subprocess registries as workspace-relative full-tree roots", () => {
     const buildSources = Object.values(vitestWorkerBuildEntries).map((source) =>
       path.relative(".", source).replaceAll("\\", "/"),
@@ -102,6 +127,13 @@ describe("check-deadcode-exports", () => {
     expect(allExportsKnipConfig.workspaces["extensions/qa-lab"]?.entry).toContain(
       "src/gateway-child-artifacts-runtime.test-support.ts!",
     );
+  });
+
+  it("includes every sealed worker build entry in the production scan", () => {
+    const entries = knipConfig.workspaces["."].entry;
+    for (const { source } of Object.values(runtimeProcessDeployManifest)) {
+      expect(entries.includes(`${source}!`), source).toBe(true);
+    }
   });
 
   it("derives generated script and tooling roots from the runtime manifest", () => {
@@ -424,29 +456,27 @@ const unrelatedArgs = [
     expect(knipConfig.workspaces["."].project).toContain("config/knip-dynamic-consumers.mjs!");
     const compile = createDynamicConsumerCompiler();
     const compiled = compile();
+    const doctorImport =
+      /^import \{ addDoctorLegacyIssues as __dynamic\d+_0 \} from "\.\.\/src\/commands\/doctor\/shared\/legacy-config-issues\.js";$/mu;
     for (const imported of [
-      'import { runtimeProcessDeployManifest as __dynamic0_0, runtimeProcessHelperManifest as __dynamic0_1, runtimeProcessWorkerDependencies as __dynamic0_2 } from "../src/infra/runtime-process-manifest.ts";',
-      'import { gatewayBenchTaskOperation as __dynamic1_0 } from "../scripts/lib/gateway-bench-worker-messages.ts";',
-      'import { fetchWithSsrFGuard as __dynamic2_0 } from "../extensions/team-reports/src/report-run.benchmark-fixtures.test-support.ts";',
-      'import { addDoctorLegacyIssues as __dynamic3_0 } from "../src/commands/doctor/shared/legacy-config-issues.js";',
-      'import { projectBundleMcpServerCatalog as __dynamic4_0 } from "../src/agents/agent-bundle-mcp-catalog-projection.js";',
-      'import { observeNativeMcpProbe as __dynamic10_0 } from "../src/agents/native-mcp-connect.js";',
-      'import { r2Task as __dynamic12_0, r2SearchStart as __dynamic12_1, r2SearchMatch as __dynamic12_2, r2SearchBuild as __dynamic12_3, r2SearchEnd as __dynamic12_4, r2PresentCalled as __dynamic12_5, r2PresentMiss as __dynamic12_6, r2Presentation as __dynamic12_7, r2Consume as __dynamic12_8, r2Materialized as __dynamic12_9 } from "../scripts/perf/session-row-churn-probe.js";',
+      /^import \{ runtimeProcessDeployManifest as (__dynamic\d+)_0, runtimeProcessHelperManifest as \1_1, runtimeProcessWorkerDependencies as \1_2 \} from "\.\.\/src\/infra\/runtime-process-manifest\.ts";$/mu,
+      /^import \{ gatewayBenchTaskOperation as __dynamic\d+_0 \} from "\.\.\/scripts\/lib\/gateway-bench-worker-messages\.ts";$/mu,
+      /^import \{ fetchWithSsrFGuard as __dynamic\d+_0 \} from "\.\.\/extensions\/team-reports\/src\/report-run\.benchmark-fixtures\.test-support\.ts";$/mu,
+      doctorImport,
+      /^import \{ projectBundleMcpServerCatalog as __dynamic\d+_0 \} from "\.\.\/src\/agents\/agent-bundle-mcp-catalog-projection\.js";$/mu,
+      /^import \{ observeNativeMcpProbe as __dynamic\d+_0 \} from "\.\.\/src\/agents\/native-mcp-connect\.js";$/mu,
+      /^import \{ r2Task as (__dynamic\d+)_0, r2SearchStart as \1_1, r2SearchMatch as \1_2, r2SearchBuild as \1_3, r2SearchEnd as \1_4, r2PresentCalled as \1_5, r2PresentMiss as \1_6, r2Presentation as \1_7, r2Consume as \1_8, r2Materialized as \1_9 \} from "\.\.\/scripts\/perf\/session-row-churn-probe\.js";$/mu,
+      /^import \{ recordTrajectoryFlush as __dynamic\d+_0 \} from "\.\.\/scripts\/perf\/trajectory-flush-preload\.mts";$/mu,
     ]) {
-      expect(compiled).toContain(imported);
+      expect(compiled).toMatch(imported);
     }
-    expect(compiled).toMatch(
-      /import \{ recordTrajectoryFlush as __dynamic\d+_0 \} from "\.\.\/scripts\/perf\/trajectory-flush-preload\.mts";/u,
-    );
 
     const doctorConsumerPath = path.resolve("src/commands/config-preflight-snapshot.ts");
     const doctorSource = fs.readFileSync(doctorConsumerPath, "utf8");
     const directDoctorConsumer = `const addIssues = (
   await import("./doctor/shared/legacy-config-issues.js")
 ).addDoctorLegacyIssues;`;
-    expect(compile(new Map([[doctorConsumerPath, directDoctorConsumer]]))).toContain(
-      'import { addDoctorLegacyIssues as __dynamic3_0 } from "../src/commands/doctor/shared/legacy-config-issues.js";',
-    );
+    expect(compile(new Map([[doctorConsumerPath, directDoctorConsumer]]))).toMatch(doctorImport);
     const removed = new Map(
       Object.entries({
         "tsdown.config.ts": `import {

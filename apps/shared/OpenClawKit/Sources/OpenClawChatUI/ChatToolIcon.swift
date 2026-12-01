@@ -7,6 +7,7 @@ enum ChatToolIcon {
     static let symbols: [String: String] = [
         "arrowLeftRight": "arrow.left.arrow.right",
         "audioLines": "waveform",
+        "automations": "clock",
         "barChart": "chart.bar",
         "bot": "cpu",
         "braces": "curlybraces",
@@ -69,7 +70,6 @@ enum ChatToolIcon {
     /// The chat operation icons after #204409; the shared tool-display catalog supplies the rest.
     private static let operationIcons = [
         "agents_list": "bot",
-        "automations": "calendarClock",
         "autoreview": "fileDiff",
         "canvas": "panelsTopLeft",
         "code_execution": "search",
@@ -268,7 +268,8 @@ enum ChatToolIcon {
         } else if command != nil, let arguments, arguments.count <= 3 {
             return "squareTerminal"
         }
-        return self.operationIcons[key] ?? (self.symbols[icon] == nil ? "puzzle" : icon)
+        let asset = icon == "automations" ? "clock" : icon
+        return self.operationIcons[key] ?? (self.symbols[asset] == nil ? "puzzle" : asset)
     }
 
     static func symbol(for name: String, icon: String) -> String {

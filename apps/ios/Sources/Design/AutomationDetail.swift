@@ -513,7 +513,7 @@ private struct AutomationRunDetail: View {
         List {
             Section {
                 VStack(spacing: 8) {
-                    AutomationRunGlyph(status: self.entry.status).font(.system(size: 34))
+                    AutomationRunGlyph(status: self.entry.status).font(OpenClawType.title1)
                     Text(verbatim: AutomationRunFormat.statusWord(self.entry.status) ?? String(localized: "Completed"))
                         .font(OpenClawType.title3SemiBold)
                     Text(verbatim: AutomationRunFormat.when(self.entry.date)).font(OpenClawType.subhead)

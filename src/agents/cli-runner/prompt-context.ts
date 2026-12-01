@@ -228,10 +228,13 @@ export async function prepareCliSystemPrompt({
       await import("../prepared-model-runtime-generation-scope.js");
     const generation = getPreparedModelRuntimePluginGeneration();
     const borrowed = generation ? getPreparedModelRuntimeBorrowedSnapshot(generation) : undefined;
+    const { preparedModelRuntimeConfigsMatch } = await import("../prepared-model-runtime.js");
     if (
-      borrowed?.config === params.config &&
+      borrowed &&
       borrowed.agentId === params.agentId &&
-      borrowed.workspaceDir === params.workspaceDir
+      borrowed.workspaceDir === params.workspaceDir &&
+      // Channel turns run on an equivalent config clone; match by fingerprint like lease borrowing.
+      preparedModelRuntimeConfigsMatch(borrowed.config, params.config)
     ) {
       preparedModelRuntime = borrowed;
     } else {

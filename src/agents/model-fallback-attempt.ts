@@ -38,6 +38,7 @@ import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
   type ModelCandidate,
+  type ModelFallbackCandidate,
   type ModelFallbackAttemptProvenance,
   type ModelFallbackResultClassification,
 } from "./model-fallback.types.js";
@@ -599,7 +600,7 @@ export function hasDifferentLiveSessionRuntimeSelection(params: {
 
 export function throwFallbackFailureSummary(params: {
   attempts: FallbackAttempt[];
-  candidates: ModelCandidate[];
+  candidates: ModelFallbackCandidate[];
   lastError: unknown;
   label: string;
   formatAttempt: (attempt: FallbackAttempt) => string;
@@ -632,6 +633,17 @@ export function throwFallbackFailureSummary(params: {
     reason: attempt.reason ?? "unknown",
   }));
   const lastAttempt = attempts.at(-1);
+  const requested = params.candidates.find((candidate) => candidate.routeOrigin === "requested");
+  // Reply copy describes the requested route, so a fallback leg's public copy stays off it.
+  const lastPublicError =
+    params.lastError instanceof FailoverError &&
+    lastAttempt &&
+    lastAttempt.provider === params.lastError.provider &&
+    lastAttempt.code !== MODEL_FALLBACK_SKIPPED_CODE &&
+    (!requested ||
+      (lastAttempt.provider === requested.provider && lastAttempt.model === requested.model))
+      ? params.lastError
+      : undefined;
   throw withAgentTerminalSnapshot(
     new FailoverError(message, {
       reason: lastAttempt?.reason ?? "unknown",
@@ -643,17 +655,13 @@ export function throwFallbackFailureSummary(params: {
       rateLimitRetriesExhausted: lastAttempt?.rateLimitRetriesExhausted,
       rateLimitResetAt: lastAttempt?.rateLimitResetAt,
       code: lastAttempt?.code,
-      userMessage:
-        params.lastError instanceof FailoverError &&
-        lastAttempt &&
-        lastAttempt.provider === params.lastError.provider &&
-        lastAttempt.code !== MODEL_FALLBACK_SKIPPED_CODE
-          ? params.lastError.userMessage
-          : undefined,
+      userMessage: lastPublicError?.userMessage,
+      providerAuthoredUserMessage: lastPublicError?.providerAuthoredUserMessage,
       cause: params.lastError instanceof Error ? params.lastError : undefined,
       sessionId: params.attribution?.sessionId,
       lane: params.attribution?.lane,
       attempts,
+      requested: requested && { provider: requested.provider, model: requested.model },
       soonestCooldownExpiry: params.soonestCooldownExpiry ?? null,
     }),
     readAgentTerminalSnapshot(params.lastError),

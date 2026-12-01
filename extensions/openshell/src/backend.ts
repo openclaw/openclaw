@@ -1,11 +1,6 @@
 import { createHash } from "node:crypto";
-import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import {
-  movePathWithCopyFallback,
-  type MovePathPublicationReceipt,
-} from "@openclaw/fs-safe/atomic";
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
@@ -44,7 +39,9 @@ import { resolveOpenShellPluginConfig, type ResolvedOpenShellPluginConfig } from
 import { OpenShellFsBridge } from "./fs-bridge.js";
 import {
   captureMirrorBaseline,
+  createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  isMirrorWorkdir,
   type MirrorBaselineCapture,
   removeDownloadedWorkspacePath,
   replaceDirectoryContents,
@@ -54,6 +51,8 @@ import {
   isOpenShellRemotePathInside,
   orderOpenShellWorkspaceRoots,
   resolveOpenShellWorkspaceRoot,
+  resolveRemoteMaterializedSkillsWorkspaceDir,
+  workspaceShadowPaths,
   type OpenShellWorkspaceRoot,
 } from "./workspace-roots.js";
 
@@ -74,7 +73,6 @@ type OpenShellWorkspaceLease = {
 // Mirror commands own their snapshot until publication; remote runtimes only serialize initialization.
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
 let openShellDetachedCreateSupport: { key: string; promise: Promise<boolean> } | undefined;
-const MATERIALIZED_SKILLS_REMOTE_PARTS = [".openclaw", "sandbox-skills"] as const;
 // Prints "0" when every managed root is missing or empty, "1" otherwise. Any
 // content in a managed root means the remote workspace was already seeded (or
 // holds operator data) and re-seeding would destroy remote-canonical state.
@@ -454,24 +452,13 @@ class OpenShellSandboxBackendImpl {
       if (!relative) {
         return normalized;
       }
-      const parts = relative.split("/");
-      if (
-        DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS.some(
-          (excluded) => excluded === normalizeLowercaseStringOrEmpty(parts[0]),
-        ) ||
-        parts.slice(1).some((part) => part.toLowerCase() === ".git")
-      ) {
-        return null;
-      }
-      let local = root.local;
-      for (const part of root.local === skillsWorkspaceDir ? ["", ...parts] : parts) {
-        local = path.join(local, part);
-        const stats = await lstatIfExists(local, "ENOENT");
-        if (!stats?.isDirectory()) {
-          return null;
-        }
-      }
-      return normalized;
+      return (await isMirrorWorkdir(
+        root.local,
+        relative.split("/"),
+        root.local === skillsWorkspaceDir,
+      ))
+        ? normalized
+        : null;
     }
     return createdAncestor ? normalized : null;
   }
@@ -857,10 +844,10 @@ class OpenShellSandboxBackendImpl {
         root.owner === "workspace" && baseline
           ? {
               entries: baseline,
-              shadowPaths: [
-                ...nestedWorkspacePaths(root.remote, roots.slice(index + 1)),
-                MATERIALIZED_SKILLS_REMOTE_PARTS.join("/"),
-              ],
+              isShadow: await createMirrorShadowMatcher(
+                root.local,
+                workspaceShadowPaths(root.remote, roots.slice(index + 1)),
+              ),
             }
           : undefined,
       );
@@ -893,9 +880,6 @@ class OpenShellSandboxBackendImpl {
   }
 
   private async syncWorkspaceFromRemote(baseline?: Map<string, string>): Promise<void> {
-    const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
-      this.params.remoteWorkspaceDir,
-    );
     const roots = this.workspaceUploadRoots();
     for (const [index, root] of roots.entries()) {
       // The primary workspace is the mirror's canonical download target. Agent roots are
@@ -910,76 +894,17 @@ class OpenShellSandboxBackendImpl {
             ["sandbox", "download", this.params.execContext.sandboxName, root.remote, tmpDir],
             "openshell sandbox download failed",
           );
-          const preservedShadows: PreservedLocalShadow[] = [];
-          const failures: unknown[] = [];
-          try {
-            for (const shadowPath of nestedWorkspacePaths(root.remote, roots.slice(index + 1))) {
-              const relativeParts = shadowPath.split("/").filter(Boolean);
-              await removeDownloadedWorkspacePath(tmpDir, relativeParts);
-              await moveLocalShadowAside({
-                workspaceDir: root.local,
-                tmpDir,
-                relativeParts,
-                preservedShadows,
-              });
-            }
-            const relativeSkillsPath = path.posix.relative(root.remote, remoteSkillsWorkspaceDir);
-            if (
-              relativeSkillsPath === "" ||
-              (!relativeSkillsPath.startsWith("../") && !path.posix.isAbsolute(relativeSkillsPath))
-            ) {
-              await removeDownloadedWorkspacePath(
-                tmpDir,
-                relativeSkillsPath.split("/").filter(Boolean),
-              );
-            }
-            await moveLocalShadowAside({
-              workspaceDir: root.local,
-              tmpDir,
-              relativeParts: MATERIALIZED_SKILLS_REMOTE_PARTS,
-              preservedShadows,
-            });
-            await replaceDirectoryContents({
-              sourceDir: tmpDir,
-              targetDir: root.local,
-              merge: baseline && { baseline, recoveryRoot: path.dirname(tmpDir) },
-              // Never sync trusted host hook directories or repository metadata from
-              // the remote sandbox.
-              excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
-            });
-          } catch (error) {
-            failures.push(error);
+          const shadowPaths = workspaceShadowPaths(root.remote, roots.slice(index + 1));
+          for (const shadow of shadowPaths) {
+            await removeDownloadedWorkspacePath(tmpDir, shadow.split("/"));
           }
-          const retained: string[] = [];
-          for (const preserved of preservedShadows.toReversed()) {
-            if (preserved.sourceRetired) {
-              try {
-                const cleanupFailure = await restoreLocalShadow(preserved);
-                if (cleanupFailure) {
-                  failures.push(cleanupFailure);
-                }
-                continue;
-              } catch (error) {
-                failures.push(error);
-              }
-            }
-            retained.push(`${preserved.receipt.path} (workspace path: ${preserved.shadowPath})`);
-          }
-          if (retained.length > 0 || failures.length > 1) {
-            const recovery =
-              retained.length > 0
-                ? ` Inspect the recovery paths ${retained.join("; ")}. ` +
-                  "Remaining workspace entries were preserved; compare both paths before recovering or deleting either copy."
-                : "";
-            throw new AggregateError(
-              failures,
-              `OpenShell mirror synchronization failed: ${failures.map(String).join("; ")}.${recovery}`,
-              { cause: failures[0] },
-            );
-          }
-          if (failures.length > 0) {
-            throw failures[0];
-          }
+          await replaceDirectoryContents({
+            sourceDir: tmpDir,
+            targetDir: root.local,
+            isShadow: await createMirrorShadowMatcher(root.local, shadowPaths),
+            merge: baseline && { baseline, recoveryRoot: path.dirname(tmpDir) },
+            excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+          });
         },
       );
     }
@@ -1099,102 +1024,6 @@ function resolveOpenShellSandboxName(params: {
 function parseOpenShellSandboxPhase(stdout: string): string | undefined {
   const parsed = asOptionalRecord(safeParseJson<unknown>(stdout));
   return typeof parsed?.phase === "string" ? parsed.phase : undefined;
-}
-
-function resolveRemoteMaterializedSkillsWorkspaceDir(remoteWorkspaceDir: string): string {
-  const root = remoteWorkspaceDir.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
-  return path.posix.join(root, ...MATERIALIZED_SKILLS_REMOTE_PARTS);
-}
-
-function nestedWorkspacePaths(
-  root: string,
-  laterRoots: ReadonlyArray<{ remote: string }>,
-): string[] {
-  return laterRoots
-    .filter(({ remote }) => remote !== root && isOpenShellRemotePathInside(root, remote))
-    .map(({ remote }) => path.posix.relative(root, remote));
-}
-
-type PreservedLocalShadow = {
-  receipt: MovePathPublicationReceipt;
-  shadowPath: string;
-  sourceRetired: boolean;
-};
-
-async function moveLocalShadowAside(params: {
-  workspaceDir: string;
-  tmpDir: string;
-  relativeParts: readonly string[];
-  preservedShadows: PreservedLocalShadow[];
-}): Promise<void> {
-  const shadowPath = path.join(params.workspaceDir, ...params.relativeParts);
-  const parentStats = await lstatIfExists(path.dirname(shadowPath), "ENOENT");
-  if (!parentStats?.isDirectory() || parentStats.isSymbolicLink()) {
-    return;
-  }
-  const shadowStats = await lstatIfExists(shadowPath, "ENOENT");
-  if (!shadowStats || shadowStats.isSymbolicLink()) {
-    return;
-  }
-  const preserveRoot = await fs.mkdtemp(
-    path.join(path.dirname(params.tmpDir), "openclaw-openshell-preserve-"),
-  );
-  let preserved: PreservedLocalShadow | undefined;
-  await movePathWithCopyFallback({
-    from: shadowPath,
-    to: path.join(preserveRoot, "shadow"),
-    onDestinationPublished: (receipt) => {
-      preserved = { receipt, shadowPath, sourceRetired: false };
-      params.preservedShadows.push(preserved);
-    },
-  });
-  if (preserved) {
-    preserved.sourceRetired = true;
-  }
-}
-
-function assertPreservedShadowIdentity(receipt: MovePathPublicationReceipt): void {
-  const stat = fsSync.lstatSync(receipt.path, { bigint: true });
-  if (
-    stat.isSymbolicLink() ||
-    stat.dev !== receipt.dev ||
-    stat.ino !== receipt.ino ||
-    (process.platform === "win32" && (stat.dev === 0n || stat.ino === 0n))
-  ) {
-    throw new Error(`Refusing to restore an unverified workspace shadow: ${receipt.path}`);
-  }
-}
-
-async function restoreLocalShadow(preserved: PreservedLocalShadow): Promise<Error | undefined> {
-  const { shadowPath, receipt } = preserved;
-  const assertBackup = () => assertPreservedShadowIdentity(receipt);
-  const parentPath = path.dirname(shadowPath);
-  const parentStats = await lstatIfExists(parentPath, "ENOENT");
-  if (parentStats?.isSymbolicLink()) {
-    throw new Error(`Refusing to restore workspace shadow through symlink parent: ${parentPath}`);
-  }
-  if (parentStats && !parentStats.isDirectory()) {
-    assertBackup();
-    await fs.rm(parentPath, { recursive: true, force: true });
-  }
-  assertBackup();
-  await fs.mkdir(parentPath, { recursive: true });
-  assertBackup();
-  await fs.rm(shadowPath, { recursive: true, force: true });
-  await movePathWithCopyFallback({
-    from: receipt.path,
-    to: shadowPath,
-    assertBeforeMutation: assertBackup,
-  });
-  try {
-    await fs.rmdir(path.dirname(receipt.path));
-  } catch (error) {
-    return new Error(
-      `Workspace shadow was restored at ${shadowPath}, but preservation directory cleanup failed at ${path.dirname(receipt.path)}`,
-      { cause: error },
-    );
-  }
-  return undefined;
 }
 
 function resolveOpenShellTmpRoot(): string {

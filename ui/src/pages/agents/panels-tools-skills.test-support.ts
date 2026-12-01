@@ -26,6 +26,7 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
       return { ...createAgentViewTestProps().readData(), ...this };
     },
     agentId: "main",
+    targetAnchorId: "",
     canUpdateConfig: true,
     canReadConfig: true,
     configForm: {

@@ -59,6 +59,8 @@ export type McpLoopbackRequestContext = {
   /** Host-verified completion context; never read from MCP request headers. */
   trustedInternalHandoff?: Omit<TrustedSubagentCompletionHandoff, "settleBatch">;
   inputProvenance?: InputProvenance;
+  /** Factory metadata only; never a requester-policy input. */
+  recordedInputProvenance?: InputProvenance;
   sessionKey: string;
   runtimePolicySessionKey?: string;
   /** Agent whose execution policy applies when it differs from the durable session owner. */

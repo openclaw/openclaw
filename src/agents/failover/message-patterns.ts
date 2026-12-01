@@ -27,15 +27,21 @@ function readStatedTokenCount(digits: string | undefined): number | undefined {
 }
 
 // A request larger than the provider's entire TPM bucket cannot succeed by waiting;
-// it needs reset guidance or a differently provisioned fallback, not context compaction.
-export function isProviderRequestSizeCeilingError(errorMessage?: string): boolean {
+// a smaller request or a higher limit is needed, not context compaction.
+export function readProviderRequestSizeCeiling(errorMessage?: string) {
   if (!errorMessage) {
-    return false;
+    return undefined;
   }
   const stated = STATED_TOKEN_SIZES_RE.exec(errorMessage);
   const limit = readStatedTokenCount(stated?.[1]);
   const requested = readStatedTokenCount(stated?.[2]);
-  return limit !== undefined && requested !== undefined && requested > limit;
+  return limit !== undefined && requested !== undefined && requested > limit
+    ? { requested, limit }
+    : undefined;
+}
+
+export function isProviderRequestSizeCeilingError(errorMessage?: string): boolean {
+  return readProviderRequestSizeCeiling(errorMessage) !== undefined;
 }
 
 // Match model-transport EOF contracts, not plugin lifecycle stream failures.

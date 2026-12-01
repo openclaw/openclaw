@@ -77,12 +77,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     focusComposer: () => this.focusComposerInput(),
   };
 
-  protected readonly onSidebarPanelOpened = (slot: SidebarSlotId) => {
-    const destination = this.mobilePresentation.destination;
-    const backTo = destination.area === "details" ? destination : undefined;
-    this.navigateMobileHost({ area: "panels", slot, backTo });
-  };
-
   get composerReady(): boolean {
     return getChatComposerState(this.presentationId).composerTextarea?.isConnected === true;
   }
@@ -298,7 +292,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       },
       progressCardVisibility: panePresentation,
       transcriptVisible: slotPresentation("conversation"),
-      historyState: catalog ? undefined : state,
     } satisfies Partial<ChatProps>);
     sessionWorkspace.transcriptAttachments = this.attachmentCatalog.read({
       state,
@@ -660,7 +653,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         externalPanelsToggle,
       });
     }
-    const avatar = resolveAssistantDisplayAvatar(chatProps);
+    const paneWidth = () => this.paneWidth;
     const region = renderSidebarRegion({
       onPanelReady: () => this.flushPendingPanelToggles(),
       mobileScrollFades: this.mobileScrollFades,
@@ -689,8 +682,13 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       presentation: this.compact || this.onBackToSubagents ? undefined : this.sessionPresentation,
       mobileHost,
       externalPanelsToggle,
-      conversationTab: { label: chatProps.assistantName, avatar },
-      availableWidth: this.paneWidth,
+      conversationTab: {
+        label: chatProps.assistantName,
+        avatar: resolveAssistantDisplayAvatar(chatProps),
+      },
+      get availableWidth() {
+        return paneWidth();
+      },
       fetchFavicon: resolveChatLinkFaviconFetcher(state),
       callbacks,
       layout: sidebarLayout,
@@ -699,7 +697,9 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         companionPresented.isPresented() && Boolean(this.companionIntents.focusRequest),
       sideFocusOrigin: this.companionIntents.sideFocusOrigin,
       panelDefinitions,
-      narrow: this.paneWidth < SIDEBAR_NARROW_BREAKPOINT_PX,
+      get narrow() {
+        return this.availableWidth < SIDEBAR_NARROW_BREAKPOINT_PX;
+      },
     });
     return {
       region,

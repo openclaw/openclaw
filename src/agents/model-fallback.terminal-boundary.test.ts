@@ -169,17 +169,6 @@ it.each([
     false,
   ],
   ["transcript conflict", transcriptConflict, false],
-  ...[
-    new SqliteSessionMutationConflictError("session-entry.patch"),
-    new SessionEntryLifecycleUpsertConflictError("agent:main:subagent:test"),
-  ].map(
-    (conflict) =>
-      [
-        `${conflict.name} from the state worker`,
-        () => createError({ ...identifyError(conflict), message: conflict.message }),
-        false,
-      ] as const,
-  ),
   ["session read failure through worker cleanup transport", transportedSessionReadFailure, false],
   [
     "transcript admission identity change",
@@ -224,6 +213,32 @@ it.each([
     expect(resolveModelFallbackError(error)).toEqual({ kind: "terminal", error });
   }
   await expectTerminalStop(error);
+});
+
+it.each(
+  [SqliteSessionMutationConflictError, SessionEntryLifecycleUpsertConflictError].map(
+    (Conflict) => ({ name: Conflict.name, Conflict }),
+  ),
+)("does not replay transported $name through generated wrappers", async ({ Conflict }) => {
+  const providerFailure = () => new FailoverError("provider overloaded", { reason: "overloaded" });
+  const wrappers = [
+    (cause: unknown) => new Error("503 overloaded", { cause }),
+    (error: unknown) => ({ error }),
+    (error: unknown) => new AggregateError([providerFailure(), error], "worker cleanup failed"),
+    (error: unknown) => new AggregateError([error, providerFailure()], "worker cleanup failed"),
+  ];
+  const paths = [
+    [],
+    ...wrappers.map((wrap) => [wrap]),
+    ...wrappers.flatMap((first) => wrappers.map((second) => [first, second])),
+  ];
+  for (const path of paths) {
+    const conflict = new Conflict("fixture");
+    const transported = createError(
+      structuredClone({ ...identifyError(conflict), message: conflict.message }),
+    );
+    await expectTerminalStop(path.reduce<unknown>((error, wrap) => wrap(error), transported));
+  }
 });
 
 it("retains closed ownership when async disposal also fails", async () => {

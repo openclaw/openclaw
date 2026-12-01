@@ -27,6 +27,43 @@ function isCronFormSessionTarget(value: string): value is CronFormState["session
   );
 }
 
+// Topics belong to an exact delivery route; retain one only when that route survives
+// or the same patch supplies a replacement.
+export function invalidateStaleDeliveryRoute(
+  current: CronFormState,
+  patch: Partial<CronFormState>,
+): Partial<CronFormState> {
+  const agentId =
+    (patch.clearAgent ?? current.clearAgent) ? "" : (patch.agentId ?? current.agentId).trim();
+  const agentChanged = agentId !== (current.clearAgent ? "" : current.agentId.trim());
+  const deliveryIdentityChanged =
+    ("deliveryMode" in patch && patch.deliveryMode !== current.deliveryMode) ||
+    ("deliveryTarget" in patch && patch.deliveryTarget !== current.deliveryTarget) ||
+    ("deliveryChannel" in patch &&
+      patch.deliveryChannel?.trim() !== current.deliveryChannel.trim()) ||
+    ("deliveryAccountId" in patch &&
+      patch.deliveryAccountId?.trim() !== current.deliveryAccountId.trim()) ||
+    ("deliveryTo" in patch && patch.deliveryTo?.trim() !== current.deliveryTo.trim()) ||
+    agentChanged;
+  const failureAlertIdentityChanged =
+    ("failureAlertMode" in patch && patch.failureAlertMode !== current.failureAlertMode) ||
+    ("failureAlertDeliveryMode" in patch &&
+      patch.failureAlertDeliveryMode !== current.failureAlertDeliveryMode) ||
+    ("failureAlertChannel" in patch &&
+      patch.failureAlertChannel?.trim() !== current.failureAlertChannel.trim()) ||
+    ("failureAlertAccountId" in patch &&
+      patch.failureAlertAccountId?.trim() !== current.failureAlertAccountId.trim()) ||
+    ("failureAlertTo" in patch && patch.failureAlertTo?.trim() !== current.failureAlertTo.trim()) ||
+    agentChanged;
+  const resolved =
+    deliveryIdentityChanged && patch.deliveryThreadId === undefined
+      ? { ...patch, deliveryThreadId: undefined }
+      : patch;
+  return failureAlertIdentityChanged && patch.failureAlertThreadId === undefined
+    ? { ...resolved, failureAlertThreadId: undefined }
+    : resolved;
+}
+
 export function normalizeCronFormState(
   form: CronFormState,
   changed: Partial<CronFormState> = {},
