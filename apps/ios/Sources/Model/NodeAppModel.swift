@@ -4343,6 +4343,19 @@ extension NodeAppModel {
         return self.isGatewayConnected(owner) ? 1_000_000_000 : nil
     }
 
+    private func waitForGatewayReconnectRecheck(owner: GatewaySessionRole, delay: UInt64) async {
+        guard !self.isBackgrounded, self.isGatewayConnected(owner) else {
+            try? await Task.sleep(nanoseconds: delay)
+            return
+        }
+        // A live foreground socket needs no retry. Resume on a drop or on entering
+        // the background, where the existing grace period and lease deadlines apply.
+        let connectedInForeground = Observations { !self.isBackgrounded && self.isGatewayConnected(owner) }
+        for await connected in connectedInForeground where !connected {
+            return
+        }
+    }
+
     private func isCurrentGatewayRoute(generation: UInt64, stableID: String) -> Bool {
         generation == self.gatewayRouteGeneration &&
             GatewayStableIdentifier.matches(
@@ -4591,7 +4604,7 @@ extension NodeAppModel {
                   self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
             {
                 if let delay = self.gatewayReconnectLoopDelay(owner: .operator) {
-                    try? await Task.sleep(nanoseconds: delay)
+                    await self.waitForGatewayReconnectRecheck(owner: .operator, delay: delay)
                     continue
                 }
 
@@ -4911,7 +4924,7 @@ extension NodeAppModel {
                   self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
             {
                 if let delay = self.gatewayReconnectLoopDelay(owner: .node) {
-                    try? await Task.sleep(nanoseconds: delay)
+                    await self.waitForGatewayReconnectRecheck(owner: .node, delay: delay)
                     continue
                 }
                 if !self.isLocalGatewayFixtureEnabled {
