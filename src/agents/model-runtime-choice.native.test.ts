@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { prepareModelSelectionRuntime } from "../auto-reply/reply/model-runtime-normalization.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { applySessionModelSelectionInternal } from "../model-picker/apply-session-model-selection.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -17,6 +18,7 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareModelChoice, preparePublishedModelRuntimeChoice } from "./model-runtime-choice.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
 import { bindPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
+import { recordPreparedModelCatalogReplacement } from "./prepared-model-runtime.lifecycle.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -735,3 +737,124 @@ it("renews an implicit native observation only when catalog preparation is allow
     runtime: "native-test",
   });
 });
+
+it.each([
+  { scenario: "no replacement", checkpoints: 2, applied: true },
+  { scenario: "equivalent hosted replacement", checkpoints: 4, applied: true },
+  { scenario: "unrecorded owner change", checkpoints: 2, applied: false },
+  { scenario: "runtime removed", checkpoints: 2, applied: false },
+  { scenario: "login revoked", checkpoints: 2, applied: false },
+  { scenario: "auth guard rejects before runtime validation", checkpoints: 2, applied: false },
+  { scenario: "concurrent session replacement", checkpoints: 2, applied: false },
+  { scenario: "second hosted replacement", checkpoints: 4, applied: false },
+] as const)(
+  "checks explicit Codex selection across $scenario",
+  async ({ scenario, checkpoints, applied }) => {
+    const cfg: OpenClawConfig = { plugins: { entries: { codex: { enabled: true } } } };
+    const route: ModelCatalogEntry = {
+      provider: "openai",
+      id: "gpt-5.5",
+      name: "GPT fixture",
+      nativeRuntime: "codex",
+      reasoning: false,
+    };
+    const registry = (signedIn: boolean) =>
+      harnessRegistry("codex", {
+        authBootstrap: "harness",
+        executionEnvironment: "host-only",
+        supports: ({ modelId }) => ({ supported: modelId === route.id }),
+        readModelCatalogReadiness: () =>
+          signedIn ? { accountType: "oauth", authMode: "oauth" } : undefined,
+      });
+    const createCatalogOwner = (name: string, removed: boolean, signedIn: boolean) => {
+      const entry = { ...route, name, nativeRuntime: removed ? undefined : route.nativeRuntime };
+      let current = true;
+      const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => current, {
+        pluginRegistry: removed ? createEmptyPluginRegistry() : registry(signedIn),
+        modelCatalog: { entries: [entry], routeVariants: [entry] },
+      });
+      bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+      return {
+        owner,
+        retire: () => {
+          current = false;
+        },
+      };
+    };
+    let current = createCatalogOwner("Initial catalog", false, true);
+    published.owner = current.owner;
+    const publishReplacement = () => {
+      const replacement = createCatalogOwner(
+        "Replacement catalog",
+        scenario === "runtime removed",
+        scenario !== "login revoked",
+      );
+      if (scenario !== "unrecorded owner change") {
+        recordPreparedModelCatalogReplacement(current.owner, replacement.owner);
+      }
+      published.owner = replacement.owner;
+      current.retire();
+      current = replacement;
+    };
+    const sessionKey = "agent:main:main";
+    const sessionEntry: InternalSessionEntry = { sessionId: "catalog-209617", updatedAt: 0 };
+    const initial = structuredClone(sessionEntry);
+    const otherSelection: InternalSessionEntry = {
+      ...initial,
+      modelOverride: "concurrent-selection",
+      providerOverride: "openai",
+    };
+    const sessionStore = { [sessionKey]: sessionEntry };
+    let validations = 0;
+    const result = await applySessionModelSelectionInternal({
+      cfg,
+      agentId: "main",
+      sessionKey,
+      sessionEntry,
+      sessionStore,
+      defaultProvider: "openai",
+      defaultModel: undefined,
+      modelCatalog: [route],
+      request: {
+        provider: "openai",
+        model: route.id,
+        isDefault: false,
+        runtime: { kind: "set", runtime: "codex" },
+      },
+      markLiveSwitchPending: true,
+      validateAuthProfileSelection: () => {
+        validations += 1;
+        if (
+          (validations === 2 && scenario !== "no replacement") ||
+          (validations === 4 && scenario === "second hosted replacement")
+        ) {
+          publishReplacement();
+          if (scenario === "concurrent session replacement") {
+            sessionStore[sessionKey] = otherSelection;
+          }
+          if (scenario === "auth guard rejects before runtime validation") {
+            return "Selected account is no longer authorized.";
+          }
+        }
+        return undefined;
+      },
+    });
+    expect(validations).toBe(checkpoints);
+    if (applied) {
+      expect(result).toMatchObject({ status: "applied", agentRuntime: "codex" });
+      expect(sessionEntry).toMatchObject({
+        agentRuntimeOverride: "codex",
+        modelOverride: route.id,
+      });
+    } else {
+      expect(result).toMatchObject({ status: "rejected" });
+      if (scenario === "auth guard rejects before runtime validation") {
+        expect(result).toMatchObject({ message: "Selected account is no longer authorized." });
+      }
+      expect(sessionEntry).toEqual(initial);
+      const expected =
+        scenario === "concurrent session replacement" ? otherSelection : sessionEntry;
+      expect(sessionStore[sessionKey]).toBe(expected);
+    }
+  },
+);

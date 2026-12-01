@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   assertOperatorModelAllowed,
   createOperatorModelSelectionAssertion,
@@ -140,6 +141,13 @@ function rejectNotAllowed(provider: string, model: string): ApplySessionModelSel
 export async function applySessionModelSelectionInternal(
   params: InternalApplySessionModelSelectionParams,
 ): Promise<ApplySessionModelSelectionResult> {
+  return applySessionModelSelectionAttempt(params, true);
+}
+
+async function applySessionModelSelectionAttempt(
+  params: InternalApplySessionModelSelectionParams,
+  allowCatalogRetry: boolean,
+): Promise<ApplySessionModelSelectionResult> {
   const startingStoreEntry = params.sessionStore[params.sessionKey];
   const startingEntry = params.storePath
     ? params.sessionEntry
@@ -248,13 +256,40 @@ export async function applySessionModelSelectionInternal(
   const recordedProvider = pinnedProfile
     ? await prepareAuthProfileProvider({ agentDir, profileId: pinnedProfile })
     : undefined;
-  const validateSelection = () =>
+  let catalogReplacementRejected = false;
+  const validateRuntimeSelection = () => {
+    const error = prepared.validateRuntimeSelection?.();
+    catalogReplacementRejected = Boolean(
+      error && allowCatalogRetry && prepared.canRetryCatalogReplacement?.(),
+    );
+    return error;
+  };
+  const retryCatalogSelection = (current: SessionEntry) => {
+    if (
+      catalogReplacementRejected &&
+      params.request.runtime.kind === "set" &&
+      params.sessionStore[params.sessionKey] === startingStoreEntry &&
+      isDeepStrictEqual(current, initialEntry) &&
+      isDeepStrictEqual(params.sessionEntry, initialEntry)
+    ) {
+      // Reprepare the exact selection once. Neither its account observation nor its
+      // commit authority is transferable from the retired catalog snapshot.
+      return applySessionModelSelectionAttempt(params, false);
+    }
+    return undefined;
+  };
+  const authProfileError =
     validateOperatorSelection() ??
     params.validateAuthProfileSelection?.() ??
-    prepared.validateRuntimeSelection?.();
-  const authProfileError = validateSelection();
+    validateRuntimeSelection();
   if (authProfileError) {
-    return { status: "rejected", reason: "not-allowed", message: authProfileError };
+    return (
+      retryCatalogSelection(params.sessionStore[params.sessionKey] ?? params.sessionEntry) ?? {
+        status: "rejected",
+        reason: "not-allowed",
+        message: authProfileError,
+      }
+    );
   }
   const runtime = prepared.runtime;
   const thinkingCatalog = prepared.catalog;
@@ -297,6 +332,7 @@ export async function applySessionModelSelectionInternal(
   let persistedEntry: SessionEntry;
   let placementError: string | undefined;
   const validateCommit = () => {
+    catalogReplacementRejected = false;
     try {
       placementAuthority?.assertCurrent();
     } catch {
@@ -311,11 +347,7 @@ export async function applySessionModelSelectionInternal(
               .executionMode,
           )
         : undefined;
-    return (
-      params.validateAuthProfileSelection?.() ??
-      prepared.validateRuntimeSelection?.() ??
-      placementError
-    );
+    return params.validateAuthProfileSelection?.() ?? validateRuntimeSelection() ?? placementError;
   };
   if (params.storePath) {
     const persistence = await persistReplySessionEntry({
@@ -333,6 +365,12 @@ export async function applySessionModelSelectionInternal(
       validateCommit,
       nativeCommitValidation: params.nativeCommitValidation,
     });
+    if (persistence.status === "commit-rejected" && !placementError) {
+      const retry = retryCatalogSelection(persistence.entry);
+      if (retry) {
+        return retry;
+      }
+    }
     if (persistence.entry) {
       params.sessionStore[params.sessionKey] = persistence.entry;
       adoptPersistedSessionSnapshot(params.sessionEntry, persistence.entry);
@@ -366,6 +404,14 @@ export async function applySessionModelSelectionInternal(
   } else {
     const commitError = validateOperatorSelection() ?? validateCommit();
     if (commitError) {
+      if (!placementError) {
+        const retry = retryCatalogSelection(
+          params.sessionStore[params.sessionKey] ?? params.sessionEntry,
+        );
+        if (retry) {
+          return retry;
+        }
+      }
       return {
         status: "rejected",
         reason: placementError ? "invalid-runtime" : "not-allowed",

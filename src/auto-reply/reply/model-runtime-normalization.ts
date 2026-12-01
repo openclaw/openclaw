@@ -107,6 +107,7 @@ export async function prepareModelSelectionRuntime(params: {
       catalog: ModelCatalogEntry[];
       runtime: Exclude<ReturnType<typeof resolveModelRuntimeDirective>, { kind: "invalid" }>;
       validateRuntimeSelection?: () => string | undefined;
+      canRetryCatalogReplacement?: () => boolean;
       harness?: AgentHarness;
     }
   | { status: "rejected"; reason: "invalid-runtime" | "unknown-provider"; message: string }
@@ -136,6 +137,7 @@ export async function prepareModelSelectionRuntime(params: {
     };
   }
   let validateRuntimeSelection: (() => string | undefined) | undefined;
+  let canRetryCatalogReplacement: (() => boolean) | undefined;
   let harness: AgentHarness | undefined;
   let inheritedCliRuntime: string | undefined;
   let needsRuntimeChoice = runtime.kind === "set";
@@ -205,6 +207,7 @@ export async function prepareModelSelectionRuntime(params: {
       return { status: "rejected", reason: "invalid-runtime", message: choice.message };
     }
     validateRuntimeSelection = choice.validate;
+    canRetryCatalogReplacement = choice.canRetryCatalogReplacement;
     harness = choice.harness;
     runtime = { kind: "set", runtime: choice.runtimeId };
   }
@@ -245,6 +248,7 @@ export async function prepareModelSelectionRuntime(params: {
     status: "ready",
     runtime,
     validateRuntimeSelection,
+    canRetryCatalogReplacement,
     harness,
     catalog: hydratedSelection
       ? [hydratedSelection, ...params.catalog.filter((entry) => entry !== selected)]

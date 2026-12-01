@@ -421,3 +421,61 @@ it("keeps idempotent model acknowledgement facts without duplicate effects", asy
   expect(result).not.toHaveProperty("thinkingRemap");
   expect(sessionEntry.thinkingLevel).toBe("adaptive");
 });
+
+it.each([true, false])(
+  "revalidates a recorded replacement before persisting a Codex selection (available=%s)",
+  async (available) => {
+    const saved = await persistedSession(
+      createSelectedEntry("anthropic", "claude-opus-4-6"),
+      "agent:main:dm:replacement",
+    );
+    const original = loadSessionEntryReadOnly(saved);
+    if (!original) {
+      throw new Error("Missing isolated session");
+    }
+    const validate = vi
+      .fn<() => string | undefined>()
+      .mockReturnValueOnce(undefined)
+      .mockReturnValue("The captured catalog retired.");
+    selectionMocks.prepareRuntime
+      .mockClear()
+      .mockResolvedValueOnce({
+        kind: "ready",
+        runtimeId: "codex",
+        validate,
+        canRetryCatalogReplacement: () => true,
+      })
+      .mockResolvedValueOnce(
+        available
+          ? { kind: "ready", runtimeId: "codex", validate: () => undefined }
+          : { kind: "unavailable", message: "The replacement does not offer Codex." },
+      );
+
+    const result = await select({
+      ...saved,
+      sessionEntry: { ...original },
+      request: createRequest("openai", "gpt-4o", {
+        runtime: { kind: "set", runtime: "codex" },
+      }),
+    });
+    expect(selectionMocks.prepareRuntime).toHaveBeenCalledTimes(2);
+    if (available) {
+      expect(result).toMatchObject({ status: "applied", agentRuntime: "codex" });
+      expect(loadSessionEntryReadOnly(saved)).toMatchObject({
+        providerOverride: "openai",
+        modelOverride: "gpt-4o",
+        agentRuntimeOverride: "codex",
+      });
+      expect(lifecycleEvents).toHaveLength(1);
+      expect(effects.triggerSessionPatchHook).toHaveBeenCalledTimes(1);
+      expect(effects.refreshQueuedFollowupSession).toHaveBeenCalledTimes(1);
+    } else {
+      expect(result).toMatchObject({
+        status: "rejected",
+        message: "The replacement does not offer Codex.",
+      });
+      expect(loadSessionEntryReadOnly(saved)).toEqual(original);
+      expectNoSelectionEffects();
+    }
+  },
+);

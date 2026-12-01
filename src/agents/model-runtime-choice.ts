@@ -19,6 +19,7 @@ import { modelKey, type ModelRef } from "./model-ref-shared.js";
 import { resolveConfiguredModelPolicyAllow } from "./model-selection-shared.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
+import { hasCurrentPreparedModelCatalogReplacement } from "./prepared-model-runtime.lifecycle.js";
 import { resolveProviderModelMaterializationAuthMode } from "./provider-model-route-auth.js";
 
 // Cache process-stable modules, not the catalog/auth facts read from each request's owner.
@@ -365,6 +366,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
       runtimeId: string;
       harness?: AgentHarness;
       validate: () => string | undefined;
+      canRetryCatalogReplacement?: () => boolean;
     }
 > {
   const catalog = await loadPreparedModelCatalog();
@@ -601,6 +603,17 @@ export async function preparePublishedModelRuntimeChoice(params: {
     kind: "ready",
     runtimeId,
     validate,
+    ...(params.runtimeId && !params.prepareNativeCatalog
+      ? {
+          canRetryCatalogReplacement: () => {
+            const replacement = getPublishedPreparedModelCatalogOwnerSnapshot(catalogParams);
+            return (
+              replacement !== undefined &&
+              hasCurrentPreparedModelCatalogReplacement(published, replacement)
+            );
+          },
+        }
+      : {}),
     harness,
   };
 }
