@@ -1,6 +1,8 @@
 package ai.openclaw.app.wear
 
 import ai.openclaw.app.asStringOrNull
+import ai.openclaw.app.gateway.GatewayRequestRejected
+import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.node.parseJsonParamsObject
 import ai.openclaw.app.voice.RealtimeAgentCoordinator
 import ai.openclaw.app.voice.RealtimeAgentSession
@@ -193,7 +195,20 @@ internal class WearRealtimeTalkController(
           }
         } catch (err: Throwable) {
           synchronized(lifecycleStateLock) {
-            if (!startIsStale()) fail(err.message ?: "Unable to start Real-Time Talk", expectedOwner = owner)
+            if (!startIsStale()) {
+              val reason = (err as? GatewayRequestRejected)?.gatewayError?.message.orEmpty()
+              val requiresProvider =
+                reason == "No realtime voice provider registered" ||
+                  (
+                    reason.startsWith("Realtime voice provider \"") &&
+                      (reason.endsWith(" is not configured") || reason.endsWith(" is not registered"))
+                  )
+              fail(
+                err.message ?: "Unable to start Real-Time Talk",
+                expectedOwner = owner,
+                statusText = if (requiresProvider) nativeString("Set up a Talk provider on the Gateway.") else "",
+              )
+            }
           }
           return@withLock false
         }
@@ -213,7 +228,7 @@ internal class WearRealtimeTalkController(
             if (activeOwner == owner) resetLocked()
             false
           } else if (createdSessionId.isNullOrBlank()) {
-            fail("Real-Time Talk returned no session", expectedOwner = owner)
+            fail("Real-Time Talk returned no session", expectedOwner = owner, statusText = "")
             false
           } else {
             realtimeAgentCoordinator.beginSession(
@@ -744,6 +759,7 @@ internal class WearRealtimeTalkController(
     message: String,
     expectedOwner: WearRealtimeAttemptOwner,
     expectedSessionId: String? = null,
+    statusText: String = message,
   ) {
     val (closingOwner, closingSession) =
       synchronized(lifecycleStateLock) {
@@ -761,7 +777,7 @@ internal class WearRealtimeTalkController(
             listening = false,
             speaking = false,
             status = WearRealtimeTalkStatus.ERROR,
-            statusText = message.take(MAX_STATUS_LENGTH),
+            statusText = statusText.take(MAX_STATUS_LENGTH),
             conversation = _snapshot.value.conversation.map { it.copy(fullTextAvailable = false) },
           ),
         )

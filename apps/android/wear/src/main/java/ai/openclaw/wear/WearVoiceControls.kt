@@ -144,6 +144,11 @@ internal fun VoiceHomeMode(
       }
     }
   }
+  val startFailureText =
+    voice.realtimeTalk
+      .takeIf { it.status == WearRealtimeTalkStatus.ERROR && it.attemptId != null }
+      ?.statusText
+      ?.takeIf(String::isNotBlank)
   val label =
     when (state) {
       RealtimeVoiceButtonState.IDLE -> null
@@ -151,7 +156,7 @@ internal fun VoiceHomeMode(
       RealtimeVoiceButtonState.LISTENING -> stringResource(R.string.listening)
       RealtimeVoiceButtonState.THINKING -> stringResource(R.string.thinking)
       RealtimeVoiceButtonState.SPEAKING -> stringResource(R.string.speaking)
-      RealtimeVoiceButtonState.ERROR -> stringResource(R.string.real_time_audio_failed)
+      RealtimeVoiceButtonState.ERROR -> startFailureText ?: stringResource(R.string.real_time_audio_failed)
     }
   val statusText =
     when {

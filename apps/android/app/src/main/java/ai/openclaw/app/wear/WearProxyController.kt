@@ -11,6 +11,7 @@ import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import ai.openclaw.wear.shared.WearReplyText
 import ai.openclaw.wear.shared.WearReplyTextPage
 import ai.openclaw.wear.shared.WearReplyTextStatus
@@ -135,9 +136,13 @@ internal class WearProxyController(
         ?.takeIf { value -> value.length == 2 && value.all { it in 'a'..'z' } }
         ?: if ("language" in params) throw WearProxyInvalidRequest("Invalid language") else null
     val attemptScopedAudio = params.optionalBooleanParam("attemptScopedAudio") ?: false
-    val snapshot =
-      startRealtimeTalk(sourceNodeId, sessionKey, attemptId, language, attemptScopedAudio)
-        ?: throw WearProxyGatewayException("action_rejected", "Real-Time Talk is unavailable")
+    val snapshot = startRealtimeTalk(sourceNodeId, sessionKey, attemptId, language, attemptScopedAudio)
+    if (snapshot == null || snapshot.status == WearRealtimeTalkStatus.ERROR) {
+      throw WearProxyGatewayException(
+        "action_rejected",
+        snapshot?.statusText?.takeIf(String::isNotBlank) ?: "Real-Time Talk is unavailable",
+      )
+    }
     return WearRealtimeTalkCodec.encode(snapshot)
   }
 

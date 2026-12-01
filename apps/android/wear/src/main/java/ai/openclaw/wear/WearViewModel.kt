@@ -5,6 +5,7 @@ import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import ai.openclaw.wear.shared.WearReplyTextPage
 import ai.openclaw.wear.shared.WearReplyTextStatus
 import android.app.Application
@@ -578,7 +579,16 @@ internal class WearViewModel(
     talkAttemptId = attemptId
     val startJob =
       viewModelScope.launch(start = CoroutineStart.LAZY) {
-        mutableState.update { it.copy(talkBusy = true, talkStopping = false, failure = null) }
+        mutableState.update {
+          it.copy(
+            talkBusy = true,
+            talkStopping = false,
+            failure = null,
+            realtimeTalk =
+              it.realtimeTalk.takeUnless { snapshot -> snapshot.status == WearRealtimeTalkStatus.ERROR }
+                ?: WearRealtimeTalkSnapshot(conversation = it.realtimeTalk.conversation),
+          )
+        }
         try {
           val snapshot =
             realtimeTalkClient.start(
@@ -592,8 +602,22 @@ internal class WearViewModel(
           if (err is CancellationException) throw err
           if (talkAttemptId != attemptId) return@launch
           talkAttemptId = null
+          val refusal = (err as? WearProxyException)?.takeIf { it.code == "action_rejected" }
           mutableState.update {
-            it.copy(talkBusy = false, talkStopping = false, failure = err.toWearConversationFailure())
+            it.copy(
+              talkBusy = false,
+              talkStopping = false,
+              failure = err.toWearConversationFailure(),
+              realtimeTalk =
+                refusal?.let { error ->
+                  WearRealtimeTalkSnapshot(
+                    attemptId = attemptId,
+                    status = WearRealtimeTalkStatus.ERROR,
+                    statusText = error.message,
+                    conversation = it.realtimeTalk.conversation,
+                  )
+                } ?: it.realtimeTalk,
+            )
           }
         } finally {
           if (talkStartJob === coroutineContext[Job]) talkStartJob = null
@@ -1316,12 +1340,15 @@ internal class WearViewModel(
           ?.let { snapshot ->
             if (!shouldAcceptWearTalkSnapshot(snapshot, talkAttemptId)) return@let
             if (mutableState.value.talkStopping && snapshot.active) return@let
+            // Only startup errors carry recovery text for the Voice page. A
+            // running relay can report provider diagnostics in its status text.
+            val showStatusText = snapshot.status != WearRealtimeTalkStatus.ERROR || talkStartJob?.isActive == true
             if (!snapshot.active) {
               disconnectRealtimeTalk()
             }
             mutableState.update {
               it.copy(
-                realtimeTalk = snapshot,
+                realtimeTalk = if (showStatusText) snapshot else snapshot.copy(statusText = ""),
                 talkBusy = talkStartJob?.isActive == true,
                 talkStopping = false,
               )

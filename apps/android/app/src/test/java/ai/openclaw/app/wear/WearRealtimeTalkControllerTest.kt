@@ -250,6 +250,22 @@ class WearRealtimeTalkControllerTest {
   }
 
   @Test
+  fun missingTalkProviderPublishesAnActionableStartFailure() =
+    runTest {
+      val controller =
+        testTalkController(
+          requestGateway = { _, _, _ ->
+            throw GatewayRequestRejected(ErrorShape(code = "UNAVAILABLE", message = "No realtime voice provider registered"))
+          },
+        )
+
+      assertFalse(controller.start("watch-a", "session-a", "attempt-a", null))
+      assertEquals("attempt-a", controller.snapshot.value.attemptId)
+      assertEquals(WearRealtimeTalkStatus.ERROR, controller.snapshot.value.status)
+      assertEquals("Set up a Talk provider on the Gateway.", controller.snapshot.value.statusText)
+    }
+
+  @Test
   fun `stop before a delayed start prevents relay resurrection`() =
     runTest {
       var gatewayCalls = 0
