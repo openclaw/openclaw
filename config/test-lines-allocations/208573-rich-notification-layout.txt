@@ -1,0 +1,5 @@
+# Rich chat-app notification layout and Detailed summaries (#208573): the summarizer's own suite
+# (timeout, failure, refusal, utility-chain fallback and one summary per intent), the cross-channel
+# contract test rendering the linked title through the real Slack, Telegram and Discord adapters,
+# and session-title, private-title and automation-skip cases in the delivery suites.
+347

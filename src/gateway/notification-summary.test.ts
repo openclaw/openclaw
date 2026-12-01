@@ -8,17 +8,21 @@ const mocks = vi.hoisted(() => ({
   run: vi.fn(async (_params: Record<string, unknown>) => ({ text: "Fixed it." })),
 }));
 
-// mock-isolation: The utility route, session entry, transcript and model I/O are fixtures;
-// the real utility completion runs the configured chain over them.
+// The utility route, session entry, transcript and model I/O are fixtures; the real utility
+// completion runs the configured chain over them.
+// mock-isolation: the fixture utility route must not read the real model catalog.
 vi.mock("../agents/utility-model.js", () => ({
   resolveUtilityModelRefForAgent: () => "fixture/small",
 }));
+// mock-isolation: session entries come from a fixture, not the session store.
 vi.mock("../config/sessions/session-accessor.entry.js", () => ({
   loadSessionEntryReadOnly: () => ({ sessionId: "session-1" }),
 }));
+// mock-isolation: the transcript is a fixture, not a stored session file.
 vi.mock("../config/sessions/transcript.js", () => ({
   readRecentUserAssistantTextForSession: async () => [{ role: "user", text: "Fix login." }],
 }));
+// mock-isolation: model-policy authority is outside these summary tests.
 vi.mock("./session-activity-summary-authority.js", () => ({
   createActivitySummaryAuthority: () => ({ prepare: async () => ({}), release: () => {} }),
 }));
@@ -32,6 +36,7 @@ vi.mock("../agents/utility-completion.js", async (importOriginal) => ({
   }),
   hasAvailableUtilityCompletionAuth: async () => true,
 }));
+// mock-isolation: model I/O is a fixture so no provider is called.
 vi.mock("../agents/isolated-completion.js", () => ({ runIsolatedCompletion: mocks.run }));
 
 const source: NotificationSummarySource = {
