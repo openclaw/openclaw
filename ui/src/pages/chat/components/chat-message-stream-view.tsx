@@ -2,6 +2,7 @@ import { createMemo, For, lazy, Show } from "solid-js";
 import type { ThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import type { ChatReplyTarget, ChatItem } from "../../../lib/chat/chat-types.ts";
+import { prepareChatStreamRender } from "../../../lib/chat/message-display.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import "../../../components/tooltip.ts";
 import { ChatAvatar, type ChatAvatarProps } from "../chat-avatar-view.tsx";
@@ -9,10 +10,7 @@ import type { ChatSubagentWait } from "../chat-subagent-wait.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import type { MessageRenderOptions } from "./chat-message-bubble-options.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
-import {
-  prepareChatStreamRender,
-  resolveMessageActionDetails,
-} from "./chat-message-markdown-view.tsx";
+import { resolveMessageActionDetails } from "./chat-message-markdown-view.tsx";
 import { ChatTimestamp } from "./chat-message-timestamp-view.tsx";
 import { resolveGroupReplyLine } from "./chat-reply-attribution.ts";
 import { ReplyLineView, ReplyLineConnector } from "./chat-reply-attribution.tsx";

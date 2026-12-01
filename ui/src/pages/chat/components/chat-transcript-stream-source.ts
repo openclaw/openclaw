@@ -1,4 +1,5 @@
 import { createMemo } from "solid-js";
+import { isVisibleChatStream, prepareChatStreamRender } from "../../../lib/chat/message-display.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
 import {
@@ -6,9 +7,7 @@ import {
   findLiveStreamIndex,
   getChatItemsGeneration,
 } from "../chat-thread.ts";
-import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
-import { isVisibleChatStream } from "./chat-position-projection.ts";
 import { projectThreadMediaMessages } from "./chat-thread-media-gallery.ts";
 
 /** Keep row membership separate from the live text consumed by the bubble and open previews. */

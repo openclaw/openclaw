@@ -33,7 +33,13 @@ it("keeps a late subagent receipt in the activity log until an actual reply arri
     answer,
     receipt,
   ]);
-  props.selectedSession = { key: props.sessionKey, kind: "group", updatedAt: 1_000 };
+  props.selectedSession = {
+    key: props.sessionKey,
+    kind: "group",
+    updatedAt: 1_000,
+    reasoningLevel: "on",
+  };
+  props.showThinking = true;
   props.showToolCalls = true;
   const transcript = createTestTranscript(props.paneId);
   const container = document.body.appendChild(document.createElement("div"));
@@ -49,12 +55,36 @@ it("keeps a late subagent receipt in the activity log until an actual reply arri
   };
   const receiptGroup = () =>
     container.querySelector(".chat-tool-msg-collapse--completion")?.closest(".chat-group");
+  const thinkingGroup = () => container.querySelector(".chat-reasoning")?.closest(".chat-group");
   transcript.start();
   await render();
   const activity = receiptGroup();
   expect(activity?.textContent).toContain("Workspace check finished");
   expect(activity?.querySelector(":scope > .chat-avatar, :scope > .chat-group-footer")).toBeNull();
 
+  props.runId = "follow-up";
+  props.runActive = true;
+  props.runWorking = true;
+  props.streamStartedAt = 40;
+  props.stream = "";
+  props.reasoning = {
+    runId: "follow-up",
+    items: [{ itemId: "check-result", text: "Checking the reported result.", startedAt: 40 }],
+  };
+  await render();
+  expect(thinkingGroup()?.textContent).toContain("Checking the reported result.");
+  expect(thinkingGroup()?.querySelector(":scope > .chat-avatar")).toBeNull();
+
+  props.stream = "The workspace check is complete.";
+  await render();
+  expect(thinkingGroup()?.textContent).toContain(props.stream);
+  expect(thinkingGroup()?.querySelector(":scope > .chat-avatar")).not.toBeNull();
+
+  props.runId = null;
+  props.runActive = false;
+  props.runWorking = false;
+  props.stream = null;
+  props.reasoning = null;
   props.messages = [
     ...props.messages,
     makeMessage("follow-up", 4, {

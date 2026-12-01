@@ -1,9 +1,10 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../../i18n/index.ts";
 import { stripThinkingTags } from "../strip-thinking-tags.ts";
-import type { NormalizedMessage } from "./chat-types.ts";
+import type { ChatItem, NormalizedMessage } from "./chat-types.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { normalizeMessage } from "./message-normalizer.ts";
+import { resolveMessageVisibleContent } from "./message-visibility.ts";
 
 const displayMarkdownCache = new WeakMap<NormalizedMessage, string>();
 
@@ -58,3 +59,31 @@ export function prepareChatMessageRender(message: unknown) {
 }
 
 export type ChatMessageRenderPreparation = ReturnType<typeof prepareChatMessageRender>;
+
+type StreamPart = Extract<ChatItem, { kind: "stream" }>;
+const streamPreparations = new WeakMap<StreamPart, ChatMessageRenderPreparation>();
+
+/** The frame, rail, and bubble consume the same immutable stream snapshot. */
+export function prepareChatStreamRender(part: StreamPart) {
+  let prepared = streamPreparations.get(part);
+  if (!prepared) {
+    prepared = prepareChatMessageRender({
+      role: "assistant",
+      content: [
+        ...(part.thinking ? [{ type: "thinking", thinking: part.thinking }] : []),
+        { type: "text", text: part.text },
+      ],
+      timestamp: part.startedAt,
+    });
+    streamPreparations.set(part, prepared);
+  }
+  return prepared;
+}
+
+export function isVisibleChatStream(part: StreamPart): boolean {
+  const prepared = prepareChatStreamRender(part);
+  return (
+    resolveMessageVisibleContent(prepared.message, prepared.normalizedMessage) === "non-text" ||
+    Boolean(prepared.displayMarkdown.trim())
+  );
+}

@@ -1,10 +1,9 @@
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
-import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibility.ts";
+import { isVisibleChatStream, prepareChatStreamRender } from "../../../lib/chat/message-display.ts";
 import { resolveAssistantReplyPhase } from "../chat-assistant-reply.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { isSessionActivityGroup } from "../chat-turn-boundary.ts";
-import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 
 type ChatPositionMarker = {
   id: string;
@@ -21,14 +20,6 @@ export type ChatPositionIndex = Readonly<{
 }>;
 
 type RenderItem = SystemEventRenderItem;
-
-export function isVisibleChatStream(part: Parameters<typeof prepareChatStreamRender>[0]): boolean {
-  const prepared = prepareChatStreamRender(part);
-  return (
-    resolveMessageVisibleContent(prepared.message, prepared.normalizedMessage) === "non-text" ||
-    Boolean(prepared.displayMarkdown.trim())
-  );
-}
 
 export function projectChatPositions(
   items: Iterable<RenderItem>,

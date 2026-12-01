@@ -5,11 +5,8 @@ import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gatew
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
-import type { ChatItem, NormalizedMessage } from "../../../lib/chat/chat-types.ts";
-import {
-  prepareChatMessageRender,
-  type ChatMessageRenderPreparation,
-} from "../../../lib/chat/message-display.ts";
+import type { NormalizedMessage } from "../../../lib/chat/chat-types.ts";
+import type { ChatMessageRenderPreparation } from "../../../lib/chat/message-display.ts";
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
 import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -39,28 +36,6 @@ registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 // Loading and completion each advance the revision: three automatic attempts.
 export const FULL_MESSAGE_RETRY_REVISION_LIMIT = 6;
-
-const streamPreparations = new WeakMap<
-  Extract<ChatItem, { kind: "stream" }>,
-  ChatMessageRenderPreparation
->();
-
-/** The rail and bubble consume the same immutable stream snapshot. */
-export function prepareChatStreamRender(part: Extract<ChatItem, { kind: "stream" }>) {
-  let prepared = streamPreparations.get(part);
-  if (!prepared) {
-    prepared = prepareChatMessageRender({
-      role: "assistant",
-      content: [
-        ...(part.thinking ? [{ type: "thinking", thinking: part.thinking }] : []),
-        { type: "text", text: part.text },
-      ],
-      timestamp: part.startedAt,
-    });
-    streamPreparations.set(part, prepared);
-  }
-  return prepared;
-}
 
 export function resolveMessageReplyText(
   message: unknown,
