@@ -45,7 +45,7 @@ const createQueueCase = (...args: Parameters<typeof makeQueueCase>) => {
   return q;
 };
 afterEach(() => {
-  keys.forEach((key) => clearFollowupQueue(key));
+  keys.forEach((key) => clearFollowupQueue(key, "reset"));
   keys.clear();
 });
 const webchatRun = (prompt: string, execution: Partial<FollowupRun["run"]> = {}) =>
@@ -321,8 +321,8 @@ describe("followup queue authority", () => {
           .map((run) => run.controllerInput!.settlement.promise),
       );
       expect(source.references()).toBe(dropPolicy === "summarize" ? 5 : 1);
-      clearFollowupQueue(key);
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
+      clearFollowupQueue(key, "reset");
       await Promise.all(runs.map((run) => run.controllerInput!.settlement.promise));
       expect(source.references()).toBe(0);
     },
@@ -511,7 +511,7 @@ describe("followup queue authority", () => {
         ]);
       } finally {
         release.resolve();
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
       }
     },
   );
@@ -562,7 +562,7 @@ describe("followup queue authority", () => {
         withinTest(Promise.race([progress, failed.promise]), signal);
       const reportFailure = vi.spyOn(defaultRuntime, "error").mockImplementation((message) => {
         if (String(message).includes(q.key)) {
-          clearFollowupQueue(q.key);
+          clearFollowupQueue(q.key, "reset");
           failed.reject(new Error(String(message)));
         }
       });
@@ -617,7 +617,7 @@ describe("followup queue authority", () => {
         calls.expectIdle();
       } finally {
         resume.resolve();
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
         calls.restore();
         admission.mockRestore();
         reportFailure.mockRestore();

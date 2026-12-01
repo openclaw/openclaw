@@ -67,14 +67,20 @@ class WearMicrophonePermissionTest {
       // the coroutine default executor, not Robolectric's virtual main clock.
       Thread.sleep(350L)
       idle()
-      assertEquals(RecognizerIntent.ACTION_RECOGNIZE_SPEECH, shadowOf(activity).nextStartedActivity.action)
+      val speechInput = checkNotNull(shadowOf(activity).nextStartedActivityForResult)
+      assertEquals(RecognizerIntent.ACTION_RECOGNIZE_SPEECH, speechInput.intent.action)
+      shadowOf(activity).receiveResult(speechInput.intent, Activity.RESULT_CANCELED, Intent())
+      idle()
       assertFalse(state.value.realtimeCapturing)
       val thread = nodes(activity.window.decorView).first { it.config.getOrElseNullable(SemanticsActions.OnClick) { null }?.label == "Open thread" }
       assertTrue(thread.config[SemanticsActions.OnClick].action!!.invoke())
       idle()
       val type = nodes(activity.window.decorView).first { it.config.getOrElseNullable(SemanticsActions.OnClick) { null }?.label == "Type" }
       assertTrue(type.config[SemanticsActions.OnClick].action!!.invoke())
-      assertTrue(RemoteInputIntentHelper.isActionRemoteInput(shadowOf(activity).nextStartedActivity))
+      val textInput = checkNotNull(shadowOf(activity).nextStartedActivityForResult)
+      assertTrue(RemoteInputIntentHelper.isActionRemoteInput(textInput.intent))
+      shadowOf(activity).receiveResult(textInput.intent, Activity.RESULT_CANCELED, Intent())
+      idle()
       // Return to Live recovery through the Thread microphone, not a whole-page gate.
       val live = nodes(activity.window.decorView).first { it.config.getOrElseNullable(SemanticsProperties.ContentDescription) { null }?.contains("Talk") == true }
       assertTrue(live.config[SemanticsActions.OnClick].action!!.invoke())

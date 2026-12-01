@@ -516,9 +516,9 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
       if (source) {
         abortChatRunById(session.context, {
           runId,
-          sessionKey: run.sessionKey,
           expectedEntry: source,
           stopReason: reason,
+          diagnosticReason: "talk",
         });
       }
     }

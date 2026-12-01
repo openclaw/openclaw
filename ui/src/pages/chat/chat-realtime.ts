@@ -157,7 +157,7 @@ export function attachChatRealtimePageActions(
   state.adoptTalkConsultRun = (run) => adoptTalkConsultRun(state, run);
 }
 
-export function attachChatRealtimeActions(
+function attachChatRealtimeActions(
   state: ChatRealtimeState,
   canStart: () => boolean = () => true,
   sendMessage?: SplitTalkOptions["sendMessage"],

@@ -55,12 +55,39 @@ struct GatewayHostingChangeTests {
         }
     }
 
+    @Test(arguments: ["default", "work"], [true, false])
+    func `isolated app hosting uses the selected paths and credentials`(name: String, explicitConfig: Bool) {
+        let directory = "/fixture/isolated"
+        var process = ["OPENCLAW_PROFILE": name]
+        if explicitConfig {
+            process["OPENCLAW_CONFIG_PATH"] = "/fixture/postgres.json"
+        } else {
+            process["OPENCLAW_STATE_DIR"] = directory
+        }
+        let profile = AppProfile(environment: process)
+        let child = GatewayProcessManager.bundledGatewayEnvironment(
+            runtime: BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime")), hosting: .app,
+            profile: profile, processEnvironment: process,
+            retainedEnvironment: ["OPENCLAW_GATEWAY_TOKEN": "retained"], searchPaths: [],
+            capturedServiceEnvironment: ["OPENCLAW_GATEWAY_PASSWORD": "captured"])
+        #expect(child["OPENCLAW_CONFIG_PATH"] ==
+            (explicitConfig ? "/fixture/postgres.json" : directory + "/openclaw.json"))
+        #expect(child["OPENCLAW_STATE_DIR"] == (explicitConfig ? profile.stateDirectoryURL().path : directory))
+        #expect(child["OPENCLAW_GATEWAY_TOKEN"] == nil)
+        #expect(child["OPENCLAW_GATEWAY_PASSWORD"] == nil)
+    }
+
     @Test func `bundled repair retains inline service settings with selected runtime facts`() {
         let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/new-runtime"))
         let profile = AppProfile(environment: ["OPENCLAW_PROFILE": "repair-proof"])
-        let environment = GatewayProcessManager.appHostedEnvironment(
-            runtime: runtime, profile: profile,
-            processEnvironment: ["FIXTURE_SETTING": "process-value"],
+        let environment = GatewayProcessManager.bundledGatewayEnvironment(
+            runtime: runtime, hosting: .service, profile: profile,
+            processEnvironment: [
+                "FIXTURE_SETTING": "process-value",
+                "OPENCLAW_PROFILE": "repair-proof",
+                "OPENCLAW_CONFIG_PATH": "/fixture/app/postgres.json",
+                "OPENCLAW_STATE_DIR": "/fixture/app",
+            ],
             retainedEnvironment: ["FIXTURE_SETTING": "retained-value"],
             searchPaths: ["/usr/bin"],
             capturedServiceEnvironment: [
@@ -214,8 +241,8 @@ struct GatewayHostingChangeTests {
         do {
             let retained = try GatewayLaunchAgentManager.retainedServiceEnvironment(
                 stateDirectory: directory, profile: profile)
-            let environment = GatewayProcessManager.appHostedEnvironment(
-                runtime: runtime,
+            let environment = GatewayProcessManager.bundledGatewayEnvironment(
+                runtime: runtime, hosting: .app,
                 profile: profile,
                 processEnvironment: ["FIXTURE_CHANNEL_SETTING": "ambient-value", "PATH": "/fixture/ambient/bin"],
                 retainedEnvironment: retained,

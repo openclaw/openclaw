@@ -106,7 +106,7 @@ export async function prepareManagedServiceRuntimeFixture({
           }
         }
         return true;`
-            : `const runtime = await import(${JSON.stringify(new URL("../../dist/cli/daemon-cli.js", import.meta.url).href)});
+            : `const runtime = await import(${JSON.stringify(resolveRuntimeWorkerUrl(triageTestRuntimeEntrypoints.daemonCli).href)});
         return runtime.isManagedUpdateRequesterOwner(requester);`
         }
       }

@@ -52,6 +52,8 @@ it("keeps the aggressive fixed smoke within two Node rows", () => {
 });
 
 it("keeps the hybrid hourly plan within the main-tier cap", () => {
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
   const workerRows = createNodeWorkerE2eTestShards();
   const hourly = [
     ...createNodeTestShardBundles({
@@ -69,6 +71,9 @@ it("keeps the hybrid hourly plan within the main-tier cap", () => {
   ];
   expect(hourly.filter((job) => !job.requiresDist).length).toBeLessThanOrEqual(77);
   expect(hourly.length).toBeLessThanOrEqual(79);
+  expect(
+    hourly.every((job) => (job.predictedSeconds ?? 0) <= (job.timeoutMinutes ?? 60) * 60),
+  ).toBe(true);
 });
 
 it.each(["test/scripts/bench-gateway-installed.test.ts", "scripts/bench-gateway-startup.ts"])(
