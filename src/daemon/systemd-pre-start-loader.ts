@@ -32,7 +32,7 @@ export function preStartLoader(
 // An already-admitted, clean system prefix drops all privileges BEFORE this Python.
 // Only this dropped process opens a service-specified path. No service environment,
 // arguments, configured program, shell, or user-selected library enters an exec.
-const checkNoop = String.raw`import os, sys, stat, json, re, subprocess, hashlib
+const checkNoop = String.raw`import os, sys, stat, json, re, struct, subprocess, hashlib
 from pathlib import Path
 
 def need(v):
@@ -86,8 +86,19 @@ def verify():
     for obj in (ld, libc): packaged(obj, 'libc6:amd64', {str(obj)[1:], str(obj)[5:]})
     # Verify the actual kernel interpreter before using the distribution interpreter's
     # clean --list mode. It prints the closure, without transferring control to the pre-start binary.
-    headers = cmd(['/usr/bin/readelf','-lW',str(exe)])
-    need(re.findall(r'\[Requesting program interpreter: (.*?)\]', headers)==[interp])
+    # Minimal Debian has the packaged ELF64 executable, not the binutils tools.
+    with exe.open('rb') as f:
+        header = f.read(64)
+        need(header[:7] == b'\x7fELF\x02\x01\x01' and struct.unpack_from('<H', header, 18)[0] == 62)
+        offset, = struct.unpack_from('<Q', header, 32)
+        size, count = struct.unpack_from('<HH', header, 54)
+        need(size == 56 and 0 < count <= 65536 // size)
+        f.seek(offset)
+        table = f.read(size * count); need(len(table) == size * count)
+        segment, = (p for p in struct.iter_unpack('<IIQQQQQQ', table) if p[0] == 3)  # PT_INTERP
+        expected = interp.encode('ascii') + b'\0'
+        need(segment[5] == len(expected))
+        f.seek(segment[2]); need(f.read(len(expected)) == expected)
     lines = [s.strip() for s in cmd([interp,'--list',str(exe)]).splitlines()]
     addr = r' [(]0x[0-9a-f]+[)]'
     need(len(lines)==3 and re.fullmatch('linux-vdso[.]so[.]1'+addr, lines[0]) and re.fullmatch(re.escape(interp)+addr, lines[2]))
