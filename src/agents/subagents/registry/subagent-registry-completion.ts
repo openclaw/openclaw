@@ -12,6 +12,7 @@ import {
   SUBAGENT_ENDED_OUTCOME_TIMEOUT,
   SUBAGENT_ENDED_REASON_KILLED,
   SUBAGENT_TARGET_KIND_SUBAGENT,
+  subagentWorkerOutcomeStatus,
   type SubagentLifecycleEndedOutcome,
   type SubagentLifecycleEndedReason,
 } from "./subagent-lifecycle-events.js";
@@ -99,8 +100,9 @@ export async function emitSubagentProgressEndedHook(entry: SubagentRunRecord): P
   if (!hookRunner?.hasHooks("subagent_progress")) {
     return;
   }
+  // The plugin hook contract keeps its own vocabulary; only a stop overrides the outcome.
   const outcome =
-    entry.endedReason === SUBAGENT_ENDED_REASON_KILLED
+    subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome) === "killed"
       ? "killed"
       : entry.execution.outcome
         ? resolveLifecycleOutcomeFromRunOutcome(entry.execution.outcome)

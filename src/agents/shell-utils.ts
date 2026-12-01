@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { AnsiSequenceStripper } from "../../packages/terminal-core/src/ansi-sequences.js";
 import { stripAnsiForStreamChunk } from "../../packages/terminal-core/src/ansi.js";
+import type { ExecTarget } from "../infra/exec-approvals-core.js";
 import {
   isExecutableFile,
   isExecutableFileAsync,
@@ -338,6 +339,21 @@ export function detectRuntimeShell(): string | undefined {
   }
 
   return undefined;
+}
+
+/** Headless sessions may have no shell hints even though exec selects a shell. */
+export async function resolveRuntimeShell(
+  params: {
+    execHost?: ExecTarget;
+    sandboxed?: boolean;
+  } = {},
+): Promise<string | undefined> {
+  const detected = detectRuntimeShell();
+  // The Gateway's fallback says nothing about a container or paired node's shell.
+  if (detected || params.sandboxed || params.execHost === "sandbox" || params.execHost === "node") {
+    return detected;
+  }
+  return normalizeShellName((await getShellConfig()).shell);
 }
 
 export function sanitizeBinaryOutput(
