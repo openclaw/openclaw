@@ -2654,6 +2654,25 @@ export function hasImportGraphImpactOnTargets(
   if (targets.some((file) => changed.has(file))) {
     return true;
   }
+  const cached = options.direct
+    ? cachedImportGraphs.get(importGraphCacheKey(cwd, options))
+    : undefined;
+  if (
+    cached?.graph.files === files &&
+    targets.every((file) => files.includes(file)) &&
+    cached.additionalPaths ===
+      changedPaths
+        .filter((file) => !files.includes(file))
+        .toSorted()
+        .join("\0")
+  ) {
+    // A full graph already owns these direct edges; reuse it without resolving
+    // the same inventory and dependencies for every route-owner query.
+    const targetSet = new Set(targets);
+    return changedPaths.some((file) =>
+      cached.graph.reverseImports.get(file)?.some((importer) => targetSet.has(importer)),
+    );
+  }
   // Staged deletions have left the index, but surviving importers still own their edges.
   const fileSet = new Set([...files, ...changed]);
   const extensions = options.tooling
