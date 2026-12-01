@@ -361,7 +361,6 @@ async function deleteGatewaySessionInScope(
       key,
       ...target.storeKeys,
       initialDeleteEntry?.sessionId,
-      expectedSessionId,
     ];
     let drain: SessionLifecycleDrain | undefined;
     let worktreePreserved: PreservedSessionWorktree | undefined;
