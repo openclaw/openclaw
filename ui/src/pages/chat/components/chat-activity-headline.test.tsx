@@ -287,6 +287,26 @@ const liveOptions = {
   activityRunId: "active-run",
 };
 
+it("keeps a pending subagent wait visible beside a later inline read until it settles", async () => {
+  const inline = await inlineCommandPresentation();
+  const runId = liveOptions.activityRunId;
+  const draw = (failed: boolean) =>
+    renderActivityFixture(
+      [
+        group("wait", [toolActivity("agents_wait", { ids: ["worker"] }, failed)], runId, {
+          ids: ["worker"],
+        }),
+        group("read", [prepared("read", "completed")], runId, { path: "source.ts" }),
+      ],
+      { ...liveOptions, inlineCommands: inline },
+    );
+  await draw(false);
+  expect(label()).toBe("Waiting for subagents");
+  expect(container.textContent).toContain("source.ts");
+  await draw(true);
+  expect(container.textContent).not.toContain("Waiting for subagents");
+});
+
 it("preserves a pending headline deadline when inline presentation splits and rejoins work", async () => {
   const inline = await inlineCommandPresentation();
   const first = { ...prepared("write-a"), name: "write" };

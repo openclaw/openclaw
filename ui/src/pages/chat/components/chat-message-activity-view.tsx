@@ -59,6 +59,7 @@ function prepareActivityGroup(
     cardGroups: ActivityOperationGroup[];
     currentRunActivity: ReadonlySet<ReturnType<typeof readPreparedActivity>[number]>;
     activeGroup: boolean;
+    presentPendingWait: boolean;
     visibleActivity: ReadonlySet<ProjectedActivity>;
     forceDisclosure?: boolean;
     key: string;
@@ -93,10 +94,14 @@ function prepareActivityGroup(
     .toSorted((left, right) => data.activityOrder.get(left)! - data.activityOrder.get(right)!);
   const rawFallback = cardGroups.length > 0 && !visibleActivity.some((item) => !item.compaction);
   const activityKeys = rawFallback ? new Map(data.activityKeys) : data.activityKeys;
+  const isFoldedWait = (item: ProjectedActivity) =>
+    source.forceDisclosure && item.name?.trim().toLowerCase() === "agents_wait";
+  const canHeadline = (item: ProjectedActivity) =>
+    activeGroup || (source.presentPendingWait && isFoldedWait(item) && item.status === "running");
   const currentActivity = [
     ...new Map(
       visibleActivity
-        .filter((item) => activeRunActivity.has(item))
+        .filter((item) => activeRunActivity.has(item) && canHeadline(item))
         .map((item) => [activityKeys.get(item)!, item]),
     ).values(),
   ];
@@ -132,26 +137,26 @@ function prepareActivityGroup(
       })
     : [];
   const summaryActivity = [...visibleActivity, ...rawSummaryActivity];
-  // Waits belong to the details. Only a wait owned by the live run can headline the group.
-  const omitFoldedWait = (item: ProjectedActivity) =>
-    !source.forceDisclosure || item.name?.trim().toLowerCase() !== "agents_wait";
-  const rawHeadlineActivity = activeGroup
-    ? rawSummaryActivity.filter(
-        (item, index) =>
-          omitFoldedWait(item) ||
-          (opts.activityRunId &&
-            toolContexts.get(cardGroups[index]!.card)?.runId === opts.activityRunId),
-      )
-    : [];
-  const headline = selectActivityHeadline(
+  const rawHeadlineActivity = rawSummaryActivity.filter(
+    (item, index) =>
+      canHeadline(item) &&
+      (!isFoldedWait(item) ||
+        (opts.activityRunId &&
+          toolContexts.get(cardGroups[index]!.card)?.runId === opts.activityRunId)),
+  );
+  const selectHeadline = (candidates: readonly ProjectedActivity[]) =>
+    selectActivityHeadline(
+      candidates,
+      summaryByCard,
+      opts.subagents?.subagentSessions,
+      opts.subagents?.recordedStopNames,
+    );
+  const headline = selectHeadline(
     rawHeadlineActivity.length
       ? [...currentActivity, ...rawHeadlineActivity].toSorted(
           (left, right) => (left.sourceOrder ?? -1) - (right.sourceOrder ?? -1),
         )
       : currentActivity,
-    summaryByCard,
-    opts.subagents?.subagentSessions,
-    opts.subagents?.recordedStopNames,
   );
   const executedCommands = new Set<string>();
   const subagentCancellations = new Map<string, boolean>();
@@ -216,22 +221,29 @@ function prepareActivityGroup(
       }),
     ),
   );
+  const summaryItems = summaryActivity.filter(
+    (item) => !containerItems.has(item) && !isFoldedWait(item),
+  );
+  // A folded wait should not turn a single completed action into a generic group label.
+  const singleAction =
+    source.forceDisclosure && summaryItems.length === 1 && summaryItems[0]?.status === "completed"
+      ? selectHeadline(summaryItems)?.title
+      : undefined;
   const groupSummaryLabel =
-    summarizeToolGroup(
-      summaryActivity.filter((item) => !containerItems.has(item) && omitFoldedWait(item)),
-      {
-        ownSessionLaunches: new Set(
-          summaryActivity
-            .filter((item) => ownLaunches.has(item.toolCallId ?? item.itemId))
-            .map((item) => activityKeys.get(item)!),
-        ),
-        activityKeys,
-        executedCommands,
-        continuingExecutions,
-        subagentCancellations,
-        interruptedCalls,
-      },
-    ) || (source.forceDisclosure ? t("chat.toolCards.activity.otherSummary") : "");
+    singleAction ||
+    summarizeToolGroup(summaryItems, {
+      ownSessionLaunches: new Set(
+        summaryActivity
+          .filter((item) => ownLaunches.has(item.toolCallId ?? item.itemId))
+          .map((item) => activityKeys.get(item)!),
+      ),
+      activityKeys,
+      executedCommands,
+      continuingExecutions,
+      subagentCancellations,
+      interruptedCalls,
+    }) ||
+    (source.forceDisclosure ? t("chat.toolCards.activity.otherSummary") : "");
   const approvalReviews = cards.flatMap((card) => readToolApprovalReviews(card.details));
   const recordedReviewOutcomes = cards.flatMap((card) => {
     const outcome = readToolApprovalReviewOutcome(card.details);
@@ -285,12 +297,7 @@ function prepareActivityGroup(
         visibleActivity.findLast(matches) ??
         [...preparedByCard.values()].findLast(matches) ??
         rawHeadlineActivity.findLast((item) => (item.toolCallId ?? item.itemId) === key);
-      return selectActivityHeadline(
-        recorded ? [recorded] : [],
-        summaryByCard,
-        opts.subagents?.subagentSessions,
-        opts.subagents?.recordedStopNames,
-      );
+      return selectHeadline(recorded ? [recorded] : []);
     },
     groupSummaryLabel,
     visibleActivity,
@@ -452,8 +459,10 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
       const prepared = prepareActivityGroup(context.options, {
         data: context.state,
         cardGroups: operations,
-        currentRunActivity: isTail ? context.state.currentRunActivity : new Set(),
+        currentRunActivity: context.state.currentRunActivity,
         activeGroup: isTail && activeGroup,
+        // A later inline step can share the live group while this wait is still pending.
+        presentPendingWait: !isTail && activeGroup,
         visibleActivity: selected,
         forceDisclosure: segment.forceDisclosure,
         key: segment.key,

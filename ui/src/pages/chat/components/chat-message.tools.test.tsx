@@ -823,7 +823,28 @@ describe("grouped chat rendering", () => {
     expect(harness.view.textContent).not.toMatch(/wait for (?:sub)?agents/i);
     expectPresent('.chat-activity-group__summary[aria-expanded="false"]');
 
-    await renderToolGroups(groups, { ...next, ...expandedTools });
+    const nextGroups = groupsOf(
+      buildItems({
+        messages: attachHistoryActivity(
+          prepareChatHistoryFixture([
+            ...messages,
+            createAssistantMessage([createToolCall("goal", "get_goal", {})], {
+              runId,
+              timestamp: 30,
+            }),
+            createToolResultMessage("goal", "get_goal", '{"status":"paused"}', {
+              runId,
+              timestamp: 40,
+              isError: false,
+            }),
+          ]),
+        ).messages,
+      }),
+    );
+    await renderToolGroups(nextGroups, next);
+    expect(elementText(".chat-activity-group__summary").trim()).toBe("Checked goal");
+
+    await renderToolGroups(nextGroups, { ...next, ...expandedTools });
     expect(harness.view.textContent).toContain("Wait for subagents");
     expect(harness.view.textContent).toContain("Collection interrupted");
   });
