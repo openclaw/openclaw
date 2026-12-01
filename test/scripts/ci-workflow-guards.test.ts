@@ -1130,6 +1130,7 @@ AFTER_CD
       [
         "${{ runner.temp }}/ci-test-timings-report.md",
         "${{ runner.temp }}/ci-test-timings.json",
+        "${{ runner.temp }}/ci-test-timings-admission.json",
         "",
       ].join("\n"),
     );
@@ -1224,7 +1225,7 @@ AFTER_CD
   );
 
   it.skipIf(process.platform === "win32")(
-    "rejects incomplete timing admission even when the test command succeeds",
+    "rejects incomplete timing admission and retains reports for diagnosis",
     () => {
       const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
         .steps as WorkflowStep[];
@@ -1257,20 +1258,35 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         [JSON.stringify({ ...passed, success: false }), "0", false],
         ["invalid json", "0", false],
         ["absent", "0", false],
-        [JSON.stringify(passed), "42", false],
+        [
+          JSON.stringify({
+            ...passed,
+            success: false,
+            testResults: [{ assertionResults: [{ failureMessages: ["retry budget exceeded"] }] }],
+          }),
+          "42",
+          false,
+        ],
       ] as const) {
+        const runner = tempDirs.make("openclaw-timing-admission-report-");
         const result = spawnSync("/bin/bash", ["-euo", "pipefail", "-c", admission.run!], {
           cwd: root,
           env: {
             ...process.env,
             PATH: `${root}${path.delimiter}${process.env.PATH}`,
-            RUNNER_TEMP: root,
+            RUNNER_TEMP: runner,
             REPORT: report,
             TEST_EXIT: exit,
           },
           encoding: "utf8",
         });
         expect(result.status === 0, `${report}; test exit ${exit}`).toBe(accepted);
+        const retained = path.join(runner, "ci-test-timings-admission.json");
+        if (report === "absent") {
+          expect(existsSync(retained)).toBe(false);
+        } else {
+          expect(readFileSync(retained, "utf8")).toBe(report);
+        }
         if (exit === "42") {
           expect(result.status).toBe(42);
         }
