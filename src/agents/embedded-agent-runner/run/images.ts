@@ -86,6 +86,9 @@ export function detectImageReferences(prompt: string): MediaFileRef[] {
 
   const addPathRef = (raw: string, fileUrl: boolean) => {
     const trimmed = raw.trim();
+    if (!trimmed) {
+      return;
+    }
     // An extension-only basename is a dotfile even though the regex accepts it.
     if (!fileUrl && !path.extname(trimmed)) {
       return;
@@ -103,17 +106,12 @@ export function detectImageReferences(prompt: string): MediaFileRef[] {
     if (!fileUrl && trimmed.startsWith("~")) {
       resolved = resolveUserPath(trimmed);
     }
-    if (isOpenClawCliImageCachePath(resolved)) {
+    // A path and its file:// URL name one image: dedupe on the resolved path, not the raw text.
+    const dedupeKey = normalizeRefForDedupe(resolved);
+    if (seen.has(dedupeKey) || isOpenClawCliImageCachePath(resolved)) {
       return;
     }
-    // Folding ".." can hide an unreadable directory and discard a later valid path.
-    const key = normalizeRefForDedupe(
-      /(?:^|[/\\])\.\.(?:[/\\]|$)/u.test(resolved) ? resolved : path.normalize(resolved),
-    );
-    if (seen.has(key)) {
-      return;
-    }
-    seen.add(key);
+    seen.add(dedupeKey);
     refs.push({ raw: trimmed, type: "path", resolved });
   };
 

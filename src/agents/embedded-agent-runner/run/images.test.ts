@@ -228,24 +228,6 @@ describe("detectImageReferences", () => {
     },
   );
 
-  it("keeps one reference when a prompt names the file by path and by URL", () => {
-    const file = path.join(os.tmpdir(), "openclaw-ref-dedupe", "shot.png");
-    const url = pathToFileURL(file).href;
-    expect(detectImageReferences(`Describe this screenshot.\n${file}\n${url}`)).toStrictEqual([
-      pathRef(url, file),
-    ]);
-  });
-
-  it("keeps two references when two images are each named by path and URL", () => {
-    const first = path.join(os.tmpdir(), "openclaw-ref-dedupe", "first.png");
-    const second = path.join(os.tmpdir(), "openclaw-ref-dedupe", "second.jpg");
-    const prompt = `${first}\n${pathToFileURL(first).href}\n${second}\n${pathToFileURL(second).href}`;
-    expect(detectImageReferences(prompt)).toStrictEqual([
-      pathRef(pathToFileURL(first).href, first),
-      pathRef(pathToFileURL(second).href, second),
-    ]);
-  });
-
   it("does not leak parser state between calls", () => {
     expect(detectImageReferences("See /tmp/first.png")).toStrictEqual([pathRef("/tmp/first.png")]);
     expect(detectImageReferences("See /tmp/second.jpg")).toStrictEqual([
@@ -266,6 +248,18 @@ describe("detectImageReferences", () => {
     expect(detectImageReferences(prompt)).toStrictEqual([
       pathRef("/tmp/Image.png"),
       pathRef("/tmp/image.png"),
+    ]);
+  });
+
+  it("keeps one reference for an image named by its path and its file URL", () => {
+    const first = path.join(os.tmpdir(), "shot.png");
+    const second = path.join(os.tmpdir(), "other.jpg");
+    const firstUrl = pathToFileURL(first).href;
+    const secondUrl = pathToFileURL(second).href;
+    const prompt = `Describe these.\n${first}\n${firstUrl}\n${second}\n${secondUrl}`;
+    expect(detectImageReferences(prompt)).toStrictEqual([
+      pathRef(firstUrl, first),
+      pathRef(secondUrl, second),
     ]);
   });
 });
