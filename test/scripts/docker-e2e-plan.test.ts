@@ -684,6 +684,33 @@ describe("scripts/lib/docker-e2e-plan", () => {
     }
   });
 
+  it("plans all three published first hops from 2026.11.13", () => {
+    const plan = planFor({
+      selectedLaneNames: ["published-upgrade-survivor"],
+      upgradeSurvivorBaselines: "2026.11.13",
+      upgradeSurvivorScenarios: "base pnpm-first-hop git-release",
+    });
+    expect(plan.lanes.map((lane) => lane.name).toSorted()).toEqual([
+      "published-upgrade-survivor-2026.11.13",
+      "published-upgrade-survivor-2026.11.13-git-release",
+      "published-upgrade-survivor-2026.11.13-pnpm-first-hop",
+    ]);
+    expect(plan.omittedUnsupportedLanes).toEqual([]);
+  });
+
+  it("reports requested first hops excluded by the baseline policy", () => {
+    const plan = planFor({
+      selectedLaneNames: ["published-upgrade-survivor"],
+      upgradeSurvivorBaselines: "2026.11.10",
+      upgradeSurvivorScenarios: "base pnpm-first-hop git-release",
+    });
+    expect(plan.lanes.map((lane) => lane.name)).toEqual(["published-upgrade-survivor-2026.11.10"]);
+    expect(plan.omittedUnsupportedLanes).toEqual([
+      "published-upgrade-survivor-2026.11.10-pnpm-first-hop",
+      "published-upgrade-survivor-2026.11.10-git-release",
+    ]);
+  });
+
   it("rejects pre-June baselines before scheduling against the target", () => {
     expect(() =>
       planFor({
@@ -885,7 +912,9 @@ describe("scripts/lib/docker-e2e-plan", () => {
     });
 
     expect(plan.omittedUnsupportedLanes).toEqual([
+      "published-upgrade-survivor-2026.6.11-legacy-operator-state",
       "published-upgrade-survivor-2026.6.11-acpx-openclaw-tools-bridge",
+      "published-upgrade-survivor-2026.6.11-custom-plugin-siblings",
       "published-upgrade-survivor-2026.6.11-meeting-transcripts-sqlite",
       "published-upgrade-survivor-2026.6.11-cron-scheduled-authority",
       "published-upgrade-survivor-2026.9.8-package-publication-recovery",
@@ -954,6 +983,7 @@ describe("scripts/lib/docker-e2e-plan", () => {
       "update-migration-2026.8.1-watchos-direct-node",
     ]);
     expect(plan.omittedUnsupportedLanes).toEqual([
+      "update-migration-2026.7.1-watchos-direct-node",
       "update-migration-2026.7.1-mobile-pairing-reconnect",
       "update-migration-2026.8.1-mobile-pairing-reconnect",
     ]);

@@ -527,11 +527,7 @@ function expandUpgradeSurvivorBaselineLanes(
   const scenarioCells = (selectedScenarios: Array<string | undefined>) => [
     ...matrixBaselines.flatMap((baselineSpec) =>
       selectedScenarios
-        .filter(
-          (scenario) =>
-            !isPackageRecoveryScenario(scenario) &&
-            supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec),
-        )
+        .filter((scenario) => !isPackageRecoveryScenario(scenario))
         .map((scenario) => ({ baselineSpec, scenario })),
     ),
     ...selectedScenarios
@@ -541,9 +537,15 @@ function expandUpgradeSurvivorBaselineLanes(
       ),
   ];
   const omittedLaneNames = survivorLanes.flatMap((poolLane) =>
-    scenarioCells(unsupportedScenarios).map(({ baselineSpec, scenario }) =>
-      expandedUpgradeSurvivorLaneName(poolLane.name, baselineSpec, scenario),
-    ),
+    scenarioCells(requestedScenarios)
+      .filter(
+        ({ baselineSpec, scenario }) =>
+          (scenario !== undefined && !supportedScenarioSet.has(scenario)) ||
+          !supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec),
+      )
+      .map(({ baselineSpec, scenario }) =>
+        expandedUpgradeSurvivorLaneName(poolLane.name, baselineSpec, scenario),
+      ),
   );
   if (supportedScenarios.length === 0 && unsupportedScenarios.length > 0) {
     return {
@@ -563,7 +565,9 @@ function expandUpgradeSurvivorBaselineLanes(
         return [poolLane];
       }
       const matrixScenarios = scenarios.length > 0 ? scenarios : [undefined];
-      const cells = scenarioCells(matrixScenarios);
+      const cells = scenarioCells(matrixScenarios).filter(({ baselineSpec, scenario }) =>
+        supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec),
+      );
       return cells.map(({ baselineSpec, scenario }) => {
         const name = expandedUpgradeSurvivorLaneName(poolLane.name, baselineSpec, scenario);
         const suffix = name.slice(poolLane.name.length + 1);
