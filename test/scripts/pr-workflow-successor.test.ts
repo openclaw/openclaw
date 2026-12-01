@@ -10,11 +10,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { describe, expect, it } from "vitest";
 import { createBaselineFixture, reuseBaselineFixture } from "./pr-baseline-native.test-support.js";
 
-const temps = useAutoCleanupTempDirTracker(afterEach);
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 const bindingRef = "refs/openclaw/pr-workflow-bindings/42";
 const lockRef = "refs/openclaw/pr-operation-locks/42";
