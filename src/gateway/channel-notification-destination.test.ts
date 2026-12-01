@@ -4,7 +4,7 @@ import { CHANNEL_NOTIFICATION_PREFERENCES_KEY } from "../infra/notification-chan
 import { WEB_PUSH_USER_PREFERENCES_KEY } from "../infra/push-web-preferences.js";
 import { createChannelNotificationDestination } from "./channel-notification-destination.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
-import type { NotificationIntent } from "./notification-intent.js";
+import { openclawIdAttentionIntent, type NotificationIntent } from "./notification-intent.js";
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
@@ -473,5 +473,105 @@ describe("channel notification destination", () => {
       "An agent completed its response.",
     );
     expect(mocks.send.mock.calls[0]![0].payloads[0].text).not.toContain("research:");
+  });
+
+  describe("OpenClaw ID owner alerts", () => {
+    const browserRequest = {
+      kind: "browser-request",
+      id: "browser:member:request-1",
+      accountId: "member",
+      browser: "Safari on iOS",
+      name: "Josh",
+      email: "josh@example.test",
+    } as const;
+    const ownerIntent = (
+      item: Parameters<typeof openclawIdAttentionIntent>[0]["item"] = browserRequest,
+      state: { owner?: boolean; current?: boolean } = {},
+    ) =>
+      openclawIdAttentionIntent({
+        item,
+        ownerProfileId: "alice",
+        isOwnerCurrent: () => state.owner !== false,
+        isCurrent: () => state.current !== false,
+      });
+
+    beforeEach(() => {
+      link("alice", SLACK);
+      link("bob", TELEGRAM);
+      enable("alice", [[SLACK, { enabled: true }]]);
+      enable("bob", [[TELEGRAM, { enabled: true }]]);
+    });
+
+    it("alerts only the claw owner's person, with private copy and the approval link", async () => {
+      await deliver(ownerIntent());
+
+      expect(mocks.send).toHaveBeenCalledOnce();
+      expect(mocks.send.mock.calls[0]![0]).toMatchObject({
+        channel: "slack",
+        payloads: [
+          {
+            text: "Browser sign-in waiting for approval\nOpenClaw ID needs your approval.\nhttps://claw.example/?openclawId=approve-browser",
+          },
+        ],
+      });
+    });
+
+    it("ignores the agent filter, which owner alerts are not about", async () => {
+      mocks.preferences.set(
+        WEB_PUSH_USER_PREFERENCES_KEY,
+        new Map([["alice", { agentIds: ["research"] }]]),
+      );
+
+      await deliver(ownerIntent());
+
+      expect(mocks.send).toHaveBeenCalledOnce();
+    });
+
+    it("names the requester and browser at the identified detail level", async () => {
+      enable("alice", [[SLACK, { enabled: true, detailLevel: "identified" }]]);
+
+      await deliver(ownerIntent());
+
+      expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
+        "Browser sign-in waiting for approval\nJosh (josh@example.test) is asking to sign in from Safari on iOS.\nhttps://claw.example/?openclawId=approve-browser",
+      );
+    });
+
+    it("fails closed once the owner account changed or the request is gone", async () => {
+      await deliver(ownerIntent(browserRequest, { owner: false }));
+      await deliver(ownerIntent(browserRequest, { current: false }));
+      await deliver(
+        openclawIdAttentionIntent({
+          item: browserRequest,
+          ownerProfileId: undefined,
+          isOwnerCurrent: () => true,
+          isCurrent: () => true,
+        }),
+      );
+
+      expect(mocks.send).not.toHaveBeenCalled();
+    });
+
+    it("sends account security alerts by default and honours the category switch", async () => {
+      const recoveryUse = {
+        kind: "recovery-use",
+        id: "recovery:claw:3:iroh:peer",
+        accountId: "member",
+        peerKey: "iroh:peer",
+        memberName: "Josh",
+        deviceLabel: "Firefox on Linux",
+      } as const;
+      enable("alice", [[SLACK, { enabled: true, detailLevel: "detailed" }]]);
+
+      await deliver(ownerIntent(recoveryUse));
+      expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
+        "Recovery kit used\nJosh used a recovery kit to add Firefox on Linux.\nhttps://claw.example/plugin?plugin=openclaw-id-access&id=access&p.member=member&p.device=iroh%3Apeer",
+      );
+
+      mocks.send.mockClear();
+      enable("alice", [[SLACK, { enabled: true, categories: { accountSecurity: false } }]]);
+      await deliver(ownerIntent(recoveryUse));
+      expect(mocks.send).not.toHaveBeenCalled();
+    });
   });
 });

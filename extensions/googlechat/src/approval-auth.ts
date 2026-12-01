@@ -4,7 +4,7 @@ import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coer
 import { resolveGoogleChatAccount } from "./accounts.js";
 import { isGoogleChatUserTarget, normalizeGoogleChatTarget } from "./targets.js";
 
-export function normalizeGoogleChatApproverId(value: string | number): string | undefined {
+function normalizeGoogleChatApproverId(value: string | number): string | undefined {
   const normalized = normalizeGoogleChatTarget(String(value));
   if (!normalized || !isGoogleChatUserTarget(normalized)) {
     return undefined;

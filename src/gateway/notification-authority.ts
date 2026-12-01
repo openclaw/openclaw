@@ -75,10 +75,7 @@ export async function withNotificationSessionFacts<T>(
 }
 
 /** Session sharing access for one recipient, from one authority snapshot. */
-export function notificationSessionAccess(
-  snapshot: NotificationAuthoritySnapshot,
-  client: GatewayClient,
-) {
+function notificationSessionAccess(snapshot: NotificationAuthoritySnapshot, client: GatewayClient) {
   return {
     sharing: prepareProjectedSessionSharing({
       cfg: snapshot.cfg,

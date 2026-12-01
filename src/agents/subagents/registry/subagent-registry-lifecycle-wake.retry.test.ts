@@ -342,6 +342,34 @@ describe("requester settle retry lifetime", () => {
     },
   );
 
+  // Production: a Stop during the resumed turn retired the wake after the result was committed
+  // to the requester transcript, and the row stayed `pending` with nothing left to deliver it.
+  it.each([
+    { name: "a committed result as delivered", consumed: true, expected: "delivered" },
+    { name: "an uncommitted result as pending", consumed: false, expected: "pending" },
+  ])("records $name when a Stop retires its wake", async ({ consumed, expected }) => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const input = armRequesterWake(records());
+      input.subagent.delivery = {
+        status: "pending",
+        ...(consumed
+          ? { requesterDelivery: { state: "consumed" as const, runId: "settle-run", at: 5_000 } }
+          : {}),
+      };
+      const driver = seedDriver(database, input);
+      try {
+        await driver.controller.retireSubagentObligations(currentCompletionRun(input), () => {}, {
+          requesterNotified: true,
+        });
+        const stored = storedRun(input);
+        expect(stored?.requesterSettleWake).toBeUndefined();
+        expect(stored?.delivery?.status).toBe(expected);
+      } finally {
+        driver.controller.clearRuntimeState();
+      }
+    });
+  });
+
   it("retains a descendant event arriving before an in-flight read records its wait", async () => {
     await withSubagentCompletionWorkerState(async (database) => {
       const input = armRequesterWake(records());

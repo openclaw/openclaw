@@ -5693,6 +5693,13 @@ extension NodeAppModel {
         #else
         guard self.operatorConnected, route != nil else { return }
         #endif
+        // Same rule as Control UI canReviewApprovals: a Gateway that omits granted scopes keeps review.
+        if let route,
+           let scopes = await self.operatorGateway.currentOperatorScopes(ifCurrentRoute: route),
+           scopes.isDisjoint(with: ["operator.approvals", "operator.admin"])
+        {
+            return
+        }
         self.approvalInboxRefreshGeneration &+= 1
         let generation = self.approvalInboxRefreshGeneration
         let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in

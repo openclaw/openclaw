@@ -265,6 +265,17 @@ describe("detectImageReferences", () => {
 });
 
 describe("detectAndLoadPromptImages", () => {
+  it("loads a valid image after a path through a missing directory", async () => {
+    const { workspaceDir, imagePath } = await pngFile();
+    const missingPath = [workspaceDir, "missing", "..", path.basename(imagePath)].join(path.sep);
+    const result = await loadImages({
+      prompt: `${missingPath}\n${imagePath}`,
+      workspaceDir,
+      workspaceOnly: true,
+    });
+    expect(result.images).toContainEqual(pngImage());
+  });
+
   it.each([
     ["non-vision input", ["text"], TINY_PNG_BASE64],
     ["invalid inline image", ["text", "image"], "not-valid-base64"],
