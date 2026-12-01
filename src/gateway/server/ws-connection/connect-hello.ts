@@ -348,6 +348,7 @@ export async function sendGatewayHello(
   // Capture the advertised fact before bootstrap bookkeeping can await. Committed
   // policy changes must retire this hello, never overwrite it with a newer claim.
   if (role === "operator" && activityClient) {
+    activityClient.recoveryScope = recoveryScope;
     activityClient.profileActivity = { viewerId: profileActivityViewerId };
   }
   context.recordAttachTiming?.("helloDescriptorsMs", descriptorsStartedAt);

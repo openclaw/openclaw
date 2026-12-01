@@ -50,7 +50,9 @@ async function readGh(args: string[]): Promise<string> {
           ? `${(error as NodeJS.ErrnoException).code ?? ""} ${error.message}`
           : String(error);
       if (attempt === retryDelays.length || !isRetryableGhJsonErrorMessage(detail)) {
-        throw error;
+        throw new Error(`GitHub read failed (${args.join(" ")}): ${detail.trim()}`, {
+          cause: error,
+        });
       }
       await setTimeout(retryDelays[attempt]);
     }
