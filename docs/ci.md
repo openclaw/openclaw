@@ -232,6 +232,9 @@ The CI Git-owner and Linux checkout fixtures also use the tooling-only registry.
 They execute native Git, Python, and JavaScript fixtures without compiled runtime
 workers; mixed selections keep the full registry.
 
+The changed-file check routing suite also uses tooling-only workers. Its Git,
+formatter, and lint fixtures keep their existing process boundaries and checks.
+
 When the artifact producer selects both channels and core support checks with
 matching compiler heap options, they share one full compiled-worker generation.
 Both test commands still run concurrently with their original configurations,

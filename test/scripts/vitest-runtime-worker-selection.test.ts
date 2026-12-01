@@ -73,6 +73,7 @@ const ciVolumeTargets = [
   "test/scripts/type-suppression-inventory.test.ts",
 ];
 const ciFailedTests = "test/scripts/ci-failed-tests.test.ts";
+const changedLanes = "test/scripts/changed-lanes.test.ts";
 const lifecycleCheck = "test/scripts/check-runtime-process-lifecycle.test.ts";
 const ciGitChecks = ["test/scripts/ci-git-owner.test.ts", "test/scripts/ci-linux-git.test.ts"];
 
@@ -350,6 +351,12 @@ it.each([
 
 it.each([
   {
+    name: "changed-file check routing",
+    targets: [changedLanes],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
     name: "CI Git process fixtures",
     targets: ciGitChecks,
     config: "test/vitest/vitest.tooling.config.ts",
@@ -396,6 +403,9 @@ it.each([
 });
 
 it.each([
+  { targets: [changedLanes], extraArgs: false, preset: "tooling" },
+  { targets: [changedLanes, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [changedLanes], extraArgs: true, preset: "full" },
   { targets: [ciGitChecks[0]!], extraArgs: false, preset: "tooling" },
   { targets: [ciGitChecks[1]!], extraArgs: false, preset: "tooling" },
   { targets: ciGitChecks, extraArgs: false, preset: "tooling" },
