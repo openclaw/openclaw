@@ -83,6 +83,15 @@ suite.define(() => {
           ],
           methodResponses: {
             "config.get": configResponse({ theme: "claw", themeMode: "dark" }, "claw-dark"),
+            // This contrast fixture needs disabled Send as its reference control.
+            "talk.catalog": {
+              modes: [],
+              transports: [],
+              brains: [],
+              speech: { providers: [] },
+              transcription: { providers: [] },
+              realtime: { ready: false, providers: [] },
+            },
           },
         });
         await page.goto(`${suite.server.baseUrl}chat`);
