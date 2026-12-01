@@ -423,8 +423,6 @@ export class CodexGeneratedMediaProjection {
   }
 
   projectDelivery(params: {
-    silentReply: boolean;
-    finalSourceReplyDelivered?: true;
     toolMediaUrls?: string[];
     messagingToolSentMediaUrls: string[];
     messagingToolSentTargets: MessagingToolSend[];
@@ -466,25 +464,14 @@ export class CodexGeneratedMediaProjection {
       }
     }
     const mediaUrls = new Set(params.toolMediaUrls?.map((url) => url.trim()).filter(Boolean) ?? []);
-    const generatedUrls: string[] = [];
-    const inspectedUrls: string[] = [];
-    for (const [mediaUrl, generated] of pendingMedia) {
-      // A screenshot can accompany an ordinary reply, not one the message tool already sent
-      // or a silent reply: the model only looked at it.
-      if (!generated && (params.finalSourceReplyDelivered || params.silentReply)) {
-        continue;
-      }
-      if (!generated && !mediaUrls.has(mediaUrl)) {
-        inspectedUrls.push(mediaUrl);
-      }
+    // A picture the model only looked at, such as a `view_image` result, stays private on every
+    // route; the model attaches what people should see with `MEDIA:` or the message tool.
+    const generatedUrls = [...pendingMedia].flatMap(([url, generated]) => (generated ? [url] : []));
+    for (const mediaUrl of generatedUrls) {
       mediaUrls.add(mediaUrl);
-      if (generated) {
-        generatedUrls.push(mediaUrl);
-      }
     }
     return {
       toolMediaUrls: mediaUrls.size > 0 ? [...mediaUrls] : params.toolMediaUrls,
-      ...(inspectedUrls.length ? { inspectedImageUrls: inspectedUrls } : {}),
       hostOwnedToolMediaUrls: generatedUrls.length > 0 ? generatedUrls : undefined,
       messagingToolSentMediaUrls: [...sentMediaUrls],
       messagingToolSentTargets: params.messagingToolSentTargets.map((target) => {

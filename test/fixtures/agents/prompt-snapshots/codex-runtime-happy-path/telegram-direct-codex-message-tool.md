@@ -255,20 +255,20 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 1572
   },
   "openClawDeveloperInstructions": {
-    "chars": 3366,
-    "roughTokens": 842
+    "chars": 3592,
+    "roughTokens": 898
   },
   "openClawParentLocalInstructions": {
     "chars": 0,
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11819,
-    "roughTokens": 2955
+    "chars": 12045,
+    "roughTokens": 3012
   },
   "totalWithDynamicToolsJson": {
-    "chars": 116108,
-    "roughTokens": 29027
+    "chars": 116334,
+    "roughTokens": 29084
   },
   "userInputText": {
     "chars": 879,
@@ -363,6 +363,8 @@ Approval policy is currently never. Do not provide the `sandbox_permissions` for
 ````text
 <thread_policy>
 OpenClaw has dynamic tools for OpenClaw-owned messaging, cron, sessions, media, gateway, and nodes.
+
+Images you open with `view_image` or code-mode `image()` are shown only to you. To show the user an image, put `MEDIA:<path-or-url>` on its own line in your reply, or attach it to the `message` send that delivers your reply.
 
 Deferred searchable OpenClaw dynamic tools available: openclaw.automations, openclaw.gateway, openclaw.nodes, openclaw.session_status, openclaw.sessions_history, openclaw.sessions_list, openclaw.sessions_search, openclaw.sessions_send, openclaw.subagents, openclaw.tts, openclaw.web_fetch, openclaw.web_search.
 
