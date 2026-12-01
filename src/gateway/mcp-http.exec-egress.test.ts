@@ -13,6 +13,7 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { drainSystemEvents, peekSystemEventEntries } from "../infra/system-events.js";
+import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import * as proxyServer from "../secrets/egress-proxy/proxy-server.js";
 import * as proxyRegistry from "../secrets/egress-proxy/registry.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
@@ -203,7 +204,7 @@ it("routes a command started by a conversation's completion turn back to that co
 });
 
 it.skipIf(process.platform === "win32")(
-  "reviews an auto-mode command with the CLI run's admitted user turn",
+  "reviews CLI exec with the admitted user turn until input is steered into the run",
   async () => {
     const runId = "mcp-exec-review";
     const target = {
@@ -244,13 +245,19 @@ it.skipIf(process.platform === "win32")(
       (token) => grants.push(token),
     );
 
-    const response = await mcp.request(
-      runtime,
-      mcp.toolCall("exec", { command: "/usr/bin/printf mcp-review" }),
-      grant,
-    );
+    const exec = async () =>
+      mcp.json(
+        await mcp.request(
+          runtime,
+          mcp.toolCall("exec", { command: "/usr/bin/printf mcp-review" }),
+          grant,
+        ),
+      );
 
-    expect(await mcp.json(response)).toMatchObject({ result: { isError: true } });
+    expect(await exec()).toMatchObject({ result: { isError: true } });
+    recordRunInjectedInputDevice(runId, "synthetic-device");
+    expect(await exec()).toMatchObject({ result: { isError: true } });
+
     expect(reviewer.mock.calls.map(([input]) => input.transcript)).toEqual([
       {
         entries: [
@@ -259,6 +266,7 @@ it.skipIf(process.platform === "win32")(
         omittedEntries: 0,
         truncated: false,
       },
+      undefined,
     ]);
   },
 );

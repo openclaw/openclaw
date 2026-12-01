@@ -193,7 +193,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   });
   const recorder = attempt.userTurnTranscriptRecorder;
   const sessionTarget = attempt.sessionTarget ? cloneSnapshot(attempt.sessionTarget) : undefined;
-  const reviewTranscript = createAdmittedTurnReviewTranscript(recorder);
+  const reviewTranscript = createAdmittedTurnReviewTranscript(recorder, attempt.runId);
   const annotateCurrentUserTurn =
     attempt.userTurnTranscriptRecorder &&
     attempt.sessionTarget &&

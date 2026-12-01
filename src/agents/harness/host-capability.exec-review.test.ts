@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { saveExecApprovals } from "../../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../../infra/exec-auto-review.js";
+import { recordRunInjectedInputDevice } from "../../plugins/hook-requester-device.js";
 import type { ProcessSupervisor } from "../../process/supervisor/types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -26,7 +27,7 @@ afterEach(() => {
 });
 
 it.skipIf(process.platform === "win32")(
-  "reviews harness gateway_exec with the admitted user turn, not plugin-supplied context",
+  "reviews harness gateway_exec with the admitted user turn until input is steered in",
   async () =>
     withOpenClawTestState({ label: "harness-exec-review" }, async (state) => {
       vi.stubEnv("SHELL", "/bin/sh");
@@ -98,6 +99,10 @@ it.skipIf(process.platform === "win32")(
         const result = await gatewayExec.execute("review-call", {
           command: "/usr/bin/printf fixture",
         });
+        recordRunInjectedInputDevice("review-run", "synthetic-device");
+        await gatewayExec.execute("review-call-after-steer", {
+          command: "/usr/bin/printf fixture",
+        });
 
         expect(reviewer.mock.calls.map(([input]) => input.transcript)).toEqual([
           {
@@ -111,6 +116,7 @@ it.skipIf(process.platform === "win32")(
             omittedEntries: 0,
             truncated: false,
           },
+          undefined,
         ]);
         expect(forgedContext).not.toHaveBeenCalled();
         expect(result.details).toMatchObject({ failureKind: "auto-review-denied" });

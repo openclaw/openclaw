@@ -377,6 +377,6 @@ describe("createAdmittedTurnReviewTranscript", () => {
         { type: "text", text: "Blocked by the synthetic policy." },
       ]);
 
-      expect(createAdmittedTurnReviewTranscript(recorder)?.()).toBeUndefined();
+      expect(createAdmittedTurnReviewTranscript(recorder, "review-run")?.()).toBeUndefined();
     }));
 });
