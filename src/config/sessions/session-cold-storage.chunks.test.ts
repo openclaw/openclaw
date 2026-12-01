@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import * as sqliteTransactions from "../../infra/sqlite-transaction.js";
 import { copyColdArchives } from "../../infra/update-candidate-cold-archives.worker.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
@@ -569,4 +570,32 @@ it("admits an interactive entry patch between cold FTS sweep transactions", asyn
   expect(patched).toBe(true);
   expect(sweeps).toBeGreaterThan(2);
   expect(remaining()).toBe(0);
+});
+
+it("reports statement timing for transcript search and cold archive snapshots", async () => {
+  const snapshot = sqliteTransactions.runSqliteReadSnapshotSync;
+  const logger = { warn: vi.fn() };
+  using _ = vi
+    .spyOn(sqliteTransactions, "runSqliteReadSnapshotSync")
+    .mockImplementation((db, read, options) =>
+      snapshot(db, read, { ...options, logger, slowTransactionHoldMs: 0 }),
+    );
+
+  const search = searchSessionTranscriptsReadOnlySync(
+    { agentId: "main", query: "hello", sessionId: historicalId },
+    fixture.options,
+  );
+  expect(search.hits.length).toBeGreaterThan(0);
+  expect((await archive()).archivedTranscripts).toBe(1);
+  for (const operation of ["session transcript search", "cold transcript snapshot"]) {
+    expect(logger.warn).toHaveBeenCalledWith(
+      "slow SQLite transaction hold",
+      expect.objectContaining({
+        operation,
+        statementTiming: expect.objectContaining({
+          slowest: expect.objectContaining({ id: expect.stringMatching(/^[a-f0-9]{16}$/) }),
+        }),
+      }),
+    );
+  }
 });
