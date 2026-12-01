@@ -594,6 +594,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["ui/src/pages/chat/chat-pane.ts"],
   ),
   pageWatch("ui/src/e2e/chat-mobile-bubble-margin.e2e.test.ts", ["chat"]),
+  pageWatch("ui/src/e2e/chat-model-controls.e2e.test.ts", ["chat"]),
   pageWatch("ui/src/e2e/chat-model-picker-composition.e2e.test.ts", ["chat"]),
   pageWatch("ui/src/e2e/chat-motion.e2e.test.ts", ["chat"]),
   pageWatch(
