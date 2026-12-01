@@ -349,9 +349,9 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "talk.transcription.provider":
     'Talk speech-to-text provider. Set to "media-understanding" to use configured audio models instead of streaming. Leave unset to keep automatic selection.',
   "talk.consultThinkingLevel":
-    "Use this to override the thinking level for the regular agent run behind Talk realtime consults.",
+    "Use this to override the thinking level for the agent run behind Talk realtime consults and speech-to-text plus voice replies.",
   "talk.consultFastMode":
-    "Use this to set true or false fast mode for the regular agent run behind Talk realtime consults.",
+    "Use this to set true or false fast mode for the agent run behind Talk realtime consults and speech-to-text plus voice replies.",
   "talk.speechLocale":
     'BCP 47 locale id for Talk speech recognition on device nodes and the iOS system-voice fallback, for example "ru-RU". Leave unset to use each device default.',
   "talk.interruptOnSpeech":

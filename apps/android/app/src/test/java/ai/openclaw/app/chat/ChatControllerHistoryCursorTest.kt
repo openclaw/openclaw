@@ -86,11 +86,15 @@ class ChatControllerHistoryCursorTest {
     vararg rows: String,
   ) = page(rows.joinToString(","), """, "olderCursor":"$cursor"""")
 
-  private fun TestScope.openChatAndLoadOlder(reply: suspend (cursor: String?, limit: Int) -> String): ChatController {
+  private fun TestScope.openChatAndLoadOlder(
+    anchor: ((String) -> String)? = null,
+    reply: suspend (cursor: String?, limit: Int) -> String,
+  ): ChatController {
     val controller =
       backgroundScope.createChatController { method, raw ->
         if (method != "chat.history") return@createChatController emptyChatGatewayResponse(method)
         val request = chatControllerTestJson.parseToJsonElement(requireNotNull(raw)).jsonObject
+        request["messageId"]?.jsonPrimitive?.content?.let { return@createChatController requireNotNull(anchor)(it) }
         reply(request["cursor"]?.jsonPrimitive?.content, request["limit"]?.jsonPrimitive?.int ?: 200)
       }
     controller.load(key)
@@ -208,6 +212,97 @@ class ChatControllerHistoryCursorTest {
       assertEquals(listOf("earlier", "unavailable", "middle", "tail"), controller.messages.value.map { it.entryId })
       assertTrue(controller.historyPaging.value.olderComplete)
       assertFalse("Recovery used a retired history cursor in $recoveryReads", "retired" in recoveryReads || "retired-delta" in recoveryReads)
+    }
+
+  @Test
+  fun refreshKeepsLoadedOlderRowsWithoutADeltaCursor() =
+    runTest {
+      val rows = (1..240).map { row("note-$it") }
+      val controller =
+        openChatAndLoadOlder { cursor, limit ->
+          // The refreshed tail fits only 210 rows within its byte budget.
+          if (cursor != null) {
+            page(rows.take(cursor.toInt()).takeLast(limit).joinToString(","))
+          } else {
+            val tail = rows.takeLast(limit.coerceAtMost(210))
+            page(tail.joinToString(","), """, "olderCursor":"${rows.size - tail.size}"""")
+          }
+        }
+      val marker = controller.messages.value.first()
+      assertEquals("note-1", marker.entryId)
+      controller.refresh()
+      runCurrent()
+      val refreshed = controller.messages.value
+      assertEquals(marker.id, refreshed.first().id)
+      assertEquals(240, refreshed.size)
+      assertTrue(controller.historyPaging.value.olderComplete)
+    }
+
+  @Test
+  fun refreshKeepsLoadedRangeAcrossLateInserts() = checkLoadedRangeAcrossLateInserts { row(it) }
+
+  @Test
+  fun refreshKeepsImportedBoundaryWithAPositionedLocalRow() = checkLoadedRangeAcrossLateInserts { id -> if (id == "note-550") positioned(id, 1) else row(id) }
+
+  private fun checkLoadedRangeAcrossLateInserts(renderRow: (String) -> String) =
+    runTest {
+      val ids = (1..600).map { "note-$it" }.toMutableList()
+
+      fun slice(
+        start: Int,
+        end: Int,
+      ): String {
+        val older = if (start > 0) """, "olderCursor":"before:${ids[start]}"""" else """, "hasMore":false"""
+        val newer = if (end < ids.size) """, "newerCursor":"after:${ids[end - 1]}"""" else ""
+        return page(ids.subList(start, end).joinToString(",", transform = renderRow), older + newer)
+      }
+      val controller =
+        openChatAndLoadOlder(anchor = { id -> ids.indexOf(id).let { slice(it, it + 1) } }) { cursor, limit ->
+          if (cursor != null && cursor.startsWith("after:")) {
+            val start = ids.indexOf(cursor.removePrefix("after:")) + 1
+            slice(start, (start + limit).coerceAtMost(ids.size))
+          } else {
+            val end = cursor?.let { ids.indexOf(it.removePrefix("before:")) } ?: ids.size
+            slice((end - limit).coerceAtLeast(0), end)
+          }
+        }
+      val loaded = controller.messages.value
+      assertEquals(ids.drop(200), loaded.map { it.entryId })
+      ids.add(201, "late-import")
+      ids.add("note-601")
+      controller.refresh()
+      runCurrent()
+      val refreshed = controller.messages.value
+      assertEquals(ids.drop(200), refreshed.map { it.entryId })
+      assertEquals(loaded.first().id, refreshed.first().id)
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertEquals(ids, controller.messages.value.map { it.entryId })
+    }
+
+  @Test
+  fun refreshStopsWhenAMixedOlderPageContainsTheLoadedBoundary() =
+    runTest {
+      val ids = (1..600).map { "note-$it" }.toMutableList()
+      val positions = mapOf("note-201" to 1, "note-203" to 2, "note-204" to 3)
+      var olderReads = 0
+      val controller =
+        openChatAndLoadOlder { cursor, limit ->
+          val end = cursor?.let(ids::indexOf) ?: ids.size
+          val start = (end - limit).coerceAtLeast(0)
+          val pageIds = ids.subList(start, end)
+          if (cursor != null) olderReads++
+          val fields = if (start > 0) """, "olderCursor":"${ids[start]}"""" else """, "hasMore":false"""
+          page(pageIds.joinToString(",") { id -> positions[id]?.let { positioned(id, it) } ?: row(id) }, fields)
+        }
+      assertEquals(ids.drop(200), controller.messages.value.map { it.entryId })
+      olderReads = 0
+      ids.addAll(listOf("note-601", "note-602", "note-603"))
+      controller.refresh()
+      runCurrent()
+      assertEquals("Refresh must stop on the page containing note-201", 2, olderReads)
+      assertEquals(ids.drop(199), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.hasOlder)
     }
 
   @Test
