@@ -94,7 +94,7 @@ function isGoalActive(continuation: GoalContinuation, entry: SessionEntry | unde
   );
 }
 
-export function isGoalContinuationCurrent(
+function isGoalContinuationCurrent(
   continuation: GoalContinuation,
   entry: SessionEntry | undefined,
 ): boolean {
@@ -314,7 +314,7 @@ function enqueueTranscriptSuccessor(
   return enqueued;
 }
 
-export async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<boolean> {
+async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<boolean> {
   const native = new Set<SessionControllerInput>();
   const deferNative = (input: SessionControllerInput) => {
     if (!isNativeGoalBarrier(input)) {
