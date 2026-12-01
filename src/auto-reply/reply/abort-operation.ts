@@ -51,7 +51,7 @@ import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { resolveAbortCutoffFromContext, shouldPersistAbortCutoff } from "./abort-cutoff.js";
 import { setAbortMemory } from "./abort-primitives.js";
 import { completeAbortRetirements } from "./abort-retirements.js";
-import type { PreparedFastAbortRequest } from "./abort.js";
+import { resolveAbortReplyOutcome, type PreparedFastAbortRequest } from "./abort.js";
 import type { FastAbortRequestParams, FastAbortResult } from "./abort.types.js";
 import { resolveEffectiveResetTargetSessionKey } from "./acp-reset-target.js";
 import { resolveSessionConversationBindingContext } from "./session-conversation-binding.js";
@@ -209,13 +209,17 @@ function captureChannelStopResources(
   };
 }
 
-function combineChannelStopCaptures(captures: readonly ChannelStopCapture[]): ChannelStopCapture {
+function combineChannelStopCaptures(
+  captures: readonly ChannelStopCapture[],
+  ownInput: SessionControllerInput | undefined,
+): ChannelStopCapture {
   return {
     controller: captureSessionControllerStop({
       inputs: captures.flatMap((capture) => [...capture.controller.inputs]),
       operations: captures.flatMap((capture) => [...capture.controller.operations]),
       effects: captures.flatMap((capture) => [...capture.controller.effects]),
       pendingCaptures: captures.map((capture) => capture.controller),
+      ownInput,
     }),
     stoppedSessions: captures.flatMap((capture) => capture.stoppedSessions),
     mcpSessionIds: new Map(captures.flatMap((capture) => [...capture.mcpSessionIds])),
@@ -500,7 +504,7 @@ export async function executeFastAbortRequest(
     const childrenCompleted =
       createDeferredCore<Awaited<ReturnType<typeof stopSubagentsForRequester>>>();
     void childrenCompleted.promise.catch(() => {});
-    const { children, executionOutcome } = await completeAbortRetirements(async () => {
+    const { executionOutcome } = await completeAbortRetirements(async () => {
       try {
         const stoppedChildren = await stopSubagentsForRequester({
           cfg,
@@ -584,7 +588,7 @@ export async function executeFastAbortRequest(
             ) {
               captures.push(sourceCapture);
             }
-            selectedCapture = combineChannelStopCaptures(captures);
+            selectedCapture = combineChannelStopCaptures(captures, params.ownInput);
             const current = params.isCommandTargetCurrent?.();
             if (
               (typeof current === "boolean" || current === undefined ? current : await current) ===
@@ -651,7 +655,7 @@ export async function executeFastAbortRequest(
         });
         childrenCompleted.resolve(stoppedChildren);
         const stoppedExecution = await stopState.execution?.completed;
-        return { children: stoppedChildren, executionOutcome: stoppedExecution };
+        return { executionOutcome: stoppedExecution };
       } catch (error) {
         childrenCompleted.reject(error);
         throw error;
@@ -660,19 +664,8 @@ export async function executeFastAbortRequest(
     if (!authorized || !executionOutcome) {
       return { handled: false, aborted: false };
     }
-    const aborted = executionOutcome.aborted || children.execAborted === true;
-    const rejectionReason =
-      executionOutcome.alreadyFinalizing && !aborted ? "finalizing" : undefined;
-    return {
-      handled: true,
-      aborted,
-      ...(rejectionReason ? { rejectionReason } : {}),
-      ...(executionOutcome.localModelMayStillBeFinishing
-        ? { localModelMayStillBeFinishing: true }
-        : {}),
-      stoppedSubagents: children.stopped,
-      failedSubagents: children.failed,
-    };
+    // The kernel's stopChildren adapter returned this Stop's children result.
+    return { handled: true, ...resolveAbortReplyOutcome(executionOutcome) };
   }
 
   const auth = await resolveCommandAuthorizationAsync({

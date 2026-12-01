@@ -319,6 +319,9 @@ export function prepareChatSessionAbort(
         const persistence = persistSessionAbort(controllerRun);
         terminalWrites.push(persistence);
         void persistence.catch(() => undefined);
+      } else if ("instance" in target && target.protocolRunId) {
+        // Channel input has no Gateway source but may carry its accepted protocol run id.
+        recordRun(target.protocolRunId);
       } else {
         result.aborted = true;
       }
