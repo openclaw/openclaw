@@ -364,7 +364,7 @@ describe("requester settle retry lifetime", () => {
     },
     {
       // A stored row without the field is owed, as ensureDeliveryState defaults it.
-      name: "a committed result on a row without expectsCompletionMessage",
+      name: "a committed result with no owed flag",
       status: "pending",
       expects: undefined,
       consumed: true,
