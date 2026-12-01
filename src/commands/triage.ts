@@ -37,7 +37,7 @@ import {
   type TriageFailureContext,
 } from "./triage-prompt.js";
 import {
-  readTriageUpdateFailure,
+  readTriageUpdateArtifact,
   readPendingTriageUpdateFailure,
   sanitizeTriageUpdateFailure,
   writeTriageUpdateFailure,
@@ -155,30 +155,6 @@ export async function triageCommand(
   }
 }
 
-const REUSABLE_UPDATE_FAILURE_NAME = /^openclaw-update-failure-[0-9a-f_]+\.json$/iu;
-
-async function resolveReusableUpdateResultPath(
-  inputPath: string | undefined,
-  outputDir: string,
-): Promise<string | undefined> {
-  if (!inputPath) {
-    return undefined;
-  }
-  const resolved = path.resolve(inputPath);
-  if (
-    path.dirname(resolved) !== path.resolve(outputDir) ||
-    !REUSABLE_UPDATE_FAILURE_NAME.test(path.basename(resolved))
-  ) {
-    return undefined;
-  }
-  try {
-    const stat = await fs.lstat(resolved);
-    return stat.isFile() && !stat.isSymbolicLink() ? resolved : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 async function runTriage(
   runtime: RuntimeEnv,
   options: TriageOptions,
@@ -268,17 +244,20 @@ async function runTriage(
     !options.recovery && !options.updateResult
       ? await readPendingTriageUpdateFailure(targetEnv, redaction)
       : undefined;
+  const artifact =
+    !options.recovery && options.updateResult
+      ? await readTriageUpdateArtifact(options.updateResult, redaction)
+      : undefined;
   const updateFailure = options.recovery
     ? sanitizeTriageUpdateFailure(options.recovery.updateFailure, redaction)
-    : options.updateResult
-      ? await readTriageUpdateFailure(options.updateResult, redaction)
-      : (pendingUpdate ??
-        (automatic
-          ? sanitizeTriageUpdateFailure(
-              { error: `${automatic.failure.phase}: ${automatic.failure.error}` },
-              redaction,
-            )
-          : undefined));
+    : (artifact?.failure ??
+      pendingUpdate ??
+      (automatic
+        ? sanitizeTriageUpdateFailure(
+            { error: `${automatic.failure.phase}: ${automatic.failure.error}` },
+            redaction,
+          )
+        : undefined));
   // Captured interactive recovery must reach the repair agent before fresh checks
   // or exports can block on the broken installation. Unattended runs still collect.
   const bundle: TriageBundle = deferDiagnostics
@@ -328,16 +307,11 @@ async function runTriage(
   try {
     // Private handoff inputs can be deleted by their caller. Saved commands use a
     // sanitized support export that remains readable after the updater completes.
-    const reusableUpdateResultPath = await resolveReusableUpdateResultPath(
-      options.updateResult,
-      outputDir,
-    );
-    updateResultPath = updateFailure
-      ? await writeTriageUpdateFailure(updateFailure, {
-          env: targetEnv,
-          ...(reusableUpdateResultPath ? { outputPath: reusableUpdateResultPath } : {}),
-        })
-      : undefined;
+    updateResultPath =
+      artifact?.savedPath ??
+      (updateFailure
+        ? await writeTriageUpdateFailure(updateFailure, { env: targetEnv })
+        : undefined);
     if (!isCurrent()) {
       return;
     }

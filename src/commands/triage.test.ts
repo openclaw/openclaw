@@ -14,6 +14,7 @@ import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import * as logTailModule from "../logging/log-tail.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { writeTriageUpdateFailure } from "./triage-update.js";
 import { triageCommand } from "./triage.js";
 import {
   createTriageRuntime,
@@ -336,30 +337,58 @@ describe("triageCommand", () => {
     expect(mocks.confirm).not.toHaveBeenCalled();
   });
 
-  it("reuses an existing support update-failure artifact instead of writing a duplicate", async () => {
-    const runtime = createTriageRuntime();
-    const supportDir = path.join(stateDir, "logs", "support");
-    await fs.mkdir(supportDir, { recursive: true });
-    const updateResult = path.join(
-      supportDir,
-      "openclaw-update-failure-0637005f_77f3_429c_bb3f_56909201eb1b.json",
-    );
-    await fs.writeFile(updateResult, JSON.stringify({ error: "database-migration-owner-live" }));
+  it.each(["_", "-"])(
+    "reuses the %s-separated saved failure without changing its evidence",
+    async (separator) => {
+      const runtime = createTriageRuntime();
+      const supportDir = path.join(stateDir, "logs", "support");
+      const id = "0637005f-77f3-429c-bb3f-56909201eb1b";
+      const updateResult = await writeTriageUpdateFailure(
+        {
+          result: {
+            ...failedUpdate,
+            runId: id,
+            steps: [
+              {
+                name: "candidate doctor lint",
+                exitCode: 1,
+                doctorLintFindings: [
+                  { checkId: "fixture/check", severity: "warning", message: "Advice" },
+                ],
+                advisory: { kind: "recoverable-maintenance", message: "Policy advice" },
+              },
+            ],
+          },
+        },
+        {
+          env: process.env,
+          outputPath: path.join(
+            supportDir,
+            `openclaw-update-failure-${id.replaceAll("-", separator)}.json`,
+          ),
+        },
+      );
+      const original = await fs.readFile(updateResult, "utf8");
+      expect(original).toContain("Policy advice");
 
-    await withTriageTerminal(false, async () => {
-      await triageCommand(runtime, {
-        updateResult,
-        nonInteractive: true,
-        noExport: true,
+      await withTriageTerminal(false, async () => {
+        await triageCommand(runtime, {
+          updateResult,
+          nonInteractive: true,
+          noExport: true,
+        });
       });
-    });
 
-    const entries = await fs.readdir(supportDir);
-    const failureArtifacts = entries.filter((name) => name.startsWith("openclaw-update-failure-"));
-    expect(failureArtifacts).toEqual([path.basename(updateResult)]);
-    const output = runtime.log.mock.calls.map((call) => String(call[0])).join("\n");
-    expect(output).toContain(`--update-result ${updateResult}`);
-  });
+      const entries = await fs.readdir(supportDir);
+      const failureArtifacts = entries.filter((name) =>
+        name.startsWith("openclaw-update-failure-"),
+      );
+      expect(failureArtifacts).toEqual([path.basename(updateResult)]);
+      expect(await fs.readFile(updateResult, "utf8")).toBe(original);
+      const output = runtime.log.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain(`--update-result ${updateResult}`);
+    },
+  );
 
   it("keeps separate-installation diagnostics without inspecting the host service", async () => {
     const { writeDiagnosticSupportExport } = await vi.importActual<

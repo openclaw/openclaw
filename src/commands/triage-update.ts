@@ -333,7 +333,10 @@ export function sanitizeTriageUpdateFailure(
   const latest = new Set([...(trigger ? [trigger] : []), ...failedSteps.slice(-2)]);
   const retained = new Set(
     result.steps.filter(
-      (step) => latest.has(step) || (preserveFindings && step.doctorLintFindings !== undefined),
+      (step) =>
+        latest.has(step) ||
+        (preserveFindings && step.doctorLintFindings !== undefined) ||
+        (format === "artifact" && step.advisory),
     ),
   );
   omittedDetails += failedSteps.filter((step) => !retained.has(step)).length;
@@ -398,7 +401,7 @@ export function sanitizeTriageUpdateFailure(
             ? normalizeUpdateDoctorLintFindings(step.doctorLintFindings, redaction.env)
             : undefined,
         advisory:
-          preserveFindings && step.advisory
+          (preserveFindings || format === "artifact") && step.advisory
             ? { kind: step.advisory.kind, message: text(step.advisory.message, 500) }
             : undefined,
       })),
@@ -438,6 +441,13 @@ export async function readTriageUpdateFailure(
   inputPath: string,
   redaction: SupportRedactionContext,
 ): Promise<TriageUpdateFailure> {
+  return (await readTriageUpdateArtifact(inputPath, redaction)).failure;
+}
+
+export async function readTriageUpdateArtifact(
+  inputPath: string,
+  redaction: SupportRedactionContext,
+): Promise<{ failure: TriageUpdateFailure; savedPath?: string }> {
   // Let the descriptor check reject FIFOs without waiting for a writer.
   const flags =
     process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
@@ -453,7 +463,21 @@ export async function readTriageUpdateFailure(
     } catch {
       throw new Error("Invalid update failure diagnostics JSON.");
     }
-    return sanitizeTriageUpdateFailure(input, redaction, "artifact");
+    const failure = sanitizeTriageUpdateFailure(input, redaction, "artifact");
+    const resolved = path.resolve(inputPath);
+    // Only advertise an existing file when its bytes already match a sanitized export.
+    // An imported or older artifact may contain details this reader doesn't recognize.
+    if (
+      path.dirname(resolved) === path.resolve(redaction.stateDir, "logs", "support") &&
+      /^openclaw-update-failure-[\da-f]{8}([-_])[\da-f]{4}\1[\da-f]{4}\1[\da-f]{4}\1[\da-f]{12}\.json$/iu.test(
+        path.basename(resolved),
+      ) &&
+      raw.equals(Buffer.from(`${JSON.stringify(failure)}\n`)) &&
+      (await fs.lstat(resolved).catch(() => undefined))?.isFile()
+    ) {
+      return { failure, savedPath: resolved };
+    }
+    return { failure };
   } finally {
     await file.close();
   }
