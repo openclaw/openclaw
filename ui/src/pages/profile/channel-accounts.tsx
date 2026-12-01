@@ -37,6 +37,7 @@ export function ChannelAccounts() {
   return (
     <>
       <SettingsRow
+        setting="profile.channelAccounts"
         title={t("profilePage.channelAccounts.title")}
         description={t("profilePage.channelAccounts.description")}
         control={
@@ -54,6 +55,7 @@ export function ChannelAccounts() {
                 view.read().pending?.key === key() ? view.read().pending : null;
               return (
                 <SettingsRow
+                  info
                   title={accountTitle(account().label, account().channelId, account().accountId)}
                   stackedOnNarrow
                   description={
@@ -135,7 +137,7 @@ export function ChannelAccounts() {
       </Show>
       <Show when={view.read().error}>
         {(error) => (
-          <div class="settings-row identity-error" role="alert">
+          <div class="settings-row identity-error" role="alert" data-settings-info>
             <span class="settings-row__desc">{error()}</span>
             <div class="settings-row__control">
               <button class="btn btn--sm" onClick={() => void state.load()}>
