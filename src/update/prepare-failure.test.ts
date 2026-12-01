@@ -99,6 +99,39 @@ else if (args[0] === 'pack') {
   }
 });
 
+it("keeps a published release when the pending trial write reports a post-publication error", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  const { checkout } = await repository(false, ">=1", true);
+  const createPending = updateStore.createTrialPending;
+  vi.spyOn(updateStore, "createTrialPending").mockImplementation(async (...args) => {
+    await createPending(...args);
+    throw Object.assign(new Error("fixture trial directory sync failed"), { code: "EIO" });
+  });
+  try {
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await createUpdateRunAsync({ trigger: "cli" });
+    expect(
+      await prepareUpdate({
+        runId: run.runId,
+        runningRoot: checkout,
+        runningVersion: VERSION,
+        channel: "dev",
+        node,
+      }),
+    ).toMatchObject({ status: "failed", reason: "update-failed" });
+    const trial = await readTrial();
+    expect(trial).toMatchObject({ runId: run.runId, phase: "pending" });
+    const release = await fs.realpath(path.resolve(resolvePrefix(), trial!.target));
+    expect(await fs.stat(path.join(release, "package.json"))).toBeDefined();
+    expect(
+      (await exec("git", ["-C", checkout, "worktree", "list", "--porcelain"])).stdout,
+    ).toContain(`worktree ${release}\n`);
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+  }
+});
+
 it("discards a rejected Git candidate without leaking its registration or touching another worktree", async () => {
   vi.stubEnv("HOME", root);
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));

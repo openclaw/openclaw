@@ -548,17 +548,14 @@ export async function prepareUpdate(params: {
         },
         prefix,
       );
-      const outcome: UpdateRunOutcome = {
-        status: "pending",
-        target: { version: prepared.version },
-        releaseRoot,
-      };
-      // The pending trial now owns the published tree.
-      releaseRoot = undefined;
-      return outcome;
+      return { status: "pending", target: { version: prepared.version }, releaseRoot };
     } finally {
       const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
-      if (abandonedRoot) {
+      // Trial publication can succeed before its directory sync reports an error.
+      if (
+        abandonedRoot &&
+        (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
+      ) {
         if (gitCheckout) {
           // Retire Git's registration before deleting a candidate without a pending trial.
           await runCommandWithTimeout(
