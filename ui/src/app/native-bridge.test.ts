@@ -69,10 +69,6 @@ it("applies native drafts through the real Chat draft owner", () => {
     chatMessage: "",
     chatMessages: [],
     chatLocalInputHistoryBySession: { s1: [{ text: "previous input", ts: 1 }] },
-    chatInputHistorySessionKey: null,
-    chatInputHistoryItems: null,
-    chatInputHistoryIndex: -1,
-    chatDraftBeforeHistory: null,
   };
   handleChatInputHistoryKey(state, {
     key: "ArrowUp",
@@ -89,8 +85,6 @@ it("applies native drafts through the real Chat draft owner", () => {
   dispatch(bridge, { type: "draft-text", payload: { text: "native injection" } });
   expect(state).toMatchObject({
     chatMessage: "native injection",
-    chatInputHistoryIndex: -1,
-    chatInputHistoryItems: null,
-    chatInputHistorySessionKey: null,
+    chatInputRecall: undefined,
   });
 });

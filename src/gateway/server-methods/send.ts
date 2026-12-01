@@ -10,7 +10,10 @@ import {
   validateMessageActionParams,
   validateSendParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { sendDurableMessageBatchCore } from "../../channels/message/runtime.js";
+import {
+  durableMessageBatchMayHaveReachedRecipient,
+  sendDurableMessageBatchCore,
+} from "../../channels/message/runtime.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
 import { resolveChannelThreadAddressing } from "../../channels/thread-addressing.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
@@ -657,6 +660,32 @@ export const sendHandlers: GatewayRequestHandlers = {
               messageIds: send.results.map((result) => result.messageId),
               receipt: send.receipt,
               visibleReplySent: true,
+            });
+          }
+          if (
+            send.status === "suppressed" &&
+            send.reason === "cancelled_by_message_sending_hook" &&
+            !durableMessageBatchMayHaveReachedRecipient(send)
+          ) {
+            if (!authorize()) {
+              return createGatewayInflightAuthorityFailure({ context, dedupeKey, channel });
+            }
+            // Older clients treat every successful send response as delivery.
+            return createGatewayInflightResult({
+              context,
+              dedupeKey,
+              channel,
+              result: {
+                ok: false,
+                error: errorShape(
+                  ErrorCodes.INVALID_REQUEST,
+                  "Message was suppressed by a message_sending hook.",
+                  {
+                    retryable: false,
+                    details: { deliveryStatus: "suppressed", suppressionReason: send.reason },
+                  },
+                ),
+              },
             });
           }
           const results = send.status === "sent" ? send.results : [];

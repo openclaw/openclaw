@@ -9,7 +9,10 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { jsonResult } from "../../agents/tools/common.js";
-import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import type {
+  ChannelMessageActionContext,
+  ChannelPlugin,
+} from "../../channels/plugins/types.public.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/delivery-result.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -205,9 +208,7 @@ function runMessageActionRequest(...[params, ...args]: Parameters<typeof actionW
 
 function startRequest(
   request: Record<string, unknown>,
-  options: Partial<
-    Omit<Parameters<typeof invokeGatewayMessageMethod>[0], "request" | "respond">
-  > = {},
+  options: Partial<Omit<Parameters<typeof invokeGatewayMessageMethod>[0], "request" | "respond">>,
 ) {
   const respond = vi.fn();
   const promise = invokeGatewayMessageMethod({
@@ -451,9 +452,13 @@ describe("gateway send conversation ownership", () => {
     const controller = new AbortController();
     const firstDeferred = createDeferred<{ details: { action: string } }>();
     const secondDeferred = createDeferred<{ details: { action: string } }>();
-    mocks.dispatchChannelMessageAction
-      .mockReturnValueOnce(firstDeferred.promise)
-      .mockReturnValueOnce(secondDeferred.promise);
+    // Operator target resolution may finish after the delegated request.
+    mocks.dispatchChannelMessageAction.mockImplementation(
+      ({ conversationReadOrigin }: ChannelMessageActionContext) =>
+        conversationReadOrigin === "direct-operator"
+          ? firstDeferred.promise
+          : secondDeferred.promise,
+    );
     const params = {
       channel: "slack",
       action: "read",
@@ -480,11 +485,11 @@ describe("gateway send conversation ownership", () => {
     );
 
     await waitForCalls(mocks.dispatchChannelMessageAction, 2);
-    expect(mocks.dispatchChannelMessageAction.mock.calls[0]?.[0]).toMatchObject({
+    expectCall(mocks.dispatchChannelMessageAction, {
       conversationReadOrigin: "direct-operator",
       abortSignal: controller.signal,
     });
-    expect(mocks.dispatchChannelMessageAction.mock.calls[1]?.[0]).toMatchObject({
+    expectCall(mocks.dispatchChannelMessageAction, {
       conversationReadOrigin: "delegated",
     });
 

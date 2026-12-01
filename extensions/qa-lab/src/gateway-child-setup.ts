@@ -207,13 +207,11 @@ export async function prepareQaGatewayChild(
     workspaceDir,
     repoRoot: params.repoRoot,
   });
-  await Promise.all([
-    fs.mkdir(stateDir, { recursive: true }),
-    fs.mkdir(homeDir, { recursive: true }),
-    fs.mkdir(xdgConfigHome, { recursive: true }),
-    fs.mkdir(xdgDataHome, { recursive: true }),
-    fs.mkdir(xdgCacheHome, { recursive: true }),
-  ]);
+  await Promise.all(
+    [stateDir, homeDir, xdgConfigHome, xdgDataHome, xdgCacheHome].map((dir) =>
+      fs.mkdir(dir, { mode: 0o700 }),
+    ),
+  );
   const providerMode = params.providerMode ?? DEFAULT_QA_PROVIDER_MODE;
   const codexModelCatalogPath = path.join(tempRoot, "codex-model-catalog.json");
   if (params.forcedRuntime === "codex" && providerMode === "mock-openai") {

@@ -7,12 +7,15 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getCliParentPid } from "../../cli-parent-lifetime.mjs";
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
-import { getFileLockProcessStartTime, isPidAlive } from "../shared/pid-alive.js";
+import {
+  getFileLockProcessStartTime,
+  getProcessStartTime,
+  isPidAlive,
+} from "../shared/pid-alive.js";
 import { resolveOpenClawStateDirForDatabasePath } from "../state/openclaw-state-db.paths.js";
 import { readProcessMachineIdentity } from "./current-machine-identity.js";
 import { acquireFileLockSync } from "./file-lock-manager.js";
 import {
-  classifyGatewayLockProcessNamespace,
   describeGatewayLockHolder,
   LockPayloadSchema,
   GatewayLockNamespaceError,
@@ -20,6 +23,7 @@ import {
   readGatewayLockProcessNamespace,
   type LockPayload,
 } from "./gateway-lock-payload.js";
+import { classifyGatewayLockProcessNamespace } from "./gateway-lock-recovery-namespace.js";
 import { classifyOpenClawArgv } from "./gateway-process-argv.js";
 import {
   ensureOwnerDirectory,
@@ -28,6 +32,8 @@ import {
 } from "./gateway-state-owner-directory.js";
 import {
   GatewayStateOwnerContentionError,
+  isStateDatabaseAdmissionRefusal,
+  isTransientStateSchemaOwner,
   StateDatabaseAccessError,
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
@@ -77,8 +83,7 @@ export {
 export const isStateDatabaseMaintenanceContention = (error: unknown): boolean =>
   error instanceof AggregateError
     ? error.errors.length > 0 && error.errors.every(isStateDatabaseMaintenanceContention)
-    : error instanceof StateDatabaseAdmissionPendingError ||
-      error instanceof StateDatabaseOfflineMaintenanceError;
+    : isStateDatabaseAdmissionRefusal(error);
 
 /** Persisted ownership can identify a holder but cannot lend this process maintenance authority. */
 export function assertPersistedStateDatabaseAccessAllowed(params: {
@@ -137,11 +142,16 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
     assertMaintenance();
     return;
   }
-  const maintenancePending = `OpenClaw state at ${databasePath} is undergoing offline maintenance by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "live" : "unknown")}`;
-  if (owner.stateOwnerKind === "schema" && owner.role === "sqlite-maintenance") {
-    throw new StateDatabaseAdmissionPendingError(databasePath, maintenancePending);
-  }
-  throw new StateDatabaseOfflineMaintenanceError(databasePath, maintenancePending);
+  const schema = isTransientStateSchemaOwner(owner);
+  const Refusal = schema
+    ? StateDatabaseAdmissionPendingError
+    : StateDatabaseOfflineMaintenanceError;
+  const activity = schema ? "has a schema lock held" : "is undergoing offline maintenance";
+  throw new Refusal(
+    databasePath,
+    `OpenClaw state ${activity} by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. Database: ${databasePath}. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "live" : "unknown")}`,
+    owner.pid,
+  );
 }
 
 export function defaultPayload(databasePath: string): LockPayload {
@@ -157,6 +167,7 @@ export function defaultPayload(databasePath: string): LockPayload {
     configPath: path.join(stateDir, "openclaw.json"),
     role: "sqlite-maintenance",
     processNamespace: readGatewayLockProcessNamespace(),
+    pidNsInitStartTicks: getProcessStartTime(1) ?? undefined,
     machineIdentity: process.platform === "darwin" ? readProcessMachineIdentity() : undefined,
     ...(parentPid === undefined ? {} : { parentPid }),
     ...(parentStartTime === null ? {} : { parentStartTime }),
@@ -315,7 +326,9 @@ export function acquireGatewayStateOwnerFile(
           databasePath,
           error,
           holderDetail,
-          holder ? { pid: holder.pid, role: holder.role } : undefined,
+          holder
+            ? { pid: holder.pid, role: holder.role, stateOwnerKind: holder.stateOwnerKind }
+            : undefined,
         );
       }
       throw error;
