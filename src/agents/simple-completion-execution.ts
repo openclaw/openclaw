@@ -55,6 +55,7 @@ type SimpleCompletionModelOptions = {
   sessionId?: string;
   maxTokens?: number;
   temperature?: number;
+  responseFormat?: SimpleStreamOptions["responseFormat"];
   serviceTier?: SimpleStreamOptions["serviceTier"];
   reasoning?: ThinkLevel;
   strictReasoningTags?: boolean;
