@@ -14,7 +14,13 @@ import { SecretsStore } from "./view.tsx";
 function mount(
   entries: SecretStoreEntry[] | (() => SecretStoreEntry[]),
   overrides: Partial<SecretsPageState> = {},
-  methods = ["secrets.store.list", "secrets.store.set", "secrets.store.delete"],
+  methods = [
+    "secrets.store.list",
+    "secrets.store.set",
+    "secrets.store.delete",
+    "secrets.store.import",
+    "secrets.store.allowedHosts",
+  ],
 ): HTMLElement {
   const source = createApplicationGateway();
   source.publish({
@@ -27,8 +33,12 @@ function mount(
   const context = { gateway: source.gateway } as ApplicationContext;
   const state = Object.assign(new SecretsPageState(context, vi.fn()), overrides);
   state.store.entries = typeof entries === "function" ? entries() : entries;
-  state.store.loaded = true;
+  if (!overrides.store) {
+    state.store.loaded = true;
+    state.store.ownerId ??= "owner-1";
+  }
   const read = typeof entries === "function" ? entries : () => state.store.entries;
+  const parsed = state.bulkParsed;
   return mountSolid(() => (
     <SecretsStore
       state={state}
@@ -37,9 +47,10 @@ function mount(
       busy={state.store.busy}
       onSubmit={(bulk) => void (bulk ? state.submitBulk() : state.submitDraft())}
       onRemove={(entry) => void state.removeEntry(entry)}
-      bulkSecretCount={0}
-      bulkEntryCount={0}
-      bulkInvalidNames={[]}
+      bulkEntries={parsed.entries}
+      bulkSecretCount={parsed.entries.filter((entry) => entry.kind === "secret").length}
+      bulkEntryCount={parsed.entries.length}
+      bulkInvalidNames={parsed.invalidNames}
     />
   )).container;
 }
@@ -168,4 +179,131 @@ it("keeps every allowed host and who updated it, and omits empty hosts", () => {
   expect(row("MANY_HOSTS")?.querySelector("time")?.textContent).toContain("Operator");
   expect(row("NO_HOSTS")?.querySelector(".secrets-store__value")).toBeNull();
   expect(row("NO_HOSTS")?.querySelector(".secrets-store__separator")).toBeNull();
+});
+
+it("uses a masked multiline textarea with eye toggle and data-1p-ignore for single entry", () => {
+  const pem = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----";
+  const container = mount([], {
+    dialogMode: "add",
+    draft: {
+      name: "SERVICE_API_KEY",
+      value: pem,
+      kind: "secret",
+      allowedHosts: "",
+    },
+  });
+  expect(container.querySelector('input[name="value"]')).toBeNull();
+  const textarea = container.querySelector<HTMLTextAreaElement>('textarea[name="value"]')!;
+  const mask = container.querySelector<HTMLElement>(".oc-sensitive-mask[data-sensitive-mask]")!;
+  const maskText = container.querySelector<HTMLElement>("[data-sensitive-mask-text]")!;
+  const toggle = container.querySelector<HTMLButtonElement>(".oc-sensitive-toggle")!;
+  expect(textarea).not.toBeNull();
+  expect(textarea.value).toBe(pem);
+  expect(textarea.hasAttribute("data-1p-ignore")).toBe(true);
+  expect(mask.hidden).toBe(false);
+  expect(maskText.textContent).toBe(`${"*".repeat(27)}\n***\n${"*".repeat(25)}`);
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("preserves multiline values when revealed or editing an existing multiline env entry", () => {
+  const multilineEnv = "line-one\nline-two\nline-three";
+  const container = mount([], {
+    dialogMode: "edit",
+    editingEntryKind: "env",
+    valueRevealed: true,
+    draft: {
+      name: "MULTILINE_CONFIG",
+      value: multilineEnv,
+      kind: "env",
+      allowedHosts: "",
+    },
+  });
+  const textarea = container.querySelector<HTMLTextAreaElement>('textarea[name="value"]')!;
+  const mask = container.querySelector<HTMLElement>(".oc-sensitive-mask[data-sensitive-mask]")!;
+  const toggle = container.querySelector<HTMLButtonElement>(".oc-sensitive-toggle")!;
+  expect(textarea.value).toBe(multilineEnv);
+  expect(mask.hidden).toBe(true);
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("renders a dedicated allowed-hosts dialog without requiring a value", () => {
+  const container = mount([], {
+    dialogMode: "hosts",
+    editingEntryKind: "secret",
+    draft: {
+      name: "SERVICE_API_KEY",
+      value: "",
+      kind: "secret",
+      allowedHosts: "api.example.com",
+    },
+  });
+  expect(container.querySelector('textarea[name="value"]')).toBeNull();
+  expect(container.querySelector('input[name="value"]')).toBeNull();
+  expect(container.querySelector('input[name="access-mode"]')).toBeNull();
+  expect(
+    container.querySelector<HTMLTextAreaElement>('textarea[name="allowed-hosts"]')?.value,
+  ).toBe("api.example.com");
+  expect(container.querySelector("openclaw-modal-dialog")?.getAttribute("label")).toBe(
+    "Edit allowed hosts",
+  );
+});
+
+it("renders a masked bulk pre-save preview with exact protected and agent-readable counts", () => {
+  const existingProtected: SecretStoreEntry = {
+    name: "CUSTOM_HANDLE",
+    kind: "secret",
+    allowedHosts: ["api.example.com"],
+    scopeKind: "team",
+    scopeId: "",
+    createdAtMs: 1,
+    updatedAtMs: 2,
+  };
+  const container = mount([existingProtected], {
+    bulkOpen: true,
+    bulkRaw:
+      "CUSTOM_HANDLE=super-secret-custom\nNEW_API_TOKEN=super-secret-token\nPUBLIC_REGION=eu-central-1",
+    bulkAutoDetect: true,
+  });
+  const preview = container.querySelector(".secrets-store-bulk__preview")!;
+  expect(preview).not.toBeNull();
+  // Plaintext values must never appear in the pre-save preview DOM.
+  expect(preview.textContent).not.toContain("super-secret-custom");
+  expect(preview.textContent).not.toContain("super-secret-token");
+  expect(preview.textContent).not.toContain("eu-central-1");
+  const readableGroup = preview.querySelector('[data-bulk-preview-group="env"]')!;
+  const protectedGroup = preview.querySelector('[data-bulk-preview-group="secret"]')!;
+  expect(readableGroup.textContent).toContain("Agent-readable (1)");
+  expect(readableGroup.textContent).toContain("PUBLIC_REGION");
+  expect(protectedGroup.textContent).toContain("Protected secrets (2)");
+  expect(protectedGroup.textContent).toContain("CUSTOM_HANDLE");
+  expect(protectedGroup.textContent).toContain("Kept protected");
+  expect(protectedGroup.textContent).toContain("NEW_API_TOKEN");
+  const submit = container.querySelector<HTMLButtonElement>(
+    '.secrets-store-dialog button[type="submit"]',
+  )!;
+  expect(submit.textContent).toBe("Save 2 protected and 1 agent-readable entries");
+});
+
+it("disables Bulk add, its submit button, and preview classifications until inventory and ownerId are ready", () => {
+  for (const storeState of [
+    { ...createInitialSecretsStoreState(), loaded: false, ownerId: null, error: "Read failed" },
+    { ...createInitialSecretsStoreState(), loaded: true, ownerId: null },
+  ]) {
+    const container = mount([], {
+      store: storeState,
+      bulkOpen: true,
+      bulkRaw: "CUSTOM_HANDLE=value\nAPI_TOKEN=secret",
+      bulkAutoDetect: true,
+    });
+    const bulkBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Bulk add",
+    )!;
+    const submit = container.querySelector<HTMLButtonElement>(
+      '.secrets-store-dialog button[type="submit"]',
+    )!;
+    expect(bulkBtn.disabled).toBe(true);
+    expect(submit.disabled).toBe(true);
+    expect(container.querySelector(".secrets-store-bulk__preview")).toBeNull();
+    expect(container.querySelector(".secrets-store-bulk__summary")).toBeNull();
+  }
 });

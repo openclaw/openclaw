@@ -91,6 +91,8 @@ export function createGatewayAuxHandlers(
     registerWorkerTurnClaimClosedHandler?: (
       handler: (claim: WorkerSessionTurnClaim) => void,
     ) => () => void;
+    /** Retained Gateway state owner identity for read metadata; never probes disk. */
+    getStateOwnerId?: () => string | undefined;
   },
 ) {
   // Approval kinds share one durable first-answer-wins registry and
@@ -385,6 +387,7 @@ export function createGatewayAuxHandlers(
       return createSecretsHandlers({
         reloadSecrets,
         storeWriteService,
+        getStateOwnerId: params.getStateOwnerId,
         log: params.log,
         resolveSecrets: async ({
           allowedPaths,

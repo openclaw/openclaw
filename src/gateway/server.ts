@@ -102,7 +102,21 @@ async function startGatewayServerLive(
     const log = createSubsystemLogger("gateway");
     const databasePath = resolveOpenClawStateSqlitePath();
     gatewayStateOwner?.assertDatabaseAccess(databasePath);
-    const signal = captureGatewayStateOwner(databasePath)?.signal;
+    const capturedOwner = captureGatewayStateOwner(databasePath);
+    const signal = capturedOwner?.signal;
+    const resolvedGatewayStateOwner =
+      gatewayStateOwner &&
+      gatewayStateOwner.ownerId === undefined &&
+      capturedOwner?.role === "gateway" &&
+      capturedOwner.ownerId
+        ? {
+            assertDatabaseAccess: gatewayStateOwner.assertDatabaseAccess,
+            markListening: gatewayStateOwner.markListening,
+            get ownerId() {
+              return signal?.aborted ? undefined : capturedOwner.ownerId;
+            },
+          }
+        : gatewayStateOwner;
     const onOwnerLost = () => {
       const reason = String(signal?.reason);
       const restart = close ? opts.hotReloadRecovery?.(reason) : undefined;
@@ -115,7 +129,10 @@ async function startGatewayServerLive(
     signal?.addEventListener("abort", onOwnerLost, { once: true });
     detachOwner = () => signal?.removeEventListener("abort", onOwnerLost);
     signal?.throwIfAborted();
-    const server = await startGatewayServerWithRuntime(port, { ...opts, gatewayStateOwner });
+    const server = await startGatewayServerWithRuntime(port, {
+      ...opts,
+      gatewayStateOwner: resolvedGatewayStateOwner,
+    });
     let closing: Promise<void> | undefined;
     const closeServer: GatewayServer["close"] = (closeOptions) => {
       detachOwner?.();

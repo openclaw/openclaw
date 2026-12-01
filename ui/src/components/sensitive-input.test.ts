@@ -76,3 +76,52 @@ it("keeps a controlled concealed value usable after clearing and restoring it", 
   flush();
   expect([input.value, maskText.textContent]).toEqual(["restored", "********"]);
 });
+
+it("preserves multiline newlines while masking, scrolling, and toggling reveal", () => {
+  const pem = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----";
+  const maskedPem = `${"*".repeat(27)}\n***\n${"*".repeat(25)}`;
+  let setRevealed!: (value: boolean) => void;
+  const onInput = vi.fn();
+  const { container } = mountSolid(() => {
+    const [revealed, updateRevealed] = createSignal(false, { ownedWrite: true });
+    setRevealed = updateRevealed;
+    return createComponent(SensitiveInput, {
+      id: "pem-secret",
+      name: "value",
+      multiline: true,
+      value: pem,
+      get revealed() {
+        return revealed();
+      },
+      onInput,
+      onToggle: () => updateRevealed((current) => !current),
+    });
+  });
+  const textarea = container.querySelector<HTMLTextAreaElement>("textarea[data-sensitive-value]")!;
+  const mask = container.querySelector<HTMLElement>(".oc-sensitive-mask[data-sensitive-mask]")!;
+  const maskText = container.querySelector<HTMLElement>("[data-sensitive-mask-text]")!;
+  const toggle = container.querySelector<HTMLButtonElement>(".oc-sensitive-toggle")!;
+
+  expect(textarea).not.toBeNull();
+  expect(textarea.hasAttribute("data-1p-ignore")).toBe(true);
+  expect(textarea.value).toBe(pem);
+  expect(mask.hidden).toBe(false);
+  expect(maskText.textContent).toBe(maskedPem);
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+
+  const updated = "line-one\nline-two\nline-three";
+  textarea.value = updated;
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  textarea.scrollLeft = 8;
+  textarea.scrollTop = 24;
+  textarea.dispatchEvent(new Event("scroll"));
+  expect(onInput).toHaveBeenCalledWith(updated);
+  expect(maskText.textContent).toBe("********\n********\n**********");
+  expect(maskText.style.transform).toBe("translate(-8px, -24px)");
+
+  setRevealed(true);
+  flush();
+  expect(mask.hidden).toBe(true);
+  expect(textarea.value).toBe(updated);
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+});

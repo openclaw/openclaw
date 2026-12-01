@@ -234,6 +234,85 @@ describeBrowserLayout("form controls and app chrome styles", () => {
     });
   });
 
+  it("keeps concealed multiline values masked in forced-colors mode until revealed", async () => {
+    await withBrowserPage(desktopContext.newPage(), async (page) => {
+      await page.emulateMedia({ forcedColors: "active" });
+      await setFixture(
+        page,
+        `<main style="padding: 24px; display: grid; gap: 16px">
+          <span id="single" class="oc-sensitive-input" data-sensitive-input data-sensitive-mask-ready="true" data-revealed="false">
+            <span class="oc-sensitive-mask" data-sensitive-mask>
+              <span data-sensitive-mask-text>***************</span>
+            </span>
+            <input type="password" value="synthetic-token" />
+            <button class="oc-sensitive-toggle" type="button" aria-label="Reveal value">◎</button>
+          </span>
+          <span id="multiline" class="oc-sensitive-input oc-sensitive-input--multiline" data-sensitive-input data-sensitive-mask-ready="true" data-revealed="false">
+            <span class="oc-sensitive-mask" data-sensitive-mask>
+              <span data-sensitive-mask-text>***************************\n***********************\n*************************</span>
+            </span>
+            <textarea>-----BEGIN PRIVATE KEY-----&#10;synthetic-pem-body-line&#10;-----END PRIVATE KEY-----</textarea>
+            <button class="oc-sensitive-toggle" type="button" aria-label="Reveal value">◎</button>
+          </span>
+        </main>`,
+        'data-theme-mode="dark"',
+      );
+
+      const singleState = await page.locator("#single").evaluate((root) => {
+        const mask = root.querySelector<HTMLElement>("[data-sensitive-mask]")!;
+        const input = root.querySelector<HTMLInputElement>("input")!;
+        return {
+          maskDisplay: getComputedStyle(mask).display,
+          inputColor: getComputedStyle(input).color,
+        };
+      });
+      expect(singleState.maskDisplay).toBe("none");
+      expect(singleState.inputColor).not.toBe("rgba(0, 0, 0, 0)");
+
+      const concealed = await page.locator("#multiline").evaluate((root) => {
+        const mask = root.querySelector<HTMLElement>("[data-sensitive-mask]")!;
+        const textarea = root.querySelector<HTMLTextAreaElement>("textarea")!;
+        const maskStyle = getComputedStyle(mask);
+        const textareaStyle = getComputedStyle(textarea);
+        return {
+          maskHidden: mask.hidden,
+          maskDisplay: maskStyle.display,
+          maskColor: maskStyle.color,
+          textareaColor: textareaStyle.color,
+          textareaForcedColorAdjust: textareaStyle.forcedColorAdjust,
+          textareaCaretColor: textareaStyle.caretColor,
+        };
+      });
+      expect(concealed.maskHidden).toBe(false);
+      expect(concealed.maskDisplay).toBe("flex");
+      expect(concealed.maskColor).not.toBe("rgba(0, 0, 0, 0)");
+      expect(concealed.textareaForcedColorAdjust).toBe("none");
+      expect(concealed.textareaColor).toBe("rgba(0, 0, 0, 0)");
+      expect(concealed.textareaCaretColor).not.toBe("rgba(0, 0, 0, 0)");
+
+      await page.locator("#multiline").evaluate((root) => {
+        root.setAttribute("data-revealed", "true");
+        root.querySelector<HTMLElement>("[data-sensitive-mask]")!.hidden = true;
+      });
+
+      const revealed = await page.locator("#multiline").evaluate((root) => {
+        const mask = root.querySelector<HTMLElement>("[data-sensitive-mask]")!;
+        const textarea = root.querySelector<HTMLTextAreaElement>("textarea")!;
+        const textareaStyle = getComputedStyle(textarea);
+        return {
+          maskHidden: mask.hidden,
+          maskDisplay: getComputedStyle(mask).display,
+          textareaColor: textareaStyle.color,
+          textareaForcedColorAdjust: textareaStyle.forcedColorAdjust,
+        };
+      });
+      expect(revealed.maskHidden).toBe(true);
+      expect(revealed.maskDisplay).toBe("none");
+      expect(revealed.textareaForcedColorAdjust).toBe("auto");
+      expect(revealed.textareaColor).not.toBe("rgba(0, 0, 0, 0)");
+    });
+  });
+
   it.each(["dark", "light"] as const)(
     "drops the accent from a disabled primary in %s mode",
     async (theme) => {

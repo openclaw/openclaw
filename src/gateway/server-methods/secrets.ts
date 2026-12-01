@@ -176,6 +176,7 @@ export function createSecretsHandlers(params: {
   resolveSecrets: (
     params: SecretsResolveParams,
   ) => ReturnType<typeof resolveCommandSecretsFromActiveRuntimeSnapshot>;
+  getStateOwnerId?: () => string | undefined;
   log?: SecretStoreLogger;
 }): GatewayRequestHandlers {
   const mutateStore = <TParams extends { expectedOwnerId?: string }>(
@@ -348,10 +349,12 @@ export function createSecretsHandlers(params: {
         const { respond } = options;
         const { assertCurrent } = readGatewayRequestMutationAuthority(options);
         try {
+          const ownerId = params.getStateOwnerId?.();
           const result = {
             entries: (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
               toProtocolStoreEntry,
             ),
+            ...(ownerId ? { ownerId } : {}),
           };
           assertCurrent();
           if (!validateSecretsStoreListResult(result)) {

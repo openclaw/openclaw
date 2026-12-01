@@ -67,6 +67,7 @@ import { resolveIdentityPathViaExistingAncestorSync } from "./path-existence.js"
 
 export type GatewayLockHandle = {
   previousOwner?: GatewayOwnerLease["previousOwner"];
+  readonly ownerId?: string;
   lockPath: string;
   stateLockPath: string;
   stateDir: string;
@@ -704,6 +705,9 @@ export async function acquireGatewayLock(
   let released: Promise<void> | undefined;
   return {
     previousOwner: ownerLease?.previousOwner,
+    get ownerId() {
+      return role === "gateway" && !released ? stateOwner.ownerId : undefined;
+    },
     lockPath: stateOwner.path,
     stateLockPath: paths.stateLockPath,
     stateDir: paths.stateDir,

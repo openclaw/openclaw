@@ -108,6 +108,7 @@ export async function startGatewayCoreRuntime(input: {
     listStartupChannelGatewayMethods,
     workerEnvironmentStartup,
     activateRuntimeSecrets,
+    getStateOwnerId,
   } = runtime;
   runtime.registerGatewayLifetimeSidecars({
     name: "computer-and-desktop-sessions",
@@ -279,6 +280,7 @@ export async function startGatewayCoreRuntime(input: {
     const auxHandlers = createGatewayAuxHandlers({
       scheduler: runtime.scheduler,
       log,
+      getStateOwnerId,
       hasRunAbortMarker: (runId) => chatRunState.hasAbortMarker(runId),
       getNativeApprovalRouteCoordinator: () =>
         runtime.gatewayInstanceRuntimeRef.current?.nativeApprovals.routeCoordinator,

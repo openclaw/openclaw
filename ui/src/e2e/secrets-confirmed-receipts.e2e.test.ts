@@ -11,7 +11,12 @@ const entry = {
   createdAtMs: 1,
   updatedAtMs: 2,
 };
-const methods = ["secrets.store.list", "secrets.store.set", "secrets.store.delete"];
+const methods = [
+  "secrets.store.list",
+  "secrets.store.set",
+  "secrets.store.import",
+  "secrets.store.delete",
+];
 suite.define(() => {
   it("keeps an acknowledged save distinct from its failed inventory refresh", () =>
     suite.withPage({ viewport: { width: 1280, height: 1000 } }, async ({ page }) => {
@@ -130,9 +135,13 @@ suite.define(() => {
         featureMethods: methods,
         methodResponses: {
           "secrets.store.list": {
-            sequence: [{ entries: [] }, failure, failure, { entries: [entry] }],
+            sequence: [
+              { entries: [], ownerId: "e2e-owner-1" },
+              failure,
+              { entries: [entry], ownerId: "e2e-owner-1" },
+            ],
           },
-          "secrets.store.set": { ok: true, reloaded: false },
+          "secrets.store.import": { ok: true, reloaded: false },
         },
       });
       await page.goto(suite.server.baseUrl + "settings/secrets");
@@ -143,10 +152,10 @@ suite.define(() => {
       await dialog
         .getByRole("textbox", { name: "Value", exact: true })
         .fill("AUDIT_API_KEY=synthetic-value-not-a-credential");
-      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await dialog.getByRole("button", { name: "Save 1 protected secret", exact: true }).click();
       await expect
         .poll(async () => (await gateway.getRequests("secrets.store.list")).length)
-        .toBe(3);
+        .toBe(2);
       await page
         .locator('.secrets-store__message[role="alert"]')
         .filter({ hasText: "Synthetic inventory refresh unavailable" })
@@ -155,7 +164,9 @@ suite.define(() => {
         .poll(
           async () =>
             (await dialog.count()) === 0 ||
-            (await dialog.getByRole("button", { name: "Save", exact: true }).isEnabled()),
+            (await dialog
+              .getByRole("button", { name: "Save 1 protected secret", exact: true })
+              .isEnabled()),
         )
         .toBe(true);
       expect.soft(await dialog.count(), "all bulk writes were acknowledged").toBe(0);
@@ -177,8 +188,15 @@ suite.define(() => {
       if (await dialog.count()) {
         await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
       }
+      expect(await page.getByRole("button", { name: "Bulk add", exact: true }).isDisabled()).toBe(
+        true,
+      );
       await page.getByRole("button", { name: "Retry", exact: true }).click();
       await page.getByRole("listitem", { name: entry.name, exact: true }).waitFor();
-      expect(await gateway.getRequests("secrets.store.set")).toHaveLength(1);
+      expect(await page.getByRole("button", { name: "Bulk add", exact: true }).isDisabled()).toBe(
+        false,
+      );
+      expect(await gateway.getRequests("secrets.store.import")).toHaveLength(1);
+      expect(await gateway.getRequests("secrets.store.set")).toHaveLength(0);
     }));
 });

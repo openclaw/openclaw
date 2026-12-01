@@ -85,6 +85,7 @@ export function SecretsPage() {
           busy={presentation().saving() || state.read().store.busy}
           onSubmit={(bulk) => void mutate(() => (bulk ? model.submitBulk() : model.submitDraft()))}
           onRemove={(entry) => void mutate(() => model.removeEntry(entry))}
+          bulkEntries={parsed().entries}
           bulkSecretCount={parsed().entries.filter((entry) => entry.kind === "secret").length}
           bulkEntryCount={parsed().entries.length}
           bulkInvalidNames={parsed().invalidNames}

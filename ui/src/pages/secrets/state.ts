@@ -10,20 +10,29 @@ import {
   bulkSetSecretsStoreEntries,
   createInitialSecretsStoreState,
   deleteSecretsStoreEntry,
+  hasSecretsStoreOwner,
   loadSecretsStore,
   parseSecretsStoreBulkInput,
   setSecretsStoreEntry,
+  updateSecretsStoreAllowedHosts,
   type SecretsStoreDraft,
   type SecretsStoreState,
 } from "../../lib/secrets-store/index.ts";
 
 const MAX_VALUE_BYTES = 64 * 1024;
 
+export type SecretsStoreMethod =
+  | "secrets.store.list"
+  | "secrets.store.set"
+  | "secrets.store.delete";
+
 export class SecretsPageState {
   store = createInitialSecretsStoreState();
   readReceipt: { store: SecretsStoreState; result: Promise<void> } | null = null;
   presentationLifetime = Promise.withResolvers<void>();
-  dialogMode: "add" | "edit" | null = null;
+  dialogMode: "add" | "edit" | "hosts" | null = null;
+  editingEntryKind: "secret" | "env" | null = null;
+  valueRevealed = false;
   draft: SecretsStoreDraft = {
     name: "",
     value: "",
@@ -91,13 +100,23 @@ export class SecretsPageState {
       connected: snapshot?.phase === "connected",
     });
     this.dialogMode = null;
+    this.editingEntryKind = null;
+    this.valueRevealed = false;
     this.bulkOpen = false;
     this.formError = null;
     this.notice = null;
   }
 
-  canCall(method: "secrets.store.list" | "secrets.store.set" | "secrets.store.delete") {
+  canCall(method: SecretsStoreMethod) {
     return canCallGatewayMethod(this.context.gateway.snapshot, method, "operator.admin");
+  }
+
+  get canBulkImport() {
+    return this.canCall("secrets.store.set") && hasSecretsStoreOwner(this.store);
+  }
+
+  get canEditAllowedHosts() {
+    return this.canCall("secrets.store.set") && hasSecretsStoreOwner(this.store);
   }
 
   unavailableMessage() {
@@ -146,6 +165,8 @@ export class SecretsPageState {
     this.notice = null;
     this.formError = null;
     this.secretKindOverridden = Boolean(entry);
+    this.editingEntryKind = entry?.kind ?? null;
+    this.valueRevealed = false;
     this.draft = entry
       ? {
           name: entry.name,
@@ -157,12 +178,50 @@ export class SecretsPageState {
     this.dialogMode = entry ? "edit" : "add";
   }
 
+  openAllowedHosts(entry: (typeof this.store.entries)[number]) {
+    if (entry.kind !== "secret" || !this.canEditAllowedHosts) {
+      return;
+    }
+    this.notice = null;
+    this.formError = null;
+    this.editingEntryKind = "secret";
+    this.secretKindOverridden = true;
+    this.valueRevealed = false;
+    this.draft = {
+      name: entry.name,
+      value: "",
+      kind: "secret",
+      allowedHosts: (entry.allowedHosts ?? []).join("\n"),
+    };
+    this.dialogMode = "hosts";
+  }
+
+  switchEditToAllowedHosts() {
+    if (
+      this.dialogMode !== "edit" ||
+      this.editingEntryKind !== "secret" ||
+      !this.canEditAllowedHosts
+    ) {
+      return;
+    }
+    this.draft = { ...this.draft, value: "", kind: "secret" };
+    this.valueRevealed = false;
+    this.formError = null;
+    this.dialogMode = "hosts";
+  }
+
+  toggleValueRevealed() {
+    this.valueRevealed = !this.valueRevealed;
+  }
+
   closeDialog(bulk = false) {
     if (!this.store.busy) {
       if (bulk) {
         this.bulkOpen = false;
       } else {
         this.dialogMode = null;
+        this.editingEntryKind = null;
+        this.valueRevealed = false;
       }
       this.formError = null;
     }
@@ -217,6 +276,24 @@ export class SecretsPageState {
     if (!this.canCall("secrets.store.set") || !this.dialogMode) {
       return undefined;
     }
+    if (this.dialogMode === "hosts") {
+      if (!this.canEditAllowedHosts) {
+        return undefined;
+      }
+      if (!ENV_SECRET_REF_ID_RE.test(this.draft.name)) {
+        this.formError = t("secretsStore.badName");
+        return undefined;
+      }
+      const { name, allowedHosts } = this.draft;
+      return this.saveEntryTask(
+        (store) => updateSecretsStoreAllowedHosts(store, name, allowedHosts),
+        () => {
+          this.dialogMode = null;
+          this.editingEntryKind = null;
+          return t("secretsStore.savedHosts", { name });
+        },
+      );
+    }
     const error = ENV_SECRET_REF_ID_RE.test(this.draft.name)
       ? this.validateValue(this.draft.value, this.draft.kind)
       : t("secretsStore.badName");
@@ -229,6 +306,8 @@ export class SecretsPageState {
       (store) => setSecretsStoreEntry(store, draft),
       () => {
         this.dialogMode = null;
+        this.editingEntryKind = null;
+        this.valueRevealed = false;
         return t(
           draft.kind === "secret" ? "secretsStore.savedProtected" : "secretsStore.savedReadable",
           { name: draft.name },
@@ -238,7 +317,7 @@ export class SecretsPageState {
   }
 
   openBulk() {
-    if (!this.canCall("secrets.store.set")) {
+    if (!this.canBulkImport) {
       return;
     }
     this.notice = null;
@@ -249,11 +328,11 @@ export class SecretsPageState {
   }
 
   get bulkParsed() {
-    return parseSecretsStoreBulkInput(this.bulkRaw, this.bulkAutoDetect);
+    return parseSecretsStoreBulkInput(this.bulkRaw, this.bulkAutoDetect, this.store.entries);
   }
 
   submitBulk() {
-    if (!this.canCall("secrets.store.set") || !this.bulkOpen) {
+    if (!this.canBulkImport || !this.bulkOpen) {
       return undefined;
     }
     const parsed = this.bulkParsed;
@@ -272,14 +351,16 @@ export class SecretsPageState {
         return undefined;
       }
     }
+    const protectedCount = parsed.entries.filter((entry) => entry.kind === "secret").length;
+    const readableCount = parsed.entries.filter((entry) => entry.kind === "env").length;
     return this.saveEntryTask(
       (store) => bulkSetSecretsStoreEntries(store, parsed.entries),
       (result) => {
         this.bulkOpen = false;
         return t("secretsStore.savedMany", {
           count: String(result.saved),
-          protected: String(parsed.entries.filter((entry) => entry.kind === "secret").length),
-          readable: String(parsed.entries.filter((entry) => entry.kind === "env").length),
+          protected: String(protectedCount),
+          readable: String(readableCount),
         });
       },
     );

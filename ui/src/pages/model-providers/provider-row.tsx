@@ -1,9 +1,10 @@
 // Provider access keeps account credentials and plan limits together in each row.
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
+import { SensitiveInput } from "../../components/sensitive-input.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { ProviderBrandIcon } from "../../components/solid/provider-icon.tsx";
 import {
@@ -193,15 +194,18 @@ export function ApiKeyInput(props: {
   /** The label already names the field; a form with nothing else needs no second prompt. */
   labelOnly?: boolean;
 }) {
+  const [revealed, setRevealed] = createSignal(false);
+  const inputId = `api-key-input-${createUniqueId()}`;
   return (
-    <label class="field">
-      <span class={{ "settings-control__sr-label": props.labelHidden }}>
-        {t("modelProviders.apiKey.label")}
-      </span>
-      <input
-        ref={(element) => props.inputRef?.(element)}
-        type="password"
-        autocomplete="off"
+    <div class="field">
+      <label for={inputId} class={{ "settings-control__sr-label": props.labelHidden }}>
+        <span>{t("modelProviders.apiKey.label")}</span>
+      </label>
+      <SensitiveInput
+        id={inputId}
+        name="api-key"
+        value={props.value}
+        revealed={revealed()}
         placeholder={
           props.labelOnly
             ? undefined
@@ -211,11 +215,12 @@ export function ApiKeyInput(props: {
                   : "modelProviders.apiKey.placeholder",
               )
         }
-        value={props.value}
         disabled={props.disabled}
-        onInput={(event) => props.onInput(event.currentTarget.value)}
+        inputRef={props.inputRef}
+        onInput={props.onInput}
+        onToggle={() => setRevealed((current) => !current)}
       />
-    </label>
+    </div>
   );
 }
 

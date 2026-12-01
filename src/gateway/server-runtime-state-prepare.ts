@@ -624,6 +624,7 @@ export async function prepareGatewayKernelState(params: {
     ...bootstrap,
     scheduler,
     bootId,
+    getStateOwnerId: opts.gatewayStateOwner ? () => opts.gatewayStateOwner?.ownerId : undefined,
     pluginRuntime,
     workerEnvironmentService,
     workerLiveEvents,

@@ -1051,11 +1051,12 @@ select.input {
     box-shadow var(--duration-fast) var(--ease-out);
 }
 
-.oc-sensitive-input:hover:not(:has(input:disabled)) {
+.oc-sensitive-input:hover:not(:has(input:disabled)):not(:has(textarea:disabled)) {
   border-color: var(--border-strong);
 }
 
-.oc-sensitive-input > input {
+.oc-sensitive-input > input,
+.oc-sensitive-input > textarea {
   width: 100%;
   min-width: 0;
   padding: 8px 12px;
@@ -1067,13 +1068,24 @@ select.input {
   box-shadow: none;
 }
 
+.oc-sensitive-input--multiline > textarea {
+  min-height: 140px;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre;
+}
+
 .oc-sensitive-input > input:disabled,
+.oc-sensitive-input > textarea:disabled,
 .oc-sensitive-toggle:disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }
 
-.oc-sensitive-input > input::placeholder {
+.oc-sensitive-input > input::placeholder,
+.oc-sensitive-input > textarea::placeholder {
   color: var(--muted);
 }
 
@@ -1094,6 +1106,14 @@ select.input {
   white-space: nowrap;
 }
 
+.oc-sensitive-input--multiline > .oc-sensitive-mask {
+  align-items: flex-start;
+  padding: 8px 12px;
+  letter-spacing: 0;
+  line-height: 1.45;
+  white-space: pre;
+}
+
 .oc-sensitive-mask[hidden] {
   display: none;
 }
@@ -1103,12 +1123,14 @@ select.input {
   will-change: transform;
 }
 
-.oc-sensitive-input[data-sensitive-mask-ready="true"][data-revealed="false"] > input {
+.oc-sensitive-input[data-sensitive-mask-ready="true"][data-revealed="false"] > input,
+.oc-sensitive-input[data-sensitive-mask-ready="true"][data-revealed="false"] > textarea {
   color: transparent;
   caret-color: var(--text);
 }
 
-.oc-sensitive-input[data-sensitive-mask-ready="true"][data-revealed="false"] > input::selection {
+.oc-sensitive-input[data-sensitive-mask-ready="true"][data-revealed="false"] > input::selection,
+.oc-sensitive-input[data-sensitive-mask-ready="true"][data-revealed="false"] > textarea::selection {
   color: transparent;
 }
 
@@ -1130,6 +1152,11 @@ select.input {
   cursor: var(--cursor-action);
 }
 
+.oc-sensitive-input--multiline > .oc-sensitive-toggle {
+  height: auto;
+  align-self: stretch;
+}
+
 .oc-sensitive-toggle:hover:not(:disabled) {
   color: var(--text);
 }
@@ -1140,12 +1167,35 @@ select.input {
 }
 
 @media (forced-colors: active) {
-  .oc-sensitive-mask {
+  .oc-sensitive-input:not(.oc-sensitive-input--multiline) > .oc-sensitive-mask {
     display: none;
   }
 
   .oc-sensitive-input[data-sensitive-mask-ready="true"][data-revealed="false"] > input {
     color: CanvasText;
+  }
+
+  .oc-sensitive-input--multiline > .oc-sensitive-mask:not([hidden]) {
+    color: FieldText;
+  }
+
+  .oc-sensitive-input--multiline[data-sensitive-mask-ready="true"][data-revealed="false"]
+    > textarea {
+    forced-color-adjust: none;
+    background: transparent;
+    color: transparent;
+    caret-color: FieldText;
+  }
+
+  .oc-sensitive-input--multiline[data-sensitive-mask-ready="true"][data-revealed="false"]
+    > textarea::placeholder {
+    color: GrayText;
+  }
+
+  .oc-sensitive-input--multiline[data-sensitive-mask-ready="true"][data-revealed="false"]
+    > textarea::selection {
+    background: Highlight;
+    color: transparent;
   }
 }
 
