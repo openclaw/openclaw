@@ -137,7 +137,14 @@ it("releases prepared model custody before retiring the CLI root plugin registry
       registry.agentHarnesses.push({
         pluginId: "test",
         source: "runtime",
-        harness: { id: "test", label: "Test" },
+        harness: {
+          id: "test",
+          label: "Test",
+          supports: () => ({ supported: true }),
+          runAttempt: async () => {
+            throw new Error("cleanup-order fixture");
+          },
+        },
       });
       retainCliRegistryHarnesses(
         registry,
