@@ -130,8 +130,11 @@ export async function publishServiceFile(params: {
   await hooks?.fileWritten(params.filePath, params.contents);
 }
 
-/** Read one regular file; publication owners compare it to retained write facts. */
-export async function readServiceFileState(file: string): Promise<GatewayServiceFileState | null> {
+/** Capture a regular file for publication or conditional removal. */
+export async function readServiceFileState(
+  file: string,
+  matchesContents?: (contents: Buffer) => boolean,
+): Promise<GatewayServiceFileState | null> {
   const before = await fs
     .lstat(file, { bigint: true })
     .catch((error: unknown) => ignoreMissingPath(error) ?? null);
@@ -152,6 +155,9 @@ export async function readServiceFileState(file: string): Promise<GatewayService
   const current = await fs.lstat(file, { bigint: true });
   if (!sameFileIdentity(exactIdentity, current) || BigInt(opened.mode) !== current.mode) {
     throw new Error("Managed service artifact changed during inspection.");
+  }
+  if (matchesContents && !matchesContents(contents)) {
+    return null;
   }
   return {
     sha256: sha256Hex(contents),

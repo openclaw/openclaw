@@ -20,6 +20,7 @@ import { execSchtasks } from "./schtasks-exec.js";
 import {
   backupScheduledTaskDefinition,
   publishScheduledTaskFiles,
+  removeLegacyGatewayStartupCmd,
   type ScheduledTaskFileRecovery,
 } from "./schtasks-install-files.js";
 import {
@@ -488,6 +489,23 @@ export async function installScheduledTask(
       return taskActivation;
     })();
     assertGatewayServiceUpdateCurrent();
+    if (
+      activation === "startup-fallback" &&
+      startupEntryInstalled &&
+      recovery &&
+      shouldUseHiddenWindowsTaskLauncher(activationEnv)
+    ) {
+      await removeLegacyGatewayStartupCmd(activationEnv, staged.scriptPath, recovery).catch(
+        (error: unknown) => {
+          if (error instanceof GatewayServiceAuthorityError) {
+            throw error;
+          }
+          warn(
+            "Windows login item installed. Could not check or remove its previous CMD launcher in the Startup folder.",
+          );
+        },
+      );
+    }
     if (activation !== "scheduled-task") {
       return { scriptPath: staged.scriptPath };
     }
