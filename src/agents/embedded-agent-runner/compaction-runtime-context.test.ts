@@ -376,6 +376,27 @@ describe("compaction runtime context", () => {
     expect(selection.boundHarnessRuntime).toBe("cursor-cli");
   });
 
+  it("keeps a Codex session's runtime for a compaction model on the same provider", () => {
+    // ChatGPT sign-in, no API key: only the session's Codex runtime can make this call.
+    const selection = resolveCompactionRuntimeSelection({
+      config: {
+        ...configFor("openai", "https://example.test/v1", {
+          api: "openai-responses",
+          models: ["gpt-5.5", "gpt-5.4-mini"].map((id) => modelDefinition(id)),
+        }),
+        ...config("openai/gpt-5.4-mini"),
+      },
+      provider: "openai",
+      modelId: "gpt-5.5",
+      boundHarnessRuntime: "codex",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target).toMatchObject({ provider: "openai", model: "gpt-5.4-mini" });
+    expect(selection.selectedHarnessRuntime).toBe("codex");
+    expect(selection.boundHarnessRuntime).toBe("codex");
+  });
+
   it.each([
     [undefined, false, undefined, undefined, "gpt-5.5"],
     ["openclaw", false, undefined, undefined, "gpt-5.5"],

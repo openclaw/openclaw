@@ -28,6 +28,7 @@ import type {
   AgentRuntimeAuthPlan,
   AgentRuntimePlan,
 } from "../runtime-plan/types.js";
+import { resolveCompatibleAgentRuntimeForProvider } from "../session-runtime-compat.js";
 import {
   resolveCompactionHarnessRuntime,
   resolveCompactionTargetRuntime,
@@ -77,12 +78,16 @@ export function resolveCompactionRuntimeSelection(params: {
     !isDefaultAgentRuntimeId(policy.runtime)
       ? policy.runtime
       : undefined;
-  // The session's bound runtime owns only its own route; a configured compaction
-  // model is a different target and resolves its runtime on its own.
+  // The session's runtime keeps its own route and any compaction model it can serve
+  // (for example the same provider); a target it cannot serve resolves its own runtime.
   const boundHarnessRuntime =
     policyProvider === params.provider?.trim() && policyModelId === params.modelId?.trim()
       ? normalizeOptionalAgentRuntimeId(params.boundHarnessRuntime)
-      : undefined;
+      : resolveCompatibleAgentRuntimeForProvider({
+          provider: policyProvider,
+          runtime: params.boundHarnessRuntime,
+          cfg: params.config,
+        });
   const selectedHarnessRuntime =
     params.selectedHarnessRuntime ??
     resolveCompactionHarnessRuntime({
