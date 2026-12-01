@@ -10,7 +10,11 @@ title: "PR wrapper tooling"
 ## Finalized task closeout
 
 Ordinary `scripts/pr gc [--pr <number>] [--dry-run]` discovers native `pr-*`
-worktrees. To close an already-authorized, completed task with a custom worktree
+worktrees. If worktree removal succeeds but local branch cleanup is refused, GC
+reports the removed worktree and incomplete branch cleanup. Scoped GC still
+exits nonzero, and the branch guards retain those refs.
+
+To close an already-authorized, completed task with a custom worktree
 name or root proof directories, select its exact resources:
 
 ```bash
