@@ -113,6 +113,7 @@ const enDevices = {
       rejectNodePromptTitle: "Reject this device pairing request?",
       rejectPromptBody: "The device must send a new pairing request before it can connect.",
       revokePromptTitle: "Revoke this token?",
+      revokeNamedPromptTitle: "Revoke the token for {name}?",
       revokePromptBody: "This token stops working immediately and can’t be restored.",
       rotatePromptTitle: "New token",
       rotatePromptBody:

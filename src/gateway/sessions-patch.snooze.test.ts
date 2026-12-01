@@ -13,7 +13,6 @@ const now = 1_800_000_000_000;
 const wakeAt = now + 3_600_000;
 const snoozed = { pinnedAt: 10, snoozedUntil: wakeAt, snoozedAt: now - 1 };
 const archivedError = "cannot snooze an archived session; restore it first";
-const childError = "cannot snooze a child session; snooze its parent session instead";
 const requiredId = "expectedSessionId required for session lifecycle patch";
 type Patch = Partial<SessionsPatchParams>;
 type Entry = Partial<SessionEntry>;
@@ -60,11 +59,34 @@ describe("snooze", () => {
     }
   });
 
+  test.each([key, "agent:main:subagent:work"])(
+    "snoozes and wakes %s without changing its lineage",
+    async (storeKey) => {
+      const lineage = {
+        spawnedBy: "agent:main:dashboard:parent",
+        parentSessionKey: "agent:main:dashboard:parent",
+      };
+      const value = fixture(lineage, storeKey);
+      expect(expectPatchOk(await value.patch({ snoozedUntil: wakeAt }))).toMatchObject({
+        ...lineage,
+        snoozedUntil: wakeAt,
+        snoozedAt: now,
+      });
+      expect(expectPatchOk(await value.patch({ unread: true }))).toMatchObject({
+        ...lineage,
+        snoozedUntil: wakeAt,
+        snoozedAt: now,
+      });
+      expect(expectPatchOk(await value.patch({ snoozedUntil: null }))).not.toHaveProperty(
+        "snoozedUntil",
+      );
+    },
+  );
+
   test.each<[string, Entry, Patch, string]>([
     [key, {}, { snoozedUntil: now }, "snooze wake time must be in the future"],
     [key, { archivedAt: 10 }, {}, archivedError],
     [key, {}, { archived: true }, archivedError],
-    [key, { spawnedBy: MAIN_SESSION_KEY }, {}, childError],
     ["unknown", {}, {}, "Cannot snooze the unknown session sentinel."],
     ["global", {}, {}, "Cannot snooze an agent's main session."],
     [MAIN_SESSION_KEY, {}, {}, "Cannot snooze an agent's main session."],

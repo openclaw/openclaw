@@ -134,7 +134,6 @@ function createGatewayOperatorRunCancellation(params: {
     // owner before yielding; its producer saves the partial, and children keep their source.
     const { aborted } = abortChatRunById(createChatAbortOps(context), {
       runId,
-      sessionKey,
       stopReason: "rpc",
       diagnosticReason: "authority-revoked",
       expectedEntry: entry,

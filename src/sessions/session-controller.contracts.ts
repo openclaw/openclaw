@@ -668,7 +668,8 @@ export type SessionControllerSourceAdapter = {
 
 export type SessionControllerSourceInjection = {
   admit(): Promise<boolean>;
-  accepted(accepted: boolean): void;
+  /** Acceptance may record the steer's control, so its pending row can report the wait. */
+  accepted(accepted: boolean, steerNow?: SessionControllerInput["steerNow"]): void;
   /** Authoritative final custody; only proven withdrawal can undo native acceptance. */
   finish(consumed: boolean): void;
 };
@@ -878,7 +879,12 @@ export type DetachedEmbeddedRunAttachment = EmbeddedRunRegistration & {
 export type ActiveEmbeddedRunAttachment = EmbeddedRunAttachment | DetachedEmbeddedRunAttachment;
 
 export const SESSION_CONTROLLER_DRAIN_TIMEOUT_MS = 15_000;
-export type SessionStopChildrenResult = Readonly<{ stopped: number; failed: number }>;
+/** `execAborted`: a stopped child's command was cancelled, even when no child run was live. */
+export type SessionStopChildrenResult = Readonly<{
+  stopped: number;
+  failed: number;
+  execAborted?: boolean;
+}>;
 
 export type CapturedSessionControllerEffect = Readonly<{
   effect: Effect;

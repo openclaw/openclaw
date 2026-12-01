@@ -128,6 +128,7 @@ parent turn continues. If that completion does not establish success or failure,
 the row keeps the tool's known purpose and shows **Outcome unknown** separately.
 Reloading history preserves the recorded purpose. In imported Claude CLI history,
 a tool result without an error flag counts as completed, just as it does live.
+Claude Code's internal continuation summaries do not appear in the chat timeline.
 A saved call without a loaded result shows **No result available** rather than
 counting as an unknown outcome.
 Live execution facts and the active run’s replay snapshot establish **Running**;
@@ -228,8 +229,9 @@ In the tool activity, a subagent's launch row records the launch itself, such
 as **Launched Atlas**, using the label its launch gave it rather than its
 instructions. Consecutive launches share one row. A later row reports how each
 subagent ended: **Atlas finished**, **Atlas timed out**, **Atlas failed** or
-**Atlas stopped**, placed when that result arrived. Stopping a subagent and
-listing subagents read **Stopped** and **Listed subagents**. Selecting a name
+**Atlas stopped**, placed when that result arrived. When a stop call already
+shows **Stopped Atlas** for the same execution in that run, Chat skips the
+repeated stop notice. Listing subagents reads **Listed subagents**. Selecting a name
 opens that subagent in the **Subagents** panel; the rest of the row still
 expands the call's details. The panel labels elapsed
 work as **Duration** and shows **No subagents yet.** before any are listed. Collapsed activity counts subagents on
@@ -1031,7 +1033,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
 <AccordionGroup>
   <Accordion title="Send and history semantics">
-    - With the composer caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft. Each new traversal includes newly loaded history; an active traversal keeps its order. Recall keeps the latest 100 loaded user inputs; assistant replies and tool activity do not count toward that limit.
+    - With the composer caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft. Reloading a regular chat while browsing earlier prompts restores your unsent draft, not the prompt on display. Each new traversal includes newly loaded history; an active traversal keeps its order. Recall keeps the latest 100 loaded user inputs; assistant replies and tool activity do not count toward that limit.
     - `chat.send` is **non-blocking**: it acknowledges admission with `{ runId, status: "started" }` and the response streams via `chat` events. An optional `messageSeq` identifies an already committed transcript position; it is omitted when input remains only in accepted custody. Trusted Control UI clients may also receive optional ACK timing metadata for local diagnostics.
     - A submitted message stays pending until the Gateway acknowledges it or returns a duplicate response. While disconnected, it shows **Waiting for reconnect**, not a delivery-review state. After reconnecting with the same identity and recovery scope, attempted pending messages resend in queue order with their original submission keys, including the first message of a new session. A rejection shows **Not sent** with **Retry** and **Discard**. Discarding a pending copy does not undo or cancel accepted Gateway work. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
     - Chat uploads accept images, videos, and other files. Images keep the native image path; other files are stored as managed media and shown in history as attachment links. Files appear in their final composer slots as soon as preparation starts, with a per-file progress fill and an in-place error icon if reading fails. Before sending, use **Remove attachment** at the corner of a staged attachment, including one still being prepared; the control supports touch and keyboard input in both Chat and New session.
@@ -1109,13 +1111,13 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
     Persistent provider, model, voice, transport, reasoning effort, exact VAD threshold, silence duration, and prefix padding defaults live in **Settings → Communications → Talk**; changing them requires `operator.admin` access. Configuring Gateway relay forces the backend relay path; configuring WebRTC keeps the session client-owned and fails instead of silently falling back to relay if the provider cannot create a browser session.
 
-    The Talk control itself is the microphone button in the composer toolbar. Its caret lists **System default** and every microphone exposed by the browser, including USB, Bluetooth, and virtual inputs. The selected device ID stays browser-local and is never sent to the Gateway; if that exact device disappears or the browser cannot open it, Talk asks you to choose another input instead of silently recording from a different microphone.
+    The composer has two voice controls. The microphone button dictates into the draft: click it to start, click again to stop and keep the transcript. The waveform button next to it starts and stops Talk in the configured mode (realtime, or split STT/TTS) and never submits the draft. Dictation and Talk are mutually exclusive. The microphone caret lists **System default** and every microphone exposed by the browser, including USB, Bluetooth, and virtual inputs; the choice applies to both dictation and Talk. The selected device ID stays browser-local and is never sent to the Gateway; if that exact device disappears or the browser cannot open it, Talk asks you to choose another input instead of silently recording from a different microphone.
 
-    If Talk is unavailable or its provider is still being checked, clicking the microphone opens its picker with **Configure** actions, even while chat history is loading. Starting a Talk session still waits for history to load.
+    If Talk is unavailable or its provider is still being checked, the waveform button is hidden and the microphone menu shows what is missing, with **Configure** actions. Starting a Talk session still waits for history to load. The microphone no longer starts Talk on tap or dictates on hold; a saved **Hold to dictate** preference is ignored.
 
     For a selected-microphone constraint failure, click **Use System default for this call** to explicitly retry with the system default. This does not change your saved microphone preference. Until you click, no different microphone opens and no provider session is allocated. Dismissing the error, leaving the chat, disconnecting, or starting another call cancels that recovery action. For dictation, choose another input or **System default** from the existing microphone picker, then start again; dictation never switches microphones automatically.
 
-    While Talk is live, the microphone button becomes a pill showing the live input-level meter; clicking it stops voice input, and hovering it reveals the stop glyph. Screen readers announce `Connecting voice input…`, `Listening…`, or `Asking OpenClaw…` while a realtime tool call is consulting the configured larger model through `talk.client.toolCall`. Stopping a running agent response stays a separate square **Stop** control next to the pill.
+    While Talk is live, the waveform button shows the live microphone level; clicking it stops voice input. Screen readers announce `Connecting voice input…`, `Listening…`, or `Asking OpenClaw…` while a realtime tool call is consulting the configured larger model through `talk.client.toolCall`. Stopping a running agent response stays a separate square **Stop** control next to the waveform button.
 
     **Video Talk** is available for OpenAI Platform Realtime WebRTC and Google Live browser sessions; GPT-Live is audio-only. Click the camera button, allow camera and microphone access, and confirm the local preview. OpenAI sends one bounded JPEG frame over its browser data channel when `describe_view` requests visual context. Google Live sends bounded JPEG frames directly from the browser to the provider at the supported maximum of one frame per second and answers `describe_view` function calls with the camera-stream state. Camera frames never pass through the Gateway. Stopping Talk closes the preview and releases both media tracks. See Google's [Live API capabilities](https://ai.google.dev/gemini-api/docs/live-api/capabilities#video) and [function-calling guide](https://ai.google.dev/gemini-api/docs/live-api/tools) for the provider wire contracts.
 

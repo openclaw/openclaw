@@ -2,20 +2,59 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isHardlinkFallbackError, publishFileExclusive } from "@openclaw/fs-safe/durability";
-import { sha256File } from "openclaw/plugin-sdk/file-access-runtime";
+import {
+  probePathSuffixAliasesSync,
+  sameFileIdentity,
+  sha256File,
+} from "openclaw/plugin-sdk/file-access-runtime";
 import { hasNodeErrorCode, lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import pLimit from "p-limit";
 
 export const DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS = ["hooks", "git-hooks", ".git"] as const;
+const MIRROR_OWNER_DIR = ".openclaw-mirror-owner";
 const NESTED_GIT_EXCLUDE_DIRS = [".git"] as const;
 const COPY_TREE_FS_CONCURRENCY = 16;
 type PreservedEntry = "none" | "other" | "metadata";
 
-function createExcludeMatcher(excludeDirs?: readonly string[], literalNames = false) {
+async function isOwnedMirrorStage(directory: string): Promise<boolean> {
+  // The empty .git file never crosses the mirror. Don't open a user's repository metadata.
+  const owner = path.join(directory, MIRROR_OWNER_DIR);
+  if (!(await lstatIfExists(owner, "ENOENT"))?.isDirectory()) {
+    return false;
+  }
+  const marker = await lstatIfExists(path.join(owner, ".git"), "ENOENT");
+  return marker?.isFile() === true && marker.size === 0;
+}
+
+function createExcludeMatcher(excludeDirs?: readonly string[]) {
+  const literalNames = excludeDirs === NESTED_GIT_EXCLUDE_DIRS;
   const excluded = new Set((excludeDirs ?? []).map((d) => normalizeLowercaseStringOrEmpty(d)));
   return (name: string) =>
     excluded.has(literalNames ? name.toLowerCase() : normalizeLowercaseStringOrEmpty(name));
+}
+
+const excludedAtRoot = createExcludeMatcher(DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS);
+const excludedBelowRoot = createExcludeMatcher(NESTED_GIT_EXCLUDE_DIRS);
+export async function isMirrorWorkdir(
+  root: string,
+  parts: string[],
+  checkRoot: boolean,
+): Promise<boolean> {
+  if (parts.some((part, index) => (index === 0 ? excludedAtRoot(part) : excludedBelowRoot(part)))) {
+    return false;
+  }
+  let local = root;
+  for (const part of checkRoot ? ["", ...parts] : parts) {
+    local = path.join(local, part);
+    if (
+      !(await lstatIfExists(local, "ENOENT"))?.isDirectory() ||
+      (await isOwnedMirrorStage(local))
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 const runLimitedFs = pLimit(COPY_TREE_FS_CONCURRENCY);
@@ -25,9 +64,102 @@ async function regularFileSignature(file: string, mode: number): Promise<string>
   return "f:" + (mode & 0o777) + ":" + digest;
 }
 
+type ShadowMatcher = (relative: string) => Promise<boolean>;
+
+async function statShadowEntry(file: string) {
+  try {
+    return await fs.lstat(file, { bigint: true });
+  } catch (error) {
+    if (!hasNodeErrorCode(error, "ENOENT")) {
+      throw error;
+    }
+    return undefined;
+  }
+}
+
+export async function createMirrorShadowMatcher(
+  root: string,
+  shadows: readonly string[],
+): Promise<ShadowMatcher> {
+  const boundaries: { parts: string[]; parents: string[] }[] = [];
+  for (const shadow of shadows) {
+    const parts = shadow.split("/");
+    const parents = [];
+    let local = root;
+    // Inspect the boundary before publishing any siblings; never walk through a link.
+    for (const part of parts) {
+      parents.push(local);
+      local = path.join(local, part);
+      if (!(await lstatIfExists(local, "ENOENT"))?.isDirectory()) {
+        break;
+      }
+    }
+    boundaries.push({ parts, parents });
+  }
+  return async (relative) => {
+    if (shadows.includes(relative)) {
+      return true;
+    }
+    const names = relative.split("/");
+    nextShadow: for (const { parts, parents } of boundaries) {
+      if (parts.length !== names.length) {
+        continue;
+      }
+      for (const [i, part] of parts.entries()) {
+        const name = names[i]!;
+        if (name === part) {
+          continue;
+        }
+        // Avoid lookups for unrelated ASCII names. Windows may have a short-name alias.
+        if (
+          process.platform !== "win32" &&
+          /^[ -~]+$/u.test(part + name) &&
+          part.toLowerCase() !== name.toLowerCase()
+        ) {
+          continue nextShadow;
+        }
+        const parent = parents[i];
+        if (parent) {
+          const [left, right] = await Promise.all(
+            [part, name].map((entry) => runLimitedFs(statShadowEntry, path.join(parent, entry))),
+          );
+          if (left || right) {
+            if (!left || !right || !sameFileIdentity(left, right)) {
+              continue nextShadow;
+            }
+            // A Windows stat can report zero for an unknown device or inode.
+            const knownIdentity =
+              process.platform !== "win32" ||
+              (left.dev !== 0n && left.ino !== 0n && right.dev !== 0n && right.ino !== 0n);
+            if (knownIdentity && (left.isDirectory() || left.nlink === 1n)) {
+              continue;
+            }
+          }
+        }
+        // Missing entries and distinct hard links have no conclusive inode comparison.
+        const aliases = probePathSuffixAliasesSync({
+          directory: parent ?? parents.at(-1)!,
+          left: part,
+          right: name,
+        });
+        if (aliases === undefined) {
+          throw new Error(
+            `OpenShell mirror could not determine whether ${JSON.stringify(relative)} refers to the host-owned path ${JSON.stringify(parts.join("/"))}. Check workspace permissions; download any needed sandbox changes with the OpenShell CLI before running another mirrored command.`,
+          );
+        }
+        if (!aliases) {
+          continue nextShadow;
+        }
+      }
+      return true;
+    }
+    return false;
+  };
+}
+
 export type MirrorBaselineCapture = {
   entries: Map<string, string>;
-  shadowPaths: readonly string[];
+  isShadow?: ShadowMatcher;
 };
 
 // Compare only names, file bytes and permissions that the mirror transports.
@@ -35,10 +167,9 @@ async function mirrorSignature(
   file: string,
   relative: string,
   excludeDirs?: readonly string[],
-  capture?: MirrorBaselineCapture,
+  options?: Partial<MirrorBaselineCapture> & { host?: boolean },
 ): Promise<string | undefined> {
-  // Publication moves host shadows aside before comparing their ancestors.
-  if (capture?.shadowPaths.includes(relative)) {
+  if (options?.isShadow && (await options.isShadow(relative))) {
     return undefined;
   }
   const stat = await runLimitedFs(lstatIfExists, file, "ENOENT");
@@ -46,8 +177,11 @@ async function mirrorSignature(
   if (stat?.isFile()) {
     signature = await runLimitedFs(regularFileSignature, file, stat.mode);
   } else if (stat?.isDirectory()) {
+    if (options?.host && (await runLimitedFs(isOwnedMirrorStage, file))) {
+      return undefined;
+    }
     const hash = createHash("sha256");
-    const excluded = createExcludeMatcher(excludeDirs, excludeDirs === NESTED_GIT_EXCLUDE_DIRS);
+    const excluded = createExcludeMatcher(excludeDirs);
     const nested = excluded(".git") ? NESTED_GIT_EXCLUDE_DIRS : undefined;
     for (const name of (await runLimitedFs(() => fs.readdir(file))).toSorted()) {
       if (!excluded(name)) {
@@ -55,7 +189,7 @@ async function mirrorSignature(
           path.join(file, name),
           relative ? relative + "/" + name : name,
           nested,
-          capture,
+          options,
         );
         if (child !== undefined) {
           hash.update(JSON.stringify([name, child]));
@@ -66,7 +200,7 @@ async function mirrorSignature(
   } else {
     return undefined;
   }
-  capture?.entries.set(relative, signature);
+  options?.entries?.set(relative, signature);
   return signature;
 }
 
@@ -111,6 +245,10 @@ async function publishMirrorFile(params: {
   };
   let restore = false;
   try {
+    await runLimitedFs(fs.writeFile, path.join(stage, ".gitignore"), "*\n", { flag: "wx" });
+    const owner = path.join(stage, MIRROR_OWNER_DIR);
+    await fs.mkdir(owner);
+    await fs.writeFile(path.join(owner, ".git"), "", { flag: "wx" });
     await runLimitedFs(fs.copyFile, params.source, incoming);
     // Establish a working no-replace operation on this volume while the
     // workspace name is still untouched. A streaming fallback would re-open
@@ -179,6 +317,10 @@ async function publishMirrorFile(params: {
     throw error;
   } finally {
     if (!restore) {
+      // If cleanup fails or is interrupted, mark the stage until the last payload is gone.
+      for (const file of [incoming, ready, previous]) {
+        await runLimitedFs(fs.rm, file, { force: true });
+      }
       await fs.rm(stage, { recursive: true, force: true });
     }
   }
@@ -197,7 +339,7 @@ async function reportMirrorFailure(
     const backup = await fs.mkdtemp(path.join(recoveryRoot, "openclaw-openshell-conflict-"));
     const version = path.join(backup, "sandbox-version");
     if (sourceDir) {
-      await stageDirectoryContents({
+      await replaceDirectoryContents({
         sourceDir,
         targetDir: version,
         excludeDirs,
@@ -215,20 +357,36 @@ async function reportMirrorFailure(
 
 async function reconcileMirrorPath(params: {
   sourcePath?: string;
+  isShadow?: ShadowMatcher;
   merge?: MirrorMerge;
   targetPath: string;
   relativePath: string;
   replace: boolean;
   excludeDirs?: readonly string[];
 }): Promise<PreservedEntry> {
+  // A nested mount is host-owned. Never open, move, or reconcile its local entry.
+  if (params.isShadow && (await params.isShadow(params.relativePath))) {
+    return "other";
+  }
   const targetStats = await runLimitedFs(lstatIfExists, params.targetPath, "ENOENT");
   const preserveHost = targetStats && !targetStats.isDirectory() && !targetStats.isFile();
   const sourceStats = params.sourcePath ? await runLimitedFs(fs.lstat, params.sourcePath) : null;
   // Source symlinks and special files never cross the sandbox boundary.
   const sourceDir = sourceStats?.isDirectory() ? params.sourcePath : undefined;
   const sourceFile = sourceStats?.isFile() ? params.sourcePath : undefined;
-  if (!params.replace && !sourceDir && !sourceFile) {
-    return "none";
+  if (!sourceDir && !sourceFile) {
+    if (!params.replace) {
+      return "none";
+    }
+    if (sourceStats && targetStats?.isFile()) {
+      throw new Error(
+        `OpenShell mirror conflict at ${JSON.stringify(params.relativePath)}: kept the host file. The sandbox entry is a ${sourceStats.isSymbolicLink() ? "symlink" : "special file"} and was not copied.`,
+      );
+    }
+  }
+  const hostDir = params.replace ? targetStats?.isDirectory() && params.targetPath : sourceDir;
+  if (hostDir && (await runLimitedFs(isOwnedMirrorStage, hostDir))) {
+    return "metadata";
   }
   const merge = params.merge;
   const base = merge?.baseline.get(params.relativePath);
@@ -238,7 +396,7 @@ async function reconcileMirrorPath(params: {
   if (merge && !compareChildren) {
     remote =
       params.sourcePath &&
-      (await mirrorSignature(params.sourcePath, params.relativePath, params.excludeDirs));
+      (await mirrorSignature(params.sourcePath, params.relativePath, params.excludeDirs, params));
     if (remote === base) {
       return "other";
     }
@@ -246,7 +404,10 @@ async function reconcileMirrorPath(params: {
     if (preserveHost || !sourceFile) {
       const local = preserveHost
         ? "other"
-        : await mirrorSignature(params.targetPath, params.relativePath, params.excludeDirs);
+        : await mirrorSignature(params.targetPath, params.relativePath, params.excludeDirs, {
+            ...params,
+            host: true,
+          });
       if (remote === local) {
         return "other";
       }
@@ -274,6 +435,7 @@ async function reconcileMirrorPath(params: {
         sourceDir,
         targetDir: params.targetPath,
         merge: sourceDir ? merge : undefined,
+        isShadow: params.isShadow,
         relativePath: params.relativePath,
         replace: params.replace,
         excludeDirs: params.excludeDirs,
@@ -281,7 +443,7 @@ async function reconcileMirrorPath(params: {
       // A remote file cannot replace a directory containing preserved host entries.
       if (sourceFile && preservedEntries === "metadata") {
         throw new Error(
-          `OpenShell mirror cannot replace ${JSON.stringify(params.relativePath)}: the host directory contains repository metadata; download the sandbox file directly with the OpenShell CLI before another mirrored command discards it.`,
+          `OpenShell mirror cannot replace ${JSON.stringify(params.relativePath)}: the host directory contains protected mirror or repository data; download the sandbox file directly with the OpenShell CLI before another mirrored command discards it.`,
         );
       }
       if (sourceDir || preservedEntries !== "none") {
@@ -297,6 +459,7 @@ async function reconcileMirrorPath(params: {
           params.targetPath,
           params.relativePath,
           params.excludeDirs,
+          { ...params, host: true },
         );
         if (local === remote) {
           return "other";
@@ -345,6 +508,7 @@ async function reconcileMirrorPath(params: {
 }
 
 async function reconcileMirrorDirectory(params: {
+  isShadow?: ShadowMatcher;
   merge?: MirrorMerge;
   sourceDir?: string;
   targetDir: string;
@@ -353,10 +517,7 @@ async function reconcileMirrorDirectory(params: {
   excludeDirs?: readonly string[];
 }): Promise<PreservedEntry> {
   const { sourceDir } = params;
-  const isExcluded = createExcludeMatcher(
-    params.excludeDirs,
-    params.excludeDirs === NESTED_GIT_EXCLUDE_DIRS,
-  );
+  const isExcluded = createExcludeMatcher(params.excludeDirs);
   const nestedExcludeDirs = isExcluded(".git") ? NESTED_GIT_EXCLUDE_DIRS : undefined;
   await runLimitedFs(fs.mkdir, params.targetDir, { recursive: true });
   const sourceEntries = new Set(sourceDir ? await runLimitedFs(() => fs.readdir(sourceDir)) : []);
@@ -370,6 +531,7 @@ async function reconcileMirrorDirectory(params: {
       .map((entry) =>
         reconcileMirrorPath({
           merge: params.merge,
+          isShadow: params.isShadow,
           sourcePath:
             sourceDir && sourceEntries.has(entry) ? path.join(sourceDir, entry) : undefined,
           targetPath: path.join(params.targetDir, entry),
@@ -428,6 +590,7 @@ export async function removeDownloadedWorkspacePath(
 }
 
 export async function replaceDirectoryContents(params: {
+  isShadow?: ShadowMatcher;
   merge?: MirrorMerge;
   sourceDir: string;
   targetDir: string;

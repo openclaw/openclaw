@@ -16,8 +16,10 @@ final class CoalescingFSEventsWatcher: @unchecked Sendable {
     private var stream: FSEventStreamRef?
     private var pending: DispatchWorkItem?
 
+    typealias EventFilter = @Sendable (_ path: String, _ mustScanSubdirectories: Bool) -> Bool
+
     private let paths: [String]
-    private let shouldNotify: (Int, UnsafeMutableRawPointer?) -> Bool
+    private let shouldNotify: EventFilter?
     private let onChange: () -> Void
     private let coalesceDelay: TimeInterval
 
@@ -25,7 +27,7 @@ final class CoalescingFSEventsWatcher: @unchecked Sendable {
         paths: [String],
         queue: DispatchQueue,
         coalesceDelay: TimeInterval = 0.12,
-        shouldNotify: @escaping (Int, UnsafeMutableRawPointer?) -> Bool = { _, _ in true },
+        shouldNotify: EventFilter? = nil,
         onChange: @escaping () -> Void)
     {
         self.paths = paths
@@ -41,9 +43,11 @@ final class CoalescingFSEventsWatcher: @unchecked Sendable {
         self.queue.setSpecific(key: self.queueKey, value: nil)
     }
 
-    func start() {
+    @discardableResult
+    func start() -> Bool {
         self.onQueue {
             self.startStream()
+            return self.stream != nil
         }
     }
 
@@ -59,7 +63,7 @@ final class CoalescingFSEventsWatcher: @unchecked Sendable {
         }
     }
 
-    private func onQueue(_ action: () -> Void) {
+    private func onQueue<T>(_ action: () -> T) -> T {
         // A callback can stop or release its watcher on this same queue.
         if DispatchQueue.getSpecific(key: self.queueKey) != nil {
             action()
@@ -86,6 +90,7 @@ final class CoalescingFSEventsWatcher: @unchecked Sendable {
         let paths = self.paths as CFArray
         let flags = FSEventStreamCreateFlags(
             kFSEventStreamCreateFlagFileEvents |
+                kFSEventStreamCreateFlagWatchRoot |
                 kFSEventStreamCreateFlagUseCFTypes |
                 kFSEventStreamCreateFlagNoDefer)
 
@@ -113,20 +118,35 @@ final class CoalescingFSEventsWatcher: @unchecked Sendable {
 }
 
 extension CoalescingFSEventsWatcher {
-    private static let callback: FSEventStreamCallback = { _, info, numEvents, eventPaths, _, _ in
+    private static let callback: FSEventStreamCallback = { _, info, numEvents, eventPaths, eventFlags, _ in
         guard let info else { return }
         let context = Unmanaged<StreamContext>.fromOpaque(info).takeUnretainedValue()
         context.watcher?.handleEvents(
             numEvents: numEvents,
-            eventPaths: eventPaths)
+            eventPaths: eventPaths,
+            eventFlags: eventFlags)
     }
 
     private func handleEvents(
         numEvents: Int,
-        eventPaths: UnsafeMutableRawPointer?)
+        eventPaths: UnsafeMutableRawPointer,
+        eventFlags: UnsafePointer<FSEventStreamEventFlags>)
     {
-        guard self.stream != nil, numEvents > 0,
-              self.shouldNotify(numEvents, eventPaths), self.pending == nil else { return }
+        guard self.stream != nil, numEvents > 0, self.pending == nil else { return }
+        if let shouldNotify {
+            let paths = unsafeBitCast(eventPaths, to: NSArray.self)
+            let invalidateRoot = UInt32(
+                kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped |
+                    kFSEventStreamEventFlagRootChanged)
+            let relevant = (0..<numEvents).contains { index in
+                let flags = eventFlags[index]
+                // Lost events and a moved watch root both require checking the watched path.
+                if flags & invalidateRoot != 0 { return true }
+                guard let path = paths[index] as? String else { return true }
+                return shouldNotify(path, flags & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0)
+            }
+            guard relevant else { return }
+        }
 
         let notification = DispatchWorkItem { [weak self] in
             guard let self else { return }

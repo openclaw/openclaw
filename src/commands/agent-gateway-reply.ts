@@ -2,12 +2,15 @@
 // answer exists, so the CLI keeps the agent connection open for the session's follow-up.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { readAcceptedRunWarning } from "../../packages/gateway-client/src/agent-run-warning.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   hasCompletionMessageSessionSpawn,
   type AcceptedSessionSpawn,
 } from "../agents/accepted-session-spawn.js";
 import type { EmbeddedAgentRunMeta } from "../agents/embedded-agent-runner/types.js";
+import { formatCliJsonFailure, recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { createCliProgress, type ProgressReporter } from "../cli/progress.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
@@ -136,12 +139,17 @@ export function createYieldFollower(params: {
     get following() {
       return following;
     },
-    onEvent(event: EventFrame) {
+    onEvent(event: EventFrame, acceptedRunId?: string) {
+      const warning = readAcceptedRunWarning(event, acceptedRunId);
+      if (warning !== undefined) {
+        runtime.error(sanitizeTerminalText(warning));
+        return;
+      }
       const payload = asOptionalRecord(event.payload);
       const relevant =
         (event.event === "agent" && payload?.stream === "lifecycle") ||
         (event.event === "chat" && payload?.state !== "delta");
-      if (json || !relevant) {
+      if (!relevant) {
         return;
       }
       if (observe) {
@@ -160,7 +168,6 @@ export function createYieldFollower(params: {
       const { response } = input;
       const spawns = response.result?.acceptedSessionSpawns;
       if (
-        json ||
         !input.sessionKey ||
         response.result?.meta?.yielded !== true ||
         !hasCompletionMessageSessionSpawn(spawns)
@@ -174,11 +181,15 @@ export function createYieldFollower(params: {
       following = response;
       // A live spinner redraws over lines printed beneath it; stop it before the reply.
       input.progress.done();
-      printed = true;
-      await printGatewayAgentReply(response, {}, runtime);
+      // --json prints one document after the wait, so the turn's reply waits for finish().
+      if (!json) {
+        printed = true;
+        await printGatewayAgentReply(response, {}, runtime);
+      }
       const waiting = createCliProgress({
         label: `Waiting on ${children.size === 1 ? "1 subagent" : `${children.size} subagents`}…`,
         indeterminate: true,
+        enabled: !json,
       });
       const done = Promise.withResolvers<YieldFollowUp>();
       let childEnded = false;
@@ -233,28 +244,34 @@ export function createYieldFollower(params: {
         waiting.done();
       }
     },
-    /** Prints the turn's reply, then the follow-up; a wait that ends early says where the result goes. */
+    /**
+     * Prints the turn's reply, then the follow-up; a wait that ends early or a failed follow-up
+     * says where the result goes. --json writes one document: the turn's response, or the
+     * standard failure envelope instead of an empty success.
+     */
     async finish(response: GatewayAgentResponse, sessionKey: string | undefined): Promise<void> {
-      if (!printed) {
-        await printGatewayAgentReply(response, { json }, runtime);
-      }
-      if (!outcome) {
-        return;
-      }
-      if (outcome.kind === "reply") {
-        if (outcome.text) {
+      if (!outcome || outcome.kind === "reply") {
+        if (!printed) {
+          await printGatewayAgentReply(response, { json }, runtime);
+        }
+        if (!json && outcome?.text) {
           runtime.log(outcome.text);
         }
         return;
       }
       const where = sessionKey ? `session ${sessionKey}` : "the session";
-      runtime.error?.(
+      const message =
         outcome.kind === "failed"
           ? `The follow-up reply failed: ${outcome.reason}`
           : outcome.kind === "timeout"
             ? `Stopped waiting after ${timeoutSeconds}s. The subagents' result will be added to ${where}.`
-            : `Stopped waiting for the subagents. Their result will still be added to ${where}.`,
-      );
+            : `Stopped waiting for the subagents. Their result will still be added to ${where}.`;
+      if (json) {
+        const failure = new Error(message);
+        recordCliGatewayRunFailure(failure, response.runId);
+        writeRuntimeJson(runtime, formatCliJsonFailure(failure));
+      }
+      runtime.error?.(message);
       process.exitCode = 1;
     },
   };

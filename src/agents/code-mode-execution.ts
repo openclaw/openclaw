@@ -60,6 +60,7 @@ import {
   type CodeModeRunOwner,
 } from "./code-mode-state.js";
 import { resolveCodeModeWaitRun } from "./code-mode-wait-errors.js";
+import { isErrorFromAgentRunStop } from "./run-termination.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import type { ToolResultBudget } from "./tool-result-limits.js";
 import { resolveCatalog } from "./tool-search-catalog.js";
@@ -303,6 +304,7 @@ function createInlineHost(
         return;
       }
       logCodeModeFailure(codeModeDiagnosticError(error), {
+        stoppedByOwner: failurePhase === "host" && isErrorFromAgentRunStop(error, params.signal),
         sessionId: params.ctx.sessionId,
         sessionKey: params.ctx.sessionKey,
         runId: params.ctx.runId,
@@ -723,6 +725,7 @@ export async function runWait(params: {
     const code = aborted ? ("aborted" as const) : codeModeFailureCode(error);
     const failurePhase = code === "invalid_input" ? "input" : "host";
     logCodeModeFailure(error, {
+      stoppedByOwner: isErrorFromAgentRunStop(error, signal),
       sessionId: state.ctx.sessionId,
       sessionKey: state.ctx.sessionKey,
       runId: state.ctx.runId,

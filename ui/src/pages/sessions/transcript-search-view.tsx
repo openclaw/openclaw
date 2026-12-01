@@ -10,13 +10,16 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import type { ApplicationNavigationOptions } from "../../app/context.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { RetryAction } from "../../components/solid/settings-ui.tsx";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatMs, formatRelativeTimestamp } from "../../lib/format.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { messageSearchDestination } from "../../lib/sessions/message-search-destination.ts";
 import {
   TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH,
   type TranscriptSearchState,
@@ -31,7 +34,13 @@ export type TranscriptSearchProps = TranscriptSearchState & {
   onTranscriptSearchChange: (query: string) => void;
   onTranscriptSearch: () => void;
   onClearTranscriptSearch: () => void;
-  onNavigateToChat: (sessionKey: string) => void;
+};
+
+type TranscriptSearchViewProps = TranscriptSearchProps & {
+  basePath: string;
+  agentId: string;
+  mainKey?: string | null;
+  onNavigateToMessage: (options: ApplicationNavigationOptions) => void;
 };
 
 export function TranscriptSearchForm(props: TranscriptSearchProps) {
@@ -119,7 +128,7 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
         }
         aria-controls="sessions-transcript-search-input"
         aria-expanded={expanded() ? "true" : "false"}
-        disabled={!props.transcriptSearchAvailable || loading()}
+        disabled={!props.transcriptSearchAvailable || (expanded() && loading())}
         onClick={(event: MouseEvent) => {
           if (!expanded()) {
             event.preventDefault();
@@ -132,7 +141,7 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
   );
 }
 
-export function TranscriptSearchResults(props: TranscriptSearchProps) {
+export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
   return (
     <section
       class="sessions-transcript-search"
@@ -172,7 +181,7 @@ export function TranscriptSearchResults(props: TranscriptSearchProps) {
   );
 }
 
-function TranscriptSearchContent(props: TranscriptSearchProps) {
+function TranscriptSearchContent(props: TranscriptSearchViewProps) {
   const resultState = createDeferred(() => props.transcriptSearch);
   const refreshing = () => isPending(resultState);
   const results = createMemo(() => resultState()?.results ?? []);
@@ -224,6 +233,13 @@ function TranscriptSearchContent(props: TranscriptSearchProps) {
           <div class="sessions-transcript-search__list">
             <For each={results()}>
               {(hit) => {
+                const target = createMemo(() =>
+                  messageSearchDestination(hit, {
+                    basePath: props.basePath,
+                    fallbackAgentId: props.agentId,
+                    mainKey: props.mainKey,
+                  }),
+                );
                 const label = createMemo(() => {
                   const row = rows().find((candidate) => candidate.key === hit.sessionKey);
                   return (
@@ -239,10 +255,14 @@ function TranscriptSearchContent(props: TranscriptSearchProps) {
                   hit.timestamp > 0 ? formatMs(hit.timestamp) : timestamp(),
                 );
                 return (
-                  <button
+                  <a
                     class="sessions-transcript-search__result"
-                    type="button"
-                    onClick={() => props.onNavigateToChat(hit.sessionKey)}
+                    href={target().href}
+                    onClick={(event: MouseEvent) =>
+                      handleNavigationClick(event, () =>
+                        props.onNavigateToMessage(target().options),
+                      )
+                    }
                   >
                     <span class="sessions-transcript-search__result-header">
                       <strong>{label()}</strong>
@@ -252,7 +272,7 @@ function TranscriptSearchContent(props: TranscriptSearchProps) {
                     </span>
                     <span class="sessions-transcript-search__snippet">{hit.snippet}</span>
                     <span class="sessions-transcript-search__key">{hit.sessionKey}</span>
-                  </button>
+                  </a>
                 );
               }}
             </For>

@@ -25,7 +25,10 @@ import {
   messageHasToolResultShape,
   projectToolResultDetails,
 } from "./chat-display-projection.canvas.js";
-import { projectAssistantCommentaryFallbacks } from "./chat-display-projection.commentary.js";
+import {
+  projectAssistantCommentaryFallbacks,
+  sanitizeAssistantPhasedContentBlocks,
+} from "./chat-display-projection.commentary.js";
 import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   hasTranscriptMediaFacts,
@@ -255,27 +258,6 @@ export function sanitizeChatHistoryContentBlock(
   const attachmentChanged = projectChatHistoryAttachmentBlock(entry);
   changed ||= mediaChanged || attachmentChanged;
   return { block: changed ? entry : block, changed, truncated };
-}
-
-function sanitizeAssistantPhasedContentBlocks(content: unknown[]): unknown[] {
-  const hasExplicitPhasedText = content.some((block) => {
-    const entry = readObjectRecord(block);
-    return (
-      entry && isAssistantTextContentType(entry.type) && parseAssistantTextSignature(entry)?.phase
-    );
-  });
-  if (!hasExplicitPhasedText) {
-    return content;
-  }
-  const filtered = content.filter((block) => {
-    const entry = readObjectRecord(block);
-    return (
-      !entry ||
-      !isAssistantTextContentType(entry.type) ||
-      parseAssistantTextSignature(entry)?.phase === "final_answer"
-    );
-  });
-  return filtered.length === content.length ? content : filtered;
 }
 
 function projectAssistantMixedToolContent(content: unknown[], maxChars: number): unknown[] | null {
@@ -702,27 +684,37 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
     : isSilentAssistantTranscriptMessage(message);
 }
 
+type ChatHistorySanitizeOptions = {
+  includeCommentaryFallbacks?: boolean;
+  includeCommentaryLineRanges?: boolean;
+  toolResultMaxChars?: number;
+};
+
 export function sanitizeChatHistoryMessages(
   messages: Array<Record<string, unknown>>,
   maxChars?: number,
-  opts?: { includeCommentaryFallbacks?: boolean; toolResultMaxChars?: number },
+  opts?: ChatHistorySanitizeOptions,
 ): Array<Record<string, unknown>>;
 export function sanitizeChatHistoryMessages(
   messages: unknown[],
   maxChars?: number,
-  opts?: { includeCommentaryFallbacks?: boolean; toolResultMaxChars?: number },
+  opts?: ChatHistorySanitizeOptions,
 ): unknown[];
 export function sanitizeChatHistoryMessages(
   messages: unknown[],
   maxChars: number = DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
-  opts?: { includeCommentaryFallbacks?: boolean; toolResultMaxChars?: number },
+  opts?: ChatHistorySanitizeOptions,
 ): unknown[] {
   let changed = false;
   const next: unknown[] = [];
   for (const original of messages) {
     let message = original;
     if (opts?.includeCommentaryFallbacks === true) {
-      const projection = projectAssistantCommentaryFallbacks(message, maxChars);
+      const projection = projectAssistantCommentaryFallbacks(
+        message,
+        maxChars,
+        opts.includeCommentaryLineRanges,
+      );
       message = projection.message;
       changed ||= message !== original;
       for (const commentary of projection.fallbacks) {

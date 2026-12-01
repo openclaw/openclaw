@@ -2,6 +2,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import {
+  prepareModelPromptProjection,
+  readModelPromptProjection,
+} from "../../sessions/user-turn-transcript.message.js";
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { SessionPendingInputReceipt as PendingInputCustodyReceipt } from "./session-pending-input-receipt.types.js";
@@ -14,6 +18,30 @@ export function parseSessionPendingInputMessage(messageJson: string): PersistedU
   }
   // SAFETY: only typed admission writes this JSON; parsing preserves its canonical message shape.
   return value as PersistedUserTurnMessage;
+}
+
+/** Keep accepted input immutable; only the stored turn supplies its captured prompt. */
+export function pendingInputWithStoredProjection(
+  admitted: PersistedUserTurnMessage,
+  stored: unknown,
+): PersistedUserTurnMessage {
+  const projection = readModelPromptProjection(stored);
+  return projection === undefined
+    ? admitted
+    : (prepareModelPromptProjection(admitted, projection) ?? admitted);
+}
+
+export function resolvePendingInputRelocation(
+  admitted: PersistedUserTurnMessage,
+  source: unknown,
+  copy: unknown,
+): PersistedUserTurnMessage {
+  const expected = pendingInputWithStoredProjection(admitted, source);
+  const storedJson = JSON.stringify(source);
+  if (storedJson !== JSON.stringify(expected) || storedJson !== JSON.stringify(copy)) {
+    throw new Error("Pending input relocation does not match its admitted transcript entry");
+  }
+  return expected;
 }
 
 /** Kinds of result a producer stores for a chat; see `src/sessions/owed.ts`. */
