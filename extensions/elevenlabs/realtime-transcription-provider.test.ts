@@ -74,7 +74,7 @@ async function createSession(
     await promisify(wss.close.bind(wss))();
     await promisify(server.close.bind(server))();
   };
-  return { session, requests, apiKeys, chunks };
+  return { session, requests, apiKeys, chunks, wss };
 }
 
 describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
@@ -84,6 +84,23 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     vi.unstubAllEnvs();
     resolveApiKeyMock.mockReset();
     savedKey.mockReset();
+  });
+
+  it("closes the socket after delivering the final commit on shutdown", async () => {
+    const onTranscript = vi.fn();
+    const onClose = vi.fn();
+    const { session, chunks, wss } = await createSession([], { onTranscript, onClose });
+    await session.connect();
+    session.close();
+    await vi.waitFor(() =>
+      expect(chunks).toContainEqual(expect.objectContaining({ commit: true })),
+    );
+    for (const socket of wss.clients) {
+      socket.send(JSON.stringify(committed));
+    }
+    await vi.waitFor(() => expect(wss.clients.size).toBe(0));
+    expect(onTranscript).toHaveBeenCalledWith(committed.text);
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("normalizes nested config and connects with the configured URL params", async () => {

@@ -264,7 +264,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
 
     func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage? {
         let target = self.sessionTarget(for: sessionKey)
-        let request = try Self.fullMessageRequest(
+        let request = OpenClawChatGatewayRequests.fullMessage(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
             messageID: messageID)
@@ -274,23 +274,6 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         return try JSONDecoder().decode(
             OpenClawChatMessage.self,
             from: JSONEncoder().encode(encodedMessage))
-    }
-
-    static func fullMessageRequest(
-        sessionKey: String,
-        agentID: String?,
-        messageID: String) throws -> OpenClawChatGatewayRequest
-    {
-        let params = ChatMessageGetParams(
-            sessionkey: sessionKey,
-            agentid: agentID,
-            messageid: messageID,
-            maxchars: 500_000)
-        let encoded = try JSONEncoder().encode(params)
-        return try OpenClawChatGatewayRequest(
-            method: "chat.message.get",
-            params: JSONDecoder().decode([String: AnyCodable].self, from: encoded),
-            timeoutMs: 15000)
     }
 
     func resolveInlineWidgetResource(

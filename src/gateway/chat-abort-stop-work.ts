@@ -193,6 +193,7 @@ async function stopRun(
     runId,
     active,
     stopReason,
+    diagnosticReason: "authority-revoked",
     hookContext: {},
     stoppedSession: { agentId, sessionKey },
   });

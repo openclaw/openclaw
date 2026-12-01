@@ -439,10 +439,15 @@ const server = createServer((req, res) => {
   ) {
     holdSelf = !url.pathname.endsWith("release");
     const pending = pendingSelf.length;
-    if (!holdSelf) pendingSelf.splice(0).forEach((send) => send());
+    if (!holdSelf) {
+      pendingSelf.splice(0).forEach((send) => send());
+    }
     if (url.pathname.endsWith("reconnect")) {
-      for (const socket of wss.clients)
-        if (socket.proofRole === "operator") socket.close(1012, "Synthetic reconnect");
+      for (const socket of wss.clients) {
+        if (socket.proofRole === "operator") {
+          socket.close(1012, "Synthetic reconnect");
+        }
+      }
     }
     const operatorConnections = requests.filter(
       (request) => request.method === "connect" && request.role === "operator",
@@ -620,10 +625,15 @@ wss.on("connection", (ws) => {
           break;
         }
         const send = () => {
-          if (ws.readyState === WebSocket.OPEN) reply({ profile: settingsProfile });
+          if (ws.readyState === WebSocket.OPEN) {
+            reply({ profile: settingsProfile });
+          }
         };
-        if (holdSelf) pendingSelf.push(send);
-        else send();
+        if (holdSelf) {
+          pendingSelf.push(send);
+        } else {
+          send();
+        }
         break;
       }
       case "agents.workspace.list": {

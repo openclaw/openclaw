@@ -13,12 +13,15 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
+import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import {
   AgentDeletionPendingError,
   retainAgentDeletionTerminalWrite,
 } from "../sessions/session-agent-work-admission.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
@@ -56,7 +59,16 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   if (!phase) {
     return async () => {};
   }
-  const gatewayShutdown = getGatewayRestartDrainSignal().aborted ? true : undefined;
+  const runId = params.event.runId;
+  const resumeOnShutdown =
+    getGatewayRestartDrainSignal().aborted &&
+    !(
+      runId &&
+      isCronOwnedRestartRun(getAgentRunContext(runId)) &&
+      !readReplyOperationAcceptedUserReply(findSessionControllerOperationByRunId(runId))
+    )
+      ? true
+      : undefined;
   const prepared = loadGatewaySessionEntryReadOnlyInWorker({
     cfg: getRuntimeConfig(),
     key: params.sessionKey,
@@ -72,7 +84,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         params,
         phase,
         sessionEntry,
-        gatewayShutdown,
+        resumeOnShutdown,
       );
     } catch (error) {
       // Drain settlement transfers the outcome to deletion, not to a successful write.
@@ -92,7 +104,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 { ...params, assertCommitAllowed },
                 phase,
                 sessionEntry,
-                gatewayShutdown,
+                resumeOnShutdown,
               ),
           },
         )
@@ -107,7 +119,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   params: GatewaySessionLifecycleEventParams,
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
-  gatewayShutdown?: true,
+  resumeOnShutdown?: true,
 ): Promise<void> {
   if (!sessionEntry.entry) {
     return;
@@ -186,7 +198,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         canonicalKey: sessionEntry.canonicalKey,
         lifecycleRevision,
         exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
-        gatewayShutdown,
+        gatewayShutdown: resumeOnShutdown,
         visibleActivityAt,
         expectedWriter: params.expectedWriter,
         providerReview: providerReview

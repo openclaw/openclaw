@@ -158,18 +158,25 @@ export function createRequestBoundaryCompaction(params: {
       context,
       previousRequest: requestAnchor,
     });
-    // Saved usage and preflight's margin can still request early maintenance.
-    const preflight = requestAnchor
-      ? undefined
-      : shouldPreemptivelyCompactBeforePrompt({
-          ...budget,
-          messages: context.messages,
-          systemPrompt: context.systemPrompt,
-          prompt: "",
-          toolSchemaTokens: fixedTokenPressure
-            ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
-            : estimateToolSchemaTokenPressure(context.tools),
-        });
+    // Text checkpoint replay can price the current projection directly. Saved
+    // usage already included a system prompt; native replay has an opaque prefix.
+    const priceTextReplay =
+      !requestAnchor &&
+      !native &&
+      params.session.messages[0]?.role === "compactionSummary" &&
+      outgoing.pressureSource === "transcript_estimate";
+    const preflight =
+      requestAnchor || priceTextReplay
+        ? undefined
+        : shouldPreemptivelyCompactBeforePrompt({
+            ...budget,
+            messages: context.messages,
+            systemPrompt: context.systemPrompt,
+            prompt: "",
+            toolSchemaTokens: fixedTokenPressure
+              ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
+              : estimateToolSchemaTokenPressure(context.tools),
+          });
     const maintenance = preflight ? (preflight.compactionReplay ?? preflight) : outgoing;
     // The boundary sends the complete window plus its summary request. It starts at
     // the client threshold ratio, capped by the reserve-based prompt budget, so every
@@ -187,7 +194,9 @@ export function createRequestBoundaryCompaction(params: {
     );
     const conservativeInputTokens = Math.max(
       outgoing.estimatedPromptTokens,
-      maintenance.estimatedPromptTokens,
+      priceTextReplay
+        ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
+        : maintenance.estimatedPromptTokens,
     );
     if (conservativeInputTokens < softTriggerTokens) {
       return undefined;

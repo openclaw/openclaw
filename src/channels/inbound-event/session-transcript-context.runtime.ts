@@ -52,6 +52,8 @@ function mergeableChatWindowEntries(ctx: FinalizedMsgContext) {
   );
 }
 
+const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
+
 /**
  * A platform-selected recent window keeps its own rows, except rows the model
  * already answered as user turns of this session: the conversation (and a
@@ -67,19 +69,22 @@ async function omitAnsweredRecentHistory(params: {
   storePath: string;
 }): Promise<void> {
   const history = params.ctx.InboundHistory ?? [];
-  let candidates = 0;
-  for (const entry of history) {
-    candidates += entry.messageId ? 1 : 0;
-  }
-  if (candidates === 0) {
+  const candidates = history.filter((entry) => entry.messageId);
+  if (candidates.length === 0) {
     return;
   }
-  // Roughly one user row and one reply per answered turn; a shorter read only keeps rows.
+  const timestamps = candidates.map((entry) => entry.timestamp);
+  // Internal runtime activity is not a channel candidate; follow the selected identities.
+  // A session row is never older than its platform message, give or take clock skew,
+  // so the oldest candidate bounds the lookup.
   const turns = await readRecentUserAssistantTurnsForSession({
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
-    limit: candidates * 2,
+    candidateMessageIds: candidates.map((entry) => entry.messageId!),
+    ...(timestamps.every((timestamp) => timestamp !== undefined)
+      ? { minTimestampMs: Math.min(...timestamps) - RECENT_HISTORY_CLOCK_SKEW_MS }
+      : {}),
     includeMessageToolSourceReplies: true,
   });
   // Accepted steering belongs to the completed run even with intervening user rows.
