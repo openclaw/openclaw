@@ -56,6 +56,7 @@ export const defaultControlUiFeatureMethods = [
   "sessions.groups.delete",
   "sessions.groups.defaults",
   "sessions.groups.list",
+  "sessions.groups.create",
   "sessions.groups.put",
   "sessions.groups.rename",
   "sessions.groups.update",

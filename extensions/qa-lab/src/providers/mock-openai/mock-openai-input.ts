@@ -6,6 +6,7 @@ import {
   type ResponsesInputItem,
   type QaMockProviderDispatchRequest,
   type MockOpenAiRequestKind,
+  QA_IMAGE_GENERATION_PROMPT_RE,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
   QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE,
   QA_SUBAGENT_TERMINAL_MATRIX_WORKER_RE,
@@ -35,6 +36,29 @@ function isStreamingToolProgressContinuationText(text: string) {
     QA_STREAMING_TOOL_PROGRESS_CONTINUATION_RE.test(trimmed) ||
     trimmed.includes(QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE)
   );
+}
+
+function appendProjectedUserTexts(texts: string[], history: string) {
+  for (const match of history.matchAll(
+    /(?:^|\n\n)\[user\]\n([\s\S]*?)(?=\n\n\[[a-zA-Z]+\]\n|$)/g,
+  )) {
+    if (match[1]) {
+      texts.push(match[1]);
+    }
+  }
+}
+
+export function isImageGenerationRequest(currentPrompt: string, userTexts: string[]) {
+  if (QA_IMAGE_GENERATION_PROMPT_RE.test(currentPrompt)) {
+    return true;
+  }
+  if (!isContinuationUserText(currentPrompt)) {
+    return false;
+  }
+  const prompts = userTexts.slice(0, -1).map((text) => splitMockConversationContext(text).current);
+  appendProjectedUserTexts(prompts, splitMockConversationContext(userTexts.at(-1) ?? "").history);
+  const task = prompts.findLast((text) => !isContinuationUserText(text));
+  return QA_IMAGE_GENERATION_PROMPT_RE.test(task ?? "");
 }
 
 function isSystemPromptUpdateText(text: string) {
@@ -297,13 +321,7 @@ export function extractMockSubagentContext(input: ResponsesInputItem[]) {
     return undefined;
   }
   const inheritedUserTexts = extractUserTurnTexts(input.slice(0, turn.index));
-  for (const match of history.matchAll(
-    /(?:^|\n\n)\[user\]\n([\s\S]*?)(?=\n\n\[[a-zA-Z]+\]\n|$)/g,
-  )) {
-    if (match[1]) {
-      inheritedUserTexts.push(match[1]);
-    }
-  }
+  appendProjectedUserTexts(inheritedUserTexts, history);
   return { task, inheritedUserTexts };
 }
 

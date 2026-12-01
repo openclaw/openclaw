@@ -54,6 +54,7 @@ import {
 import {
   renderToolSearchControlText,
   serializeToolSearchControlResult,
+  toolSearchDispatchDelivery,
 } from "./tool-search-control-result.js";
 import { getToolSearchLexicalIndex } from "./tool-search-index.js";
 import type {
@@ -349,15 +350,15 @@ export class ToolSearchRuntime {
     await this.callEntry(id, input, options);
 
   callExactId = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) =>
-    await this.callEntry(id, input, options, false, "exact-id");
+    await this.callEntry(id, input, options, "direct", "exact-id");
 
   callValue = async (id: string, input?: unknown, options?: ToolSearchCallOptions) => {
-    return projectToolResultValue((await this.callEntry(id, input, options, true)).result);
+    return projectToolResultValue((await this.callEntry(id, input, options, "value")).result);
   };
 
   callExactValue = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) => {
     return projectToolResultValue(
-      (await this.callEntry(id, input, options, true, "exact-id")).result,
+      (await this.callEntry(id, input, options, "value", "exact-id")).result,
     );
   };
 
@@ -393,7 +394,7 @@ export class ToolSearchRuntime {
     id: string,
     input?: unknown,
     options?: ToolSearchCallOptions,
-    fullValue = false,
+    delivery: "dispatch" | "direct" | "value" = "dispatch",
     match: "id-or-name" | "exact-id" = "id-or-name",
   ) => {
     const entry = findEntry(
@@ -417,8 +418,12 @@ export class ToolSearchRuntime {
       entry,
       signal: options?.signal,
       execute: (currentEntry, signal) =>
-        runWithToolResultDelivery(fullValue, () =>
-          this.executeEntry(resolveCatalog(this.ctx), currentEntry, input, { ...options, signal }),
+        this.executeEntry(
+          resolveCatalog(this.ctx),
+          currentEntry,
+          input,
+          { ...options, signal },
+          delivery,
         ),
     });
   };
@@ -426,8 +431,9 @@ export class ToolSearchRuntime {
   private readonly executeEntry = async (
     catalog: ToolSearchCatalogSession,
     entry: ToolSearchCatalogEntry,
-    input?: unknown,
-    options?: ToolSearchExactCallOptions,
+    input: unknown,
+    options: ToolSearchExactCallOptions,
+    delivery: "direct" | "dispatch" | "value",
   ) => {
     this.pluginRuntimeRefresh.assertCurrent();
     catalog.callCount += 1;
@@ -553,7 +559,14 @@ export class ToolSearchRuntime {
         this.networkInvocations.set(parentToolCallId, networkInvocation);
       }
       try {
-        const result = await executeTool(invocation);
+        const result = await runWithToolResultDelivery(
+          delivery === "dispatch"
+            ? toolSearchDispatchDelivery(entry, this.resultBudget, () =>
+                this.hasNetworkContent(parentToolCallId),
+              )
+            : delivery,
+          () => executeTool(invocation),
+        );
         if (networkInvocation && !preExecutionRefused) {
           networkInvocation.observed = true;
         }

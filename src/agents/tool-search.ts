@@ -25,7 +25,10 @@ import {
   selectDirectMcpToolNames,
 } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
-import { renderToolSearchControlText } from "./tool-search-control-result.js";
+import {
+  renderToolSearchControlText,
+  toolSearchCallPayload,
+} from "./tool-search-control-result.js";
 import { applyToolSchemaDirectoryCatalog } from "./tool-search-directory.js";
 import {
   MAX_TOOL_SEARCH_BATCH_QUERIES,
@@ -418,7 +421,6 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
             signal,
             onUpdate,
           });
-          const { id, name, source } = callResult.tool;
           const { details: _details, ...modelResult } = callResult.result;
           const images = callResult.result.content.filter((block) => block.type === "image");
           if (images.length > 0) {
@@ -427,7 +429,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
           // Invocation results need identity, not another copy of the discovery metadata.
           // Keep the full target result in details; forward its already-projected images as content.
           const controlResult = formatToolSearchControlResult(
-            { tool: { id, name, source }, result: modelResult },
+            toolSearchCallPayload(callResult.tool, modelResult),
             runtime,
             { parentToolCallId: toolCallId, images },
           );

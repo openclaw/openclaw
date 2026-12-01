@@ -203,7 +203,7 @@ export function HomeSession(input: Partial<Props>) {
                 prop:inputRegion="dock"
                 prop:active={true}
                 prop:compact={true}
-                prop:narrow={true}
+                prop:viewport={{ narrow: true }}
                 prop:workContext={includeContext() ? context() : undefined}
               />
             )}

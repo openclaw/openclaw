@@ -359,7 +359,6 @@ it("new records with shared annotation evidence serialize without YAML aliases a
       )
     ).record!.metadata!.continuity!.length,
   ).toBe(2);
-  const saved = (await f.service.record_detail({ id: page.id }, f.owner)).record;
   const candidate = await f.page("Alex candidate", "person");
   const identity = {
     status: "partial",
@@ -370,18 +369,8 @@ it("new records with shared annotation evidence serialize without YAML aliases a
       evidence: f.evidence,
     })),
   };
-  await f.service.save_page(
-    {
-      requestId: randomUUID(),
-      id: page.id,
-      expectedRevision: saved!.revision,
-      expectedHash: saved!.hash,
-      title: saved!.title,
-      body: saved!.body,
-      identity,
-    },
-    f.owner,
-  );
+  // Identity candidates are annotations on a saved page, not save_page input.
+  await f.annotate(page.id, { identity });
   expect(
     (
       await f.service.record_detail(

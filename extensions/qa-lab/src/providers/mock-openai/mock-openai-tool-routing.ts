@@ -8,6 +8,8 @@ import {
 } from "./mock-openai-contracts.js";
 import {
   findNamedToolDefinition,
+  extractExactMarkerDirective,
+  extractExactReplyDirective,
   hasToolErrorOutput,
   hasDeclaredTool,
   hasToolDefinition,
@@ -15,6 +17,7 @@ import {
 import { buildAssistantEvents, extractPlannedTool } from "./mock-openai-events.js";
 import {
   extractAllRequestTexts,
+  hasToolOutput,
   extractToolOutput,
   extractToolOutputValue,
   extractLatestToolOutput,
@@ -306,6 +309,30 @@ export function unwrapScenarioCatalogOutput(
     : output;
 }
 
+export function buildFailedReadScenarioEvents(
+  input: ResponsesInputItem[],
+  task: string,
+  tools: Record<string, unknown>,
+) {
+  if (!/failed tool terminal recovery qa check/i.test(task)) {
+    return undefined;
+  }
+  if (!hasToolOutput(input)) {
+    return buildScenarioToolCallEvents(tools, "read", {
+      path: "qa-failed-terminal-missing-file.txt",
+    });
+  }
+  const receipt = extractToolOutput(input);
+  if (!hasToolErrorOutput(parseToolOutputJson(receipt), receipt)) {
+    return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
+  }
+  const marker =
+    extractExactMarkerDirective(task) ??
+    extractExactReplyDirective(task) ??
+    "QA-FAILED-TOOL-FINALIZED-OK";
+  return buildAssistantEvents(`The requested file could not be read: ENOENT. ${marker}`);
+}
+
 export function readScenarioToolCompletion(
   toolDeclarationBody: Record<string, unknown>,
   input: ResponsesInputItem[],
@@ -348,7 +375,6 @@ export function readScenarioToolCompletion(
     !hasToolErrorOutput(toolJson, "") &&
     typeof toolJson?.changed === "boolean";
   return {
-    rawToolOutput,
     hasCodeModeControlOutput,
     codeModeControlJson,
     toolOutput,

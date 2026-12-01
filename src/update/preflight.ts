@@ -15,7 +15,6 @@ import { resolveServiceAccountName } from "../daemon/systemd-service-account-com
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
-import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
@@ -43,6 +42,7 @@ async function existingAncestor(file: string): Promise<string> {
 export async function preflight(params: {
   kind: UpdateTarget["kind"];
   target: UpdateTarget;
+  runningRoot: string;
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
@@ -58,11 +58,7 @@ export async function preflight(params: {
   try {
     const ancestor = await existingAncestor(params.prefix);
     reason = "unsupported-install";
-    const installPath =
-      params.target.kind === "git"
-        ? params.target.checkout
-        : ((await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })) ?? params.prefix);
-    const realInstallPath = await fs.realpath(await existingAncestor(installPath));
+    const realInstallPath = await fs.realpath(await existingAncestor(params.runningRoot));
     if (env.IN_NIX_SHELL || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
       return refuse("nix-install", "This installation belongs to Nix. Update it with Nix instead.");
     }
@@ -92,12 +88,28 @@ export async function preflight(params: {
     if (params.target.kind === "git") {
       // The release builds from the commit; local edits would silently stop running.
       reason = "dirty";
-      const status = await runCommandWithTimeout(gitCleanCheckArgs(params.target.checkout), {
+      const status = await runCommandWithTimeout(gitCleanCheckArgs(params.runningRoot), {
         env,
         timeoutMs: 30_000,
         killProcessTree: true,
       });
-      if (status.code !== 0 || status.stdout.trim()) {
+      let changes = status.stdout.trim().split("\n").filter(Boolean);
+      if (changes.includes("?? .openclaw-launcher")) {
+        const marker = await fs
+          .readFile(path.join(params.runningRoot, ".openclaw-launcher"), "utf8")
+          .catch((error: unknown) => {
+            if (!hasErrnoCode(error, "ENOENT")) {
+              throw error;
+            }
+            return undefined;
+          });
+        // A rolled-back linked source keeps the forwarding marker written by this owner.
+        // Never exempt a tracked edit or a marker naming another installation.
+        if (marker === `${path.join(params.prefix, "openclaw-launcher.mjs")}\n`) {
+          changes = changes.filter((line) => line !== "?? .openclaw-launcher");
+        }
+      }
+      if (status.code !== 0 || changes.length > 0) {
         return refuse(
           reason,
           "This checkout has local changes. Commit your changes and retry, or run `openclaw triage` for help.",

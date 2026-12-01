@@ -417,7 +417,8 @@ or saved board metadata. Each board has a primary
 `/workboard/<boardId>` page that can be bookmarked, shared, or pinned in the
 sidebar. The previously shipped `/workboard?board=<boardId>` form remains a
 compatibility alias and redirects to that page while preserving other query
-parameters. Choosing **All boards** returns to `/workboard`.
+parameters. If a link points to an unavailable board, its address stays in place.
+Choose **View all boards** to open `/workboard`.
 
 A board can store an `automationJobId` reference to the automation job that
 owns its AI-categorization prompt, model, schedule, and run history. The board
@@ -745,8 +746,9 @@ Capture keeps the destination board selected when you start the action. It
 reloads an inactive board's cards before reusing one, restores an archived
 exact match, and never infers session ownership from a provisional link.
 
-Captured sessions show **Open Workboard card** and a linked-card chip. Both use
-the same card state, including after a browser reload. Opening a card outside
+Sessions with a linked card show its title and status in the session header.
+Select the chip to open that card’s details on its board, or open its link in
+a new tab. A board link without a card still opens the board. Opening a card outside
 the current agent filter switches the board to **All agents** without changing
 the selected chat agent.
 

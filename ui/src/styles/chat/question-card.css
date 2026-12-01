@@ -169,6 +169,21 @@ openclaw-chat-question-panel {
   gap: 10px;
 }
 
+.chat-question-message {
+  min-width: 0;
+  overflow-x: auto;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.chat-question-message > :first-child {
+  margin-block-start: 0;
+}
+
+.chat-question-message > :last-child {
+  margin-block-end: 0;
+}
+
 .chat-question-panel__external {
   display: flex;
   flex-wrap: wrap;

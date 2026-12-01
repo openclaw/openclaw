@@ -62,6 +62,7 @@ export type MatrixQaScenarioContext = {
     opts?: { timeoutMs?: number; waitAccountId?: string },
   ) => Promise<void>;
   restartGatewayWithQueuedMessage: (queueMessage: () => Promise<void>) => Promise<void>;
+  isolateE2eeRoom: (roomId: string, driverUserId: string) => Promise<void>;
   roomId: string;
   interruptTransport: () => Promise<void>;
   sutAccessToken: string;

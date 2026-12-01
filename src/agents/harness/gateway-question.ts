@@ -611,6 +611,7 @@ async function runScopedAgentHarnessQuestion(
         {},
         {
           id: questionId,
+          ...(params.promptOptions?.message ? { message: params.promptOptions.message } : {}),
           questions,
           sessionKey: params.sessionKey,
           ...(params.agentId ? { agentId: params.agentId } : {}),

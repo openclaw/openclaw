@@ -86,7 +86,7 @@ function writeRecord(
   };
 }
 
-function repair(config = corruptedConfig(), overrides: Partial<RepairParams> = {}) {
+function repair(config: OpenClawConfig, overrides: Partial<RepairParams>) {
   return repairGeneratedModelMetadataCorruption({
     config,
     authoredRoot: structuredClone(config),

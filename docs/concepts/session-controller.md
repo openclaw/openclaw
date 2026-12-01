@@ -232,21 +232,32 @@ preparation; arrivals during cancellation callbacks or after selection belong to
 a later Stop. The entry point renders the result; the operation owns this policy
 table:
 
-| Source                                                         | Active run                         | Waiting inputs of the session    | Controlled subagents                         | Abort cutoff                            | `command:stop` hook |
-| -------------------------------------------------------------- | ---------------------------------- | -------------------------------- | -------------------------------------------- | --------------------------------------- | ------------------- |
-| `channel-user` (fast path, `/stop`, bare stop word)            | Abort                              | Cancel all                       | Stop                                         | Record when the message has an identity | Fire once           |
-| `client-session` (`chat.abort`/`sessions.abort`/`/acp cancel`) | Abort                              | Cancel all                       | Stop; preserve `cascadeDescendants` behavior | Skip                                    | Fire once           |
-| `client-run` (client abort with one run ID)                    | Abort only when that run is active | Cancel only that input if queued | Stop that turn's subagents                   | Skip                                    | Fire once           |
-| `talk` (key-only Talk voice cancel)                            | Abort                              | Keep                             | Stop that turn's subagents                   | Skip                                    | Fire once           |
-| `mutation`                                                     | Per mutation                       | Per mutation                     | Per mutation                                 | Skip                                    | No                  |
-| `interrupt`                                                    | Abort                              | Keep                             | Keep                                         | Skip                                    | No                  |
-| `restart`                                                      | Abort after root marker            | Retain accepted user inputs      | Stop quietly                                 | Skip                                    | No                  |
-| `operator-revocation`                                          | Abort                              | Cancel selected pending inputs   | Keep                                         | Skip                                    | No                  |
-| `watchdog`, `supersede`                                        | Abort                              | Keep                             | Keep                                         | Skip                                    | No                  |
+| Source                                                         | Active run                         | Waiting inputs of the session    | Controlled subagents                                        | Abort cutoff                            | `command:stop` hook |
+| -------------------------------------------------------------- | ---------------------------------- | -------------------------------- | ----------------------------------------------------------- | --------------------------------------- | ------------------- |
+| `channel-user` (fast path, `/stop`, bare stop word)            | Abort                              | Cancel all                       | Stop                                                        | Record when the message has an identity | Fire once           |
+| `client-session` (`chat.abort`/`sessions.abort`/`/acp cancel`) | Abort                              | Cancel all                       | Stop the stopped runs' children; `sessions.abort` stops all | Skip                                    | Fire once           |
+| `client-run` (client abort with one run ID)                    | Abort only when that run is active | Cancel only that input if queued | Stop that turn's subagents                                  | Skip                                    | Fire once           |
+| `talk` (key-only Talk voice cancel)                            | Abort                              | Keep                             | Stop that turn's subagents                                  | Skip                                    | Fire once           |
+| `mutation`                                                     | Per mutation                       | Per mutation                     | Per mutation                                                | Skip                                    | No                  |
+| `interrupt`                                                    | Abort                              | Keep                             | Keep                                                        | Skip                                    | No                  |
+| `restart`                                                      | Abort after root marker            | Retain accepted user inputs      | Stop quietly                                                | Skip                                    | No                  |
+| `operator-revocation`                                          | Abort                              | Cancel selected pending inputs   | Keep                                                        | Skip                                    | No                  |
+| `watchdog`, `supersede`                                        | Abort                              | Keep                             | Keep                                                        | Skip                                    | No                  |
 
 A Stop that targets a subagent session with no running turn, but with a paused
 (`sessions_yield`) or queued registry row, kills that exact row. The kill retires
 the row's owed inputs; a later follow-up registers its own obligation.
+
+A stopped reply keeps the text it had streamed, whatever stopped it: `chat.abort`,
+`/stop`, `sessions.abort`, an access change, a parent Stop that cascades to its
+subagents, or a session reset. The run's own Gateway producer saves that partial
+once, after it finishes, and only when the abort was a direct stop; a restart or a
+timeout keeps its own outcome. A transcript the runtime already saved for the run
+wins, so the reply appears once. A reset waits for that save and keeps the partial
+in the conversation it belonged to, before the reset boundary. The save lives in
+memory until the producer finishes (normally within about 1-2 seconds of the
+Stop): if the Gateway is killed forcibly in that window, the partial is lost; a
+graceful restart keeps it.
 
 The SDK `abortAgentHarnessRun` and `abortAndDrainAgentHarnessRun` stop a turn
 as `interrupt`. A detached attempt has no turn and keeps its native abort.
