@@ -52,7 +52,6 @@ async function selectIrohArtifact(
   if (candidates.length === 0) {
     return undefined; // Native builds are opt-in.
   }
-
   const crateTree = ["rev-parse", "--verify", "--quiet", "HEAD:" + IROH_CRATE];
   const targetTree = await gitRead(releaseRoot, crateTree);
   if (targetTree) {
@@ -93,6 +92,7 @@ export async function prepareGit(params: {
   const env = {
     ...process.env,
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
+    OPENCLAW_UPDATE_RESTART_CMD: "",
     sourceRuntimePrepared: "false", // Detached candidates do not prepare installed-source artifacts.
     GIT_COMMIT: params.sha,
     PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { toolingMtsEntrypoints } from "../../test/scripts/tooling-mts-runtime.test-support.mts";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -14,14 +15,15 @@ import { prepareGit } from "./prepare-git.js";
 import { resolveTarget } from "./target.js";
 
 const exec = promisify(execFile);
+const nodeExecPath = requireNodeTool("node");
 export let root: string;
 export let bin: string;
 export let node: string;
 const originalPath = process.env.PATH;
 
-export async function executable(name: string, source: string) {
+export async function executable(name: string, source: string, runtime = process.execPath) {
   const file = path.join(bin, name);
-  await fs.writeFile(file, `#!${process.execPath}\n${source}\n`, { mode: 0o755 });
+  await fs.writeFile(file, `#!${runtime}\n${source}\n`, { mode: 0o755 });
   return file;
 }
 
@@ -137,16 +139,25 @@ process.exit(result.status ?? 1);
 
 export function registerGitBuildContextTests() {
   it.each([
-    { inheritedUpdateContext: undefined, retainedArtifacts: true },
-    { inheritedUpdateContext: "0", retainedArtifacts: false },
+    {
+      inheritedUpdateContext: undefined,
+      inheritedRestartCommand: undefined,
+      retainedArtifacts: true,
+    },
+    {
+      inheritedUpdateContext: "0",
+      inheritedRestartCommand: "custom-restart",
+      retainedArtifacts: false,
+    },
   ])(
     "builds the pinned revision over update context $inheritedUpdateContext with retained artifacts $retainedArtifacts",
-    async ({ inheritedUpdateContext, retainedArtifacts }) => {
+    async ({ inheritedUpdateContext, inheritedRestartCommand, retainedArtifacts }) => {
       vi.stubEnv("CI", "1");
       vi.stubEnv("GITHUB_ACTIONS", undefined);
       vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
       vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", inheritedUpdateContext);
       vi.stubEnv("sourceRuntimePrepared", undefined);
+      vi.stubEnv("OPENCLAW_UPDATE_RESTART_CMD", inheritedRestartCommand);
       const target = await repository();
       const foreign = path.join(root, "foreign-checkout");
       const ownership = path.join(foreign, ".artifacts", "dist-artifacts.lock");
@@ -166,6 +177,26 @@ export function registerGitBuildContextTests() {
       const artifactPreflight = resolveRuntimeWorkerUrl(
         toolingMtsEntrypoints.sourceUpdateArtifactPreflight,
       ).href;
+      const sourceUpdateBuild = resolveRuntimeWorkerUrl(
+        toolingMtsEntrypoints.sourceUpdateBuild,
+      ).href;
+      const serviceProbes = path.join(root, "service-probes.txt");
+      const servicePlan = new URL(
+        "../../src/cli/update-cli/update-command-service-plan.js",
+        sourceUpdateBuild,
+      ).href;
+      const cleanupError = new URL("../../src/process/exec-result.js", sourceUpdateBuild).href;
+      const serviceReader = `
+import fs from 'node:fs';
+import { CommandProcessCleanupError } from ${JSON.stringify(cleanupError)};
+export class GatewayServiceUpdateOwnershipError extends Error {}
+export const observedSystemdManagerUid = () => undefined;
+export const assertGatewayServiceAdmissionUnchanged = () => {};
+export async function readManagedGatewayServiceForUpdate() {
+  fs.appendFileSync(${JSON.stringify(serviceProbes)}, 'probe\\n');
+  throw new CommandProcessCleanupError();
+}
+`;
       const commandContext = path.join(root, "update-command-context.jsonl");
       const pnpmSource = (await fs.readFile(path.join(bin, "pnpm"), "utf8")).replace(
         /^#![^\n]*\n/u,
@@ -177,9 +208,21 @@ export function registerGitBuildContextTests() {
 (async () => {
 require('node:fs').appendFileSync(${JSON.stringify(commandContext)}, JSON.stringify({
   command: process.argv[2], updateContext: process.env.OPENCLAW_UPDATE_IN_PROGRESS,
-  sourceRuntimePrepared: process.env.sourceRuntimePrepared, cacheRoot: process.env.BUILD_ALL_CACHE_ROOT
+  sourceRuntimePrepared: process.env.sourceRuntimePrepared, restartCommand: process.env.OPENCLAW_UPDATE_RESTART_CMD,
+  cacheRoot: process.env.BUILD_ALL_CACHE_ROOT
 }) + '\\n');
 if (process.argv[2] === 'build') {
+  require('node:module').registerHooks({ resolve(specifier, context, next) {
+    const resolved = specifier.startsWith('.') && context.parentURL ? new URL(specifier, context.parentURL).href : specifier;
+    return resolved === ${JSON.stringify(servicePlan)}
+      ? { url: 'data:text/javascript,' + encodeURIComponent(${JSON.stringify(serviceReader)}), shortCircuit: true }
+      : next(specifier, context);
+  }});
+  const { runLegacySourceUpdateBuild } = await import(${JSON.stringify(sourceUpdateBuild)});
+  const legacyExit = await runLegacySourceUpdateBuild('full', async () => {
+    throw new Error('detached build entered the legacy lifecycle');
+  });
+  require('node:assert/strict').equal(legacyExit, undefined);
   const { preflightInstalledSourceArtifacts } = await import(${JSON.stringify(artifactPreflight)});
   await preflightInstalledSourceArtifacts(process.env);
   const { reportLimitViolations } = await import(${JSON.stringify(new URL("../../scripts/lib/check-limits.mts", import.meta.url).href)});
@@ -191,6 +234,7 @@ if (process.argv[2] === 'build') {
 ${pnpmSource}
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 `,
+        nodeExecPath,
       );
       const staging = path.join(root, "staging");
       const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
@@ -226,12 +270,26 @@ ${pnpmSource}
             command,
             updateContext: "1",
             sourceRuntimePrepared: "false",
+            restartCommand: "",
             cacheRoot,
           })),
         ),
       );
       expect(process.env.OPENCLAW_UPDATE_IN_PROGRESS).toBe(inheritedUpdateContext);
       expect(process.env.sourceRuntimePrepared).toBeUndefined();
+      expect(process.env.OPENCLAW_UPDATE_RESTART_CMD).toBe(inheritedRestartCommand);
+      await expect(fs.access(serviceProbes)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(
+        exec(nodeExecPath, [path.join(bin, "pnpm"), "build"], {
+          cwd: target.checkout,
+          env: {
+            ...process.env,
+            OPENCLAW_UPDATE_IN_PROGRESS: "1",
+            OPENCLAW_UPDATE_RESTART_CMD: undefined,
+          },
+        }),
+      ).rejects.toThrow("Native source-update cleanup is unverified");
+      expect(await fs.readFile(serviceProbes, "utf8")).toBe("probe\n");
       expect(process.env.BUILD_ALL_CACHE_ROOT).toBe(cacheRoot);
       if (retainedArtifacts) {
         expect(await fs.readFile(path.join(ownership, "owner.json"), "utf8")).toBe(owner);
