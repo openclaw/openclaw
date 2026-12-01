@@ -205,6 +205,9 @@ struct ChatSessionInspectorSheet: View {
                     }
                     .disabled(self.isMutatingGroup)
                     Toggle("Pinned", isOn: self.pinnedBinding)
+                        #if os(iOS)
+                            .tint(OpenClawChatTheme.switchOn)
+                        #endif
                         .font(OpenClawChatTypography.body)
                         #if os(macOS)
                         .disabled(self.windowCommands?.sessionMenuActions.canTogglePin(
@@ -212,6 +215,9 @@ struct ChatSessionInspectorSheet: View {
                             at: self.viewModel.sidebarRosterClock.gatewayDate()) != true)
                         #endif
                     Toggle("Archived", isOn: self.archivedBinding)
+                        #if os(iOS)
+                            .tint(OpenClawChatTheme.switchOn)
+                        #endif
                         .font(OpenClawChatTypography.body)
                         .disabled(!ChatSessionSidebarModel.canArchiveSession(
                             self.displayedSession,
@@ -281,6 +287,8 @@ struct ChatSessionInspectorSheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 520, minHeight: 620)
+        #elseif os(iOS)
+            .tint(.primary)
         #endif
     }
 
@@ -479,6 +487,8 @@ struct ChatSessionGroupsSheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 420)
+        #elseif os(iOS)
+            .tint(.primary)
         #endif
     }
 
@@ -614,13 +624,8 @@ public struct ChatNewSessionOptionsPopover: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("New Thread")
-                    .font(OpenClawChatTypography.headline)
-                Text("Choose an agent and a place to work.")
-                    .font(OpenClawChatTypography.footnote)
-                    .foregroundStyle(.secondary)
-            }
+            Text("New Thread")
+                .font(OpenClawChatTypography.headline)
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Agent")
@@ -650,6 +655,9 @@ public struct ChatNewSessionOptionsPopover: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .toggleStyle(.switch)
+                #if os(iOS)
+                .tint(OpenClawChatTheme.switchOn)
+                #endif
                 .disabled(self.agentOptions.isLoading || self.isCreating || self.agentOptions.selectedAgent?
                     .workspaceGit == false)
                 Text(self.agentOptions.selectedAgent?.workspaceGit == false
@@ -705,8 +713,13 @@ public struct ChatNewSessionOptionsPopover: View {
                 Button(action: self.createThread) {
                     Text("Create Thread").font(OpenClawChatTypography.formControl.weight(.medium))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(OpenClawChatTheme.accent)
+                #if os(iOS)
+                .buttonStyle(.bordered)
+                    .tint(.primary)
+                #else
+                    .buttonStyle(.borderedProminent)
+                    .tint(OpenClawChatTheme.accent)
+                #endif
                 .keyboardShortcut(.defaultAction)
                 .disabled(
                     self.agentOptions.isLoading || self.isCreating || self.agentOptions.selectedAgentID.isEmpty || self
@@ -715,6 +728,9 @@ public struct ChatNewSessionOptionsPopover: View {
         }
         .padding(20)
         .frame(width: 360)
+        #if os(iOS)
+        .tint(.primary)
+        #endif
         .task { await self.loadOptions() }
         .onChange(of: self.agentOptions.selectedAgentID) {
             if self.agentOptions.selectedAgent?.workspaceGit == false {

@@ -401,6 +401,11 @@ enum GatewaySettingsStore {
             GatewayStableIdentifier.matches($0.stableID, normalized.stableID)
         }) {
             var replacement = normalized
+            let saved = registry.entries[index]
+            // Connection and discovery callbacks supply defaults, not user edits.
+            if !saved.hasAutomaticAddressName, saved.name != saved.stableID {
+                replacement.name = saved.name
+            }
             // Connection/Bonjour updates do not own ingress identity. Retain the
             // last admitted origin until its owner retires or replaces the grant.
             replacement.accessOrigin = replacement.accessOrigin ?? registry.entries[index].accessOrigin
@@ -843,6 +848,7 @@ extension GatewaySettingsStore {
 
 extension GatewaySettingsStore {
     /// Invalidates read-only UI projections after the registry owner commits a mutation.
+    /// The notification's object is the committed active stable ID, or nil if there is none.
     static let gatewayRegistryDidChange = Notification.Name("GatewaySettingsStore.gatewayRegistryDidChange")
 
     static func clearGatewayRegistry() {
@@ -877,7 +883,7 @@ extension GatewaySettingsStore {
             service: self.gatewayService,
             account: self.gatewayRegistryAccount)
         else { return false }
-        NotificationCenter.default.post(name: self.gatewayRegistryDidChange, object: nil)
+        NotificationCenter.default.post(name: self.gatewayRegistryDidChange, object: normalized.activeStableID)
         return true
     }
 }

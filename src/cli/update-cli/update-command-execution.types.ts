@@ -62,6 +62,7 @@ export type MutableUpdateExecutionParams = {
   legacyConfigPlan?: LegacyConfigUpdatePlan;
   callerLegacyConfigPlan?: LegacyConfigUpdatePlan;
   recoveryState: UpdateCommandRecoveryState;
+  readonly retainedRuntimeDurationMs?: number;
   prepareMutableUpdate: (
     env: NodeJS.ProcessEnv | undefined,
     activationTimeoutMs: number | undefined,

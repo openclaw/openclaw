@@ -484,6 +484,53 @@ describe("GatewayChatClient", () => {
     );
   });
 
+  it("sends /stop as the whole-session Stop", async () => {
+    const { client, request } = mockClient();
+    request.mockResolvedValueOnce({ ok: true, abortedRunId: "run-main", status: "aborted" });
+
+    await expect(client.abortSession({ sessionKey: "main", agentId: "work" })).resolves.toEqual({
+      ok: true,
+      aborted: true,
+      runIds: ["run-main"],
+    });
+    expectRequests(request, [
+      "sessions.abort",
+      { key: "main", agentId: "work", clearQueued: true },
+    ]);
+  });
+
+  it("falls back to the turn Stop when the caller may not stop the whole session", async () => {
+    const { client, request } = mockClient();
+    const forbidden = new GatewayClientRequestError({
+      code: "FORBIDDEN",
+      message: "Only the session creator or an admin can manage this session.",
+    });
+    request
+      .mockRejectedValueOnce(forbidden)
+      .mockResolvedValueOnce({ ok: true, aborted: true, runIds: ["run-mine"] });
+
+    await expect(client.abortSession({ sessionKey: "main" })).resolves.toEqual({
+      ok: true,
+      aborted: true,
+      runIds: ["run-mine"],
+      turnOnly: true,
+    });
+    expectRequests(
+      request,
+      ["sessions.abort", { key: "main", clearQueued: true }],
+      ["chat.abort", { sessionKey: "main", preserveSideRuns: true }],
+    );
+  });
+
+  it("does not hide other whole-session Stop failures", async () => {
+    const { client, request } = mockClient();
+    request.mockRejectedValueOnce(
+      new GatewayClientRequestError({ code: "UNAVAILABLE", message: "busy" }),
+    );
+    await expect(client.abortSession({ sessionKey: "main" })).rejects.toThrow("busy");
+    expectRequests(request, ["sessions.abort", { key: "main", clearQueued: true }]);
+  });
+
   it.each([true, false])(
     "retries legacy creation with succeedsParent=%s",
     async (succeedsParent) => {

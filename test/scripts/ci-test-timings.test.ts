@@ -212,6 +212,29 @@ function samplerToolingLog(seconds: number) {
   ].join("\n");
 }
 
+function samplerDirectLog(seconds: number) {
+  const target = "test/scripts/direct.test.ts";
+  const config = "test/vitest/vitest.infra.config.ts";
+  const line = (second: number, body: string) =>
+    `${new Date(Date.parse("2026-08-27T23:00:00Z") + second * 1000).toISOString()} ${body}`;
+  return [
+    line(0, `OPENCLAW_NODE_TEST_TARGETS_JSON: ${JSON.stringify([target])}`),
+    line(
+      0,
+      `OPENCLAW_NODE_TEST_TARGET_VOLUMES_GZIP_BASE64: ${encodeNodeTestGroups([{ target, configs: [config], volume: {} }])}`,
+    ),
+    line(0, `[shard:${target}] begin`),
+    line(1, `[shard:${target}] [test] starting ${config}`),
+    line(2, `[shard:${target}] ✓ infra ${target} > native fixture 1000ms`),
+    line(seconds - 1, `[shard:${target}] [test] passed 1 Vitest shard in ${seconds - 2}s`),
+    line(seconds, `[shard:${target}] end (exit 0)`),
+    line(
+      seconds + 1,
+      '[shard:completion] {"version":1,"planned":1,"completed":1,"invocations":1,"failedInvocations":0}',
+    ),
+  ].join("\n");
+}
+
 type SamplerFixture = {
   gitDirectory?: string;
   observedAt?: string;
@@ -807,6 +830,14 @@ describe("CI timing sampler provenance", () => {
         ...pair().jobs,
         ...[3, 4].flatMap((id) => [
           samplerJob(id * 10 + 1, id, { log: samplerToolingLog(20) }),
+          samplerJob(id * 10 + 6, id, {
+            name: id === 3 ? "checks-node-changed" : "checks-node-changed-2",
+            log: samplerDirectLog(40),
+          }),
+          samplerJob(id * 10 + 7, id, {
+            name: "checks-node-changed-boundary",
+            log: samplerDirectLog(400),
+          }),
           samplerJob(id * 10 + 5, id, {
             run_attempt: 2,
             log: samplerToolingLog(60),
@@ -824,7 +855,7 @@ describe("CI timing sampler provenance", () => {
     });
     const result = invoke(fixture);
     expect(readTimings(fixture).toolingFileSeconds).toEqual({
-      blacksmith: { unobserved: 90, [toolingFile]: 40 },
+      blacksmith: { unobserved: 90, [toolingFile]: 40, "test/scripts/direct.test.ts": 40 },
       github: {},
       boat: {},
     });
@@ -836,8 +867,21 @@ describe("CI timing sampler provenance", () => {
       expect(new URL(url, "https://api.github.com").searchParams.get("status")).toBe("completed");
       expectWindow(url);
     }
-    expect(requests.some((url) => /\/jobs\/(?:32|33|42|43)\/logs$/u.test(url))).toBe(false);
+    expect(requests.some((url) => /\/jobs\/(?:32|33|37|42|43|47)\/logs$/u.test(url))).toBe(false);
     expect(requests.some((url) => /\/runs\/1\d\d\/attempts\//u.test(url))).toBe(false);
+  });
+
+  it("seeds an explicitly selected direct-target job without changing other timing maps", () => {
+    const fixture = makeFixture({
+      baseline: retained,
+      toolingRuns: [samplerRun(3, { event: "pull_request" })],
+      jobs: [samplerJob(36, 3, { name: "checks-node-changed", log: samplerDirectLog(40) })],
+    });
+    invoke(fixture, false, 2, [3]);
+    const result = readTimings(fixture);
+    expect(result.toolingFileSeconds.blacksmith).toEqual({ "test/scripts/direct.test.ts": 40 });
+    expect(result.compactGroupSeconds).toEqual(retained.compactGroupSeconds);
+    expect(result.runtimePlacementTimings).toEqual(retained.runtimePlacementTimings);
   });
 
   it.each(["release", "explicit tooling"])(
