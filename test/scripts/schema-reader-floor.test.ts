@@ -41,6 +41,7 @@ function evaluate(
     bump?: number;
     postgresSteps?: PostgresStep[];
     compatibility?: Sides[SchemaFamily]["compatibility"];
+    changedPostgresCatalogFiles?: string[];
   } = {},
   changedGuardFiles: string[] = [],
 ) {
@@ -56,7 +57,12 @@ function evaluate(
     compatibility: change.compatibility ?? before.compatibility,
     postgresSteps: change.postgresSteps ?? [],
   };
-  return evaluateSchemaReaderFloor({ base, head, changedGuardFiles });
+  return evaluateSchemaReaderFloor({
+    base,
+    head,
+    changedGuardFiles,
+    changedPostgresCatalogFiles: change.changedPostgresCatalogFiles ?? [],
+  });
 }
 
 it("passes current main", () => {
@@ -322,4 +328,12 @@ it("reads every runtime file that stores, declares or computes a reader floor", 
   expect(
     [...new Set([...writers, ...callers])].filter((file) => !listed.has(file)).toSorted(),
   ).toEqual([]);
+});
+
+it("fails a PostgreSQL catalog change without a version bump", () => {
+  const file = "src/state/postgres-schema.generated/agent.postgres.sql";
+  const [message, ...rest] = evaluate("agent", { changedPostgresCatalogFiles: [file] });
+  expect(rest).toEqual([]);
+  expect(message).toContain(`\`${file}\``);
+  expect(message).toContain("a maintainer lands this PR by hand");
 });

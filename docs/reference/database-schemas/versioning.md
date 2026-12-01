@@ -48,10 +48,11 @@ Schema changes are additive by default. The `schema-reader-floor` CI check
 or changes existing tables without a version bump: a per-agent step the classifier
 of the base build rejects (the base allowlists decide, because older readers run
 them), every shared-state version bump, a new PostgreSQL step without a supported
-`minReader` at or below the floor of the base's newest step, a raised `minReader` on an existing PostgreSQL step, a new
-allowlist entry for an existing table, column or index, and any edit to the
-classifier itself. The check has no in-repo bypass; maintainers land an intended
-floor raise by hand.
+`minReader` at or below the floor of the base's newest step, a raised `minReader`
+on an existing PostgreSQL step, a generated PostgreSQL catalog change without its
+owning family's schema version bump, a new allowlist entry for an existing table,
+column or index, and any edit to the classifier itself. The check has no in-repo
+bypass; maintainers land an intended floor raise by hand.
 
 Catalog checks permit unknown tables and nullable columns while validating known
 objects. A column-local `CHECK` is additive only if it accepts both explicit NULL
