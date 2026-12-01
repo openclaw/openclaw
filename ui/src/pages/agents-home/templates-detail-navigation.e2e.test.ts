@@ -48,7 +48,15 @@ suite.define(() => {
             : workflowOperator.displayName,
         iconUrl: "/apple-touch-icon.png",
       };
-      const { page, gateway } = await fixture({ width, height: 820 }, entry);
+      const agentDescription =
+        "The created agent tracks dependencies, summarizes launch risks, and writes an operations handoff. "
+          .repeat(3)
+          .trim();
+      const { page, gateway } = await fixture(
+        { width, height: 820 },
+        entry,
+        width === 400 ? { agentDescription } : {},
+      );
       if (width === 400) {
         const category = page.getByRole("button", { name: "Research", exact: true });
         await category.click();
@@ -92,6 +100,15 @@ suite.define(() => {
       await detail.getByText(soulExcerpt, { exact: true }).waitFor();
       expect(await stable()).toEqual(before);
       expect(await title.isVisible()).toBe(true);
+      expect(await detail.locator(".plugin-catalog-detail__summary").textContent()).toBe(
+        entry.summary,
+      );
+      if (width === 400) {
+        await detail
+          .locator(".plugin-catalog-detail__panel")
+          .getByText(agentDescription, { exact: true })
+          .waitFor();
+      }
       expect(await add.isEnabled()).toBe(true);
       expect(await gateway.getRequests("templates.add.apply")).toHaveLength(0);
       if (width === 400) {

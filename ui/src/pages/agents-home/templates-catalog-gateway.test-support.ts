@@ -53,7 +53,9 @@ export function createTemplateCatalogFixture(runtime: () => { browser: Browser; 
   return async function fixture(
     viewport: { width: number; height: number; timezoneId?: string } = { width: 1440, height: 900 },
     entry: ClawHubTemplateCatalogEntry = workflowOperator,
-    detailPublisher: Partial<Pick<ClawHubTemplateCatalogEntry, "ownerHandle" | "official">> = {},
+    detailPresentation: Partial<
+      Pick<ClawHubTemplateCatalogDetail, "ownerHandle" | "official" | "agentDescription">
+    > = {},
     loading: boolean | "detail" = false,
     colorScheme: "light" | "dark" = "light",
     linkPreviews = false,
@@ -72,7 +74,7 @@ export function createTemplateCatalogFixture(runtime: () => { browser: Browser; 
     const page = await context.newPage();
     const gateway = await installTemplateCatalogGateway(page, {
       entry,
-      detailPublisher,
+      detailPresentation,
       loading,
       linkPreviews,
       catalogEntries,
@@ -86,13 +88,15 @@ async function installTemplateCatalogGateway(
   page: Page,
   options: {
     entry: ClawHubTemplateCatalogEntry;
-    detailPublisher: Partial<Pick<ClawHubTemplateCatalogEntry, "ownerHandle" | "official">>;
+    detailPresentation: Partial<
+      Pick<ClawHubTemplateCatalogDetail, "ownerHandle" | "official" | "agentDescription">
+    >;
     loading: boolean | "detail";
     linkPreviews: boolean;
     catalogEntries: ClawHubTemplateCatalogEntry[];
   },
 ) {
-  const { entry, detailPublisher, loading, linkPreviews, catalogEntries } = options;
+  const { entry, detailPresentation, loading, linkPreviews, catalogEntries } = options;
   await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
   return installMockGateway(page, {
     automaticallyFetchFavicons: linkPreviews,
@@ -145,7 +149,7 @@ async function installTemplateCatalogGateway(
       "templates.catalog.detail": {
         detail: {
           ...entry,
-          ...detailPublisher,
+          ...detailPresentation,
           version: "1.2.0",
           agentId: "workflow-operator",
           agentName: "Workflow Operator",

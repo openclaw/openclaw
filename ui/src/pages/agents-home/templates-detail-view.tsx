@@ -192,7 +192,12 @@ function TemplatePersonality(props: {
 }
 
 function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
-  const contents = createMemo(() => props.view.readDetail()!.contents);
+  const detail = () => props.view.readDetail()!;
+  const contents = createMemo(() => detail().contents);
+  const agentDescription = () => {
+    const description = detail().agentDescription?.trim();
+    return description && description !== detail().summary?.trim() ? description : undefined;
+  };
   const automation = createTemplateAutomationDialog();
   // SOUL.md reads as the Template's personality; the page lists no other workspace files.
   const soul = createMemo(() =>
@@ -200,6 +205,7 @@ function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
   );
   return (
     <>
+      <Show when={agentDescription()}>{(description) => <p>{description()}</p>}</Show>
       <Show when={soul()} keyed>
         {(file) => (
           <section class="plugin-catalog-detail__readme-section templates-personality">
@@ -357,7 +363,7 @@ export function TemplatesDetailView(props: { view: TemplatesCatalogViewProps }) 
                 id="template-catalog-detail"
                 // The manifest name belongs to the agent Add creates, not the catalog listing.
                 name={selected().displayName}
-                summary={detail()?.agentDescription ?? selected().summary}
+                summary={selected().summary}
                 backHref={pathForRoute("templates", view().basePath)}
                 backLabel={t("tabs.templates")}
                 onBack={view().onBack}
