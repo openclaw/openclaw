@@ -113,6 +113,28 @@ final class BootstrapSetupFailureUITests: XCTestCase {
             XCTAssertEqual(retained, code, "BOOTSTRAP_SETUP_CODE_LOST")
         }
         XCTAssertTrue(connect.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        let invalidMessage = inSettings
+            ? "This setup code isn’t valid, or it uses an insecure ws:// address."
+            : "Setup code not recognized or uses an insecure ws:// gateway URL."
+        let invalid = app.staticTexts[invalidMessage].firstMatch
+        // Replace only the closing brace. Both inputs have the same masked length.
+        func replaceLastCharacter(with character: String) throws {
+            setup.tap()
+            setup.typeKey(.rightArrow, modifierFlags: .command)
+            setup.typeText(XCUIKeyboardKey.delete.rawValue + character)
+            let edited = try XCTUnwrap(setup.value as? String)
+            XCTAssertEqual(edited.count, code.count)
+            if !inSettings {
+                XCTAssertEqual(edited, String(code.dropLast()) + character)
+                app.buttons["Dismiss Keyboard"].tap()
+            }
+            connect.tap()
+        }
+        try replaceLastCharacter(with: "!")
+        XCTAssertTrue(invalid.waitForExistence(timeout: 8))
+        try replaceLastCharacter(with: "}")
+        XCTAssertTrue(invalid.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts[failure].firstMatch.waitForExistence(timeout: 8))
         XCTAssertFalse(app.alerts["Trust this gateway?"].exists)
         let refused: (host: String, port: String)
         if inSettings {
@@ -148,7 +170,9 @@ final class BootstrapSetupFailureUITests: XCTestCase {
         // Tapping either the paste button or the secure field gets us to code entry.
         let entry = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier == %@ OR (elementType == %d AND label == %@)",
-            "SettingsHub.SetupCode", XCUIElement.ElementType.button.rawValue, "Paste setup code")).firstMatch
+            "SettingsHub.SetupCode",
+            XCUIElement.ElementType.button.rawValue,
+            "Paste setup code")).firstMatch
         XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 8))
         entry.tap()
         let field = app.secureTextFields["SettingsHub.SetupCode"]
