@@ -196,6 +196,13 @@ jobs:
 
   weekly_upgrade_survivors:
     if: github.repository == 'openclaw/openclaw' && github.event_name == 'schedule' && github.event.schedule == '41 6 * * 1'
+    strategy:
+      matrix:
+        include:
+          - baseline: "2026.7.1"
+            scenarios: base mobile-pairing-reconnect
+          - baseline: "2026.8.1"
+            scenarios: base mobile-pairing-reconnect watchos-direct-node
     permissions:
       actions: read
       contents: read
@@ -210,7 +217,7 @@ jobs:
       include_live_suites: false
       allow_unreleased_changelog: true
       docker_lanes: update-migration
-      published_upgrade_survivor_baselines: 2026.7.1 2026.8.1
-      published_upgrade_survivor_scenarios: base mobile-pairing-reconnect watchos-direct-node
-      shared_image_artifact_namespace: scheduled-upgrade-survivors
+      published_upgrade_survivor_baselines: ${{ matrix.baseline }}
+      published_upgrade_survivor_scenarios: ${{ matrix.scenarios }}
+      shared_image_artifact_namespace: scheduled-upgrade-survivors-${{ strategy.job-index }}
       shared_image_policy: no-push-artifact
