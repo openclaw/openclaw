@@ -15,6 +15,10 @@ import {
   type ControlUiE2eServer,
 } from "../../test-helpers/control-ui-e2e.ts";
 import {
+  hasDistinctSurfaceFill,
+  isFinalDescriptionLineReachable,
+} from "./template-preview-geometry.test-support.ts";
+import {
   agentsList,
   auditUrl,
   createTemplateCatalogFixture,
@@ -656,6 +660,9 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       const loading = shell.getByRole("status", { name: "Loading template contents…" });
       await loading.waitFor({ timeout: 5000 });
       expect(await loading.textContent()).toBe("");
+      expect(await loading.locator(".skeleton").first().evaluate(hasDistinctSurfaceFill)).toBe(
+        true,
+      );
       const add = shell.getByRole("button", { name: "Add", exact: true });
       expect(await add.isDisabled()).toBe(true);
       await gateway.resolveDeferred("templates.catalog.detail");
@@ -664,20 +671,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       expect(await loading.count()).toBe(0);
       expect(await shell.getByRole("button", { name: /Skills|Plugins|Show more/ }).count()).toBe(0);
       expect(await add.isEnabled()).toBe(true);
-      // The final line is reachable by scrolling the body; neither it nor the rows sit under Add.
-      const lastLineVisible = await summary.evaluate((element) => {
-        const body = element.closest(".template-preview__body");
-        if (!body) {
-          return false;
-        }
-        element.scrollIntoView({ block: "end" });
-        const range = document.createRange();
-        range.selectNodeContents(element);
-        const last = [...range.getClientRects()].at(-1)!;
-        const bounds = body.getBoundingClientRect();
-        return last.top >= bounds.top - 1 && last.bottom <= bounds.bottom + 1;
-      });
-      expect(lastLineVisible).toBe(true);
+      expect(await summary.evaluate(isFinalDescriptionLineReachable)).toBe(true);
       expect(await shell.getByRole("button", { name: /Workspace files/ }).count()).toBe(1);
       await shell.getByRole("button", { name: /Automations/ }).click();
       const previewRow = shell.getByRole("button", { name: /Weekly brief/ });

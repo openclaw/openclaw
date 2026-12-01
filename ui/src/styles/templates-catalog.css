@@ -13,7 +13,6 @@ section[aria-labelledby="template-catalog-detail-title"] .settings-row__desc {
   gap: 10px;
   margin-bottom: 20px;
   & > .skeleton {
-    background: var(--bg-elevated);
     height: 58px;
     @media (max-width: 560px) {
       height: 52px;
