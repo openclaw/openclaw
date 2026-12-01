@@ -1,4 +1,5 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import type { DoctorMaintenanceParams } from "../../commands/doctor-maintenance-types.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -9,7 +10,6 @@ import {
   readControlPlaneUpdateSentinelMeta,
 } from "../../infra/update-control-plane-sentinel.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
-import { writeUpdateRunReportArtifact } from "../../infra/update-failure-report-artifact.js";
 import {
   resolveUpdateInstallRoot,
   updateInstallRootsMatch,
@@ -30,6 +30,10 @@ import {
   createManagedUpdateRequesterContinuationAuthority,
   resolveManagedUpdateRequester,
 } from "../../infra/update-requester-authority.js";
+import {
+  isUpdateRunContinuationCandidate,
+  recordedUpdateRunDrivers,
+} from "../../infra/update-run-activity.js";
 import { recordPostCoreUpdateEvidence } from "../../infra/update-run-interruption.js";
 import { getUpdateRun, recordUpdateRunStep } from "../../infra/update-run-ledger.js";
 import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
@@ -43,7 +47,6 @@ import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isUnfencedUpdateDriver } from "../../state/openclaw-state-schema-publication.js";
 import { VERSION } from "../../version.js";
-import { formatUpdateReportReadHint } from "./report-path.js";
 import { parseUpdateTimeoutMs, readPackageVersion, type UpdateCommandOptions } from "./shared.js";
 import { createUpdateCommandAuthority } from "./update-command-authority.js";
 import {
@@ -188,6 +191,17 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
           // Reuse the parent's row without admitting, adopting, or terminalizing another run.
           return await resumePostCoreUpdateInternal({
             ...resumed,
+            ...(legacyPackageBridge &&
+            current &&
+            isUpdateRunContinuationCandidate(current, runId) &&
+            !recordedUpdateRunDrivers(current).length
+              ? {
+                  legacyPostCore: {
+                    createdAtMs: record.createdAtMs,
+                    fence,
+                  },
+                }
+              : {}),
             opts: {
               ...opts,
               run: {
@@ -245,7 +259,10 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
 }
 
 async function resumePostCoreUpdateInternal(
-  params: ResumePostCoreUpdateParams & { parentOwnsCompletion: boolean },
+  params: ResumePostCoreUpdateParams & {
+    parentOwnsCompletion: boolean;
+    legacyPostCore?: DoctorMaintenanceParams["legacyPostCore"];
+  },
 ): Promise<{
   pluginUpdate: PostCorePluginUpdateResult;
   result: UpdateRunResult;
@@ -353,6 +370,7 @@ async function resumePostCoreUpdateInternal(
           options: { repair: true, nonInteractive: true, json: params.opts.json },
           runtime: { ...defaultRuntime, log: defaultRuntime.error },
           ...(params.opts.run ? { assertCurrent } : {}),
+          legacyPostCore: params.legacyPostCore,
         });
         // Each fresh Doctor holds its own database fences after admission. Release
         // this scope before unscoped requester policy reads reopen shared state.
@@ -488,20 +506,6 @@ async function resumePostCoreUpdateInternal(
         warnings: collectPostCorePluginAdvisories(pluginUpdate),
         doctorLint: pluginUpdate.doctorLint,
       });
-      if (!parentOwnsCompletion && pluginUpdate.doctorLint) {
-        const reportPath = await writeUpdateRunReportArtifact({
-          result,
-          detached: true,
-          report: {
-            markdown:
-              "Post-plugin Doctor diagnostics; update completion is pending with the parent updater.",
-          },
-        });
-        defaultRuntime.error(
-          `Post-plugin Doctor report (update completion pending): ${reportPath}`,
-        );
-        defaultRuntime.error(formatUpdateReportReadHint(reportPath));
-      }
     } catch (error) {
       defaultRuntime.error(
         `Post-core update evidence could not be saved: ${formatErrorMessage(error)} Update completion may require Doctor verification.`,

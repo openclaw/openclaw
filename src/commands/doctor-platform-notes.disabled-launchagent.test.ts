@@ -2,10 +2,16 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as lifecycle from "../cli/daemon-cli/lifecycle.js";
+import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import { execLaunchctl } from "../daemon/launchd-exec.js";
 import { runGatewayDaemonHealth } from "../flows/doctor-health-contribution-runners.gateway.js";
 import { createDoctorHealthFlowContext } from "../flows/doctor-health-contributions.test-support.js";
+import { createNonExitingRuntime } from "../runtime.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { offerToStartDisabledMacGateway } from "./doctor-platform-notes.js";
+import { createDoctorPrompter } from "./doctor-prompter.js";
+import * as servicePolicy from "./doctor-service-repair-policy.js";
 
 const { note, maybeRepairGatewayDaemon } = vi.hoisted(() => ({
   note: vi.fn(),
@@ -91,3 +97,42 @@ it("leaves an installed and enabled service unchanged", async () => {
   expect(note).not.toHaveBeenCalled();
   expect(maybeRepairGatewayDaemon).toHaveBeenCalledOnce();
 });
+
+it.each([
+  { options: {}, tty: true, answer: true, asks: true },
+  { options: {}, tty: true, answer: false, asks: true },
+  { options: { repair: true }, tty: true, answer: true, asks: false },
+  { options: { yes: true }, tty: true, answer: true, asks: false },
+  { options: { nonInteractive: true }, tty: true, answer: true, asks: false },
+  { options: {}, tty: false, answer: true, asks: false },
+])(
+  "starts a held Gateway only on an interactive Yes: %j",
+  async ({ options, tty, answer, asks }) => {
+    const terminal = createCliTtyMock([process.stdin]);
+    const env = await install("ai.openclaw.prompt", true);
+    try {
+      for (const [key, value] of Object.entries(env)) {
+        vi.stubEnv(key, value);
+      }
+      terminal.set(tty);
+      vi.spyOn(servicePolicy, "hasOperatorDisabledGateway").mockResolvedValue(true);
+      const start = vi.spyOn(lifecycle, "runDaemonStart").mockResolvedValue(false);
+      const prompter = createDoctorPrompter({ options, runtime: createNonExitingRuntime() });
+      const confirm = vi.spyOn(prompter, "confirmRuntimeRepair").mockResolvedValue(answer);
+      await offerToStartDisabledMacGateway(prompter);
+      if (asks) {
+        expect(confirm).toHaveBeenCalledExactlyOnceWith({
+          message: "The Gateway is off. Turn it back on?",
+          initialValue: false,
+          requiresInteractiveConfirmation: true,
+        });
+      } else {
+        expect(confirm).not.toHaveBeenCalled();
+      }
+      expect(start).toHaveBeenCalledTimes(asks && answer ? 1 : 0);
+    } finally {
+      terminal.restore();
+      vi.unstubAllEnvs();
+    }
+  },
+);

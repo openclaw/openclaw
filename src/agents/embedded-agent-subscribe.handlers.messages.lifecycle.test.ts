@@ -68,7 +68,6 @@ describe("handleMessageEnd", () => {
       finalizeAssistantTexts,
       state: {
         messagingToolSentTexts: ["<internal escalation note>"],
-        messagingToolSentTextsNormalized: ["<internal escalation note>"],
         messagingToolSentTargets: [],
       },
     });

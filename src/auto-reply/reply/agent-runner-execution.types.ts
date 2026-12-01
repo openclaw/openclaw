@@ -128,6 +128,8 @@ export type ReplyAgentTurnContext = {
 export type AgentTurnParams = ReplyAgentTurnContext & {
   /** Shared by fallback candidates; required preflight already attempted its checkpoint. */
   recoveryMemoryFlushAttempted?: boolean;
+  /** Queued delivery has no waiting-status outbox to release children after this turn. */
+  implicitChildSettlement?: "turn-end";
   /** The admitted queued delivery owner settles every terminal outcome. */
   completionSource?: "reply-dispatch";
   replyThreading?: TemplateContext["ReplyThreading"];

@@ -44,7 +44,7 @@ function cronResponses(jobs: CronJob[], snapshotRevision: string, enabled = true
 }
 
 suite.define(() => {
-  it("keeps Daily editable and saves the selected whole-hour window", async () => {
+  it("keeps Daily editable and saves hourly cadence without restricting manual runs", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const job = gardenJob({
         schedule: { kind: "cron", expr: "30 9 * * 1", tz: "America/New_York", staggerMs: 0 },
@@ -85,17 +85,19 @@ suite.define(() => {
       await part("between").click();
       const from = part("from");
       expect(await from.locator('option[value="17"]').count()).toBe(0);
-      await from.selectOption("10");
-      await part("until").selectOption("18");
+      await from.selectOption("8");
+      await part("until").selectOption("22");
       await page.keyboard.press("Escape");
 
       await page.locator('[data-test-id="cron-submit"]').click();
-      expect((await gateway.waitForRequest("cron.update")).params).toMatchObject({
+      const { params } = await gateway.waitForRequest("cron.update");
+      expect(params).toMatchObject({
         id: job.id,
         patch: {
-          schedule: { kind: "cron", expr: "0 10-18 * * 5", tz: "America/Toronto", staggerMs: 0 },
+          schedule: { kind: "cron", expr: "0 8-22 * * 5", tz: "America/Toronto", staggerMs: 0 },
         },
       });
+      expect(params).not.toHaveProperty("patch.activeHours");
     });
   });
 
@@ -125,7 +127,11 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}cron`);
         await editAutomation(page, job.id);
         await page.locator("#cron-name").fill("Renamed garden summary");
-        await page.locator(".cron-form-status__link").filter({ hasText: "Send results:" }).click();
+        const recovery = "Choose an option before saving.";
+        await page
+          .locator(".cron-form-status")
+          .getByRole("button", { name: `Send results: ${recovery}`, exact: true })
+          .click();
         const mode = page.locator("#cron-delivery-mode");
         expect(await mode.evaluate((element) => document.activeElement === element)).toBe(true);
         await page.evaluate(() => document.fonts.ready);
@@ -133,9 +139,7 @@ suite.define(() => {
           await readPickerValue(page.locator("openclaw-select-picker:has(#cron-delivery-mode)")),
         ).toBe("");
         expect(await mode.getAttribute("aria-invalid")).toBe("true");
-        expect(await page.locator("#cron-error-deliveryMode").textContent()).toContain(
-          "openclaw doctor --fix",
-        );
+        expect(await page.locator("#cron-error-deliveryMode").textContent()).toBe(recovery);
         expect(await page.locator('[data-test-id="cron-submit"]').isDisabled()).toBe(true);
         expect(await gateway.getRequests("cron.update")).toHaveLength(0);
 

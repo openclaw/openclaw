@@ -62,9 +62,6 @@ const ReplyPreview = lazy(() => import("./chat-composer-reply-preview.tsx"), {
   export: "ComposerReplyPreview",
 });
 const ChatGoal = lazy(() => import("./chat-composer-goal.tsx"), { export: "ChatGoal" });
-const VoiceApiKeyNotice = lazy(() => import("../voice-api-key-notice.tsx"), {
-  export: "VoiceApiKeyNotice",
-});
 const ChatGoalRecoveryNotice = lazy(() => import("./chat-composer-goal.tsx"), {
   export: "ChatGoalRecoveryNotice",
 });
@@ -177,19 +174,6 @@ export function renderChatComposerView(
             props.realtimeTalkCameraError ? undefined : props.onDismissRealtimeTalkError
           }
         />
-        <Show when={context().runControlsProps.talkApiKeyNotice}>
-          {(notice) => (
-            <ChatLazyBoundary>
-              <VoiceApiKeyNotice
-                class="agent-chat__composer-alert"
-                kind="talk"
-                provider={notice().provider}
-                onConfigure={notice().onConfigure}
-                onDismiss={notice().onDismiss}
-              />
-            </ChatLazyBoundary>
-          )}
-        </Show>
         {props.realtimeTalkInputNotice ? (
           <ChatVoiceStatus
             status="error"
@@ -445,6 +429,7 @@ export function renderChatComposerView(
               </ChatLazyBoundary>
             ) : undefined}
             <div class="agent-chat__composer-lede">
+              <regions.ComposerInviteAccess composer={props} context={context()} />
               {props.sessionAdmitted === false ? undefined : (
                 <>
                   <McpAppCatalog
@@ -472,6 +457,7 @@ export function renderChatComposerView(
               )}
               <AttachmentPreview {...props} readRevision={context().attachmentReadRevision} />
               <AttachmentReadStatus
+                videoStatus={context().runControlsProps.videoPreparationStatus?.message}
                 pendingReads={
                   props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0
                 }
@@ -479,7 +465,7 @@ export function renderChatComposerView(
               <ChatAttachmentInputs
                 {...props}
                 inputHandle={inputHandle}
-                disabled={!context().canCompose}
+                disabled={!context().canCompose || props.suggestionComposer}
                 cameraActive={props.cameraActive !== false}
               />
               {props.realtimeTalkVideoStream ? (

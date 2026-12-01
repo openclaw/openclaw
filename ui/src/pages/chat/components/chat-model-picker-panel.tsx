@@ -30,7 +30,7 @@ import {
   ChatModelPickerOption,
   ChatModelPickerTargets,
   ModelList,
-  modelOptionSearchRow,
+  modelOptionSearchRows,
 } from "./chat-model-picker-options.tsx";
 import {
   createChatModelSearchView,
@@ -82,6 +82,9 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       ?.presentation;
   const providerDisplayLabel = (provider: string) =>
     defaultProviderLabel(provider, providerPresentation(provider));
+  // Favorites mixes providers under one heading, so its rows name their provider in full.
+  const rowHeading = (provider: string) =>
+    provider === FAVORITES_GROUP ? undefined : providerDisplayLabel(provider);
   const modelTargetGroups = createMemo(() => panel.params.targetGroups);
   const selectedModelValue = createMemo(() => panel.params.selectedModelValue);
   const selectedAgentRuntime = createMemo(() => panel.params.selectedAgentRuntime);
@@ -145,6 +148,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       ] as const,
     { equals: (before, after) => before.every((value, index) => value === after[index]) },
   );
+  const filtering = createMemo(() => Boolean(search?.query().trim()));
   const catalog = createMemo<ChatModelSearchCatalog>(() => {
     const [defaultLabel] = searchCopy();
     const current = state();
@@ -153,6 +157,11 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
     const targetGroups = unlocked ? current.targetGroups : [];
     const account = accounts();
     const modelSearchProps = {
+      groups: providerGroups,
+      heading: rowHeading,
+      filtering: filtering(),
+      favoriteRefs: filtering() ? opening().keys : [],
+      modelOptions: filtering() ? runtimeModelOptions() : [],
       disabled: disabled(),
       selectedModelValue: selectedModelValue(),
       selectedAgentRuntime: selectedAgentRuntime(),
@@ -165,38 +174,14 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         ...targetGroups.map((group) => `target:${group.id}`),
       ],
       lists: [
-        ...providerGroups.flatMap(([provider, group]) => [
-          provider,
-          ...(group.more.length ? [`${provider}:more`] : []),
-        ]),
+        ...providerGroups.flatMap(([provider, group]) =>
+          group.more.length ? [provider, `${provider}:more`] : [provider],
+        ),
         ...targetGroups.map((group) => `target:${group.id}`),
         ...(account ? ["accounts"] : []),
       ],
       rows: [
-        ...providerGroups
-          .filter(([provider]) => provider !== FAVORITES_GROUP || !search?.query().trim())
-          .flatMap(([provider, group]) =>
-            group.lead
-              .map((entry) =>
-                Object.assign(modelOptionSearchRow({ ...modelSearchProps, entry }, defaultLabel), {
-                  key: modelRowKey(entry, provider),
-                  provider,
-                  list: provider,
-                }),
-              )
-              .concat(
-                group.more.map((entry) =>
-                  Object.assign(
-                    modelOptionSearchRow({ ...modelSearchProps, entry }, defaultLabel),
-                    {
-                      provider,
-                      more: true,
-                      list: `${provider}:more`,
-                    },
-                  ),
-                ),
-              ),
-          ),
+        ...modelOptionSearchRows(modelSearchProps, defaultLabel),
         ...targetGroups.flatMap((group) =>
           group.options.map((entry) => ({
             key: `target:${group.id}:${entry.value}`,
@@ -376,6 +361,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
             disabled={disabled()}
             entry={props.entry}
             rowKey={key()}
+            groupLabel={rowHeading(props.provider)}
             favorite={
               favorites.available()
                 ? {

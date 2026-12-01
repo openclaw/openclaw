@@ -628,6 +628,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       }
       const { response, release } = await fetchWithSsrFGuard({
         url: `${baseUrl}/${model}`,
+        signal: req.signal,
         init: {
           method: "POST",
           headers,
@@ -657,6 +658,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           }
           const { response: download, release: releaseDownload } = await fetchWithSsrFGuard({
             url,
+            signal: req.signal,
             timeoutMs: resolveProviderOperationTimeoutMs({
               deadline,
               defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,

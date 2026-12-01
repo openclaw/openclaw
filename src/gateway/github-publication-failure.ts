@@ -12,6 +12,7 @@ import {
   NodeWorkerWorkspaceTransferError,
   NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE,
 } from "../worker/node-workspace-transfer-protocol.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import { WORKSPACE_RESULT_LIMIT_ERROR_CODE } from "./worker-environments/workspace-inventory-limits.js";
 
 type PublicationFailure = Pick<
@@ -142,7 +143,7 @@ export class GitHubPublicationBranchChangedError extends GitHubPublicationKnownF
  * killed or signalled push, or a moved remote) stays unconfirmed for recovery to settle.
  */
 export function gitHubPublicationPushFailure(
-  pushed: { code: number | null; signal: unknown; killed: boolean },
+  pushed: Pick<BufferedCommandResult, "code" | "signal" | "killed" | "stderr" | "stdout">,
   remoteUnchanged: boolean,
   { login, pushRepository }: { login: string; pushRepository: string },
 ): Error {
@@ -151,10 +152,67 @@ export function gitHubPublicationPushFailure(
       pushed.code === 0 ? "GitHub push verification failed." : "GitHub push was rejected.",
     );
   }
-  return new GitHubPublicationKnownFailure(`GitHub rejected the push to ${pushRepository}.`, {
-    code: "push_rejected",
-    nextAction: `Nothing was pushed as @${login}. Give @${login} write access (or point the worktree's origin at a fork it owns) and check the repository's branch rules, then request publication again.`,
-  });
+  // Only our guidance is persisted. Even an abbreviated token in a hook message is private.
+  const stderr = pushed.stderr.toString("utf8");
+  const rejection = /^!\t[^\t\r\n]+\t\[(?:remote )?rejected\] \(([^\r\n]+)\)\r?$/mu.exec(
+    pushed.stdout.toString("utf8"),
+  )?.[1];
+  let nextAction: string;
+  if (/^remote:\s*missing release note\b/imu.test(stderr)) {
+    nextAction = "The repository requires a release note. Add one and publish again.";
+  } else if (
+    /^remote:\s*(?:error:\s*)?(?:GH006:|protected branch)/imu.test(stderr) ||
+    rejection === "protected branch hook declined"
+  ) {
+    nextAction = "The target branch is protected. Follow its update rules, then publish again.";
+  } else if (
+    /^remote:\s*(?:error:\s*)?GH013:/imu.test(stderr) ||
+    rejection === "push declined due to repository rule violations"
+  ) {
+    nextAction =
+      "A repository rule rejected the push. Check the rules for the target branch before publishing again.";
+  } else if (rejection === "pre-receive hook declined" || rejection === "hook declined") {
+    nextAction =
+      "The remote hook rejected the push. Check the repository’s push requirements before publishing again.";
+  } else if (
+    rejection === "non-fast-forward" ||
+    rejection === "fetch first" ||
+    rejection === "stale info"
+  ) {
+    nextAction =
+      "The remote branch differs from the expected head. Reconcile it with your saved work, then publish again without force-pushing.";
+  } else if (
+    /^error: (?:src refspec .* does not match any|invalid refspec)|^fatal: invalid refspec/imu.test(
+      stderr,
+    )
+  ) {
+    nextAction =
+      "Git could not resolve the source ref. Verify that the local publication branch points to a commit before publishing again.";
+  } else if (
+    /^fatal: .*?(?:could not resolve host|failed to connect|connection (?:reset|timed out))/imu.test(
+      stderr,
+    )
+  ) {
+    nextAction =
+      "Git could not connect to the remote. Check connectivity from the Gateway to the Git host before publishing again.";
+  } else if (
+    /^fatal: (?:authentication failed|.*returned error: 40[13])|^remote: (?:permission .* denied|write access .*not granted)/imu.test(
+      stderr,
+    )
+  ) {
+    nextAction =
+      "Git reported an access failure. Verify the connected publishing account and its write access, or publish to a writable fork.";
+  } else {
+    nextAction =
+      "Git could not push the branch. Check the target branch and repository access before publishing again.";
+  }
+  return new GitHubPublicationKnownFailure(
+    `Nothing was pushed to ${pushRepository} as @${login}.`,
+    {
+      code: "push_rejected",
+      nextAction,
+    },
+  );
 }
 
 export class GitHubPublicationSessionChangedError extends GitHubPublicationKnownFailure {
@@ -189,10 +247,10 @@ export class GitHubPublicationCreditChangedError extends GitHubPublicationKnownF
 
 export class GitHubPublicationWorkflowChangesError extends GitHubPublicationKnownFailure {
   constructor() {
-    super("Publishing GitHub workflow changes requires full operator write permission.", {
+    super(operatorRefusalText("role-denies", "publish these GitHub workflow changes"), {
       code: "github_rejected",
       nextAction:
-        "OpenClaw requires the requester's full operator write authority for these workflow changes; this is not a GitHub token scope failure. Your saved changes are intact. Ask a maintainer with full write access to publish, or remove only unintended workflow edits after reviewing the accepted diff.",
+        "This is not a GitHub token scope failure, and your saved changes are intact. You can also remove only unintended workflow edits after reviewing the accepted diff.",
     });
   }
 }

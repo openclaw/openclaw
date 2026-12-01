@@ -53,6 +53,7 @@ const PERSONA_FILES = new Map([
 const LEGACY_SESSION_MAIN_ID = "upgrade-main-session";
 const LEGACY_SESSION_DIRECT_ID = "upgrade-direct-session";
 const LEGACY_SESSION_GROUP_ID = "upgrade-group-session";
+const LEGACY_CHILD_KEY = "agent:main:subagent:upgrade-policy-child";
 const LEGACY_ACP_META = {
   backend: "acpx",
   agent: "codex",
@@ -164,6 +165,13 @@ function seedLegacySessionMetadata(stateDir) {
       lastChannel: "slack",
       lastTo: "CUPGRADE",
       ...(getScenario() === "acpx-openclaw-tools-bridge" ? { acp: LEGACY_ACP_META } : {}),
+    },
+    [LEGACY_CHILD_KEY]: {
+      ...entry("upgrade-policy-child", 300),
+      spawnedBy: "agent:main:main",
+      spawnDepth: 1,
+      inheritedToolPolicyVersion: 1,
+      inheritedToolAllow: ["message"],
     },
   };
   writeJson(path.join(legacySessionsDir, "sessions.json"), sessions);
@@ -501,7 +509,8 @@ function assertConfigSurvived() {
     const baseline = process.env.OPENCLAW_UPGRADE_SURVIVOR_ASSERT_STAGE === "baseline";
     const mode = process.env.OPENCLAW_FROZEN_UPGRADE_SURVIVOR_SKILL_LIBRARY_MODE ?? "current";
     assert(mode === "current" || mode === "preserve", "Unknown skill library migration contract");
-    const preserve = baseline || mode === "preserve";
+    const alreadySplit = coverage.baselineSkillLibraryToolSplit === true;
+    const preserve = baseline || alreadySplit || mode === "preserve";
     assert(
       JSON.stringify(config.tools?.allow) ===
         JSON.stringify(
@@ -510,10 +519,9 @@ function assertConfigSurvived() {
       "Pre-split skill_workshop allowlist did not keep covering skill_library exactly once",
     );
     assert(
-      baseline ||
-        (mode === "preserve"
-          ? config.meta?.migrations?.skillLibraryToolSplit === undefined
-          : config.meta?.migrations?.skillLibraryToolSplit === true),
+      (baseline && coverage.baselineSkillLibraryToolSplit === undefined) ||
+        config.meta?.migrations?.skillLibraryToolSplit ===
+          (alreadySplit || (!baseline && mode === "current") ? true : undefined),
       "Skill library split migration marker was not recorded",
     );
   }
@@ -1206,6 +1214,10 @@ function assertSessionMetadataMigrated(stateDir, stage) {
   assert(main?.sessionId === LEGACY_SESSION_MAIN_ID, "main legacy session row missing");
   assert(direct?.sessionId === LEGACY_SESSION_DIRECT_ID, "direct legacy session row missing");
   assert(group?.sessionId === LEGACY_SESSION_GROUP_ID, "channel legacy session row missing");
+  const child = store[LEGACY_CHILD_KEY];
+  assertStrict.equal(child?.sessionId, "upgrade-policy-child");
+  assertStrict.deepEqual(child.inheritedToolAllow, ["message"]);
+  assertStrict.equal(child.inheritedTelegramPostingRestrictions, undefined);
   if (getScenario() === "acpx-openclaw-tools-bridge") {
     assertStrict.deepEqual(
       readSavedAcpMetadata(stateDir, group),

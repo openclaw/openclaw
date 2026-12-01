@@ -50,7 +50,9 @@ async function readGh(args: string[]): Promise<string> {
           ? `${(error as NodeJS.ErrnoException).code ?? ""} ${error.message}`
           : String(error);
       if (attempt === retryDelays.length || !isRetryableGhJsonErrorMessage(detail)) {
-        throw error;
+        throw new Error(`GitHub read failed (${args.join(" ")}): ${detail.trim()}`, {
+          cause: error,
+        });
       }
       await setTimeout(retryDelays[attempt]);
     }
@@ -138,7 +140,7 @@ async function main() {
           JSON.parse(
             await readGh([
               "api",
-              `repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=50&page=${page}`,
+              `repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
             ]),
           ),
         );
@@ -180,6 +182,9 @@ async function main() {
           }
           afterCutoff ||= Date.parse(job.completed_at) > Date.parse(upper);
           const compactJob = /^checks-node-(?:changed-(?:config-)?)?compact-/u.test(job.name);
+          const directJob = /^checks-node-changed(?:-[1-9]\d*)?(?: \((?:node|bun)\))?$/u.test(
+            job.name,
+          );
           const extensionJob =
             /^checks-node-changed-extensions-(?:bundle-\d+|config(?:-\d+)?)(?: \(node\)| \(bun\))?$/u.test(
               job.name,
@@ -196,14 +201,18 @@ async function main() {
                   ? "repoE2e"
                   : undefined
                 : source === "tooling"
-                  ? compactJob
-                    ? "tooling"
-                    : undefined
+                  ? directJob
+                    ? "direct"
+                    : compactJob
+                      ? "tooling"
+                      : undefined
                   : source === "main" && job.name.startsWith("checks-ui-e2e (")
                     ? "uiE2e"
                     : compactJob || extensionJob
                       ? "compact"
-                      : undefined;
+                      : source === "pull-request" && directJob
+                        ? "direct"
+                        : undefined;
           if (kind) {
             timingJobs.push({ ...job, kind });
           }
@@ -363,12 +372,10 @@ async function main() {
           if (source === "packed-release") {
             packedReleaseRunIds.add(run.id);
           }
-        }
-        if (source === "release" || contributes) {
           sampled += 1;
-        }
-        if (sampled === count) {
-          return;
+          if (sampled === count) {
+            return;
+          }
         }
       }
       if (listed.size === payload.total_count) {
@@ -452,13 +459,10 @@ async function main() {
   } catch {
     // A missing or invalid baseline has no measurements worth preserving.
   }
-  const { timings, changes, runIds, contributingRunIds, rejectedWorkerKeys } = refitTestTimings(
-    runs,
-    previous,
-    {
+  const { timings, changes, runIds, contributingRunIds, rejectedWorkerKeys, parentSamples } =
+    refitTestTimings(runs, previous, {
       seedTooling,
-    },
-  );
+    });
   const { blacksmith, github, boat, toolingBlacksmith, toolingGithub, toolingBoat } =
     contributingRunIds;
   const prRunIds = new Set(runs.filter((run) => run.pullRequestMergeRef).map((run) => run.id));
@@ -475,10 +479,10 @@ async function main() {
     `Independent PR compact contributors: ${new Set([...blacksmith, ...github, ...boat].filter((id) => prRunIds.has(id))).size}; merge-ref samples never prune absent timings.\n`,
   );
   console.log(
-    `Independent packed release contributors: ${github.filter((id) => packedReleaseRunIds.has(id)).length}; partial inventories never prune absent timings.\n`,
+    `Independent packed release contributors: ${new Set([...blacksmith, ...github, ...boat].filter((id) => packedReleaseRunIds.has(id))).size}; partial inventories never prune absent timings.\n`,
   );
   console.log(
-    `Independent PR tooling contributors: ${new Set([...toolingBlacksmith, ...toolingGithub, ...toolingBoat]).size} (Blacksmith: ${toolingBlacksmith.length}; GitHub: ${toolingGithub.length}; Boat: ${toolingBoat.length}).${seedTooling ? " Explicit tooling seed; single-run measurements allowed." : ""}\n`,
+    `Independent tooling contributors: ${new Set([...toolingBlacksmith, ...toolingGithub, ...toolingBoat]).size} (Blacksmith: ${toolingBlacksmith.length}; GitHub: ${toolingGithub.length}; Boat: ${toolingBoat.length}).${seedTooling ? " Explicit tooling seed; single-run measurements allowed." : ""}\n`,
   );
   ciTestTimingsSchema.parse(timings);
   for (const profile of CI_TIMING_PROFILES) {
@@ -489,6 +493,24 @@ async function main() {
   console.log(
     `Sampled CI and release-check runs with successful timing jobs: ${runIds.join(", ")}\n`,
   );
+  const changedKeys = new Set(changes.map((change) => change.key));
+  const changedParents = parentSamples.filter((sample) =>
+    changedKeys.has(`compactGroupSeconds.${sample.profile}.${sample.parent}`),
+  );
+  if (changedParents.length > 0) {
+    console.log(
+      "Run-level parent samples collapse retries before cross-run filtering; incomplete generations do not contribute.\n",
+    );
+    console.log(
+      "| Run | Profile | Generation | Observed/expected parts | Summed seconds | Run parent seconds |\n| ---: | --- | --- | ---: | ---: | ---: |",
+    );
+    for (const sample of changedParents) {
+      console.log(
+        `| ${sample.runId} | ${sample.profile} | ${sample.generationKey} | ${sample.observedParts}/${sample.expectedParts} | ${sample.summedSeconds} | ${sample.runParentSeconds ?? "—"} |`,
+      );
+    }
+    console.log("");
+  }
   console.log("| Key | Old seconds | New seconds | Delta |\n| --- | ---: | ---: | ---: |");
   for (const change of changes) {
     const delta =

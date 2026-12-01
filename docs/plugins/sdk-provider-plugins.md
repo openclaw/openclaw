@@ -701,6 +701,7 @@ conversations, or transfer refresh grants to a transport.
 - `modelParams` contains only per-model params, with the current agent's model
   params taking precedence over default model params. Global and agent-wide
   params are excluded; `extraParams` still contains the merged request params.
+- `fallbackActive` is true when the current attempt uses a fallback model.
 - `modelCallUrgency` is the host's `foreground`, `normal`, or `background`
   classification. Translate it into provider-native scheduling hints only when
   the selected endpoint supports them and the operator has enabled the behavior.
@@ -723,12 +724,13 @@ explicit payload tiers, provider identity, credentials, and cancellation. It doe
 not attach native OpenAI headers or unrelated Responses defaults.
 
 ClawRouter qualifies these routes from the OpenAI provider's Responses catalog
-entries and preserves exact `pricing.serviceTiers[].id` values in private route
-metadata. Its lightweight picker policy and runtime hook share those facts: Fast
-requires advertised `priority`, and explicit Ultrafast requires `ultrafast`.
-Missing tier metadata never enables Fast by model name. Pricing tiers describe
-model capability, not key entitlement; the service remains authoritative and
-returns an unallowed-tier error without silently downgrading the request.
+entries. The picker and automatic fallback use `permittedServiceTiers` from the key's
+matching unified Responses offer. If the field is absent, they use the model's
+pricing tiers. When a ClawRouter model runs as a fallback, an Ultrafast
+preference steps down to Fast or Standard if permitted. The saved preference
+does not change. A direct Fast or Ultrafast request is not silently downgraded
+when the model supports that speed but the key does not. The plugin does not
+retry a service-tier rejection.
 
 Bundled adapters share `wrapProviderPayloadHook` and `mapAssistantMessageStream`
 through the existing private `provider-stream-shared` seam. Payload composition
@@ -877,3 +879,12 @@ results with the native plugin's untrusted-content marking and result metadata.
 The native plugins and ClawRouter use the same codecs. Callers own credentials,
 endpoint admission, SSRF policy, cancellation, response limits and caching; a
 codec does not grant permission to execute an offer or establish its billing.
+
+The same family exports `buildResponsesSearchRequest`, `buildResponsesSearchPayload`,
+`requireResponsesSearchTextAndCitations` and
+`requireResponsesSearchTextCitationsAndInline`, with `ResponsesSearchResponse`.
+Native xAI tools and ClawRouter share this Responses text/citation codec. The
+request builder preserves the caller's qualified model, effort and tools and
+sets `store:false`; it does not authorize those inputs. Callers own terminal
+status, byte limits and billing. Inline offsets are opt-in and must have a
+qualified unit/mapping contract; ClawRouter does not enable them.

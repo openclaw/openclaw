@@ -51,7 +51,7 @@ describe("WorkboardView", () => {
       resetWorkboardConnectionState(host);
       renderView({ client, connected: false });
       expect(container.querySelector(".workboard-card")).toBe(retained);
-      client.request.mockResolvedValue({ cards: [] });
+      client.request.mockResolvedValue({ cards: [], boards: [{ id: "default", total: 0 }] });
       await loadWorkboard({ host, client, force: true });
       state.query = "release";
       renderView({ client });
@@ -396,6 +396,55 @@ describe("WorkboardView", () => {
     expect(container.querySelector(".workboard-board")?.textContent).toContain(
       "Assigned default work",
     );
+  });
+
+  it.each([0, 9, 14, 23])("shows board totals at every page boundary (order seed %i)", (seed) => {
+    const { state, container, renderView } = createWorkboardView();
+    // The last board summary predates a local archive. Only a complete card list supersedes it.
+    state.boards = [
+      { id: "default", total: 2, active: 2, archived: 0, byStatus: { todo: 2 } },
+      { id: "empty", total: 0, active: 0, archived: 0, byStatus: {} },
+    ];
+    const remaining = [
+      { board: "default", archived: false },
+      { board: "default", archived: true },
+      { board: "new", archived: false },
+      { board: "new", archived: true },
+    ];
+    const seen: typeof remaining = [];
+    let order = seed;
+    // Every prefix of the generated order is a possible page boundary.
+    while (remaining.length) {
+      const index = order % remaining.length;
+      order = Math.floor(order / remaining.length);
+      const row = expectDefined(remaining.splice(index, 1)[0], "remaining card");
+      seen.push(row);
+      const card = createWorkboardCard({
+        id: `card-${seen.length}`,
+        position: seen.length,
+        metadata: {
+          automation: { boardId: row.board },
+          ...(row.archived ? { archivedAt: 2 } : {}),
+        },
+      });
+      state.cards = [...state.cards, card];
+      state.nextCursor = remaining.length
+        ? { id: card.id, position: card.position, createdAt: card.createdAt }
+        : null;
+      renderView();
+      const { options } = filterPicker(container, "Filter by board");
+      const description = (id: string) =>
+        options.find((option) => option.value === id)?.description;
+      const discovered = seen.filter((entry) => entry.board === "new");
+      expect(description("default")).toBe(
+        remaining.length ? "2 active · 2 total" : "1 active · 2 total",
+      );
+      expect(description("new")).toBe(
+        discovered.length
+          ? `${discovered.filter((entry) => !entry.archived).length} active · ${discovered.length} total`
+          : undefined,
+      );
+    }
   });
 
   it.each(["board", "agent"] as const)("filters cards through the %s picker", (kind) => {
