@@ -76,7 +76,6 @@ import {
   applyProviderLoginDefaultModel,
   withoutProviderModelPolicy,
 } from "./auth-model-policy.js";
-import { promotePersistedAuthProfile } from "./auth-profile-promotion.js";
 import {
   refreshProviderAuthAfterLogin,
   refreshRunningGatewayAuthState,
@@ -316,13 +315,6 @@ async function runProviderAuthMethod(
       const profile = expectDefined(persisted[0], "persisted auth profile");
       persistedProfiles.push(profile);
       login.assertCurrent?.();
-      await promotePersistedAuthProfile({
-        config: login.config,
-        agentDir: login.agentDir,
-        provider: profile.credential.provider,
-        profileId: profile.profileId,
-        assertCurrent: login.assertCurrent,
-      });
     }
 
     // Replay only the login's changes; the writer may have newer unrelated settings.
@@ -763,13 +755,6 @@ async function runModelsAuthLoginFlow(
   if (imported && "unavailableReason" in imported) {
     await prompter.note(imported.unavailableReason, "Existing CLI sign-in");
   } else if (imported) {
-    await promotePersistedAuthProfile({
-      config: context.config,
-      agentDir: context.agentDir,
-      provider: imported.provider,
-      profileId: imported.profileId,
-      assertCurrent: opts.assertCurrent,
-    });
     const authRefresh = await refreshProviderAuthAfterLogin({ ...opts, agentId: context.agentId });
     if (imported.configUpdated) {
       logConfigUpdated(opts.runtime);

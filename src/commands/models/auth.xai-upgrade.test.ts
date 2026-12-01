@@ -11,17 +11,13 @@ import {
   withStateDirEnv,
 } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { upsertAuthProfileAsync } from "../../agents/auth-profiles/profiles.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../../agents/auth-profiles/store-runtime.js";
 import { writeFixtureJson } from "../../cli/cli-fixtures.test-support.js";
 import { createTestModelDefinition } from "../test-runtime-config-helpers.js";
 import { runModelsAuthLoginFlowCore } from "./auth.js";
 
-// Credential ordering is independent of the config merge; keep the real login and disk writer.
-vi.mock("../../agents/auth-profiles/profiles.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../agents/auth-profiles/profiles.js")>()),
-  promoteAuthProfileInOrder: vi.fn(async () => ({ ok: true, value: { version: 1, profiles: {} } })),
-}));
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -137,6 +133,45 @@ it("removes copied xAI thinking fields from disk through runModelsAuthLoginFlowC
     expect(row).not.toHaveProperty("thinkingLevelMap");
     expect(row.compat ?? {}).not.toHaveProperty("supportedReasoningEfforts");
     expect(saved.models.providers.custom.models).toEqual([other]);
+  });
+});
+
+it("a subscription sign-in beside a saved API key writes no auth order", async () => {
+  const gatewayPort = await acquireTestPortBlock({ offsets: [0] });
+  onTestFinished(() => gatewayPort.release());
+  await withStateDirEnv("xai-login-order-", async ({ stateDir }) => {
+    const configPath = path.join(stateDir, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await writeFixtureJson(configPath, {
+      gateway: { mode: "local", port: gatewayPort.port },
+      plugins: { allow: ["xai"] },
+      agents: { defaults: { workspace: path.join(stateDir, "workspace") } },
+      auth: { profiles: { "xai:manual": { provider: "xai", mode: "api_key" } } },
+    });
+    await upsertAuthProfileAsync({
+      profileId: "xai:manual",
+      credential: { type: "api_key", provider: "xai", key: "fixture-key" },
+    });
+    stubXaiDeviceCodeFetch(() => ({
+      access_token: "fixture-access",
+      refresh_token: "fixture-refresh",
+      expires_in: 86400,
+    }));
+
+    const result = await runModelsAuthLoginFlowCore({
+      provider: "xai",
+      method: "oauth",
+      agent: "main",
+      credentialOnly: true,
+      runtime: createRuntimeEnv(),
+      prompter: createTestWizardPrompter(),
+      openUrl: async () => {},
+    });
+
+    expect(result.profiles).toHaveLength(1);
+    const agentDir = path.join(stateDir, "agents", "main", "agent");
+    expect(loadPersistedAuthProfileStore(agentDir)?.order).toBeUndefined();
+    expect(JSON.parse(await fs.readFile(configPath, "utf8")).auth).not.toHaveProperty("order");
   });
 });
 

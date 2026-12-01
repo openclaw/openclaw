@@ -10,7 +10,6 @@ import {
   upsertAuthProfileWithLockOrThrow,
 } from "../agents/auth-profiles/profiles.js";
 import { resolveSharedMainAuthAgentDir } from "../agents/auth-profiles/shared-main-dir.js";
-import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -149,6 +148,7 @@ export async function upsertApiKeyProfileAsync(
   return profileId;
 }
 
+/** Records a profile in config. Auth order is the user's setting: saving a credential never writes it. */
 export function applyAuthProfileConfig(
   cfg: OpenClawConfig,
   params: {
@@ -157,74 +157,23 @@ export function applyAuthProfileConfig(
     mode: "api_key" | "aws-sdk" | "oauth" | "token";
     email?: string;
     displayName?: string;
-    preferProfileFirst?: boolean;
   },
 ): OpenClawConfig {
-  const profiles = {
-    ...cfg.auth?.profiles,
-    [params.profileId]: {
-      provider: params.provider,
-      mode: params.mode,
-      ...(params.email ? { email: params.email } : {}),
-      ...(params.displayName ? { displayName: params.displayName } : {}),
+  return {
+    ...cfg,
+    auth: {
+      ...cfg.auth,
+      profiles: {
+        ...cfg.auth?.profiles,
+        [params.profileId]: {
+          provider: params.provider,
+          mode: params.mode,
+          ...(params.email ? { email: params.email } : {}),
+          ...(params.displayName ? { displayName: params.displayName } : {}),
+        },
+      },
     },
   };
-
-  const next = { ...cfg, auth: { ...cfg.auth, profiles } };
-  const configuredProfiles = Object.entries(cfg.auth?.profiles ?? {});
-  const orderEntries = Object.entries(cfg.auth?.order ?? {});
-  const preferProfileFirst = params.preferProfileFirst ?? true;
-  // Aliases only affect ordering. A config-only profile insertion must not
-  // discover plugins (and open their state database) when order cannot change.
-  if (
-    orderEntries.length === 0 &&
-    (!preferProfileFirst ||
-      !configuredProfiles.some(
-        ([profileId, profile]) => profileId !== params.profileId && profile.mode !== params.mode,
-      ))
-  ) {
-    return next;
-  }
-
-  const normalizedProvider = resolveProviderIdForAuth(params.provider, {
-    config: cfg,
-    storedCredential: true,
-  });
-  const matchesProvider = (provider: string, storedCredential = false) =>
-    resolveProviderIdForAuth(provider, { config: cfg, storedCredential }) === normalizedProvider;
-  const matchingOrderEntries = orderEntries.filter(([provider]) => matchesProvider(provider));
-  let providerOrder: string[] | undefined;
-  if (matchingOrderEntries.length > 0) {
-    const existingOrder = uniqueStrings(matchingOrderEntries.flatMap(([, order]) => order));
-    providerOrder = preferProfileFirst
-      ? [params.profileId, ...existingOrder.filter((profileId) => profileId !== params.profileId)]
-      : existingOrder.includes(params.profileId)
-        ? existingOrder
-        : [...existingOrder, params.profileId];
-  } else if (preferProfileFirst) {
-    const peers = configuredProfiles.filter(([, profile]) =>
-      matchesProvider(profile.provider, true),
-    );
-    if (
-      peers.some(
-        ([profileId, profile]) => profileId !== params.profileId && profile.mode !== params.mode,
-      )
-    ) {
-      providerOrder = [
-        params.profileId,
-        ...peers
-          .map(([profileId]) => profileId)
-          .filter((profileId) => profileId !== params.profileId),
-      ];
-    }
-  }
-  if (providerOrder) {
-    next.auth.order = {
-      ...Object.fromEntries(orderEntries.filter(([provider]) => !matchesProvider(provider))),
-      [normalizedProvider]: providerOrder,
-    };
-  }
-  return next;
 }
 
 /** Returns true when config still names a removed auth profile. */
