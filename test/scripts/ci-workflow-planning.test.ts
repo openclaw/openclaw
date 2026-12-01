@@ -3372,6 +3372,21 @@ describe("ci workflow guards", () => {
       return rows;
     }
 
+    const ordinaryEventTargets = [
+      "test/scripts/run-vitest-bounded.test.ts",
+      "test/scripts/run-vitest-state-cleanup.test.ts",
+      "test/scripts/vitest-worker-artifacts.test.ts",
+      "test/scripts/test-projects-empty-native.test.ts",
+      "src/gateway/board-store.test.ts",
+      "src/node-host/node-worker-prepared-workspace.test.ts",
+      "src/infra/sqlite-capabilities.test.ts",
+    ];
+    // These cases share one fixed source inventory; each manifest serializes it.
+    // Keep preparation lazy so filtering for another test does not build the plan.
+    let ordinaryEventPlan:
+      | NonNullable<ReturnType<typeof createSelectedNodeTestShardBundles>>
+      | undefined;
+
     it.each([
       { limit: 1, eventName: "push" as const },
       { limit: 20, eventName: "pull_request" as const },
@@ -3401,15 +3416,6 @@ describe("ci workflow guards", () => {
           placement_runner_backend: "github",
           boat_node_job_limit: String(limit),
         });
-        const targets = [
-          "test/scripts/run-vitest-bounded.test.ts",
-          "test/scripts/run-vitest-state-cleanup.test.ts",
-          "test/scripts/vitest-worker-artifacts.test.ts",
-          "test/scripts/test-projects-empty-native.test.ts",
-          "src/gateway/board-store.test.ts",
-          "src/node-host/node-worker-prepared-workspace.test.ts",
-          "src/infra/sqlite-capabilities.test.ts",
-        ];
         const options = {
           bundledPlanner: true,
           historicalCompatibility: false,
@@ -3421,10 +3427,10 @@ describe("ci workflow guards", () => {
           nodeRunnerBackend: "github" as const,
           runtimeJobs: true,
           bunTestRuntime: true,
-          nodeTestShards: expectDefined(
-            createSelectedNodeTestShardBundles(targets, { runnerBackend: "github" }),
+          nodeTestShards: (ordinaryEventPlan ??= expectDefined(
+            createSelectedNodeTestShardBundles(ordinaryEventTargets, { runnerBackend: "github" }),
             "hosted selected plan",
-          ),
+          )),
           scopeEnv: {
             OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND: expectDefined(
               admitted.outputs.effective_runner_backend,

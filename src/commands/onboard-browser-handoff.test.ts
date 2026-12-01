@@ -78,7 +78,7 @@ function displayedNotes() {
 }
 
 async function runHandoff(
-  params: Partial<Parameters<typeof runBrowserHatchHandoff>[0]> = {},
+  params: Partial<Parameters<typeof runBrowserHatchHandoff>[0]>,
   advanceMs = 0,
 ) {
   const result = runBrowserHatchHandoff({ config: {}, prompter, ...params });
