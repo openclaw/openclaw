@@ -8,7 +8,8 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { isRetryableGhJsonErrorMessage } from "./ci-run-timings.mjs";
 import {
-  timingCaptureSchema,
+  readTimingCapture,
+  writeTimingCapture,
   timingRunSchema,
   type CapturedTimingRun,
   type TimingSource,
@@ -96,9 +97,7 @@ async function main() {
       "Use --capture or --replay separately; capture must not overwrite --out or use --dry-run.",
     );
   }
-  const capture = values.replay
-    ? timingCaptureSchema.parse(JSON.parse(readFileSync(values.replay, "utf8")))
-    : undefined;
+  const capture = values.replay ? await readTimingCapture(values.replay) : undefined;
   const seedTooling = capture?.seedTooling ?? toolingRunIds.length > 0;
   const repo = z
     .string()
@@ -521,7 +520,15 @@ async function main() {
     await sampleWorkflow("ci.yml", "pull-request");
   }
   if (values.capture) {
-    const complete = timingCaptureSchema.parse({
+    const logCount = runs.reduce((total, run) => total + run.logs.length, 0);
+    const logCodeUnits = runs.reduce(
+      (total, run) => run.logs.reduce((sum, log) => sum + log.text.length, total),
+      0,
+    );
+    console.error(
+      `[ci-timings] writing capture: ${runs.length} cohorts, ${logCount} logs, ${logCodeUnits} log code units`,
+    );
+    writeTimingCapture(values.capture, {
       version: 1,
       complete: true,
       repository: repo,
@@ -531,8 +538,6 @@ async function main() {
       seedTooling,
       runs,
     });
-    mkdirSync(path.dirname(values.capture), { recursive: true });
-    writeFileSync(values.capture, JSON.stringify(complete));
     console.log(`Captured ${runs.length} timing cohorts; no timing file written.`);
     return;
   }
