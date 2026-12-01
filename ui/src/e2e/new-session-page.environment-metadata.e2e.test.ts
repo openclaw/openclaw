@@ -124,7 +124,7 @@ suite.define(() => {
         .poll(async () =>
           (await gateway.getRequests("environments.list")).map((request) => request.params),
         )
-        .toContainEqual({ runtimeId: "codex" });
+        .toContainEqual({ runtimeId: "codex", includeProfiles: false });
       await expect
         .poll(() => tooltipTitleText(restrictedDevice))
         .toBe("Ask an admin to allow the required command on this device, or pick another device.");
@@ -239,14 +239,17 @@ suite.define(() => {
       expect(await selectedRow.locator(".session-menu__check svg").isVisible()).toBe(true);
       expect(await selectionLayout()).toEqual(beforeSelection);
       expect(await gateway.getRequests("node.list")).toHaveLength(0);
-      const beforeRefresh = (await gateway.getRequests("environments.list")).length;
+      const inventoryMatch = { includeProfiles: false };
+      const beforeRefresh = (await gateway.getRequests("environments.list", inventoryMatch)).length;
       await gateway.emitGatewayEvent("presence", {
         presence: [{ instanceId: "other-browser", mode: "webchat", roles: ["operator"] }],
       });
       await page.locator("openclaw-new-session-page").evaluate(async (element) => {
         await (element as HTMLElement & { updateComplete: Promise<unknown> }).updateComplete;
       });
-      expect(await gateway.getRequests("environments.list")).toHaveLength(beforeRefresh);
+      expect(await gateway.getRequests("environments.list", inventoryMatch)).toHaveLength(
+        beforeRefresh,
+      );
       expect(await selectedRow.isEnabled()).toBe(true);
       const catalog = (
         status: "available" | "unavailable",
@@ -274,11 +277,16 @@ suite.define(() => {
           });
         }
       };
-      await gateway.deferNext("environments.list");
+      await gateway.deferNext("environments.list", inventoryMatch);
       await emitInventory();
-      await gateway.waitForRequest("environments.list", { after: beforeRefresh });
+      await gateway.waitForRequest("environments.list", {
+        after: beforeRefresh,
+        match: inventoryMatch,
+      });
       await emitInventory(31);
-      expect(await gateway.getRequests("environments.list")).toHaveLength(beforeRefresh + 1);
+      expect(await gateway.getRequests("environments.list", inventoryMatch)).toHaveLength(
+        beforeRefresh + 1,
+      );
       await pollDisabled(selectedRow).toBe(true);
       await captureDeviceRuntimeUiProof(suite, page, "04-device-refresh-focus.png");
       expect(
@@ -292,14 +300,18 @@ suite.define(() => {
       expect(await place.evaluate((element) => element.matches(":popover-open"))).toBe(true);
       expect(await selectedRow.getAttribute("aria-pressed")).toBe("true");
       for (let cycle = 1; cycle <= 4; cycle += 1) {
-        await gateway.deferNext("environments.list");
+        await gateway.deferNext("environments.list", inventoryMatch);
         await gateway.resolveDeferred(
           "environments.list",
           catalog("available", 2, `Build runner ${cycle}`),
+          { match: inventoryMatch },
         );
-        await gateway.waitForRequest("environments.list", { after: beforeRefresh + cycle });
+        await gateway.waitForRequest("environments.list", {
+          after: beforeRefresh + cycle,
+          match: inventoryMatch,
+        });
         await pollText(selectedRow).toContain(`Build runner ${cycle}`);
-        expect(await gateway.getRequests("environments.list")).toHaveLength(
+        expect(await gateway.getRequests("environments.list", inventoryMatch)).toHaveLength(
           beforeRefresh + cycle + 1,
         );
         expect(await selectedRow.isDisabled()).toBe(true);
