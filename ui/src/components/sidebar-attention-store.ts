@@ -7,7 +7,6 @@ import type {
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
-import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import {
@@ -18,9 +17,12 @@ import { loadCompactCronJobsPage } from "../lib/cron/jobs.ts";
 import { createCronReadState, readCronStatus } from "../lib/cron/state.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
-import { loadModelAuthStatus, nextModelAuthStatusRefreshAt } from "../lib/model-auth.ts";
+import {
+  hasTimedModelAuth,
+  loadModelAuthStatus,
+  nextModelAuthStatusRefreshAt,
+} from "../lib/model-auth.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
   dismissSidebarAttention,
   hasDeferredCronFailure,
@@ -36,14 +38,15 @@ import {
   buildSidebarInboxEntries,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
+import type { SidebarHealthAttention } from "./sidebar-attention-health.ts";
 import {
   type CronAttentionJob,
   buildSidebarAttentionEntries,
   applyCronAttentionEvent,
-  cronOverdueAt,
+  cronOwnerByJobId,
+  nextCronOverdueAt,
   compactCronAttentionJob,
 } from "./sidebar-attention-items.ts";
-import type { OpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
 import {
   resolveSidebarHistoricalUpdateAttention,
   resolveSidebarUpdateAttention,
@@ -86,7 +89,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly #stopSubscriptions: Array<() => void>;
   #outboxRuntime: typeof import("../lib/chat/outbox-attention.ts") | null = null;
   #disposed = false;
-  #openClawIdAttention: OpenClawIdAttention | null = null;
+  #healthAttention: SidebarHealthAttention | null = null;
   #openClawIdReadGeneration = 0;
 
   constructor(
@@ -185,7 +188,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
 
   #clearHealth(): void {
     this.#openClawIdReadGeneration += 1;
-    this.#openClawIdAttention = null;
+    this.#healthAttention = null;
     this.#cronJobs = [];
     this.#cronSchedulerEnabled = null;
     this.#cronRetryAt = undefined;
@@ -213,15 +216,12 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.#load(refreshAuth, retryCron);
       return;
     }
-    let refreshAt = Math.min(this.#modelAuthRefreshAt ?? Infinity, this.#cronRetryAt ?? Infinity);
-    refreshAt = Math.min(refreshAt, this.#openClawIdAttention?.nextChangeAt(now) ?? Infinity);
-    for (const job of this.#cronJobs) {
-      // Overdue uses a strict comparison; notify on the first millisecond after it.
-      const overdueAt = Math.floor(cronOverdueAt(job, this.#cronSchedulerEnabled)) + 1;
-      if (overdueAt > now) {
-        refreshAt = Math.min(refreshAt, overdueAt);
-      }
-    }
+    const refreshAt = Math.min(
+      this.#modelAuthRefreshAt ?? Infinity,
+      this.#cronRetryAt ?? Infinity,
+      this.#healthAttention?.nextChangeAt(now) ?? Infinity,
+      nextCronOverdueAt(this.#cronJobs, this.#cronSchedulerEnabled, now),
+    );
     if (!Number.isFinite(refreshAt)) {
       return;
     }
@@ -231,24 +231,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         this.#scheduleHealthRefresh();
       },
       Math.min(2_147_483_647, refreshAt - now),
-    );
-  }
-
-  #cronOwnerByJobId(): ReadonlyMap<string, string> | undefined {
-    const selection = this.sources.agentSelection.state;
-    const roster = this.sources.agents.state.agentsList;
-    if (selection.scopeId !== null || !roster) {
-      return undefined;
-    }
-    const namesByAgentId = new Map(
-      roster.agents.map((agent) => [normalizeAgentId(agent.id), normalizeAgentLabel(agent)]),
-    );
-    const defaultId = normalizeAgentId(roster.defaultId);
-    return new Map(
-      this.#cronJobs.map((job) => {
-        const ownerId = normalizeAgentId(job.agentId ?? defaultId);
-        return [job.id, namesByAgentId.get(ownerId) ?? ownerId];
-      }),
     );
   }
 
@@ -297,7 +279,11 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const attention = buildSidebarAttentionEntries({
       cronJobs: this.#cronJobs,
       cronSchedulerEnabled: this.#cronSchedulerEnabled,
-      cronOwnerByJobId: this.#cronOwnerByJobId(),
+      cronOwnerByJobId: cronOwnerByJobId(
+        this.#cronJobs,
+        this.sources.agentSelection.state.scopeId,
+        this.sources.agents.state.agentsList,
+      ),
       modelAuthStatus: this.#modelAuthStatus,
       modelAuthAgentId: this.#modelAuthAgentId,
       now,
@@ -307,7 +293,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       attention: [
         ...attention,
         ...(historicalUpdate ? [historicalUpdate] : []),
-        ...(this.#openClawIdAttention?.items(now) ?? []),
+        ...(this.#healthAttention?.items(now) ?? []),
       ],
       outbox,
       mentions: this.mentions.snapshot.items,
@@ -491,6 +477,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                 this.#modelAuthAgentId = agentId;
                 this.#modelAuthRefreshAt = nextModelAuthStatusRefreshAt(status);
                 publishSource({ cronInventoryComplete: false, modelAuthAgentId: agentId });
+                if (!this.sources.config.current.openclawIdEnabled) {
+                  this.refreshOpenClawId();
+                }
               }
             }
           } finally {
@@ -513,33 +502,38 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const client = snapshot.client;
     const revision = this.sources.gateway.connectionRevision;
     const scope = gatewayPresentationScope(this.sources.gateway);
+    const enabled = this.sources.config.current.openclawIdEnabled === true;
     const current = () =>
       !this.#disposed &&
       generation === this.#openClawIdReadGeneration &&
-      this.sources.config.current.openclawIdEnabled === true &&
+      (enabled || hasTimedModelAuth(this.#modelAuthStatus)) &&
       this.sources.gateway.snapshot.phase === "connected" &&
       this.sources.gateway.snapshot.client === client &&
       this.sources.gateway.connectionRevision === revision &&
       gatewayPresentationScope(this.sources.gateway) === scope;
     if (!client || !current() || !hasOperatorReadAccess(snapshot.hello?.auth ?? null)) {
-      if (this.#openClawIdAttention !== null) {
-        this.#openClawIdAttention = null;
+      if (this.#healthAttention !== null) {
+        this.#healthAttention = null;
         this.onChange();
       }
       return;
     }
     void (async () => {
-      const { readOpenClawIdAttention } = await import("./sidebar-attention-openclaw-id.ts");
-      if (!current()) {
-        return;
-      }
-      const attention = await readOpenClawIdAttention(client, current);
-      if (attention && current()) {
-        this.#openClawIdAttention = attention;
-        // Join requests count down and expire without a Gateway event; keep each row current.
-        this.#scheduleHealthRefresh();
-        this.onChange();
-      }
+      // Timed account presentation stays outside the boot graph.
+      const { readSidebarHealthAttention } = await import("./sidebar-attention-health.ts");
+      readSidebarHealthAttention(
+        client,
+        current,
+        enabled,
+        () => this.#modelAuthStatus,
+        this.#healthAttention,
+        (attention) => {
+          this.#healthAttention = attention;
+          // Account notices enter their warning window and expire without a Gateway event.
+          this.#scheduleHealthRefresh();
+          this.onChange();
+        },
+      );
     })().catch(() => {
       // A failed read is not evidence that a known key problem was repaired.
     });
@@ -575,7 +569,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.#loadGeneration += 1;
       this.loadedClient = null;
       this.#openClawIdReadGeneration += 1;
-      this.#openClawIdAttention = null;
+      this.#healthAttention = null;
       this.#scheduleHealthRefresh();
       this.onChange();
       return;

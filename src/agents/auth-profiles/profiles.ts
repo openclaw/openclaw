@@ -1,6 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
@@ -30,7 +28,6 @@ import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import { logDroppedAuthProfileBookkeeping } from "./state-observation.js";
 import {
   ensureAuthProfileStoreForLocalUpdate,
-  ensureAuthProfileStoreForLocalUpdateAsync,
   loadAuthProfileStoreWithoutExternalProfilesAsync,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
   saveAuthProfileStore,
@@ -112,58 +109,6 @@ export async function setAuthProfileOrder(params: {
       return true;
     },
   });
-}
-
-/** Promotes across shared-credential/local-order owners; otherwise relogin leaves stale order. */
-export async function promoteAuthProfileInOrder(params: {
-  agentDir?: string;
-  provider: string;
-  profileId: string;
-  createIfMissing?: boolean;
-  createFromOrder?: string[];
-  assertCurrent?: () => void;
-}): Promise<Result<AuthProfileStore, "lock-contention">> {
-  params.assertCurrent?.();
-  const providerKey = resolveProviderIdForAuth(params.provider);
-  const effectiveStore = await ensureAuthProfileStoreForLocalUpdateAsync(params.agentDir);
-  const updated = await updateAuthProfileStoreWithLock({
-    agentDir: params.agentDir,
-    assertCurrent: params.assertCurrent,
-    saveOptions: { preserveOrderProfileIds: [params.profileId, ...(params.createFromOrder ?? [])] },
-    updater: (store) => {
-      const profile = store.profiles[params.profileId] ?? effectiveStore.profiles[params.profileId];
-      if (!profile || resolveProviderIdForAuth(profile.provider) !== providerKey) {
-        return false;
-      }
-      const matchingOrderEntries = listProviderAuthStateEntries(store.order, providerKey);
-      const existing =
-        matchingOrderEntries.find(([key]) => normalizeProviderId(key) === providerKey)?.[1] ??
-        matchingOrderEntries[0]?.[1];
-      if (!existing?.length && !params.createIfMissing) {
-        return false;
-      }
-      const next = dedupeProfileIds([
-        params.profileId,
-        ...(existing?.length
-          ? existing
-          : params.createFromOrder !== undefined
-            ? params.createFromOrder
-            : listProfilesForProvider(store, providerKey)),
-      ]);
-      if (
-        existing?.length &&
-        next.length === existing.length &&
-        next.every((profileId, idx) => profileId === existing[idx]) &&
-        matchingOrderEntries.length === 1 &&
-        matchingOrderEntries[0]?.[0] === providerKey
-      ) {
-        return false;
-      }
-      store.order = replaceProviderAuthState(store.order, providerKey, next);
-      return true;
-    },
-  });
-  return updated === null ? err("lock-contention") : ok(updated);
 }
 
 /** @deprecated Use upsertAuthProfileAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */

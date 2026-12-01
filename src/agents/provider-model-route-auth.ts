@@ -54,7 +54,7 @@ type ProviderModelAuthSourceDecision =
       source?: ProviderModelAuthProfileSource;
     };
 
-type ProviderModelRouteAuthDecision =
+export type ProviderModelRouteAuthDecision =
   | {
       kind: "selected";
       selection: ProviderModelAuthSourceSelection & { route: ProviderModelRouteCandidate };
@@ -335,13 +335,31 @@ export function selectProviderModelRouteAuth(params: {
     (params.resolution.routes.length === 1
       ? params.resolution.routes[0]?.authRequirement
       : undefined);
+  const preference = params.resolution.preferredAuthRequirement;
+  const keepAuthRequirement =
+    params.resolution.keepAuthRequirement === true &&
+    !configuredRequirement &&
+    params.sourcePlan.kind === "automatic" &&
+    !params.sourcePlan.profiles.explicitOrder;
+  const preferredRequirement =
+    keepAuthRequirement &&
+    preference &&
+    params.sourcePlan.kind === "automatic" &&
+    params.sourcePlan.orderedProfiles.some(
+      (profile) =>
+        routeForMode(params.resolution, profile.mode, profile.authRequirement)?.authRequirement ===
+        preference,
+    )
+      ? preference
+      : undefined;
+  const sourceRequirement = configuredRequirement ?? preferredRequirement;
   const effectiveSourcePlan =
-    params.sourcePlan.kind === "automatic" && configuredRequirement
+    params.sourcePlan.kind === "automatic" && sourceRequirement
       ? buildProviderModelAuthSourcePlan({
           profiles: params.sourcePlan.orderedProfiles.filter(
             (profile) =>
               resolveProviderModelRouteAuthRequirement(profile.mode, profile.authRequirement) ===
-              configuredRequirement,
+              sourceRequirement,
           ),
           explicitOrder: params.sourcePlan.profiles.explicitOrder,
           preserveProfilePriority: params.sourcePlan.preserveProfilePriority,
@@ -350,7 +368,12 @@ export function selectProviderModelRouteAuth(params: {
           // route-compatible subset must not make a configured provider look
           // zero-config and thereby re-admit an ambient credential.
           declaredProfileCount: params.sourcePlan.declaredProfileCount,
-          ...(params.sourcePlan.fallback ? { fallback: params.sourcePlan.fallback } : {}),
+          ...(params.sourcePlan.fallback &&
+          (!preferredRequirement ||
+            routeForMode(params.resolution, params.sourcePlan.fallback.mode)?.authRequirement ===
+              preferredRequirement)
+            ? { fallback: params.sourcePlan.fallback }
+            : {}),
         })
       : params.sourcePlan;
   const sourceDecision = selectProviderModelAuthSources({
@@ -404,7 +427,11 @@ export function selectProviderModelRouteAuth(params: {
   if (sourceDecision.kind === "rejected") {
     return reject(sourceDecision.reason, explainProfileMismatch(sourceDecision.message), {
       source: sourceDecision.source,
-      route: configuredRoute,
+      route:
+        configuredRoute ??
+        (preferredRequirement
+          ? params.resolution.routes.find((route) => route.authRequirement === preferredRequirement)
+          : undefined),
       ...profileMismatch,
     });
   }
@@ -414,12 +441,11 @@ export function selectProviderModelRouteAuth(params: {
   );
   let routeProfileAttempts = logicalProfiles.flatMap((source) => {
     const route = routeForMode(params.resolution, source.mode, source.authRequirement);
-    if (!route || (configuredRequirement && route.authRequirement !== configuredRequirement)) {
+    if (!route || (sourceRequirement && route.authRequirement !== sourceRequirement)) {
       return [];
     }
     return [{ source, route }];
   });
-  const preference = params.resolution.preferredAuthRequirement;
   if (
     preference &&
     !configuredRequirement &&
@@ -481,9 +507,14 @@ export function selectProviderModelRouteAuth(params: {
   const directSourceRoute = directSource
     ? routeForMode(params.resolution, directSource.mode)
     : undefined;
+  const selectedRequirement =
+    sourceRequirement ??
+    (keepAuthRequirement
+      ? (winner?.route.authRequirement ?? directSourceRoute?.authRequirement)
+      : undefined);
   const directRoute =
     directSourceRoute &&
-    (!configuredRequirement || directSourceRoute.authRequirement === configuredRequirement)
+    (!selectedRequirement || directSourceRoute.authRequirement === selectedRequirement)
       ? directSourceRoute
       : undefined;
   if (directSource && directSource.mode && !directRoute && !winner) {
@@ -548,9 +579,11 @@ export function selectProviderModelRouteAuth(params: {
     ...routeProfileAttempts.filter(
       (attempt) => attempt.route.authRequirement === winner?.route.authRequirement,
     ),
-    ...routeProfileAttempts.filter(
-      (attempt) => attempt.route.authRequirement !== winner?.route.authRequirement,
-    ),
+    ...(!keepAuthRequirement
+      ? routeProfileAttempts.filter(
+          (attempt) => attempt.route.authRequirement !== winner?.route.authRequirement,
+        )
+      : []),
   ];
   const attempts: ProviderModelRouteAuthAttempt[] = orderedProfileAttempts.map(
     (attempt, index) => ({

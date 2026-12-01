@@ -644,7 +644,7 @@ describe("renderModelProviders", () => {
         defaultModels: { primary: "", fallbacks: [], utilityModel: null },
         thinkingOverridden: false,
         fastModeOverridden: false,
-        catalogProviders: [{ ...openai, apiKeyProvider: "openai" }],
+        catalogProviders: [{ ...openai, apiKeyProviders: ["openai"] }],
         onCatalogConnect,
       }),
     );
@@ -654,7 +654,7 @@ describe("renderModelProviders", () => {
     button(catalog!, "Connect")?.click();
     expect(onCatalogConnect).toHaveBeenCalledWith("openai");
     // Connected: the catalog moves below as "Add a provider" and marks the provider in use.
-    mount(props({ catalogProviders: [openai] }), container);
+    mount(props({ catalogProviders: [{ ...openai, apiKeyProviders: [] }] }), container);
     expect(container.querySelector(".model-providers__defaults")).not.toBeNull();
     const later = container.querySelector("[data-models-catalog]");
     expect(text(later)).toContain(t("modelProviders.catalog.title"));

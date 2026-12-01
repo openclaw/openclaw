@@ -27,4 +27,11 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["projects.moveSession", "projects-session-move", "operator.write", "2026.11", OWN_SESSION_WRITE],
   ["cron.acknowledgeFailure", "cron", "operator.read", "2026.11"],
   ["projects.rename", "projects", "operator.admin", "2026.11"],
+  [
+    "models.authProfileRename",
+    "models-auth-order",
+    "operator.admin",
+    "2026.12",
+    CONTROL_PLANE_WRITE,
+  ],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];
