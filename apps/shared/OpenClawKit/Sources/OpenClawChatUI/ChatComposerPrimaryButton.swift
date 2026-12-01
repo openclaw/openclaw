@@ -99,12 +99,7 @@ extension OpenClawChatComposer {
                 ink: self.sendButtonForeground,
                 borderOpacity: self.sendButtonBorderOpacity,
                 queueModes: self.inputModel?.sendModeChoices ?? [],
-                action: { mode in
-                    self.markAwaitingReplyIfNeeded()
-                    // The message leaves from the field this button sits in.
-                    ChatSendEntrance.composerWillSend()
-                    self.sendDraftIfEnabled(queueMode: mode)
-                }),
+                action: self.sendPhoneDraft),
             stop: .init(
                 canStop: self.viewModel.hasAbortableRun,
                 isAborting: self.viewModel.isAborting,
@@ -114,6 +109,12 @@ extension OpenClawChatComposer {
             sessionKey: self.viewModel.sessionKey,
             controlSize: self.cleanControlHeight,
             visualSize: self.cleanIconControlSize)
+    }
+
+    func sendPhoneDraft(queueMode: OpenClawChatQueueMode?) {
+        self.markAwaitingReplyIfNeeded()
+        ChatSendEntrance.composerWillSend()
+        self.sendDraftIfEnabled(queueMode: queueMode)
     }
 
     var phonePrimaryRole: ChatComposerPrimaryRole {
