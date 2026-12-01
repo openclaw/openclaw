@@ -649,7 +649,12 @@ data class ChatHistory(
   val isDelta: Boolean = false,
   val olderComplete: Boolean = false,
 ) {
-  internal fun oldestPosition(): ChatHistoryPosition? = messages.asSequence().mapNotNull { it.displayPosition }.minByOrNull { it.rawSeq }
+  internal fun oldestPagingRow(): ChatMessage? {
+    val first = messages.firstOrNull() ?: return null
+    val source = first.displayPosition?.source ?: return first
+    // Activity can move within a same-source segment, but never across an imported row.
+    return messages.asSequence().takeWhile { it.displayPosition?.source == source }.minBy { checkNotNull(it.displayPosition).rawSeq }
+  }
 }
 
 /** Paging is independent of initial hydration and never blocks the composer. */

@@ -223,6 +223,18 @@ broad or mixed selections, extra Vitest arguments, and groups requiring a build
 retain the full registry. Test inventory, process isolation, and artifact
 verification are unchanged.
 
+The exact worker-lifecycle source checker uses the tooling-only compiled-worker
+registry. It checks synthetic Git trees and lifecycle declarations without loading
+a Gateway or runtime fixture. Mixed selections and extra Vitest arguments retain
+the full registry.
+
+The CI Git-owner and Linux checkout fixtures also use the tooling-only registry.
+They execute native Git, Python, and JavaScript fixtures without compiled runtime
+workers; mixed selections keep the full registry.
+
+The changed-file check routing suite also uses tooling-only workers. Its Git,
+formatter, and lint fixtures keep their existing process boundaries and checks.
+
 When the artifact producer selects both channels and core support checks with
 matching compiler heap options, they share one full compiled-worker generation.
 Both test commands still run concurrently with their original configurations,
@@ -416,6 +428,11 @@ Eligible core-source and core-test PRs use targeted type checks when every selec
 
 Numeric test-budget records retain full guard coverage without widening an
 otherwise scoped source/test compiler and lint selection.
+
+Qualified source and root-test edits lint the changed files and their transitive
+consumers. Configuration inputs, missing files, and ambient declarations retain the
+full lint fallback. The central row keeps the complete test and root-file
+resource-safety scan when it replaces full scripts lint with selected files.
 
 Selected singleton compiler rows share setup in pairs within the existing
 two-compiler limit. Full stripes and rows carrying root partitions stay unchanged.
@@ -707,6 +724,10 @@ Auto-reply reply tests run files in parallel with two workers per compact group.
 The Gateway isolated/database-worker cohort keeps its two-worker budget, including
 roomy serial Blacksmith and hybrid jobs, to leave cold startup headroom within
 existing test deadlines. Other packed groups retain their existing caps.
+
+When new timings overflow the hourly hybrid plan, bounded split recovery retains
+the existing row cap and checks both native and hosted retry costs. See
+[capacity and shard weights](/ci/capacity).
 
 Commands tests share the existing worker budget across independent files. The
 Doctor session SQLite cases are split by operation while preserving the complete

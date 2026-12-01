@@ -38,6 +38,8 @@ Shape:
 ```ts
 type MessagePresentation = {
   title?: string;
+  /** Link the title opens. */
+  titleUrl?: string;
   tone?: "neutral" | "info" | "success" | "warning" | "danger";
   blocks: MessagePresentationBlock[];
 };
@@ -576,6 +578,7 @@ authored text ships verbatim instead of the generic flatten below.
 Fallback text includes:
 
 - `title` as the first line
+- `titleUrl` as the last line
 - `text` blocks as normal paragraphs
 - `context` blocks as compact context lines
 - `divider` blocks as a visual separator
@@ -617,6 +620,9 @@ Examples:
 - A channel without native chart support lists the chart data as text.
 - A channel without native table support lists every table row as text.
 - A URL-only button becomes either a native link button or a fallback URL line.
+- A `titleUrl` becomes a linked title on channels whose capabilities declare
+  `titleLinks` (Slack, Telegram, Discord); elsewhere the URL follows the blocks
+  as a text block.
 - Optional pin failures do not fail the delivered message.
 
 The main exception is `delivery.pin.required: true`; if pinning is requested as

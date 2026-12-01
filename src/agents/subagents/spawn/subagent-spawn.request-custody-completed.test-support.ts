@@ -384,6 +384,8 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             expectDefined(nativeCompletion, "native child completion"),
             signal,
           ).catch(reportNativeFailure);
+          // Native completion can precede its detached requester-settlement wake.
+          await withinTest(options.settleRootWork(true), signal);
           expect(runningCommand.exited).toBe(true);
           expect(
             isPidDefinitelyDead(expectDefined(runningCommand.pid, "completed child command pid")),
@@ -564,9 +566,10 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             },
             true,
           );
+          // The consumed request left nothing to stop, as the channel fast path reports.
           expect(stopped).toMatchObject({
             shouldContinue: false,
-            reply: { text: "⚙️ Agent was aborted." },
+            reply: { text: "⚙️ Nothing was running." },
           });
           expect(readSession(original.sessionKey)).toMatchObject({
             abortedLastRun: true,

@@ -27,6 +27,8 @@ const gatewayAggregate = "test/vitest/vitest.gateway.config.ts";
 const githubReadTarget = "src/gateway/server-methods/sessions-github-read.target.test.ts";
 const streamApproval = "src/gateway/server-methods/cron-stream-approval.integration.test.ts";
 const recapFreshness = "src/gateway/session-activity-summaries.freshness.test.ts";
+const statusText = "src/status/status-text.test.ts";
+const unitSrc = "test/vitest/vitest.unit-src.config.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
 const cronCohort = [
@@ -71,6 +73,9 @@ const ciVolumeTargets = [
   "test/scripts/type-suppression-inventory.test.ts",
 ];
 const ciFailedTests = "test/scripts/ci-failed-tests.test.ts";
+const changedLanes = "test/scripts/changed-lanes.test.ts";
+const lifecycleCheck = "test/scripts/check-runtime-process-lifecycle.test.ts";
+const ciGitChecks = ["test/scripts/ci-git-owner.test.ts", "test/scripts/ci-linux-git.test.ts"];
 
 it.each([
   {
@@ -88,6 +93,26 @@ it.each([
   { name: "broad Gateway aggregate", config: gatewayAggregate, files: [], runtime: false },
   { name: "stream approval", config: gatewayMethods, files: [streamApproval], runtime: true },
   { name: "recap freshness", config: gatewayDatabase, files: [recapFreshness], runtime: true },
+  {
+    name: "status text",
+    config: "test/vitest/vitest.unit.config.ts",
+    files: [statusText],
+    runtime: true,
+  },
+  { name: "CI status text", config: unitSrc, files: [statusText], runtime: true },
+  { name: "broad CI source unit", config: unitSrc, files: [], runtime: false },
+  {
+    name: "mixed CI status text",
+    config: unitSrc,
+    files: [statusText, "src/status/unknown.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "mixed status text",
+    config: "test/vitest/vitest.unit.config.ts",
+    files: [statusText, "src/status/unknown.test.ts"],
+    runtime: false,
+  },
   {
     name: "aggregate recap freshness",
     config: gatewayAggregate,
@@ -326,6 +351,24 @@ it.each([
 
 it.each([
   {
+    name: "changed-file check routing",
+    targets: [changedLanes],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "CI Git process fixtures",
+    targets: ciGitChecks,
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "worker lifecycle source checker",
+    targets: [lifecycleCheck],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
     name: "CI failure diagnostics",
     targets: [ciFailedTests],
     config: "test/vitest/vitest.tooling.config.ts",
@@ -334,6 +377,7 @@ it.each([
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
   { name: "recap freshness", targets: [recapFreshness], config: gatewayDatabase },
+  { name: "status text", targets: [statusText], config: "test/vitest/vitest.unit.config.ts" },
   { name: "cron completion", targets: [cronCompletion], config: gatewayServer },
   { name: "cron service", targets: [cronService], config: gatewayServer },
   { name: "complete cron cohort", targets: cronCohort, config: gatewayServer },
@@ -359,6 +403,17 @@ it.each([
 });
 
 it.each([
+  { targets: [changedLanes], extraArgs: false, preset: "tooling" },
+  { targets: [changedLanes, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [changedLanes], extraArgs: true, preset: "full" },
+  { targets: [ciGitChecks[0]!], extraArgs: false, preset: "tooling" },
+  { targets: [ciGitChecks[1]!], extraArgs: false, preset: "tooling" },
+  { targets: ciGitChecks, extraArgs: false, preset: "tooling" },
+  { targets: [...ciGitChecks, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: ciGitChecks, extraArgs: true, preset: "full" },
+  { targets: [lifecycleCheck], extraArgs: false, preset: "tooling" },
+  { targets: [lifecycleCheck, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [lifecycleCheck], extraArgs: true, preset: "full" },
   { targets: [ciFailedTests], extraArgs: false, preset: "tooling" },
   { targets: [ciFailedTests, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [ciFailedTests], extraArgs: true, preset: "full" },
@@ -370,6 +425,9 @@ it.each([
   { targets: [streamApproval, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [recapFreshness], extraArgs: false, preset: "runtime" },
   { targets: [recapFreshness, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [statusText], extraArgs: false, preset: "runtime" },
+  { targets: [statusText, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [statusText], extraArgs: true, preset: "full" },
   { targets: [cronCompletion], extraArgs: false, preset: "runtime" },
   { targets: [cronCompletion, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [cronService], extraArgs: false, preset: "runtime" },
@@ -386,6 +444,17 @@ it.each([
       targets.map((target) => ({ target })),
       extraArgs,
     ),
+  ).toBe(preset);
+});
+
+it.each([
+  { files: [statusText], extraArgs: false, preset: "runtime" },
+  { files: [statusText, "src/status/unknown.test.ts"], extraArgs: false, preset: "full" },
+  { files: [], extraArgs: false, preset: "full" },
+  { files: [statusText], extraArgs: true, preset: "full" },
+])("keeps CI source-unit workers $preset for $files", ({ files, extraArgs, preset }) => {
+  expect(
+    resolveCiVitestWorkerPreset([{ configs: [unitSrc], includePatterns: files }], extraArgs),
   ).toBe(preset);
 });
 
