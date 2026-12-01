@@ -142,3 +142,28 @@ it("rejects a stale library mount after reload even when the runtime bind still 
     expect(() => assertSystemdBindMountLayout(host, old, binds)).toThrow("filesystem view");
   }
 });
+
+it("matches the stock binfmt mount stack by parentage, not list order or IDs", () => {
+  const root = "8:1 / / rw - ext4 /dev/root rw";
+  const point = "/proc/sys/fs/binfmt_misc";
+  const automount = `0:34 / ${point} rw,relatime - autofs systemd-1 rw`;
+  const binfmt = `0:45 / ${point} rw,noexec - binfmt_misc binfmt_misc rw`;
+  const proc = "0:9 / /proc rw - proc proc rw";
+  const host = [`88 0 ${root}`, `81 88 ${proc}`, `40 81 ${automount}`, `94 40 ${binfmt}`].join(
+    "\n",
+  );
+  // The visible binfmt layer is listed before the autofs layer after cloning.
+  const live = [`22 101 ${binfmt}`, `7 87 ${proc}`, `101 7 ${automount}`, `87 0 ${root}`].join(
+    "\n",
+  );
+  expect(() => assertSystemdBindMountLayout(host, live, [])).not.toThrow();
+  for (const wrong of [
+    live.replace("22 101", "22 7"), // layers claim the same parent
+    live.replace("22 101", "22 7").replace("101 7", "101 22"), // reversed stack
+    live.replace("101 7", "101 22"), // a cycle
+    live.replace(binfmt, binfmt.replace("rw,noexec", "rw")),
+    live.replace(automount, automount.replace("systemd-1", "other-source")),
+  ]) {
+    expect(() => assertSystemdBindMountLayout(host, wrong, [])).toThrow("filesystem view");
+  }
+});

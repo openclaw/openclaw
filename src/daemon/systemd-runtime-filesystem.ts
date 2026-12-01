@@ -37,30 +37,71 @@ async function sameFile(a: string, b: string): Promise<boolean> {
   return sameFileIdentity(left, right);
 }
 
-// Mount IDs and peer-group numbers change on a namespace clone. Filesystem, root,
-// mountpoint and effective VFS/superblock flags must not. Reject stacked/idmapped
-// mounts rather than guessing which layer or ID map a future lookup will see.
-function readMountLayout(text: string) {
-  const layout = new Map<string, { root: string; backing: string; flags: string[] }>();
+type Mount = { root: string; backing: string; flags: string[] };
+
+function coveringMount<T>(layout: Map<string, T[]>, file: string) {
+  for (let target = file; ; target = path.dirname(target)) {
+    const top = layout.get(target)?.at(-1);
+    if (top !== undefined) {
+      return { target, top };
+    }
+    if (target === "/") {
+      throw unavailable();
+    }
+  }
+}
+
+// A mounted autofs directory commonly has a second mount at the same path. Kernel
+// parent IDs identify its layers within one namespace; IDs and listing order do
+// not identify corresponding mounts across namespaces.
+function readMountLayout(text: string): Map<string, Mount[]> {
+  type Layer = Mount & { id: string };
+  const byTarget = new Map<string, Map<string, Layer>>();
+  const ids = new Set<string>();
   for (const line of text.trimEnd().split("\n")) {
     const [left, right] = line.split(" - ");
-    const fields = left?.split(" ");
-    if (!fields?.[2] || !fields[3] || !fields[4] || !fields[5] || !right) {
+    const [id, parent, device, root, where, options, ...tags] = left?.split(" ") ?? [];
+    if (!id || !parent || !device || !root || !where?.startsWith("/") || !options || !right) {
       throw unavailable();
     }
-    const target = decodeMountInfoPath(fields[4]);
-    const flags = fields[5].split(",");
-    if (layout.has(target) || fields.includes("unbindable") || flags.includes("idmapped")) {
+    const target = decodeMountInfoPath(where);
+    const flags = options.split(",");
+    const children = byTarget.get(target) ?? new Map<string, Layer>();
+    if (
+      ids.has(id) ||
+      children.has(parent) ||
+      tags.includes("unbindable") ||
+      flags.includes("idmapped")
+    ) {
       throw unavailable();
     }
-    layout.set(target, {
-      root: decodeMountInfoPath(fields[3]),
-      backing: fields[2] + " " + right,
+    ids.add(id);
+    children.set(parent, {
+      id,
+      root: decodeMountInfoPath(root),
+      backing: device + " " + right,
       flags,
     });
+    byTarget.set(target, children);
   }
-  if (!layout.has("/")) {
+  const roots = [...(byTarget.get("/")?.keys() ?? [])].filter((parent) => !ids.has(parent));
+  if (roots.length !== 1) {
     throw unavailable();
+  }
+  const layout = new Map<string, Layer[]>();
+  // Visit ancestors first, then follow the unique child at this target from the
+  // visible parent layer. Unreachable layers include cycles and hidden subtrees.
+  for (const target of [...byTarget.keys()].sort((a, b) => a.length - b.length)) {
+    const children = byTarget.get(target)!;
+    const parent = target === "/" ? roots[0]! : coveringMount(layout, path.dirname(target)).top.id;
+    const stack: Layer[] = [];
+    for (let child = children.get(parent); child; child = children.get(child.id)) {
+      stack.push(child);
+    }
+    if (stack.length !== children.size) {
+      throw unavailable();
+    }
+    layout.set(target, stack);
   }
   return layout;
 }
@@ -76,33 +117,36 @@ export function assertSystemdBindMountLayout(
   const originals = readMountLayout(host);
   const expected = new Map(originals);
   for (const { target, source, flags } of binds) {
-    let parent = source;
-    while (!originals.has(parent)) {
-      parent = path.dirname(parent);
-    }
-    const mount = originals.get(parent)!;
+    const { target: parent, top: mount } = coveringMount(originals, source);
     for (const name of expected.keys()) {
       if (name.startsWith(target + "/")) {
         expected.delete(name);
       }
     }
-    expected.set(target, {
-      root: path.join(mount.root, path.relative(parent, source)),
-      backing: mount.backing,
-      flags: [...new Set([...mount.flags.filter((flag) => flag !== "rw"), "ro", ...flags])],
-    });
+    expected.set(target, [
+      {
+        root: path.join(mount.root, path.relative(parent, source)),
+        backing: mount.backing,
+        flags: [...new Set([...mount.flags.filter((flag) => flag !== "rw"), "ro", ...flags])],
+      },
+    ]);
   }
   const actual = readMountLayout(live);
   if (actual.size !== expected.size) {
     throw unavailable();
   }
-  for (const [target, mount] of expected) {
+  for (const [target, stack] of expected) {
     const seen = actual.get(target);
     if (
-      !seen ||
-      seen.root !== mount.root ||
-      seen.backing !== mount.backing ||
-      seen.flags.toSorted().join(",") !== mount.flags.toSorted().join(",")
+      seen?.length !== stack.length ||
+      stack.some((mount, index) => {
+        const layer = seen[index]!;
+        return (
+          layer.root !== mount.root ||
+          layer.backing !== mount.backing ||
+          layer.flags.toSorted().join(",") !== mount.flags.toSorted().join(",")
+        );
+      })
     ) {
       throw unavailable();
     }
