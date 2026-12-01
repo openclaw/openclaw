@@ -129,7 +129,7 @@ struct SessionDashboardScreenTests {
                 clientId: "ios",
                 clientMode: "node",
                 clientDisplayName: "Phone"))
-        let url = try #require(SessionDashboardScreen.dashboardURL(config: config, sessionKey: "main"))
+        let url = try #require(SessionDashboardScreen.dashboardURL(config: config, sessionKey: "agent:main:main"))
         let sharedScript = AuthenticatedControlUI.authUserScript(
             config: config, pageURL: url, storedOperatorToken: nil)
         #expect(sharedScript?.contains("secret-token") == true)
