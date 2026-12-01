@@ -109,6 +109,23 @@ describe("detectZaiEndpoint", () => {
     );
   });
 
+  it("prefers an available Coding Plan GLM-5.1 over GLM-4.7 across regions", async () => {
+    const unavailable = { error: { code: "1211" } };
+    await expect(
+      detect({
+        fetchFn: makeFetch([
+          ["coding-global", "glm-5.4", 400, unavailable],
+          ["coding-cn", "glm-5.4", 400, unavailable],
+          ["global", "glm-5.2", 401],
+          ["cn", "glm-5.2", 401],
+          ["coding-global", "glm-5.1", 400, unavailable],
+          ["coding-global", "glm-4.7", 200],
+          ["coding-cn", "glm-5.1", 200],
+        ]),
+      }),
+    ).resolves.toMatchObject({ endpoint: "coding-cn", modelId: "glm-5.1" });
+  });
+
   it("rejects sub-cap error bodies that are not valid UTF-8 instead of classifying substituted text", async () => {
     // Invalid UTF-8 must not turn into a trusted error code via replacement characters.
     const corrupt = new TextEncoder().encode('{"code":1211,"msg":"X"}');

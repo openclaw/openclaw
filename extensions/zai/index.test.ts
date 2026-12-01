@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import type { Context, Model } from "openclaw/plugin-sdk/llm";
+import { streamSimple, type Context, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { buildOpenAICompletionsParams } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { buildZaiCatalogModels, ZAI_CODING_GLOBAL_BASE_URL } from "./model-definitions.js";
 
@@ -188,6 +188,61 @@ describe("zai provider plugin", () => {
     });
   });
 
+  it.each([
+    [undefined, undefined, "max", "enabled"],
+    ["high", undefined, "high", "enabled"],
+    ["off", undefined, "off", "disabled"],
+    ["off", "low", "low", "enabled"],
+  ] as const)(
+    "sends direct GLM-5.4 thinking (context %s, request %s)",
+    async (contextLevel, reasoning, forwarded, type) => {
+      const provider = await registerSingleProviderPlugin(plugin);
+      const row = buildZaiCatalogModels().find(({ id }) => id === "glm-5.4");
+      assert(row);
+      const model: Model<"openai-completions"> = {
+        ...row,
+        provider: "zai",
+        api: "openai-completions",
+        baseUrl: ZAI_CODING_GLOBAL_BASE_URL,
+        input: ["text"],
+      };
+      const streamFn = vi.fn<StreamFn>(streamSimple);
+      const wrap = provider.wrapSimpleCompletionStreamFn?.({
+        provider: "zai",
+        modelId: model.id,
+        model,
+        thinkingLevel: contextLevel,
+        streamFn,
+      });
+      assert(wrap);
+      const captured = new Error("request payload captured before network I/O");
+      const onPayload = vi.fn(() => {
+        throw captured;
+      });
+      const stream = await wrap(
+        model,
+        { messages: [{ role: "user", content: "hi", timestamp: 1 }] },
+        {
+          apiKey: "sk-test", // pragma: allowlist secret
+          reasoning,
+          onPayload,
+        },
+      );
+      expect((await stream.result()).errorMessage).toContain(captured.message);
+      expect(streamFn.mock.calls[0]?.[2]?.reasoning).toBe(forwarded);
+      expect(onPayload).toHaveBeenCalledWith(
+        expect.objectContaining({
+          thinking: { type, ...(type === "enabled" ? { clear_thinking: false } : {}) },
+        }),
+        model,
+      );
+      expect(onPayload).not.toHaveBeenCalledWith(
+        expect.objectContaining({ reasoning_effort: expect.anything() }),
+        model,
+      );
+    },
+  );
+
   it("does not enable preserved thinking by default", async () => {
     const withoutPreserve = (await createStreamCapture({ thinkingLevel: "low" }))();
     expect(withoutPreserve).not.toHaveProperty("thinking");
@@ -226,14 +281,21 @@ describe("zai provider plugin", () => {
     });
   });
 
-  it("classifies Z.AI 1261 Prompt too long as context overflow", async () => {
-    const provider = await registerSingleProviderPlugin(plugin);
-    expect(
-      provider.matchesContextOverflowError?.({
-        errorMessage: '400 {"error":{"code":"1261","message":"Prompt too long"}}',
-      }),
-    ).toBe(true);
-  });
+  it.each([
+    [{ code: "1261", errorMessage: "输入超长" }, true],
+    [{ code: "1261", status: 401, errorMessage: "Invalid API key" }, false],
+    [{ status: 401, errorMessage: "Invalid API key (prompt too long)" }, false],
+    [{ code: "unknown_parameter", errorMessage: "Unknown parameter: prompt too long" }, false],
+    [{ code: "12610", errorMessage: "Request rejected" }, false],
+  ] as const)(
+    "matches only Z.AI 1261 as the new overflow signal: %j",
+    async (context, expected) => {
+      const provider = await registerSingleProviderPlugin(plugin);
+      expect(provider.matchesContextOverflowError?.({ provider: "zai", ...context })).toBe(
+        expected,
+      );
+    },
+  );
 
   it("includes GLM-5.3-FlashX and current pay-as-you-go pricing in the manifest catalog", () => {
     const byId = new Map(buildZaiCatalogModels().map((model) => [model.id, model]));

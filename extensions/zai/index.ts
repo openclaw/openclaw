@@ -37,8 +37,12 @@ import { resolveThinkingProfile, resolveZaiReasoningEffort } from "./provider-po
 import { buildZaiVideoGenerationProvider } from "./video-generation-provider.js";
 
 const PROVIDER_ID = "zai";
+const PROVIDER_ALIASES = Object.entries(manifest.modelCatalog.aliases)
+  .filter(([, target]) => target.provider === PROVIDER_ID)
+  .map(([alias]) => alias);
 const GLM5_TEMPLATE_MODEL_ID = "glm-4.7";
 const PROFILE_ID = "zai:default";
+
 function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext) {
   const streamFn = createToolStreamWrapper(ctx.streamFn, ctx.extraParams?.tool_stream !== false);
   const preserveThinking =
@@ -95,15 +99,14 @@ function readRowDefaultReasoning(compat: unknown): SimpleReasoningLevel | undefi
 function wrapZaiSimpleCompletionStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
   // Direct completion wrappers are prepared once and reused across requests.
   return (model, context, options) => {
-    const rowDefault = readRowDefaultReasoning(model.compat);
+    const selectedReasoning =
+      options?.reasoning ?? ctx.thinkingLevel ?? readRowDefaultReasoning(model.compat);
     const thinkingLevel =
-      options?.reasoning ??
-      ctx.thinkingLevel ??
-      rowDefault ??
+      selectedReasoning ??
       resolveThinkingProfile({ provider: ctx.provider, modelId: model.id }).defaultLevel;
     const nextOptions =
-      options?.reasoning === undefined && rowDefault !== undefined
-        ? { ...options, reasoning: rowDefault }
+      options?.reasoning === undefined && selectedReasoning && selectedReasoning !== "adaptive"
+        ? { ...options, reasoning: selectedReasoning }
         : options;
     return wrapZaiStreamFn({ ...ctx, modelId: model.id, thinkingLevel })(
       model,
@@ -248,7 +251,7 @@ export default defineSingleProviderPluginEntry({
   manifest,
   provider: {
     label: "Z.AI",
-    aliases: ["z-ai", "z.ai"],
+    aliases: PROVIDER_ALIASES,
     docsPath: "/providers/models",
     envVars: ["ZAI_API_KEY", "Z_AI_API_KEY"],
     auth: [],
@@ -287,10 +290,18 @@ export default defineSingleProviderPluginEntry({
       const baseUrl = ctx.providerConfig?.baseUrl;
       return model && baseUrl && model.baseUrl !== baseUrl ? { ...model, baseUrl } : model;
     },
-    matchesContextOverflowError: ({ errorMessage }) =>
-      /\b(?:tokens? in request more than max tokens? allowed|prompt (?:exceeds max(?:imum)? length|too long))\b/i.test(
-        errorMessage,
-      ),
+    matchesPrimaryResponseContextOverflow: (code) => code === "1261",
+    matchesContextOverflowError: ({ code, status, errorMessage, provider }) => {
+      const route = normalizeLowercaseStringOrEmpty(provider);
+      return (
+        (code === "1261" &&
+          (route === PROVIDER_ID || PROVIDER_ALIASES.includes(route)) &&
+          (status === undefined || status === 400)) ||
+        /\b(?:tokens? in request more than max tokens? allowed|prompt exceeds max(?:imum)? length)\b/i.test(
+          errorMessage,
+        )
+      );
+    },
     ...buildProviderReplayFamilyHooks({
       family: "openai-compatible",
       dropReasoningFromHistory: false,
