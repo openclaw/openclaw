@@ -93,7 +93,8 @@ if (args[1] === "--help") {
 const endpoint = new URL(args[1], "https://api.github.com/");
 const route = endpoint.pathname;
 const fresh = args.includes("Cache-Control: max-age=0");
-const run = id => ({ ...${JSON.stringify(run)}, id, run_number: id });
+const run = id => ({ ...${JSON.stringify(run)}, id, run_number: id,
+  status: id === 200 ? "queued" : "completed" });
 if (route.endsWith("/pulls/42")) {
   console.log(JSON.stringify({ head: { sha: ${JSON.stringify(run.head_sha)} } }));
 } else if (route.includes("/workflows/")) {
@@ -230,7 +231,7 @@ it("replays annotated failures when oversized logs are unavailable outside CI", 
   }
 });
 
-it("resolves PR head runs, skipping queued and older heads", async () => {
+it("resolves the latest PR head run even while it is queued", async () => {
   const api = vi.fn(async (route: string) =>
     route.startsWith("/pulls/")
       ? { head: { sha: run.head_sha } }
@@ -243,8 +244,15 @@ it("resolves PR head runs, skipping queued and older heads", async () => {
           ],
         },
   );
-  expect(await resolveRun("169647", repo, api)).toMatchObject({ id: 101 });
+  expect(await resolveRun("169647", repo, api)).toMatchObject({ id: 103, status: "queued" });
   expect(api.mock.calls[1]?.[0]).toContain(`head_sha=${run.head_sha}`);
+});
+
+it("distinguishes unfinished runs without selected failures from completed runs", () => {
+  expect(formatFailures({ ...run, status: "queued" }, [], null)).toContain(
+    "No selected Vitest failures yet; CI is queued.",
+  );
+  expect(formatFailures(run, [], null)).toContain("No selected Vitest failures to rerun.");
 });
 
 it("resolves explicit run URLs and rejects other workflows/repositories", async () => {

@@ -32,7 +32,7 @@ install_dir=$(mktemp -d "$RUNNER_TEMP/openclaw-git.XXXXXX")
 trap 'rm -rf "$install_dir"' EXIT
 package="pool/main/g/git/git_${version}_${arch}.deb"
 archive="$install_dir/git.deb"
-curl_options=(--fail --location --silent --show-error --connect-timeout 8 --max-time 25 --output "$archive")
+curl_options=(--fail --location --silent --show-error --connect-timeout 8 --max-time 120 --output "$archive")
 # The snapshot retains exactly these bytes if the primary archive rotates the package out.
 curl "${curl_options[@]}" "https://deb.debian.org/debian/$package" ||
   curl "${curl_options[@]}" "https://snapshot.debian.org/archive/debian/20250823T024047Z/$package"

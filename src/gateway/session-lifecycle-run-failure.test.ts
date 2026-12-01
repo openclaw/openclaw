@@ -365,7 +365,6 @@ describe("durable pre-reply run failure", () => {
           expect(
             abortChatRunById(ops, {
               runId: queuedRunId,
-              sessionKey: target.sessionKey,
               stopReason,
             }),
           ).toEqual({ aborted: true });

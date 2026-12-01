@@ -539,7 +539,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
               broadcast,
               nodeSendToSession: vi.fn(),
             },
-            { runId, sessionKey },
+            { runId },
           ),
         ).toEqual({ aborted: true });
 

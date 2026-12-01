@@ -98,7 +98,54 @@ describe("talk.catalog handler", () => {
     }
     const respond = await invokeTalkHandler("talk.catalog", { config: prepared.config });
     expectRespondOk(respond, {
-      transcription: { source: "media-understanding", ready: false, providers: [] },
+      transcription: {
+        source: "media-understanding",
+        ready: false,
+        providers: [],
+        streamingProviders: [],
+      },
+    });
+  });
+
+  it("keeps configured streaming choices when Talk explicitly uses media understanding", async () => {
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "catalog-streaming",
+        label: "Catalog Streaming",
+        resolveConfig: ({ rawConfig }) => rawConfig,
+        isConfigured: ({ providerConfig }) => providerConfig.apiKey === "catalog-test-key",
+        createSession: () => {
+          throw new Error("Catalog reads must not open a transcription session");
+        },
+      },
+    ]);
+    const respond = await invokeTalkHandler("talk.catalog", {
+      config: {
+        ...voiceCallConfig({
+          streaming: {
+            provider: "catalog-streaming",
+            providers: { "catalog-streaming": { apiKey: "catalog-test-key" } },
+          },
+        }),
+        talk: { transcription: { provider: "media-understanding" } },
+      },
+    });
+    expectRespondOk(respond, {
+      transcription: {
+        source: "media-understanding",
+        ready: false,
+        providers: [],
+        streamingProviders: [
+          {
+            id: "catalog-streaming",
+            label: "Catalog Streaming",
+            configured: true,
+            modes: ["transcription"],
+            transports: ["gateway-relay"],
+            brains: ["none"],
+          },
+        ],
+      },
     });
   });
 

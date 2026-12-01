@@ -78,14 +78,18 @@ suite.define(() => {
         }
         const failure =
           surface === "header"
-            ? page.getByText(/changed before patch\. Retry\./).first()
+            ? page.getByRole("alert").filter({ hasText: "The session changed. Try again." }).first()
             : page.locator('openclaw-modal-dialog .callout.danger[role="alert"]');
         expect(acceptedKeys).not.toContain(original.key);
         await failure.waitFor({ state: "visible" });
         expect(targets.find((target) => target.key === original.key)).toMatchObject({
           expectedSessionId: original.sessionId,
         });
-        expect(await failure.textContent()).toContain("changed before patch. Retry.");
+        expect(await failure.textContent()).toContain(
+          batch
+            ? `${original.label}: The session changed. Try again.`
+            : "The session changed. Try again.",
+        );
         if (batch) {
           expect(acceptedKeys).toEqual([survivor.key]);
           await page
