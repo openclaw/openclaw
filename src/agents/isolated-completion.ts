@@ -64,6 +64,7 @@ import {
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
 import {
   canRunPreparedAgentRuntimeAuthAttempt,
+  createAuthProfileCooldownError,
   preparedAgentRuntimeProfileAttemptHasCandidate,
 } from "./runtime-plan/prepare-auth.js";
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
@@ -462,7 +463,9 @@ async function runIsolatedCompletionOwned(
         );
         assertCurrent();
         if ("error" in prepared) {
-          throw new Error(`Isolated completion preparation failed: ${prepared.error}`);
+          throw new Error(`Isolated completion preparation failed: ${prepared.error}`, {
+            cause: prepared.cause,
+          });
         }
         return { owner: "host", ...prepared };
       };
@@ -488,6 +491,15 @@ async function runIsolatedCompletionOwned(
             store: harnessAuth.store,
             modelId: harnessAuth.model.id,
           });
+        const cooldownError = () =>
+          createAuthProfileCooldownError({
+            store: harnessAuth?.store,
+            provider,
+            modelId: request.model,
+            profileIds: (harnessAuth?.attempts ?? []).flatMap((candidate) =>
+              candidate.kind === "profile" ? [candidate.profileId] : [],
+            ),
+          });
         let firstError: unknown;
         let priorProfileAttempted = false;
         for (const preparedAttempt of harnessAuth?.attempts ?? [undefined]) {
@@ -497,13 +509,11 @@ async function runIsolatedCompletionOwned(
             attempt &&
             !canRunPreparedAgentRuntimeAuthAttempt({ attempt, priorProfileAttempted })
           ) {
-            firstError ??= new Error("Prepared direct auth requires a prior profile attempt.");
+            firstError ??= cooldownError();
             continue;
           }
           if (!hasAuthCandidate(attempt)) {
-            firstError ??= new Error(
-              "Prepared runtime auth candidates are temporarily unavailable.",
-            );
+            firstError ??= cooldownError();
             continue;
           }
           try {
@@ -559,7 +569,7 @@ async function runIsolatedCompletionOwned(
               completionModel = authorization.model;
             }
             if (!hasAuthCandidate(attempt)) {
-              throw new Error("Prepared runtime auth candidates are temporarily unavailable.");
+              throw cooldownError();
             }
             assertCurrent();
             const execution = modelAuthority.bind(modelForAuthorization, authorization);
