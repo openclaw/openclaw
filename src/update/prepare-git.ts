@@ -26,7 +26,6 @@ export type PrepareResult =
 
 const IROH_CRATE = "crates/openclaw-iroh-node";
 const IROH_BUILD_STEP = "build:iroh";
-
 async function hasNativeArtifact(file: string): Promise<boolean> {
   const stat = await fs.lstat(file).catch((error: unknown) => {
     if (!hasErrnoCode(error, "ENOENT")) {
@@ -92,6 +91,7 @@ export async function prepareGit(params: {
   const env = {
     ...process.env,
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
+    sourceRuntimePrepared: "false", // Detached candidates do not prepare installed-source artifacts.
     PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
   };
   const steps: UpdateStepResult[] = [];

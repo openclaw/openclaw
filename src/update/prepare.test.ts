@@ -43,7 +43,14 @@ import {
   registerIrohPreparationTests,
 } from "./prepare-iroh.test-support.js";
 import { preparePackage } from "./prepare-package.js";
-import { bin, executable, node, repository, root } from "./prepare.test-support.js";
+import {
+  bin,
+  executable,
+  node,
+  registerGitBuildContextTests,
+  repository,
+  root,
+} from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as targets from "./target.js";
@@ -75,73 +82,7 @@ describe("release preparation", () => {
     expect(await targets.gitTargetSupportsReleaseUpdates(checkout, "HEAD", 30_000)).toBe(true);
   });
 
-  it.each([undefined, "0"])(
-    "builds the pinned revision with update context over inherited %s",
-    async (inheritedUpdateContext) => {
-      vi.stubEnv("CI", "1");
-      vi.stubEnv("GITHUB_ACTIONS", undefined);
-      vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
-      vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", inheritedUpdateContext);
-      const target = await repository();
-      const commandContext = path.join(root, "update-command-context.jsonl");
-      const pnpmSource = (await fs.readFile(path.join(bin, "pnpm"), "utf8")).replace(
-        /^#![^\n]*\n/u,
-        "",
-      );
-      await executable(
-        "pnpm",
-        `
-(async () => {
-require('node:fs').appendFileSync(${JSON.stringify(commandContext)}, JSON.stringify({
-  command: process.argv[2], updateContext: process.env.OPENCLAW_UPDATE_IN_PROGRESS
-}) + '\\n');
-if (process.argv[2] === 'build') {
-  const { reportLimitViolations } = await import(${JSON.stringify(new URL("../../scripts/lib/check-limits.mts", import.meta.url).href)});
-  if (reportLimitViolations([{
-    file: 'fixture.ts', title: 'Declaration budget',
-    message: 'fixture declaration graph exceeds the maintainer size limit'
-  }])) process.exit(42);
-}
-${pnpmSource}
-})().catch((error) => { console.error(error); process.exitCode = 1; });
-`,
-      );
-      const staging = path.join(root, "staging");
-      const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
-      expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
-        ok: true,
-        version: "2026.11.21",
-        buildId: "fixture-build",
-      });
-      expect(await fs.readFile(path.join(staging, "openclaw", "dist", "ui-built"), "utf8")).toBe(
-        "ready",
-      );
-      expect(await fs.readFile(path.join(staging, "openclaw", "ui-builds.txt"), "utf8")).toBe(
-        "ui\n",
-      );
-      expect(await fs.readFile(path.join(staging, "openclaw", "steps.txt"), "utf8")).toBe(
-        "install --frozen-lockfile\nbuild\n",
-      );
-      expect((await exec("git", ["-C", target.checkout, "status", "--porcelain"])).stdout).toBe("");
-      expect(
-        await resolveTarget({ kind: "git", channel: "dev", checkout: target.checkout }),
-      ).toMatchObject({
-        kind: "git",
-        sha: target.sha,
-        version: "2026.11.21",
-      });
-      const commandContexts: unknown[] = (await fs.readFile(commandContext, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      expect(commandContexts).toEqual(
-        expect.arrayContaining(
-          ["--version", "install", "build"].map((command) => ({ command, updateContext: "1" })),
-        ),
-      );
-      expect(process.env.OPENCLAW_UPDATE_IN_PROGRESS).toBe(inheritedUpdateContext);
-    },
-  );
+  registerGitBuildContextTests();
 
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
     // Installers bootstrap pnpm only for their own build; the update must provision it again.

@@ -3,11 +3,15 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { toolingMtsEntrypoints } from "../../test/scripts/tooling-mts-runtime.test-support.mts";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import type { CheckReleaseResult } from "./check-release.js";
+import { prepareGit } from "./prepare-git.js";
+import { resolveTarget } from "./target.js";
 
 const exec = promisify(execFile);
 export let root: string;
@@ -129,4 +133,125 @@ process.exit(result.status ?? 1);
 `,
   );
   return { checkout, runningRoot: checkout, sha, source };
+}
+
+export function registerGitBuildContextTests() {
+  it.each([
+    { inheritedUpdateContext: undefined, retainedArtifacts: true },
+    { inheritedUpdateContext: "0", retainedArtifacts: false },
+  ])(
+    "builds the pinned revision over update context $inheritedUpdateContext with retained artifacts $retainedArtifacts",
+    async ({ inheritedUpdateContext, retainedArtifacts }) => {
+      vi.stubEnv("CI", "1");
+      vi.stubEnv("GITHUB_ACTIONS", undefined);
+      vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
+      vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", inheritedUpdateContext);
+      vi.stubEnv("sourceRuntimePrepared", undefined);
+      const target = await repository();
+      const foreign = path.join(root, "foreign-checkout");
+      const ownership = path.join(foreign, ".artifacts", "dist-artifacts.lock");
+      const owner = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() });
+      await fs.mkdir(path.join(foreign, ".git"), { recursive: true });
+      await fs.mkdir(path.join(foreign, "scripts"));
+      await fs.writeFile(
+        path.join(foreign, "scripts", "stage-bundled-plugin-runtime.mts"),
+        "throw new Error('foreign runtime stager imported');\n",
+      );
+      if (retainedArtifacts) {
+        await fs.mkdir(ownership, { recursive: true });
+        await fs.writeFile(path.join(ownership, "owner.json"), owner);
+      }
+      const cacheRoot = path.join(foreign, ".artifacts", "build-all-cache");
+      vi.stubEnv("BUILD_ALL_CACHE_ROOT", cacheRoot);
+      const artifactPreflight = resolveRuntimeWorkerUrl(
+        toolingMtsEntrypoints.sourceUpdateArtifactPreflight,
+      ).href;
+      const commandContext = path.join(root, "update-command-context.jsonl");
+      const pnpmSource = (await fs.readFile(path.join(bin, "pnpm"), "utf8")).replace(
+        /^#![^\n]*\n/u,
+        "",
+      );
+      await executable(
+        "pnpm",
+        `
+(async () => {
+require('node:fs').appendFileSync(${JSON.stringify(commandContext)}, JSON.stringify({
+  command: process.argv[2], updateContext: process.env.OPENCLAW_UPDATE_IN_PROGRESS,
+  sourceRuntimePrepared: process.env.sourceRuntimePrepared, cacheRoot: process.env.BUILD_ALL_CACHE_ROOT
+}) + '\\n');
+if (process.argv[2] === 'build') {
+  const { preflightInstalledSourceArtifacts } = await import(${JSON.stringify(artifactPreflight)});
+  await preflightInstalledSourceArtifacts(process.env);
+  const { reportLimitViolations } = await import(${JSON.stringify(new URL("../../scripts/lib/check-limits.mts", import.meta.url).href)});
+  if (reportLimitViolations([{
+    file: 'fixture.ts', title: 'Declaration budget',
+    message: 'fixture declaration graph exceeds the maintainer size limit'
+  }])) process.exit(42);
+}
+${pnpmSource}
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+`,
+      );
+      const staging = path.join(root, "staging");
+      const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
+      expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
+        ok: true,
+        version: "2026.11.21",
+        buildId: "fixture-build",
+      });
+      expect(await fs.readFile(path.join(staging, "openclaw", "dist", "ui-built"), "utf8")).toBe(
+        "ready",
+      );
+      expect(await fs.readFile(path.join(staging, "openclaw", "ui-builds.txt"), "utf8")).toBe(
+        "ui\n",
+      );
+      expect(await fs.readFile(path.join(staging, "openclaw", "steps.txt"), "utf8")).toBe(
+        "install --frozen-lockfile\nbuild\n",
+      );
+      expect((await exec("git", ["-C", target.checkout, "status", "--porcelain"])).stdout).toBe("");
+      expect(
+        await resolveTarget({ kind: "git", channel: "dev", checkout: target.checkout }),
+      ).toMatchObject({
+        kind: "git",
+        sha: target.sha,
+        version: "2026.11.21",
+      });
+      const commandContexts: unknown[] = (await fs.readFile(commandContext, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(commandContexts).toEqual(
+        expect.arrayContaining(
+          ["--version", "install", "build"].map((command) => ({
+            command,
+            updateContext: "1",
+            sourceRuntimePrepared: "false",
+            cacheRoot,
+          })),
+        ),
+      );
+      expect(process.env.OPENCLAW_UPDATE_IN_PROGRESS).toBe(inheritedUpdateContext);
+      expect(process.env.sourceRuntimePrepared).toBeUndefined();
+      expect(process.env.BUILD_ALL_CACHE_ROOT).toBe(cacheRoot);
+      if (retainedArtifacts) {
+        expect(await fs.readFile(path.join(ownership, "owner.json"), "utf8")).toBe(owner);
+      } else {
+        await expect(fs.access(ownership)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      // Published drivers without an explicit decision must still inspect the installed checkout.
+      await expect(
+        exec(
+          node,
+          [
+            "--eval",
+            `import(${JSON.stringify(artifactPreflight)}).then(({ preflightInstalledSourceArtifacts }) => preflightInstalledSourceArtifacts(process.env))`,
+          ],
+          {
+            cwd: target.checkout,
+            env: { ...process.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" },
+          },
+        ),
+      ).rejects.toThrow(retainedArtifacts ? "retained by PID" : "foreign runtime stager imported");
+    },
+  );
 }
