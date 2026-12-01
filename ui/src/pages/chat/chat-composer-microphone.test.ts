@@ -129,7 +129,9 @@ it("keeps the microphone trigger and keyboard focus while its menu code loads", 
   expect(v.part("trigger")).toBe(trigger);
   ready.resolve();
   await v.count(2);
-  await waitForSolid(() => expect(document.activeElement).toBe(v.items()[0]));
+  await waitForSolid(() =>
+    expect(document.activeElement?.textContent?.trim()).toBe(copy("dictateText")),
+  );
   expect(v.part("trigger")).toBe(trigger);
   await v.escape();
   expect(document.activeElement).toBe(trigger);
@@ -192,6 +194,7 @@ it.each([
       gatewayClient,
       realtimeTalkInputDeviceId: studio.deviceId,
       onToggleRealtimeTalk,
+      composerMicrophoneMode: "talk",
       submitDisabledReason: pending ? t("chat.thread.loading") : undefined,
       onOpenTalkSettings: pending ? onOpenTalkSettings : undefined,
       onOpenDictationSettings: pending ? onOpenDictationSettings : undefined,
@@ -203,9 +206,7 @@ it.each([
     expect(v.dropdown.hasAttribute("open")).toBe(false);
     expect(v.dropdown.querySelector("[data-chat-talk-capability]")).toBeNull();
     await waitForSolid(() =>
-      expect(
-        Boolean(v.root.querySelector('[aria-label="' + copy("realtimeTalkCapability") + '"]')),
-      ).toBe(realtime),
+      expect(button(v.root, copy("realtimeTalkCapability")).disabled).toBe(!realtime),
     );
     await v.open();
     await expectEventually(
@@ -269,6 +270,7 @@ it("points a sign-in without voice to its provider's API key", async () => {
   const v = await mountPicker({
     gatewayClient: { request } as unknown as GatewayBrowserClient,
     onToggleRealtimeTalk,
+    composerMicrophoneMode: "talk",
     onOpenTalkSettings: vi.fn(),
     onOpenDictationSettings: vi.fn(),
   });
@@ -356,15 +358,17 @@ it.each([
     discover.mockResolvedValue(emptyDevices);
     const { gatewayClient } = catalogClient(realtime, transcription, speech);
     const toggle = vi.fn();
-    const v = await mountPicker({ gatewayClient, onToggleRealtimeTalk: toggle });
+    const v = await mountPicker({
+      gatewayClient,
+      onToggleRealtimeTalk: toggle,
+      composerMicrophoneMode: "talk",
+    });
     await v.open();
     if (reason) {
       const row = () => v.root.querySelector('[data-chat-talk-capability="realtime"]');
       await waitForSolid(() => expect(row()?.textContent).toContain(copy(reason)));
       expect(row()?.textContent).not.toContain(copy("realtimeTalkProviderUnavailable"));
-      expect(
-        v.root.querySelector('[aria-label="' + copy("realtimeTalkCapability") + '"]'),
-      ).toBeNull();
+      expect(button(v.root, copy("realtimeTalkCapability")).disabled).toBe(true);
     } else {
       const talkButton = () =>
         v.root.querySelector<HTMLButtonElement>(

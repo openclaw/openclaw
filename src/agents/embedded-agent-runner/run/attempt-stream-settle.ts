@@ -23,7 +23,7 @@ import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outc
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
-import { configuredModelSupportsNativeVideo } from "../../model-input.js";
+import { resolveAttemptProviderInput } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
@@ -497,6 +497,10 @@ export async function prepareEmbeddedAttemptTransport(input: {
     authStorage: attempt.authStorage,
     assertCurrent: assertRunCurrent,
   });
+  const { nativeAudio, providerInput } = resolveAttemptProviderInput(attempt);
+  const audioTurnRecorder = providerInput?.includes("audio")
+    ? attempt.userTurnTranscriptRecorder
+    : undefined;
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
     (messages) => messages,
@@ -506,6 +510,10 @@ export async function prepareEmbeddedAttemptTransport(input: {
       const prepared = await materializeProviderContext({
         ...provider,
         context,
+        nativeAudio,
+        requiredAudioUserKey: (
+          audioTurnRecorder?.getPersistedMessage?.() ?? audioTurnRecorder?.message
+        )?.idempotencyKey,
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,
@@ -528,14 +536,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
       return prepared;
     },
   );
-  const providerInput = configuredModelSupportsNativeVideo({
-    cfg: attempt.config,
-    provider: attempt.model.provider,
-    modelId: attempt.model.id,
-    api: attempt.model.api,
-  })
-    ? [...attempt.model.input, "video" as const]
-    : undefined;
   let deferredToolEntries: readonly { name: string }[] | undefined;
   let deferredToolNames: ReadonlySet<string> | undefined;
   // A direct provider transport replaces the session SDK stream, so attach

@@ -1,3 +1,4 @@
+import { routeAdmitsNativeAudio } from "@openclaw/model-catalog-core";
 import { normalizeModelFamily } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asPositiveSafeInteger as resolvePositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
@@ -28,6 +29,35 @@ export function retainModelChoiceAccountPin(choice: ModelChoice, pinned: boolean
 
 export function hasModelChoiceAccountPin(choice: ModelChoice): boolean {
   return pinnedAccountChoices.has(choice);
+}
+
+/** Public availability and input capabilities are facts about the selected runtime route. */
+export function projectModelRouteAvailability(
+  entry: Pick<ModelCatalogEntry, "id" | "provider">,
+  evaluation: ModelAuthAvailabilityEvaluation,
+  runtimeId: string,
+  preserveUnknownAvailability: boolean | undefined,
+): Pick<
+  ModelChoice,
+  "available" | "unavailableReason" | "unavailableUntil" | "supportsNativeAudioInput"
+> {
+  const { selectedRoute: route, unavailableReason, unavailableUntil } = evaluation;
+  const available =
+    preserveUnknownAvailability || evaluation.runtimeAuth?.source === "native"
+      ? evaluation.availability
+      : (evaluation.availability ?? false);
+  return {
+    ...(available === undefined ? {} : { available }),
+    ...(available === false && unavailableReason
+      ? { unavailableReason, ...(unavailableUntil === undefined ? {} : { unavailableUntil }) }
+      : {}),
+    ...(runtimeId === "openclaw" &&
+    available === true &&
+    route?.authRequirement === "api-key" &&
+    routeAdmitsNativeAudio({ ...entry, api: route.api, baseUrl: route.baseUrl })
+      ? { supportsNativeAudioInput: true }
+      : {}),
+  };
 }
 
 /** Account observations are never model metadata donors or native-login readiness. */

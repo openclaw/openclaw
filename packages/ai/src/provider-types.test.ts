@@ -23,19 +23,23 @@ import {
   type ProviderStreamFunction,
   type ProviderUserMessage,
   type VideoContent,
+  type AudioContent,
 } from "./provider-types.js";
 
 describe("provider call types", () => {
-  it("keeps video at the provider boundary without widening canonical contracts", () => {
+  it("keeps video and audio at the provider boundary without widening canonical contracts", () => {
     expectTypeOf<VideoContent>().toEqualTypeOf<Omit<ImageContent, "type"> & { type: "video" }>();
-    expectTypeOf<MediaContent>().toEqualTypeOf<ImageContent | VideoContent>();
+    expectTypeOf<AudioContent>().toEqualTypeOf<Omit<ImageContent, "type"> & { type: "audio" }>();
+    expectTypeOf<MediaContent>().toEqualTypeOf<ImageContent | VideoContent | AudioContent>();
     expectTypeOf<ModelInputContent>().toEqualTypeOf<TextContent | MediaContent>();
     expectTypeOf<ProviderUserMessage["content"]>().toEqualTypeOf<string | ModelInputContent[]>();
     expectTypeOf<ProviderMessage>().toEqualTypeOf<
       ProviderUserMessage | Exclude<Message, UserMessage>
     >();
     expectTypeOf<ProviderContext["messages"][number]>().toEqualTypeOf<ProviderMessage>();
-    expectTypeOf<ProviderModel["input"][number]>().toEqualTypeOf<"text" | "image" | "video">();
+    expectTypeOf<ProviderModel["input"][number]>().toEqualTypeOf<
+      "text" | "image" | "video" | "audio"
+    >();
     expectTypeOf<Parameters<ProviderStreamFunction>[0]>().toEqualTypeOf<ProviderModel>();
     expectTypeOf<Parameters<ProviderStreamFunction>[1]>().toEqualTypeOf<ProviderContext>();
     expectTypeOf<Parameters<ProviderStreamFunction>[2]>().toEqualTypeOf<

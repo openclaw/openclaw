@@ -17,6 +17,7 @@ export function createComposerDictationOptions(
     draftKey: composerDraftKey(props),
     connected: props.connected,
     enabled: true,
+    retainClip: props.composerMicrophoneMode === "clip",
     dictationAvailable: devicePicker.dictationStatus === "ready",
     realtimeTalkActive: props.realtimeTalkActive === true,
     onCommit: (transcript: string, late?: true, preservePreview?: true) => {

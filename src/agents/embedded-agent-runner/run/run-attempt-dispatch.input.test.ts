@@ -58,3 +58,13 @@ it.each([false, true])(
     expect(snapshot).toHaveBeenCalledOnce();
   },
 );
+
+it("rejects a native voice clip when the actual prepared route is a text-only fallback", async () => {
+  const { input } = fixture(false, vi.fn());
+  input.runInput.runParams.media = [
+    { url: "media://inbound/voice.webm", contentType: "audio/webm", nativeAudio: true },
+  ];
+  await expect(prepareAndDispatchEmbeddedRunAttempt(input)).rejects.toThrow(
+    "chat route changed to a model that cannot receive the native voice clip",
+  );
+});

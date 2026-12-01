@@ -14,6 +14,9 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { cloneTranscriptEnvelope } from "../shared/transcript-payload-ownership.js";
 import type { PromptImageOrderEntry } from "./prompt-image-order.js";
 
+/** Bound combined inline audio, leaving room for base64 expansion in provider requests. */
+export const MAX_NATIVE_AUDIO_BYTES = 8 * 1024 * 1024;
+
 /** One ordered runtime attachment; array position is its alignment identity. */
 export type MediaFact = {
   path?: string;
@@ -28,6 +31,8 @@ export type MediaFact = {
   width?: number;
   height?: number;
   transcribed?: boolean;
+  /** User explicitly requested the original bytes as native model input. */
+  nativeAudio?: true;
   messageId?: string;
   /** Supplemental quote provenance; absent on current-message media. */
   source?: "quote";
@@ -256,6 +261,7 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
       ...(fact.width ? { width: fact.width } : {}),
       ...(fact.height ? { height: fact.height } : {}),
       ...(fact.transcribed ? { transcribed: true } : {}),
+      ...(fact.nativeAudio ? { nativeAudio: true } : {}),
       ...(fact.messageId ? { messageId: fact.messageId } : {}),
       ...(fact.workspaceDir ? { workspaceDir: fact.workspaceDir } : {}),
       ...(fact.staged || stagedMedia?.[index]?.staged ? { staged: true } : {}),
@@ -399,6 +405,7 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
     transcribed: input.transcribed === true || defaults.transcribed?.(input, index) === true,
+    ...(input.nativeAudio === true ? { nativeAudio: true } : {}),
     messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
     ...(input.source === "quote" ? { source: "quote" } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),

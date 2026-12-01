@@ -69,6 +69,7 @@ import type { BuildModelsListResultParams } from "./models-list-context.js";
 import {
   buildPublicModelProjection,
   projectModelCatalogRefreshStatus,
+  projectModelRouteAvailability,
   projectModelServiceTiers,
   projectProviderCatalogOutcomes,
   retainModelChoiceAccountPin,
@@ -405,7 +406,7 @@ export async function prepareModelsListResult({
     ) => {
       const accountCatalog = preparedProjectionOwner?.accountCatalog;
       const includeDetails = params.params.includeDetails;
-      const preserveUnknownAvailability = view === "provider-config" || includeDetails;
+      const preserveUnknownAvailability = view === "provider-config" || includeDetails === true;
       const projectionIsCurrent =
         view === "provider-config" ? isCurrent : () => isCurrent() && decisions.isCurrent();
       const fastMode = createModelSpeedPolicyResolver({
@@ -503,10 +504,6 @@ export async function prepareModelsListResult({
           entries.set(runtimeKey, preparedEntry);
           prepared.set(entry, entries);
         }
-        const projectedAvailability =
-          preserveUnknownAvailability || evaluation.runtimeAuth?.source === "native"
-            ? evaluation.availability
-            : (evaluation.availability ?? false);
         const runtimeId = preparedEntry.agentRuntime.id;
         const speedPolicy = fastMode(entry, evaluation, runtimeId);
         const supportsFastMode = speedPolicy.supportsFastMode;
@@ -564,15 +561,12 @@ export async function prepareModelsListResult({
                 ),
               }
             : {}),
-          ...(projectedAvailability === undefined ? {} : { available: projectedAvailability }),
-          ...(projectedAvailability === false && evaluation.unavailableReason
-            ? {
-                unavailableReason: evaluation.unavailableReason,
-                ...(evaluation.unavailableUntil !== undefined
-                  ? { unavailableUntil: evaluation.unavailableUntil }
-                  : {}),
-              }
-            : {}),
+          ...projectModelRouteAvailability(
+            entry,
+            evaluation,
+            runtimeId,
+            preserveUnknownAvailability,
+          ),
         };
         return retainModelChoiceAccountPin(choice, decisions.hasPinnedAccount(entry));
       };

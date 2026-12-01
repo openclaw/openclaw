@@ -1,5 +1,12 @@
 import { performance } from "node:perf_hooks";
+import { routeAdmitsNativeAudio } from "@openclaw/model-catalog-core";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { canonicalizeProviderModelId } from "../../agents/provider-model-route.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
+import {
+  findConfiguredProviderModel,
+  resolveMergedModelProviderConfig,
+} from "../../config/model-provider-config.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
@@ -67,6 +74,58 @@ export async function prepareChatSendAttachments(params: {
     }
 
     if (normalizedAttachments.length > 0) {
+      const nativeAudio = normalizedAttachments.some(
+        (attachment) => attachment.inputMode === "native",
+      );
+      if (nativeAudio) {
+        const provider = resolvedSessionModel?.provider;
+        const modelId = resolvedSessionModel?.model;
+        const sessionEntry =
+          admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry;
+        const providerConfig = provider
+          ? resolveMergedModelProviderConfig(cfg, provider)
+          : undefined;
+        const model =
+          provider && modelId
+            ? findConfiguredProviderModel(providerConfig, provider, modelId, (id) =>
+                canonicalizeProviderModelId(provider, id),
+              )
+            : undefined;
+        // The unconfigured Gemini API-key route defaults to Interactions on AI Studio.
+        const api = model?.api ?? providerConfig?.api ?? "google-interactions";
+        const baseUrl =
+          model?.baseUrl ??
+          providerConfig?.baseUrl ??
+          "https://generativelanguage.googleapis.com/v1beta";
+        if (
+          !provider ||
+          !modelId ||
+          explicitOriginTargets.acp ||
+          explicitOriginTargetsPlugin ||
+          sessionEntry?.acp ||
+          !routeAdmitsNativeAudio({
+            provider,
+            id: canonicalizeProviderModelId(provider, modelId),
+            api,
+            baseUrl,
+          }) ||
+          resolveEffectiveAgentRuntime({
+            cfg,
+            agentId,
+            provider,
+            modelId,
+            modelApi: api,
+            modelBaseUrl: baseUrl,
+            sessionKey: session.sessionKey,
+            sessionEntry,
+            mode: "execution",
+          }) !== "openclaw"
+        ) {
+          throw new Error(
+            "The selected chat route cannot receive a native voice clip. Choose a model that supports voice clips, or use dictation.",
+          );
+        }
+      }
       // Refuse before parsing or persistence; device folders cannot receive staged files.
       if (
         (admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry)
@@ -96,6 +155,7 @@ export async function prepareChatSendAttachments(params: {
             log: context.logGateway,
             supportsImages: imageSupport.value ?? resolveSupportsImages,
             acceptNonImage: true,
+            ...(nativeAudio ? { allowNativeAudio: true } : {}),
             signal: activeRunAbort.controller.signal,
             assertCurrent: assertInputCurrent,
           });
@@ -112,12 +172,19 @@ export async function prepareChatSendAttachments(params: {
           // owns the final workspace, cancellation, and visible staging failures.
           mediaPathOffloads = offloadedRefs
             .filter((ref) => !parsedSupportsImages || !ref.mimeType.startsWith("image/"))
-            .map((ref) => ({
-              path: ref.path,
-              url: ref.mediaRef,
-              contentType: ref.mimeType,
-              fileName: ref.label,
-            }));
+            .map((ref) => {
+              const fact: MediaFact = {
+                path: ref.path,
+                url: ref.mediaRef,
+                contentType: ref.mimeType,
+                fileName: ref.label,
+              };
+              if (ref.nativeAudio) {
+                fact.nativeAudio = true;
+                fact.sizeBytes = ref.sizeBytes;
+              }
+              return fact;
+            });
         },
         {
           phase: "agent-turn",

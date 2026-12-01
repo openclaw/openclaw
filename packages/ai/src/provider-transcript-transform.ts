@@ -10,6 +10,7 @@ import type { Message, Model as CanonicalModel } from "./types.js";
 
 const IMAGE_OMISSION = "(image omitted: model does not support images)";
 const VIDEO_OMISSION = "(video omitted: provider does not support video input)";
+const AUDIO_OMISSION = "(audio omitted: provider does not support native voice clips)";
 
 export function transformProviderMessages<TApi extends Api>(
   messages: ProviderMessage[],
@@ -19,10 +20,11 @@ export function transformProviderMessages<TApi extends Api>(
     model: CanonicalModel<TApi>,
     source: AssistantHistoryMessage,
   ) => string,
+  mediaPolicy?: { audio?: boolean },
 ): Message[] {
   const target: CanonicalModel<TApi> = {
     ...model,
-    input: model.input.filter((type): type is "text" | "image" => type !== "video"),
+    input: model.input.filter((type) => type === "text" || type === "image"),
   };
   return transformMessages(
     messages.map((message): Message => {
@@ -39,12 +41,18 @@ export function transformProviderMessages<TApi extends Api>(
         const supported =
           block.type === "text" ||
           (block.type === "image" && supportsImages) ||
-          (block.type === "video" && supportsVideo);
+          (block.type === "video" && supportsVideo) ||
+          (block.type === "audio" && mediaPolicy?.audio && model.input.includes("audio"));
         if (supported) {
           result.push(block);
           continue;
         }
-        const text = block.type === "video" ? VIDEO_OMISSION : IMAGE_OMISSION;
+        const text =
+          block.type === "video"
+            ? VIDEO_OMISSION
+            : block.type === "audio"
+              ? AUDIO_OMISSION
+              : IMAGE_OMISSION;
         const previous = result.at(-1);
         if (block.data.trim() && !(previous?.type === "text" && previous.text === text)) {
           result.push({ type: "text", text });

@@ -83,6 +83,8 @@ suite.define(() => {
           ],
           methodResponses: {
             "config.get": configResponse({ theme: "claw", themeMode: "dark" }, "claw-dark"),
+            // This contrast comparison needs the disabled Send control, not idle Talk.
+            "talk.catalog": { realtime: { ready: false } },
           },
         });
         await page.goto(`${suite.server.baseUrl}chat`);

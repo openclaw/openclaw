@@ -26,6 +26,7 @@ type ComposerDictationOwnerOptions = {
   enabled: boolean;
   dictationAvailable?: boolean;
   realtimeTalkActive: boolean;
+  retainClip?: boolean;
   onCommit: (text: string, late?: true, preservePreview?: true) => void;
   onError: (message: string, failure: ComposerDictationFailure) => void;
   onDictationUnavailable?: () => void;
@@ -41,6 +42,7 @@ export class ComposerDictationOwner extends EventTarget {
   // Created with the lazy capture module, before the first transcript exists.
   private commits: ComposerDictationCommits | undefined;
   private disposed = false;
+  private clip: "recording" | "preparing" | { dataUrl: string; transcript: string } | undefined;
 
   constructor(private options: ComposerDictationOwnerOptions) {
     super();
@@ -52,6 +54,31 @@ export class ComposerDictationOwner extends EventTarget {
 
   get active(): boolean {
     return this.phase === "connecting" || this.phase === "recording" || this.phase === "stopping";
+  }
+
+  get recordingClip(): boolean {
+    return this.clip === "recording";
+  }
+
+  get voiceClip() {
+    return typeof this.clip === "object" ? this.clip : undefined;
+  }
+
+  get preparingClip(): boolean {
+    return this.clip === "preparing";
+  }
+
+  dismissClip(): void {
+    this.clip = undefined;
+    this.dispatchEvent(new Event("change"));
+  }
+
+  useClipTranscript(): void {
+    const transcript = this.voiceClip?.transcript;
+    if (transcript) {
+      this.options.onCommit(transcript, true);
+      this.dismissClip();
+    }
   }
 
   get connecting(): boolean {
@@ -93,11 +120,14 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   startDirect(): boolean {
-    if (this.phase !== "idle" || !this.canStart()) {
+    if (this.phase !== "idle" || this.clip || !this.canStart()) {
       return false;
     }
     // Enter the session start path directly so capture, errors, partials and
     // finalization stay canonical.
+    if (this.options.retainClip) {
+      this.clip = "recording";
+    }
     this.setPhase("starting");
     void this.start();
     return true;
@@ -110,6 +140,9 @@ export class ComposerDictationOwner extends EventTarget {
       this.options.draftKey !== options.draftKey
     ) {
       this.cancel();
+      if (this.voiceClip) {
+        this.dismissClip();
+      }
     }
     this.options = options;
     if (!options.connected) {
@@ -134,6 +167,7 @@ export class ComposerDictationOwner extends EventTarget {
 
   dispose(): void {
     this.disposed = true;
+    this.clip = undefined;
     this.cancel();
   }
 
@@ -141,6 +175,9 @@ export class ComposerDictationOwner extends EventTarget {
     this.playback.stop();
     if (this.commits?.size) {
       this.commits.retire();
+      if (this.preparingClip) {
+        this.clip = undefined;
+      }
       this.pendingCommitsChanged();
     }
     void this.stop({ commit: false });
@@ -222,13 +259,14 @@ export class ComposerDictationOwner extends EventTarget {
             }
           },
           onTranscriptChange: () => this.dispatchEvent(new Event("change")),
+          onClipLimit: () => void this.finishActive(),
           onReady: () => {
             if (this.session === session && this.phase === "connecting") {
               this.setPhase("recording");
             }
           },
         },
-        { sessionKey },
+        { sessionKey, retainClip: this.recordingClip },
       );
       this.session = session;
       await session.start();
@@ -248,14 +286,17 @@ export class ComposerDictationOwner extends EventTarget {
       return Promise.resolve(false);
     }
     const wasActive = this.active;
+    const clipCapture = this.recordingClip;
     const session = this.session;
     if (!session) {
+      this.clip = undefined;
       this.setPhase("idle");
       this.releasePlayback();
       return Promise.resolve(false);
     }
     this.setPhase("stopping");
     this.session = null;
+    this.clip = options.commit && clipCapture ? "preparing" : undefined;
     this.setPhase("idle");
     if (!options.commit) {
       this.releasePlayback();
@@ -265,9 +306,14 @@ export class ComposerDictationOwner extends EventTarget {
     // Capture and typing unlock immediately. Stopped recordings retain ownership
     // and commit in capture order, even when a later provider finishes first.
     const committed = this.commits!.add(session, (lateTranscript) => {
+      if (clipCapture) {
+        const dataUrl = session.takeClipDataUrl();
+        this.clip = dataUrl && !this.disposed ? { dataUrl, transcript: lateTranscript } : undefined;
+      }
       this.releasePlayback();
       this.pendingCommitsChanged();
       if (
+        clipCapture ||
         !lateTranscript ||
         !wasActive ||
         this.disposed ||

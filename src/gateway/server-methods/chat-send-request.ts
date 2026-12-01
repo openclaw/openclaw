@@ -315,7 +315,22 @@ export function normalizeChatSendRequest(params: {
   const turnKind =
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
+  const nativeAudioIndexes = normalizedAttachments.flatMap((attachment, index) =>
+    attachment.inputMode === "native" ? [index] : [],
+  );
   const rawMessage = hasGoalOperation || providerReview ? inboundMessage : inboundMessage.trim();
+  if (
+    nativeAudioIndexes.length > 0 &&
+    (hasGoalOperation ||
+      params.activeSteer ||
+      stopCommand ||
+      turnKind !== "main" ||
+      p.useTalkSettings ||
+      (!commandInterpretationSuppressed &&
+        (rawMessage.startsWith("/") || rawMessage.startsWith("!"))))
+  ) {
+    return reject("Native voice clips can only be sent as ordinary chat messages.");
+  }
   if (!rawMessage && normalizedAttachments.length === 0) {
     return reject("message or attachment required");
   }
@@ -370,6 +385,7 @@ export function normalizeChatSendRequest(params: {
   const targetPrecondition = captureSessionWorkTarget(p);
   const requestInput = JSON.stringify([
     p.message,
+    ...(nativeAudioIndexes.length > 0 ? [{ nativeAudioIndexes }] : []),
     ...(params.activeSteer
       ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
       : []),
@@ -388,6 +404,8 @@ export function normalizeChatSendRequest(params: {
     supportsTaskSuggestions,
     p: {
       ...p,
+      // A clip needs its own route-checked turn, not injection into an already-running model.
+      ...(nativeAudioIndexes.length > 0 ? { queueMode: "followup" as const } : {}),
       ...(thinking !== undefined ? { thinking } : {}),
       ...(fastMode !== undefined ? { fastMode } : {}),
     },

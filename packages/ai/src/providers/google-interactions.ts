@@ -4,6 +4,7 @@
  */
 
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
+import { NATIVE_AUDIO_MIME_TYPES, routeAdmitsNativeAudio } from "@openclaw/model-catalog-core";
 import {
   asOptionalRecord,
   asRecord,
@@ -12,7 +13,13 @@ import {
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
-import { resolveProviderContext, PROVIDER_MODEL_INPUT } from "../provider-types.js";
+import {
+  resolveProviderContext,
+  PROVIDER_MODEL_INPUT,
+  type AudioContent,
+  type ProviderContext,
+  type VideoContent,
+} from "../provider-types.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import { buildGuardedModelFetch, resolveModelRequestTimeoutMs } from "../transports/host-policy.js";
 import { parseJsonPreservingUnsafeIntegers } from "../transports/json-unsafe-integers.js";
@@ -124,12 +131,42 @@ export const streamGoogleInteractions: StreamFunction<
       if (!apiKey.trim()) {
         throw new Error(`No API key for provider: ${model.provider}`);
       }
-      const providerInput = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
-      const providerContext = providerInput.includes("video")
-        ? await resolveProviderContext(context, options)
-        : context;
-      const videoSlots: GoogleVideoSlots = new Map();
-      let body = buildGoogleInteractionsParams(model, providerContext, options, videoSlots);
+      const supportsAudio = !options?.perUserQuota && routeAdmitsNativeAudio(model);
+      const requiresAudio = options?.[PROVIDER_MODEL_INPUT]?.includes("audio");
+      if (!supportsAudio && requiresAudio) {
+        throw new Error("This chat route cannot receive the native voice clip.");
+      }
+      const providerInput = (options?.[PROVIDER_MODEL_INPUT] ?? model.input).filter(
+        (type) => type !== "audio",
+      );
+      const providerContext: ProviderContext =
+        supportsAudio || providerInput.includes("video")
+          ? await resolveProviderContext(context, options)
+          : context;
+      if (requiresAudio) {
+        const { requiredAudioMessageIndex } = providerContext;
+        const requiredMessage =
+          requiredAudioMessageIndex === undefined
+            ? undefined
+            : providerContext.messages[requiredAudioMessageIndex];
+        if (
+          requiredMessage?.role !== "user" ||
+          !Array.isArray(requiredMessage.content) ||
+          !requiredMessage.content.some((block) => block.type === "audio")
+        ) {
+          throw new Error("Could not load the native voice clip. Attach it again and retry.");
+        }
+      }
+      const mediaSlots: GoogleVideoSlots<AudioContent | VideoContent> = new Map();
+      let body = buildGoogleInteractionsParams(
+        model,
+        providerContext,
+        {
+          ...options,
+          [PROVIDER_MODEL_INPUT]: supportsAudio ? [...providerInput, "audio"] : providerInput,
+        },
+        mediaSlots,
+      );
       const finalJson = prepareFinalModelRequestJson(options);
       const nextBody = await awaitProviderLifecycleCallback(
         options?.onPayload ? () => options.onPayload?.(body, model) : undefined,
@@ -156,24 +193,38 @@ export const streamGoogleInteractions: StreamFunction<
       }
       materializeGoogleVideoSlots(
         body,
-        videoSlots,
-        (slot, video) => {
+        mediaSlots,
+        (slot, media) => {
+          if (media.type === "audio") {
+            if (!NATIVE_AUDIO_MIME_TYPES.has(media.mimeType)) {
+              throw new Error("Native voice clip uses an unsupported audio format.");
+            }
+            mediaSlots.delete(slot);
+            Object.assign(slot, { type: "audio", mime_type: media.mimeType, data: media.data });
+            return;
+          }
           Object.assign(slot, {
             type: "video",
-            mime_type: video.mimeType,
-            data: video.data,
+            mime_type: media.mimeType,
+            data: media.data,
             ...(Object.keys(processing).length > 0
               ? { processing: { type: "static", ...processing } }
               : {}),
           });
         },
         (part) => {
+          if (part.type === "audio") {
+            throw new Error("Native voice clip was changed by a provider payload hook.");
+          }
           if (part.type === "video") {
             Object.keys(part).forEach((key) => Reflect.deleteProperty(part, key));
             Object.assign(part, { type: "text", text: GOOGLE_VIDEO_SLOT_OMISSION });
           }
         },
       );
+      if (Array.from(mediaSlots.values()).some((media) => media.type === "audio")) {
+        throw new Error("Native voice clip was removed by a provider payload hook.");
+      }
 
       let baseUrl = (model.baseUrl || "https://generativelanguage.googleapis.com/v1beta")
         .trim()

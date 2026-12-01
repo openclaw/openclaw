@@ -110,7 +110,10 @@ it("retains a managed image across sandbox staging and a fresh attempt", async (
                 typeof entry.content === "string"
                   ? entry.content
                   : entry.content.map((part) => {
-                      assert(part.type !== "video", "unexpected video in image-only fixture");
+                      assert(
+                        part.type === "image" || part.type === "text",
+                        `unexpected ${part.type} in image-only fixture`,
+                      );
                       return part;
                     }),
             };

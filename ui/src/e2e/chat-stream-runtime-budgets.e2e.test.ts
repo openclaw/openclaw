@@ -724,6 +724,8 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         historyMessages: buildLongTranscriptFixture(LONG_TRANSCRIPT_MESSAGE_COUNT),
         deferredMethods: ["models.list"],
+        // Keep the empty-draft transition on the Send action, without idle Talk.
+        methodResponses: { "talk.catalog": { realtime: { ready: false } } },
       });
       await page.goto(`${suite.server.baseUrl}chat`);
       await gateway.waitForRequest("sessions.messages.subscribe");

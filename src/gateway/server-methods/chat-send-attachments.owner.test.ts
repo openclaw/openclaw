@@ -24,6 +24,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { normalizeAttachments } from "../../media-understanding/attachments.normalize.js";
+import { createSafeAudioFixtureBuffer } from "../../media-understanding/runner.test-utils.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -89,6 +91,57 @@ async function createUpload(
 async function unexpectedWorkspaceAccess(): Promise<never> {
   throw new Error("unexpected workspace access");
 }
+
+it("rejects a native clip on a changed route and keeps the admitted clip out of speech-to-text", async ({
+  state,
+}) => {
+  const cfg = attachmentConfig(state, { mode: "off" });
+  const pcm = createSafeAudioFixtureBuffer();
+  const params = {
+    ...attachmentParams("native-voice-clip", "clip.wav", pcm),
+    attachments: [
+      {
+        type: "audio",
+        inputMode: "native" as const,
+        fileName: "clip.wav",
+        mimeType: "audio/wav",
+        content: pcm.toString("base64"),
+      },
+    ],
+  };
+  const rejected = await prepareAttachmentFixture({
+    params,
+    session: { cfg },
+    abortCleanup: vi.fn(),
+  });
+  expect(rejected.result.ok).toBe(false);
+  expect(rejected.respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({
+      message: expect.stringContaining("cannot receive a native voice clip"),
+    }),
+  );
+  const { result } = await prepareAttachmentFixture({
+    params,
+    session: { cfg, resolvedSessionModel: { provider: "google", model: "gemini-3.1-flash-lite" } },
+    abortCleanup: vi.fn(),
+  });
+  assert(result.ok, "expected native audio admission");
+  const saved = await attachments.persistInboundImagesForTranscript({
+    images: [],
+    offloadedRefs: result.value.offloadedRefs,
+    log: { warn: vi.fn() },
+    logContext: "test",
+  });
+  expect(saved.entries[0]?.fact).toMatchObject({
+    url: expect.stringMatching(/^media:\/\/inbound\//),
+    contentType: "audio/wav",
+    nativeAudio: true,
+  });
+  expect(normalizeAttachments(result.value.mediaPathOffloads)).toEqual([]);
+  await expect(fs.readFile(saved.entries[0]!.path)).resolves.toEqual(pcm);
+});
 
 it("stages a non-PDF upload above 50 MiB when mediaMaxMb admits it", async ({ state }) => {
   const cfg = attachmentConfig(state, { mediaMaxMb: 51 });

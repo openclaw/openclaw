@@ -48,12 +48,13 @@ export function normalizeRpcAttachmentsToChatAttachments(
           fileName: typeof a?.fileName === "string" ? a.fileName : undefined,
           content: normalizeAttachmentContent(a?.content) ?? sourceContent,
           ...(a?.origin === "paste" || a?.origin === "file" ? { origin: a.origin } : {}),
+          ...(a?.inputMode === "native" ? { inputMode: a.inputMode } : {}),
           ...(sizeBytes !== undefined ? { sizeBytes } : {}),
           ...(durationMs !== undefined ? { durationMs } : {}),
           ...(width !== undefined ? { width } : {}),
           ...(height !== undefined ? { height } : {}),
         };
       })
-      .filter((a) => a.content !== undefined) ?? []
+      .filter((a) => a.content !== undefined || a.inputMode === "native") ?? []
   );
 }

@@ -222,14 +222,18 @@ it("keeps offline outbox rows editable across connection and sending updates", a
   assertState(false, false);
 });
 
-it("shows actionable connecting guidance in a visible status region", () => {
+it("shows actionable connecting guidance in a visible status region", async () => {
   const { container, query } = renderComposer({
     realtimeTalkActive: true,
     realtimeTalkStatus: "connecting",
     realtimeTalkDetail: microphoneGuidance,
     onToggleRealtimeTalk: vi.fn(),
   });
-  const pending = query('.agent-chat__talk-status[role="status"]');
+  const pending = await waitForSolid(() => {
+    const status = query('.agent-chat__talk-status[role="status"]');
+    expect(status).not.toBeNull();
+    return status;
+  });
   expect(pending?.textContent).toContain(microphoneGuidance);
   expect(pending?.closest(".sr-only")).toBeNull();
   expect(query('[role="alert"]')).toBeNull();

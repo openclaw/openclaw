@@ -116,6 +116,7 @@ async function preparePayload(
           attachment.mimeType !== expected.mimeType ||
           attachment.fileName !== expected.fileName ||
           attachment.origin !== expected.origin ||
+          attachment.inputMode !== expected.inputMode ||
           attachment.sizeBytes !== expected.sizeBytes
         );
       })
@@ -213,11 +214,12 @@ export async function prepareOutboxPayload(
     host.settings?.gatewayUrl,
     readOfflineStorageScope(host),
     purpose,
-    item.attachments?.map(({ mimeType, fileName, sizeBytes, origin }) => [
+    item.attachments?.map(({ mimeType, fileName, sizeBytes, origin, inputMode }) => [
       mimeType,
       fileName,
       sizeBytes,
       origin,
+      inputMode,
     ]),
   ]);
   const isCurrent = captureOutboxPayloadOwner(host, scope);

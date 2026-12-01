@@ -6,7 +6,7 @@ import {
 } from "../../../app/settings.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
-import type { HumanMention } from "../../../lib/chat/chat-types.ts";
+import type { ChatAttachment, HumanMention } from "../../../lib/chat/chat-types.ts";
 import "../../../components/tooltip.ts";
 import {
   canSubmitBeforeChatHistory,
@@ -19,6 +19,7 @@ import * as composerInput from "../../../lib/composer-input.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
 import { isSessionRunVisuallyActive } from "../../../lib/session-run-state.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
+import { uploadsEnabled } from "../../../lib/uploads.ts";
 import { chatGoalCreationObjective } from "../chat-goals.ts";
 import { hasTerminalRunStatus, type readComposerRunProgress } from "../chat-run-working.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
@@ -242,16 +243,31 @@ export function createChatComposerContext(
 
   // Offline slash commands need live state, except /stop: its send owner captures
   // an exact-run intent and revalidates authority after reconnect.
-  const canSubmitDraft = (draft: string) =>
+  const readAttachments = () => props.getAttachments?.() ?? props.attachments ?? [];
+  const nativeAudioSupported = Boolean(
+    props.supportsNativeAudioInput && props.connected && uploadsEnabled(props.uploadConfig),
+  );
+  const nativeAudioCanSend = (draft: string) =>
+    nativeAudioSupported &&
+    !props.modelSwitching &&
+    !isBusy &&
+    !goalComposer.active &&
+    !/^\s*[/!]/.test(draft);
+  const isVoiceClip = (item: ChatAttachment) => item.inputMode === "native";
+  const stagedVoiceClip = props.attachments?.some(isVoiceClip);
+  const canSubmitDraft = (draft: string, submittingClip = false) =>
     props.canSend &&
     (!props.modelRequiredReason ||
       (!goalComposer.active &&
-        (props.getAttachments?.() ?? props.attachments ?? []).length === 0 &&
+        readAttachments().length === 0 &&
         isModelIndependentChatCommand(draft))) &&
     (!props.submitDisabledReason || (!goalComposer.active && canSubmitBeforeChatHistory(draft))) &&
     !(getMentions().length > 0 && (mentionsUnsupported || draft.trimStart().startsWith("/"))) &&
     !goalComposer.pending &&
     state.dictation?.locksComposer !== true &&
+    !voice.dictation.preparingClip &&
+    (submittingClip || !voice.dictation.voiceClip) &&
+    (!readAttachments().some(isVoiceClip) || nativeAudioCanSend(draft)) &&
     !(state.skillMenu.state.skillMenuOpen && state.skillMenu.state.skillCommandRefreshPending) &&
     (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) === 0 &&
     (props.connected ||
@@ -512,6 +528,13 @@ export function createChatComposerContext(
         selectedDeviceId: selectedMicrophoneId,
         voiceActive: Boolean(props.realtimeTalkActive),
         issue: devicePicker.issue,
+        mode: props.composerMicrophoneMode ?? "dictate",
+        holdToRecord: props.composerMicrophoneGesture === "hold",
+        recording:
+          props.realtimeTalkActive ||
+          voice.dictation.locksComposer ||
+          voice.dictation.preparingClip,
+        showRealtimeCapability: props.composerMicrophoneMode === "talk",
         realtimeStatus: devicePicker.realtimeStatus,
         splitTalkMissing: devicePicker.splitTalkMissing,
         dictationStatus: devicePicker.dictationStatus,
@@ -521,7 +544,7 @@ export function createChatComposerContext(
           patchSettings({ realtimeTalkInputDeviceId: deviceId.trim() || undefined });
           devicePicker.handleClose();
         },
-        onOpenTalkSettings: devicePicker.canConfigure ? props.onOpenTalkSettings : undefined,
+        onOpenTalkSettings: props.onOpenTalkSettings,
         onOpenDictationSettings: devicePicker.canConfigure
           ? props.onOpenDictationSettings
           : undefined,
@@ -641,6 +664,13 @@ export function createChatComposerContext(
     handleBlur,
     dictation,
     dictationOptions,
+    nativeAudioSupported,
+    nativeAudioCanSend,
+    canSubmitDraft,
+    submitDraft,
+    draftScope,
+    readAttachments,
+    stagedVoiceClip,
     runControlsProps,
     menus,
     mentionMenuHost,

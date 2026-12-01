@@ -179,6 +179,8 @@ export const UI_APPEARANCE_DEFAULTS = {
   sessionDeleteConfirm: true,
 } as const;
 
+export type ComposerMicrophoneMode = "dictate" | "clip" | "talk";
+
 export type UiSettings = {
   gatewayUrl: string;
   // In-memory Gateway secret; only token-mode hello may persist it.
@@ -209,6 +211,8 @@ export type UiSettings = {
   chatSendShortcut?: ChatSendShortcut;
   chatFollowUpMode?: ChatFollowUpMode; // Default handling for messages sent while a run is active
   catalogOpenTarget?: CatalogOpenTarget;
+  composerMicrophoneMode?: ComposerMicrophoneMode;
+  composerMicrophoneGesture?: "toggle" | "hold";
   realtimeTalkInputDeviceId?: string;
   realtimeTalkVideoDeviceId?: string;
   // Camera intent is device-local, not per-agent or synced through config ui.prefs.

@@ -176,6 +176,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   mentionsUnsupported?: boolean;
   modelCatalog: readonly ModelCatalogEntry[];
   modelSwitching: boolean;
+  supportsNativeAudioInput?: boolean;
   sessions: SessionsListResult | null;
   /** The pane resolves aliases and agent ownership; absence must not reuse an unowned row. */
   selectedSession?: GatewaySessionRow;
@@ -209,6 +210,8 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   gatewayClient?: GatewayBrowserClient | null;
   chatMessageMaxWidth?: string | null;
   onComposerWidthChange?: (value: string | undefined) => void;
+  composerMicrophoneMode?: import("../../../app/settings-contract.ts").ComposerMicrophoneMode;
+  composerMicrophoneGesture?: "toggle" | "hold";
   realtimeTalkInputDeviceId?: string;
   onOpenTalkSettings?: () => void;
   onOpenDictationSettings?: () => void;

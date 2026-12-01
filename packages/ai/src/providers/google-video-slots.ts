@@ -1,23 +1,25 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { VideoContent } from "../provider-types.js";
+import type { AudioContent, VideoContent } from "../provider-types.js";
 
 export const GOOGLE_VIDEO_SLOT_OMISSION = "(video omitted: native video slot unavailable)";
-export type GoogleVideoSlots = Map<Record<string, unknown>, VideoContent>;
+export type GoogleVideoSlots<T extends VideoContent | AudioContent = VideoContent> = Map<
+  Record<string, unknown>,
+  T
+>;
 
-export function createGoogleVideoPlaceholder<T extends { text: string }>(
-  video: VideoContent,
-  slots: GoogleVideoSlots | undefined,
-  placeholder: T,
-): T {
-  slots?.set(placeholder, video);
+export function createGoogleVideoPlaceholder<
+  T extends { text: string },
+  Media extends VideoContent | AudioContent,
+>(media: Media, slots: GoogleVideoSlots<Media> | undefined, placeholder: T): T {
+  slots?.set(placeholder, media);
   return placeholder;
 }
 
 /** Only original slot identities may recover private bytes after mutable payload hooks. */
-export function materializeGoogleVideoSlots(
+export function materializeGoogleVideoSlots<Media extends VideoContent | AudioContent>(
   payload: unknown,
-  slots: GoogleVideoSlots,
-  materialize: (slot: Record<string, unknown>, video: VideoContent) => void,
+  slots: GoogleVideoSlots<Media>,
+  materialize: (slot: Record<string, unknown>, media: Media) => void,
   omitInjected: (part: Record<string, unknown>) => void,
 ): void {
   const visit = (value: unknown): void => {

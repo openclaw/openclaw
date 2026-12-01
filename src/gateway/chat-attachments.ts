@@ -6,6 +6,7 @@ import {
   kindFromMime,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
+import { NATIVE_AUDIO_MIME_TYPES } from "@openclaw/model-catalog-core";
 import type { Static } from "typebox";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import type { ChatAttachmentSchema } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
@@ -18,7 +19,7 @@ import {
   ATTACHMENT_OFFLOAD_THRESHOLD_BYTES,
   isGenericContainerMime,
 } from "../media/attachment-processor.runtime.js";
-import type { MediaFact } from "../media/media-facts.js";
+import { MAX_NATIVE_AUDIO_BYTES, type MediaFact } from "../media/media-facts.js";
 import { probeMediaFilesWithinBudget } from "../media/media-probe.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import { deleteMediaBuffer, saveMediaBuffer, type SavedMedia } from "../media/store.js";
@@ -51,6 +52,7 @@ export type OffloadedRef = {
   mimeType: string;
   label: string;
   origin?: MediaFact["origin"];
+  nativeAudio?: true;
   sizeBytes: number;
   sourceIndex: number;
   durationMs?: number;
@@ -66,6 +68,7 @@ function projectOffloadedMediaFact(ref: OffloadedRef, durable: boolean): MediaFa
     kind: ref.kind,
     fileName: ref.label,
     ...(ref.origin ? { origin: ref.origin } : {}),
+    ...(ref.nativeAudio ? { nativeAudio: true } : {}),
     sizeBytes: ref.sizeBytes,
   };
   for (const field of ["durationMs", "width", "height"] as const) {
@@ -74,7 +77,7 @@ function projectOffloadedMediaFact(ref: OffloadedRef, durable: boolean): MediaFa
       fact[field] = ref[field];
     }
   }
-  if (durable && !ref.mimeType.startsWith("image/")) {
+  if (durable && !ref.nativeAudio && !ref.mimeType.startsWith("image/")) {
     fact.hydrationSuppressed = true;
   }
   return fact;
@@ -310,6 +313,7 @@ export async function parseMessageWithAttachments(
     supportsImages?: boolean | (() => Promise<boolean>);
     supportsInlineImages?: boolean;
     acceptNonImage?: boolean;
+    allowNativeAudio?: true;
     /** Ephemeral image-only callers keep bounded image bytes in their request, not the media store. */
     imageStorage?: "inline";
     signal?: AbortSignal;
@@ -353,6 +357,7 @@ export async function parseMessageWithAttachments(
   const offloadedRefs: OffloadedRef[] = [];
   let updatedMessage = message;
   let textOnlyImageOffloadCount = 0;
+  let nativeAudioBytes = 0;
   const savedMediaIds: string[] = [];
 
   try {
@@ -374,6 +379,17 @@ export async function parseMessageWithAttachments(
       );
       const { sizeBytes, mime: finalMime } = prepared;
       const providedMime = normalizeMimeType(mime);
+      if (att.inputMode === "native") {
+        if (!opts?.allowNativeAudio || !NATIVE_AUDIO_MIME_TYPES.has(finalMime)) {
+          throw new Error(
+            "Native voice clips require a supported chat route and WebM, MP4, Ogg, or WAV audio.",
+          );
+        }
+        nativeAudioBytes += sizeBytes;
+        if (nativeAudioBytes > MAX_NATIVE_AUDIO_BYTES) {
+          throw new Error("Native voice clips exceed the 8 MiB combined size limit.");
+        }
+      }
 
       if (providedMime && !isGenericContainerMime(providedMime) && finalMime !== providedMime) {
         log?.warn(`attachment ${label}: mime mismatch (${providedMime} -> ${finalMime})`);
@@ -491,6 +507,7 @@ export async function parseMessageWithAttachments(
         sizeBytes,
         sourceIndex: idx,
         ...(att.origin === "paste" || att.origin === "file" ? { origin: att.origin } : {}),
+        ...(att.inputMode === "native" ? { nativeAudio: true } : {}),
       };
       for (const field of ["durationMs", "width", "height"] as const) {
         // Only byte-derived image geometry is authoritative; absent metadata stays unknown.

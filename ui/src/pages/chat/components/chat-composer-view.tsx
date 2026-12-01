@@ -44,7 +44,7 @@ import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types
 import { ComposerWidthEdge, prepareComposerWidthEdge } from "./chat-composer-width-ref.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionPicker } from "./chat-permission-picker.tsx";
-import { ChatVoiceStatus, ComposerDictationStatus } from "./chat-voice-activity.tsx";
+import { ComposerDictationStatus } from "./chat-voice-activity.tsx";
 
 type ChatComposerViewContext = ReturnType<typeof createChatComposerContext>;
 
@@ -61,6 +61,10 @@ const EmojiMenu = lazy(() => import("./chat-composer-emoji.tsx"), { export: "Emo
 const ReplyPreview = lazy(() => import("./chat-composer-reply-preview.tsx"), {
   export: "ComposerReplyPreview",
 });
+const ComposerVoiceClip = lazy(() => import("./chat-composer-voice-clip.tsx"), {
+  export: "ComposerVoiceClip",
+});
+const ChatVoiceStatus = lazy(() => import("./chat-talk-status.tsx"), { export: "ChatVoiceStatus" });
 const ChatGoal = lazy(() => import("./chat-composer-goal.tsx"), { export: "ChatGoal" });
 const ChatGoalRecoveryNotice = lazy(() => import("./chat-composer-goal.tsx"), {
   export: "ChatGoalRecoveryNotice",
@@ -166,22 +170,33 @@ export function renderChatComposerView(
   const composerAlerts = createMemo(() =>
     showComposerInput() ? (
       <>
-        <ChatVoiceStatus
-          status={props.realtimeTalkCameraError ? "error" : props.realtimeTalkStatus}
-          detail={props.realtimeTalkDetail}
-          onUseSystemDefaultMicrophone={props.onUseSystemDefaultMicrophone}
-          onDismissError={
-            props.realtimeTalkCameraError ? undefined : props.onDismissRealtimeTalkError
+        <Show
+          when={
+            props.realtimeTalkCameraError ||
+            props.realtimeTalkStatus === "error" ||
+            props.realtimeTalkStatus === "connecting" ||
+            props.realtimeTalkInputNotice
           }
-        />
-        {props.realtimeTalkInputNotice ? (
-          <ChatVoiceStatus
-            status="error"
-            tone="warning"
-            detail={props.realtimeTalkInputNotice}
-            onDismissError={props.onDismissRealtimeTalkInputNotice}
-          />
-        ) : undefined}
+        >
+          <ChatLazyBoundary>
+            <ChatVoiceStatus
+              status={props.realtimeTalkCameraError ? "error" : props.realtimeTalkStatus}
+              detail={props.realtimeTalkDetail}
+              onUseSystemDefaultMicrophone={props.onUseSystemDefaultMicrophone}
+              onDismissError={
+                props.realtimeTalkCameraError ? undefined : props.onDismissRealtimeTalkError
+              }
+            />
+            <Show when={props.realtimeTalkInputNotice}>
+              <ChatVoiceStatus
+                status="error"
+                tone="warning"
+                detail={props.realtimeTalkInputNotice}
+                onDismissError={props.onDismissRealtimeTalkInputNotice}
+              />
+            </Show>
+          </ChatLazyBoundary>
+        </Show>
       </>
     ) : undefined,
   );
@@ -456,6 +471,11 @@ export function renderChatComposerView(
                 <McpAppContextStrip sessionKey={props.sessionKey} agentId={props.currentAgentId} />
               )}
               <AttachmentPreview {...props} readRevision={context().attachmentReadRevision} />
+              <Show when={context().dictation?.voiceClip || context().stagedVoiceClip}>
+                <ChatLazyBoundary>
+                  <ComposerVoiceClip context={context()} />
+                </ChatLazyBoundary>
+              </Show>
               <AttachmentReadStatus
                 videoStatus={context().runControlsProps.videoPreparationStatus?.message}
                 pendingReads={

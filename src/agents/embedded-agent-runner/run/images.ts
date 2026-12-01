@@ -2,6 +2,7 @@ import path from "node:path";
 import { assertNoWindowsNetworkPath, safeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import { MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
+import { NATIVE_AUDIO_MIME_TYPES } from "@openclaw/model-catalog-core";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type {
@@ -13,6 +14,7 @@ import {
   applyRunHydrationSuppression,
   isImageMediaFact,
   isVideoMediaFact,
+  MAX_NATIVE_AUDIO_BYTES,
   normalizeMediaFacts,
   readRuntimePromptMediaFacts,
   readPersistedMediaFacts,
@@ -41,6 +43,7 @@ import {
   type MediaFileRef,
   type MediaImageRef,
 } from "./images.media-refs.js";
+import { findCurrentUserTurnContextIndex } from "./pre-persisted-user-turn.js";
 import { resolvePromptImageDecisions } from "./prompt-image-decisions.js";
 import {
   type ImageFactIndex,
@@ -475,6 +478,7 @@ type PromptMediaOptions = {
   localRoots?: readonly string[] | (() => readonly string[]);
   sandbox?: { root: string; bridge: SandboxFsBridge };
   provider?: boolean;
+  nativeAudio?: boolean;
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
   imageSessionKey?: string;
@@ -526,10 +530,21 @@ async function materializeVideoFact(
 async function materializePromptMediaMessages(
   messages: AgentMessage[],
   options: PromptMediaOptions,
+  requiredAudioMessageIndex = -1,
 ): Promise<AgentMessage[]> {
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const activeUserIndex = messages.findLastIndex((message) => message.role === "user");
+  const activeAudioUser = messages[requiredAudioMessageIndex];
+  const activeAudioBytes = activeAudioUser
+    ? (
+        readRuntimePromptMediaFacts(activeAudioUser) ??
+        readPersistedMediaFacts(activeAudioUser) ??
+        []
+      ).reduce((sum, fact) => sum + (fact.nativeAudio ? (fact.sizeBytes ?? 0) : 0), 0)
+    : 0;
+  const historicalAudio = { remaining: Math.max(0, MAX_NATIVE_AUDIO_BYTES - activeAudioBytes) };
+  const activeAudio = { remaining: MAX_NATIVE_AUDIO_BYTES };
   for (const [index, message] of messages.entries()) {
     if (message.role !== "user") {
       continue;
@@ -574,7 +589,11 @@ async function materializePromptMediaMessages(
         (block): block is TextContent => block.type === "text" && !generatedMarkers.has(block.text),
       );
       // Hydration already resolved image order, including inline blocks with no managed fact.
-      if (!resolvedMedia.some(isVideoMediaFact)) {
+      if (
+        !resolvedMedia.some(
+          (fact) => isVideoMediaFact(fact) || (options.nativeAudio && fact.nativeAudio),
+        )
+      ) {
         return [...projected, ...images];
       }
       const imagesByFact = new Map<number, ImageContent[]>();
@@ -590,6 +609,39 @@ async function materializePromptMediaMessages(
       for (const [factIndex, fact] of resolvedMedia.entries()) {
         if (isImageMediaFact(fact)) {
           projected.push(...(imagesByFact.get(factIndex) ?? []));
+        } else if (options.nativeAudio && fact.nativeAudio) {
+          const isActive = index === requiredAudioMessageIndex;
+          const budget = isActive ? activeAudio : historicalAudio;
+          const ref = resolveMediaFactLocalRef(fact);
+          const mimeType = fact.contentType;
+          // The managed upload owner already verified the browser MIME/container.
+          const loaded =
+            ref &&
+            mimeType &&
+            NATIVE_AUDIO_MIME_TYPES.has(mimeType) &&
+            budget.remaining > 0 &&
+            (fact.sizeBytes ?? 0) <= budget.remaining
+              ? await loadMediaFromRef(
+                  { ...ref, workspaceDir: fact.workspaceDir },
+                  {
+                    ...options,
+                    maxBytes: budget.remaining,
+                  },
+                  "Native audio",
+                  true,
+                )
+              : null;
+          if (loaded && mimeType && loaded.buffer.length <= budget.remaining) {
+            budget.remaining -= loaded.buffer.length;
+            projected.push({ type: "audio", data: loaded.buffer.toString("base64"), mimeType });
+          } else if (isActive) {
+            throw new Error("Could not load the native voice clip. Attach it again and retry.");
+          } else {
+            projected.push({
+              type: "text",
+              text: "(audio omitted: earlier voice clip unavailable)",
+            });
+          }
         } else if (isVideoMediaFact(fact)) {
           projected.push(
             options.provider
@@ -663,15 +715,24 @@ export async function hydratePromptMediaMessages(
 export async function materializeProviderContext(
   params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes"> & {
     context: Context;
+    requiredAudioUserKey?: string;
   },
 ): Promise<ProviderContext> {
-  const messages = await materializePromptMediaMessages(params.context.messages as AgentMessage[], {
-    ...params,
-    model: { input: ["text", "image"] },
-    provider: true,
-  });
+  const source = params.context.messages;
+  const requiredAudioMessageIndex = params.nativeAudio
+    ? findCurrentUserTurnContextIndex(source, params.requiredAudioUserKey)
+    : -1;
+  const messages = await materializePromptMediaMessages(
+    source as AgentMessage[],
+    { ...params, model: { input: ["text", "image"] }, provider: true },
+    requiredAudioMessageIndex,
+  );
   params.signal?.throwIfAborted();
-  return messages === params.context.messages
+  return messages === source && requiredAudioMessageIndex < 0
     ? (params.context as ProviderContext)
-    : ({ ...params.context, messages } as ProviderContext);
+    : ({
+        ...params.context,
+        messages,
+        ...(requiredAudioMessageIndex >= 0 ? { requiredAudioMessageIndex } : {}),
+      } as ProviderContext);
 }

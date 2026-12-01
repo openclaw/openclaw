@@ -134,21 +134,22 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       navigateToModelProvider(this.context, currentAgentId, provider);
     const onModelSetup = (provider?: string) =>
       navigateToModelProvider(this.context, currentAgentId, provider, { connect: true });
-    const { modelSetupRequired, modelUnavailableBanner, requiredReason } = resolveChatModelSetup({
-      activeSession: selectedSession,
-      chatModelCatalog: state.chatModelCatalog,
-      modelOverrides: state.sessions.state.modelOverrides,
-      sessionKey: state.sessionKey,
-      sessionsResult: state.sessionsResult,
-      catalog,
-      connected: state.connected,
-      selectedAgent,
-      modelCatalogState: readChatModelCatalogState(state),
-      modelAuthStatusResult: state.modelAuthStatusResult,
-      onSetup: onModelSetup,
-      onOpenModels: (provider) =>
-        provider ? onProviderSettings(provider) : this.context.navigate("model-providers"),
-    });
+    const { modelSetupRequired, modelUnavailableBanner, requiredReason, supportsNativeAudioInput } =
+      resolveChatModelSetup({
+        activeSession: selectedSession,
+        chatModelCatalog: state.chatModelCatalog,
+        modelOverrides: state.sessions.state.modelOverrides,
+        sessionKey: state.sessionKey,
+        sessionsResult: state.sessionsResult,
+        catalog,
+        connected: state.connected,
+        selectedAgent,
+        modelCatalogState: readChatModelCatalogState(state),
+        modelAuthStatusResult: state.modelAuthStatusResult,
+        onSetup: onModelSetup,
+        onOpenModels: (provider) =>
+          provider ? onProviderSettings(provider) : this.context.navigate("model-providers"),
+      });
     const placementStartup = this.context.placementStartup.get(state.sessionKey);
     const pendingReason = chatSendPendingReason(state, state.sessionKey, placementStartup !== null);
     const runActive = hasDirectSessionRun(state);
@@ -474,6 +475,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           : undefined,
       modelCatalog: state.chatModelCatalog,
       modelSwitching: Boolean(state.chatModelSwitchPromises[state.sessionKey]),
+      supportsNativeAudioInput: !suggestionViewer && supportsNativeAudioInput,
       queue: state.chatQueue,
       getQueue: () => state.chatQueue,
       realtimeTalkActive: state.realtimeTalk.snapshot.realtimeTalkActive,
@@ -492,6 +494,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       connected: state.connected,
       offline: gatewaySnapshot.offlineStable,
       gatewayClient: state.client,
+      composerMicrophoneMode: state.settings.composerMicrophoneMode,
+      composerMicrophoneGesture: state.settings.composerMicrophoneGesture,
       realtimeTalkInputDeviceId: state.settings.realtimeTalkInputDeviceId,
       onOpenTalkSettings: () => this.context.navigate("talk"),
       onOpenDictationSettings: () => this.context.navigate("talk"),

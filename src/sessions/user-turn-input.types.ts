@@ -19,6 +19,7 @@ export type PersistedUserTurnMediaInput = Pick<
   | "height"
   | "hydrationSuppressed"
   | "messageId"
+  | "nativeAudio"
   | "path"
   | "sizeBytes"
   | "transcribed"

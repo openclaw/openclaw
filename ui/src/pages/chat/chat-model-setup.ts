@@ -11,6 +11,7 @@ import {
   hasNoConnectedChatModel,
   resolveChatModelOverrideValue,
   resolveChatModelUnavailableReason,
+  selectedChatModelSupportsNativeAudio,
 } from "../../lib/chat/model-select-state.ts";
 import type { ChatModelCatalogState } from "../../lib/model-catalog-store.ts";
 import type { ChatComposerDisabledBanner } from "./components/chat-composer-types.ts";
@@ -85,6 +86,18 @@ export function resolveChatModelSetup(
   return {
     modelSetupRequired,
     modelUnavailableBanner,
+    supportsNativeAudioInput:
+      !state.catalog &&
+      selectedChatModelSupportsNativeAudio(
+        {
+          ...state,
+          agentDefaultModel: state.selectedAgent?.model?.primary,
+          catalogRetired: retired,
+          catalogInitialized: state.modelCatalogState.initialized,
+          modelSelectionPolicy: policy,
+        },
+        state.activeSession?.agentRuntime?.id,
+      ),
     requiredReason: modelSetupRequired
       ? t("modelSetup.required.body")
       : retired
