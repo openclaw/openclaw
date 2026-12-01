@@ -54,6 +54,16 @@ export function DetailView(
     // refreshes reach its child accessor without remounting the open panel.
     return job && resolveCronJobAttention(job) ? { job } : undefined;
   };
+  const historyEmptyHint = () => {
+    const job = selectedJob();
+    return props.canManage &&
+      job?.payloadSource?.kind === "scriptCopy" &&
+      job.payloadSource.runAsProfileId &&
+      !job.enabled &&
+      job.state.lastRunAtMs === undefined
+      ? t("cron.runs.turnOnCopy")
+      : undefined;
+  };
   const conditionActivity = () => {
     const job = selectedJob();
     return job?.trigger
@@ -89,10 +99,10 @@ export function DetailView(
               <CronSuggestionLists {...props} />
             </>
           ) : (
-            <Show when={selectedJob()} keyed>
+            <Show when={selectedJob()}>
               {(job) => (
                 <>
-                  <SavedPrompt {...props} job={job} />
+                  <SavedPrompt {...props} job={job()} />
                   <Show when={attentionJob()}>
                     {(current) => (
                       <AttentionDetails
@@ -113,15 +123,7 @@ export function DetailView(
                   <RunHistory
                     {...props}
                     title={t("cron.detail.historyTitle")}
-                    emptyHint={
-                      props.canManage &&
-                      job.payloadSource?.kind === "scriptCopy" &&
-                      job.payloadSource.runAsProfileId &&
-                      !job.enabled &&
-                      job.state.lastRunAtMs === undefined
-                        ? t("cron.runs.turnOnCopy")
-                        : undefined
-                    }
+                    emptyHint={historyEmptyHint()}
                     conditionActivity={conditionActivity()}
                   />
                 </>
