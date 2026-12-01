@@ -68,7 +68,8 @@ export function installSnapshotProfile() {
       };
       const begin = (name) => `globalThis.coldSnapshotProfile.begin("${name}");`;
       const end = "globalThis.coldSnapshotProfile.end();";
-      replace("() => {", "() => { globalThis.coldSnapshotProfile.reading(true);");
+      const snapshot = "runSqliteReadSnapshotSync(\n        database.db,\n        () => {";
+      replace(snapshot, `${snapshot} globalThis.coldSnapshotProfile.reading(true);`);
       replace(
         "const line = `${JSON.stringify(record)}\\n`;",
         `${begin("jsonEncode")} const line = \`\${JSON.stringify(record)}\\n\`;`,
