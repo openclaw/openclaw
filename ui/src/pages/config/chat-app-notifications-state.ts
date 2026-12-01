@@ -11,7 +11,7 @@ import { hasOperatorAdminAccess, hasOperatorSelfReadAccess } from "../../app/ope
 import { formatUiError } from "../../lib/format-error.ts";
 
 /** Preference key the Gateway reads for chat app notification settings. */
-export const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
+const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
 
 export const CHAT_APP_CATEGORIES = [
   "approvalRequested",
@@ -48,7 +48,7 @@ export function chatAppAccountKey(
 }
 
 /** First concrete DM allowlist entry, offered to an admin who has no linked accounts. */
-export function firstAllowlistEntry(status: ChannelsStatusResult): ChatAppAccount | null {
+function firstAllowlistEntry(status: ChannelsStatusResult): ChatAppAccount | null {
   for (const channelId of status.channelOrder) {
     for (const account of status.channelAccounts[channelId] ?? []) {
       for (const entry of account.allowFrom ?? []) {

@@ -2,12 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChannelsStatusResult } from "../../../../packages/gateway-protocol/src/schema/channels.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
-import {
-  CHAT_APP_NOTIFICATIONS_KEY,
-  ChatAppNotificationsState,
-  chatAppAccountKey,
-  firstAllowlistEntry,
-} from "./chat-app-notifications-state.ts";
+import { ChatAppNotificationsState, chatAppAccountKey } from "./chat-app-notifications-state.ts";
+
+// The preference key the Gateway reads (CHANNEL_NOTIFICATION_PREFERENCES_KEY).
+const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
 
 const status = (allowFrom: string[]) =>
   ({
@@ -66,14 +64,19 @@ describe("chat app notification settings", () => {
     );
   });
 
-  it("offers only a concrete allowlist entry", () => {
-    expect(firstAllowlistEntry(status(["*"]))).toBeNull();
-    expect(firstAllowlistEntry(status(["*", "telegram:42"]))).toEqual({
-      channelId: "telegram",
-      accountId: "default",
-      senderId: "42",
-      channelLabel: "Telegram",
-    });
+  it("offers only a concrete allowlist entry", async () => {
+    const wildcard = harness({ links: [], allowFrom: ["*"], admin: true });
+    await vi.waitFor(() => expect(wildcard.state.loading).toBe(false));
+    expect(wildcard.state.prompt).toBeNull();
+    const concrete = harness({ links: [], allowFrom: ["*", "telegram:42"], admin: true });
+    await vi.waitFor(() =>
+      expect(concrete.state.prompt).toEqual({
+        channelId: "telegram",
+        accountId: "default",
+        senderId: "42",
+        channelLabel: "Telegram",
+      }),
+    );
   });
 
   it("prompts an unlinked admin once and links only on confirmation", async () => {
