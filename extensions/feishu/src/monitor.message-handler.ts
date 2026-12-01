@@ -1,3 +1,4 @@
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord, readStringValue as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ClawdbotConfig, HistoryEntry, PluginRuntime, RuntimeEnv } from "../runtime-api.js";
@@ -180,7 +181,7 @@ export function createFeishuMessageReceiveHandler({
       }
       // Core owns the turn once it adopts or defers it: free the chat lane then so a
       // follow-up can steer, while same-chat messages still reach core in order.
-      const admitted = Promise.withResolvers<void>();
+      const admitted = createDeferred<void>();
       const handling = handleMessage({
         trackTask,
         cfg,
