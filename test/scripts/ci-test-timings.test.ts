@@ -1218,6 +1218,32 @@ describe("CI timing sampler provenance", () => {
     );
   });
 
+  it("samples a 193-job attempt with two metadata reads and keeps its last timing job", () => {
+    const fixture = makeFixture({
+      jobs: [1, 2].flatMap((runId) =>
+        Array.from({ length: 193 }, (_, index) =>
+          samplerJob(runId * 1000 + index, runId, index === 192 ? {} : { name: "check-lint" }),
+        ),
+      ),
+    });
+    invoke(fixture);
+    expect(readTimings(fixture).compactGroupSeconds.blacksmith["core-unit-src-security-2"]).toBe(
+      20,
+    );
+    const requests = fixture.requestUrls();
+    for (const runId of [1, 2]) {
+      const pages = requests
+        .filter((url) => url.includes(`/runs/${runId}/attempts/1/jobs?`))
+        .map((url) => new URL(url, "https://api.github.com").searchParams);
+      expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100"]);
+      expect(pages.map((params) => params.get("page"))).toEqual(["1", "2"]);
+    }
+    expect(requests.filter((url) => url.endsWith("/logs"))).toEqual([
+      "repos/fixture/repo/actions/jobs/1192/logs",
+      "repos/fixture/repo/actions/jobs/2192/logs",
+    ]);
+  });
+
   it("deduplicates overlapping run and job pages without treating retries as extra runs", () => {
     const first = samplerRun(1);
     const second = samplerRun(2);
