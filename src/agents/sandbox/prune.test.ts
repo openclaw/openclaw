@@ -18,6 +18,8 @@ vi.mock("../bash-process-registry.js", async (original) => ({
   ...(await original<typeof import("../bash-process-registry.js")>()),
   ...processMocks,
 }));
+const detectBinary = vi.hoisted(() => vi.fn(async (_name: string) => true));
+vi.mock("../../infra/detect-binary.js", () => ({ detectBinary }));
 const roots = useAutoCleanupTempDirTracker(afterEach);
 
 const { configMocks, backendMocks, registryMocks, runtimeMocks, bridgeMocks, persistentExecMocks } =
@@ -131,6 +133,7 @@ function entry(
 
 beforeEach(async () => {
   vi.resetModules();
+  detectBinary.mockReset().mockResolvedValue(true);
   for (const mock of [configMocks, registryMocks, runtimeMocks, bridgeMocks]) {
     Object.values(mock).forEach((fn) => fn.mockReset());
   }
@@ -184,6 +187,29 @@ describe("maybePruneSandboxes", () => {
       });
     },
   );
+
+  it("retains expired Docker rows silently after the first notice until Docker returns", async () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const config: OpenClawConfig = {
+      agents: { defaults: { sandbox: { mode: "off", prune: prunePolicy } } },
+    };
+    registryMocks.readRegistry.mockResolvedValue({
+      entries: [entry("stale", "main", { runtimeState: "removing" })],
+    });
+    detectBinary.mockResolvedValue(false);
+    for (let pass = 0; pass < 2; pass++) {
+      await maybePruneSandboxes(config);
+      now += 5 * 60 * 1000;
+    }
+    expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
+    expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalled();
+    expect(runtimeMocks.error).toHaveBeenCalledOnce();
+    detectBinary.mockResolvedValue(true);
+    await maybePruneSandboxes(config);
+    expect(backendMocks.removeRuntime).toHaveBeenCalledOnce();
+    expect(registryMocks.removeRegistryEntry).toHaveBeenCalledExactlyOnceWith("stale");
+  });
 
   it("advances past more than a batch of persistently failing runtimes", async () => {
     let now = Date.now();

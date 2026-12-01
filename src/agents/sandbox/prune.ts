@@ -5,6 +5,7 @@
  */
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { detectBinary } from "../../infra/detect-binary.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -125,6 +126,7 @@ async function pruneSandboxContainers(
 ) {
   const assertCurrent = guard.beforeLegacyApply;
   let idleStops = 0;
+  let dockerAvailable: boolean | undefined;
   await pruneSandboxRegistryEntries({
     config,
     assertCurrent,
@@ -177,7 +179,7 @@ async function pruneSandboxContainers(
         }),
       );
     },
-    remove: (entry, prune, assertPruneCurrent) => {
+    remove: async (entry, prune, assertPruneCurrent) => {
       const assertRemovalCurrent = () => {
         assertCurrent?.();
         assertPruneCurrent();
@@ -186,6 +188,22 @@ async function pruneSandboxContainers(
         return import("./dependency-template.js").then(({ retireSandboxDependencyBuilder }) =>
           retireSandboxDependencyBuilder(entry, assertRemovalCurrent, true, undefined, guard),
         );
+      }
+      if (
+        (entry.backendId ?? "docker") === "docker" &&
+        getSandboxBackendManager("docker") === dockerSandboxBackendManager
+      ) {
+        dockerAvailable ??= await detectBinary("docker");
+        if (!dockerAvailable) {
+          if (!cursor.dockerCleanupDeferred) {
+            defaultRuntime.error?.(
+              'Sandbox maintenance deferred: Docker is not in PATH. Expired Docker containers remain registered; cleanup resumes when the "docker" command is available.',
+            );
+            cursor.dockerCleanupDeferred = true;
+          }
+          return;
+        }
+        cursor.dockerCleanupDeferred = false;
       }
       return removeSandboxRegistryRuntime(
         entry,
