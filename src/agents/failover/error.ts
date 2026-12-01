@@ -53,6 +53,7 @@ export type FallbackAttemptRecord = {
   reason: FailoverReason;
   status?: number;
   code?: string;
+  authMode?: string;
   error?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
@@ -83,6 +84,8 @@ export class FailoverError extends Error {
   // Actual timeout presence is independent of both its phase and the retry category.
   readonly timeout?: Pick<AgentRunTerminalOutcome, "timeoutPhase" | "providerStarted">;
   readonly attempts?: readonly FallbackAttemptRecord[];
+  /** The route the person asked for; reply copy describes its attempt, not the last fallback. */
+  readonly requested?: { provider: string; model: string };
   readonly soonestCooldownExpiry?: number | null;
   /** Absolute provider reset, preserved when diagnostics become user-facing text. */
   readonly rateLimitResetAt?: number;
@@ -111,6 +114,7 @@ export class FailoverError extends Error {
     this.cliTimeout = params.cliTimeout;
     this.timeout = params.timeout;
     this.attempts = params.attempts;
+    this.requested = params.requested;
     this.soonestCooldownExpiry = params.soonestCooldownExpiry;
     this.rateLimitResetAt = params.rateLimitResetAt;
   }
