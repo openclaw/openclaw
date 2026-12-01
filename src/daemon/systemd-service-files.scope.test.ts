@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ExecResult } from "./exec-file.js";
@@ -399,13 +400,21 @@ describe("system-scope effective command", () => {
       if (!mismatch || !("readEnvironment" in mismatch)) {
         throw new Error("Expected cross-account unit");
       }
-      const read = mismatch.readEnvironment(1_000);
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      const result = await mismatch.readEnvironment(1_000).catch((error: unknown) => error);
+      const visible = inspect(
+        [result, defaultsProperty.mock.lastCall, stdout.mock.calls, stderr.mock.calls],
+        { depth: null },
+      );
+      stdout.mockRestore();
+      stderr.mockRestore();
+      // Check only a boolean first: a failing test must not print the leaked entry either.
+      expect([unrelatedKey, unrelatedValue].some((marker) => visible.includes(marker))).toBe(false);
       if (mode === "malformed" || mode === "denied") {
-        await expect(read).rejects.toMatchObject({
-          message: "Could not inspect systemd's runtime environment.",
-        });
+        expect(result).toEqual(new Error("Could not inspect systemd's runtime environment."));
       } else {
-        await expect(read).resolves.toEqual({
+        expect(result).toEqual({
           HOME: "/srv/other",
           PATH: "/unit/bin",
           NODE_OPTIONS: "--trace-warnings",
