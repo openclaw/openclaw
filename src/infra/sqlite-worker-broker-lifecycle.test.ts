@@ -5,6 +5,11 @@ import { serialize } from "node:v8";
 import { expect, it, vi, onTestFinished } from "vitest";
 import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  captureSqliteDatabaseAdmissions,
+  installSqliteDatabaseAdmissions,
+} from "./sqlite-database-admission.js";
+import { SQLITE_DATABASE_GENERATION_LENGTH } from "./sqlite-database-generation.js";
 import { captureSqliteWorkerOpen } from "./sqlite-worker-broker-admission.js";
 import { createSqliteWorkerLifecycle } from "./sqlite-worker-broker-lifecycle.js";
 import { receiveSqliteWorkerReply, settleSqliteWorkerJob } from "./sqlite-worker-broker-reply.js";
@@ -22,6 +27,18 @@ const createCpuTrackedWorker = vi.hoisted(() => vi.fn());
 vi.mock("./worker-cpu.js", () => ({
   createCpuTrackedWorker,
   receiveWorkerMemoryPort: () => false,
+}));
+const sharedHost = vi.hoisted(() => ({ claims: false, endpoints: new Set<object>() }));
+// mock-isolation: A synthetic endpoint stands in for the lean profile's shared host isolate.
+vi.mock("./shared-worker-host.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./shared-worker-host.js")>()),
+  claimsSharedHostSlot: () => sharedHost.claims,
+  createHostedWorker: () => {
+    const endpoint = makeWorker();
+    sharedHost.endpoints.add(endpoint);
+    return endpoint;
+  },
+  isHostedWorkerEndpoint: (worker: object) => sharedHost.endpoints.has(worker),
 }));
 // mock-isolation: Use synthetic workers without selecting a native SQLite library.
 vi.mock("./bun-sqlite-library.js", () => ({ ensureSqliteLibrarySelected() {} }));
@@ -330,5 +347,58 @@ it.each([
     ]);
     expect(markNativeStopped).toHaveBeenCalledOnce();
     expect(actors.size).toBe(0);
+  },
+);
+
+it.each([
+  { hosted: false, delivered: [] },
+  { hosted: true, delivered: ["published-scope"] },
+])(
+  "delivers earlier write scopes only to a carrier that missed them (hosted: $hosted)",
+  ({ hosted, delivered }) => {
+    // The host published this session scope before the carrier's slot was opened.
+    const identity = `lifecycle-cursor-${String(hosted)}`;
+    const scope = {
+      identity: "published-scope",
+      state: new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT)),
+    };
+    const borrower = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
+    borrower[0] = 1;
+    installSqliteDatabaseAdmissions([
+      {
+        identity,
+        physicalIdentity: { key: `file:${identity}`, birthtime: "0" },
+        location: `/state/${identity}.sqlite`,
+        descriptor: -1,
+        descriptorOwner: 0,
+        generationId: identity,
+        generation: new SharedArrayBuffer(
+          SQLITE_DATABASE_GENERATION_LENGTH * Int32Array.BYTES_PER_ELEMENT,
+        ),
+        writerDiagnostic: new Int32Array(new SharedArrayBuffer(125 * Int32Array.BYTES_PER_ELEMENT)),
+        facts: new Map(),
+        writeScopes: [new Map([['["key","agent:main:requester"]', scope]])],
+        writeScopeRevision: 0,
+        // An open borrower keeps the record admitted.
+        references: new Map([[1, borrower.buffer]]),
+      },
+    ]);
+    sharedHost.claims = hosted;
+    try {
+      const { createSlot } = runtimeFixture();
+      const slot = createSlot();
+      // A dedicated Worker inherits the snapshot; a shared-host endpoint joined an older isolate.
+      expect(sharedHost.endpoints.has(slot.worker)).toBe(hosted);
+      const reply = captureSqliteDatabaseAdmissions(slot.databaseAdmissionCursor).find(
+        (record) => record.identity === identity,
+      );
+      expect(
+        (reply?.writeScopes ?? []).flatMap((bucket) =>
+          [...bucket.values()].map(({ identity }) => identity),
+        ),
+      ).toEqual(delivered);
+    } finally {
+      sharedHost.claims = false;
+    }
   },
 );
