@@ -394,7 +394,7 @@ it.each([
       );
       expect(
         (reply?.writeScopes ?? []).flatMap((bucket) =>
-          [...bucket.values()].map(({ identity }) => identity),
+          [...bucket.values()].map((cell) => cell.identity),
         ),
       ).toEqual(delivered);
     } finally {
