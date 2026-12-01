@@ -47,6 +47,10 @@ export async function modelsAuthListCommand(
     const cooldownUntil = isActiveUnusableWindow(usage?.cooldownUntil, now)
       ? timestampMsToIsoString(usage?.cooldownUntil)
       : undefined;
+    const modelWindows = Object.entries(usage?.modelCooldowns ?? {}).flatMap(([model, until]) => {
+      const iso = isActiveUnusableWindow(until, now) ? timestampMsToIsoString(until) : undefined;
+      return iso ? [[model, iso] as const] : [];
+    });
     const disabledUntil = isActiveUnusableWindow(usage?.disabledUntil, now)
       ? timestampMsToIsoString(usage?.disabledUntil)
       : undefined;
@@ -83,6 +87,7 @@ export async function modelsAuthListCommand(
           }
         : {}),
       ...(cooldownUntil ? { cooldownUntil } : {}),
+      ...(modelWindows.length ? { modelCooldowns: Object.fromEntries(modelWindows) } : {}),
       ...(disabledUntil ? { disabledUntil } : {}),
       ...(cooldownUntil && usage?.cooldownReason ? { cooldownReason: usage.cooldownReason } : {}),
       ...(cooldownUntil && usage?.cooldownClassification
@@ -136,6 +141,9 @@ export async function modelsAuthListCommand(
     if (profile.cooldownUntil) {
       const diagnostic = profile.cooldownClassification ?? profile.cooldownReason;
       details.push(`cooldown${diagnostic ? `:${diagnostic}` : ""} until ${profile.cooldownUntil}`);
+    }
+    for (const [model, until] of Object.entries(profile.modelCooldowns ?? {})) {
+      details.push(`cooldown:rate_limit for model ${model} until ${until}`);
     }
     if (profile.disabledUntil) {
       details.push(

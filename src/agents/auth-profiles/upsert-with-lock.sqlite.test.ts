@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -18,6 +18,7 @@ import { clearAuthProfileMigrationDiagnostics } from "./legacy-source-diagnostic
 import { withOAuthProfileLock } from "./oauth-profile-lock.js";
 import { createOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { loadPersistedAuthProfileStore as readPersistedStore } from "./persisted.js";
+import { markAuthProfileSuccess } from "./profiles.js";
 import {
   closeAuthProfileReadPool,
   inspectPersistedAuthProfileStateRaw,
@@ -38,6 +39,8 @@ import {
   upsertAuthProfileWithLock,
   upsertAuthProfileWithLockOrThrow,
 } from "./upsert-with-lock.js";
+import { getStoredRateLimitResetAt, isProfileInCooldown } from "./usage-state.js";
+import { markAuthProfileFailure } from "./usage.js";
 
 const authStateFault = useSqliteWorkerFault([
   {
@@ -118,6 +121,50 @@ async function withAgentDir(run: (agentDir: string) => Promise<void>): Promise<v
   fs.mkdirSync(agentDir, { recursive: true });
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => await run(agentDir));
 }
+
+it("reloads each provider deadline without cooling a third model on the same credential", async () => {
+  await withAgentDir(async (agentDir) => {
+    const profileId = "openai:shared";
+    const store = keyStore({ [profileId]: "synthetic-key" });
+    save(store.profiles, agentDir);
+    const started = Date.now();
+    for (const [modelId, retryAfterMs] of [
+      ["model-a", 120_000],
+      ["model-b", 60_000],
+    ] as const) {
+      await markAuthProfileFailure({
+        store,
+        agentDir,
+        profileId,
+        modelId,
+        retryAfterMs,
+        reason: "rate_limit",
+      });
+    }
+    const reloaded = readPersistedStore(agentDir);
+    assert(reloaded);
+    expect(isProfileInCooldown(reloaded, profileId, started, "model-c")).toBe(false);
+    const a = getStoredRateLimitResetAt(reloaded, [profileId], "model-a");
+    const b = getStoredRateLimitResetAt(reloaded, [profileId], "model-b");
+    assert(a !== undefined && b !== undefined);
+    expect(a).toBeGreaterThanOrEqual(started + 120_000);
+    expect(b).toBeGreaterThanOrEqual(started + 60_000);
+    expect(b).toBeLessThan(a);
+    expect(isProfileInCooldown(reloaded, profileId, b, "model-a")).toBe(true);
+    expect(isProfileInCooldown(reloaded, profileId, b, "model-b")).toBe(false);
+    await markAuthProfileSuccess({
+      store: reloaded,
+      agentDir,
+      profileId,
+      provider: "openai",
+      modelId: "model-c",
+    });
+    expect(readPersistedStore(agentDir)?.usageStats?.[profileId]?.modelCooldowns).toEqual({
+      "model-a": a,
+      "model-b": b,
+    });
+  });
+});
 
 it("persists OAuth login credentials without querying SQLite on the host", async () => {
   await withAgentDir(async (agentDir) => {

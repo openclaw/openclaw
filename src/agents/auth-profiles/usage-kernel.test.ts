@@ -23,7 +23,7 @@ const input: AuthProfileUsageInput = {
     kind: "failure",
     expectedProfile: credential,
     observedAt: 1,
-    reason: "timeout",
+    reason: "format",
     whamResult: null,
     probeEligible: false,
   },
@@ -59,7 +59,7 @@ it.each(["agent", "shared-state"] as const)(
           usageStats: {
             [profileId]: {
               errorCount: failures,
-              failureCounts: { timeout: failures },
+              failureCounts: { format: failures },
               lastFailureAt: Date.now(),
             },
           },
@@ -72,7 +72,7 @@ it.each(["agent", "shared-state"] as const)(
         usageStats: {
           [profileId]: {
             errorCount: failures + 1,
-            failureCounts: { timeout: failures + 1 },
+            failureCounts: { format: failures + 1 },
           },
         },
       });

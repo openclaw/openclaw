@@ -65,6 +65,7 @@ export function resolveEmbeddedAuthCooldownProbePolicy(params: {
     ? (resolveProfilesUnavailableReason({
         store: params.authStore,
         profileIds: autoProfileCandidates,
+        forModel: params.modelId,
       }) ?? "unknown")
     : null;
   const probeProfileIds = new Set<string>();
@@ -75,8 +76,11 @@ export function resolveEmbeddedAuthCooldownProbePolicy(params: {
   ) {
     for (const candidate of autoProfileCandidates) {
       const candidateReason =
-        resolveProfilesUnavailableReason({ store: params.authStore, profileIds: [candidate] }) ??
-        "unknown";
+        resolveProfilesUnavailableReason({
+          store: params.authStore,
+          profileIds: [candidate],
+          forModel: params.modelId,
+        }) ?? "unknown";
       if (shouldUseTransientCooldownProbeSlot(candidateReason)) {
         probeProfileIds.add(candidate);
       }

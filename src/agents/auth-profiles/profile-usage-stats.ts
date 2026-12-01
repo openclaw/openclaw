@@ -1,14 +1,15 @@
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { asDateTimestampMs, asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isStringOption } from "../../utils/string-readers.js";
+import { boundModelCooldowns } from "./model-cooldowns.js";
 import type {
   AuthProfileBlockedReason,
   AuthProfileBlockedSource,
   AuthProfileCooldownClassification,
   ProfileUsageStats,
 } from "./types.js";
-import { AUTH_PROFILE_FAILURE_REASONS } from "./usage-state.js";
+import { AUTH_PROFILE_FAILURE_REASONS, isRetiredLocalCooldownReason } from "./usage-state.js";
 
 const AUTH_COOLDOWN_CLASSIFICATIONS = new Set<AuthProfileCooldownClassification>([
   "wham_token_expired",
@@ -31,7 +32,7 @@ function normalizeFailureCounts(raw: unknown): ProfileUsageStats["failureCounts"
   const normalized: NonNullable<ProfileUsageStats["failureCounts"]> = {};
   for (const [rawReason, count] of Object.entries(raw)) {
     const reason = normalizeEnumValue(rawReason, AUTH_PROFILE_FAILURE_REASONS);
-    if (reason === undefined || reason === "rate_limit") {
+    if (reason === undefined || reason === "rate_limit" || isRetiredLocalCooldownReason(reason)) {
       continue;
     }
     if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) {
@@ -88,28 +89,51 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   setStat("lastFailureAt", asFiniteNumber(raw.lastFailureAt));
   setStat("lastRateLimitAt", asFiniteNumber(raw.lastRateLimitAt));
   setStat("lastProbeAt", asFiniteNumber(raw.lastProbeAt));
-  releaseRetiredRateLimitBackoff(stats, raw.failureCounts);
-  return Object.keys(stats).length > 0 ? stats : undefined;
-}
-
-/**
- * Releases state written by the retired local rate-limit backoff. Only that writer
- * persisted `failureCounts.rate_limit`, so its rate-limit window has no provider
- * basis; the next provider-timed failure records a fresh one. The count survives
- * only as the session-recovery fact it also served.
- */
-function releaseRetiredRateLimitBackoff(stats: ProfileUsageStats, rawCounts: unknown): void {
-  const legacyCount = isRecord(rawCounts) ? asFiniteNumber(rawCounts.rate_limit) : undefined;
-  if (legacyCount === undefined || legacyCount <= 0) {
-    return;
+  const windows = new Map<string, number>();
+  function addWindow(model: string, value: unknown) {
+    const key = model.trim();
+    const until = asDateTimestampMs(value);
+    if (key && until !== undefined && until > 0) {
+      windows.set(key, Math.max(windows.get(key) ?? 0, until));
+    }
   }
-  stats.lastRateLimitAt ??= stats.lastFailureAt ?? 0;
-  if (stats.cooldownReason === "rate_limit") {
+  if (isRecord(raw.modelCooldowns)) {
+    for (const [model, until] of Object.entries(raw.modelCooldowns)) {
+      addWindow(model, until);
+    }
+  }
+  const rawCounts = isRecord(raw.failureCounts) ? raw.failureCounts : {};
+  // The retired local 429 backoff was the only writer of this counter.
+  const localRateLimitCount = Math.max(0, asFiniteNumber(rawCounts.rate_limit) ?? 0);
+  if (localRateLimitCount > 0) {
+    stats.lastRateLimitAt ??= stats.lastFailureAt ?? 0;
+  }
+  const retiredCount = ["timeout", "model_not_found", "overloaded"].reduce(
+    (count, reason) => count + Math.max(0, Math.trunc(asFiniteNumber(rawCounts[reason]) ?? 0)),
+    Math.trunc(localRateLimitCount),
+  );
+  if (retiredCount > 0 && stats.errorCount !== undefined) {
+    const remaining = stats.errorCount - retiredCount;
+    if (remaining > 0) {
+      stats.errorCount = remaining;
+    } else {
+      delete stats.errorCount;
+    }
+  }
+  let releaseScalar = isRetiredLocalCooldownReason(cooldownReason);
+  if (cooldownReason === "rate_limit") {
+    releaseScalar = localRateLimitCount > 0 || stats.cooldownModel !== undefined;
+    if (localRateLimitCount === 0 && stats.cooldownModel) {
+      addWindow(stats.cooldownModel, stats.cooldownUntil);
+    }
+  }
+  if (releaseScalar) {
     delete stats.cooldownUntil;
     delete stats.cooldownReason;
     delete stats.cooldownClassification;
     delete stats.cooldownModel;
     delete stats.rateLimitReset;
-    delete stats.errorCount;
   }
+  setStat("modelCooldowns", boundModelCooldowns([...windows]));
+  return Object.keys(stats).length > 0 ? stats : undefined;
 }

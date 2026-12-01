@@ -34,7 +34,6 @@ import { testing as authProfileUsageTesting } from "./usage.test-support.js";
 
 const codexId = "openai:default";
 const anthropicId = "anthropic:default";
-const copilotId = "github-copilot:github";
 const testNow = 1_700_000_000_000;
 type FailureReason = Parameters<typeof markAuthProfileFailure>[0]["reason"];
 const codexStore = (stats?: ProfileUsageStats) =>
@@ -190,12 +189,12 @@ describe("failure retry windows (#23516)", () => {
     const store = makeStore(undefined);
     await markFailureAt(store, "rate_limit", testNow);
     await markFailureAt(store, "rate_limit", testNow + 1);
-    await markFailureAt(store, "timeout", testNow + 2);
+    await markFailureAt(store, "auth", testNow + 2);
     expect(store.usageStats?.[anthropicId]).toMatchObject({
-      cooldownReason: "timeout",
+      cooldownReason: "auth",
       cooldownUntil: testNow + 2 + 30_000,
       errorCount: 1,
-      failureCounts: { timeout: 1 },
+      failureCounts: { auth: 1 },
       lastRateLimitAt: testNow + 1,
     });
   });
@@ -219,7 +218,7 @@ describe("failure retry windows (#23516)", () => {
   });
 
   it.each([
-    ["cooldownUntil", "timeout"],
+    ["cooldownUntil", "auth"],
     ["disabledUntil", "billing"],
   ] as const)("keeps recomputed %s inside the valid Date range", async (field, reason) => {
     const store = makeStore({});
@@ -824,94 +823,53 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
   );
 });
 
-describe("markAuthProfileFailure — per-model cooldown metadata", () => {
-  const now = 1_000_000;
-  const sonnet = "claude-sonnet-4.6";
-  const activeStats = (reason: FailureReason): ProfileUsageStats => ({
-    cooldownUntil: now + 30_000,
-    cooldownReason: reason,
-    cooldownModel: sonnet,
-    errorCount: 1,
-    lastFailureAt: now - 1_000,
-  });
-  it.each([
-    ["rate_limit", undefined, sonnet, sonnet, undefined, false],
-    ["model_not_found", "model_not_found", sonnet, sonnet, now + 30_000, false],
-    ["model_not_found", undefined, sonnet, sonnet, undefined, true], // #116464
-    ["rate_limit", "rate_limit", "gpt-4.1", undefined, undefined, false],
-    ["auth", "rate_limit", "claude-opus-4.6", undefined, undefined, false],
-  ] as const)(
-    "%s after %s on %s",
-    async (reason, previousReason, modelId, expectedModel, until, checkSibling) => {
-      const store = makeStore({ [copilotId]: previousReason ? activeStats(previousReason) : {} });
-      store.profiles[copilotId] = createApiKeyCredential("github-copilot", "ghu_test");
-      if (reason !== "auth") {
-        vi.useFakeTimers();
-        vi.setSystemTime(now);
-      }
-      mockLockedUpdateForStore(store);
-      await markAuthProfileFailure({
-        store,
-        profileId: copilotId,
-        reason,
-        modelId,
-        retryAfterMs: 30_000,
-      });
-      expect(store.usageStats?.[copilotId]).toMatchObject({
-        cooldownReason: reason,
-        cooldownModel: expectedModel,
-        ...(until !== undefined ? { cooldownUntil: until } : {}),
-      });
-      if (checkSibling) {
-        expect(
-          [sonnet, "gpt-4.1"].map((id) => isProfileInCooldown(store, copilotId, now, id)),
-        ).toEqual([true, false]);
-      }
-    },
-  );
-
-  it("keeps a healthy fallback available after two different missing models", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(now);
-    const store = makeStore(undefined);
-    mockLockedUpdateForStore(store);
-
-    for (const modelId of ["missing-primary", "missing-fallback"]) {
-      await markAuthProfileFailure({
-        store,
-        profileId: anthropicId,
-        reason: "model_not_found",
-        modelId,
-      });
-      expect(isProfileInCooldown(store, anthropicId, now, modelId)).toBe(true);
-      expect(isProfileInCooldown(store, anthropicId, now, "healthy-fallback")).toBe(false);
+describe("markAuthProfileFailure — model cooldowns", () => {
+  it("only extends the reported model's deadline and does not overwrite an auth hold", async () => {
+    const auth = { cooldownUntil: testNow + 30_000, cooldownReason: "auth" as const };
+    const store = makeStore({ [anthropicId]: auth });
+    for (const [modelId, retryAfterMs] of [
+      ["model-a", 60_000],
+      ["model-b", 90_000],
+      ["model-a", 45_000],
+    ] as const) {
+      await atTime(testNow, () =>
+        markAuthProfileFailure({
+          store,
+          profileId: anthropicId,
+          modelId,
+          retryAfterMs,
+          reason: "rate_limit",
+        }),
+      );
     }
-    expect(store.usageStats?.[anthropicId]).toMatchObject({
-      cooldownReason: "model_not_found",
-      cooldownModel: "missing-fallback",
-      cooldownUntil: now + 30_000,
-      errorCount: 2,
-      failureCounts: { model_not_found: 2 },
+    expect(store.usageStats?.[anthropicId]).toEqual({
+      ...auth,
+      lastRateLimitAt: testNow,
+      modelCooldowns: { "model-a": testNow + 60_000, "model-b": testNow + 90_000 },
     });
+    expect(isProfileInCooldown(store, anthropicId, testNow, "model-c")).toBe(true);
+    expect(isProfileInCooldown(store, anthropicId, testNow + 30_000, "model-c")).toBe(false);
   });
 
-  it.each(["auth", "rate_limit", "model_not_found"] as const)(
-    "does not narrow an active profile-wide %s window after a model miss",
-    async (cooldownReason) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(now);
-      const store = makeStore({
-        [anthropicId]: { cooldownReason, cooldownUntil: now + 30_000 },
-      });
-      mockLockedUpdateForStore(store);
-      await markAuthProfileFailure({
-        store,
-        profileId: anthropicId,
-        reason: "model_not_found",
-        modelId: "missing-model",
-      });
-      expect(store.usageStats?.[anthropicId]?.cooldownModel).toBeUndefined();
-      expect(isProfileInCooldown(store, anthropicId, now, "healthy-model")).toBe(true);
+  it.each(["timeout", "model_not_found", "overloaded"] as const)(
+    "%s neither creates failure state nor replaces an existing provider deadline",
+    async (reason) => {
+      const empty = makeStore(undefined);
+      await markFailureAt(empty, reason, testNow);
+      expect(empty.usageStats?.[anthropicId]).toBeUndefined();
+
+      const saved = { modelCooldowns: { limited: testNow + 60_000 } };
+      const store = makeStore({ [anthropicId]: saved });
+      await atTime(testNow, () =>
+        markAuthProfileFailure({
+          store,
+          profileId: anthropicId,
+          reason,
+          modelId: "other-model",
+          retryAfterMs: 30_000,
+        }),
+      );
+      expect(store.usageStats?.[anthropicId]).toEqual(saved);
     },
   );
 });

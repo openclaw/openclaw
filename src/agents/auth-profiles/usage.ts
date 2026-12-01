@@ -57,6 +57,7 @@ import {
   isAuthCooldownBypassedForProvider,
   isBlockedWindowActiveForModel,
   isCooldownScopedToDifferentModel,
+  isRetiredLocalCooldownReason,
   resolveInlineProviderApiKeyUsageId,
 } from "./usage-state.js";
 import {
@@ -503,6 +504,7 @@ export async function markAuthProfileFailure(params: {
   if (
     !profile ||
     profile.setup?.replacement ||
+    isRetiredLocalCooldownReason(reason) ||
     isAuthCooldownBypassedForProvider(profile.provider, reason)
   ) {
     return;

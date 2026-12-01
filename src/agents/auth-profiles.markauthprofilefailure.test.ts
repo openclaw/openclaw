@@ -123,28 +123,30 @@ describe("provider-driven rate-limit cooldowns", () => {
     return loadStore(agentDir);
   };
 
-  it("keeps a longer local timeout out of the provider reset after a 429", async () => {
-    const timeoutUntil = Date.now() + 5 * 60_000;
-    const auth = fixture({
-      [profileId]: { cooldownReason: "timeout", cooldownUntil: timeoutUntil, cooldownModel: model },
-    });
-    const recordRetry = (retryAfterMs: number) =>
-      markFailure({ ...auth, profileId, reason: "rate_limit", modelId: model, retryAfterMs });
-    await recordRetry(90_000);
-    await recordRetry(90_000);
-    const saved = reload(auth.agentDir);
-    expect(saved.usageStats?.[profileId]).toMatchObject({
-      cooldownUntil: timeoutUntil,
-      cooldownReason: "rate_limit",
-      lastRateLimitAt: expect.any(Number),
-    });
-    expect(getStoredRateLimitResetAt(saved, [profileId], model)).toBeUndefined();
-
-    await recordRetry(10 * 60_000);
-    expect(getStoredRateLimitResetAt(reload(auth.agentDir), [profileId], model)).toBeGreaterThan(
-      timeoutUntil,
-    );
-  });
+  it.each(["timeout", "rate_limit"] as const)(
+    "reads an older scoped %s row without affecting a sibling",
+    (reason) => {
+      const auth = fixture();
+      const now = Date.now();
+      const until = now + 5 * 60_000;
+      writePersistedAuthProfileStateRaw(
+        {
+          version: 1,
+          usageStats: {
+            [profileId]: { cooldownReason: reason, cooldownUntil: until, cooldownModel: model },
+          },
+        },
+        auth.agentDir,
+      );
+      const loaded = reload(auth.agentDir);
+      expect(isProfileInCooldown(loaded, profileId, now, "sibling")).toBe(false);
+      expect(isProfileInCooldown(loaded, profileId, now, model)).toBe(reason === "rate_limit");
+      expect(loaded.usageStats?.[profileId]?.cooldownUntil).toBeUndefined();
+      expect(loaded.usageStats?.[profileId]?.modelCooldowns).toEqual(
+        reason === "rate_limit" ? { [model]: until } : undefined,
+      );
+    },
+  );
 
   it("cools a rate-limited model down for exactly the provider's retry window", async () => {
     const auth = fixture();
@@ -153,9 +155,9 @@ describe("provider-driven rate-limit cooldowns", () => {
     await markFailure({ ...auth, profileId, reason: "rate_limit", modelId: model, retryAfterMs });
     const after = Date.now();
     const stats = reload(auth.agentDir).usageStats?.[profileId];
-    expect(stats).toMatchObject({ cooldownReason: "rate_limit", cooldownModel: model });
-    expect(stats?.cooldownUntil).toBeGreaterThanOrEqual(before + retryAfterMs);
-    expect(stats?.cooldownUntil).toBeLessThanOrEqual(after + retryAfterMs);
+    expect(stats?.modelCooldowns?.[model]).toBeGreaterThanOrEqual(before + retryAfterMs);
+    expect(stats?.modelCooldowns?.[model]).toBeLessThanOrEqual(after + retryAfterMs);
+    expect(stats?.cooldownUntil).toBeUndefined();
     expect(stats?.failureCounts).toBeUndefined();
     expect(stats?.errorCount).toBeUndefined();
   });
@@ -182,20 +184,23 @@ describe("provider-driven rate-limit cooldowns", () => {
       await fail(60_000);
     }
     const repeated = reload(auth.agentDir).usageStats?.[profileId];
-    expect(repeated?.cooldownUntil).toBeLessThanOrEqual(Date.now() + 60_000);
+    expect(repeated?.modelCooldowns?.[model]).toBeLessThanOrEqual(Date.now() + 60_000);
     expect(repeated?.failureCounts).toBeUndefined();
 
     const before = Date.now();
     await fail(2 * hour);
-    const extended = reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil;
+    const extended = reload(auth.agentDir).usageStats?.[profileId]?.modelCooldowns?.[model];
     expect(extended).toBeGreaterThanOrEqual(before + 2 * hour);
     // A shorter answer for another concurrent request cannot reopen the window early.
     await fail(1_000);
-    expect(reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil).toBe(extended);
-    await fail(1_000, "sibling");
+    expect(reload(auth.agentDir).usageStats?.[profileId]?.modelCooldowns?.[model]).toBe(extended);
+    const beforeSibling = Date.now();
+    await fail(30_000, "sibling");
     const shared = reload(auth.agentDir);
     expect(getStoredRateLimitResetAt(shared, [profileId], model)).toBe(extended);
-    expect(getStoredRateLimitResetAt(shared, [profileId], "sibling")).toBeUndefined();
+    expect(getStoredRateLimitResetAt(shared, [profileId], "sibling")).toBeGreaterThanOrEqual(
+      beforeSibling + 30_000,
+    );
   });
 
   it("releases a profile locked by the retired local rate-limit backoff on upgrade", async () => {
@@ -231,7 +236,7 @@ describe("provider-driven rate-limit cooldowns", () => {
       retryAfterMs: 5_000,
     });
     const persisted = reload(auth.agentDir).usageStats;
-    expect(persisted?.[profileId]?.cooldownUntil).toBeLessThanOrEqual(Date.now() + 5_000);
+    expect(persisted?.[profileId]?.modelCooldowns?.[model]).toBeLessThanOrEqual(Date.now() + 5_000);
     expect(persisted?.["local:default"]?.cooldownUntil).toBeUndefined();
   });
 });

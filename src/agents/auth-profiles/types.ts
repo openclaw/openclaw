@@ -120,6 +120,8 @@ export type ProfileUsageStats = {
   cooldownReason?: AuthProfileFailureReason;
   cooldownClassification?: AuthProfileCooldownClassification;
   cooldownModel?: string;
+  /** Provider-reported rate-limit deadlines by resolved model ID. */
+  modelCooldowns?: Record<string, number>;
   /** Provider-reported deadline and its original scope, independent of local backoff. */
   rateLimitReset?: { at: number; model?: string };
   disabledUntil?: number;

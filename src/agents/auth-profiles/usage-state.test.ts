@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createAuthProfileUsageStore as makeStore } from "./credential-fixtures.test-support.js";
+import { coerceProfileUsageStats } from "./profile-usage-stats.js";
+import { resolveAuthStoreReadOnlyValidUntil } from "./read-only-availability.js";
 import type { ProfileUsageStats as Stats } from "./types.js";
 import {
   clearExpiredCooldowns,
@@ -47,6 +49,84 @@ const sonnet = "claude-sonnet-4.6";
 const gemini = "gemini-3-flash-preview";
 const geminiLite = "gemini-3.1-flash-lite";
 const openrouter = "openrouter:default";
+
+it("lifts a legacy model rate limit but keeps unscoped provider timing", () => {
+  const account = {
+    cooldownReason: "rate_limit",
+    cooldownUntil: later,
+    rateLimitReset: { at: later },
+  };
+  expect(coerceProfileUsageStats(account)).toEqual(account);
+  expect(coerceProfileUsageStats({ ...account, cooldownModel: "  primary  " })).toEqual({
+    modelCooldowns: { primary: later },
+  });
+  expect(
+    resolveProfileUnusableUntilForDisplay(
+      makeStore({ [anthropic]: { modelCooldowns: { primary: later } } }),
+      anthropic,
+    ),
+  ).toBeNull();
+});
+
+it("drops retired transient windows and counts without releasing a billing hold", () => {
+  const billing = { disabledReason: "billing", disabledUntil: later };
+  expect(
+    coerceProfileUsageStats({
+      ...billing,
+      cooldownUntil: until,
+      cooldownReason: "timeout",
+      cooldownModel: "primary",
+      errorCount: 7,
+      failureCounts: { billing: 2, timeout: 2, model_not_found: 2, overloaded: 1 },
+    }),
+  ).toEqual({ ...billing, errorCount: 2, failureCounts: { billing: 2 } });
+  expect(
+    coerceProfileUsageStats({
+      cooldownUntil: until,
+      cooldownReason: "auth",
+      errorCount: 5,
+      failureCounts: { auth: 1, timeout: 4 },
+    }),
+  ).toEqual({
+    cooldownUntil: until,
+    cooldownReason: "auth",
+    errorCount: 1,
+    failureCounts: { auth: 1 },
+  });
+});
+
+it("keeps only the 128 latest valid persisted deadlines", () => {
+  const entries = Object.fromEntries(
+    Array.from({ length: 129 }, (_, n) => [`model-${n}`, until + n]),
+  );
+  const stats = coerceProfileUsageStats({
+    modelCooldowns: {
+      ...entries,
+      " model-128 ": later,
+      " ": later,
+      invalid: Infinity,
+      zero: 0,
+    },
+  });
+  expect(stats?.modelCooldowns).toEqual({
+    ...Object.fromEntries(Object.entries(entries).slice(1)),
+    "model-128": later,
+  });
+});
+
+it("prunes expired model windows and clears only a successful model's remaining deadline", () => {
+  const store = makeStore({
+    [anthropic]: { modelCooldowns: { a: until, b: later, c: later + 1_000 } },
+  });
+  expect(resolveAuthStoreReadOnlyValidUntil(store, now)).toBe(until);
+  expect(clearExpiredCooldowns(store, until)).toBe(true);
+  expect(resolveAuthStoreReadOnlyValidUntil(store, until)).toBe(later);
+  const stats = store.usageStats![anthropic];
+  expect(stats.modelCooldowns).toEqual({ b: later, c: later + 1_000 });
+  const success = resetAuthProfileFailureState(stats, { lastProbeAt: until }, "b");
+  expect(success.modelCooldowns).toEqual({ c: later + 1_000 });
+  expect(resetAuthProfileFailureState(success).modelCooldowns).toBeUndefined();
+});
 const cooldown = (
   reason?: Stats["cooldownReason"],
   model?: string,
@@ -116,7 +196,7 @@ it.each([
   [undefined, false],
 ] as const)("enforces managed %s and inline credential health", (reason, bypassed) => {
   const profileId = openrouter;
-  const raw = { ...cooldown(reason), cooldownUntil: later };
+  const raw = { ...cooldown(reason), cooldownUntil: later, modelCooldowns: { [gemini]: later } };
   const store = makeStore({ [profileId]: raw, "inline-api-key:openrouter": raw });
   expect(isProfileInCooldown(store, profileId, now)).toBe(!bypassed);
   expect(getSoonestCooldownExpiry(store, [profileId], { now })).toBe(bypassed ? null : later);
@@ -127,6 +207,7 @@ it.each([
   expect(readAuthProfileUsageStats(store, profileId)?.cooldownUntil).toBe(
     bypassed ? undefined : later,
   );
+  expect(readAuthProfileUsageStats(store, profileId)?.modelCooldowns).toBeUndefined();
   expect(readInlineProviderApiKeyUsage(store, "openrouter").unusableUntil).toBe(later);
   expect(store.usageStats?.[profileId]).toEqual(raw);
   if (!bypassed) {

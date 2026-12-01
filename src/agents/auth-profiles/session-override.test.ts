@@ -297,6 +297,23 @@ describe("resolveSessionAuthProfileOverride", () => {
       expect(sessionEntry.authProfileOverrideSource).toBeUndefined();
     }));
 
+  it.each([
+    ["limited", "healthy", SECONDARY],
+    ["healthy", "limited", PRIMARY],
+  ] as const)(
+    "checks requested %s, not stored %s, for model cooldown",
+    (modelId, model, expected) =>
+      withAuthState(async (state) => {
+        const agentDir = await prepareCooldownAuthState(state, {
+          profileIds: [PRIMARY, SECONDARY],
+          usageStats: { [PRIMARY]: { modelCooldowns: { limited: Date.now() + 60_000 } } },
+        });
+        const sessionEntry = automaticSession({ model });
+        expect(await resolveSession({ agentDir, modelId, sessionEntry })).toBe(expected);
+        expect(sessionEntry.authProfileOverride).toBe(expected);
+      }),
+  );
+
   it("keeps an automatic pin for a sibling of a managed provider's blocked model", () =>
     withAuthState(async (state) => {
       const profileId = "openrouter:manual";

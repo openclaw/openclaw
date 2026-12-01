@@ -514,18 +514,15 @@ it("exhausts the remaining auth profile after a non-cooling failure", async () =
 });
 
 it.each([
-  ["initial candidate", ["expired", "healthy"], ["healthy", "expired"], false, false],
-  ["transient initial candidate", ["expired", "healthy"], ["healthy", "expired"], false, true],
-  [
-    "rotated candidate",
-    ["current", "expired", "healthy"],
-    ["current", "healthy", "expired"],
-    true,
-    false,
-  ],
-] satisfies [string, string[], string[], boolean, boolean][])(
-  "records a failed OAuth refresh for the %s and prefers the healthy profile next",
-  async (_label, profileCandidates, expectedOrder, advanceAfterInitialization, retryable) => {
+  { label: "initial candidate", persists: true },
+  { label: "transient initial candidate", retryable: true },
+  { label: "rotated candidate", advance: true, persists: true },
+  { label: "read-only initial candidate", policy: { authProfileStateMode: "read-only" as const } },
+  { label: "local-only initial candidate", policy: { authProfileFailurePolicy: "local" as const } },
+])(
+  "rotates to healthy after a failed OAuth refresh for the $label and honors durable write policy",
+  async ({ advance, persists, policy, retryable }) => {
+    const profileCandidates = advance ? ["current", "expired", "healthy"] : ["expired", "healthy"];
     const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
     onTestFinished(() => fs.rm(agentDir, { recursive: true, force: true }));
     const authStore: AuthProfileStore = {
@@ -564,25 +561,18 @@ it.each([
       authStore,
       agentDir,
       log: { debug() {}, info() {}, warn },
+      ...policy,
     });
 
     await controller.initializeAuthProfile();
-    if (advanceAfterInitialization) {
+    if (advance) {
       await expect(controller.advanceAuthProfile()).resolves.toBe(true);
     }
 
     expect(harness.lastProfileId).toBe("healthy");
     const persistedStore = ensureAuthProfileStore(agentDir, { syncExternalCli: false });
-    if (retryable) {
-      expect(persistedStore.usageStats?.expired).toMatchObject({
-        cooldownReason: "timeout",
-        failureCounts: { timeout: 1 },
-      });
-      expect(persistedStore.usageStats?.expired?.disabledUntil).toBeUndefined();
-      expect(persistedStore.usageStats?.expired?.cooldownUntil).toBeGreaterThan(Date.now());
-      expect(persistedStore.usageStats?.expired?.cooldownUntil).toBeLessThanOrEqual(
-        Date.now() + 30_000,
-      );
+    if (!persists) {
+      expect(persistedStore.usageStats?.expired).toBeUndefined();
     } else {
       expect(persistedStore.usageStats?.expired).toMatchObject({
         disabledReason: "auth_permanent",
@@ -596,7 +586,13 @@ it.each([
         provider: "custom-openai",
         forModel: "test-model",
       }),
-    ).toEqual(expectedOrder);
+    ).toEqual(
+      !persists
+        ? profileCandidates
+        : advance
+          ? ["current", "healthy", "expired"]
+          : ["healthy", "expired"],
+    );
     expect(warn).toHaveBeenCalledWith(
       retryable
         ? 'auth profile "expired" failed for provider "custom-openai": OAuth token refresh failed for custom-openai: 503 unavailable'
@@ -775,7 +771,8 @@ it("only enables transient cooldown probing when every automatic profile is tran
   expect([...billingDisabled.probeProfileIds]).toEqual([]);
   expect(billingDisabled.unavailableReason).toBe("billing");
 
-  const rateLimited = resolve({ first: disabled("rate_limit"), second: disabled("rate_limit") });
+  const scoped = { modelCooldowns: { "test-model": Date.now() + 60_000 } };
+  const rateLimited = resolve({ first: scoped, second: disabled("rate_limit") });
   expect([...rateLimited.probeProfileIds]).toEqual(["first", "second"]);
   expect(rateLimited.unavailableReason).toBe("rate_limit");
 
@@ -951,11 +948,7 @@ it.each([false, true, "provider-abort"])(
   },
 );
 
-it.each([
-  { authProfileStateMode: "read-only" as const },
-  { authProfileFailurePolicy: "local" as const },
-  { authProfileStateMode: "read-write" as const },
-])("keeps refresh health writes at the caller policy boundary: %j", async (policy) => {
+it("preserves the credential and writes no health after a recoverable token-endpoint error", async () => {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "oauth-policy-"));
   const agentDir = path.join(stateDir, "agents/main/agent");
   await fs.mkdir(agentDir, { recursive: true });
@@ -992,17 +985,13 @@ it.each([
       authStore,
       profileCandidates: [profileId],
       fallbackConfigured: true,
-      ...policy,
+      authProfileStateMode: "read-write",
     });
     try {
       await expect(controller.initializeAuthProfile()).rejects.toThrow();
       const persisted = loadPersistedAuthProfileStore(agentDir)!;
       expect(persisted.profiles[profileId]).toEqual(credential);
-      if (policy.authProfileStateMode === "read-write") {
-        expect(persisted.usageStats?.[profileId]?.failureCounts).toEqual({ timeout: 1 });
-      } else {
-        expect(persisted.usageStats?.[profileId]).toBeUndefined();
-      }
+      expect(persisted.usageStats?.[profileId]).toBeUndefined();
     } finally {
       vi.restoreAllMocks();
       await cleanupSessionStateForTest({ stateDir });

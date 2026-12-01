@@ -483,7 +483,7 @@ async function resolveSessionAuthProfileOverride(
   }
 
   const isProfileUnavailableForSessionModel = (profileId: string) =>
-    isProfileInCooldown(store, profileId, undefined, sessionEntry.model);
+    isProfileInCooldown(store, profileId, undefined, params.modelId ?? sessionEntry.model);
   const currentUnavailable = current ? isProfileUnavailableForSessionModel(current) : false;
   const compactionCount = sessionEntry.compactionCount ?? 0;
   // Compaction is a context-lifecycle event, not an auth-health transition.

@@ -596,9 +596,9 @@ it.each(["model fallback", "auth profile", "exhausted profiles"] as const)(
         } else {
           expect(expectResult(outcome).result.payloads?.[0]?.text).toBe("backup recovered");
         }
-        expect(usageStats["openai:p1"]?.cooldownReason).toBe("rate_limit");
+        expect(usageStats["openai:p1"]?.modelCooldowns?.["mock-1"]).toBeGreaterThan(Date.now());
         if (exhausted) {
-          expect(usageStats["openai:p2"]?.cooldownReason).toBe("rate_limit");
+          expect(usageStats["openai:p2"]?.modelCooldowns?.["mock-1"]).toBeGreaterThan(Date.now());
         }
       },
     );
@@ -633,13 +633,14 @@ it.each([
         const failed = usageStats["openai:p1"];
         expect(failed?.lastRateLimitAt).toEqual(expect.any(Number));
         expect(failed?.failureCounts).toBeUndefined();
+        expect(failed?.cooldownUntil).toBeUndefined();
+        const until = failed?.modelCooldowns?.["mock-1"];
         if (retryAfterMs === undefined) {
-          expect(failed?.cooldownUntil).toBeUndefined();
+          expect(until).toBeUndefined();
           return;
         }
-        expect(failed).toMatchObject({ cooldownReason: "rate_limit", cooldownModel: "mock-1" });
-        expect(failed?.cooldownUntil).toBeGreaterThanOrEqual(startedAt + retryAfterMs);
-        expect(failed?.cooldownUntil).toBeLessThanOrEqual(Date.now() + retryAfterMs);
+        expect(until).toBeGreaterThanOrEqual(startedAt + retryAfterMs);
+        expect(until).toBeLessThanOrEqual(Date.now() + retryAfterMs);
       },
     );
   },

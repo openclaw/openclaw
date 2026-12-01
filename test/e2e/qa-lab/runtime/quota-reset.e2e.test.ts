@@ -154,11 +154,8 @@ describe.each([
           ).rejects.toThrow();
           const afterUtilityFailure = stats();
           turns.push({ afterUtilityFailure });
-          expect(afterUtilityFailure, evidence()).toMatchObject({
-            cooldownModel: UTILITY_MODEL_ID,
-            cooldownReason: "rate_limit",
-          });
-          const ordinaryCooldown = afterUtilityFailure?.cooldownUntil;
+          expect(afterUtilityFailure?.cooldownUntil, evidence()).toBeUndefined();
+          const ordinaryCooldown = afterUtilityFailure?.modelCooldowns?.[UTILITY_MODEL_ID];
           expect(ordinaryCooldown, evidence()).toBeGreaterThan(Date.now() + clock.offset);
           expect(provider.responses, evidence()).toContainEqual({
             atMs: expect.any(Number),
@@ -187,17 +184,16 @@ describe.each([
           provider.setPhase("restored");
           expect(await turn(), evidence()).toEqual({ status: "ok", output: [MARKER] });
           expect(beforeRecoveryReply?.blockedUntil, evidence()).toBeUndefined();
-          expect(beforeRecoveryReply, evidence()).toMatchObject({
-            cooldownModel: UTILITY_MODEL_ID,
-            cooldownReason: "rate_limit",
-            cooldownUntil: ordinaryCooldown,
-          });
+          expect(beforeRecoveryReply?.modelCooldowns?.[UTILITY_MODEL_ID], evidence()).toBe(
+            ordinaryCooldown,
+          );
           expect(provider.errors, evidence()).toEqual([]);
           return;
         }
 
         if (scopedCooldown) {
           provider.setPhase("ordinary-rate-limit");
+          let lastDeadline = 0;
           for (let attempt = 0; attempt < 4; attempt++) {
             await expect(
               client.request(
@@ -213,28 +209,24 @@ describe.each([
             expect(stats(), evidence()).toMatchObject({
               blockedModel: "gpt-5.5",
               blockedScope: "model",
-              cooldownModel: UTILITY_MODEL_ID,
-              cooldownReason: "rate_limit",
             });
+            expect(stats()?.cooldownUntil, evidence()).toBeUndefined();
+            const cooldownUntil = stats()?.modelCooldowns?.[UTILITY_MODEL_ID];
+            if (cooldownUntil === undefined) {
+              throw new Error("Companion failure did not persist its retry deadline");
+            }
+            lastDeadline = cooldownUntil;
+            const remainingMs = cooldownUntil - Date.now() - clock.offset;
+            expect(remainingMs, evidence()).toBeGreaterThan(0);
+            expect(remainingMs, evidence()).toBeLessThanOrEqual(ORDINARY_RATE_LIMIT_RETRY_AFTER_MS);
             if (attempt < 3) {
-              const cooldownUntil = stats()?.cooldownUntil;
-              expect(cooldownUntil, evidence()).toEqual(expect.any(Number));
-              if (cooldownUntil === undefined) {
-                throw new Error("Companion failure did not persist its retry deadline");
-              }
-              // Each repeated failure waits only the provider's time; nothing escalates.
-              expect(cooldownUntil - Date.now() - clock.offset, evidence()).toBeLessThanOrEqual(
-                ORDINARY_RATE_LIMIT_RETRY_AFTER_MS,
-              );
-              await advanceClock(Math.max(1, cooldownUntil - Date.now() - clock.offset + 1));
+              await advanceClock(remainingMs + 1);
             }
           }
           provider.setPhase("restored");
           await advanceClock();
           // The fourth failure's provider window has lapsed during the quota recheck.
-          expect(stats()?.cooldownUntil ?? 0, evidence()).toBeLessThanOrEqual(
-            Date.now() + clock.offset,
-          );
+          expect(lastDeadline, evidence()).toBeLessThanOrEqual(Date.now() + clock.offset);
           expect(await turn(), evidence()).toEqual({ status: "ok", output: [MARKER] });
           expect(stats()?.blockedUntil, evidence()).toBeUndefined();
           expect(provider.errors, evidence()).toEqual([]);

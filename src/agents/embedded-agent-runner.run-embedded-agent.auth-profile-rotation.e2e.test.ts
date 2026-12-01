@@ -460,18 +460,13 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     expect(usageStats["openai:p1"]).toBeUndefined();
   });
 
-  it("rotates after provider-started timeouts and records the failed profile cooldown", async () => {
+  it("rotates after provider-started timeouts without persisting profile failure state", async () => {
     const { usageStats } = await runAutoPinnedRotationCase({
       errorMessage: "request ended without sending any chunks",
       sessionKey: "agent:test:provider-timeout",
       runId: "run:provider-timeout",
     });
-    const failedProfile = usageStats["openai:p1"];
-    expect(failedProfile).toMatchObject({ errorCount: 1, cooldownReason: "timeout" });
-    expect(failedProfile?.failureCounts).toEqual({ timeout: 1 });
-    const lastFailureAt = failedProfile?.lastFailureAt;
-    expect(lastFailureAt).toBeTypeOf("number");
-    expect(failedProfile?.cooldownUntil).toBe(lastFailureAt! + 30_000);
+    expect(usageStats["openai:p1"]).toEqual({ lastUsed: 1 });
     expect(computeBackoffMock).not.toHaveBeenCalled();
   });
 

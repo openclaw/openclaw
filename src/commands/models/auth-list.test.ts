@@ -146,6 +146,25 @@ describe("modelsAuthListCommand", () => {
     expect(json).toMatchObject({ authStatePath: "/tmp/café\x1b[31m\nstore.sqlite" });
   });
 
+  it("reports live model deadlines without marking the whole account unavailable", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    const model = "model-a\x1b[2J\nforged";
+    setOAuthProfile("openai:scoped", "openai", {
+      modelCooldowns: { [model]: NOW + 30_000, "model-b": NOW + 90_000, expired: NOW },
+    });
+    const { text, json } = await listBoth();
+    expectProfile(json, {
+      modelCooldowns: {
+        [model]: "2026-08-30T00:00:30.000Z",
+        "model-b": "2026-08-30T00:01:30.000Z",
+      },
+    });
+    expect(text.at(-1)).toContain("model-a\\nforged until 2026-08-30T00:00:30.000Z");
+    expect(text.at(-1)).toContain("model-b until 2026-08-30T00:01:30.000Z");
+    expect(text.at(-1)).not.toContain("expired");
+    expect(listUnavailableAuthProfiles(mocks.ensureAuthProfileStore())).toEqual([]);
+  });
+
   it.each([false, true])(
     "projects managed health without transient cooldowns (disabled=%s)",
     async (disabled) => {
