@@ -1,3 +1,5 @@
+export const PASSKEY_DISMISSAL_MESSAGE = "The operation either timed out or was not allowed.";
+
 const BROWSER_ENDPOINT_BLOCKED_MESSAGE = "browser endpoint blocked by policy";
 const BROWSER_NAVIGATION_BLOCKED_MESSAGE = "browser navigation blocked by policy";
 

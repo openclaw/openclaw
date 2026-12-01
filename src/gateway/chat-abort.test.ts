@@ -202,7 +202,7 @@ it.each([
   "captures the live local wait before abort listeners clear it: %j",
   async ({ waiting, claimed }) => {
     const raw = await createActiveEntry("main", {}, {}, claimed);
-    const { runId, sessionKey, entry, ops } = await createAbortRunFixture({ entry: raw });
+    const { runId, entry, ops } = await createAbortRunFixture({ entry: raw });
     if (claimed) {
       expectDefined(entry.input.claim?.operation, "operation").attachBackend({
         kind: "embedded",
@@ -217,7 +217,7 @@ it.each([
       clearAgentRunContext(runId);
     });
     try {
-      const result = abortChatRunById(ops, { runId, sessionKey });
+      const result = abortChatRunById(ops, { runId });
       if (claimed) {
         expectRunAborted({ result, entry, runId });
       } else {
@@ -378,16 +378,16 @@ describe("registerChatAbortController", () => {
 
 describe("abortChatRunById", () => {
   it("notifies the run-bound approval owner only after an active run abort wins", async () => {
-    const { runId, sessionKey, ops } = await createAbortRunFixture({});
+    const { runId, ops } = await createAbortRunFixture({});
     const onRunAborted = vi.fn();
     ops.onRunAborted = onRunAborted;
 
-    expect(abortChatRunById(ops, { runId: "other-run", sessionKey })).toEqual({
+    expect(abortChatRunById(ops, { runId: "other-run" })).toEqual({
       aborted: false,
     });
     expect(onRunAborted).not.toHaveBeenCalled();
 
-    expect(abortChatRunById(ops, { runId, sessionKey, stopReason: "user" })).toEqual({
+    expect(abortChatRunById(ops, { runId, stopReason: "user" })).toEqual({
       aborted: true,
     });
     expect(onRunAborted).toHaveBeenCalledOnce();
@@ -421,9 +421,9 @@ describe("abortChatRunById", () => {
       };
       try {
         if (outcome === "authority-revoked") {
-          expect(() => abortChatRunById(ops, { runId, sessionKey, cancel })).toThrow(failure);
+          expect(() => abortChatRunById(ops, { runId, cancel })).toThrow(failure);
         } else {
-          expect(abortChatRunById(ops, { runId, sessionKey, cancel })).toEqual({ aborted: false });
+          expect(abortChatRunById(ops, { runId, cancel })).toEqual({ aborted: false });
         }
         expect(entry.input.abortSignal.aborted).toBe(false);
         expect(terminal).not.toHaveBeenCalled();
@@ -443,7 +443,7 @@ describe("abortChatRunById", () => {
   );
 
   it("retains terminal persistence ownership observed during abort", async () => {
-    const { runId, sessionKey, entry, ops } = await createAbortRunFixture({});
+    const { runId, entry, ops } = await createAbortRunFixture({});
     let terminalEvents = 0;
     const unsubscribe = onAgentEvent((event) => {
       if (event.runId === runId && event.stream === "lifecycle" && event.data.phase === "end") {
@@ -454,7 +454,7 @@ describe("abortChatRunById", () => {
     });
 
     try {
-      const result = abortChatRunById(ops, { runId, sessionKey, stopReason: "user" });
+      const result = abortChatRunById(ops, { runId, stopReason: "user" });
 
       expect(result).toEqual({ aborted: true });
       expect(entry.input.abortSignal.aborted).toBe(true);
@@ -466,7 +466,7 @@ describe("abortChatRunById", () => {
       entry.input.claim?.operation?.complete();
       expect(getRpcSourceProjectSessionActive(entry)).toBe(false);
 
-      expect(abortChatRunById(ops, { runId, sessionKey, stopReason: "user" })).toEqual({
+      expect(abortChatRunById(ops, { runId, stopReason: "user" })).toEqual({
         aborted: false,
       });
       expect(terminalEvents).toBe(1);
@@ -492,7 +492,7 @@ describe("abortChatRunById", () => {
     });
 
     try {
-      expect(abortChatRunById(ops, { runId, sessionKey, stopReason: "rpc" })).toEqual({
+      expect(abortChatRunById(ops, { runId, stopReason: "rpc" })).toEqual({
         aborted: true,
       });
       expect(events).toEqual([{ sessionId }]);
@@ -512,7 +512,7 @@ describe("abortChatRunById", () => {
     ops.agentRunSeq.set("client-run-1", 4);
     ops.removeChatRun.mockReturnValue({ sessionKey, clientRunId: "client-run-1" });
 
-    const result = abortChatRunById(ops, { runId, sessionKey, stopReason: "user" });
+    const result = abortChatRunById(ops, { runId, stopReason: "user" });
 
     expectRunAborted({ result, entry, runId });
     expect(ops.chatRunState.runs.get(runId)?.buffer).toBeUndefined();
@@ -542,9 +542,9 @@ describe("abortChatRunById", () => {
   });
 
   it("omits aborted message when buffered text is empty", async () => {
-    const { runId, sessionKey, ops } = await createAbortRunFixture({ buffer: "   " });
+    const { runId, ops } = await createAbortRunFixture({ buffer: "   " });
 
-    const result = abortChatRunById(ops, { runId, sessionKey });
+    const result = abortChatRunById(ops, { runId });
 
     expect(result).toEqual({ aborted: true });
     const payload = firstBroadcastPayload(ops) as Record<string, unknown>;
@@ -559,7 +559,7 @@ describe("abortChatRunById", () => {
     });
     const ops = createOps({ runId, entry });
 
-    abortChatRunById(ops, { runId, sessionKey, stopReason: "user" });
+    abortChatRunById(ops, { runId, stopReason: "user" });
 
     expect(firstBroadcastPayload(ops)).toMatchObject({
       runId,
@@ -571,12 +571,12 @@ describe("abortChatRunById", () => {
   it("preserves finalizing runs when the owning reply operation rejects aborts", async () => {
     const finalizingEntry = await createActiveEntry("main");
     finalizingEntry.input.claim?.operation?.freezeAbort();
-    const { runId, sessionKey, entry, ops } = await createAbortRunFixture({
+    const { runId, entry, ops } = await createAbortRunFixture({
       buffer: "completed reply",
       entry: finalizingEntry,
     });
 
-    const result = abortChatRunById(ops, { runId, sessionKey, stopReason: "user" });
+    const result = abortChatRunById(ops, { runId, stopReason: "user" });
 
     expect(result).toEqual({ aborted: false });
     expect(entry.input.abortSignal.aborted).toBe(false);
@@ -597,7 +597,7 @@ describe("abortChatRunById", () => {
       buffer: "hidden partial",
     });
 
-    const result = abortChatRunById(ops, { runId, sessionKey, stopReason: "timeout" });
+    const result = abortChatRunById(ops, { runId, stopReason: "timeout" });
 
     expectRunAborted({ result, entry, runId });
     expect(ops.broadcast).not.toHaveBeenCalled();
@@ -622,7 +622,7 @@ describe("abortChatRunById", () => {
       const ops = createOps({ runId: testCase.runId, entry: await testCase.createEntry() });
       ops.getRuntimeConfig = () => ({ agents: { entries: { main: {} } } });
 
-      const result = testCase.abort(ops, { runId: testCase.runId, sessionKey: "global" });
+      const result = testCase.abort(ops, { runId: testCase.runId });
 
       expect(result).toEqual({ aborted: true });
       const payload = firstBroadcastPayload(ops) as ChatEvent;
@@ -642,9 +642,9 @@ describe("abortChatRunById", () => {
   ] as const)(
     "tags $stopReason abort signals with $kind cancellation evidence",
     async ({ stopReason, kind }) => {
-      const { runId, sessionKey, entry, ops } = await createAbortRunFixture({});
+      const { runId, entry, ops } = await createAbortRunFixture({});
 
-      const result = abortChatRunById(ops, { runId, sessionKey, stopReason });
+      const result = abortChatRunById(ops, { runId, stopReason });
 
       expect(result).toEqual({ aborted: true });
       expect(entry.adapter.abortStopReason).toBe(stopReason);
@@ -694,7 +694,7 @@ describe("abortChatRunById", () => {
         ops.chatRunState.clearRun(runId);
       });
 
-      const result = abortChatRunById(ops, { runId, sessionKey });
+      const result = abortChatRunById(ops, { runId });
 
       expect(result).toEqual({ aborted: true });
       const payload = firstBroadcastPayload(ops) as ChatEvent;

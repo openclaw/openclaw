@@ -3,6 +3,89 @@ import OpenClawKit
 import Testing
 @testable import OpenClawChatUI
 
+extension ChatSessionsCodingTests {
+    @Test @MainActor func `CLI assistant text keeps its place before each live tool`() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("run")
+        func words(_ text: String, _ seq: Int) {
+            model.handleTransportEvent(.agent(.init(runId: "run", seq: seq, stream: "assistant", ts: seq, data: [
+                "itemId": .init("cli-assistant:run"), "text": .init(text),
+            ])))
+        }
+        func tool(_ id: String, _ seq: Int) {
+            model.handleTransportEvent(.agent(.init(runId: "run", seq: seq, stream: "item", ts: seq, data: [
+                "kind": .init("tool"), "phase": .init("start"), "itemId": .init("tool:" + id),
+                "toolCallId": .init(id), "title": .init("Read sample"),
+            ])))
+        }
+        words("Opening alpha", 1)
+        tool("alpha", 2)
+        words("Opening alpha\n\nOpening beta", 3)
+        tool("beta", 4)
+        words("Opening alpha\n\nOpening beta\n\nDone", 5)
+        // Commentary is sealed by the call event, even without a live tool row.
+        #expect(model.transcriptMessages.map(\.rawText) == ["Opening alpha", "Opening beta"])
+        let projection = ChatTranscriptPresentation.Inputs(
+            model.transcriptMessages,
+            model: model,
+            displayOptions: .assistantTrace,
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: model.streamingAssistantRunID).project()
+        let labels = projection.inspectionRows.compactMap { row -> String? in
+            guard case let .message(message) = row else { return nil }
+            return message.content.first(where: \.isToolCall)?.id ?? message.rawText
+        }
+        let parts = ChatAssistantRunGroup.orderedParts(
+            model.transcriptMessages.map(ChatTranscriptRow.message), tools: model.toolActivities)
+        let inOrder = parts.compactMap { part -> String? in
+            switch part {
+            case let .row(.message(message)): message.rawText
+            case let .tool(call): call.id
+            default: nil
+            }
+        }
+        #expect(inOrder == ["Opening alpha", "alpha", "Opening beta", "beta"])
+        #if os(iOS)
+        #expect(labels == inOrder)
+        #else
+        // The Mac renders live calls in the assistant run group, not the inspection rows.
+        #expect(labels == ["Opening alpha", "Opening beta"])
+        #endif
+        #expect(model.streamingAssistantText == "Done")
+        words("Done", 6) // CLI dispatch replaces its cumulative snapshot with the final answer.
+        #expect(model.streamingAssistantText == "Done")
+        let liveIDs = model.transcriptMessages.map(\.id)
+        model.handleTransportEvent(.chat(.init(
+            runId: "run",
+            sessionKey: "main",
+            state: "final",
+            message: AnyCodable(["role": "assistant", "content": "Done"]),
+            errorMessage: nil)))
+        #expect(model.toolActivities.map(\.id) == ["alpha", "beta"])
+        let history = ["alpha", "beta"].flatMap { name in
+            [
+                OpenClawChatMessage(
+                    role: "assistant",
+                    content: [.init(type: "text", text: "Opening " + name)],
+                    timestamp: nil),
+                OpenClawChatMessage(
+                    role: "assistant",
+                    content: [.init(type: "toolcall", id: name, name: "read")],
+                    timestamp: nil),
+            ]
+        }
+        // CLI replay rows carry the following call identity, not segment/run metadata.
+        model.replaceMessages(history)
+        #expect(model.transcriptMessages.map(\.rawText) == ["Opening alpha", "", "Opening beta", ""])
+        #expect(model.transcriptMessages.filter { !$0.rawText.isEmpty }.map(\.id) == liveIDs)
+        model.replaceMessages([], narrationSettled: true)
+        #expect(model.transcriptMessages.isEmpty)
+    }
+}
+
 struct ChatSessionsCodingTests {
     private struct ExecutorProbe: Decodable, Sendable {
         let decodedOnMainThread: Bool
@@ -305,6 +388,26 @@ struct ChatSessionsCodingTests {
         #expect(recorded.resultText == "Nested success output")
     }
 
+    @Test @MainActor func `answer preview does not create tool activity`() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("run")
+        model.handleTransportEvent(.agent(.init(runId: "run", seq: 1, stream: "item", ts: 1, data: [
+            "kind": .init("tool"), "phase": .init("start"), "itemId": .init("read"), "title": .init("Read sample"),
+        ])))
+        model.handleTransportEvent(.agent(.init(runId: "run", seq: 2, stream: "item", ts: 2, data: [
+            "kind": .init("answer_candidate"), "phase": .init("update"), "itemId": .init("answer"),
+            "title": .init("Answer candidate"), "status": .init("candidate"), "progressText": .init("Done"),
+            "hideFromChannelProgress": .init(true),
+        ])))
+        model.handleTransportEvent(.agent(.init(runId: "run", seq: 3, stream: "assistant", ts: 3, data: [
+            "text": .init("Done"),
+        ])))
+        #expect(model.toolActivities.map(\.toolCallId) == ["read"])
+        #expect(model.streamingAssistantText == "Done")
+    }
+
     @Test @MainActor func `ios nested live row adopts history without changing presentation identity`() async throws {
         let model = OpenClawChatViewModel(
             sessionKey: "main",
@@ -405,7 +508,9 @@ struct ChatSessionsCodingTests {
             try #require(isolatedRows.count == 3)
             let groups = ChatAssistantRunGroup.build(
                 isolatedRows, liveRunID: "nested-run", hasLiveContent: true, searchActive: scope == "search")
-            #expect(groups.count == (["boundary", "search"].contains(scope) ? 4 : 3))
+            try #require(groups.count == 4)
+            #expect(ChatAssistantListCell.cells(groups[...]).map(\.id) == isolatedRows.map { .row($0.id) } + [.live])
+            #expect(groups.last?.runID == (scope == "search" ? nil : "nested-run"))
             #expect(groups[1].parts.map(\.id) == ["row:\(isolatedRows[1].id)"])
             #expect(groups[2].id == .row(isolatedRows[2].id) && groups[2].runID == nil)
             #expect(!groups[2].includesLive)
@@ -435,7 +540,7 @@ struct ChatSessionsCodingTests {
               case let .completedWork(work)? = rows.dropFirst().first,
               case let .message(final)? = rows.last
         else {
-            Issue.record("Expected one Worked group between the question and visible final answer")
+            Issue.record("Expected one activity group between the question and visible final answer")
             return
         }
         #expect(question.transcriptMessageID == "question" && final.transcriptMessageID == "answer")
@@ -445,7 +550,7 @@ struct ChatSessionsCodingTests {
         #expect(items.map(\.id) == ["outer", "nested-call"])
         #expect(items.map(\.resultText) == ["Checked", "Nested success output"])
         #expect(items.allSatisfy { !$0.isPending && $0.displayState == .finished })
-        #expect(ChatCompletedWorkSummary.activityHeadline(work.messages) == "Ran commands, read files")
+        #expect(ChatCompletedWorkSummary.label(work: work) == "Read files, ran commands")
         #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true) == raw)
         #expect(ChatTranscriptRow.collapseCompletedWork(
             raw, runWorking: false, activeRunIDs: ["nested-run"]) == raw)
@@ -510,8 +615,11 @@ struct ChatSessionsCodingTests {
             default: nil
             }
         }
-        var expected = isSteer ? ["a-input", foldsNested ? "Worked" : "nested-row", "b-input", "Worked", "b-answer"] :
+        var expected = if isSteer {
+            ["a-input", "a-progress", foldsNested ? "Worked" : "nested-row", "b-input", "Worked", "b-answer"]
+        } else {
             ["a-input", "a-answer", "b-input", "Worked"] + (foldsNested ? [] : ["nested-row"]) + ["b-answer"]
+        }
         if scope == "reply-only" { expected.insert("b-progress", at: 3) }
         if scope == "foreign-final-first" { expected.insert("foreign-answer", at: expected.count - 1) }
         if scope == "foreign-final-last" { expected.append("foreign-answer") }
@@ -556,7 +664,7 @@ struct ChatSessionsCodingTests {
                 var earlier = current[2]
                 earlier["__openclaw"] = ["id": "earlier-nested", "runId": "run-a"]
                 earlier["timestamp"] = 1
-                prefix = [base[0], earlier]
+                prefix = [base[0], Self.firstTurnCommentary(), earlier]
             }
         }
         if scope == "steer-only" {
@@ -599,7 +707,7 @@ struct ChatSessionsCodingTests {
             }
         }
         let expected = switch scope {
-        case "steer": ["a-input", "Worked", "b-input", "Worked", "b-answer"]
+        case "steer": ["a-input", "a-progress", "Worked", "b-input", "Worked", "b-answer"]
         case "unknown": ["a-input", "a-answer", "b-input", "Worked", "nested-row", "foreign-answer"]
         case "early": ["a-input", "a-answer", "b-input", "Worked", "foreign-answer", "b-answer"]
         default: ["a-input", "a-answer", "b-input", "Worked", "b-answer", "foreign-answer"]
@@ -619,14 +727,11 @@ struct ChatSessionsCodingTests {
         earlier["__openclaw"] = ["id": "earlier-nested", "runId": "run-a"]
         earlier["timestamp"] = 1
         let isSuffix = scope.hasPrefix("suffix")
-        var prefix = isSuffix ? [] : [base[0], earlier]
+        var prefix = isSuffix ? [] : [base[0], Self.firstTurnCommentary(), earlier]
         if scope == "suffix-loaded" {
             var input = base[0]
             input["__openclaw"] = ["id": "a-input"]
-            var progress = base[1]
-            progress["__openclaw"] = ["id": "a-progress", "runId": "run-a"]
-            progress["phase"] = "commentary"
-            prefix = [input, progress, earlier]
+            prefix = [input, Self.firstTurnCommentary(runID: "run-a"), earlier]
         }
         var current = Array(base.suffix(4))
         let hasExplicitRun = ["explicit", "suffix-explicit"].contains(scope)
@@ -678,7 +783,7 @@ struct ChatSessionsCodingTests {
         #expect(work == (isSuffix ? [["b-work", "nested-row"]] : [["earlier-nested"], ["b-work", "nested-row"]]))
         if scope == "suffix-loaded" { #expect(Array(settled.prefix(prefix.count)) == Array(raw.prefix(prefix.count))) }
         let prefixIDs = scope == "suffix-loaded" ? ["a-input", "a-progress", "earlier-nested"] :
-            isSuffix ? [] : ["a-input", "Worked"]
+            isSuffix ? [] : ["a-input", "a-progress", "Worked"]
         #expect(settled.map { row -> String in
             if case let .message(message) = row { return message.transcriptMessageID ?? "missing-id" }
             return "Worked"
@@ -781,7 +886,8 @@ struct ChatSessionsCodingTests {
             "__openclaw": ["id": "a-input", "runId": "run-a"],
         ]
         let firstAnswer: [String: Any] = [
-            "role": "assistant", "content": "First answer", "timestamp": 1, "phase": "final_answer",
+            "role": "assistant", "provider": "openai", "model": "gpt-5",
+            "content": "First answer", "timestamp": 1, "phase": "final_answer",
             "__openclaw": ["id": "a-answer", "runId": "run-a"],
         ]
         var inputMetadata: [String: Any] = ["id": "b-input"]
@@ -793,7 +899,8 @@ struct ChatSessionsCodingTests {
             "role": "user", "content": "Second request", "timestamp": 2, "__openclaw": inputMetadata,
         ]
         let work: [String: Any] = [
-            "role": "assistant", "timestamp": 3, "__openclaw": ["id": "b-work", "runId": "run-b"],
+            "role": "assistant", "provider": "openai", "model": "gpt-5",
+            "timestamp": 3, "__openclaw": ["id": "b-work", "runId": "run-b"],
             "content": [
                 ["type": "toolCall", "id": "b-exec", "name": "exec", "arguments": ["command": "printf done"]],
                 ["type": "tool_result", "id": "b-exec", "name": "exec", "text": "Done"],
@@ -817,10 +924,12 @@ struct ChatSessionsCodingTests {
             finalMetadata["runId"] = foreignFinal ? "run-a" : "run-b"
         }
         let final: [String: Any] = [
-            "role": "assistant", "content": "Second answer", "timestamp": 5, "phase": "final_answer",
+            "role": "assistant", "provider": "openai", "model": "gpt-5",
+            "content": "Second answer", "timestamp": 5, "phase": "final_answer",
             "__openclaw": finalMetadata,
         ]
-        var wire = isSteer ? [first, nested, second, work, final] : [first, firstAnswer, second, work, nested, final]
+        var wire = isSteer ? [first, self.firstTurnCommentary(), nested, second, work, final] :
+            [first, firstAnswer, second, work, nested, final]
         if isTail { wire = [first, firstAnswer, second, work, final, nested] }
         if ["foreign-final-first", "foreign-final-last"].contains(scope) {
             var ownFinal = final
@@ -850,13 +959,15 @@ struct ChatSessionsCodingTests {
         }
         if scope == "post-final-commentary" {
             wire.insert([
-                "role": "assistant", "content": "Another check", "phase": "commentary", "timestamp": 5.5,
+                "role": "assistant", "provider": "openai", "model": "gpt-5",
+                "content": "Another check", "phase": "commentary", "timestamp": 5.5,
                 "__openclaw": ["id": "tail-commentary", "runId": "run-b"],
             ], at: wire.count - 1)
         }
         if scope == "reply-only" {
             wire.insert([
-                "role": "assistant", "content": "Checking", "phase": "commentary", "timestamp": 2.5,
+                "role": "assistant", "provider": "openai", "model": "gpt-5",
+                "content": "Checking", "phase": "commentary", "timestamp": 2.5,
                 "__openclaw": ["id": "b-progress", "runId": "run-b"],
             ], at: 3)
         }
@@ -923,6 +1034,58 @@ struct ChatSessionsCodingTests {
 
 #if os(iOS)
 extension ChatSessionsCodingTests {
+    /// Records authorship for folding. Only the loaded-suffix case uses commentary to identify its run.
+    private static func firstTurnCommentary(runID: String? = nil) -> [String: Any] {
+        var metadata = ["id": "a-progress"]
+        metadata["runId"] = runID
+        return [
+            "role": "assistant", "provider": "openai", "model": "gpt-5",
+            "content": "Checking the first request", "phase": "commentary", "timestamp": 0.5,
+            "__openclaw": metadata,
+        ]
+    }
+
+    @Test @MainActor func `streamed result keeps its own runs terminal activity`() throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("run")
+        let call = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "toolCall", id: "call", name: "bash")],
+            timestamp: 1,
+            transcriptRunID: "run",
+            activity: [Self.nestedActivity(callID: "call", status: nil)])
+        model.handleTransportEvent(.sessionMessage(.init(
+            sessionKey: "main", message: call, messageId: "call-row", messageSeq: 1)))
+        model.handleTransportEvent(.agent(.init(runId: "run", seq: 2, stream: "item", ts: 2, data: [
+            "kind": .init("command"), "itemId": .init("tool:call"), "toolCallId": .init("call"),
+            "phase": .init("end"), "status": .init("completed"), "title": .init("Run command"),
+        ])))
+        func receive(_ run: String, _ id: String, _ activity: [OpenClawAgentActivityItem]? = nil) {
+            let result = OpenClawChatMessage(
+                role: "toolResult",
+                content: [.init(type: "text", text: "timed")],
+                timestamp: 3,
+                transcriptRunID: run,
+                toolCallId: "call",
+                toolName: "bash",
+                isError: false,
+                activity: activity)
+            model.handleTransportEvent(.sessionMessage(.init(
+                sessionKey: "main", message: result, messageId: id, messageSeq: 3)))
+        }
+        receive("run", "result")
+        let merged = try #require(ChatTranscriptRow.mergeToolResults(in: model.messages).first)
+        #expect(ChatToolActivity.items(message: merged).first?.displayState == .finished)
+        #expect(ChatToolActivity.items(message: merged).first?.resultText == "timed")
+        receive("other", "foreign-result")
+        #expect(model.messages.last?.activity == nil)
+        let recorded = [Self.nestedActivity(callID: "call", status: "blocked")]
+        receive("run", "prepared-result", recorded)
+        #expect(model.messages.last?.activity == recorded)
+    }
+
     @Test(arguments: [
         "inferred-final", "inferred-commentary", "ordinary-final", "inferred-only",
         "ambiguous-earlier", "ordinary-ambiguous", "nested-only-earlier", "unknown-earlier",

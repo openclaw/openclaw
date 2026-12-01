@@ -503,7 +503,7 @@ export function createSessionActorWorker(
             throw error;
           }
           const working = forkSessionActorStoredState(before);
-          let commitPublication: unknown;
+          let commitFacts: unknown;
           const borrowed: AgentWorkerOperationContext = {
             ...context,
             open: () => opened,
@@ -515,7 +515,7 @@ export function createSessionActorWorker(
             },
             admit(stage, publication, transferList) {
               if (stage === "commit") {
-                commitPublication = publication;
+                commitFacts = publication;
                 // An append shares this transaction and message owner. Its final
                 // custody check joins the actor's grant immediately before COMMIT.
                 if (isRecord(publication) && publication.kind === "session-message") {
@@ -594,7 +594,7 @@ export function createSessionActorWorker(
               outcome: projectSessionActorCommittedOutcome(accepted, preimage),
               state,
               projectAuthority,
-              publication: turn ?? commitPublication,
+              publication: turn ? { kind: turn.kind, authority: turn.authority } : commitFacts,
               admit,
               diagnosticContext,
               recordReceipt: () => recordPhase("actorReceiptMs"),

@@ -14,7 +14,7 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cach
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import type { HumanMentionWebPush } from "./event-web-push.js";
+import type { HumanMentionNotification } from "./notification-intent.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import { GatewayClientRegistry } from "./server/client-registry.js";
@@ -108,7 +108,11 @@ vi.mock("./session-sharing.js", async (importOriginal) => ({
   canReceiveSessionEvent: mocks.canReceive,
 }));
 
-const { createEventWebPushDelivery } = await import("./event-web-push.js");
+const { createWebPushNotificationDestination } = await import("./event-web-push.js");
+const { createNotificationDelivery } = await import("./notification-delivery.js");
+const createEventWebPushDelivery = (
+  ...args: Parameters<typeof createWebPushNotificationDestination>
+) => createNotificationDelivery([createWebPushNotificationDestination(...args)]);
 let authorityCompleted = createDeferred();
 
 function makeSubscription(
@@ -139,7 +143,7 @@ function makeSubscription(
   };
 }
 
-function humanMention(overrides: Partial<HumanMentionWebPush> = {}): HumanMentionWebPush {
+function humanMention(overrides: Partial<HumanMentionNotification> = {}): HumanMentionNotification {
   return {
     id: "mention-1",
     recipientProfileId: "bob",
@@ -330,12 +334,11 @@ describe("event Web Push classification", () => {
         { label: "Untrusted label", message: { content: "Synthetic message" } },
         { agentId: "research", sessionKeys: ["agent:research:thread.1"] },
       );
-      await expectPayload({
-        body:
-          expected === null
-            ? "An agent completed its response."
-            : `${expected}: An agent completed its response.`,
-      });
+      await expectPayload(
+        expected === null
+          ? { title: "Agent finished", body: "An agent completed its response." }
+          : { title: expected, body: "Finished its response." },
+      );
       if (detail === "private") {
         expect(mocks.readCapabilityEntry).not.toHaveBeenCalled();
       } else {
@@ -363,7 +366,7 @@ describe("event Web Push classification", () => {
         { sessionKey: "agent:research:thread.1" },
         { agentId: "research", sessionKeys },
       );
-      await expectPayload({ body: "research: An agent completed its response." });
+      await expectPayload({ title: "research", body: "Finished its response." });
       expect(mocks.readCapabilityEntry).not.toHaveBeenCalled();
     },
   );
@@ -418,7 +421,8 @@ describe("event Web Push classification", () => {
       await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
       expectSend({
         payload: expect.objectContaining({
-          body: "Deployment review: An agent completed its response.",
+          title: "Deployment review",
+          body: "Finished its response.",
         }),
       });
       expectSend({
@@ -430,7 +434,8 @@ describe("event Web Push classification", () => {
       await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(4));
       expectSend({
         payload: expect.objectContaining({
-          body: "Renamed session: An agent completed its response.",
+          title: "Renamed session",
+          body: "Finished its response.",
         }),
       });
       seedRow(query, {
@@ -443,9 +448,7 @@ describe("event Web Push classification", () => {
       );
       finishAgent(delivery, { runId: "run-3" }, scope);
       await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(6));
-      expect(mocks.send.mock.calls[4]?.[0].payload.body).toBe(
-        "main: An agent completed its response.",
-      );
+      expect(mocks.send.mock.calls[4]?.[0].payload.title).toBe("main");
     });
   });
 
@@ -484,7 +487,7 @@ describe("event Web Push classification", () => {
       setCompletionSession();
       mocks.readCapabilityEntry.mockReturnValue(metadata);
       finishAgent(undefined, {}, { agentId: "research", sessionKeys: ["agent:research:thread.1"] });
-      await expectPayload({ body: "research: An agent completed its response." });
+      await expectPayload({ title: "research", body: "Finished its response." });
     },
   );
 
@@ -681,7 +684,7 @@ describe("event Web Push classification", () => {
     const subscription = makeSubscription("browser-device", null, { agentIds: [agentId] });
     setSubscriptions(subscription);
     finishAgent(undefined, { agentId });
-    await expectPayload({ body: "agent\\u{A}\\u{202E}: An agent completed its response." });
+    await expectPayload({ title: "agent\\u{A}\\u{202E}", body: "Finished its response." });
   });
 
   it("sends only failed cron terminal events", async () => {
@@ -694,7 +697,7 @@ describe("event Web Push classification", () => {
       status: "error",
       job: { name: "Nightly\u2028run" },
     });
-    await expectPayload({ body: "Nightly\\u{2028}run needs attention." });
+    await expectPayload({ title: "Nightly\\u{2028}run", body: "Failed and needs attention." });
   });
 
   it("rereads subscriptions after transport preparation before sending", async () => {
@@ -968,11 +971,11 @@ describe("event Web Push classification", () => {
         await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
         expectSend({
           payload: {
-            title: "OpenClaw mention",
+            title: detailLevel === "private" ? "Mention" : "Review\\u{202E}",
             body:
               detailLevel === "private"
                 ? "Someone mentioned you in a conversation."
-                : "Al\\u{A}ice mentioned you in Review\\u{202E}.",
+                : "Al\\u{A}ice mentioned you.",
             tag: expect.stringMatching(/^openclaw-mention-[\w-]{43}$/u),
             renotify: false,
             url: "chat/research/thread%2E1#gatewayUrl=wss%3A%2F%2Fgateway.example.test%2Foperator",

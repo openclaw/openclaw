@@ -148,7 +148,7 @@ export async function attachAuthenticatedGatewayConnect(
     await releasePendingNodePairingCleanup();
     close(1008, truncateCloseReason(message));
   };
-  let nodePairingAdmission: AuthenticatedNodePairingAdmission | undefined;
+  let admittedNodePairing: AuthenticatedNodePairingAdmission | undefined;
   if (role === "node") {
     const nodeId = device?.id ?? connectParams.client.id;
     const authenticatedNodeToken =
@@ -173,7 +173,7 @@ export async function attachAuthenticatedGatewayConnect(
       );
       return;
     }
-    nodePairingAdmission = {
+    admittedNodePairing = {
       ...admittedPairingState,
       authenticated: authenticatedNodePairing,
     };
@@ -533,7 +533,6 @@ export async function attachAuthenticatedGatewayConnect(
     }
   }
 
-  const admittedNodePairing = role === "node" ? nodePairingAdmission : undefined;
   if (admittedNodePairing) {
     const currentPairingState = await captureAuthenticatedNodePairingState(
       admittedNodePairing.authenticated,

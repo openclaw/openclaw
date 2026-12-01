@@ -394,7 +394,7 @@ export async function runDoctorRepairSequence(params: {
   const authWarningsStart = warningNotes.length;
   applyMutation(authRepair);
   const authWarningsEnd = warningNotes.length;
-  const staleAuthOrderRepair = maybeRepairStaleConfiguredAuthOrders({
+  const staleAuthOrderRepair = await maybeRepairStaleConfiguredAuthOrders({
     cfg: state.candidate,
     env,
   });
