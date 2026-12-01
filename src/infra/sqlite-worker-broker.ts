@@ -707,7 +707,7 @@ export class SqliteWorkerBroker {
       openOutcome,
       completed,
       waiters: this.waiters.get(slot),
-      retire: () => this.lifecycle.retire(slot),
+      retire: () => this.lifecycle.retireFailedSlot(slot),
       finish: (job, failure, value, settlement) =>
         this.finish(slot, job, failure, value, settlement),
     });

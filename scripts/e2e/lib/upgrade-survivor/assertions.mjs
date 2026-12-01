@@ -53,6 +53,7 @@ const PERSONA_FILES = new Map([
 const LEGACY_SESSION_MAIN_ID = "upgrade-main-session";
 const LEGACY_SESSION_DIRECT_ID = "upgrade-direct-session";
 const LEGACY_SESSION_GROUP_ID = "upgrade-group-session";
+const LEGACY_CHILD_KEY = "agent:main:subagent:upgrade-policy-child";
 const LEGACY_ACP_META = {
   backend: "acpx",
   agent: "codex",
@@ -164,6 +165,13 @@ function seedLegacySessionMetadata(stateDir) {
       lastChannel: "slack",
       lastTo: "CUPGRADE",
       ...(getScenario() === "acpx-openclaw-tools-bridge" ? { acp: LEGACY_ACP_META } : {}),
+    },
+    [LEGACY_CHILD_KEY]: {
+      ...entry("upgrade-policy-child", 300),
+      spawnedBy: "agent:main:main",
+      spawnDepth: 1,
+      inheritedToolPolicyVersion: 1,
+      inheritedToolAllow: ["message"],
     },
   };
   writeJson(path.join(legacySessionsDir, "sessions.json"), sessions);
@@ -1206,6 +1214,10 @@ function assertSessionMetadataMigrated(stateDir, stage) {
   assert(main?.sessionId === LEGACY_SESSION_MAIN_ID, "main legacy session row missing");
   assert(direct?.sessionId === LEGACY_SESSION_DIRECT_ID, "direct legacy session row missing");
   assert(group?.sessionId === LEGACY_SESSION_GROUP_ID, "channel legacy session row missing");
+  const child = store[LEGACY_CHILD_KEY];
+  assertStrict.equal(child?.sessionId, "upgrade-policy-child");
+  assertStrict.deepEqual(child.inheritedToolAllow, ["message"]);
+  assertStrict.equal(child.inheritedTelegramPostingRestrictions, undefined);
   if (getScenario() === "acpx-openclaw-tools-bridge") {
     assertStrict.deepEqual(
       readSavedAcpMetadata(stateDir, group),

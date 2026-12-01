@@ -2,6 +2,7 @@ import {
   isFreshChannelCronAuthorityTurn,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
+import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
@@ -32,6 +33,7 @@ import { createReplyInputAdmission } from "./reply-input-admission.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import { recordReplyOperationAgentTurn } from "./reply-operation-run-state.js";
 import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
+import { drainFormattedSystemEvents } from "./session-system-events.js";
 import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import { resolveReplySourceTurnId, setChannelSourceTurnId } from "./source-turn-id.js";
 import { createTypingSignaler, type TypingSignaler } from "./typing-mode.js";
@@ -369,6 +371,28 @@ export async function executeFollowupTurn(params: {
         outcome: { kind: "rejected", payload: turn.preflightFailurePayload },
       };
     } else {
+      // A queued turn continues the session like an ordinary turn, so it adopts passive
+      // notices queued after its prompt was prepared (for example drop:old evictions).
+      // Producer-owned turns consume only their own occurrence, as in ordinary admission.
+      if (
+        turn.session.kind === "session" &&
+        !turn.preflightError &&
+        !turn.queued.run.internalEventExecution
+      ) {
+        const eventsBlock = await drainFormattedSystemEvents({
+          cfg: turn.config,
+          agentId: turn.queued.run.agentId,
+          sessionKey: turn.session.key,
+          isMainSession: false,
+          isNewSession: false,
+        });
+        if (eventsBlock) {
+          turn.queued.currentInboundContext = appendCurrentInboundContext(
+            turn.queued.currentInboundContext,
+            [{ kind: "conversation-data", text: eventsBlock }],
+          );
+        }
+      }
       Object.assign(
         turn.queued.run,
         resolveTurnPersonalProfiles(

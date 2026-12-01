@@ -5,6 +5,11 @@ export type SessionTarget = Readonly<{
   storeScope: string;
   /** Prepared storage observation only; never scheduling identity or live authority. */
   physicalStorePath?: string;
+  /**
+   * Reader topology: maps a store locator to its physical stores. A reader may hold the
+   * physical path while a controller holds the locator; lookup only, never bound to an owner.
+   */
+  physicalPaths?: (locator: string, agentId?: string) => readonly string[];
   sessionKey: string;
   aliases: readonly string[];
   agentId: string | undefined;
@@ -13,8 +18,15 @@ export type SessionTarget = Readonly<{
 
 /** Matches the physical and agent owner dimensions of two captured targets. */
 export function sessionTargetOwnersMatch(a: SessionTarget, b: SessionTarget): boolean {
+  const physicalPaths = a.physicalPaths ?? b.physicalPaths;
+  const storesMatch =
+    a.storeScope === b.storeScope ||
+    (physicalPaths !== undefined &&
+      physicalPaths(a.storeScope, a.agentId).some((path) =>
+        physicalPaths(b.storeScope, b.agentId).includes(path),
+      ));
   return (
-    a.storeScope === b.storeScope &&
+    storesMatch &&
     (!a.agentId || !b.agentId || normalizeAgentId(a.agentId) === normalizeAgentId(b.agentId))
   );
 }
@@ -22,6 +34,7 @@ export function sessionTargetOwnersMatch(a: SessionTarget, b: SessionTarget): bo
 export function captureSessionTarget(params: {
   storeScope: string;
   physicalStorePath?: string;
+  physicalPaths?: SessionTarget["physicalPaths"];
   sessionKey: string;
   aliases?: Iterable<string | undefined>;
   agentId?: string;
@@ -35,6 +48,7 @@ export function captureSessionTarget(params: {
   return Object.freeze({
     storeScope,
     ...(params.physicalStorePath ? { physicalStorePath: params.physicalStorePath } : {}),
+    ...(params.physicalPaths ? { physicalPaths: params.physicalPaths } : {}),
     sessionKey,
     aliases: Object.freeze(
       [
