@@ -281,10 +281,10 @@ export function createCodexSessionCatalogControl(params: {
     return drain;
   };
   const observeHomes = (
+    config: OpenClawConfig | undefined,
     agentId: string | undefined,
     homes: readonly CodexCatalogControlSource[],
   ) => {
-    const config = params.getRuntimeConfig();
     if (config !== generation) {
       homes[0]?.assertCurrent();
       generation = config;
@@ -293,7 +293,7 @@ export function createCodexSessionCatalogControl(params: {
   };
   const homesForAgent = async (agentId: string) => {
     const homes = await homeResolver.forAgent(agentId);
-    observeHomes(agentId, homes);
+    observeHomes(params.getRuntimeConfig(), agentId, homes);
     return homes;
   };
   const resolveResident = async (
@@ -307,11 +307,8 @@ export function createCodexSessionCatalogControl(params: {
       source?.appServer ??
       resolveRuntimeOptions({ pluginConfig: readCodexPluginConfig(params.getPluginConfig()) });
     const requestOptions = resolveRequestOptions(runtime.start, agentId, source);
-    if (requestOptions.config !== generation) {
-      // Direct controls without discovery have no current inventory to adopt.
-      generation = requestOptions.config;
-      void reconcileIndexes(agentId, source ? [source] : []);
-    }
+    // Direct controls without discovery have no current inventory to adopt.
+    observeHomes(requestOptions.config, agentId, source ? [source] : []);
     const key = source?.sourceHomeId ?? agentId ?? "";
     let home = directHomes.get(key);
     if (!home) {
@@ -690,7 +687,7 @@ export function createCodexSessionCatalogControl(params: {
     homesForAgent,
     async forNode(agentId) {
       const source = await homeResolver.forNode(agentId);
-      observeHomes(source.agentId, [source]);
+      observeHomes(params.getRuntimeConfig(), source.agentId, [source]);
       return {
         assertCurrent: () => source.assertCurrent(),
         control: forRequest(source.agentId, source),
