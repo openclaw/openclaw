@@ -1245,4 +1245,3 @@ describe("gateway agent handler", () => {
     expect(callArgs).not.toHaveProperty("execApprovalContinuationPromptRange");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -308,7 +308,7 @@ pre-commit run zizmor --all-files
 
 ## Surface ratchets
 
-Release branches keep line limits non-blocking and skip line-count ratchets, except explicit pruning.
+Release branches keep configured function line limits non-blocking.
 Oxlint emits line-limit warnings rather than disabling the rules, so existing
 size suppressions remain valid while unused non-size suppressions still fail.
 Size, length, count, and measured performance limits are errors locally and
@@ -318,33 +318,12 @@ local test runners and delegated local checks also set it. Each CI violation
 emits a file-associated GitHub warning at column zero and a job-summary entry.
 Docker proof wrappers carry the signal and relay their summaries to the runner.
 
-Oxlint keeps configured line caps and exclusions: 700 counted lines for ordinary
-TypeScript, 800 for JavaScript modules, and 1,000 for tests, with the existing
-explicit overrides. Standalone local lint reports errors. In `check:changed`,
-lint reports `max-lines` errors for selected changed files and warnings for
-untouched files included by a broader lint lane. The broad scan still reports
-semantic errors everywhere it runs. Empty or oversized change scopes, changes to
-lint configuration or dependencies, and configurations with inherited limits
-keep strict local enforcement. CI uses a temporary configuration that changes
-only enabled size-rule severity to warning. SwiftLint likewise
-reports native length, nesting, complexity, and count limits as CI warnings;
-semantic lint errors remain blocking.
-
-`pnpm check`, `pnpm check:changed`, and `pnpm check:line-cap-ratchet --base <commit>`
-reject new over-cap files and growth above inherited over-cap debt locally. The
-PR `checks-fast-baseline-ratchets` job reports this growth as warnings. Renames
-compare against the old path; unchanged or shrinking over-cap files pass the
-ratchet. Measurement uses oxlint's actual caps and comment/blank-line exclusions
-and neutralizes suppression directives only in temporary measurement copies.
-Current files are measured first; historical source and rename detection are
-needed only for files that still exceed their cap, avoiding unused blob downloads
-in partial clones.
-Main-push CI does not run the PR growth comparison; ordinary lint still reports
-all unsuppressed over-cap files.
+Source files are not linted for total line count. Oxlint and SwiftLint continue
+to check correctness and apply other configured lint limits.
 
 `pnpm check:baseline-ratchets --base <commit> --no-merge-base` runs the CI
 ratchets in two managed child slots, retaining all results after ordinary
-failures. `RATCHET_PR_HEAD_SHA` adds the existing PR-only line-cap comparison.
+failures.
 One slot runs the database-worker inventory, the database-dialect ratchet and
 the Plugin SDK surface budget in sequence, so their large TypeScript snapshots
 never overlap. The other slot runs smaller checks, including the Plugin SDK
@@ -389,17 +368,10 @@ request CI compares the merge tree with its first parent; a `main` push compares
 with the previous tip, so one push of several squash commits counts their sum.
 Release branches skip the check.
 
-The max-lines suppression inventory and the environment-variable count budget
-must describe the tree, and that check blocks in GitHub Actions as well as
-locally: an unlisted suppression, a stale inventory entry, or an `OPENCLAW_*`
-count that differs from the budget fails everywhere. Warning-only drift on
-`main` would otherwise fail every later local check for unrelated branches.
-Growth of either inventory relative to the merge base follows the severity
-policy above. A renamed suppressed file moves its inventory entry. After removing
-a suppression, remove its stale entry from `config/max-lines-baseline.txt`, or
-run `pnpm check:max-lines-ratchet --prune`. Keep the inventory shrinking;
-warning status does not authorize new suppressions or higher caps. The
-environment budget counts distinct `OPENCLAW_*` names in production `src/`,
+The environment-variable budget must match the distinct `OPENCLAW_*` names in
+the checked tree, locally and in CI. Growth follows the severity policy above.
+The independent lint suppression guard rejects blanket all-rule disables;
+name only the rules required. The environment budget counts distinct `OPENCLAW_*` names in production `src/`,
 `packages/`, and `extensions/` source, excluding tests and QA Lab. Update
 `config/env-var-count-budget.txt` in the change that adds or removes a name;
 raising it needs owner approval.

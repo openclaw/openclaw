@@ -22,7 +22,6 @@ import {
   hasConfigDocInput,
   isConfigDocSchemaSourcePath,
   hasDeadcodeScannedSource,
-  hasLineCapRatchetInput,
   hasProtocolEventCoverageInput,
   listChangedPathsFromGit,
   listStagedChangedPaths,
@@ -47,7 +46,6 @@ import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
 import { readNativeTypeScriptConfig } from "./lib/native-typescript-config.mts";
-import { createChangedOxlintEnv, isOxlintCommand } from "./lib/oxlint-changed-scope.mts";
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
 import { TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
 import { createSparseTsgoSkipEnv } from "./lib/tsgo-sparse-guard.mts";
@@ -166,7 +164,7 @@ const LINTABLE_SCRIPT_PATH_RE = /^scripts\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_UI_STYLE_PATH_RE = /^ui\/(?:src\/.+\.css|public\/themes\/[^/]+\.css)$/u;
 // These baselines are checked by their ratchets, not consumed by Oxlint.
 const LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
-  /^(?:docs\/|README\.md$|.*\.mdx?$|config\/(?:assertion-safety-baseline|env-var-count-budget|max-lines-baseline|test-timeout-race-baseline|test-mock-exports-baseline)\.txt$)/u;
+  /^(?:docs\/|README\.md$|.*\.mdx?$|config\/(?:assertion-safety-baseline|env-var-count-budget|test-timeout-race-baseline|test-mock-exports-baseline)\.txt$)/u;
 const CORE_LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
   /^(?:scripts|test\/scripts)\/|^\.github\/workflows\/ci\.yml$|^ui\/(?:src\/.+|public\/themes\/[^/]+)\.css$/u;
 const TOOLING_LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
@@ -533,13 +531,7 @@ export function createChangedCheckPlan(
         ? ["--base", options.base]
         : []),
   ];
-  delete baseEnv.OPENCLAW_OXLINT_CHANGED_PATHS;
-  delete baseEnv.OPENCLAW_OXLINT_CHANGED_BASE;
   const cwd = process.cwd();
-  const changedOxlintContext = {
-    base: !options.staged ? baseEnv.CHECKOUT_BASE_SHA || options.base : undefined,
-    cwd,
-  };
   const lanes = result.lanes;
   const runAll =
     lanes.all ||
@@ -551,11 +543,10 @@ export function createChangedCheckPlan(
       ));
   // Dedicated CI rows already own their commands; central discovery is discarded.
   if (options.lintOnly && options.lintSelection && !options.lintSelection.central) {
-    const lintEnv = createChangedOxlintEnv(result.paths, baseEnv, changedOxlintContext);
     const lintCommands = createCiLintCommands(
       options.lintSelection,
       options.lintThreads ?? 1,
-      lintEnv,
+      baseEnv,
     );
     // Stripe/group rows leave root discovery to the central row. An otherwise
     // empty selection can own the explicit root-only fallback.
@@ -563,7 +554,7 @@ export function createChangedCheckPlan(
       lintCommands.push(
         ...createRootTestLintCommands(
           options.lintSelection.rootTestFiles ?? [],
-          lintEnv,
+          baseEnv,
           options.platform ?? process.platform,
         ).map((command) =>
           Object.assign({}, command, {
@@ -636,15 +627,7 @@ export function createChangedCheckPlan(
     )) {
       addLintCommand(command.name, command.bin, command.args, command.env);
     }
-    for (const command of [...lintChecks].filter(isOxlintCommand)) {
-      command.env = createChangedOxlintEnv(
-        result.paths,
-        command.env ?? baseEnv,
-        changedOxlintContext,
-      );
-    }
     if (options.lintOnly) {
-      const lintEnv = createChangedOxlintEnv(result.paths, baseEnv, changedOxlintContext);
       const lintCommands = commands.filter((command) => lintChecks.has(command));
       const selection = options.lintSelection;
       const selectedCentralCommands = selection?.central
@@ -732,7 +715,7 @@ export function createChangedCheckPlan(
                       : command,
                   )
                 : []),
-              ...createCiLintCommands(selection, options.lintThreads ?? 1, lintEnv),
+              ...createCiLintCommands(selection, options.lintThreads ?? 1, baseEnv),
             ]
           : lintCommands,
         summary,
@@ -831,28 +814,32 @@ export function createChangedCheckPlan(
     );
   }
   add("conflict markers", ["check:no-conflict-markers"]);
-  if (hasLineCapRatchetInput(result.paths)) {
-    add("line-cap growth ratchet", [
-      "check:line-cap-ratchet",
+  if (
+    result.paths.some(
+      (filePath) =>
+        filePath === SHRINK_RATCHET_OWNER_PATH ||
+        /^(?:src\/|ui\/src\/|packages\/|extensions\/|\.oxlintrc\.json$|config\/env-var-count-budget\.txt$|scripts\/check-env-var-count\.mts$)/u.test(
+          filePath,
+        ),
+    )
+  ) {
+    add("environment variable count budget", [
+      "check:env-var-count",
       ...(options.staged ? ["--staged"] : []),
       "--base",
       options.base ?? (options.staged ? "HEAD" : "origin/main"),
     ]);
   }
   if (
-    result.paths.some(
-      (filePath) =>
-        filePath === SHRINK_RATCHET_OWNER_PATH ||
-        /^(?:src\/|ui\/src\/|packages\/|extensions\/|\.oxlintrc\.json$|config\/(?:env-var-count-budget|max-lines-baseline)\.txt$|scripts\/check-(?:env-var-count|max-lines-ratchet)\.mts$)/u.test(
-          filePath,
-        ),
+    result.paths.some((file) =>
+      /^(?:src\/|ui\/src\/|packages\/|extensions\/|scripts\/check-no-blanket-lint-disables\.mts$)/u.test(
+        file,
+      ),
     )
   ) {
-    add("max-lines suppression ratchet", [
-      "check:max-lines-ratchet",
+    add("no blanket lint disables", [
+      "check:no-blanket-lint-disables",
       ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
     ]);
   }
   if (

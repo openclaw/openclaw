@@ -1293,5 +1293,3 @@ export async function runQaDockerUpCommand(opts: Parameters<typeof runQaDockerUp
   process.stdout.write(`Gateway UI: ${result.gatewayUrl}\n`);
   process.stdout.write(`Stop: ${result.stopCommand}\n`);
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

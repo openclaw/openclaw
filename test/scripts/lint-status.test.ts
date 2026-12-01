@@ -341,7 +341,7 @@ async function runLintFixture(
 describe.skipIf(process.platform === "win32")("lint failure reporting boundary", () => {
   beforeAll(() => (preparedScripts = prepareScripts()));
 
-  it("run-oxlint.mjs preserves real oxlint warning/error exits (GitHub Actions: true)", ({
+  it("run-oxlint.mjs accepts oversized files but preserves real correctness errors (GitHub Actions: true)", ({
     signal,
   }) =>
     fixture.run(async () => {
@@ -352,16 +352,17 @@ describe.skipIf(process.platform === "win32")("lint failure reporting boundary",
         fs.symlinkSync(path.resolve("node_modules/.bin", name), bin);
       }
       copyOxlintConfigFixture(root);
-      fs.mkdirSync(path.join(root, "extensions/sample"), { recursive: true });
-      fs.writeFileSync(
-        path.join(root, "extensions/tsconfig.json"),
-        JSON.stringify({ compilerOptions: { strict: true }, include: ["**/*.ts"] }),
+      writeAt(
+        root,
+        "config/tsconfig/oxlint.core.json",
+        JSON.stringify({ compilerOptions: { strict: true }, include: ["../../src/**/*.ts"] }),
       );
-      const source = path.join(root, "extensions/sample/oversized.ts");
-      const warningSource = `export const values = [\n${"  0,\n".repeat(700)}];\n`;
-      const args = ["--tsconfig", "extensions/tsconfig.json", "extensions"];
+      fs.mkdirSync(path.join(root, "src"), { recursive: true });
+      const source = path.join(root, "src/oversized.ts");
+      const oversizedSource = `export const values = [\n${"  0,\n".repeat(1100)}];\n`;
+      const args = ["--tsconfig", "config/tsconfig/oxlint.core.json", "src/oversized.ts"];
       for (const hasError of [false, true]) {
-        fs.writeFileSync(source, warningSource + (hasError ? "export var legacy = 1;\n" : ""));
+        fs.writeFileSync(source, oversizedSource + (hasError ? "export var legacy = 1;\n" : ""));
         const result = await fixture.track(
           runNodeScript(
             [path.join(root, "scripts/run-oxlint.mjs"), ...args, "--threads=1"],
@@ -373,12 +374,12 @@ describe.skipIf(process.platform === "win32")("lint failure reporting boundary",
         const details = formatShimResult(result);
         expect(result.error, details).toBeUndefined();
         expect(result.status, details).toBe(hasError ? 1 : 0);
-        expect(result.stdout, details).toContain("eslint(max-lines)");
-        expect(result.stdout, details).toContain("warning");
-        expect(result.stdout, details).toContain(hasError ? "1 error" : "0 errors");
-        expect(result.stdout, details).toContain("1 warning");
+        expect(result.stdout, details).not.toContain("eslint(max-lines)");
         if (hasError) {
           expect(result.stdout, details).toContain("eslint(no-var)");
+          expect(result.stdout, details).toContain("1 error, 0 warnings");
+        } else {
+          expect(result.stdout + result.stderr, details).toBe("");
         }
       }
     }));

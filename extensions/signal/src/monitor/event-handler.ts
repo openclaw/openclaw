@@ -1160,4 +1160,3 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     }
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

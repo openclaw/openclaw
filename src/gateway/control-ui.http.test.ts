@@ -1256,4 +1256,3 @@ it.each(["absolute", "symlink"])("rejects %s escapes under basePath routes", asy
   }
   expectNotFoundResponse(await runControlUiRequest(root, route, { basePath: "/openclaw" }));
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

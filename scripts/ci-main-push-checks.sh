@@ -5,7 +5,8 @@ source scripts/ci-collect-checks.sh
 case "$1" in
   ratchets)
     prepare_ratchet_base_args "$BASE_SHA"
-    run_check max-lines pnpm check:max-lines-ratchet "${ratchet_base_args[@]}"
+    run_check env-var-count pnpm check:env-var-count "${ratchet_base_args[@]}"
+    run_check no-blanket-lint-disables pnpm check:no-blanket-lint-disables
     run_check assertion-safety pnpm check:assertion-safety "${ratchet_base_args[@]}"
     run_check database-worker pnpm check:database-worker-ratchet "${ratchet_base_args[@]}"
     run_check database-dialect pnpm check:database-dialect-ratchet "${ratchet_base_args[@]}"

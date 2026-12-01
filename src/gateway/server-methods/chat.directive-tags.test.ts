@@ -4944,4 +4944,3 @@ describe("chat.send local operator client sender context", () => {
     expect(mockState.lastTaskSuggestionDeliveryMode).toBe(expected);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

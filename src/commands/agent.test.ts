@@ -1549,4 +1549,3 @@ describe("agentCommand", () => {
     expect(deliveryContextFromSession(deliveryCall?.sessionEntry)?.to).toBe("+1555");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

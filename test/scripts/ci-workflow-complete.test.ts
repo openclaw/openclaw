@@ -222,10 +222,12 @@ describe("complete CI failure reporting", () => {
 });
 
 function runChecks(job: string, name: string, env: Record<string, string> = {}) {
-  const script = ciStep(job, name).run!.replaceAll(
-    "source .ci-harness/scripts/ci-collect-checks.sh",
-    `source '${path.resolve("scripts/ci-collect-checks.sh")}'`,
-  );
+  const script = ciStep(job, name)
+    .run!.replaceAll("${{ needs.preflight.outputs.frozen_target }}", env.FROZEN_TARGET ?? "false")
+    .replaceAll(
+      "source .ci-harness/scripts/ci-collect-checks.sh",
+      `source '${path.resolve("scripts/ci-collect-checks.sh")}'`,
+    );
   return spawnSync(
     "/bin/bash",
     [
@@ -270,7 +272,7 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
         CHECKOUT_BASE_SHA: "",
         CI_CORE_TYPE_GRAPHS_JSON: "",
         CI_TYPE_GRAPHS_JSON: "",
-        FAIL_COMMAND: "check:max-lines-ratchet",
+        FAIL_COMMAND: "check:env-var-count",
         FAIL_SCRIPT: "",
         HAS_BASELINE_RATCHETS: "false",
         ...env,
@@ -350,15 +352,16 @@ describe("CI check failure collection", () => {
     }
   });
 
-  it("finishes every frozen baseline ratchet after the first failure", () => {
+  it("finishes every independent baseline ratchet after the first failure", () => {
     const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
       RATCHET_BASE_REF: "base",
       RATCHET_PR_HEAD_SHA: "",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout).toContain("CHECK check:max-lines-ratchet --base base");
+    expect(result.stdout).toContain("CHECK check:env-var-count --base base");
     expect(result.stdout).toContain("CHECK plugins:inventory:check");
-    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(9);
+    expect(result.stdout).toContain("CHECK check:no-blanket-lint-disables");
+    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(10);
   });
   it("preserves the combined baseline runner's failure", () => {
     const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
@@ -388,7 +391,9 @@ describe("CI check failure collection", () => {
       BASE_SHA: "base",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(8);
+    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(9);
+    expect(result.stdout).toContain("CHECK check:env-var-count --base base");
+    expect(result.stdout).toContain("CHECK check:no-blanket-lint-disables");
     expect(result.stdout).toContain("scripts/check-protocol-since.mts");
   });
   it("runs both main-push regressions under both runtimes after a test failure", () => {

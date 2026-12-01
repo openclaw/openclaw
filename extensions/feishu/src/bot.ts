@@ -1616,4 +1616,3 @@ export async function handleFeishuMessage(params: {
     error(`feishu[${account.accountId}]: failed to dispatch message: ${String(err)}`);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

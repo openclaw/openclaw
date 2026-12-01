@@ -1162,4 +1162,3 @@ export function discoverOpenClawPlugins(params: {
   cache.set(key, result);
   return result;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

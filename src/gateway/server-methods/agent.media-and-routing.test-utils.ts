@@ -984,4 +984,3 @@ describe("gateway agent handler", () => {
     resetTimeConfig();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -923,4 +923,3 @@ export async function setupChannels(
   );
   return await maybeConfigureCommandOwner({ cfg: next, channels: ownerChannels, prompter });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

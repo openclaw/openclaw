@@ -115,7 +115,7 @@ private final class TalkPushToTalkOnceOperation {
     }
 }
 
-// swiftlint:disable type_body_length file_length
+// swiftlint:disable type_body_length
 @MainActor
 @Observable
 final class TalkModeManager {
@@ -4835,4 +4835,4 @@ private struct IncrementalPrefetchedAudio {
     let outputFormat: String?
 }
 
-// swiftlint:enable type_body_length file_length
+// swiftlint:enable type_body_length

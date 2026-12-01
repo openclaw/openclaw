@@ -1514,4 +1514,3 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

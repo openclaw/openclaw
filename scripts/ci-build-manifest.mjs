@@ -1025,8 +1025,6 @@ if (runtimePullRequest && runNodeFull) {
     dedicatedContractShards: [...pluginContractShards, ...channelContractShards],
     dedicatedUiE2e: (runUiE2e || runUiRealGateway) && !compatibilityTarget,
     dedicatedUiTests: runUiTests,
-    dedicatedMaxLinesRatchet:
-      runBaselineRatchets && (!proposedCheckScope || proposedCheckScope.baselineRatchets),
   });
   if (changedNodeTestShards === null) {
     throw new Error(
