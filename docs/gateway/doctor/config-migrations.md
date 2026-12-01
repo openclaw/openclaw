@@ -383,7 +383,8 @@ Doctor keeps the `claude-cli/*` refs as written, and reports a warning, when an
 agent runs the same model both ways: in its primary, fallbacks, heartbeat, or
 subagent model (including selections inherited from `agents.defaults`), or by
 listing both spellings in one model map or allowlist. Both routes keep working.
-The same rule applies to `google-gemini-cli/*` refs.
+The same rule applies to `google-gemini-cli/*`. When Doctor renames a stored
+account, automations follow only if their saved account is still current.
 
 ## Command-owner target kinds
 

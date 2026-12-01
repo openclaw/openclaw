@@ -223,11 +223,13 @@ it("uses current section actions while retaining the header", () => {
   const view = render(() => (
     <SectionHeader
       sectionId="work"
-      sectionHeaders={new Map()}
+      organizer={{
+        sectionHeaders: new Map(),
+        startSidebarSectionDrag: vi.fn(),
+        finishSidebarSectionDrag: vi.fn(),
+      }}
       content="Work"
       draggable={false}
-      onStartDrag={vi.fn()}
-      onFinishDrag={vi.fn()}
       onContextMenu={current() ? currentContext : initialContext}
       status={{
         content: "Expand",

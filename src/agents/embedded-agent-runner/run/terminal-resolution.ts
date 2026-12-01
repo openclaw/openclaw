@@ -11,6 +11,7 @@ import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagn
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
+import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -69,7 +70,7 @@ import {
   TRUNCATED_REPLY_NOTICE_TEXT,
   YIELD_DIAGNOSTIC_TEXT,
 } from "./incomplete-turn-resolution.js";
-import type { RunEmbeddedAgentInternalParams as TerminalRunParams } from "./internal-params.js";
+import type { SourceReplyRunParams } from "./internal-params.js";
 import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import {
@@ -96,7 +97,7 @@ type TerminalResolution =
   | { action: "complete"; result: EmbeddedAgentRunResult };
 
 export async function resolveEmbeddedRunTerminal(input: {
-  runParams: TerminalRunParams;
+  runParams: SourceReplyRunParams;
   prepared: ReturnType<typeof prepareEmbeddedRunTerminal>;
   retryState: EmbeddedRunTerminalRetryState;
   attempt: EmbeddedRunAttemptResult;
@@ -598,6 +599,33 @@ async function completeEmbeddedRun(
         : input.emptyAssistantReplyIsSilent
           ? { disposition: "silent" as const }
           : input.prepared.preparedTerminalReply.terminalReply;
+  let sourceReplyDeliveryState = input.prepared.sourceReplyDeliveryState;
+  const visibleFinal = input.prepared.finalAssistantVisibleText?.trim();
+  if (
+    input.runParams.confirmSourceProgress &&
+    !input.pluginHarnessOwnsTransport &&
+    sourceReplyDeliveryState === "missing" &&
+    input.prepared.replyDeliveryState === "missing" &&
+    input.runParams.sourceReplyDeliveryMode === "automatic" &&
+    !error &&
+    !continuationPending &&
+    !input.intentionalTerminalCompletion &&
+    !input.attempt.yieldDetected &&
+    stopReason === "stop" &&
+    terminalReply.disposition === "visible" &&
+    visibleFinal &&
+    input.prepared.preparedTerminalReply.text.trim() === visibleFinal &&
+    readSourceReplyProgress(input.runParams.replyOperation)?.some(
+      (post) => post.text.trim() === visibleFinal,
+    )
+  ) {
+    // The final, not the progress send, completes this input. Keep the payload for normal
+    // route-aware delivery (including attachments); only the missing-answer notice is retired.
+    sourceReplyDeliveryState = "delivered";
+    if (input.prepared.agentMeta.terminalReceipt) {
+      input.prepared.agentMeta.terminalReceipt.sourceReplyDelivered = true;
+    }
+  }
   return {
     action: "complete",
     result: attachEmbeddedFinalPresentation(input, {
@@ -691,7 +719,7 @@ async function completeEmbeddedRun(
           : {}),
       },
       ...copyAttemptDeliveryState(input.attempt),
-      sourceReplyDeliveryState: input.prepared.sourceReplyDeliveryState,
+      sourceReplyDeliveryState,
     }),
   };
 }
