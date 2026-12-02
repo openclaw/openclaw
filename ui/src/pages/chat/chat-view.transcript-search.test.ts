@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
@@ -25,13 +25,14 @@ afterEach(() => {
   resetTranscriptTestDom();
 });
 
-function createPane() {
+function createPane(messages: unknown[] = []) {
   const container = createComposerContainer();
   document.body.append(container);
   const onClearReply = vi.fn();
   const onAbort = vi.fn();
   renderChatInto(container, {
     paneId: "primary",
+    messages,
     sessionKey: "agent:main:primary",
     replyTarget: { messageId: "quoted-message", text: "Keep this reply", senderLabel: "User" },
     canAbort: true,
@@ -62,6 +63,33 @@ function createPane() {
 const key = (value: string, ctrlKey = false) =>
   new KeyboardEvent("keydown", { key: value, ctrlKey, bubbles: true, cancelable: true });
 const escape = () => key("Escape");
+
+it("reveals a matching reply when its QR expires while search is open", async () => {
+  const expiresAtMs = Date.now() + 60_000;
+  const pane = createPane([
+    {
+      role: "assistant",
+      content: [
+        { type: "text", text: "Northern" },
+        { type: "openclaw_pairing_qr", image_url: "data:image/png;base64,cG5n", expiresAtMs },
+        { type: "text", text: "lights" },
+      ],
+    },
+  ]);
+  await pane.openSearch();
+  vi.useFakeTimers({ now: expiresAtMs - 10, shouldClearNativeTimers: true });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  pane.search().value = "northern lights";
+  pane.search().dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  const reply = () => pane.container.querySelector(".chat-bubble .chat-text");
+  expect(reply()).toBeNull();
+  await vi.advanceTimersByTimeAsync(10);
+  flush();
+  expect(reply()?.textContent).toMatch(/Northern\s+lights/u);
+});
 
 it("returns to the composer when the shortcut origin has been removed", async () => {
   const pane = createPane();

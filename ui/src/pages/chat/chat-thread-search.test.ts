@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { messageRecoveryKey } from "./chat-message-recovery.ts";
 import {
@@ -70,20 +70,6 @@ it.each([
   });
 
   expect(groups).toEqual([]);
-});
-
-it("matches across an expired pairing image in the same search", () => {
-  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-  onTestFinished(() => clock.mockRestore());
-  const message = assistant([
-    { type: "text", text: "Hello" },
-    { type: "openclaw_pairing_qr", image_url: "data:image/png;base64,cG5n", expiresAtMs: 1_001 },
-    { type: "text", text: "world" },
-  ]);
-  const props = { messages: [message], searchOpen: true, searchQuery: "hello world" };
-  expect(messageGroups(props)).toEqual([]);
-  clock.mockReturnValue(1_001);
-  expect(messagesOf(messageGroups(props))).toEqual([message]);
 });
 
 it("does not omit a visible color when matching a phrase", () => {

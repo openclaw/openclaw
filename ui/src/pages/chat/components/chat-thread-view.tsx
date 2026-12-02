@@ -363,15 +363,6 @@ function ChatThreadContent(
       : undefined;
     return { session, projection, searchExpiresAt };
   });
-  onSettled(() => {
-    const expiresAt =
-      input.presented && search().read().open ? current().searchExpiresAt : undefined;
-    if (expiresAt === undefined) {
-      return;
-    }
-    const timer = setTimeout(() => void refresh(current), Math.max(0, expiresAt - Date.now()));
-    return () => clearTimeout(timer);
-  });
   // Sample once before choosing the first row frame; cheap preparations need no placeholder.
   if (splitColdRows) {
     current();
@@ -464,6 +455,18 @@ function ChatThreadContent(
           onSettled(() => () => setTemplateIntent(null));
           return (
             <Show when={search().read().open}>
+              <Show when={current().searchExpiresAt} keyed>
+                {(expiresAt) => {
+                  onSettled(() => {
+                    const timer = setTimeout(
+                      () => void refresh(current),
+                      Math.max(0, expiresAt - Date.now()),
+                    );
+                    return () => clearTimeout(timer);
+                  });
+                  return null;
+                }}
+              </Show>
               <ChatLazyBoundary>
                 <TranscriptSearchHighlights
                   root={element()}

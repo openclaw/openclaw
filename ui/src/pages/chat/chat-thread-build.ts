@@ -152,7 +152,10 @@ export function buildChatItems(
     searchFiltering ? (props.searchQuery ?? "") : "",
     props.messageRecovery,
     props.skillCommands,
-    facts,
+    facts &&
+      ((expiresAt) => {
+        facts.searchExpiresAt = Math.min(facts.searchExpiresAt ?? Infinity, expiresAt);
+      }),
   );
   // Canvas lookahead and row filtering share one result per source in this build.
   // Derived inline/canvas messages have their own identity and search text.

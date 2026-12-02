@@ -11,11 +11,16 @@ import { loadStreamingMarkdown } from "../../../components/markdown-live-loader.
 import type { MarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
 import { releaseMarkdownTables } from "../../../components/markdown-tables.ts";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
+import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { restorePropertyDescriptor } from "../../../test-helpers/property-descriptor.ts";
 import { renderSolidRef } from "../../../test-helpers/render-solid-ref.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
-import { prepareMarkdownMedia, type MarkdownMedia } from "./chat-message-media-markdown.ts";
+import type { MarkdownMedia } from "./chat-message-media-markdown.ts";
+import {
+  prepareMarkdownMediaSource,
+  projectMessageMedia,
+} from "./chat-message-media-projection.ts";
 import {
   MarkdownContent,
   MessageMarkdown,
@@ -520,12 +525,26 @@ describe("streaming Markdown DOM", () => {
     },
   );
 
+  function prepareImageSlot(render: MarkdownMedia["render"], before = "", after = "") {
+    const prepared = prepareChatMessageRender({
+      role: "assistant",
+      content: [
+        { type: "text", text: before },
+        { type: "image", mimeType: "image/png", data: "cG5n" },
+        { type: "text", text: after },
+      ],
+    });
+    const { orderedContent } = projectMessageMedia(
+      prepared.message,
+      prepared.normalizedMessage.content,
+    );
+    const { markdown, prefix, items } = prepareMarkdownMediaSource(prepared, orderedContent, {});
+    return { markdown, media: { prefix, items, render, text: prepared.displayMarkdown } };
+  }
+
   it("clears the canonical memo when a positional node becomes a media slot", () => {
     const MediaButton = () => <button>Media</button>;
-    const prepared = prepareMarkdownMedia(
-      [{ type: "image", image: { url: "https://example.invalid/image.png" } }],
-      MediaButton,
-    );
+    const prepared = prepareImageSlot(MediaButton);
     drawContent("<p>Original</p>", prepared.media);
     drawContent(prepared.markdown, prepared.media);
     expect(container.querySelector("button")?.textContent).toBe("Media");
@@ -561,14 +580,7 @@ describe("streaming Markdown DOM", () => {
         };
         return <button>{label()}</button>;
       }
-      const prepared = prepareMarkdownMedia(
-        [
-          { type: "text", text: before },
-          { type: "image", image: { url: "https://example.invalid/image.png" } },
-          ...(after ? [{ type: "text" as const, text: after }] : []),
-        ],
-        MediaCard,
-      );
+      const prepared = prepareImageSlot(MediaCard, before, after);
       draw(prepared.markdown, { media: prepared.media });
       const paragraph = container.querySelector("p");
       const card = container.querySelector("button")!;

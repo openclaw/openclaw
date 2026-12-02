@@ -29,7 +29,6 @@ import {
   type ChatMessageRecovery,
 } from "./chat-message-recovery.ts";
 import { subagentCompletionText } from "./chat-spawned-subagent.ts";
-import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { chatItemStartsUserTurn, safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { copyLiveTerminalIdentity } from "./terminal-message-identity.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -83,7 +82,7 @@ export function createChatSearchMatcher(
   query: string,
   recovery?: ChatMessageRecovery,
   skillCommands?: readonly SlashCommandDef[],
-  facts?: ChatItemsFacts,
+  onExpiry?: (expiresAt: number) => void,
 ): (message: unknown) => boolean {
   const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
   const phrase = normalizedQuery && phraseQueryPattern(query);
@@ -91,8 +90,8 @@ export function createChatSearchMatcher(
     return () => true;
   }
   const matchesDisplay = (projection: ReturnType<typeof projectMarkdownSearchText>) => {
-    if (facts && projection.expiresAt !== undefined) {
-      facts.searchExpiresAt = Math.min(facts.searchExpiresAt ?? Infinity, projection.expiresAt);
+    if (projection.expiresAt !== undefined) {
+      onExpiry?.(projection.expiresAt);
     }
     return projection.texts.some((text) => text.search(phrase) >= 0);
   };
