@@ -550,13 +550,20 @@ function maybeEmitFailureAlert(
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
     !alert.plainOnly &&
-    // A sign-in failure needs no repair turn, which would usually run on the same signed-out
-    // account: the plain alert names the sign-in step.
-    !isSignInFailure(params.errorReason) &&
     // Command jobs and on-exit or stream schedules are operator-only, so they alert as before.
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job))
   ) {
+    if (isSignInFailure(params.errorReason)) {
+      // The owner conversation gets the plain notice directly: a repair turn would usually run
+      // on the same signed-out account.
+      params.deferredNotifications.push({
+        kind: "auto-disabled",
+        job,
+        text: alert.payload.text ?? "",
+      });
+      return;
+    }
     // If the owner turn cannot start, the user still gets the plain alert.
     params.deferredNotifications.push({
       kind: "failure-repair",

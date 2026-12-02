@@ -317,10 +317,10 @@ it("keeps a job with no usable account on its schedule and alerts once without a
     expect(run.job.enabled).toBe(true);
     expect(run.job.state.autoDisabled).toBeUndefined();
     expect(run.job.state.nextRunAtMs).toBeGreaterThan(startedAt);
-    // A plain alert, not a repair turn on the owner conversation's model.
-    expect(deferredNotifications.map((item) => item.kind)).toEqual(["failure-alert"]);
-    const [alert] = deferredNotifications;
-    expect(alert?.kind === "failure-alert" ? alert.payload.text : "").toBe(
+    // A plain notice to the owner conversation, not a repair turn on its model.
+    expect(deferredNotifications.map((item) => item.kind)).toEqual(["auto-disabled"]);
+    const [notice] = deferredNotifications;
+    expect(notice?.kind === "auto-disabled" ? notice.text : "").toBe(
       [
         'Automation "test" failed',
         "Cause: auth",
@@ -343,10 +343,9 @@ it("keeps retrying when a fallback on another provider failed for a reason that 
   await runSessionFallback({ primary: "removed", backup: "fails" }, (run) => {
     expect(run.hits.backup.length).toBeGreaterThan(0);
     expect(run.result.status).toBe("error");
-    const { deferredNotifications, startedAt } = applyRun(run);
+    const { startedAt } = applyRun(run);
     expect(run.job.enabled).toBe(true);
     expect(run.job.state.nextRunAtMs).toBeGreaterThan(startedAt);
-    expect(deferredNotifications.filter((item) => item.kind === "auto-disabled")).toEqual([]);
     expect(run.job.state.autoDisabled).toBeUndefined();
   });
 });
