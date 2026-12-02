@@ -1,5 +1,4 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { decodeString } from "micromark-util-decode-string";
 import { extractMarkdownBody } from "./frontmatter.js";
 
 type MarkdownNode = ReturnType<typeof fromMarkdown>["children"][number];
@@ -14,25 +13,39 @@ type MarkdownFileReference = {
 // A complete, directory-qualified filename. Commands, globs and placeholders are examples.
 const NAMED_PATH = /^(?:[\w.@-]+\/)+[\w.@-]+\.[\w-]+(?:#[\w.-]+)?$/u;
 const EXPLICIT_PATH = /^(?:\{baseDir\}|\.\.?)\/(?:[\w.@-]+\/)*[\w.@-]+(?:#[\w.-]+)?$/u;
-// Output destinations and working-directory defaults describe files the reader may create.
-const OUTPUT_OR_DEFAULT_LINE =
-  /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:(?:generate|write|save|create)\s+(?:the |an? )?(?:file|output)\s+(?:at|to|as)\b|(?:config(?:uration)?\s+)?default\s*:)/iu;
+// Only the destination of an output/default declaration and its listed alternatives may be absent.
+const OUTPUT_OR_DEFAULT_PREFIX =
+  /\b(?:(?:generate|write|save|create)\s+(?:the |an? )?(?:file|output)\s+(?:at|to|as)(?:\s+the requested path,?\s+or)?|(?:config(?:uration)?\s+)?default\s*:)\s*(?:\.\/[\w.@/-]+(?:\s+\/\s+|,?\s+or\s+))*$/iu;
 const OTHER_ROOT_QUALIFIER =
   /\b(?:that|another)\s+(?:directory|checkout|repository|skill)['’]s\s*$/iu;
 
 export function findMarkdownFileReferences(source: string): MarkdownFileReference[] {
   const body = extractMarkdownBody(source);
-  const bodyLines = body.split("\n");
-  const lineOffset = source.split(/\r\n?|\n/u).length - bodyLines.length;
+  const lineOffset = source.split(/\r\n?|\n/u).length - body.split("\n").length;
+  // The parser decodes escapes and entities before exposing text. Record where each
+  // authored newline falls in that text so an encoded newline cannot shift diagnostics.
+  const textLineEnds = new Map<number, number>();
+  const tree = fromMarkdown(body, {
+    mdastExtensions: [
+      {
+        enter: {
+          lineEnding(token) {
+            const parent = this.stack.at(-1);
+            const tail = parent && "children" in parent ? parent.children.at(-1) : undefined;
+            if (tail?.type === "text") {
+              textLineEnds.set(token.start.line, tail.value.length);
+            }
+          },
+        },
+      },
+    ],
+  });
   const references: MarkdownFileReference[] = [];
 
   function addPath(target: string, line: number, precedingText: string, followingText = ""): void {
     if (
       (EXPLICIT_PATH.test(target) || NAMED_PATH.test(target)) &&
-      !(
-        target.startsWith("./") &&
-        OUTPUT_OR_DEFAULT_LINE.test(bodyLines[line - lineOffset - 1] ?? "")
-      ) &&
+      !(target.startsWith("./") && OUTPUT_OR_DEFAULT_PREFIX.test(precedingText)) &&
       (target.startsWith("{baseDir}/") || !OTHER_ROOT_QUALIFIER.test(precedingText))
     ) {
       const owner =
@@ -62,26 +75,27 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
         precedingText,
         body.slice(node.position?.end.offset).split("\n", 1)[0],
       );
-      // A skill identifier in inline code can qualify the next resource path.
-      return /^\$?[\w-]+$/u.test(node.value) ? precedingText + node.value : "";
+      // Preserve names that can qualify a helper and paths that can introduce another output.
+      return /^\$?[\w-]+$/u.test(node.value) ||
+        (node.value.startsWith("./") && EXPLICIT_PATH.test(node.value))
+        ? precedingText + node.value
+        : "";
     } else if (!linkLabel && node.type === "text") {
-      // Count authored line breaks. Markdown entities can decode to additional newlines.
-      const text = node.position
-        ? body.slice(node.position.start.offset, node.position.end.offset)
-        : node.value;
-      let beforeLine = precedingText;
-      for (const [offset, rawLine] of text.split("\n").entries()) {
-        const decoded = decodeString(rawLine);
-        for (const { 0: word, index } of decoded.matchAll(/\S+/gu)) {
-          const target = word.replace(/^[(“"']+|[.,;:!)”"']+$/gu, "");
-          addPath(
-            target,
-            line + offset,
-            beforeLine + decoded.slice(0, index),
-            decoded.slice(index + word.length),
-          );
+      let sourceLine = node.position?.start.line ?? 1;
+      const endLine = node.position?.end.line ?? sourceLine;
+      for (const { 0: word, index } of node.value.matchAll(/\S+/gu)) {
+        while (sourceLine < endLine && index >= (textLineEnds.get(sourceLine) ?? 0)) {
+          sourceLine++;
         }
-        beforeLine += decoded + "\n";
+        addPath(
+          word.replace(/^[(“"']+|[.,;:!)”"']+$/gu, ""),
+          lineOffset + sourceLine,
+          precedingText + node.value.slice(0, index),
+          node.value.slice(
+            index + word.length,
+            sourceLine < endLine ? textLineEnds.get(sourceLine) : undefined,
+          ),
+        );
       }
       return precedingText + node.value;
     }
@@ -100,7 +114,7 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
     return "";
   }
 
-  for (const node of fromMarkdown(body).children) {
+  for (const node of tree.children) {
     visit(node);
   }
   return references;

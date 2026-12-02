@@ -217,9 +217,9 @@ describe("skills cli commands", () => {
           "---",
           "Read [peer](../peer/SKILL.md), `src/present.ts`, and `peer`’s `scripts/tool.rb`.",
           "Use **that directory's** `scripts/external.py`. Inspect&#10;src/missing.ts.",
+          "Read ./settings.json, `./helpers/check.sh`, and `src/foreign.ts`.",
           "[missing](../gone/SKILL.md)",
-          "Read `./settings.json`, `./helpers/check.sh`, and `src/foreign.ts`.",
-          "Generate the file at `./diagram.html`.",
+          "Generate the file at `./diagram.html` using `./scripts/render.py`.",
           "Config default: `./config/example.json`.",
         ].join("\r\n"),
       );
@@ -228,10 +228,11 @@ describe("skills cli commands", () => {
         skills: 3,
         findings: [
           { skill: "sample", file, line: 6, target: "src/missing.ts" },
-          { skill: "sample", file, line: 7, target: "../gone/SKILL.md" },
-          { skill: "sample", file, line: 8, target: "./settings.json" },
-          { skill: "sample", file, line: 8, target: "./helpers/check.sh" },
-          { skill: "sample", file, line: 8, target: "src/foreign.ts" },
+          { skill: "sample", file, line: 7, target: "./settings.json" },
+          { skill: "sample", file, line: 7, target: "./helpers/check.sh" },
+          { skill: "sample", file, line: 7, target: "src/foreign.ts" },
+          { skill: "sample", file, line: 8, target: "../gone/SKILL.md" },
+          { skill: "sample", file, line: 9, target: "./scripts/render.py" },
         ],
       });
     });
