@@ -47,6 +47,13 @@ case "$1" in
   pm) echo "$HOME/.bun/bin" ;;
   -e) exec "$REAL_NODE" "$@" ;;
   add)
+    if [[ "$3" == --ignore-scripts ]]; then
+      pkg="$BUN_INSTALL_GLOBAL_DIR/node_modules/openclaw"
+      mkdir -p "$pkg"
+      echo '{"name":"openclaw"}' > "$pkg/package.json"
+      if [[ -f "$FIXTURE_ROOT/target-policy.mjs" ]]; then cp "$FIXTURE_ROOT/target-policy.mjs" "$pkg/node-sqlite-capabilities.mjs"; fi
+      exit 0
+    fi
     printf 'add:%s launcher:%s\\n' "$*" "$OPENCLAW_PACKAGE_BUN_LAUNCHER" >> "$FIXTURE_ROOT/effects"
     if command -v node >/dev/null; then echo 'Node visible during Bun install' >&2; exit 77; fi
     mkdir -p "$HOME/.bun/bin" "$HOME/package/scripts/lib"
@@ -451,21 +458,27 @@ describe("install.sh Bun runtime", () => {
     expect(existsSync(join(f.root, "effects"))).toBe(false);
   });
 
-  it("rejects affected static SQLite before Bun installs the package", () => {
+  it.each([false, true])("applies the selected package's mapped-WAL check: %s", (requiresFix) => {
     const f = fixture();
     const preload = join(f.root, "sqlite-version.cjs");
     writeFileSync(
       preload,
       'const sqlite = require("node:sqlite"); sqlite.DatabaseSync = class extends sqlite.DatabaseSync { constructor(...args) { super(...args); this.function("sqlite_version", () => "3.53.4"); } };',
     );
-    const result = f.run(["--runtime", "bun", "--bun-path", f.bun, "--no-onboard"], {
+    if (requiresFix) {
+      writeFileSync(
+        join(f.root, "target-policy.mjs"),
+        readFileSync("node-sqlite-capabilities.mjs"),
+      );
+    }
+    const result = f.run(["--runtime", "bun", "--version", version, "--no-onboard"], {
       NODE_OPTIONS: `--require=${preload}`,
     });
-    expect(result.status, output(result)).not.toBe(0);
-    expect(output(result)).toContain(
-      "SQLite 3.53.4 is on a release line that cannot recover a mapped WAL index",
-    );
-    expect(existsSync(join(f.root, "effects"))).toBe(false);
+    expect(result.status, output(result)).toBe(requiresFix ? 1 : 0);
+    expect(existsSync(join(f.root, "effects"))).toBe(!requiresFix);
+    if (requiresFix) {
+      expect(output(result)).toContain("cannot recover a mapped WAL index");
+    }
   });
 
   it("refuses stock Bun and invalid macOS SQLite before package installation", () => {

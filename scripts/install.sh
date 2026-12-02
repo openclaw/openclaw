@@ -3580,27 +3580,50 @@ ensure_bun_sqlite() {
         fi
         export OPENCLAW_SQLITE_LIBRARY="$HOMEBREW_PREFIX/opt/sqlite/lib/libsqlite3.dylib"
     fi
-    if [[ "$OS" == macos && ! -f "${OPENCLAW_SQLITE_LIBRARY:-}" ]] || ! "$BUN_PATH" -e "$(installer_sqlite_version_check_js)"'
+    local target_sqlite
+    if [[ "$OS" == macos && ! -f "${OPENCLAW_SQLITE_LIBRARY:-}" ]] || ! target_sqlite="$("$BUN_PATH" -e "$(installer_sqlite_version_check_js)"'
         const macos = process.argv.at(-1) === "macos";
         if (macos) require("bun:sqlite").Database.setCustomSQLite(process.env.OPENCLAW_SQLITE_LIBRARY);
         const db = new (require("node:sqlite").DatabaseSync)(":memory:", { allowExtension: true });
         try {
-            const failure = sqliteVersionFailure(db.prepare("SELECT sqlite_version() AS version").get()?.version);
-            if (failure) {
-                console.error(failure);
-                process.exitCode = 1;
-            } else if (macos) {
-                db.enableLoadExtension(true);
-            }
+            const version = db.prepare("SELECT sqlite_version() AS version").get()?.version;
+            const failure = sqliteWalResetFailure(version);
+            if (failure) throw new Error(failure);
+            if (macos) db.enableLoadExtension(true);
+            if (sqliteMappedWalFailure(version)) console.log(version);
         } finally { db.close(); }
-    ' -- "$OS"; then
+    ' -- "$OS")"; then
         if [[ "$OS" == macos ]]; then
-            ui_error "Bun needs a WAL-safe, extension-capable SQLite library. Run brew install sqlite, or set OPENCLAW_SQLITE_LIBRARY to a supported libsqlite3.dylib for this architecture."
+            ui_error "Bun needs a WAL-safe, extension-capable SQLite library. Upgrade Homebrew SQLite with brew upgrade sqlite, or set OPENCLAW_SQLITE_LIBRARY to a supported libsqlite3.dylib for this architecture."
         else
             ui_error "This Bun build does not provide supported SQLite. Use --runtime node instead."
         fi
         return 1
     fi
+    [[ -n "$target_sqlite" ]] || return 0
+
+    # A historical target can admit this release line. Inspect that package before a
+    # failing global preinstall can displace the working CLI. Both installs reuse Bun's cache.
+    local stage="$TMPDIR/target-policy"
+    run_quiet_step "Checking the selected package's SQLite requirement" env \
+        BUN_INSTALL_GLOBAL_DIR="$stage" BUN_INSTALL_BIN="$stage/bin" \
+        "$BUN_PATH" add -g --ignore-scripts "$1" || return 1
+    "$BUN_PATH" -e '
+        const { existsSync } = require("node:fs");
+        const { join } = require("node:path");
+        const [root, version] = process.argv.slice(-2);
+        if (require(join(root, "package.json")).name !== "openclaw") throw new Error("Expected the OpenClaw package");
+        const policy = join(root, "node-sqlite-capabilities.mjs");
+        if (existsSync(policy)) {
+            const failure = require(policy).sqliteRuntimeVersionFailure?.(version);
+            if (failure) { console.error(failure); process.exitCode = 1; }
+        }
+    ' -- "$stage/node_modules/openclaw" "$target_sqlite" || {
+        if [[ "$OS" == macos ]]; then
+            ui_error "Upgrade Homebrew SQLite with brew upgrade sqlite, or select a supported library with OPENCLAW_SQLITE_LIBRARY."
+        fi
+        return 1
+    }
 }
 
 # Package lifecycle deliberately retains a Node launcher when Node is visible.
@@ -3722,12 +3745,14 @@ install_with_bun() {
     local TMPDIR="$bun_work"
     export TMPDIR
     [[ -n "$BUN_PATH" ]] || stage_bun "$target"
-    ensure_bun_sqlite
+    local package_spec
+    package_spec="$(resolve_package_install_spec openclaw "$OPENCLAW_VERSION")"
+    ensure_bun_sqlite "$package_spec"
     old_claw="$(command -v openclaw || true)"
     bun_package_path
     run_quiet_step "Installing OpenClaw with Bun" env PATH="$BUN_PACKAGE_PATH" \
         OPENCLAW_PACKAGE_BUN_LAUNCHER="$BUN_PATH" "$BUN_PATH" add -g --trust \
-        "$(resolve_package_install_spec openclaw "$OPENCLAW_VERSION")"
+        "$package_spec"
     local bin_dir
     bin_dir="$("$BUN_PATH" pm bin -g)"
     if [[ "$bin_dir" != /* || "$bin_dir" == *$'\n'* || "$bin_dir" == *$'\r'* ]]; then

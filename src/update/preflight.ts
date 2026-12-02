@@ -21,7 +21,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
-import { satisfiesTargetNodeEngine } from "./node-engine.js";
+import { checkTargetNodeEngine } from "./node-engine.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -49,6 +49,8 @@ export async function preflight(params: {
   statfs?: (file: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
 }): Promise<PreflightResult> {
   const env = params.env ?? process.env;
+  const run = (argv: string[], timeoutMs: number) =>
+    runCommandWithTimeout(argv, { env, timeoutMs, killProcessTree: true });
   const refuse = (reason: string, message: string): PreflightResult => ({
     ok: false,
     reason,
@@ -72,27 +74,19 @@ export async function preflight(params: {
     await fs.access(ancestor, constants.W_OK);
     reason = "missing-tool";
     // Git releases provision the target's pinned pnpm during preparation.
-    const tools = params.kind === "git" ? ["git"] : ["npm"];
-    for (const tool of tools) {
-      const result = await runCommandWithTimeout(
-        tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
-        { env, timeoutMs: 10_000, killProcessTree: true },
+    const tool = params.kind === "git" ? "git" : "npm";
+    const versionCommand = tool === "git" ? [tool, "--version"] : resolveNpmCommand(["--version"]);
+    const available = await run(versionCommand, 10_000);
+    if (available.code !== 0) {
+      return refuse(
+        reason,
+        `Required tool ${tool} is unavailable. Install it and retry the update.`,
       );
-      if (result.code !== 0) {
-        return refuse(
-          reason,
-          `Required tool ${tool} is unavailable. Install it and retry the update.`,
-        );
-      }
     }
     if (params.target.kind === "git") {
       // The release builds from the commit; local edits would silently stop running.
       reason = "dirty";
-      const status = await runCommandWithTimeout(gitCleanCheckArgs(params.runningRoot), {
-        env,
-        timeoutMs: 30_000,
-        killProcessTree: true,
-      });
+      const status = await run(gitCleanCheckArgs(params.runningRoot), 30_000);
       let changes = status.stdout.trim().split("\n").filter(Boolean);
       if (changes.includes("?? .openclaw-launcher")) {
         const marker = await fs
@@ -123,11 +117,11 @@ export async function preflight(params: {
       engine = params.target.engines.node;
     } else {
       reason = "target-metadata-unavailable";
-      const metadata = await runCommandWithTimeout(
+      const metadata = await run(
         params.target.kind === "git"
           ? ["git", "-C", params.target.checkout, "show", `${params.target.sha}:package.json`]
           : resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
-        { env, timeoutMs: 30_000, killProcessTree: true },
+        30_000,
       );
       if (metadata.code !== 0) {
         return refuse(
@@ -159,19 +153,9 @@ export async function preflight(params: {
         );
       }
     } else {
-      const runtime = await runCommandWithTimeout([node, "--version"], {
-        env,
-        timeoutMs: 10_000,
-        killProcessTree: true,
-      });
-      if (
-        runtime.code !== 0 ||
-        (engine && !satisfiesTargetNodeEngine(runtime.stdout.trim(), engine))
-      ) {
-        return refuse(
-          "node-engine-mismatch",
-          `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${runtime.stdout.trim() || node}. Upgrade the service's Node and retry.`,
-        );
+      const failure = await checkTargetNodeEngine(node, engine, { env, timeoutMs: 10_000 });
+      if (failure) {
+        return refuse("node-engine-mismatch", failure);
       }
     }
     if (schemaVersions) {

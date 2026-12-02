@@ -77,14 +77,19 @@ warn_node_security_patch() {
 # The standalone Node and Bun installers probe different bindings before a package exists.
 installer_sqlite_version_check_js() {
     printf '%s\n' '
-        function sqliteVersionFailure(value) {
+        function sqliteWalResetFailure(value) {
             const match = typeof value === "string" && /^(\d+)\.(\d+)\.(\d+)$/.exec(value.trim());
             const [major, minor, patch] = match ? match.slice(1).map(Number) : [];
             const resetSafe = major > 3 || (major === 3 && (minor > 51 ||
                 (minor === 51 && patch >= 3) || (minor === 50 && patch >= 7) || (minor === 44 && patch >= 6)));
-            if (![major, minor, patch].every(Number.isSafeInteger) || !resetSafe) return "SQLite " + value + " is not WAL-reset-safe";
-            if (major === 3 && minor >= 50 && minor < 54) return "SQLite " + value + " is on a release line that cannot recover a mapped WAL index on Windows; upgrade to SQLite 3.54.0 or newer";
-            return null;
+            return [major, minor, patch].every(Number.isSafeInteger) && resetSafe ? null : "SQLite " + value + " is not WAL-reset-safe";
+        }
+        function sqliteMappedWalFailure(value) {
+            const [major, minor] = value.split(".").map(Number);
+            return major === 3 && minor >= 50 && minor < 54 ? "SQLite " + value + " is on a release line that cannot recover a mapped WAL index on Windows; upgrade to SQLite 3.54.0 or newer" : null;
+        }
+        function sqliteVersionFailure(value) {
+            return sqliteWalResetFailure(value) || sqliteMappedWalFailure(value);
         }'
 }
 

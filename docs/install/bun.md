@@ -89,6 +89,12 @@ SQLite if needed, or uses `OPENCLAW_SQLITE_LIBRARY`. Published releases that pre
 use the verified pin from their exact release tag and must report the requested
 version through the generated launcher. Custom packages must include their pin.
 
+When the loaded SQLite is on the affected 3.50–3.53 lines, the installer checks
+the selected OpenClaw package in a temporary directory before replacing the
+global CLI. This lets you reinstall an older release with its pinned Bun when
+that release accepts the library. A release that requires mapped-WAL recovery
+refuses the same library before replacement.
+
 Use `--version <version-or-dist-tag>` to select a release, `--dry-run` to inspect
 its runtime plan (only metadata is fetched), or `--no-onboard` to skip setup.
 The installer pins existing Gateway services to the selected Bun. Fresh

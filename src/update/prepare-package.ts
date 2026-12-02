@@ -5,7 +5,7 @@ import { extractArchive } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { satisfiesTargetNodeEngine } from "./node-engine.js";
+import { checkTargetNodeEngine } from "./node-engine.js";
 import type { PrepareResult } from "./prepare-git.js";
 
 const PROJECT_ONLY_INSTALL_SCRIPTS = [
@@ -35,6 +35,12 @@ export async function preparePackage(params: {
     ...baseEnv,
     PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
   };
+  const commandOptions = (cwd?: string) => ({
+    cwd,
+    baseEnv: env,
+    timeoutMs: Math.max(1, deadline - Date.now()),
+    killProcessTree: true,
+  });
   // The old updater's marker makes Windows postinstall enter its migration path.
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
   let reason = "package-install-failed";
@@ -45,12 +51,7 @@ export async function preparePackage(params: {
     if (!archivePath) {
       const packed = await runCommandWithTimeout(
         [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet"],
-        {
-          cwd: params.staging,
-          baseEnv: env,
-          timeoutMs: Math.max(1, deadline - Date.now()),
-          killProcessTree: true,
-        },
+        commandOptions(params.staging),
       );
       if (packed.code !== 0 || packed.killed || packed.signal) {
         throw new Error(packed.stderr || packed.stdout || `npm pack exited ${packed.code}`);
@@ -95,21 +96,14 @@ export async function preparePackage(params: {
     }
     // Bun is admitted by its SQLite capability contract in preflight, not engines.node.
     if (!bun && manifest.engines?.node) {
-      const runtime = await runCommandWithTimeout([params.node, "--version"], {
-        baseEnv: env,
-        timeoutMs: Math.max(1, deadline - Date.now()),
-        killProcessTree: true,
-      });
-      if (
-        runtime.code !== 0 ||
-        runtime.killed ||
-        runtime.signal ||
-        !satisfiesTargetNodeEngine(runtime.stdout.trim(), manifest.engines.node)
-      ) {
+      const failure = await checkTargetNodeEngine(
+        params.node,
+        manifest.engines.node,
+        commandOptions(),
+      );
+      if (failure) {
         reason = "node-engine-mismatch";
-        throw new Error(
-          `The new release requires Node ${manifest.engines.node}; the service uses ${runtime.stdout.trim() || params.node}. Upgrade the service's Node and retry.`,
-        );
+        throw new Error(failure);
       }
     }
     // Root dev peers and checkout workspaces do not belong to the published runtime.
@@ -142,12 +136,7 @@ export async function preparePackage(params: {
             "--no-audit",
             "--ignore-scripts=false",
           ],
-      {
-        cwd: releaseRoot,
-        baseEnv: env,
-        timeoutMs: Math.max(1, deadline - Date.now()),
-        killProcessTree: true,
-      },
+      commandOptions(releaseRoot),
     );
     if (result.code !== 0 || result.killed || result.signal) {
       throw new Error(
