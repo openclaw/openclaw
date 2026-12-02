@@ -31,6 +31,8 @@ const SENTENCES = {
     "I did not start this request. The invitation you joined this session with has ended. Ask the session owner to invite you again.",
   "github-not-linked":
     "I did not start this request. Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
+  "automation-creation-needs-fresh-turn":
+    "I did not start this request. This turn can manage existing automations only. To create or replace an automation, send a new message in the original chat or use the Automations page.",
   "automation-script-source-required":
     "I did not start this request. This copy needs the permissions of the person who made it. Choose Clone from the menu to run a new copy with your permissions.",
   "automation-script-sign-in-ended":
