@@ -65,6 +65,7 @@ import {
   createToolRepeatStopResult,
   formatSideEffectBudgetStopMessage,
   formatToolRepeatStopMessage,
+  DEFAULT_SIDE_EFFECT_BUDGET,
   observeSideEffectBudget,
   releaseSideEffectReservation,
   reserveSideEffectBudget,
@@ -768,15 +769,39 @@ async function executeToolCallGroups(
     // The refusal verdict's completedCount snapshot was taken before the
     // settled calls charged their completions; read the authoritative count
     // after settlement so a failed admitted call does not become terminal.
-    const completedCount = batch.sideEffectBudgetState?.counts.get(sideEffectStopVerdict.toolName);
-    if (completedCount !== undefined && completedCount > 0) {
+    // Exhaustion must be measured against the tool's DECLARED cap, not merely
+    // `completedCount > 0`: a numeric capacity of two that settles one success
+    // and one failure still has a free slot, so ending the turn here would
+    // strand the promised legitimate retry (#204076 revision-4 P2).
+    const resolution = [...batch.resolved.entries()].find(
+      ([toolCall]) => toolCall.name === sideEffectStopVerdict.toolName,
+    )?.[1];
+    const budgetTool =
+      resolution?.kind === "resolved"
+        ? resolution.tool
+        : batch.currentContext.tools?.find((tool) => tool.name === sideEffectStopVerdict.toolName);
+    const declaredCap =
+      typeof budgetTool?.sideEffect === "number"
+        ? budgetTool.sideEffect
+        : budgetTool?.sideEffect === true
+          ? DEFAULT_SIDE_EFFECT_BUDGET
+          : undefined;
+    const completedCount = batch.sideEffectBudgetState?.counts.get(sideEffectStopVerdict.toolName) ?? 0;
+    if (completedCount > 0 && declaredCap !== undefined && completedCount >= declaredCap) {
       batch.onTerminalLoop?.();
       return {
         messages,
         steeringMessages,
         terminalToolCallIds: finalizedCalls.map((f) => f.toolCall.id),
         terminate: true,
-        repeatStop: { ...sideEffectStopVerdict, count: completedCount },
+        // P3: carry the authoritative settled completion count into the stop
+        // verdict so the model-facing message reports real effects, not the
+        // stale pre-execution snapshot recorded at admission.
+        repeatStop: {
+          ...sideEffectStopVerdict,
+          completedCount,
+          count: completedCount,
+        },
         ...(fatal ? { fatal } : {}),
       };
     }
