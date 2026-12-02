@@ -311,7 +311,7 @@ const baselineJobs = [
   { id: "job-ops", name: "survivor-ops-owner", agentId: "ops" },
 ];
 
-type Owner = { agentId?: string; effectiveAgentId?: string };
+type Owner = { agentId?: string; effectiveAgentId?: string | null };
 function migratedJobs(main: Owner = {}, ops: Owner = {}) {
   return baselineJobs.map((job, index) => ({
     ...job,
@@ -330,6 +330,16 @@ it.each<[string, ReturnType<typeof migratedJobs>]>([
   expect(() => assertLegacyOperatorCronOwners({ jobs }, { jobs: baselineJobs })).not.toThrow();
 });
 const ownerError = "cron owner unresolved or changed: survivor-default-owner";
+
+it("preserves an unresolved owner only when witnessed on the canonical baseline", () => {
+  const baseline = { jobs: baselineJobs, defaultCronOwner: null };
+  expect(() =>
+    assertLegacyOperatorCronOwners({ jobs: migratedJobs({ effectiveAgentId: null }) }, baseline),
+  ).not.toThrow();
+  expect(() => assertLegacyOperatorCronOwners({ jobs: migratedJobs() }, baseline)).toThrow(
+    ownerError,
+  );
+});
 it.each<[string, ReturnType<typeof migratedJobs>, string]>([
   [
     "duplicate",
