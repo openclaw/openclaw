@@ -745,7 +745,8 @@ public enum OpenClawChatGatewayRequests {
         useTalkSettings: Bool = false,
         runTimeoutMs: Int? = nil,
         requestTimeoutMs: Int? = nil,
-        replyToId: String? = nil) -> OpenClawChatGatewayRequest
+        replyToId: String? = nil,
+        mentions: [OpenClawChatHumanMention] = []) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [
             "sessionKey": AnyCodable(sessionKey),
@@ -768,6 +769,11 @@ public enum OpenClawChatGatewayRequests {
         }
         params["timeoutMs"] = runTimeoutMs.map(AnyCodable.init)
         self.add(replyToId, to: &params, key: "replyToId")
+        if !mentions.isEmpty {
+            params["mentions"] = AnyCodable(mentions.map {
+                ["profileId": AnyCodable($0.profileId), "start": AnyCodable($0.start), "end": AnyCodable($0.end)]
+            })
+        }
         if !attachments.isEmpty {
             let encoded = attachments.map { attachment in
                 [
