@@ -7,6 +7,10 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  evaluateInstalledPackageBudget,
+  measureInstalledPackageTree,
+} from "../../../check-openclaw-installed-package-budget.mts";
 import { runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../../lib/managed-child-process.mts";
@@ -644,6 +648,18 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "Update status selected a different serving package root",
       );
     }
+    // d3942b513282: candidate compatibility for 2026.9.3-9.8 updaters, not this driver's cap.
+    const installedTree = await measureInstalledPackageTree(fs.realpathSync(servingPackageRoot));
+    writeJson("installed-tree", {
+      entries: installedTree.entries,
+      bytes: installedTree.bytes,
+      contributors: installedTree.contributors.slice(0, 10),
+    });
+    assert.deepEqual(
+      evaluateInstalledPackageBudget(installedTree),
+      [],
+      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
+    );
     assert.equal(fs.readFileSync(orphanSidecar, "utf8"), orphanSidecarBytes);
     assert.notEqual(servicePid(), beforePid, "Update did not replace the managed service");
     await ready("after-ready", port);
