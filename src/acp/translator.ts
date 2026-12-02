@@ -266,8 +266,10 @@ export class AcpGatewayAgent {
 
     const meta = parseSessionMeta(params["_meta"]);
     // The ledger row keeps an ACP ID's Gateway key even after its events are trimmed.
-    const boundKey =
-      (await this.sessionUpdates.readLedgerSessionKey(params.sessionId)) ?? params.sessionId;
+    const binding = await this.sessionUpdates.readLedgerSessionBinding({
+      handle: params.sessionId,
+    });
+    const boundKey = binding?.sessionKey ?? params.sessionId;
     const sessionKey = await this.resolveSessionKeyFromMeta({ meta, fallbackKey: boundKey });
     const [sessionSnapshot, transcript] = await Promise.all([
       this.sessionState.getSnapshot(sessionKey),
@@ -282,6 +284,7 @@ export class AcpGatewayAgent {
     const session = this.sessionStore.createSession({
       sessionId: params.sessionId,
       sessionKey,
+      ledgerSessionId: binding?.sessionKey === sessionKey ? binding.sessionId : undefined,
       cwd: params.cwd,
     });
     // Only a new route needs a stored binding, so a later resume by ACP ID can find it.
@@ -384,14 +387,16 @@ export class AcpGatewayAgent {
     let fallbackKey = existingSession?.sessionKey ?? params.sessionId;
     if (!existingSession && !hasExplicitRouting) {
       // Resume needs the binding even when bounded replay history is incomplete.
-      const ledgerKey = await this.sessionUpdates.readLedgerSessionKey(params.sessionId);
-      if (ledgerKey) {
+      const binding = await this.sessionUpdates.readLedgerSessionBinding({
+        sessionId: params.sessionId,
+      });
+      if (binding) {
         // Gateway owns canonicalization of the bridge alias into its agent namespace.
         const resolved = await this.gateway.request<{ ok: true; key: string }>("sessions.resolve", {
-          key: ledgerKey,
+          key: binding.sessionKey,
         });
         if (!resolved?.key) {
-          throw new Error(`Session key not found: ${ledgerKey}`);
+          throw new Error(`Session key not found: ${binding.sessionKey}`);
         }
         fallbackKey = resolved.key;
       }
@@ -410,6 +415,7 @@ export class AcpGatewayAgent {
     const session = this.sessionStore.createSession({
       sessionId: params.sessionId,
       sessionKey,
+      ledgerSessionId: shouldRequireGatewaySession ? undefined : existingSession.ledgerSessionId,
       cwd: params.cwd,
     });
     await this.sessionUpdates.startLedgerSession(session, { complete: false });

@@ -20,7 +20,7 @@ function harness(notify: SessionUpdateNotify = vi.fn(async () => {})) {
     recordUserPrompt: vi.fn(async () => {}),
     recordUpdate: vi.fn<AcpEventLedger["recordUpdate"]>(async () => {}),
     markIncomplete: vi.fn(async () => {}),
-    readSessionKey: vi.fn<AcpEventLedger["readSessionKey"]>(async () => undefined),
+    readSessionBinding: vi.fn<AcpEventLedger["readSessionBinding"]>(async () => undefined),
     readReplay: vi.fn(async () => ({ complete: true, events: [] })),
     readReplayBySessionId: vi.fn(async () => ({ complete: true, events: [] })),
     readReplayBySessionKey: vi.fn(async () => ({ complete: true, events: [] })),
@@ -48,22 +48,24 @@ describe("AcpTranslatorSessionUpdates", () => {
   });
 
   it("joins admitted ledger work and blocks reads and writes after shutdown starts", async () => {
-    const reading = createDeferred<string | undefined>();
+    const reading = createDeferred<typeof session | undefined>();
     const { updates, ledger, notify } = harness();
-    ledger.readSessionKey.mockReturnValueOnce(reading.promise);
-    const lookup = updates.readLedgerSessionKey(session.sessionId);
+    ledger.readSessionBinding.mockReturnValueOnce(reading.promise);
+    const lookup = updates.readLedgerSessionBinding({ sessionId: session.sessionId });
     const stopped = vi.fn();
     const closing = updates.stop().then(stopped);
     await Promise.resolve();
     expect(stopped).not.toHaveBeenCalled();
-    reading.resolve(session.sessionKey);
+    reading.resolve(session);
     await lookup;
     await closing;
-    ledger.readSessionKey.mockClear();
+    ledger.readSessionBinding.mockClear();
     await updates.startLedgerSession({ ...session, cwd: "/tmp" }, { complete: true });
     await updates.recordUserPrompt(session, "run-1", []);
     await updates.emit(emission);
-    expect(await updates.readLedgerSessionKey(session.sessionId)).toBeUndefined();
+    expect(
+      await updates.readLedgerSessionBinding({ sessionId: session.sessionId }),
+    ).toBeUndefined();
     expect(notify).not.toHaveBeenCalled();
     for (const method of Object.values(ledger)) {
       expect(method).not.toHaveBeenCalled();

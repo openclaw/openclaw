@@ -104,14 +104,14 @@ export class AcpTranslatorSessionUpdates {
     }
   }
 
-  async readLedgerSessionKey(sessionId: string): Promise<string | undefined> {
+  async readLedgerSessionBinding(lookup: Parameters<AcpEventLedger["readSessionBinding"]>[0]) {
     if (this.stopped) {
       return undefined;
     }
     try {
-      return await this.track(this.options.eventLedger.readSessionKey({ sessionId }));
+      return await this.track(this.options.eventLedger.readSessionBinding(lookup));
     } catch (err) {
-      this.options.log(`event ledger session-key lookup failed for ${sessionId}: ${String(err)}`);
+      this.options.log(`event ledger binding lookup failed: ${String(err)}`);
       return undefined;
     }
   }

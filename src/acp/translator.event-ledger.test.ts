@@ -54,7 +54,7 @@ async function userPrompts(ledger: AcpEventLedger, ref: { sessionId: string; ses
 
 it("reloads the Gateway conversation by ACP ID in a fresh bridge and by Gateway key", async () => {
   const ledger = createTestAcpEventLedger();
-  const recorded = createDeferred();
+  let recorded = createDeferred();
   const recordPrompt = ledger.recordUserPrompt.bind(ledger);
   vi.spyOn(ledger, "recordUserPrompt").mockImplementation(async (params) => {
     await recordPrompt(params);
@@ -73,7 +73,7 @@ it("reloads the Gateway conversation by ACP ID in a fresh bridge and by Gateway 
     { role: "assistant", content: "Answer" },
     { role: "user", content: "After detach" },
   ];
-  for (const handle of [first.ref.sessionId, first.ref.sessionKey]) {
+  const reopen = async (handle: string) => {
     const loaded = await createHarness(ledger, { load: handle, messages });
     expect(
       loaded
@@ -90,9 +90,28 @@ it("reloads the Gateway conversation by ACP ID in a fresh bridge and by Gateway 
       key: first.ref.sessionKey,
       limit: 1_000_000,
     });
-  }
-  // Reopening by either handle records no new ACP binding.
-  await expect(ledger.readSessionKey({ sessionId: first.ref.sessionKey })).resolves.toBeUndefined();
+    return loaded;
+  };
+  await reopen(first.ref.sessionId);
+  const listed = await reopen(first.ref.sessionKey);
+  const keyHandle = { sessionId: first.ref.sessionKey };
+  await expect(ledger.readSessionBinding(keyHandle)).resolves.toBeUndefined();
+
+  recorded = createDeferred();
+  const followUp = listed.start("Follow-up");
+  const followUpRun = await followUp.sent;
+  await recorded.promise;
+  await listed.chat(followUpRun, "final", "Follow-up answer");
+  await expect(followUp.result).resolves.toEqual({ stopReason: "end_turn" });
+  const { events } = await ledger.readReplay(first.ref);
+  expect(
+    events.filter((event) => event.runId === followUpRun).map(({ update }) => update),
+  ).toMatchObject([
+    { sessionUpdate: "user_message_chunk", content: { text: "Follow-up" } },
+    { sessionUpdate: "agent_message_chunk", content: { text: "Follow-up answer" } },
+    { sessionUpdate: "session_info_update" },
+  ]);
+  await expect(ledger.readSessionBinding(keyHandle)).resolves.toBeUndefined();
 });
 
 it("does not replay prompts rejected before Gateway acceptance", async () => {
