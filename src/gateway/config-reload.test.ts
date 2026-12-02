@@ -919,7 +919,8 @@ describe("startGatewayConfigReloader", () => {
         io,
       });
       if (storage === "root") {
-        expect(write.nextConfig.meta?.lastTouchedVersion).toBeTypeOf("string");
+        // Saving without a primary model leaves an existing unstamped config unstamped.
+        expect(write.nextConfig.meta?.lastTouchedVersion).toBeUndefined();
         expect(write.nextConfig.agents?.defaults?.modelPolicy?.allow).toEqual([
           "openai/gpt-5.6-luna",
         ]);

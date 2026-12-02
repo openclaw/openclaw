@@ -433,11 +433,14 @@ struct OpenClawChatComposer: View {
 
     @ViewBuilder
     private var composerContextRows: some View {
+        // On the phone the reply is a pill above the composer (ChatReplyPill); the composer stays as it is.
+        #if !os(iOS)
         if let replyTarget = viewModel.replyTarget {
             ChatReplyPreview(target: replyTarget) {
                 self.inputModel?.clearReplyTarget()
             }
         }
+        #endif
 
         #if !os(iOS)
         // The phone composer becomes the Talk surface itself (ChatTalkComposerRow).

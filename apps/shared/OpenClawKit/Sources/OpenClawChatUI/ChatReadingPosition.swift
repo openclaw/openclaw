@@ -626,6 +626,23 @@ final class ChatReadingPosition {
         self.jumpClock = JumpClock { [weak self] elapsed in self?.jumpFrame(elapsed) ?? false }
     }
 
+    /// Shows a loaded message just under the top inset, for a reply line's original. False when
+    /// its cell is not realized; the list then scrolls to it by identity.
+    func reveal(_ id: UUID) -> Bool {
+        guard let collection = self.scroller, let geometry = self.geometry(collection),
+              let row = self.row(.cell(.row(id)), in: collection) else { return false }
+        self.jumpClock?.stop()
+        self.jumpClock = nil
+        self.policy.setMode(nil)
+        let top = -geometry.insetTop
+        let bottom = max(top, geometry.contentHeight + geometry.insetBottom - geometry.viewportHeight)
+        let y = min(max(row.frame.minY - geometry.insetTop - 8, top), bottom)
+        collection.setContentOffset(
+            CGPoint(x: collection.contentOffset.x, y: y),
+            animated: !UIAccessibility.isReduceMotionEnabled)
+        return true
+    }
+
     /// Returns false once the glide has landed or the reader took the scroll back.
     private func jumpFrame(_ elapsed: TimeInterval) -> Bool {
         guard let collection = self.scroller, let geometry = self.geometry(collection),
