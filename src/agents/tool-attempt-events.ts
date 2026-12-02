@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { WorkerToolAttempt } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import type { DiagnosticToolTerminalReason } from "../infra/diagnostic-events.js";
@@ -10,8 +10,6 @@ import {
   readToolResultDetails,
   readToolResultStatus,
 } from "./tool-result-error.js";
-
-const MAX_EXEC_AUTO_REVIEW_ID_LENGTH = 256;
 
 type ToolAttemptOutcome = Extract<WorkerToolAttempt, { phase: "attempt_completed" }>["outcome"];
 type ToolResultTerminalDiagnostic =
@@ -25,14 +23,6 @@ type ToolEventScope = {
   sessionKey?: string;
 };
 
-export function formatExecAutoReviewId(toolCallId: string): string {
-  const direct = `guardian:${toolCallId}`;
-  if (direct.length <= MAX_EXEC_AUTO_REVIEW_ID_LENGTH) {
-    return direct;
-  }
-  return `guardian:sha256:${createHash("sha256").update(toolCallId).digest("hex")}`;
-}
-
 export function wantsToolAttemptEvents(): boolean {
   return (
     getActivePluginRegistry()?.agentEventSubscriptions.some(({ subscription }) =>
@@ -44,6 +34,7 @@ export function wantsToolAttemptEvents(): boolean {
 export function publishExecReview(
   scope: ToolEventScope,
   toolCallId: string | undefined,
+  reviewId: string,
   reviewTrigger: ExecAutoReviewInput["reason"],
   decision: ExecAutoReviewDecision["decision"],
 ): void {
@@ -59,7 +50,7 @@ export function publishExecReview(
       phase: "review",
       name: "exec",
       toolCallId,
-      reviewId: formatExecAutoReviewId(toolCallId),
+      reviewId,
       reviewTrigger,
       decision,
     },

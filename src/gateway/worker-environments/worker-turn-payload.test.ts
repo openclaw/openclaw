@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES as MAX_BYTES,
   WORKER_INFERENCE_MAX_CONTEXT_MESSAGES as MAX_MESSAGES,
@@ -11,7 +10,6 @@ import { buildRuntimeContextCustomMessage } from "../../agents/embedded-agent-ru
 import { prepareParticipationTestRun } from "../../agents/participation-ceiling.test-support.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import { createZeroUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
-import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
 import { testWorkerDescriptor } from "../../node-host/node-worker-supervisor.test-support.js";
 import {
   parseWorkerLaunchDescriptor,
@@ -26,35 +24,7 @@ import {
   assertSupportedTurn,
   fitLaunchDescriptorWithRuntimeIdentity,
   windowInitialMessages,
-  workerLiveOptions,
 } from "./worker-turn-payload.js";
-
-it("requests worker observations only when the worker and subscribed plugin both support them", () => {
-  const features = [WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE];
-  expect(workerLiveOptions(7, features)).toEqual({ liveEvents: { ackedSeq: 7, nextSeq: 8 } });
-  using audit = collectToolAuditEvents();
-  expect(workerLiveOptions(7, [])).toEqual({ liveEvents: { ackedSeq: 7, nextSeq: 8 } });
-  const descriptor = testWorkerDescriptor("/work");
-  const request = workerLiveOptions(7, features);
-  expect(
-    parseWorkerLaunchPlan({ ...descriptor, assignment: { ...descriptor.assignment, ...request } })
-      .assignment.observeToolAttempts,
-  ).toBe(true);
-  const olderHandshake = {
-    ...descriptor.admission.handshake,
-    protocolFeatures: descriptor.admission.handshake.protocolFeatures.filter(
-      (feature) => feature !== WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
-    ),
-  };
-  expect(() =>
-    parseWorkerLaunchPlan({
-      ...descriptor,
-      admission: { ...descriptor.admission, handshake: olderHandshake },
-      assignment: { ...descriptor.assignment, ...request },
-    }),
-  ).toThrow("invalid worker launch descriptor");
-  expect(audit.events).toHaveLength(0);
-});
 
 it("refuses participating input at direct worker execution preflight", () => {
   expect(() =>

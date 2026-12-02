@@ -191,6 +191,7 @@ const WorkerHelloOkSchema = closedObject({
   }),
   credentialExpiresAtMs: Type.Integer({ minimum: 0 }),
   toolSurface: Type.Optional(WorkerToolSurfaceSchema),
+  observeToolAttempts: Type.Optional(Type.Literal(true)),
   policy: closedObject({
     heartbeatIntervalMs: Type.Integer({ minimum: 1 }),
     maxPayload: Type.Integer({ minimum: 1 }),

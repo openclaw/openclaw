@@ -81,6 +81,7 @@ type RunWorkerEmbeddedTurnParams = Omit<
   nodeExecution?: NodeExecutionContext;
   sessionId: string;
   sessionKey: string;
+  observeToolAttempts?: boolean;
   inference: { stream: ReturnType<typeof createWorkerInferenceStreamAdapter> };
   nativeInference?: NativeRuntimeResolved;
   transcript: WorkerTranscriptClient;

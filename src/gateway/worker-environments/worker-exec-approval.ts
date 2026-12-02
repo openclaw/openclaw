@@ -4,6 +4,7 @@ import type {
   WorkerExecApprovalParams,
   WorkerExecApprovalResult,
 } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
+import { createExecAutoReviewId } from "../../agents/bash-tools.exec-auto-review-state.js";
 import { resolveExecReviewerDefaults } from "../../agents/bash-tools.exec-support.js";
 import { buildExecAutoReviewTranscript } from "../../agents/exec-auto-review-transcript.js";
 import { createModelExecAutoReviewer } from "../../agents/exec-auto-reviewer.js";
@@ -279,6 +280,7 @@ export function createWorkerExecApprovalRpc(
       publishExecReview(
         identity,
         request.toolCallId,
+        request.reviewId ?? createExecAutoReviewId(request.toolCallId, false),
         request.review.reason,
         result.decision.decision,
       );

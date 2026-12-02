@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vitest";
-import { WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE,
+  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
+} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
+import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
 import {
   parseWorkerLaunchDescriptor,
   type WorkerLaunchPlan,
@@ -25,6 +29,9 @@ import {
 export function registerWorkerTurnInferenceTests(): void {
   it("honors nonreasoning worker Ultra effort in merge mode with scheduled tools", async () => {
     await seedActivePlacement();
+    using audit = collectToolAuditEvents();
+    const environment = attachedEnvironment();
+    environment.bootstrapReceipt!.protocolFeatures.push(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE);
     let descriptor: WorkerLaunchPlan | undefined;
     const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async ({ plan }) => {
       descriptor = roundTripWorkerLaunchDescriptor({
@@ -44,7 +51,7 @@ export function registerWorkerTurnInferenceTests(): void {
       placements,
       environments: {
         ...unusedEnvironments(),
-        get: attachedEnvironment,
+        get: () => environment,
         acquireTurnCredential: async () => credential(),
         startTunnel: async () => tunnel,
       },
@@ -87,6 +94,9 @@ export function registerWorkerTurnInferenceTests(): void {
     expect(descriptor?.assignment.inferenceOptions.reasoning).toBe("off");
     expect(descriptor?.assignment.systemPrompt).toContain("Ultra active for this turn");
     expect(descriptor?.assignment.systemPrompt).not.toContain("Use `sessions_spawn`");
+    // Paired node hosts parse the launch assignment before starting the downloaded worker.
+    expect(descriptor?.assignment).not.toHaveProperty("observeToolAttempts");
+    expect(audit.events).toHaveLength(0);
     expect(runLocal).not.toHaveBeenCalled();
     expect(descriptor?.assignment.toolAuthority).toMatchObject({
       allowedToolNames: ["exec", "process"],

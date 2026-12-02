@@ -367,8 +367,11 @@ name `exec_audit` receive these events. They use a separate per-run sequence.
 - `review` identifies the rule that started an automatic command review
   (`reviewTrigger`), the review (`reviewId`), and the decision (`allow-once`,
   `deny`, or `ask`). An `ask` decision sends the command to a human for approval.
-  Read the rationale from the matching review in the saved tool result, if
-  available. The event excludes the command, arguments, and rationale.
+  Match `reviewId` to the saved tool result to read the rationale, if available.
+  When observation is enabled as a review starts, repeated calls get distinct
+  review IDs. Older workers can reuse the call-based ID. If that ID exceeds
+  256 characters, metadata omits it. The event excludes the command, arguments,
+  and rationale.
 
 The Gateway requests worker attempts only from workers that support this
 feature. A disconnect can lose an observation. Retries inside the tool or its

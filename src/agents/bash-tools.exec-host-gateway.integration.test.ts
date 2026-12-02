@@ -79,12 +79,10 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
 
   it("keeps the exact reviewer trigger, denial and transcript ID without exposing the command", async () => {
     using audit = collectToolAuditEvents();
-    autoReviewer.mockResolvedValueOnce({
-      decision: "deny",
-      risk: "high",
-      rationale: "sample private reason",
-    });
-    const result = await makeTool("auto").execute("review-id", { command: "ls private-marker" });
+    autoReviewer.mockResolvedValue({ decision: "deny", risk: "high", rationale: "private reason" });
+    const tool = makeTool("auto");
+    const execute = () => tool.execute("review-id", { command: "ls private-marker" });
+    const result = await execute();
     expect(audit.events).toMatchObject([
       {
         sessionId: "dispatch-session",
@@ -93,7 +91,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
           name: "exec",
           phase: "review",
           toolCallId: "review-id",
-          reviewId: "guardian:review-id",
+          reviewId: expect.any(String),
           reviewTrigger: "allowlist-miss",
           decision: "deny",
         },
@@ -101,9 +99,12 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     ]);
     expect(result.details.approvalReviews?.[0]).toMatchObject({
       id: audit.events[0]?.data.reviewId,
-      rationale: "sample private reason",
+      rationale: "private reason",
     });
     expect(JSON.stringify(audit.events[0]?.data)).not.toMatch(/private-marker|private reason/);
+    const repeated = await execute();
+    expect(audit.events[1]?.data.reviewId).toBe(repeated.details.approvalReviews?.[0]?.id);
+    expect(audit.events[1]?.data.reviewId).not.toBe(audit.events[0]?.data.reviewId);
     expect(spawn).not.toHaveBeenCalled();
   });
 

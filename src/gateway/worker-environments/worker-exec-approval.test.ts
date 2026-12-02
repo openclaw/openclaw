@@ -194,7 +194,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       sessionId: h.identity.sessionId!,
       runId: h.identity.runId!,
       createApprovalTransport: (toolCallId, signal) => {
-        const transport = createWorkerExecApprovalTransport(client, toolCallId, signal);
+        const transport = createWorkerExecApprovalTransport(client, toolCallId, signal, true);
         return options.alterExecution?.(transport) ?? transport;
       },
     });
@@ -219,7 +219,9 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         mode: 0o755,
       });
     }
+    let transport: ExecApprovalTransport | undefined;
     const { identity, runtime, tool } = await fixture({
+      alterExecution: (created) => (transport ??= created),
       config: {
         tools: {
           exec: {
@@ -250,10 +252,13 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       data: {
         phase: "review",
         toolCallId: "worker-path",
-        reviewId: "guardian:worker-path",
+        reviewId: expect.any(String),
         reviewTrigger: "allowlist-miss",
         decision: "allow-once",
       },
+    });
+    expect(result.details).toMatchObject({
+      approvalReviews: [{ id: audit.events[0]?.data.reviewId }],
     });
     expect(JSON.stringify(audit.events[0]?.data)).not.toContain("worker-marker");
     expect(result.content).toEqual([
@@ -267,6 +272,11 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     expect(prompt).toContain(JSON.stringify(path.resolve(support.testState.root)));
     expect(spawn).toHaveBeenCalledOnce();
     expect(callGatewayTool).not.toHaveBeenCalled();
+    const repeated = await tool.execute("worker-path", { command: "worker-marker" });
+    expect(repeated.details).toMatchObject({
+      approvalReviews: [{ id: audit.events[1]?.data.reviewId }],
+    });
+    expect(audit.events[1]?.data.reviewId).not.toBe(audit.events[0]?.data.reviewId);
   });
 
   it.each(["response", "execution"] as const)(
