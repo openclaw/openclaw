@@ -14,7 +14,7 @@ struct NativeCodingSettingsScreen: View {
                     Text("GitHub app").font(OpenClawType.body).tag(OpenClawPullRequestOpenTarget.gitHubApp)
                     Text("Browser").font(OpenClawType.body).tag(OpenClawPullRequestOpenTarget.browser)
                 } label: {
-                    Text("Open pull request links in").font(SettingsType.label)
+                    Text("Open pull requests in").font(SettingsType.label)
                 }
                 .settingsMenuPicker()
                 .accessibilityIdentifier("coding-open-pull-requests")

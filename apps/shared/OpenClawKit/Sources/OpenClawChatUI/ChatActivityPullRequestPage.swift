@@ -63,14 +63,15 @@ struct ChatActivityPullRequestPage: View {
                         }
                     }
                 } else if let request {
-                    if entry != nil || reader.failures.contains(request.url)
-                        || !(self.viewModel.transport is any ChatPRReaderTransport)
-                    {
+                    let readable = self.viewModel.transport is any ChatPRReaderTransport
+                    if entry != nil || reader.failures.contains(request.url) || !readable {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Couldn’t load this pull request.")
                                 .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
-                            Button { self.load(request) } label: { Text("Try again") }
-                                .accessibilityIdentifier("chat-activity-try-again")
+                            if readable {
+                                Button { self.load(request) } label: { Text("Try again") }
+                                    .accessibilityIdentifier("chat-activity-try-again")
+                            }
                         }
                     } else {
                         ProgressView()

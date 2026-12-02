@@ -1229,7 +1229,7 @@
     {"path":"apps/macos/Sources/OpenClaw/ControlChannel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.466c09956753c008","source":"OpenClaw can't connect because this app can't read its saved sign-in details. Choose Learn more for steps to reconnect."},
     {"path":"apps/ios/Sources/Settings/NativeCodingSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.2afbc894efc6dd86","source":"Browser"},
     {"path":"apps/ios/Sources/Settings/NativeCodingSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.35627eadce035a1a","source":"GitHub app"},
-    {"path":"apps/ios/Sources/Settings/NativeCodingSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.9a1e6fd64e20b7e0","source":"Open pull request links in"},
+    {"path":"apps/ios/Sources/Settings/NativeCodingSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.438e904ff356bc63","source":"Open pull requests in"},
     {"path":"apps/ios/Sources/Settings/NativeCodingSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.b8fd3263920a001e","source":"OpenClaw"},
     {"path":"apps/ios/Sources/Settings/NativeCodingSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.7b9d1ae7f61fae43","source":"Without the GitHub app, they open in your browser."},
     {"path":"apps/ios/Sources/Settings/NativeCodingSettingsScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.21e2c4f7ede65cf6","source":"Coding"},
