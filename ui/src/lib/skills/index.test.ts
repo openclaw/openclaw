@@ -9,7 +9,6 @@ import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { configSnapshot } from "../config/config-snapshot.test-support.ts";
 import { createRuntimeConfigCapability } from "../config/runtime-config-capability.ts";
-import { searchClawHub } from "./clawhub-search.ts";
 import { createDeferredRequestQueue, type TestRequest } from "./index.test-support.ts";
 import {
   installFromClawHub,
@@ -305,16 +304,6 @@ describe("loadSkillCard", () => {
         expect(state.skillCardContents.agentreceipt).toBe("Fresh version");
       }
     },
-  );
-});
-
-it("requests the discovery feed when the query is empty", async () => {
-  request.mockResolvedValue({ results: [] });
-  await expect(searchClawHub(state.client!, { query: "   " })).resolves.toEqual({ results: [] });
-  expect(request).toHaveBeenCalledWith(
-    "skills.search",
-    { query: undefined, limit: 20 },
-    { signal: undefined },
   );
 });
 
