@@ -232,6 +232,59 @@ describe("Gateway config selection before migration admission", () => {
     });
   }, 75_000);
 
+  it("admits unchanged authored inputs across a plugin repair projection", async () => {
+    const { configPath, env, options } = createFixture("openclaw-wiki-startup-repair-");
+    const original = JSON.stringify({
+      gateway: { mode: "local" },
+      plugins: {
+        allow: ["memory-wiki"],
+        entries: {
+          "memory-wiki": {
+            enabled: true,
+            config: {
+              ingest: { maxConcurrentJobs: 3, allowUrlIngest: true, autoCompile: false },
+              render: { preserveHumanBlocks: true, createBacklinks: false },
+              obsidian: { openAfterWrites: true, enabled: false },
+            },
+          },
+        },
+      },
+    });
+    fs.writeFileSync(configPath, original);
+    const result = await runIsolatedModuleScript(
+      env,
+      `
+      const { selectGatewayRunEnvironment, prepareGatewayRunBootstrap, recheckGatewayRunBootstrap } = await import("./src/cli/gateway-cli/pre-bootstrap.ts");
+      const { readConfigFileSnapshot } = await import("./src/config/config.ts");
+      const { ExitError } = await import("./src/runtime.ts");
+      const runtime = { log() {}, error: console.error, exit(code) { throw new ExitError(code); } };
+      const params = { opts: {}, runtime };
+      if (!await selectGatewayRunEnvironment(params)) throw new Error("selection refused");
+      if (!await prepareGatewayRunBootstrap(params)) throw new Error("preparation refused");
+      const selected = await readConfigFileSnapshot({ pluginValidation: "core-only" });
+      const sourceConfig = structuredClone(selected.sourceConfig);
+      const config = sourceConfig.plugins.entries["memory-wiki"].config;
+      delete config.ingest.maxConcurrentJobs;
+      delete config.ingest.allowUrlIngest;
+      delete config.render.preserveHumanBlocks;
+      delete config.obsidian.openAfterWrites;
+      const projected = { ...selected, sourceConfig };
+      const admitted = await recheckGatewayRunBootstrap({ ...params, snapshot: projected });
+      console.log("__RESULT__" + JSON.stringify({ admitted, config }));
+    `,
+      options,
+    );
+    expect(readResult(result)).toEqual({
+      admitted: true,
+      config: {
+        ingest: { autoCompile: false },
+        render: { createBacklinks: false },
+        obsidian: { enabled: false },
+      },
+    });
+    expect(fs.readFileSync(configPath, "utf8")).toBe(original);
+  }, 75_000);
+
   it("accepts a Doctor-repaired escaped reference and refuses later config drift", async () => {
     const { configPath, env, options } = createFixture("openclaw-startup-reference-repair-");
     const apiKey = "$${STARTUP_MEMORY_KEY}";
