@@ -29,22 +29,10 @@ function subscribe(options: Omit<Subscription, "id" | "handle">) {
   });
   return {
     handle,
-    send: (data: Record<string, unknown>, sessionKey?: string) => {
+    send: (data: Record<string, unknown>, sessionKey?: string, stream = "tool") => {
       const preamble = { retainedText: "original preamble" };
-      const event = {
-        runId: "run-payload",
-        seq: 1,
-        ts: 0,
-        stream: "tool",
-        sessionKey,
-        data,
-        preamble,
-      };
-      dispatchPluginAgentEventSubscriptions({
-        registry,
-        event,
-        isLive: () => true,
-      });
+      const event = { runId: "run-payload", seq: 1, ts: 0, stream, sessionKey, data, preamble };
+      dispatchPluginAgentEventSubscriptions({ registry, event, isLive: () => true });
       return event;
     },
   };
@@ -86,16 +74,28 @@ describe("agent event subscription payloads", () => {
     emitAgentEvent({ runId, stream: "exec_audit", data: { phase: "attempt_completed" } });
     emitAgentEvent({ runId, stream: "tool", data: { phase: "result" } });
 
-    for (const listener of [global, forRun, wildcard, emptyFilter]) {
+    for (const listener of [global, forRun, wildcard, emptyFilter, explicit]) {
+      const stream = listener === explicit ? "exec_audit" : "tool";
       expect(listener.mock.calls.map(([event]) => [event.stream, event.seq])).toEqual([
-        ["tool", 1],
-        ["tool", 2],
+        [stream, 1],
+        [stream, 2],
       ]);
     }
-    expect(explicit.mock.calls.map(([event]) => [event.stream, event.seq])).toEqual([
-      ["exec_audit", 1],
-      ["exec_audit", 2],
-    ]);
+    await setImmediate();
+  });
+
+  it("keeps worker-sized call IDs only on untagged exec audit metadata", async () => {
+    const { handle, send } = subscribe({ streams: ["exec_audit"], payload: "metadata" });
+    const toolCallId = "😀".repeat(256);
+    const tagged = { toolCallId, pluginId: "x".repeat(257) };
+    const accessor = Object.defineProperty({ toolCallId }, "pluginId", {
+      enumerable: true,
+      get: () => expect.fail(),
+    });
+    for (const data of [{ toolCallId }, { toolCallId: "x".repeat(257) }, tagged, accessor]) {
+      send(data, undefined, "exec_audit");
+    }
+    expect(handle.mock.calls.map(([event]) => event.data)).toEqual([{ toolCallId }, {}, {}, {}]);
     await setImmediate();
   });
 
@@ -205,6 +205,7 @@ describe("agent event subscription payloads", () => {
       };
       const full = () => ({
         long: "a".repeat(257),
+        toolCallId: "😀".repeat(129),
         nested: { text: "tool output" },
         array: [1, 2],
         absent: undefined,

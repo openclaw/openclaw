@@ -357,10 +357,11 @@ on failure.
 To receive tool observations, include `exec_audit` in your agent event
 subscription’s `streams`. These events use a separate per-run sequence.
 
-With `payload: "metadata"`, OpenClaw omits individual strings in `data` longer
-than 256 UTF-16 code units. Newly generated attempt and review IDs fit that
-limit. If you need the original `toolCallId` even when it exceeds the limit,
-use `payload: "full"` on this stream. The hook also keeps the original ID.
+With `payload: "metadata"`, `exec_audit` keeps the original `toolCallId` up to
+the worker limit of 256 Unicode code points when the event has no own `data.pluginId`
+field. Longer call IDs are omitted. The hook keeps the original ID. All other
+strings in `data`, including call IDs on plugin-tagged events, keep the general
+limit of 256 UTF-16 code units. Newly generated attempt and review IDs fit that limit.
 
 - `attempt_started` and `attempt_completed` share an `attemptId`. A repeat of the
   same tool call gets a new attempt ID. A veto before tool execution produces

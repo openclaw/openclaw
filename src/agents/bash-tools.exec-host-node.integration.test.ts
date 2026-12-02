@@ -623,7 +623,7 @@ it("collects live conversation context only when the node exec tool reaches revi
     };
   };
 
-  const toolCallId = "x".repeat(256);
+  const toolCallId = "😀".repeat(256);
   const result = await tool.execute(toolCallId, { command: request.command });
 
   expect(reviewTranscript).toHaveBeenCalledTimes(1);

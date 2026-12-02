@@ -294,8 +294,10 @@ strings; registration trims each string. A non-empty phase filter matches only
 events whose `data` is an object with a string `phase` in that list. Events with
 no phase or a non-string phase are excluded.
 Set `payload: "metadata"` to retain only own enumerable top-level `data` fields
-containing strings of at most 256 UTF-16 code units, numbers, booleans, or `null`, without
-reading accessors; omitted `payload` or `"full"` preserves the full cloned payload.
+containing strings of at most 256 UTF-16 code units, numbers, booleans, or `null`,
+without reading accessors. On `exec_audit` events with no own `data.pluginId` field,
+`data.toolCallId` follows the worker limit of 256 Unicode code points. Omitted
+`payload` or `"full"` preserves the full cloned payload.
 
 Subscribe narrowly: event payloads are cloned per matching subscription. The
 host applies stream and phase filters before cloning payloads or allocating
