@@ -451,12 +451,12 @@ function maybeEmitFailureAlert(
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
     // A job with no alert route, owner or alert config still tells its agent session, once per
-    // outage, that it waits for a sign-in: the reach the signed-out-account notice had.
+    // outage, that it waits for a sign-in: the reach the signed-out-account notice had. A
+    // one-shot's final failure is its last chance to say so.
     if (
       params.status === "error" &&
       isSignInFailure(params.errorReason) &&
-      params.consecutiveCount === 1 &&
-      isJobEnabled(params.job) &&
+      (terminal || (params.consecutiveCount === 1 && isJobEnabled(params.job))) &&
       params.job.failureAlert !== false &&
       resolveCronFailureAlertDefaults(
         resolveCronDeliveryDefaultsScope(
@@ -471,7 +471,9 @@ function maybeEmitFailureAlert(
         job: cronNotificationJob(params.job),
         text: [
           `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
-          "It stays scheduled and runs again by itself once an account is signed in.",
+          terminal
+            ? "This one-time run has ended; sign in, then run it again."
+            : "It stays scheduled and runs again by itself once an account is signed in.",
           AUTH_INVALID_TOKEN_USER_TEXT,
         ].join("\n"),
       });

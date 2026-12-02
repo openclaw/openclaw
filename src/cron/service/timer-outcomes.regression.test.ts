@@ -866,3 +866,21 @@ it("tells an unrouted job's agent session once per sign-in outage and keeps it s
   signedOut(240_000);
   expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toHaveLength(2);
 });
+
+it("tells an unrouted one-shot's agent session that its run ended without an account", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    delivery: { mode: "none" },
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+  });
+  apply({
+    status: "error",
+    error: "No account is signed in.",
+    errorClassification: { kind: "reason", reason: "auth" },
+  });
+  expect(job.enabled).toBe(false);
+  const notices = deferredNotifications.filter((notice) => notice.kind === "auto-disabled");
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.kind === "auto-disabled" ? notices[0].text : "").toContain(
+    "This one-time run has ended; sign in, then run it again.",
+  );
+});
