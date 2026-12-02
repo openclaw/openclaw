@@ -184,23 +184,30 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
     }
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-        let target = self.sessionTarget(for: sessionKey)
-        return try await self.connection.chatHistory(
-            sessionKey: target.sessionKey,
-            agentID: target.agentID)
+        try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: [])
     }
 
     func requestHistory(
         sessionKey: String,
         cursor: String) async throws -> OpenClawChatHistoryPayload
     {
-        guard let route = await self.connection.captureRoute() else { throw CancellationError() }
+        try await self.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: [])
+    }
+
+    func requestHistory(
+        sessionKey: String,
+        cursor: String?,
+        inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
+    {
+        let route = cursor == nil ? nil : await self.connection.captureRoute()
+        if cursor != nil, route == nil { throw CancellationError() }
         let target = self.sessionTarget(for: sessionKey)
         return try await self.connection.chatHistory(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
             cursor: cursor,
-            maxBytes: 256 * 1024,
+            maxBytes: cursor == nil ? nil : 256 * 1024,
+            inputRunIDs: inputRunIDs,
             ifCurrentRoute: route)
     }
 
@@ -615,11 +622,12 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                         distinguishPreDispatchRouteChange: true)
                 }
             },
-            requestTargetedHistory: { sessionKey, agentID in
+            requestHistoryWithReceipts: { sessionKey, agentID, runIDs in
                 try await self.requireCurrentOutboxGateway()
                 return try await self.connection.chatHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
+                    inputRunIDs: runIDs,
                     ifCurrentRoute: route)
             },
             sessionRoutingContract: routingContract,

@@ -1042,6 +1042,19 @@ struct OnboardingAISetupTests {
         #expect(failure.copyText == "Codex login expired (request 42)")
     }
 
+    @Test func `manual API key rejection tells the user to check the key`() {
+        let failure = OnboardingAISetupModel.failure(
+            label: "Anthropic API key",
+            status: "auth",
+            error: "Invalid API key",
+            kind: "api-key"
+        )
+
+        #expect(failure.summary ==
+            "The provider rejected this API key. Check that you pasted the full key, then try again.")
+        #expect(failure.detail == "Invalid API key")
+    }
+
     @Test func `claude code sign-in failure shows the gateway's next step`() {
         let notSignedIn = "Claude Code isn’t signed in. Run claude auth login, then try again."
         let rejected = OnboardingAISetupError.activationRejected(
@@ -1508,6 +1521,8 @@ struct OnboardingAISetupTests {
             } else if let rejectionStatus {
                 let label = manual ? "OpenAI API key" : "Codex CLI"
                 let summary = switch rejectionStatus {
+                case "auth" where manual:
+                    "The provider rejected this API key. Check that you pasted the full key, then try again."
                 case "auth": "\(label) is installed, but the login didn’t work. Sign in again, then retry."
                 case "billing": "\(label) responded, but the account has a billing problem."
                 case "rate_limit": "\(label) is temporarily rate-limited. Try again in a moment."

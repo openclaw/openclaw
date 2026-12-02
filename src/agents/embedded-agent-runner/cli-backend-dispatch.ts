@@ -159,14 +159,16 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       return;
     }
     const isError = evt.data.isError === true || isToolResultError(evt.data.result);
-    const resultContentSource = evt.data.resultContentSource === "network" ? "network" : undefined;
+    const { resultContentSource } = evt.data;
     transcript?.noteToolEvent({
       phase,
       toolName,
       toolCallId,
       result: evt.data.result,
       isError,
-      ...(resultContentSource ? { resultContentSource } : {}),
+      ...(resultContentSource === "network" || resultContentSource === "untrusted-memory"
+        ? { resultContentSource }
+        : {}),
     });
     onAgentToolResult?.({
       toolName,
@@ -250,6 +252,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       onBlockReply: params.onBlockReply,
       onPartialReply: params.onPartialReply,
       onExecutionPhase: params.onExecutionPhase,
+      onToolResultTaint: transcript?.noteToolResultTaint,
       cliToolAvailability,
       // One-shot helper run: fresh CLI process, no warm live session left
       // behind, and no implicit message sends without an explicit target.

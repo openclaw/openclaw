@@ -503,6 +503,22 @@ describe("package release conversion", () => {
           .filter((field) => field.startsWith("worktree "))
           .map((field) => path.resolve(field.slice("worktree ".length)));
         expect(worktrees).toContain(await fs.realpath(outcome.releaseRoot));
+        // Like --no-restart, preparation leaves activation to a later Gateway start.
+        const retry = await createUpdateRunAsync({ trigger: "cli" });
+        expect(
+          await prepareUpdate({
+            runId: retry.runId,
+            runningRoot: target.checkout,
+            runningVersion: "2026.11.6",
+            channel: "dev",
+            node,
+          }),
+        ).toMatchObject({
+          status: "failed",
+          reason: "update-running",
+          message:
+            "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
+        });
       } else {
         expect(outcome).toMatchObject({
           reason: "release-updates-unsupported",

@@ -179,18 +179,14 @@ export function readShellView(host: ShellViewHost) {
   const nativeWebChrome = isNativeWebChromeHost() && !nativeEmbed;
   const mergedChatChrome =
     !initialGatewayConnection &&
+    !host.routeState.routeFailed &&
     shouldMergeChatChrome({
       mobileNavLayout,
       routeId: activeRoute,
       onboarding,
     });
   const floatingHeader =
-    !nativeEmbed &&
-    shouldFloatShellHeader({
-      mobileNavLayout,
-      routeId: initialGatewayConnection ? "connection" : activeRoute,
-      onboarding,
-    });
+    !nativeEmbed && !mergedChatChrome && shouldFloatShellHeader({ mobileNavLayout, onboarding });
   const backTarget =
     floatingHeader && settingsTakeover
       ? settingsParentTarget(activeRoute, host.routeState.location, context.basePath)
@@ -436,6 +432,9 @@ export function readShellView(host: ShellViewHost) {
     get pageTitle() {
       if (initialGatewayConnection) {
         return t("connection.workspace.header");
+      }
+      if (host.routeState.routeFailed && !host.routeState.routeId) {
+        return "";
       }
       // The brand alone: "Ask OpenClaw" has no centered room beside History's three-button pill.
       return activeRoute === "custodian"
