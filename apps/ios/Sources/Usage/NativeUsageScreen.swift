@@ -105,11 +105,7 @@ struct NativeUsageScreen: View {
             } else {
                 GatewayUnavailableView(
                     systemImage: "gauge.with.dots.needle.33percent",
-                    firstSetupMessage: String(
-                        localized: "Usage shows tokens and cost for each model. Connect your Gateway to see it."),
-                    offlineMessage: {
-                        String(format: String(localized: "Usage is available when %@ is back online."), $0)
-                    },
+                    purpose: String(localized: "Usage shows tokens and cost for each model."),
                     reload: { self.refresh += 1 })
                     .listRowBackground(Color.clear)
             }

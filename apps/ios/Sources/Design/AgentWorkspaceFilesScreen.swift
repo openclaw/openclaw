@@ -142,10 +142,7 @@ struct AgentWorkspaceDirectoryList: View {
         } else {
             GatewayUnavailableView(
                 systemImage: "folder",
-                firstSetupMessage: String(
-                    localized: "Files shows your agent’s workspace. Connect your Gateway to browse it."),
-                offlineMessage: { String(format: String(localized: "Files are available when %@ is back online."), $0)
-                },
+                purpose: String(localized: "Files shows your agent’s workspace."),
                 reload: { Task { await self.reload() } })
         }
     }

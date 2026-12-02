@@ -727,9 +727,7 @@ struct CommandSessionsScreen: View {
             } else {
                 GatewayUnavailableView(
                     systemImage: "bubble.left.and.bubble.right",
-                    firstSetupMessage: String(
-                        localized: "Sessions lists all chats with your agent. Connect your Gateway to see them."),
-                    offlineMessage: { _ in String(localized: "Reconnect to see your sessions.") },
+                    purpose: String(localized: "Sessions lists all chats with your agent."),
                     reload: self.retry)
             }
         }

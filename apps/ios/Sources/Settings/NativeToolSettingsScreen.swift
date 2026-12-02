@@ -67,14 +67,6 @@ struct NativeToolSettingsScreen: View {
             if self.inventory.isOffline {
                 GatewayUnavailableView(
                     systemImage: self.kind == .skills ? "book" : "shippingbox",
-                    firstSetupMessage: self.kind == .skills
-                        ? String(localized: "Your skills are on your Gateway. Connect to see them.")
-                        : String(localized: "Your plugins are on your Gateway. Connect to see them."),
-                    offlineMessage: { host in
-                        self.kind == .skills
-                            ? String(format: String(localized: "Your skills are on %@. Reconnect to see them."), host)
-                            : String(format: String(localized: "Your plugins are on %@. Reconnect to see them."), host)
-                    },
                     reload: { Task { await self.load() } })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     // Keeps the Settings page background the list would draw.

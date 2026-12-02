@@ -90,19 +90,20 @@ struct OpenClawUnavailableView: View {
     }
 }
 
-/// A page whose content lives on the Gateway, shown while the Gateway isn't connected. It follows the
-/// same connection states as the chat's strip: no Gateway yet, connecting, a rejected connection, or
-/// offline with Try Again and Connection Settings.
+/// A page whose content comes from OpenClaw on the user's computer, shown while this iPhone isn't
+/// connected. It says what the connection is doing, never that OpenClaw is down, and uses the chat's
+/// words for the same states: not set up yet, connecting, a rejected connection, or not connected with
+/// Try Again and Connection Settings.
 struct GatewayUnavailableView: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(GatewayConnectionController.self) private var gatewayController
     @Environment(\.gatewayPageRecovery) private var recovery
     @State private var isRetrying = false
     let systemImage: String
-    /// What the page is for, said when no Gateway was ever added.
-    let firstSetupMessage: String
-    /// What happens when the Gateway is back, given its name.
-    let offlineMessage: (String) -> String
+    /// What the page is for, said before the first connection.
+    var purpose: String?
+    /// What still holds while disconnected, said before what to check.
+    var offlineNote: String?
     /// Reloads the page once the connection is retried.
     var reload: (@MainActor () -> Void)?
 
@@ -118,10 +119,12 @@ struct GatewayUnavailableView: View {
         if let start = self.recovery.startFirstGatewaySetup {
             OpenClawUnavailableView(
                 systemImage: self.systemImage,
-                title: String(localized: "No Gateway connected"),
-                message: self.firstSetupMessage,
+                title: String(localized: "Not connected yet"),
+                message: Self.sentences(
+                    self.purpose,
+                    String(localized: "Connect this iPhone to OpenClaw on your computer.")),
                 primary: .init(
-                    title: String(localized: "Connect Gateway"),
+                    title: String(localized: "Connect"),
                     accessibilityIdentifier: "GatewayUnavailable.Connect",
                     perform: start))
         } else {
@@ -132,19 +135,21 @@ struct GatewayUnavailableView: View {
                     title: String(format: String(localized: "Connecting to %@…"), host),
                     secondary: settings,
                     isWorking: true)
-            } else if let status, status != .notConnected {
+            } else if let status, status != .notConnected, status != .unreachable {
                 // A rejected connection (sign in, approve this iPhone, verify the certificate) says what the
                 // chat's strip says; Connection Settings is where each of those is fixed.
                 OpenClawUnavailableView(
                     systemImage: self.systemImage,
                     title: status.strip(host: host, waitBeforeShowing: .zero, recovery: nil, retry: {}).text,
-                    message: self.offlineMessage(host),
                     primary: settings)
             } else {
+                // The chat's own words for a connection that stopped: the link is down, not OpenClaw.
                 OpenClawUnavailableView(
                     systemImage: self.systemImage,
-                    title: String(format: String(localized: "%@ is offline"), host),
-                    message: self.offlineMessage(host),
+                    title: String(format: String(localized: "Not connected to %@"), host),
+                    message: Self.sentences(
+                        self.offlineNote,
+                        String(localized: "Check that this iPhone can reach your computer over the network or VPN.")),
                     primary: .init(
                         title: String(localized: "Try Again"),
                         accessibilityIdentifier: "GatewayUnavailable.TryAgain",
@@ -153,6 +158,10 @@ struct GatewayUnavailableView: View {
                     secondary: settings)
             }
         }
+    }
+
+    private static func sentences(_ parts: String?...) -> String {
+        parts.compactMap(\.self).joined(separator: " ")
     }
 
     private func status(_ state: GatewayDisplayState) -> ChatConnectionStatus? {

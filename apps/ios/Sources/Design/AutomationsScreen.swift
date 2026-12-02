@@ -11,10 +11,6 @@ struct AutomationsScreen: View {
     @State private var resolved = false
     @State private var retry = 0
 
-    static var firstSetupMessage: String {
-        String(localized: "Automations run tasks for your agent on a schedule. Connect your Gateway to set them up.")
-    }
-
     var body: some View {
         Group {
             if let client {
@@ -35,13 +31,8 @@ struct AutomationsScreen: View {
                 } else {
                     GatewayUnavailableView(
                         systemImage: RootTabs.SidebarDestination.cron.systemImage,
-                        firstSetupMessage: AutomationsScreen.firstSetupMessage,
-                        offlineMessage: {
-                            String(
-                                format: String(
-                                    localized: "Your automations keep running on %@. Reconnect to see and edit them."),
-                                $0)
-                        },
+                        purpose: String(localized: "Automations run your agent’s tasks on a schedule."),
+                        offlineNote: String(localized: "Automations run on your computer, not this iPhone."),
                         reload: { self.retry += 1 })
                 }
             } else {

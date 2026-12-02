@@ -105,16 +105,12 @@ struct SessionDashboardScreen: View {
         }
     }
 
-    private static var firstSetupMessage: String {
-        String(localized: "A session dashboard shows what your agent is working on. Connect your Gateway to view it.")
-    }
-
     @ViewBuilder private var unavailableCard: some View {
         if GatewayStatusBuilder.buildChat(appModel: self.appModel) == .connected {
             OpenClawUnavailableView(
                 systemImage: "rectangle.grid.2x2",
                 title: String(localized: "Couldn’t open this dashboard"),
-                message: String(localized: "Your Gateway didn’t allow it to open."),
+                message: String(localized: "OpenClaw on your computer didn’t allow this."),
                 primary: .init(
                     title: String(localized: "Try Again"),
                     accessibilityIdentifier: "SessionDashboard.TryAgain",
@@ -122,10 +118,7 @@ struct SessionDashboardScreen: View {
         } else {
             GatewayUnavailableView(
                 systemImage: "rectangle.grid.2x2",
-                firstSetupMessage: Self.firstSetupMessage,
-                offlineMessage: {
-                    String(format: String(localized: "This dashboard is available when %@ is back online."), $0)
-                },
+                purpose: String(localized: "Session dashboards show what your agent is working on."),
                 reload: { self.failedAccessBoundaryIdentity = nil })
         }
     }

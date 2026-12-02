@@ -19,20 +19,11 @@ enum ControlUIHubPage {
         }
     }
 
-    /// What the page is for, said when no Gateway was ever added.
-    var firstSetupMessage: String {
+    /// What the page is for, said before the first connection.
+    var purpose: String {
         switch self {
-        case .desktop: String(
-                localized: "Desktop shows the computer screen your agent is using. Connect your Gateway to view it.")
-        case .terminal: String(
-                localized: "Terminal opens a shell in your agent’s workspace. Connect your Gateway to use it.")
-        }
-    }
-
-    func offlineMessage(host: String) -> String {
-        switch self {
-        case .desktop: String(format: String(localized: "Desktop is available when %@ is back online."), host)
-        case .terminal: String(format: String(localized: "Terminal is available when %@ is back online."), host)
+        case .desktop: String(localized: "Desktop shows the computer screen your agent is using.")
+        case .terminal: String(localized: "Terminal opens a shell in your agent’s workspace.")
         }
     }
 
@@ -170,7 +161,7 @@ struct ControlUIHubScreen: View {
             OpenClawUnavailableView(
                 systemImage: self.page.symbol,
                 title: self.page.failedTitle,
-                message: String(localized: "Your Gateway didn’t allow it to open."),
+                message: String(localized: "OpenClaw on your computer didn’t allow this."),
                 primary: .init(
                     title: String(localized: "Try Again"),
                     accessibilityIdentifier: "ControlUIHub.TryAgain",
@@ -181,8 +172,7 @@ struct ControlUIHubScreen: View {
         } else {
             GatewayUnavailableView(
                 systemImage: self.page.symbol,
-                firstSetupMessage: self.page.firstSetupMessage,
-                offlineMessage: { self.page.offlineMessage(host: $0) },
+                purpose: self.page.purpose,
                 reload: { self.failedAccessBoundaryIdentity = nil })
         }
     }
