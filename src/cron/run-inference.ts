@@ -17,17 +17,20 @@ type CronPinnedRunParams = Pick<
   | "authProfileIdSource"
 >;
 
-/** Another provider selects live: the job's selected profile names the recorded account only. */
+/**
+ * Selected live, the way an interactive run does. On the job's own provider, the recorded
+ * account is the preferred account while it is usable, also after it was signed in again.
+ */
 type CronLiveRunParams = Pick<RunEmbeddedAgentInternalParams, "scheduledLiveProviderAuth"> & {
-  authProfileId: undefined;
-  authProfileIdSource: undefined;
+  authProfileId: string | undefined;
+  authProfileIdSource: "auto" | undefined;
 };
 
 /**
  * A job records the account for its own provider only. Candidates on that provider run on
- * exactly that account while it is current; once it was removed, signed out or signed in
- * again, they select live like candidates on any other provider (configured fallbacks), the
- * way an interactive run does.
+ * exactly that account while its authorization is current. Once it was removed, signed out or
+ * signed in again, they select live, preferring the recorded account while it is usable;
+ * candidates on any other provider (configured fallbacks) always select live.
  */
 export type CronRunInference = {
   runParams: (provider: string) => CronPinnedRunParams | CronLiveRunParams;
@@ -49,7 +52,7 @@ export type CronRunInference = {
     provider: string,
     resolve: (selected: {
       authProfileId: string;
-      authProfileIdSource: "user";
+      authProfileIdSource: "auto" | "user";
     }) => Promise<string | undefined>,
     live: () => Promise<string | undefined>,
   ) => Promise<string | undefined>;
@@ -139,10 +142,16 @@ export async function prepareCronRunInference(params: {
     authProfileId: undefined,
     authProfileIdSource: undefined,
   };
+  const preferred: CronLiveRunParams = {
+    scheduledLiveProviderAuth: true,
+    authProfileId: binding.profileId,
+    authProfileIdSource: "auto",
+  };
   // The last admitted candidate's runtime, named when its CLI backend refuses the account.
   let candidateRuntime: string | undefined;
   return {
-    runParams: (provider) => (provider === pinnedProvider ? pinned : live),
+    runParams: (provider) =>
+      provider === pinnedProvider ? pinned : provider === binding.provider ? preferred : live,
     // The captured runtime stays the job's runtime even when its account is selected live.
     runtimeSessionEntry: (entry, provider) =>
       resolveCronRuntimeSessionEntry(binding, entry, provider),
@@ -164,6 +173,9 @@ export async function prepareCronRunInference(params: {
       }
     },
     async resolveCliAuthProfile(provider, resolve, liveSelection) {
+      if (provider === binding.provider && provider !== pinnedProvider) {
+        return await resolve({ authProfileId: binding.profileId, authProfileIdSource: "auto" });
+      }
       if (provider !== pinnedProvider) {
         return await liveSelection();
       }

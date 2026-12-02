@@ -1088,7 +1088,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
 
       expect(result.status, result.error).toBe("ok");
       const run = route === "cli" ? h.runCliAgentMock : h.runEmbeddedAgentMock;
-      expect(run.mock.calls[0]?.[0]).toMatchObject({ authProfileId: undefined });
+      expect(run.mock.calls[0]?.[0]).not.toHaveProperty("authProfileBinding");
     },
   );
 });

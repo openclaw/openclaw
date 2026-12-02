@@ -63,11 +63,16 @@ type FallbackRun = {
   hits: { primary: string[]; backup: string[] };
   job: CronStoredJob;
   result: Awaited<ReturnType<typeof runCronSessionTurn>>;
+  /** Signs in to a second account on the job's provider, then runs the next occurrence. */
+  signInOtherAndRun: () => ReturnType<typeof runCronSessionTurn>;
 };
+
+// Account B on the recorded provider; the chat order prefers it over the recorded account A.
+const otherAccount = apiKeyProfile("openai:other", "key-other");
 
 async function runSessionFallback(
   params: {
-    primary: "live" | "removed" | "replaced" | "other-account";
+    primary: "live" | "removed" | "replaced" | "removed, other present" | "other signed in after";
     backup?: "answers" | "fails" | "none";
   },
   check: (run: FallbackRun) => void | Promise<void>,
@@ -148,13 +153,23 @@ async function runSessionFallback(
             },
           },
         };
+        const otherFromStart =
+          params.primary === "replaced" || params.primary === "removed, other present";
         await persistAuthProfileBatch({
           profiles: [
             apiKeyProfile("openai:primary", "key-primary"),
+            ...(otherFromStart ? [otherAccount] : []),
             apiKeyProfile("backup:main", "key-backup"),
             apiKeyProfile("backup:other", "key-backup-other"),
           ],
         });
+        if (otherFromStart || params.primary === "other signed in after") {
+          await setAuthProfileOrder({
+            agentDir: state.agentDir(),
+            provider: "openai",
+            order: ["openai:other", "openai:primary"],
+          });
+        }
         await state.writeConfig(cfg);
         setRuntimeConfigSnapshot(cfg);
         await replaceSessionEntry(
@@ -181,10 +196,8 @@ async function runSessionFallback(
             profiles: [apiKeyProfile("openai:primary", "key-primary-again")],
           });
         }
-        if (params.primary === "other-account") {
-          await persistAuthProfileBatch({
-            profiles: [apiKeyProfile("openai:other", "key-other")],
-          });
+        if (params.primary === "other signed in after") {
+          await persistAuthProfileBatch({ profiles: [otherAccount] });
         }
         // The fallback provider records no account, so it follows its live order.
         await setAuthProfileOrder({
@@ -207,19 +220,30 @@ async function runSessionFallback(
           }),
           inferenceBinding: binding,
         };
-        const result = await runCronSessionTurn({
-          occurrence: TEST_SCHEDULED_OCCURRENCE,
-          cfg,
-          agentId: "main",
-          sessionKey,
+        const runTurn = () =>
+          runCronSessionTurn({
+            occurrence: TEST_SCHEDULED_OCCURRENCE,
+            cfg,
+            agentId: "main",
+            sessionKey,
+            job,
+            text: "Reply.",
+            admissionSource: "operator-schedule",
+            deliveryAttemptFence: null,
+            abortSignal: new AbortController().signal,
+            assertCurrent() {},
+          });
+        const result = await runTurn();
+        await check({
+          hits,
           job,
-          text: "Reply.",
-          admissionSource: "operator-schedule",
-          deliveryAttemptFence: null,
-          abortSignal: new AbortController().signal,
-          assertCurrent() {},
+          result,
+          async signInOtherAndRun() {
+            await persistAuthProfileBatch({ profiles: [otherAccount] });
+            clearRuntimeAuthProfileStoreSnapshots();
+            return await runTurn();
+          },
         });
-        await check({ hits, job, result });
       } finally {
         await resetPreparedModelRuntimeSnapshotsForTest();
         await primary.close();
@@ -271,23 +295,22 @@ function applyRun({ job, result }: FallbackRun) {
 }
 
 it.each([
+  // The recorded account exists again, so it outranks the chat order's first account.
   ["replaced", "Bearer key-primary-again"],
-  ["other-account", "Bearer key-other"],
-] as const)(
-  "runs a job whose recorded account was %s on the account a chat turn selects",
-  async (primary, authorization) => {
-    await runSessionFallback({ primary, backup: "none" }, (run) => {
-      expect(run.result.status, run.result.error).toBe("ok");
-      expect(run.hits.primary).toEqual([authorization]);
-      const { deferredNotifications } = applyRun(run);
-      expect(run.job.enabled).toBe(true);
-      expect(deferredNotifications).toEqual([]);
-    });
-  },
-);
+  ["removed, other present", "Bearer key-other"],
+  ["other signed in after", "Bearer key-other"],
+] as const)("runs a job whose recorded account was %s with %s", async (primary, authorization) => {
+  await runSessionFallback({ primary, backup: "none" }, (run) => {
+    expect(run.result.status, run.result.error).toBe("ok");
+    expect(run.hits.primary).toEqual([authorization]);
+    const { deferredNotifications } = applyRun(run);
+    expect(run.job.enabled).toBe(true);
+    expect(deferredNotifications).toEqual([]);
+  });
+});
 
 it("keeps a job with no usable account on its schedule and alerts once without a model turn", async () => {
-  await runSessionFallback({ primary: "removed", backup: "none" }, (run) => {
+  await runSessionFallback({ primary: "removed", backup: "none" }, async (run) => {
     expect(run.hits.primary).toEqual([]);
     expect(run.result.status).toBe("error");
     const { apply, deferredNotifications, startedAt } = applyRun(run);
@@ -309,6 +332,10 @@ it("keeps a job with no usable account on its schedule and alerts once without a
     apply();
     expect(deferredNotifications).toHaveLength(1);
     expect(run.job.enabled).toBe(true);
+    // The next occurrence after a sign-in runs with no other command.
+    const next = await run.signInOtherAndRun();
+    expect(next.status, next.error).toBe("ok");
+    expect(run.hits.primary).toEqual(["Bearer key-other"]);
   });
 });
 
