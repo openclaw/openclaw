@@ -3,10 +3,11 @@ import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coerc
 import { createMemo, Errored, Loading } from "solid-js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { RetryAction } from "../../components/solid/settings-ui.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import { createSettingsStatus } from "./settings-status.ts";
-import { ConfigReadError } from "./view-readiness.tsx";
 
 export function createMcpSettingsAuth(context: ApplicationContext) {
   const expiry = createTimeout(() => auth.refresh());
@@ -39,13 +40,20 @@ export function createMcpSettingsAuth(context: ApplicationContext) {
     return (
       <Errored
         fallback={(error, reset) => (
-          <ConfigReadError
-            message={formatUiError(error())}
-            onRetry={() => {
-              auth.refresh();
-              reset();
-            }}
-          />
+          <InlineAlert
+            tone="danger"
+            action={
+              <RetryAction
+                type="button"
+                onRetry={() => {
+                  auth.refresh();
+                  reset();
+                }}
+              />
+            }
+          >
+            {formatUiError(error())}
+          </InlineAlert>
         )}
       >
         <Loading on={auth.requestKey()}>{auth.read() && undefined}</Loading>

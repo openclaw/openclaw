@@ -301,13 +301,11 @@ function McpServerRow(props: {
           <span class="mcp-server-row__status">
             <RowStatus server={props.server} runtime={props.runtime} />
           </span>
-          <span class="mcp-server-row__connection">
-            <span class="mcp-server-row__target" title={props.server.target}>
-              {props.server.target || t("mcpServers.missingTransport")}
-            </span>
+          <span class="mcp-server-row__target" title={props.server.target}>
             <Show when={props.signedIn}>
-              <SettingsStatus kind="ok" label={t("mcpServers.authenticationSaved")} />
+              <SettingsStatus kind="ok" label={t("mcpServers.authenticationSaved")} />{" "}
             </Show>
+            {props.server.target || t("mcpServers.missingTransport")}
           </span>
           <Icon name="chevronDown" class="mcp-server-row__chevron" />
         </button>

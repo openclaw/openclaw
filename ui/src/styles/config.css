@@ -874,16 +874,8 @@
   white-space: nowrap;
 }
 
-.mcp-server-row__connection {
-  display: flex;
-  grid-area: target;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
 .mcp-server-row__target {
+  grid-area: target;
   min-width: 0;
   overflow: hidden;
   color: var(--muted);
