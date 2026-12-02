@@ -149,7 +149,7 @@ export function projectChatTranscript(
     replyPeople,
     replyLocalPerson: localParticipantIdentityKey(props.userId),
     searchOpen: search.open,
-    searchQuery: search.query,
+    searchQuery: search,
     skillCommands: searchFiltering ? props.skillCommands : undefined,
     messageRecovery: searchFiltering
       ? {
@@ -161,7 +161,7 @@ export function projectChatTranscript(
         }
       : undefined,
   } satisfies Parameters<typeof buildCachedChatItems>[0];
-  const { snapshot, live, resolveLiveStream } = createTranscriptStreamSource(
+  const { snapshot, live, resolveLiveStream, liveReplyMissesSearch } = createTranscriptStreamSource(
     chatItemsInput,
     searchFiltering,
   );
@@ -655,7 +655,7 @@ export function projectChatTranscript(
       ? projectTranscriptChain(
           // Navigation expands the stabilized row keys of the visible cache;
           // the gallery cache owns membership, not mounted disclosure identity.
-          buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: "" }),
+          buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: undefined }),
           {
             ...transcriptChainOptions,
             searchActive: false,
@@ -705,7 +705,8 @@ export function projectChatTranscript(
               : message,
         },
     isEmpty,
-    noSearchMatches: showingSearchResults && transcriptItems.length === 0,
+    noSearchMatches: () =>
+      noSearchHistoryRows && (transcriptItems.length === 0 || liveReplyMissesSearch()),
     isLoading,
     showLoadingSkeleton,
     searchOpen: search.open,
