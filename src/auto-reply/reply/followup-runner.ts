@@ -50,7 +50,11 @@ import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
 import { enqueueTurnSuccessor, createGoalContinuationReturn } from "./goal-continuation.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
-import { isFollowupRunAborted, type QueuedFollowupReplyBatch } from "./queue/types.js";
+import {
+  isFollowupRunAborted,
+  type InternalFollowupRun,
+  type QueuedFollowupReplyBatch,
+} from "./queue/types.js";
 import {
   prepareReplyAgentTurn,
   type AdmittedFollowupTurn,
@@ -153,7 +157,7 @@ export function createFollowupRunner(
       ),
     );
   const executeFollowup = async (
-    queued: FollowupRun,
+    queued: InternalFollowupRun,
     defaults: FollowupRunnerParams,
   ): Promise<void> => {
     let disposition: FollowupDrainDisposition = { kind: "retry", error: undefined };
@@ -623,7 +627,7 @@ export function createFollowupRunner(
                 ? await routeReply({
                     payload: { text: refusal.message, isError: true },
                     channel: origin,
-                    to: queued.originatingTo,
+                    to: queued.originatingDeliveryTo ?? queued.originatingTo,
                     agentId: queued.run.agentId,
                     sessionKey,
                     accountId: queued.originatingAccountId,

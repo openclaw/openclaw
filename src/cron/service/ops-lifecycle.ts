@@ -11,9 +11,9 @@ import { ensureLoaded } from "./store.js";
 const mutationSubscriptions = new WeakMap<CronServiceState, () => void>();
 
 /** Adopt published rows; the worker alone recomputes schedules after this lock releases. */
-export async function reloadProvisionedCronJobs(
+async function reloadProvisionedCronJobs(
   state: CronServiceState,
-  generation = state.lifecycleGeneration,
+  generation: number,
   previousIds = new Set(state.store?.jobs.map((job) => job.id)),
 ): Promise<void> {
   if (state.stopped || state.lifecycleGeneration !== generation || !state.schedulerStarted) {

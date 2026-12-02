@@ -610,10 +610,21 @@ cleared.
 keeping each bounded batch in its own transaction. Human and JSON output report
 per-batch progress plus total batches, candidates, and staged entries. A
 successful apply followed immediately by preview therefore reports zero new
-candidates. It writes only the session corpus under `memory/.dreams/`, short-term
+candidates. A retry reuses corpus lines that were written before an interruption
+and finishes importing the remaining messages. It writes only the session corpus under `memory/.dreams/`, short-term
 staging state, and reversible diary entries in `DREAMS.md`. It never writes
 `MEMORY.md` or `USER.md`; durable promotion remains a separate `memory promote`
 or dreaming decision. `--rem` and `--apply` are mutually exclusive.
+
+Backfill groups eligible lines from a SQLite session and its retained archives
+by session, entry ID, and rendered content. Distinct turns can have the same
+text and timestamp. An edit to a staged turn can contribute its corrected text.
+
+Imports from 2026.11.12 recorded transcript positions and text hashes without
+entry IDs. If a turn matches an older import and its identity is uncertain,
+backfill leaves it in the transcript and reports that it was left out. New
+messages can still be imported. Use `--json` to see the source and first
+matching line.
 
 Both writing modes record diary origins before publishing text, so a later
 apply failure does not leave untraceable diary quotations. REM keeps only the

@@ -203,6 +203,11 @@ export async function assertValidCronUpdatePatch(params: {
     await assertValidCronFailureAlert({
       cfg: params.cfg,
       failureAlert: nextJob.failureAlert,
+      // Editors may resend an existing custom destination with an unrelated change.
+      previousWebhookTo:
+        currentAlert?.mode === "webhook" && params.currentJob.failureAlert
+          ? params.currentJob.failureAlert.to
+          : undefined,
       delivery: effectiveDelivery,
       owner: nextJob,
       defaultAgentId: params.defaultAgentId,

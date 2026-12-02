@@ -65,6 +65,10 @@ choose an agent from its menu first. Command-palette search sits below the three
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
 Choose a message excerpt in **Search chats** or the command palette to open its original message, even outside the current chat window. If the match is in a hidden progress update, chat temporarily shows that update without changing **Keep commentary**. A match that spans two updates can reveal both. If search can identify only the message, chat shows the whole entry instead of guessing which update matched. Choosing a chat by title still opens its preferred view.
 If message search is unavailable, the palette still shows matching session titles and details.
+Message matches in the command palette and in **Sessions** show the chat's name
+when available. Without a name, the command palette uses its usual chat label.
+**Sessions** shows the session key when no name is available or when more than
+one matching chat has the same name.
 Middle-click a search result, or use Cmd+click on Mac or Ctrl+click on Windows and Linux, to open its destination in a new browser tab without closing the palette.
 Use the list's collapse button to hide it, or press ⌘B on
 Mac or Ctrl+B on Windows/Linux. Clicks use the normal sidebar animation; the
@@ -442,6 +446,10 @@ keeping the device list and healthy readings available.
 
 System details use reported facts. A connected device is not necessarily the
 device running a session, and unavailable measurements are not shown as zero.
+**Related sessions** links use the same names as the session list. **Attached
+sessions** shows a name when exactly one current session in the loaded list
+matches the attachment on that worker. Otherwise, it shows the recorded
+session ID.
 The telemetry and backup overview reserves its space while those readings load,
 so the desktop and Backups stay in place. It summarizes the three volumes with
 the highest used percentage and reserves unused rows for devices with fewer

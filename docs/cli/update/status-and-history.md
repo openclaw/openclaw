@@ -252,8 +252,9 @@ and the bounded run report show the cause after the campaign clears. This requir
 the updated Gateway; older runs cannot recover a cause that was never recorded.
 
 For release updates, `openclaw update --json` returns the observed run record
-directly. If no status was observed after Gateway
-acknowledgement, they return `{ "status": "unknown", "runId": "..." }`. A status
+directly. If local preparation refuses an explicit `--tag`, the command reports the recorded
+failure, including its `runId` and `reason`. If no status was observed after Gateway
+acknowledgement, the command returns `{ "status": "unknown", "runId": "..." }`. A status
 lookup error retains the ID in the CLI error response. A capability-consent retry
 reports its own acknowledged ID. An ID alone does not confirm completion.
 The in-place updater reports `runId` and adds the record under `run` when history

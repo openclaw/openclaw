@@ -77,7 +77,7 @@ import {
   rebaseExecApprovalContinuationPromptRange,
 } from "./attempt-execution.helpers.js";
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
-import { buildCommonCommandRunParams } from "./attempt-run-params.js";
+import { buildCommonCommandRunParams, publishCliStartOnExecution } from "./attempt-run-params.js";
 import { assertSandboxedDelegatedChildNotCli } from "./attempt-sandbox-cli-admission.js";
 import { buildCommandAttemptToolContext } from "./attempt-tool-context.js";
 
@@ -240,7 +240,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
         ? ["structured_output"]
         : undefined,
   });
-  const toolContext = buildCommandAttemptToolContext(params);
   if (params.fallbackRuntimeState && params.fallbackRuntimeState.originRuntime === undefined) {
     params.fallbackRuntimeState.originRuntime =
       !isRawModelRun && isCliExecutionProvider ? "cli" : "embedded";
@@ -501,7 +500,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
               ? params.opts.trustedInternalHandoff
               : undefined,
             abortSignal: params.deferredLifecycle?.signal ?? params.opts.abortSignal,
-            onExecutionStarted: params.opts.onExecutionStarted,
+            onExecutionStarted: publishCliStartOnExecution(params, assertSettlementCurrent),
             cronCreatorCallerOrigin: params.opts.cronCreatorAuthorityCapability?.callerOrigin,
             requireExplicitMessageTarget:
               params.opts.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
@@ -535,7 +534,8 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             // accompany every CLI process. Native dedupe requires a runtime receipt.
             images: params.opts.images,
             imageOrder: params.opts.imageOrder,
-            ...toolContext,
+            // Read after admission, so owners follow the reloaded session row.
+            ...buildCommandAttemptToolContext(params),
             // Host-bound tool scopes reach the loopback grant, as they reach embedded tools.
             toolBindings: params.opts.toolBindings,
             // Completion relays can carry the trusted source only in their
@@ -644,7 +644,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
   const embeddedRunParams: RunEmbeddedAgentInternalParams = {
     ...buildCommonCommandRunParams(params, { disableTools, bootstrapPromptWarningSignaturesSeen }),
     sandboxSessionKey: params.sessionKey,
-    ...toolContext,
+    ...buildCommandAttemptToolContext(params),
     messageTo: params.opts.replyTo ?? params.opts.to,
     messageThreadId: params.opts.threadId,
     hasRepliedRef: params.runContext.hasRepliedRef,

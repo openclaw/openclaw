@@ -38,6 +38,12 @@ schema steps in place, then confirms readiness. It does not migrate a private
 state tree, run a Doctor chain, rebuild databases generically, or swap database
 files to publish the upgrade.
 
+On Linux, if the loaded Gateway unit’s `ExecStart` points directly to an installed
+release instead of the resident launcher, the update refuses before it builds or
+stages anything. Restore the launcher path shown in the error in the unit or its
+`ExecStart` drop-in, reload the same systemd manager, then retry. OpenClaw leaves
+your unit and drop-ins unchanged.
+
 Outside an update trial, startup's ACP metadata scan skips agents whose stores
 are already refused. The affected agent remains unavailable, with its name and
 repair command in the agent list and `openclaw status --all`; healthy agents
@@ -185,6 +191,12 @@ to identify which installation it runs. A root update then refuses before
 package replacement or state maintenance and prints the stop, install,
 reset-failed, and start commands for that unit. Follow those commands and the
 backup steps below; the updater does not interpret the wrapper or change the unit.
+
+If the wrapper only loads secrets or environment values, keep a direct
+Node/OpenClaw `ExecStart` and put those values in an operator-owned systemd
+`EnvironmentFile=` drop-in instead. `LoadCredential=` works only where your
+secret configuration reads the credential file. Updates can then identify and
+manage the unit without interpreting a wrapper.
 
 Before a significant update, create a verified backup as the service account
 with its existing selectors (see [Before updating](#before-updating-create-a-verified-backup)).
