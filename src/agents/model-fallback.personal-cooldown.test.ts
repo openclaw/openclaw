@@ -131,10 +131,10 @@ describe("personal account fallback cooldown summaries", () => {
             sessionCtx: { ChatType: "group" },
             resolvedVerboseLevel: undefined,
           })?.text;
-          expect(text).toContain("rate-limited on both accounts");
           expect(text).toMatch(
-            /retry with account 1 in 10 minutes .*Account 2 resets in (?:60 minutes|1 hour)/,
+            /^⚠️ Retry with account 1 in 10 minutes .*Account 2 resets in (?:60 minutes|1 hour)/,
           );
+          expect(text).toContain("choose another model or set up fallbacks in Settings");
           expect(text).not.toContain("anthropic:a");
         },
       );

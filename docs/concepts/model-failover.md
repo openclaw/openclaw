@@ -693,8 +693,9 @@ cooldowns without a recorded provider deadline still enforce their saved wait.
 
 When every account for that model is rate-limited and each account has its own
 provider reset, chat names the account that resets first and the one that
-resets last, for example "You can retry with account 1 in 10 minutes. Account 2
-resets in 60 minutes." Accounts are numbered in auth profile ID order among the
+resets last, for example "Retry with account 1 in 10 minutes. Account 2 resets
+in 60 minutes." To try sooner, choose another model or set up fallbacks in Settings.
+Accounts are numbered in auth profile ID order among the
 accounts OpenClaw could use for that model; `openclaw models auth list --provider <id>`
 lists saved profiles in the same ID order. Chat never shows profile IDs, emails,
 or keys. With a single account, a direct credential, a missing provider reset,

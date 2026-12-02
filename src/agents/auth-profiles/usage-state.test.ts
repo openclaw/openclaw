@@ -111,7 +111,6 @@ it("names the first account reset only when every admitted account has its own",
     );
   // Selection order puts the earlier reset first; ordinals follow profile IDs instead.
   expect(resets(limited(soon))).toEqual({
-    accounts: 2,
     earliest: { account: 2, at: soon },
     latest: { account: 1, at: last },
   });

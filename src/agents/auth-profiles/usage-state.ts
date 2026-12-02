@@ -321,7 +321,6 @@ export type RateLimitAccountReset = { account: number; at: number };
 
 /** Per-account resets when every admitted account is rate-limited for one model. */
 export type RateLimitAccountResets = {
-  accounts: number;
   earliest: RateLimitAccountReset;
   latest: RateLimitAccountReset;
 };
@@ -364,9 +363,7 @@ export function resolveRateLimitAccountResets(
     latest = !latest || at > latest.at ? reset : latest;
   }
   // Within a minute the model-wide reset already describes every account.
-  return earliest && latest && latest.at - earliest.at >= 60_000
-    ? { accounts: ids.length, earliest, latest }
-    : undefined;
+  return earliest && latest && latest.at - earliest.at >= 60_000 ? { earliest, latest } : undefined;
 }
 
 /** Clear each expired window in memory; the next store write persists it. */

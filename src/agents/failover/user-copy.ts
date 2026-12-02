@@ -184,7 +184,7 @@ export function renderRateLimitResetCopy(params: RateLimitResetContext): string 
   const route = [params.provider, params.model].filter(Boolean).join("/") || "This model";
   // The enforced reset stays the latest; account facts only add which account resets first.
   if (accounts && accounts.earliest.at > nowMs) {
-    return `⚠️ ${route} is rate-limited on ${accounts.accounts === 2 ? "both" : `all ${accounts.accounts}`} accounts. You can retry with account ${accounts.earliest.account} ${format(accounts.earliest.at)}. Account ${accounts.latest.account} resets ${format(accounts.latest.at)}. Accounts are numbered by profile ID.`;
+    return `⚠️ Retry with account ${accounts.earliest.account} ${format(accounts.earliest.at)}. Account ${accounts.latest.account} resets ${format(accounts.latest.at)}. To try sooner, choose another model or set up fallbacks in Settings.`;
   }
   return `⚠️ ${route} is rate-limited. The provider says to retry ${format(resetAt)}. Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
 }
