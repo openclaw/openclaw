@@ -206,7 +206,7 @@ export function createOxlintShards({
   // Larger serial Programs amortize type-graph startup on the measured Linux CI
   // class. Unknown/ancestor-constrained memory and explicit stripes retain eight.
   const extensionChunkSize =
-    !splitExtensions && useLargeExtensionPrograms({ env, platform, hostResources })
+    !splitExtensions && isLargeExtensionCiHost({ env, platform, hostResources })
       ? LARGE_CI_EXTENSION_CHUNK_SIZE
       : DEFAULT_EXTENSION_CHUNK_SIZE;
   const extensionShards = chunkExtensions
@@ -397,7 +397,7 @@ export async function main(
       ? createOxlintFileScope(shardArgs.files).selectShards(stripedShards)
       : stripedShards;
   const selectedShards = shardArgs.extensionStripe
-    ? coalesceExtensionOxlintShards(scopedShards, {
+    ? compactExtensionOxlintShards(scopedShards, {
         env,
         platform: process.platform,
         hostResources,
@@ -683,7 +683,7 @@ export function selectExtensionOxlintStripe(
   return shards.filter((_, index) => index % stripe.total === stripe.index - 1);
 }
 
-function useLargeExtensionPrograms({ env, platform, hostResources }: Required<ResourceOptions>) {
+function isLargeExtensionCiHost({ env, platform, hostResources }: Required<ResourceOptions>) {
   return (
     platform === "linux" &&
     (env.CI === "true" || env.GITHUB_ACTIONS === "true") &&
@@ -695,8 +695,8 @@ function useLargeExtensionPrograms({ env, platform, hostResources }: Required<Re
   );
 }
 
-/** Combine full Programs only after canonical stripe and file selection. */
-export function coalesceExtensionOxlintShards(
+/** Fill the root stripe's existing eight-target Programs after canonical selection. */
+export function compactExtensionOxlintShards(
   shards: OxlintShard[],
   {
     env = process.env,
@@ -705,27 +705,26 @@ export function coalesceExtensionOxlintShards(
   }: ResourceOptions = {},
 ) {
   if (
-    !useLargeExtensionPrograms({ env, platform, hostResources }) ||
+    !isLargeExtensionCiHost({ env, platform, hostResources }) ||
+    shards[0]?.name !== "extensions:root" ||
     shards.some((shard) => !shard.name.startsWith("extensions:") || shard.canonicalTargets)
   ) {
     return shards;
   }
+  const targets = shards.flatMap((shard) => shard.args.slice(2));
+  if (Math.ceil(targets.length / DEFAULT_EXTENSION_CHUNK_SIZE) >= shards.length) {
+    return shards;
+  }
   const result: OxlintShard[] = [];
-  for (const shard of shards) {
-    const previous = result.at(-1);
-    if (
-      previous &&
-      previous.name !== "extensions:root" &&
-      shard.name !== "extensions:root" &&
-      previous.args.length + shard.args.length - 4 <= LARGE_CI_EXTENSION_CHUNK_SIZE
-    ) {
-      result[result.length - 1] = {
-        name: `${previous.name}+${shard.name.slice("extensions:".length)}`,
-        args: [...previous.args, ...shard.args.slice(2)],
-      };
-    } else {
-      result.push(shard);
-    }
+  for (let index = 0; index < targets.length; index += DEFAULT_EXTENSION_CHUNK_SIZE) {
+    result.push({
+      name: `extensions:packed-${String(result.length + 1).padStart(2, "0")}`,
+      args: [
+        "--tsconfig",
+        EXTENSION_TS_CONFIG,
+        ...targets.slice(index, index + DEFAULT_EXTENSION_CHUNK_SIZE),
+      ],
+    });
   }
   return result;
 }

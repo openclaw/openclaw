@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  coalesceExtensionOxlintShards,
+  compactExtensionOxlintShards,
   createOxlintShards,
   filterOxlintShards,
   parseShardRunnerArgs,
@@ -568,32 +568,39 @@ describe("run-oxlint", () => {
     ).toThrow("--extension-stripe requires an extension-only shard selection");
   });
 
-  it("combines full extension Programs without changing their stripe ownership", () => {
+  it("fills eight-target root-stripe Programs without changing target order", () => {
     const first = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index}`);
     const second = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index + 48}`);
     const third = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index + 96}`);
-    const root = oxlintShard("extensions:root", "extensions", "extensions/root.test.ts");
-    const combined = coalesceExtensionOxlintShards(
-      [
-        root,
-        oxlintShard("extensions:06", "extensions", ...first),
-        oxlintShard("extensions:12", "extensions", ...second),
-        oxlintShard("extensions:18", "extensions", ...third),
-      ],
-      {
-        env: { CI: "true" },
-        platform: "linux",
-        hostResources: {
-          totalMemoryBytes: 16 * 1024 ** 3,
-          memoryCapacityBytes: 16 * 1024 ** 3,
-          logicalCpuCount: 4,
-        },
+    const last = Array.from({ length: 4 }, (_, index) => `extensions/plugin-${index + 144}`);
+    const roots = [
+      "extensions/first.test.ts",
+      "extensions/second.test.ts",
+      "extensions/third.test.ts",
+    ];
+    const shards = [
+      oxlintShard("extensions:root", "extensions", ...roots),
+      oxlintShard("extensions:06", "extensions", ...first),
+      oxlintShard("extensions:12", "extensions", ...second),
+      oxlintShard("extensions:18", "extensions", ...third),
+      oxlintShard("extensions:24", "extensions", ...last),
+    ];
+    const combined = compactExtensionOxlintShards(shards, {
+      env: { CI: "true" },
+      platform: "linux",
+      hostResources: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        memoryCapacityBytes: 16 * 1024 ** 3,
+        logicalCpuCount: 4,
       },
-    );
-    expect(combined.map(({ args }) => args.slice(2))).toEqual([
-      ["extensions/root.test.ts"],
-      [...first, ...second],
-      third,
+    });
+    expect(combined.map(({ args }) => args.length - 2)).toEqual([8, 8, 8, 7]);
+    expect(combined.flatMap(({ args }) => args.slice(2))).toEqual([
+      ...roots,
+      ...first,
+      ...second,
+      ...third,
+      ...last,
     ]);
   });
 
@@ -626,16 +633,25 @@ describe("run-oxlint", () => {
       projected,
       ...overrides
     }: { name: string; projected?: boolean } & NonNullable<
-      Parameters<typeof coalesceExtensionOxlintShards>[1]
+      Parameters<typeof compactExtensionOxlintShards>[1]
     >) => {
-      const shards = ["01", "07"].map((name) => {
-        const shard = oxlintShard(`extensions:${name}`, "extensions", `extensions/plugin-${name}`);
-        return projected
-          ? Object.assign(shard, { canonicalTargets: [`extensions/plugin-${name}`] })
-          : shard;
+      const shards = [
+        oxlintShard("extensions:root", "extensions", "extensions/root.test.ts"),
+        oxlintShard(
+          "extensions:01",
+          "extensions",
+          ...Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index}`),
+        ),
+        oxlintShard(
+          "extensions:07",
+          "extensions",
+          ...Array.from({ length: 4 }, (_, index) => `extensions/plugin-${index + 48}`),
+        ),
+      ].map((shard) => {
+        return projected ? Object.assign(shard, { canonicalTargets: shard.args.slice(2) }) : shard;
       });
       expect(
-        coalesceExtensionOxlintShards(shards, {
+        compactExtensionOxlintShards(shards, {
           env: { CI: "true" },
           platform: "linux",
           hostResources: {
