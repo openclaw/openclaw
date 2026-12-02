@@ -111,7 +111,7 @@ export async function createInitialSubagentSession(input: {
   >;
   swarmGroupId?: string;
   collect: boolean;
-  spawnMode: NonNullable<SessionEntry["subagentSpawnMode"]>;
+  spawnMode?: SessionEntry["subagentSpawnMode"];
   blind?: boolean;
   outputSchema?: Record<string, unknown>;
   firstAdmission?: { delivery?: DeliveryContext; group: TrustedGroupMetadata };
