@@ -1184,7 +1184,7 @@ const enSettings = {
     resetCredits: {
       balance: "Reset credits: {count}",
       use: "Use reset credit",
-      retry: "Retry the original reset",
+      retry: "Review reset",
       retryTitle: "Retry the original reset?",
       confirmRetry: "Retry reset",
       acknowledge:
@@ -1213,7 +1213,7 @@ const enSettings = {
       unknownExpiry: "Expiry unknown",
       journalUnavailable: "Reset history is unavailable. Try again later.",
       retryConfirmed: "Reset confirmed.",
-      accountPending: "Account reset pending.",
+      accountPending: "Reset pending",
       spend: "Spend 1 reset credit",
       pending: "Waiting for Codex…",
       reset: "Limits reset. 1 credit spent.",

@@ -724,10 +724,16 @@ it("keeps a reported reset count passive without a verified member, offer, journ
   await waitForSolid(() => expect(resetCells()).toHaveLength(ids.length));
   const reviewable = () =>
     ids.filter((_, i) => resetCells()[i]?.querySelector("[data-reset-credit-action]"));
-  expect(reviewable()).toEqual(["usable", "pending"]);
-  expect(resetCells().at(-1)?.textContent).toContain("Retry the original reset");
+  expect(reviewable()).toEqual(["usable"]); // Balances do not contain a retry button.
+  const review = container.querySelector(
+    ".model-providers__reset-status [data-reset-credit-action]",
+  )!;
+  const recovery = review.closest(".model-providers__reset-status")!;
+  expect(recovery.querySelector("[role=status]")?.textContent).toContain("Reset pending");
+  expect(review.textContent).toContain("Review reset");
+  expect(recovery.querySelector('[role="status"] button')).toBeNull();
   update(providerCard, { ...props(), accountUsage: { ...accountUsage, canConsume: () => false } });
-  expect(reviewable()).toEqual([]);
+  expect(container.querySelector("[data-reset-credit-action]")).toBeNull();
   expect(resetCells()[0]?.textContent).toContain("2");
 });
 

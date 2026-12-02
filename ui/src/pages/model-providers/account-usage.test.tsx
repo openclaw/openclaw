@@ -92,7 +92,7 @@ it("loads automatically, renders remaining quota and balance, and re-reads on a 
 const usage = "codex.accountUsage";
 const prepare = "codex.prepareResetCredit";
 const consume = "codex.consumeResetCredit";
-const retryName = "Retry the original reset";
+const retryName = "Review reset";
 const unknownOutcome = "Your reset is unconfirmed.";
 function waitForContent(
   view: ReturnType<typeof mount>,
@@ -230,7 +230,7 @@ it("opens a non-spending preparation; after its reply five full seconds enable o
   ).toEqual([30_000, 30_000]);
   await waitForSolid(() =>
     expect(document.activeElement).toBe(
-      view.container.querySelector(".model-providers__reset-credits"),
+      view.container.querySelector(".model-providers__account-limits"),
     ),
   );
 });
@@ -455,7 +455,7 @@ it.each(["single cache-first", "grouped cache-first", "cache-miss", "detail-firs
       cached.resolve({ updatedAt: 1, providers: [] });
     }
     detail.resolve(final);
-    (await open(view, /Retry the original reset/)).cancel.click();
+    (await open(view, /Review reset/)).cancel.click();
     cached.resolve(snapshot(70));
     await tick(0);
     expectContent(view.container, ["80% left"], [actionName, "30% left"]);
@@ -612,7 +612,7 @@ it("reload preserves unknown A across a shared B retry; only A’s journal can a
   io.quotas = accountSnapshot({ error: "Quota unavailable" });
   io.balance = { ...account, creditId: "C", pending: b }; // no offer count during the outage
   refreshView(recovered);
-  await waitForStatus(recovered, "Account reset pending.");
+  await waitForStatus(recovered, "Reset pending");
   const retry = await open(recovered, retryName);
   expectContent(recovered.container, ["Quota unavailable"], ["Reset credits:"]);
   expect(retry.dialog.querySelector("input, select")).toBeNull();
@@ -633,7 +633,7 @@ it("reload preserves unknown A across a shared B retry; only A’s journal can a
   await waitForContent(
     recovered,
     ["Reset credits: 1", unknownOutcome],
-    ["Account reset pending.", "Limits reset."],
+    ["Reset pending", "Limits reset."],
   );
   expect(savedIntent()).toEqual(storedA);
   expect(recovered.queryByRole("button", { name: retryName })).toBeNull();
@@ -893,7 +893,8 @@ it.each(["stale", "failed", "redeemed", "replayed", "unconfirmed", "late reply"]
     }
     if (mode === "unconfirmed") {
       held.resolve();
-      await waitForStatus(view, unknownOutcome, "Refresh usage");
+      await waitForStatus(view, unknownOutcome);
+      expect(view.getByRole("button", { name: "Refresh usage" })).toBeTruthy();
       expectContent(view.container, [failure], ["Reset receipt", actionName, retryName]);
       expect(writes()).toHaveLength(1);
       expect(notify).not.toHaveBeenCalled();
@@ -919,7 +920,8 @@ it.each(["stale", "failed", "redeemed", "replayed", "unconfirmed", "late reply"]
       ...(lateReply ? ["% left", unknownOutcome] : []),
     ];
     await waitForContent(view, quota, absent);
-    await waitForStatus(view, message, "Refresh usage");
+    await waitForStatus(view, message);
+    expect(view.getByRole("button", { name: "Refresh usage" })).toBeTruthy();
     expect(view.getByText(message).closest("details")).toBeNull();
     if (mode === "stale") {
       limitsRestored = true;

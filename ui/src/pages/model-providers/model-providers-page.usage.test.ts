@@ -308,7 +308,7 @@ describe("ModelProvidersPage usage convergence", () => {
         expectContent(row, [`${initialName}: 731`, "Peer: 42", `${initialName}: 8`]),
       );
       row.querySelector<HTMLButtonElement>(".model-providers__segment-name")!.click();
-      await waitForSolid(() => expectContent(row, ["Account reset pending."], ["old-credit"]));
+      await waitForSolid(() => expectContent(row, ["Reset pending"], ["old-credit"]));
       const publishCatalog = (agentId: string, authChanged: boolean) =>
         publishEvent({
           type: "event",
@@ -349,11 +349,7 @@ describe("ModelProvidersPage usage convergence", () => {
         publishRouteData(page, { ...createApiKeyProviderData(), authStatus: inventory() });
       }
       const expectNoOldCredit = () =>
-        expectContent(
-          row,
-          [],
-          ["731", "Account reset pending.", "old-credit", "Retry the original reset"],
-        );
+        expectContent(row, [], ["731", "Reset pending", "old-credit", "Review reset"]);
       if (cause !== "route inventory") {
         await waitForSolid(expectNoOldCredit);
         expect(reads).toEqual([id, peer]); // Do not read the new member under the old inventory.

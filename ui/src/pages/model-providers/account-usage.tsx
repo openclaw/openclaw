@@ -395,7 +395,11 @@ export function createAccountUsage(scope: () => AccountUsageScope, readProfileId
 }
 export type AccountUsageRead = ReturnType<typeof createAccountUsage>;
 
-export function AccountCreditControls(props: { read: AccountUsageRead; column?: CreditColumn }) {
+export function AccountCreditControls(props: {
+  read: AccountUsageRead;
+  column?: CreditColumn;
+  completionFocus?: () => HTMLElement;
+}) {
   return (
     <Show when={props.read.account()} keyed>
       {(target) => {
@@ -433,6 +437,7 @@ export function AccountCreditControls(props: { read: AccountUsageRead; column?: 
             account={target}
             summary={props.read.result()}
             column={props.column}
+            completionFocus={props.completionFocus}
             canConsume={props.read.canConsume}
             refresh={props.read.refresh}
             onSpend={spend}
@@ -446,6 +451,7 @@ export function AccountCreditControls(props: { read: AccountUsageRead; column?: 
 }
 
 export function AccountLimits(props: { read: AccountUsageRead; grouped?: boolean }) {
+  let panel!: HTMLDivElement;
   const result = () => props.read.result();
   const reportsResetCredits = () => result().resetCredits?.availableCount !== undefined;
   const emptyMessage = () => {
@@ -458,7 +464,15 @@ export function AccountLimits(props: { read: AccountUsageRead; grouped?: boolean
     return reportsResetCredits() ? undefined : t("modelProviders.noStats");
   };
   return (
-    <div class="model-providers__account-limits">
+    <div
+      ref={(node) => {
+        panel = node;
+      }}
+      class="model-providers__account-limits"
+      tabindex="-1"
+      role="group"
+      aria-label={t("modelProviders.limits.title")}
+    >
       <Loading
         on={props.read.account()}
         fallback={props.grouped ? undefined : <span>{t("common.loading")}</span>}
@@ -490,7 +504,7 @@ export function AccountLimits(props: { read: AccountUsageRead; grouped?: boolean
           )}
         </Show>
         <Show when={!props.grouped}>
-          <AccountCreditControls read={props.read} />
+          <AccountCreditControls read={props.read} completionFocus={() => panel} />
         </Show>
       </Loading>
     </div>

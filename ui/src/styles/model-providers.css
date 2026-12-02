@@ -523,9 +523,39 @@
 
 .model-providers__reset-status:not(.sr-only) {
   grid-column: 1 / -1;
-  border-inline-start: 2px solid var(--border);
-  padding-inline-start: var(--space-2);
-  overflow-wrap: anywhere;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  border-block-start: 1px solid var(--border);
+  padding-block-start: var(--space-1);
+
+  > [role="status"] {
+    flex: 1 1 6rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--text-strong);
+  }
+  small {
+    color: var(--muted);
+  }
+  .model-providers__reset-actions {
+    display: flex;
+    align-items: center;
+    margin-inline-start: auto;
+  }
+  .model-providers__reset-actions > [data-reset-credit-action] {
+    min-height: 44px;
+    padding-inline: var(--space-2);
+    color: var(--text);
+  }
+  .refresh-button {
+    min-width: 44px;
+    min-height: 44px;
+    margin-inline: 0;
+    padding-inline: 0;
+    justify-items: center;
+  }
 }
 
 .model-providers__account-plan {

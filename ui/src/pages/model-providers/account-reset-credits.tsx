@@ -3,6 +3,7 @@ import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "
 import { ModalDialog, type OpenClawModalDialog } from "../../components/modal-dialog.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { Radio } from "../../components/solid/radio.tsx";
+import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import { formatDateTimeMs, formatNumber } from "../../lib/reactive/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -56,6 +57,7 @@ export function AccountResetCredits(props: {
   account: Account;
   summary: Summary;
   column?: CreditColumn;
+  completionFocus?: () => HTMLElement;
   children: JSX.Element;
   canConsume: () => boolean;
   refresh: () => void;
@@ -202,10 +204,34 @@ export function AccountResetCredits(props: {
       (attempt() && !fresh() && !props.summary.refreshing && attention() !== "pending"),
     );
   let cell!: HTMLDivElement;
+  const action = (selected: Selection) => (
+    <CreditAction
+      selection={selected}
+      name={props.column?.name}
+      account={props.account}
+      refresh={props.refresh}
+      ready={() =>
+        props.canConsume() &&
+        target() === selected &&
+        fresh() &&
+        // A completed detail read can pair cached quotas with a fresh pending journal.
+        (!props.summary.stale || (!props.summary.refreshing && Boolean(journal()?.pending))) &&
+        attempt()?.phase !== "pending"
+      }
+      observed={() => owner()?.current}
+      onSpend={(ticket, observed, creditId) =>
+        void props.onSpend(selected, ticket, observed, creditId)
+      }
+      completionFocus={props.completionFocus ?? (() => cell)}
+    >
+      {props.children}
+    </CreditAction>
+  );
+  const retry = () => (target()?.action === "retry" ? target() : undefined);
   return (
     <>
       <Show
-        when={props.column || balance()?.availableCount !== undefined || target() || activity()}
+        when={props.column || balance()?.availableCount !== undefined || (!retry() && target())}
       >
         <div
           ref={(node) => {
@@ -239,7 +265,7 @@ export function AccountResetCredits(props: {
             )}
           </Show>
           <Show
-            when={target()}
+            when={!retry() && target()}
             keyed
             fallback={
               <Show when={!props.column && !activity() && (balance()?.availableCount ?? 0) > 0}>
@@ -253,57 +279,47 @@ export function AccountResetCredits(props: {
               </Show>
             }
           >
-            {(selected) => (
-              <CreditAction
-                selection={selected}
-                name={props.column?.name}
-                account={props.account}
-                refresh={props.refresh}
-                ready={() =>
-                  props.canConsume() &&
-                  target() === selected &&
-                  fresh() &&
-                  // A completed detail read can pair cached quotas with a fresh pending journal.
-                  (!props.summary.stale ||
-                    (!props.summary.refreshing && Boolean(journal()?.pending))) &&
-                  attempt()?.phase !== "pending"
-                }
-                observed={() => owner()?.current}
-                onSpend={(ticket, observed, creditId) =>
-                  void props.onSpend(selected, ticket, observed, creditId)
-                }
-                status={() => cell}
-              >
-                {props.children}
-              </CreditAction>
-            )}
+            {action}
           </Show>
         </div>
       </Show>
       <div
         class={[
           "model-providers__reset-status",
-          { "sr-only": !attention() && !accountPending() && !needsRefresh() },
+          { "sr-only": !attention() && !accountPending() && !needsRefresh() && !retry() },
         ]}
-        role="status"
       >
-        <Show when={props.column && (attention() || accountPending() || needsRefresh())}>
-          <strong>{props.column?.name}</strong>
-        </Show>
-        <Show when={attention()}>
-          {(phase) => <div>{t(`modelProviders.resetCredits.${phase()}`)}</div>}
-        </Show>
-        <Show when={accountPending()}>
-          <div>{t("modelProviders.resetCredits.accountPending")}</div>
-        </Show>
-        <Show when={journal()?.journalUnavailable}>
-          <div>{t("modelProviders.resetCredits.journalUnavailable")}</div>
-        </Show>
-        <Show when={needsRefresh()}>
-          <button type="button" class="btn btn--sm" onClick={() => props.refresh()}>
-            {t("modelProviders.resetCredits.refresh")}
-          </button>
-        </Show>
+        <div role="status">
+          <Show when={attention()}>
+            {(phase) => <div>{t(`modelProviders.resetCredits.${phase()}`)}</div>}
+          </Show>
+          <Show when={accountPending()}>
+            <div>{t("modelProviders.resetCredits.accountPending")}</div>
+          </Show>
+          <Show when={journal()?.journalUnavailable}>
+            <div>{t("modelProviders.resetCredits.journalUnavailable")}</div>
+          </Show>
+          <Show when={props.column && (attention() || accountPending() || needsRefresh())}>
+            <small>{props.column?.name}</small>
+          </Show>
+        </div>
+        <div class="model-providers__reset-actions">
+          <Show when={retry()} keyed>
+            {action}
+          </Show>
+          <Show when={needsRefresh()}>
+            <RefreshButton
+              label={
+                props.column
+                  ? `${t("modelProviders.resetCredits.refresh")} (${props.column.name})`
+                  : t("modelProviders.resetCredits.refresh")
+              }
+              tooltip={t("modelProviders.resetCredits.refresh")}
+              onClick={() => props.refresh()}
+              busy={props.summary.refreshing}
+            />
+          </Show>
+        </div>
       </div>
     </>
   );
@@ -318,7 +334,7 @@ function CreditAction(props: {
   ready: () => boolean;
   observed: () => ResetAttempt | undefined;
   onSpend: (prepared: Prepared, observed: ResetAttempt | undefined, creditId: string) => void;
-  status: () => HTMLElement;
+  completionFocus: () => HTMLElement;
 }) {
   const dialog = observeState({
     open: false,
@@ -438,7 +454,7 @@ function CreditAction(props: {
     ) {
       return;
     }
-    modal.setReturnFocusTarget(props.status());
+    modal.setReturnFocusTarget(props.completionFocus());
     dismiss();
     props.onSpend(prepared, observed, props.selection.choices[dialog.state.index]!.creditId);
   };
@@ -517,7 +533,7 @@ function CreditAction(props: {
             trigger = node;
           }}
           type="button"
-          class="btn btn--sm"
+          class={["btn btn--sm", { "btn--ghost": props.selection.action === "retry" }]}
           disabled={!props.ready()}
           data-reset-credit-action
           onClick={() => {
