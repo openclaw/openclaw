@@ -168,6 +168,19 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       rejected: /Next reset|could not determine/,
     },
     {
+      name: "leaves the deadline unknown when a typed limit has two unmeasured windows",
+      options: {
+        rateLimits: bucket({
+          rateLimitReachedType: "rate_limit_reached",
+          primary: { resetsAt: nowSeconds + 3600 },
+          secondary: { resetsAt: nowSeconds + 86_400 },
+        }),
+        nowMs,
+      },
+      expected: /could not determine a reset time/,
+      rejected: /Next reset/,
+    },
+    {
       name: "does not borrow a sibling bucket's reset",
       options: {
         rateLimits: byLimitId(bucket({ primary: window(100, null) }), {

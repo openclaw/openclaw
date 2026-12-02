@@ -74,7 +74,6 @@ const RETRY_UNIT_MS = new Map([
 export function readCodexUsageRetry(
   message: string | undefined,
   nowMs: number,
-  windowReset: number | undefined,
 ): { hint: string; atMs?: number } | undefined {
   const match = message?.match(
     /\btry again (at (?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(?:st|nd|rd|th)?, \d{4} )?\d{1,2}:\d{2} [AP]M|in (\d+(?:\.\d+)?) (second|minute|hour|day|week)s?|tomorrow)[.!]?$/iu,
@@ -82,20 +81,12 @@ export function readCodexUsageRetry(
   if (!match?.[1]) {
     return undefined;
   }
-  const hint = match[1];
+  // An explicit duration has the same meaning in every time zone. A native
+  // wall clock has no offset and is only a hint to display.
   const unitMs = RETRY_UNIT_MS.get(match[3]?.toLowerCase() ?? "");
-  if (unitMs !== undefined) {
-    const delay = Number(match[2]) * unitMs;
-    return { hint, atMs: resolveExpiresAtMsFromDurationMs(Math.ceil(delay), { nowMs }) };
-  }
-  // Native clock times are in the app-server's local zone and omit seconds.
-  // Only attach an absolute deadline if the matching epoch confirms that minute.
-  if (windowReset !== undefined && /^at /iu.test(hint)) {
-    const clock = hint.slice(3).replace(/(\d)(?:st|nd|rd|th)\b/iu, "$1");
-    const local = /^\d/u.test(clock) ? `${new Date(nowMs).toDateString()} ${clock}` : clock;
-    if (Math.floor(Date.parse(local) / ONE_MINUTE_MS) === Math.floor(windowReset / ONE_MINUTE_MS)) {
-      return { hint, atMs: windowReset };
-    }
-  }
-  return { hint };
+  const atMs =
+    unitMs === undefined
+      ? undefined
+      : resolveExpiresAtMsFromDurationMs(Math.ceil(Number(match[2]) * unitMs), { nowMs });
+  return { hint: match[1], atMs };
 }

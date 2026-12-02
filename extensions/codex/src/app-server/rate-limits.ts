@@ -191,19 +191,16 @@ export function resolveCodexUsageLimitNotice(
     return { message: `${prefix} ${advice}`, needsRateLimits: false, code };
   }
   const entries = blocking && !conflictingSnapshot ? readWindowEntries(blocking) : [];
-  const exhausted = selectRateLimitWindowEntry(
-    entries.filter(({ window }) => (window.usedPercent ?? 0) >= 100),
-    nowMs,
-  );
+  const exhausted = selectExhaustedWindow(entries, blocking?.rateLimitReachedType, nowMs);
   const observedReset =
     exhausted && exhausted.window.resetsAtMs > nowMs ? exhausted.window.resetsAtMs : undefined;
   // The in-turn update marker covers ordinary Codex only. A named bucket can
   // still supply display context without setting Retry-After or blocking a profile.
   const windowMatchesRequest =
     blocking && (isCodexLimitSnapshot(blocking) || params.rateLimitsSource !== undefined);
-  const windowReset = windowMatchesRequest ? observedReset : undefined;
-  const retry = readCodexUsageRetry(message, nowMs, windowReset);
-  const resetAtMs = windowMatchesRequest && exhausted && retry ? retry.atMs : windowReset;
+  const retry = readCodexUsageRetry(message, nowMs);
+  const deadline = retry?.atMs ?? observedReset;
+  const resetAtMs = windowMatchesRequest && exhausted ? deadline : undefined;
   const parts: string[] = [prefix];
   if (exhausted && blocking && (isCodexLimitSnapshot(blocking) || named)) {
     const period =
@@ -215,7 +212,7 @@ export function resolveCodexUsageLimitNotice(
       .join(" ");
     parts.push(`You’ve reached your ${limit} limit.`);
   }
-  if (retry && (resetAtMs === undefined || /^in /iu.test(retry.hint))) {
+  if (retry && (retry.atMs !== undefined || resetAtMs === undefined)) {
     parts.push(`Codex says to try again ${retry.hint}.`);
   } else if (resetAtMs !== undefined) {
     parts.push(
@@ -590,6 +587,25 @@ function formatCodexCreditSummary(credits: RateLimitSnapshot["credits"]): string
   }
   const roundedBalance = Math.round(balance);
   return roundedBalance > 0 ? `${roundedBalance} credits` : undefined;
+}
+
+function selectExhaustedWindow(
+  entries: RateLimitWindowEntry[],
+  reachedType: string | undefined,
+  nowMs: number,
+): RateLimitWindowEntry | undefined {
+  const candidates = entries.filter(
+    ({ window }) => window.usedPercent === undefined || window.usedPercent >= 100,
+  );
+  // A typed refusal identifies the only remaining candidate even if Codex
+  // omitted its percentage. Multiple candidates need explicit exhaustion.
+  if (reachedType === "rate_limit_reached" && candidates.length === 1) {
+    return candidates[0];
+  }
+  return selectRateLimitWindowEntry(
+    candidates.filter(({ window }) => window.usedPercent !== undefined),
+    nowMs,
+  );
 }
 
 function selectRateLimitWindowEntry(
