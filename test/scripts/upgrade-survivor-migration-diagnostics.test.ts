@@ -64,6 +64,7 @@ function fixture() {
       NODE_OPTIONS: "--no-warnings",
       OPENCLAW_STATE_DIR: state,
       OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
+      GATEWAY_AUTH_TOKEN_REF: "fixture-activation-token",
       OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: root,
       OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: artifacts,
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION: "2026.9.4",

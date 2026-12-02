@@ -1926,7 +1926,8 @@ update_candidate() {
       # The launcher stays resident; the authenticated serving proof below
       # still exercises the new Gateway, not the npm frontend it replaced.
       systemctl --user is-active --quiet openclaw-gateway.service || return 1
-      installed_version="$(read_installed_version "$restart_route")" || return "$?"
+      resident_install=1
+      installed_version="$(read_installed_version)" || return "$?"
     else
       assert_update_restart_service_replaced "$previous_service_pid" "$previous_systemctl_lines" || return 1
     fi
@@ -2993,7 +2994,11 @@ if [ "$SCENARIO" = "custom-plugin-siblings" ]; then
   # Isolate the successful update’s registrations from the baseline and refusal trial.
   : > "$ARTIFACT_ROOT/sibling-registrations.jsonl"
   phase update-sibling-candidate update_candidate
-  phase assert-sibling-update-imports node scripts/e2e/lib/upgrade-survivor/custom-plugin-siblings.mjs assert-update-imports "$UPDATE_JSON"
+  sibling_update_receipt="$UPDATE_JSON"
+  if [ "$last_update_restart_route" = resident ]; then
+    sibling_update_receipt="${UPDATE_JSON}.settled"
+  fi
+  phase assert-sibling-update-imports node scripts/e2e/lib/upgrade-survivor/custom-plugin-siblings.mjs assert-update-imports "$sibling_update_receipt"
   phase candidate-sibling-runtime node scripts/e2e/lib/upgrade-survivor/custom-plugin-siblings.mjs candidate
   phase sibling-activation-previous-gateway-stop stop_gateway
   OPENCLAW_UPGRADE_SURVIVOR_CONTEXT_ACTIVATION=1 phase sibling-activation-gateway-start start_gateway

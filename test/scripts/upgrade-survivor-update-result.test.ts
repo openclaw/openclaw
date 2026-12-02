@@ -143,6 +143,7 @@ it.each<{
   pendingActivation?: boolean;
   settlement?: "succeeded" | "failed" | "running";
   pluginFixture?: boolean;
+  residentRestart?: boolean;
 }>([
   {},
   { baseline: "2026.8.33", switchChannel: true },
@@ -156,6 +157,7 @@ it.each<{
   { future: true },
   { future: true, repaired: true },
   { replacement: false },
+  { residentRestart: true, replacement: false },
   { baseline: "2026.12.1-beta.1", candidate: "2026.11.12", pendingActivation: true },
   { pendingActivation: true, pluginFixture: true },
   { pendingActivation: true, settlement: "failed" },
@@ -174,6 +176,7 @@ it.each<{
     pendingActivation = false,
     settlement = "succeeded",
     pluginFixture = false,
+    residentRestart = false,
   }) => {
     const root = tempDirs.make("survivor-restart-result-");
     const state = join(root, "state");
@@ -232,6 +235,7 @@ update_repair_required="$6"
 SCENARIO="$7"
 PENDING_ACTIVATION="\${11}"
 PLUGIN_FIXTURE="\${12}"
+RESIDENT_RESTART="\${13}"
 unset OPENCLAW_CLAWHUB_URL
 if [ "$PLUGIN_FIXTURE" = 1 ]; then OPENCLAW_CLAWHUB_URL=http://127.0.0.1:1; fi
 UPDATE_RESTART_MODE=auto-auth
@@ -256,6 +260,7 @@ printf 'start\nready\n' >"$SYSTEMCTL_SHIM_LOG"
 : >"$ARTIFACT_ROOT/events"
 candidate_update_spec() { printf 'file:/fixture/candidate.tgz'; }
 read_installed_version() { printf '%s' "$EXPECTED_VERSION"; }
+systemctl() { [ "$*" = "--user is-active --quiet openclaw-gateway.service" ]; }
 openclaw_e2e_print_log() { :; }
 start_gateway() { printf 'gateway-ready\n' >>"$ARTIFACT_ROOT/events"; }
 stop_gateway() { printf 'gateway-stop\n' >>"$ARTIFACT_ROOT/events"; }
@@ -298,7 +303,9 @@ node() {
   [ "$5" = "$last_update_observation_root" ] && [ -d "$5" ] || return 92
   case "$2" in
     assert-recoverable-update-json) [ "$6" = "$baseline_version" ] && [ "$OUTCOME" = recoverable ] ;;
-    assert-successful-update-json) [ "$OUTCOME" = success ] ;;
+    assert-successful-update-json)
+      if [ "$RESIDENT_RESTART" = 1 ]; then printf resident; fi
+      [ "$OUTCOME" = success ] ;;
     *) return 93 ;;
   esac
 }
@@ -310,6 +317,7 @@ ${helper}
 result_status=0
 update_candidate "$AFTER_REPAIR" "$8" "$EXPECTED_VERSION" || result_status=$?
 printf '\nresult:%s:%s:%s\n' "\${update_outcome:-unset}" "\${update_restart_source:-unset}" "\${update_exit_code:-unset}"
+printf 'resident-install:%s\n' "\${resident_install:-0}"
 exit "$result_status"
 `,
         "restart-result",
@@ -325,6 +333,7 @@ exit "$result_status"
         candidate,
         pendingActivation ? "1" : "0",
         pluginFixture ? "1" : "0",
+        residentRestart ? "1" : "0",
       ],
       {
         ...execOptions,
@@ -340,8 +349,17 @@ exit "$result_status"
     );
     const settled = !pendingActivation || settlement === "succeeded";
     expect(result.status, result.stderr).toBe(
-      settled && replacement && (!switchChannel || persistedChannel === "stable") ? 0 : 1,
+      settled &&
+        (replacement || residentRestart) &&
+        (!switchChannel || persistedChannel === "stable")
+        ? 0
+        : 1,
     );
+    if (residentRestart) {
+      expect(result.stdout).toContain("resident-install:1");
+      expect(readFileSync(join(root, "events"), "utf8")).not.toContain("replacement|");
+      return;
+    }
     if (pendingActivation && !settled) {
       expect(result.stderr).toContain(
         settlement === "running" ? "release update did not finish" : "expected finished/succeeded",
