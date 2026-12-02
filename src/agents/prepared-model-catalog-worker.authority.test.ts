@@ -84,6 +84,9 @@ vi.mock("./prepared-model-catalog-worker.pool.js", () => ({
         this.queue.shift()!();
       }
     }
+    retire() {
+      return this.close();
+    }
     async close() {
       this.isClosed = true;
       transport.close();

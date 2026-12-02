@@ -170,7 +170,7 @@ describe("dispatch retry after queued ingress abandonment", () => {
         }
         runState.admission = { status: "accepted", mode: "followup" };
         if (abandonment === "abandon-before-dispatch-return") {
-          clearSessionQueues([key]);
+          clearSessionQueues([key], "reset");
         }
         return undefined;
       });
@@ -285,7 +285,7 @@ describe("dispatch retry after queued ingress abandonment", () => {
           }
           if (abandonment === "signal-post-dispatch-failure") {
             expect(lifecycles[0]?.abortSignal.aborted).toBe(false);
-            clearSessionQueues([key]);
+            clearSessionQueues([key], "reset");
           }
           releasePreparation.resolve();
           await vi.advanceTimersByTimeAsync(250);
@@ -341,13 +341,13 @@ describe("dispatch retry after queued ingress abandonment", () => {
         expect(duplicateDispatcher.sendFinalReply).not.toHaveBeenCalled();
       } finally {
         releasePreparation.resolve();
-        clearSessionQueues([key]);
+        clearSessionQueues([key], "reset");
         if (sourceSettlement) {
           await vi.advanceTimersByTimeAsync(250);
         }
         await Promise.allSettled(sourceSettlement ? [sourceSettlement] : []);
         drain.dispose();
-        clearSessionQueues([key]);
+        clearSessionQueues([key], "reset");
       }
     });
   });
@@ -452,7 +452,7 @@ it.each(["old", "new"] as const)(
         expect(duplicateDispatcher.sendFinalReply).not.toHaveBeenCalled();
       } finally {
         drain.dispose();
-        clearSessionQueues([key]);
+        clearSessionQueues([key], "reset");
       }
     });
   },

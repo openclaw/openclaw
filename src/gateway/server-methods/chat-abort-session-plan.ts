@@ -365,6 +365,7 @@ export function prepareChatSessionAbort(
         cancel,
         assertCurrent: params.assertCurrent,
         stopReason: params.stopReason,
+        diagnosticReason: params.diagnosticReason,
         onAbortCommitted: () => recordRun(runId),
       }).aborted;
     };
@@ -399,7 +400,7 @@ export function prepareChatSessionAbort(
     const stopRequest = {
       capture: stopCapture,
       assertCurrent: params.assertCurrent,
-      reason: createChatAbortSignalReason(params.stopReason, params.userInitiated),
+      reason: createChatAbortSignalReason(params.stopReason, params.diagnosticReason),
       hookContext: params.hookContext,
       onCancelled,
       onEffectCancelled: (effect) => {
@@ -428,6 +429,7 @@ export function prepareChatSessionAbort(
             ...stopRequest,
             source: params.stopSource,
             mutation: { cancelQueued: true, stopChildren: false },
+            cause: params.diagnosticReason,
           })
         : stopSession({ ...stopRequest, source: params.stopSource });
     return result;

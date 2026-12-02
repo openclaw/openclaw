@@ -1,7 +1,13 @@
 import AVFoundation
 import Foundation
+import Observation
 import Testing
 @testable import OpenClawChatUI
+
+@MainActor @Observable
+private final class VideoPlaybackPermission {
+    var allowed = true
+}
 
 @MainActor
 @Suite("Native video playback intent")
@@ -80,9 +86,32 @@ struct ChatMediaVideoPlayerTests {
         try await self.waitUntil { video.player.timeControlStatus == .playing }
         let audioIntent = coordinator.claimPlaybackIntent()
 
-        try await self.waitUntil { video.player.rate == 0 }
+        try await self.waitUntil { video.player.rate == 0 && !coordinator.isActive(video) }
 
         #expect(coordinator.isCurrentIntent(audioIntent))
+    }
+
+    @Test func pausedVideoWaitsForPermissionChanges() async throws {
+        let permission = VideoPlaybackPermission()
+        let url = try self.silentClip(duration: 5)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let coordinator = ChatMediaPlaybackCoordinator()
+        var permissionChecks = 0
+        let video = ChatMediaVideoPlayer(url: url, title: "Clip", playbackAllowed: {
+            permissionChecks += 1
+            return permission.allowed
+        }, playbackCoordinator: coordinator)
+        defer { video.cleanup() }
+        video.play()
+        try await self.waitUntil { video.player.timeControlStatus == .playing }
+        video.player.pause()
+        try await self.waitUntil { !video.isPlaying && coordinator.isActive(video) }
+        let checksAfterPause = permissionChecks
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(permissionChecks == checksAfterPause)
+
+        permission.allowed = false
+        try await self.waitUntil { video.isPlaybackBlocked && !coordinator.isActive(video) }
     }
 
     private func silentClip(duration: Double) throws -> URL {
