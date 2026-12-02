@@ -26,6 +26,7 @@ import {
   toUserProfile,
   userProfilesDb,
 } from "./user-profiles-internal.js";
+import { mergeUserProfiles } from "./user-profiles-merge.js";
 import { ensureUserProfileRoleSchema, ensureUserProfilesSchema } from "./user-profiles-schema.js";
 import { normalizeInitialDisplayName } from "./user-profiles.js";
 import { MAX_USER_PROFILE_DISPLAY_NAME_LENGTH, type UserProfile } from "./user-profiles.types.js";
@@ -169,9 +170,18 @@ export function linkOpenClawIdUserProfile(
           .where("subject", "=", input.accountId),
       );
       if (holder) {
-        return requireResolvedUserProfileMetadataById(db, holder.profile_id).id === target.id
-          ? { ok: true }
-          : { ok: false, code: "linked_elsewhere" };
+        const holderId = requireResolvedUserProfileMetadataById(db, holder.profile_id).id;
+        if (holderId === target.id) {
+          return { ok: true };
+        }
+        if (!isOpenClawIdInvitePlaceholder(db, target.id)) {
+          return { ok: false, code: "linked_elsewhere" };
+        }
+        // The invitee already has a profile here: fold the placeholder into it, so session
+        // access and mentions addressed to the invitation follow the person.
+        mergeUserProfiles(db, target.id, holderId, Date.now(), options.mutation);
+        publishUserProfilesChange(db, holderId);
+        return { ok: true };
       }
       // A profile takes a second account only through a merge, never through a link.
       const held = executeSqliteQueryTakeFirstSync(
