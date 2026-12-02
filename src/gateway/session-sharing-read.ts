@@ -183,8 +183,7 @@ export function prepareSessionSharing(
       ) ?? true,
     roleForTarget,
     accessForTarget,
-    invitedAccessCeiling:
-      policy?.sessions.others === "invited" ? policy.sessions.maxInvitedAccess : undefined,
+    invitedAccessCeiling: policy?.sessions.maxInvitedAccess,
     invitedTools: resolveParticipationTools(policy?.sessions),
     invitedPermission: policy?.sessions.invitedPermission ?? "workspace",
     authorizeRun: (target: SessionSharingTarget, participation = false) =>

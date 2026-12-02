@@ -27,7 +27,10 @@ import {
   isPlatformMessageNotDispatchedError,
   isPlatformMessageRejectedError,
 } from "../../infra/outbound/deliver-types.js";
-import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
+import {
+  settleDurableDelivery,
+  settlePendingFinalDelivery,
+} from "../../infra/outbound/delivery-completion.js";
 import {
   createMessageSentEmitter,
   type MessageSentEvent,
@@ -258,7 +261,7 @@ async function settleFailedPendingFinalDelivery(
     return;
   }
   if (isPlatformMessageRejectedError(error)) {
-    await settlePendingFinalDelivery(completion, "suppressed", ["prepared", "queued", "unknown"]);
+    await settleDurableDelivery(completion, { rejectionError: error.message });
   } else if (isPlatformMessageNotDispatchedError(error)) {
     await settlePendingFinalDelivery(completion, "prepared", ["queued", "unknown"]);
   } else {

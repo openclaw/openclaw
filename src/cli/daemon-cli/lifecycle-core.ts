@@ -27,6 +27,7 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatInvalidConfigRecoveryHint } from "../config-recovery-hints.js";
 import { resolveGatewayTokenForDriftCheck } from "./gateway-token-drift.js";
+import { resumeOperatorDisabledLaunchAgent } from "./launchd-recovery.js";
 import { getServiceActionPreflightFailure } from "./lifecycle-action-preflight.js";
 import {
   appendServiceLifecycleRepairAudit,
@@ -306,6 +307,7 @@ export async function runServiceStart(params: {
       return;
     }
     if (startResult.outcome === "already-running") {
+      await resumeOperatorDisabledLaunchAgent(params, startResult.state.env, stdout);
       if (startResult.issues.length > 0) {
         // Only services with a repair callback can rebuild their definition during restart.
         const repairAction = params.repairLoadedService ? "restart" : "install --force";

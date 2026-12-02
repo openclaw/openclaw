@@ -3,7 +3,7 @@
   "name": "Apple Foundation Models",
   "description": "On-device Apple Intelligence inference for lightweight setup and short tasks.",
   "categories": ["models"],
-  "activation": { "onStartup": false },
+  "activation": { "onStartup": false, "onConfigPaths": ["models.providers.apple-fm"] },
   "enabledByDefaultOnPlatforms": ["darwin"],
   "autoEnableWhenConfiguredProviders": ["apple-fm"],
   "providers": ["apple-fm"],

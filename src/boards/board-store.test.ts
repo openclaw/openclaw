@@ -587,21 +587,75 @@ it("requires reapproval for grants stored before byte-frozen semantics", async (
   });
   expect(manifest().grantSemanticsVersion).toBe(2);
 });
-it("persists explicit ownership after generated takeover", async () => {
-  const { pin, readHtml: html, reopen } = fixture();
-  await pin("status", "Status", "generated", "c");
-  await pin("status", "Status", "manual");
-  expect((await pin("status", "Status", "generated", "c")).resolvedWidgetName).toBe(
-    "status-cccccccc",
-  );
-  expect((await html("status"))?.html).toContain("manual");
-  await reopen();
-  expect(await pin("status", "Status", "generated", "c")).toMatchObject({
-    resolvedWidgetName: "status-cccccccc",
-    widgets: [{ name: "status" }, { name: "status-cccccccc" }],
-  });
-  expect((await html("status"))?.html).toContain("manual");
-});
+it.each(
+  (["empty", "explicit", "legacy", "foreign"] as const).flatMap((occupant) =>
+    (
+      [
+        ["a", "b"],
+        ["b", "a"],
+      ] as const
+    ).map((order) => ({ occupant, order })),
+  ),
+)(
+  "preserves generated identities with $occupant ownership in $order order",
+  async ({ occupant, order }) => {
+    const board = fixture();
+    if (occupant === "explicit") {
+      await board.pin("status", "Status", "old-generated", "a");
+      await board.pin("status", "Status", "reserved");
+    } else if (occupant === "legacy") {
+      await board.pin("status", "Status", "reserved", "a");
+      board.unmark("status");
+    } else if (occupant === "foreign") {
+      await board.pin("status", "Status", "reserved", "f");
+    }
+    await board.reopen();
+
+    const fallbacks = { a: "status-a", b: "status-b" };
+    const names = {
+      a: occupant === "empty" && order[0] === "a" ? "status" : fallbacks.a,
+      b: occupant === "empty" && order[0] === "b" ? "status" : fallbacks.b,
+    };
+    const expectedNames = [
+      ...(occupant === "empty" ? [] : ["status"]),
+      ...Object.values(names),
+    ].toSorted();
+    const resolved: string[] = [];
+    for (const key of order) {
+      resolved.push(
+        (await board.pin("status", "Status", `first-${key}`, key, fallbacks[key]))
+          .resolvedWidgetName,
+      );
+    }
+    expect((await board.current()).widgets.map(({ name }) => name).toSorted()).toEqual(
+      expectedNames,
+    );
+    for (const key of order) {
+      expect((await board.readHtml(names[key]))?.html).toBe(`first-${key}`);
+    }
+    if (occupant !== "empty") {
+      expect((await board.readHtml("status"))?.html).toBe("reserved");
+    }
+    expect(resolved).toEqual(order.map((key) => names[key]));
+
+    await board.reopen();
+    for (const key of order.toReversed()) {
+      expect(
+        (await board.pin("status", "Status", `updated-${key}`, key, fallbacks[key]))
+          .resolvedWidgetName,
+      ).toBe(names[key]);
+    }
+    expect((await board.current()).widgets.map(({ name }) => name).toSorted()).toEqual(
+      expectedNames,
+    );
+    for (const key of order) {
+      expect((await board.readHtml(names[key]))?.html).toBe(`updated-${key}`);
+    }
+    if (occupant !== "empty") {
+      expect((await board.readHtml("status"))?.html).toBe("reserved");
+    }
+  },
+);
 
 it("fails closed instead of overwriting an occupied deterministic fallback", async () => {
   const { pin, current: snapshot } = fixture();

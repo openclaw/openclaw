@@ -61,9 +61,10 @@ export type ExecutedToolCallBatch = {
   fatal?: { error: unknown };
 };
 
-// Argument JSON escapes newlines, so real indentation runs stay far below 4 KiB.
-// Live runaways stream 100-200 whitespace chars/s until the provider's output cap.
-const DEGENERATE_WHITESPACE_RUN_CHARS = 4 * 1024;
+// Argument JSON escapes newlines and tabs, so a legitimate argument carries only short runs of
+// literal spaces. The limit sits well above any run a completed call has needed, and low
+// enough that a runaway stops within seconds.
+const DEGENERATE_WHITESPACE_RUN_CHARS = 1024;
 const DEGENERATE_OUTPUT_ERROR_MESSAGE =
   "Tool-call argument stream exceeded the consecutive whitespace limit";
 
@@ -357,9 +358,7 @@ export async function streamAgentResponse(
       stream,
       async () => {
         const response = await stream;
-        const repetitionGuard = config.repetitionGuard?.(config.model)
-          ? new AssistantRepetitionGuard()
-          : undefined;
+        const repetitionGuard = new AssistantRepetitionGuard();
         const whitespaceRuns = new Map<number, number>();
         let partialMessage: AssistantMessage | null = null;
         let partialIndex: number | undefined;
@@ -428,15 +427,11 @@ export async function streamAgentResponse(
             case "toolcall_delta":
             case "toolcall_end":
               if (partialMessage) {
-                // Only updates assembled here prove appends; provider snapshots can correct text.
-                let append: { offset: number; delta: string } | undefined;
-                if (repetitionGuard && event.type === "text_delta" && event.partial === undefined) {
-                  const priorBlock = partialMessage.content[event.contentIndex];
-                  append = {
-                    offset: priorBlock?.type === "text" ? priorBlock.text.length : 0,
-                    delta: event.delta,
-                  };
-                }
+                // Deltas, not the shared snapshot, give the repetition guard its offsets.
+                const delta =
+                  event.type === "text_delta" || event.type === "thinking_delta"
+                    ? event.delta
+                    : undefined;
                 let message: AssistantMessage = partialMessage;
                 if ("partial" in event && event.partial) {
                   message = event.partial;
@@ -462,20 +457,32 @@ export async function streamAgentResponse(
                         code: DEGENERATE_OUTPUT_ERROR_CODE,
                       }),
                     );
+                    const block = message.content[event.contentIndex];
                     return await finalizeAssistantMessage({
                       ...message,
                       stopReason: "error",
                       errorCode: DEGENERATE_OUTPUT_ERROR_CODE,
                       errorMessage: DEGENERATE_OUTPUT_ERROR_MESSAGE,
+                      // The partial call is dropped; keep attribution without its arguments.
+                      diagnostics: [
+                        ...(message.diagnostics ?? []),
+                        {
+                          type: DEGENERATE_OUTPUT_ERROR_CODE,
+                          timestamp: Date.now(),
+                          details: {
+                            toolName: block?.type === "toolCall" ? block.name : undefined,
+                          },
+                        },
+                      ],
                     });
                   }
                   whitespaceRuns.set(event.contentIndex, run);
                 }
-                const stopped = repetitionGuard?.check(
+                const stopped = repetitionGuard.check(
                   message,
                   committedContentCount,
                   event.type === "toolcall_end" ? undefined : event.contentIndex,
-                  append,
+                  delta,
                 );
                 if (stopped) {
                   modelAbort.abort(new Error(REPETITIVE_OUTPUT_ERROR_MESSAGE));
@@ -552,7 +559,7 @@ export async function streamAgentResponse(
             terminal?.errorCode === REPETITIVE_OUTPUT_ERROR_CODE ||
             terminal?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE
               ? terminal
-              : terminal && repetitionGuard?.check(terminal, committedContentCount);
+              : terminal && repetitionGuard.check(terminal, committedContentCount);
           if (stoppedTerminal) {
             modelAbort.abort(new Error(REPETITIVE_OUTPUT_ERROR_MESSAGE));
           }
@@ -560,7 +567,7 @@ export async function streamAgentResponse(
           abortFailedResponse(stoppedTerminal ?? terminal);
           const providerResult = await response.result();
           const stopped =
-            stoppedTerminal ?? repetitionGuard?.check(providerResult, committedContentCount);
+            stoppedTerminal ?? repetitionGuard.check(providerResult, committedContentCount);
           if (stopped) {
             modelAbort.abort(new Error(REPETITIVE_OUTPUT_ERROR_MESSAGE));
           }

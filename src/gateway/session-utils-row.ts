@@ -336,9 +336,7 @@ export function materializeSessionRow(
   const storedOrigin = deliveryFields.origin;
   const avatar = normalizeOptionalString(storedOrigin?.avatar);
   const controlUiBasePath = normalizeControlUiBasePath(cfg.gateway?.controlUi?.basePath);
-  // Snooze shares the pin root-session rule.
-  const pinnable = isPinnableSessionEntry(key, entry);
-  const pinnedAt = pinnable ? entry?.pinnedAt : undefined;
+  const pinnedAt = isPinnableSessionEntry(key, entry) ? entry?.pinnedAt : undefined;
   const classification = sessionClassificationForRow(cfg, key, input.agentId, entry);
   // Custody identifiers stay in storage for recovery; clients receive their friendly display name.
   // Explicit human labels and ordinary conversations retain normal label precedence.
@@ -430,8 +428,8 @@ export function materializeSessionRow(
     pinned: pinnedAt !== undefined,
     sidebarRoot: entry?.sidebarRoot === true,
     ...definedSessionRowField("pinnedAt", pinnedAt),
-    ...definedSessionRowField("snoozedUntil", pinnable ? entry?.snoozedUntil : undefined),
-    ...definedSessionRowField("snoozedAt", pinnable ? entry?.snoozedAt : undefined),
+    ...definedSessionRowField("snoozedUntil", entry?.snoozedUntil),
+    ...definedSessionRowField("snoozedAt", entry?.snoozedAt),
     unread: deriveSessionUnread(entry),
     ...definedSessionRowField("lastReadAt", entry?.lastReadAt),
     ...definedSessionRowField("markedUnreadAt", entry?.markedUnreadAt),
@@ -576,10 +574,10 @@ export function materializeSessionRow(
 
 /** Writers replace published facts; config and live indexes keep their own owners. */
 export function replaceSessionRowFacts(
-  materialized: ReturnType<typeof materializeSessionRow>,
+  materialized: SessionRowMaterialization,
   row?: Partial<GatewaySessionRow>,
   source?: Partial<ReturnType<typeof materializeSessionRow>["source"]>,
-): ReturnType<typeof materializeSessionRow> {
+): SessionRowMaterialization {
   const nextRow = row ? freezeSessionRowPatch(materialized.row, row) : materialized.row;
   if (!source && nextRow === materialized.row) {
     return materialized;
@@ -589,8 +587,13 @@ export function replaceSessionRowFacts(
     publicationIdentity: materialized.publicationIdentity,
     row: nextRow,
     source: source ? Object.freeze({ ...materialized.source, ...source }) : materialized.source,
+    rowPatched: materialized.rowPatched || nextRow !== materialized.row,
   });
 }
+
+type SessionRowMaterialization = ReturnType<typeof materializeSessionRow> & {
+  rowPatched?: boolean;
+};
 
 export function presentSessionRow(
   materialized: ReturnType<typeof materializeSessionRow>,

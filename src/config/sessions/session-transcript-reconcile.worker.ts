@@ -216,7 +216,9 @@ async function run(
     }
   };
   if (input.mode === "release") {
-    releaseLease(input, port);
+    // The planner whose lease this replaces only ever opened the agent database read-only,
+    // so releasing it must not revoke the Gateway's own integrity proof.
+    releaseLease(input, port, true);
     return;
   }
   const reconcileInput = input;

@@ -126,6 +126,8 @@ extension OpenClawChatViewModel {
     }
 
     func syncSessionReactions(refreshMetadata: Bool = false) {
+        self.syncSessionPresence()
+        self.syncSessionSuggestions()
         guard !self.usesWebConversation, self.healthOK, !self.isTransportDetached,
               self.hasAppliedLiveHistory,
               OpenClawChatSessionKey.catalogSource(self.sessionKey) == nil,
@@ -232,7 +234,8 @@ extension OpenClawChatViewModel {
                   self.reactionState === state,
                   self.isCurrentReactionTarget(target)
             else { return }
-            self.errorText = error.localizedDescription
+            // A background load: the messages still show, only their reactions are missing.
+            chatUILogger.error("chat reactions load failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 }
