@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { existsSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
@@ -274,12 +275,13 @@ async function startModel(markerPath: string, ending: Revocation) {
 async function untilPublished<T>(signal: AbortSignal, find: () => T | undefined): Promise<T> {
   const found = createDeferred<T>();
   const check = () => {
-    const value = find();
+    const value = signal.aborted ? undefined : find();
     if (value !== undefined) {
       found.resolve(value);
     }
   };
   const stop = subscribeSubagentRunChanges("persistence", check);
+  using _ = addAbortListener(signal, stop);
   try {
     check();
     return await withinTest(found.promise, signal);
