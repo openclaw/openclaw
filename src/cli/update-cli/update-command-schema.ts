@@ -112,6 +112,7 @@ export async function previewUpdateCommand(params: {
     }
     if (
       target.packageInstallTarget &&
+      !target.previewFrontend &&
       !target.packageAlreadyCurrent &&
       preflight.preflightFailures.length === 0
     ) {
@@ -147,6 +148,10 @@ export async function previewUpdateCommand(params: {
       actions.push(`Switch install mode from git to package manager (${mode})`);
     } else if (target.updateInstallKind === "git") {
       actions.push(`Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`);
+    } else if (target.previewFrontend) {
+      actions.push(
+        `Prepare package release ${target.packageInstallSpec ?? target.tag} beside the serving release`,
+      );
     } else if (target.packageAlreadyCurrent) {
       actions.push(
         `Refresh package install with spec ${target.packageInstallSpec ?? target.tag}; current version already matches ${target.targetVersion}`,
