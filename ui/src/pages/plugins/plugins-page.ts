@@ -247,6 +247,7 @@ export function createPluginsPage(options: {
     },
     onError: (error) => {
       setState({ error: formatUiError(error) });
+      consumePromptLink();
       if (surface === "settings" && !details.inspection.receipt()) {
         void showDetails(activeRoutePluginId());
       }
@@ -425,6 +426,7 @@ export function createPluginsPage(options: {
       void refreshCatalog();
     }
     ensureInitialData();
+    consumePromptLink();
   }
 
   function applyRouteData(data: PluginsRouteData, refreshInventory: boolean) {
@@ -453,6 +455,7 @@ export function createPluginsPage(options: {
             : installedPluginDetailTabFromHash(data.location.hash),
       });
     }
+    consumePromptLink();
     if (readAccess === false) {
       return;
     }
@@ -467,6 +470,12 @@ export function createPluginsPage(options: {
       void refreshCatalog(gateway.client, inventory);
     }
     ensureInitialData(refreshInventory && !inventory);
+  }
+
+  function consumePromptLink() {
+    if (surface === "discovery" && (state.result || state.error || readAccess === false)) {
+      void promptLaunch.consumePublishedLink(routeData?.location, activeRoutePluginId());
+    }
   }
 
   function invalidateRequests(invalidateCatalog: boolean, retirePresentation = true) {
@@ -510,6 +519,7 @@ export function createPluginsPage(options: {
       icons.installed.reset();
     }
     setState({ result, messages: consent.reconcileInstallMessages(result) });
+    consumePromptLink();
     discovery.inventoryChanged();
     // Installed identity needs reconciliation; an uninstalled catalog read stays independent.
     const catalogId = surface === "discovery" ? activeRoutePluginId() : null;
