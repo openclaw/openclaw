@@ -51,8 +51,8 @@ export function recordCliLoopbackPresentation(
 }
 
 /** A sign-in request can arrive as a failed call (URL elicitation -32042) or a completed one. */
-export function readCliCallMcpConnect(call: { result?: unknown }): McpConnectAction | undefined {
-  return readMcpConnectAction(call.result);
+export function readCliCallMcpConnect(call: object): McpConnectAction | undefined {
+  return readMcpConnectAction("result" in call ? call.result : undefined);
 }
 
 export function createAskUserDeadlineTracking(
