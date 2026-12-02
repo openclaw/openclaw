@@ -212,7 +212,11 @@ internal data class WearUiState(
 internal fun WearUiState.resetForPhoneChange(nodeId: String?): WearUiState =
   WearUiState(
     draftNotice = draftNotice,
-    sessionToRestore = (selectedSession ?: sessionToRestore)?.takeIf { nodeId == null || it.phoneNodeId == nodeId },
+    // Session keys can repeat on another Gateway behind the same phone.
+    sessionToRestore =
+      (selectedSession ?: sessionToRestore)?.takeIf { session ->
+        session.gatewayRoute != null && (nodeId == null || session.phoneNodeId == nodeId)
+      },
   )
 
 private fun WearUiState.clearReplyState(): WearUiState =

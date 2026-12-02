@@ -211,6 +211,24 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun reconnectToLegacyPhoneUsesItsActiveChatWhenGatewayKeysOverlap() =
+    withFlow { flow ->
+      flow.gatewayRoute = null
+      val chatB = "agent:main:chat-b"
+      flow.sessionList = """[{"key":"$chatB","displayName":"Original chat"}]"""
+      flow.vm.refresh()
+      flow.idle()
+      flow.vm.openSession(flow.state.sessions.single { it.key == chatB })
+      flow.idle()
+
+      flow.changeReachablePhone(null)
+      flow.sessionList = """[{"key":"$chatB","displayName":"Unrelated chat on another Gateway"}]"""
+      flow.changeReachablePhone("phone-a")
+      flow.send()
+      assertEquals(listOf("agent:main:proof"), flow.sentSessionKeys)
+    }
+
+  @Test
   fun watchChatSurvivesFailedAndOfflineRefreshesUntilAConnectedListRejectsIt() =
     withFlow { flow ->
       flow.sessionList = """[{"key":"agent:main:proof","displayName":"Chat A"},{"key":"agent:main:chat-b","displayName":"Chat B"}]"""
