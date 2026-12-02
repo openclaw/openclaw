@@ -68,6 +68,7 @@ ChatPRReaderTransport {
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
     let gateway: GatewayNodeSession
     private let subscriptions: IOSChatMessageSubscriptions
+    private let viewers: IOSChatSessionViewers
     private let subscriptionOwner = UUID()
     private let widgetGateway: GatewayNodeSession?
     private(set) var globalAgentId: String?
@@ -92,7 +93,8 @@ ChatPRReaderTransport {
         outboxGatewayID: String? = nil,
         mediaArtifactLoader: IOSMediaArtifactLoader? = nil,
         sourceResourceLoader: IOSSourceResourceLoader? = nil,
-        subscriptions: IOSChatMessageSubscriptions = IOSChatMessageSubscriptions())
+        subscriptions: IOSChatMessageSubscriptions = IOSChatMessageSubscriptions(),
+        viewers: IOSChatSessionViewers = IOSChatSessionViewers())
     {
         self.gateway = gateway
         self.widgetGateway = widgetGateway
@@ -101,11 +103,16 @@ ChatPRReaderTransport {
         self.mediaArtifactLoader = mediaArtifactLoader
         self.sourceResourceLoader = sourceResourceLoader
         self.subscriptions = subscriptions
+        self.viewers = viewers
     }
 
     func setActiveSessionKey(_ sessionKey: String) async throws {
         try await self.subscriptions.update(
             owner: self.subscriptionOwner, target: self.sessionTarget(for: sessionKey), gateway: self.gateway)
+    }
+
+    func setViewedSession(_ target: OpenClawChatSessionTarget?, owner: UUID) async {
+        await self.viewers.update(owner: owner, target: target, gateway: self.gateway)
     }
 
     func releaseActiveSessionSubscription() async {
@@ -627,10 +634,12 @@ ChatPRReaderTransport {
               let facts = await self.gateway.currentReactionAccess(ifCurrentRoute: route)
         else { return nil }
         let gateway = self.gateway
-        return OpenClawChatCollaborationRouteLease(
+        return await OpenClawChatCollaborationRouteLease(
             routeID: facts.routeID,
             methods: facts.methods,
             userID: facts.userID,
+            connectionID: facts.connectionID,
+            hasMultiplePeople: gateway.hasMultipleSessionSharingIdentities(ifCurrentRoute: route),
             isCurrent: { await gateway.currentRoute() == route },
             send: { request in try await gateway.request(request, ifCurrentRoute: route) })
     }

@@ -328,6 +328,7 @@ public enum OpenClawChatGatewayPayloadCodec {
         case sessionPullRequestsChanged = "controlUi.sessionPullRequests.changed"
         case questionRequested = "question.requested"
         case questionResolved = "question.resolved"
+        case presence
     }
 
     /// Checks only the name, before a transport buffers or decodes the payload.
@@ -387,6 +388,8 @@ public enum OpenClawChatGatewayPayloadCodec {
             return decode(QuestionRecord.self).map(OpenClawChatTransportEvent.questionRequested)
         case .questionResolved:
             return decode(OpenClawQuestionResolvedEvent.self).map(OpenClawChatTransportEvent.questionResolved)
+        case .presence:
+            return frame.payload.flatMap { try? JSONEncoder().encode($0) }.map(OpenClawChatTransportEvent.presence)
         }
     }
 

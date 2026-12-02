@@ -8,6 +8,10 @@ public struct OpenClawChatCollaborationRouteLease: Sendable {
     public let methods: Set<String>?
     /// The signed-in person's profile ID, when the Gateway names one.
     public let userID: String?
+    /// This connection's presence row: the roster leaves it out of the people viewing a chat.
+    public let connectionID: String?
+    /// More than one person can sign in to this Gateway. Nil when it doesn't say.
+    public let hasMultiplePeople: Bool?
     public let isCurrent: @Sendable () async -> Bool
     private let send: @Sendable (OpenClawChatGatewayRequest) async throws -> Data
 
@@ -15,18 +19,30 @@ public struct OpenClawChatCollaborationRouteLease: Sendable {
         routeID: UUID,
         methods: Set<String>?,
         userID: String?,
+        connectionID: String? = nil,
+        hasMultiplePeople: Bool? = nil,
         isCurrent: @escaping @Sendable () async -> Bool,
         send: @escaping @Sendable (OpenClawChatGatewayRequest) async throws -> Data)
     {
         self.routeID = routeID
         self.methods = methods
         self.userID = userID
+        self.connectionID = connectionID
+        self.hasMultiplePeople = hasMultiplePeople
         self.isCurrent = isCurrent
         self.send = send
     }
 
     public func supports(_ method: String) -> Bool {
         self.methods?.contains(method) == true
+    }
+
+    /// The raw answer, for payloads another owner decodes.
+    public func data(_ request: OpenClawChatGatewayRequest) async throws -> Data {
+        guard await self.isCurrent() else { throw CancellationError() }
+        let data = try await self.send(request)
+        guard await self.isCurrent() else { throw CancellationError() }
+        return data
     }
 
     public func request<T: Decodable>(_ request: OpenClawChatGatewayRequest, as type: T.Type) async throws -> T {

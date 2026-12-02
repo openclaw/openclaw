@@ -295,6 +295,8 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
             routeID: self.reactionsRouteID,
             methods: LocalFixtureChatStore.collaborationMethods,
             userID: "fixture-you",
+            connectionID: "fixture-conn",
+            hasMultiplePeople: !LocalFixtureChatStore.sharedChatSingleUser,
             isCurrent: { true },
             send: { request in try await store.collaborationResponse(request) })
     }
