@@ -53,7 +53,7 @@ const captureSchema = z.object({
   seedTooling: z.boolean(),
   runs: z.array(capturedRunSchema),
 });
-export const timingCaptureSchema = captureSchema.superRefine((capture, context) => {
+const timingCaptureSchema = captureSchema.superRefine((capture, context) => {
   const lower = Date.parse(capture.lower);
   const upper = Date.parse(capture.upper);
   const ids = new Set<number>();
