@@ -49,6 +49,11 @@ describe("failover user copy", () => {
     const copy = sanitizedCopy(message, { errorContext: true });
     expect(copy).toBe(`⚠️ ${message}`);
     expect(sanitizedCopy(copy, { errorContext: true })).toBe(copy);
+    const reset =
+      "Codex reported a usage or quota limit. You’ve reached your weekly Codex limit. Next reset in 5 days.";
+    expect(
+      sanitizedCopy(`${reset} ${"Optional provider advice ".repeat(20)}`, { errorContext: true }),
+    ).toBe(`⚠️ ${reset}`);
   });
 
   it("renders only the allowlisted selected-profile code", () => {

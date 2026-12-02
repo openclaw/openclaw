@@ -111,10 +111,10 @@ export function formatCodexUsageLimitErrorMessage(params: {
   const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
   const allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
-  const blockingSnapshot = selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
+  const accountBlock = selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
   if (
     params.rateLimitsAuthoritative &&
-    !blockingSnapshot &&
+    !accountBlock &&
     (ordinaryUsageAllowed === true || (ordinaryUsageAllowed === undefined && snapshots.length > 0))
   ) {
     return [
@@ -123,9 +123,20 @@ export function formatCodexUsageLimitErrorMessage(params: {
       "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
     ].join(" ");
   }
+  // A full model-specific bucket in an account snapshot need not be the
+  // route that failed. Native Codex names the affected feature in its error.
+  const namedLimit =
+    /^you[’']ve hit your usage limit for (.+?)\. (?=Switch to another model)/iu.exec(message ?? "");
+  const blockingSnapshot = namedLimit
+    ? snapshots.find(
+        (snapshot) => snapshot.limitName === namedLimit[1] && snapshotHasLimitBlock(snapshot),
+      )
+    : accountBlock && (!message || isCodexLimitSnapshot(accountBlock))
+      ? accountBlock
+      : undefined;
   const entries = blockingSnapshot
     ? readWindowEntries(blockingSnapshot)
-    : ordinaryUsageAllowed === undefined
+    : !message && ordinaryUsageAllowed === undefined
       ? allSnapshots.flatMap(readWindowEntries)
       : [];
   const exhausted = selectRateLimitWindowEntry(
@@ -133,7 +144,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
     nowMs,
   );
   const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX];
-  if (exhausted && blockingSnapshot) {
+  if (exhausted && blockingSnapshot && (isCodexLimitSnapshot(blockingSnapshot) || namedLimit)) {
     const period =
       exhausted.window.windowDurationMins === 5 * 60
         ? "5-hour"
@@ -146,18 +157,29 @@ export function formatCodexUsageLimitErrorMessage(params: {
   const nextReset =
     exhausted?.window ??
     (message ? undefined : selectRateLimitWindowEntry(entries, nowMs, "next")?.window);
-  const codexRetryHint = extractCodexRetryHint(message);
-  if (nextReset && nextReset.resetsAtMs > nowMs) {
+  const { retryHint, detail } = splitCodexUsageLimitMessage(
+    exhausted && namedLimit ? message?.slice(namedLimit[0].length) : message,
+  );
+  const hasReset = nextReset && nextReset.resetsAtMs > nowMs;
+  if (hasReset) {
     parts.push(
       `Next reset in ${formatRelativeDuration(nextReset.resetsAtMs - nowMs)}, ${formatCalendarResetTime(nextReset.resetsAtMs, nowMs)}.`,
     );
-  } else if (codexRetryHint) {
-    parts.push(`Codex says to try again ${codexRetryHint}.`);
-  } else {
-    parts.push(message ?? "Check your plan and billing details.");
-    parts.push("OpenClaw could not determine a reset time from Codex.");
+  } else if (retryHint) {
+    parts.push(`Codex says to try again ${retryHint}.`);
   }
-  parts.push("You can switch Codex accounts or choose another model.");
+  if (detail) {
+    parts.push(detail);
+  }
+  if (!hasReset && !retryHint) {
+    parts.push("OpenClaw could not determine a reset time from Codex.");
+    if (!message) {
+      parts.push("Check your plan and billing details.");
+    }
+  }
+  if (!detail) {
+    parts.push("You can switch Codex accounts or choose another model.");
+  }
   return parts.join(" ");
 }
 
@@ -642,16 +664,27 @@ function hasWeeklySecondaryResetCadence(
   );
 }
 
-function extractCodexRetryHint(message: string | undefined): string | undefined {
+function splitCodexUsageLimitMessage(message: string | undefined): {
+  retryHint?: string;
+  detail?: string;
+} {
   if (!message) {
-    return undefined;
+    return {};
   }
-  const tryAgainAt = /\btry again\s+(at\s+[^.!?\n]+)(?:[.!?]|$)/iu.exec(message);
-  if (tryAgainAt?.[1]) {
-    return tryAgainAt[1].trim();
-  }
-  const tryAgainRelative = /\btry again\s+((?:tomorrow|in\s+[^.!?\n]+)[^.!?\n]*)(?:[.!?]|$)/iu.exec(
-    message,
-  );
-  return tryAgainRelative?.[1]?.trim();
+  // Codex appends its retry time after the plan-specific recovery instruction.
+  // Only remove that trailing clause. A decimal point is part of a duration.
+  const retry =
+    /\btry again\s+((?:at\s+|in\s+|tomorrow\b|later\b)(?:[^.!?\n]|\.(?=\d))*)[.!?]?$/iu.exec(
+      message,
+    );
+  const detail = (
+    retry ? message.slice(0, retry.index).replace(/(?:,?\s+or|[,;])?\s*$/iu, "") : message
+  )
+    .replace(/^you[’']ve hit your usage limit(?:[.;]\s*|$)/iu, "")
+    .trim();
+  const retryHint = retry?.[1]?.trim();
+  return {
+    retryHint: retryHint === "later" ? undefined : retryHint,
+    detail: detail && !/[.!?]$/u.test(detail) ? `${detail}.` : detail || undefined,
+  };
 }

@@ -67,9 +67,14 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         nowMs,
       },
       // Short enough that reply rendering keeps it instead of generic retry copy.
-      expected:
-        /^Codex reported a usage or quota limit\. Codex says to try again at Dec 2nd, 2026 12:50 AM\./,
-      rejected: /Next reset|chatgpt\.com/,
+      expected: /Codex says to try again at Dec 2nd, 2026 12:50 AM\..*purchase more credits/,
+      rejected: /Next reset/,
+    },
+    {
+      name: "preserves fractional retry durations",
+      options: { message: "You’ve hit your usage limit. Try again in 1.5 hours.", nowMs },
+      expected: /try again in 1\.5 hours\./,
+      rejected: /try again in 1\. /,
     },
     {
       name: "names the exhausted window whose reset it reports",
@@ -96,16 +101,19 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       name: "keeps the billing cause when cached windows still have capacity",
       options: {
         message: "Quota exceeded. Check your plan and billing details.",
-        rateLimits: bucket({ primary: window(17, nowSeconds + 3 * 3600) }),
+        rateLimits: byLimitId(bucket({ primary: window(17, nowSeconds + 3 * 3600) }), {
+          reserve: { limitId: "gpt-reserve", secondary: window(100, nowSeconds + 86_400, 10_080) },
+        }),
         nowMs,
       },
       expected: /Quota exceeded\. Check your plan and billing details\./,
-      rejected: /Next reset|Wait until/,
+      rejected: /Next reset|Wait until|Reserve/,
     },
     {
       name: "names an exhausted model-specific limit",
       options: {
-        message: "You've hit your usage limit. Try again at Dec 2nd, 2026 12:50 AM.",
+        message:
+          "You’ve hit your usage limit for Codex-Spark. Switch to another model now, or try again at Dec 2nd, 2026 12:50 AM.",
         rateLimits: byLimitId(bucket({ primary: window(13, nowSeconds + 4 * 3600) }), {
           spark: {
             limitId: "spark",

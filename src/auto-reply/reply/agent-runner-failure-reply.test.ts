@@ -25,6 +25,16 @@ const externalReply = (error: Error) =>
 const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
 
+it("keeps a Codex startup quota notice on the original thrown error", () => {
+  const message =
+    "Codex reported a usage or quota limit. You’ve reached your weekly Codex limit. Next reset in 5 days.";
+  const error = Object.assign(new Error(message), {
+    name: "CodexUsageLimitPromptError",
+    status: 429,
+  });
+  expect(knownReply(error)?.text).toBe(`⚠️ ${message}`);
+});
+
 it("shows unshrinkable request guidance without verbose diagnostics", () => {
   const reason =
     "The estimated foreground request budget still exceeds the 32768-token model window " +

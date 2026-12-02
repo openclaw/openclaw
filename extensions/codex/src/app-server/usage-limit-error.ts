@@ -89,6 +89,7 @@ type CodexUsageLimitErrorResult = {
 // HTTP 429 alone is not subscription exhaustion and must not inherit its reset cooldown.
 // `code` is Codex's typed rateLimitReachedType; the OpenAI provider classifies it.
 export class CodexUsageLimitPromptError extends Error {
+  override readonly name = "CodexUsageLimitPromptError";
   readonly status = 429;
 
   constructor(

@@ -19,10 +19,7 @@ import type { MessagingToolSend } from "../../embedded-agent-messaging.types.js"
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
-import {
-  renderAuthProfileFailoverCopy,
-  renderCodexUsageLimitCopy,
-} from "../../failover/user-copy.js";
+import { renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
 import { buildProviderAuthRecoveryHint } from "../../provider-auth-recovery-hint.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
@@ -53,7 +50,6 @@ type RunLivenessAttempt = Pick<
 >;
 
 type TerminalFailureContext = {
-  agentHarnessId?: string;
   assistantProfileFailureReason?: AuthProfileFailureReason | null;
   provider: string;
   runParams: Pick<Parameters<typeof buildProviderAuthRecoveryHint>[0], "config" | "workspaceDir">;
@@ -207,9 +203,6 @@ export function resolveIncompleteTurnPayloadText(params: {
     (failureFacts
       ? (failureFacts.requestFailureText ??
         failureFacts.providerRequestError?.userMessage ??
-        (params.terminalFailure?.agentHarnessId === "codex"
-          ? renderCodexUsageLimitCopy(formatErrorMessage(promptError))
-          : undefined) ??
         renderAssistantRequestFailureCopy({
           reason: failureFacts.reason,
           status: failureFacts.status,

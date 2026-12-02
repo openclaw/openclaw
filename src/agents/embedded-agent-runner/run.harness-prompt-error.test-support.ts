@@ -100,7 +100,7 @@ describe("harness prompt failure presentation", () => {
       new Error(
         "Codex reported a usage or quota limit. You’ve reached your weekly Codex limit. Next reset in 2 days, Wed, Dec 2 at 12:50 AM. You can switch Codex accounts or choose another model.",
       ),
-      { status: 429 },
+      { status: 429, name: id === "codex" ? "CodexUsageLimitPromptError" : "Error" },
     );
     registerAgentHarness({
       id,

@@ -11,6 +11,10 @@ import {
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "./classify.js";
+import {
+  isCodexUsageLimitPromptError,
+  renderCodexUsageLimitCopy,
+} from "./rate-limit-error-detail.js";
 import { classifyProviderRequestFacets } from "./request-error-facets.js";
 import { resolveRetryAfterMs } from "./retry-evidence.js";
 import { renderRateLimitResetCopy, resolveProviderRequestFailureCopy } from "./user-copy.js";
@@ -50,6 +54,7 @@ export function resolveReplyFailoverFacts(
     authMode: described.authMode,
     requestFailureText:
       storageCopy ??
+      (isCodexUsageLimitPromptError(error) ? renderCodexUsageLimitCopy(message) : undefined) ??
       (reason === "rate_limit"
         ? renderRateLimitResetCopy({
             ...described,
