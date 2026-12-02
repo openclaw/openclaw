@@ -69,26 +69,6 @@ export function SidebarAgentRowMenu(props: {
     const blocked = creationBlocked();
     runtimeConfig.read();
     return [
-      roster()
-        ? {
-            id: "show-only",
-            label: t("agentsHome.showOnlyAgent"),
-            class: "sidebar-customize-menu__item",
-            icon: <Icon name="listFilter" />,
-          }
-        : {
-            id: "show-all",
-            label: t("agentsHome.showAllAgents"),
-            class: "sidebar-customize-menu__item",
-            icon: <Icon name="users" />,
-            details: props.othersUnread ? (
-              <span
-                class="session-unread-dot"
-                role="img"
-                aria-label={t("agentsHome.otherAgentsUnread")}
-              />
-            ) : undefined,
-          },
       {
         id: "new-agent",
         label: t(creating ? "agentChip.creatingAgent" : "agentChip.newAgent"),

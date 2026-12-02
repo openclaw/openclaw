@@ -4,6 +4,8 @@ import { en } from "./en.ts";
 
 const enAgentsHome = {
   agentsHome: {
+    agents: "Agents",
+    pinned: "Pinned",
     pinnedAgents: "Pinned agents",
     noAssistantMessage: "No agent reply yet",
     viewSessions: "Sessions",

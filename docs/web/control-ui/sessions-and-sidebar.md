@@ -136,8 +136,8 @@ native creation controls.
 The selected agent sets the sidebar's agent scope. **My sessions**, a named owner,
 **Involving me**, and **All owners** stay within the selected agent; changing the
 owner never expands the list to other agents. Sidebar pins
-also follow that agent scope without removing their saved references. Choose
-**Show all agents** in the agent row's menu to browse across agents. Explicit rail shortcuts
+also follow that agent scope without removing their saved references. Every agent
+has a row at the top of the Sessions panel, so you can switch agents there. Explicit rail shortcuts
 remain available across agent selections.
 
 Session activity and unread indicators stay in the leading column across owner
@@ -523,7 +523,7 @@ records created before an update. Enable **Show system sessions** to inspect the
 Publication results and pull requests remain attached to the original conversation;
 this display filter does not change permissions or publication authority.
 
-Choose **Show all agents** in the agent row's **⋯** menu to expand the compact agent roster and clear any agent filter. The browser remembers the roster mode. Selecting an agent row opens its main conversation; use **Sessions** in that agent's options menu to browse only its conversations.
+The Sessions panel opens with **Agents**: one row per agent, with its avatar, name, and latest reply across its conversations. Pinned agents come first and show a pin; an agent with unread conversations shows an unread dot instead. Selecting an agent row opens its main conversation and lists that agent's sessions below the agent rows, under the Sessions header.
 
 Session-row owner avatars appear automatically when the signed-in user and session roster identify more than one human. With only one human, owner avatars stay hidden even when agents own or participate in sessions. Agent participants and undisplayed participant counts do not enable attribution. Session icons, channel avatars, and activity indicators keep their usual behavior.
 
@@ -531,7 +531,7 @@ Observer assessments such as **stuck** or **waiting on user** stay with their se
 
 Pending questions and approvals show their specific request when you tap, hover, or keyboard-focus the attention icon. Tapping the icon keeps the sidebar open; tap again or press Escape to dismiss the preview. The tooltip includes the oldest question, compact command, or approval title, plus a count of additional questions or approvals. This works in the regular session list and Home, including collapsed parents. Questions and approvals take priority over agent attention notes and failed runs; requests at the same priority show the oldest first. Answering, approving, cancelling, or expiry clears that request and reveals the next one. Previews wrap and truncate without adding another line to session rows. Secret questions show only the question text, never entered answers.
 
-Each agent row's **⋯** menu starts with **Show all agents** (or **Show only this agent** when all agents are shown) and **New agent**, followed by that agent's own actions. **New agent** opens a dialog to name the agent and choose or generate its avatar. Submitting immediately opens the named agent’s chat and selects its row. OpenClaw verifies inference before saving the agent and its greeting ("Hi, I’m Scout. Happy to help.") or enabling replies; a failed check explains the problem without creating an agent. The agent then asks you to choose one of four roles and, after your selection, asks for more detail about what you want to achieve. Messages remain in that chat when you leave and return. Help stays in the account menu. Choose **Show only this agent** in a row's menu to leave team mode with that agent selected. The session header keeps the owner-filter title, **Filter & sort**, and one **+** control; search and the view buttons stay in the rail.
+Each agent row's **⋯** menu starts with **New agent**, followed by that agent's own actions: **Pin**, **Sessions**, **Share** or **Create template**, **Settings**, and **Delete**. **New agent** opens a dialog to name the agent and choose or generate its avatar. Submitting immediately opens the named agent’s chat and selects its row. OpenClaw verifies inference before saving the agent and its greeting ("Hi, I’m Scout. Happy to help.") or enabling replies; a failed check explains the problem without creating an agent. The agent then asks you to choose one of four roles and, after your selection, asks for more detail about what you want to achieve. Messages remain in that chat when you leave and return. Help stays in the account menu. The session header keeps the owner-filter title, **Filter & sort**, and one **+** control; search and the view buttons stay in the rail.
 
 Agent avatars use the same precedence throughout the dashboard: an identity image (a data or same-origin URL), then the identity emoji, then a generated face. The face is stable for the agent ID, including after a rename, and uses crisp vector artwork in the sidebar, New session menu, identity chips, and chat. Configured workspace images also appear beside assistant replies after authenticated loading. A missing or failed image reveals the emoji or generated face. System agents always use the OpenClaw product mark, including in onboarding and custodian conversations; they never use a generated face. People keep their own profile images and initials.
 
@@ -540,8 +540,8 @@ In both sidebar modes, **Home** stays at the top of the rail, not in Pages. Clic
 Choosing **Show all agents** defaults the shared page scope to **All agents**. Choosing **Show only this agent** leaves team mode and scopes pages to that agent. This sets a default once when the mode changes: you can select an individual agent afterward, and page navigation preserves your choice. Automations, Dashboards, Sessions, and Usage support all-agent views. Mixed-agent lists identify the agent on each row with an avatar and name where needed. Each identity chip includes the agent ID in its tooltip and screen-reader label, such as `Molty (agent:main)`, so agents with the same display name remain distinguishable. If no name is available, the label uses `agent:<id>`. In Settings, the agent selector below the sidebar title keeps the same target across Agents, Models, Memory, and Skills; global settings remain global. Skill Workshop uses the agent selected through chat. Open an agent's main chat from its group header to select it for Skill Workshop. Chat actions still target the conversation's agent.
 
 Personal session pins stay in the Pinned section in both sidebar modes. Explicit
-rail shortcuts stay mixed with page, dashboard, and person shortcuts in your saved order. Agent pins are
-separate, larger avatar tiles above the agent roster; pinning an agent does not
+rail shortcuts stay mixed with page, dashboard, and person shortcuts in your saved order. Pinning an agent
+moves its row to the top of **Agents** and shows a pin; it does not
 move or duplicate its conversations. In **Show all agents**, each roster row
 represents one agent rather than an expandable session tree. Its latest
 available assistant reply appears beneath the name, and an activity ring

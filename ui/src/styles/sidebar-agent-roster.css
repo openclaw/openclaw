@@ -1,4 +1,5 @@
 openclaw-sidebar-agent-roster,
+.sidebar-agent-list,
 .sidebar-agent-roster--selected {
   --team-slot-gap: 4px;
   --roster-avatar-size: 28px;
@@ -440,4 +441,49 @@ openclaw-sidebar-agent-roster,
 
 .sidebar-agent-roster__pin--pinned svg {
   fill: currentColor;
+}
+
+/* Every agent leads the Sessions panel; the selected one keeps the shared row inset. */
+.sidebar-agent-list {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 8px 12px;
+}
+
+.sidebar-agent-list > .sidebar-agent-roster--selected {
+  padding-inline: 0;
+}
+
+/* A pinned agent's pin rests where the hover menu appears. */
+.sidebar-agent-list__pin {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.sidebar-agent-list__pin svg {
+  width: 13px;
+  height: 13px;
+}
+
+.sidebar-agent-list
+  .sidebar-agent-roster__header:has(
+    > .sidebar-agent-roster__signals :is(.sidebar-agent-list__pin, .session-unread-dot)
+  ) {
+  grid-template-columns: var(--roster-avatar-size) minmax(0, 1fr) auto;
+}
+
+.sidebar-agent-list
+  .sidebar-agent-roster__signals:has(.sidebar-agent-list__pin, .session-unread-dot) {
+  display: flex;
+  margin-inline-end: 3px;
+}
+
+/* The row's ⋯ takes the pin's place on hover. */
+.sidebar-agent-list
+  .sidebar-agent-roster__header:is(:hover, :has(:focus-visible))
+  > .sidebar-agent-roster__signals:has(.sidebar-agent-list__pin, .session-unread-dot) {
+  visibility: hidden;
 }

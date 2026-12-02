@@ -131,7 +131,10 @@ export function SidebarAgentRow(props: {
 }
 
 /** The selected agent leads its own list, so its main conversation is always one click away. */
-export function SidebarSelectedAgentRow(props: { host: AppSidebarRenderHost }) {
+export function SidebarSelectedAgentRow(props: {
+  host: AppSidebarRenderHost;
+  signals?: JSX.Element;
+}) {
   const host = () => props.host;
   const avatarGateway = useAvatarGatewayContext();
   const chip = createMemo(() => host().activeChipAgent());
@@ -239,6 +242,7 @@ export function SidebarSelectedAgentRow(props: { host: AppSidebarRenderHost }) {
               claimFocus={(id) => host().sidebarMenus.claimAgentRowFocus(id)}
               onOpen={() => host().openMainSession(selected().id)}
               onContextMenu={openContextMenu}
+              signals={props.signals}
               actions={
                 <AgentRowMenu
                   host={host()}

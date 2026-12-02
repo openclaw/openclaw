@@ -22,9 +22,9 @@ background work reports back to it, and activity elsewhere flows up to it.
 
 ## Home
 
-In the web app, your selected agent's row leads the session list. Click it to
-open that agent's main conversation (Home), or open its **⋯** menu for agent
-actions. Sessions that fork off the main conversation appear under **Threads**,
+In the web app, every agent has a row at the top of the Sessions panel. Click
+one to open that agent's main conversation (Home), or open its **⋯** menu for
+agent actions. Sessions that fork off the main conversation appear under **Threads**,
 group chats under **Groups**, and coding/CLI sessions under **Coding**.
 
 **New Session** opens an independent chat, not a child of Home. Home can still

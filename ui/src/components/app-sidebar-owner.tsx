@@ -4,10 +4,9 @@ import type { SessionObserverDigest } from "../../../packages/gateway-protocol/s
 import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
-import {
-  beginNativeWindowDrag,
-  beginNativeWindowDragFromTopInset,
-} from "../app/native-window-drag.ts";
+import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
+import { registerAgentsHomeEnglish } from "../i18n/locales/en-agents-home.ts";
+import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import {
   buildCatalogSessionKey,
   catalogSessionKeyFromSearch,
@@ -19,6 +18,7 @@ import {
   SidebarCustomizeHeader,
   SidebarOnlineHeader,
   SidebarPageHeader,
+  SidebarPanelHeader,
   SidebarPluginSectionHeader,
 } from "./app-sidebar-panel-headers.tsx";
 import "./sidebar-attention.tsx";
@@ -48,8 +48,7 @@ import {
   type SidebarToolActivity,
 } from "./app-sidebar-session-types.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
-import { SidebarSelectedAgentRow } from "./sidebar-agent-row.tsx";
-import { SidebarCollapseToggle } from "./sidebar-collapse-toggle.tsx";
+import { SidebarAgentList } from "./sidebar-agent-list.tsx";
 import { SidebarScrollContext, type createSidebarScroll } from "./sidebar-context-controller.ts";
 import { createSidebarMenus } from "./sidebar-menus.tsx";
 import { sidebarOnlineOrder } from "./sidebar-online-state.ts";
@@ -67,6 +66,8 @@ import { GatewayStatus } from "./solid/gateway-status.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { PanelRefreshStatus } from "./solid/panel-refresh-status.tsx";
 import { SidebarCommunityInvite } from "./solid/sidebar-community-invite.tsx";
+
+registerEnglishCatalog(registerAgentsHomeEnglish);
 
 const SidebarAgentRoster = lazy(() => import("./sidebar-agent-roster.tsx"), {
   export: "SidebarAgentRoster",
@@ -564,17 +565,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                 <Switch
                   fallback={
                     <>
-                      {/* The selected agent leads the list; Sessions titles the list below it. */}
-                      <Show when={this.sidebarAgentsMode === "chip"}>
-                        <div
-                          class="sidebar-panel-header sidebar-agent-lead"
-                          onMouseDown={beginNativeWindowDrag}
-                        >
-                          <SidebarSelectedAgentRow host={this} />
-                          <SidebarCollapseToggle onToggle={() => this.onToggleSidebar?.()} />
-                        </div>
+                      {/* Agents lead the panel; Sessions titles the list below them. */}
+                      <Show when={this.sidebarAgentsMode === "chip"} fallback={toolbar}>
+                        <SidebarPanelHeader onToggleSidebar={this.onToggleSidebar}>
+                          <span class="sidebar-panel-header__title">{t("agentsHome.agents")}</span>
+                        </SidebarPanelHeader>
                       </Show>
-                      {toolbar}
                     </>
                   }
                 >
@@ -608,6 +604,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                           hidden={Boolean(this.contextualSidebar)}
                         >
                           <SidebarScrollContext value={scroll}>
+                            <Show when={this.sidebarAgentsMode === "chip"}>
+                              <SidebarAgentList host={this} />
+                              {toolbar}
+                            </Show>
                             <Sessions />
                           </SidebarScrollContext>
                         </div>
