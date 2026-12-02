@@ -9,15 +9,9 @@ import { MEMORY_SYNC_DEFERRED, type MemorySyncOutcome } from "./manager-sync-out
 type MemorySearchMaintenanceManager = {
   adoptReindexRetryState(generation: MemoryReindexRetryState): void;
   takeReindexRetryStateForMaintenance(): MemoryReindexRetryState;
-  sync(params: { reason: string; force?: boolean }): Promise<void>;
   status(): { dirty?: boolean; lastSyncError?: string };
   statusAsync?(): Promise<{ dirty?: boolean; lastSyncError?: string }>;
   close(): Promise<void>;
-};
-
-type CancellableMaintenanceManager = MemorySearchMaintenanceManager & {
-  syncBackground?: (params: { reason: string; force?: boolean }) => Promise<void>;
-  beginClosing?: () => void;
 };
 
 const activeMaintenanceClosers = new WeakMap<object, Set<() => void>>();
@@ -32,10 +26,7 @@ export function abortMemorySearchMaintenance(owner: object): void {
   }
 }
 
-function trackActiveMaintenance(owner: object | undefined, onAbort: (() => void) | undefined) {
-  if (!owner || !onAbort) {
-    return () => {};
-  }
+function trackActiveMaintenance(owner: object, onAbort: () => void) {
   let closers = activeMaintenanceClosers.get(owner);
   if (!closers) {
     closers = new Set();
@@ -54,22 +45,19 @@ export async function runMemorySearchMaintenance<
   TManager extends MemorySearchMaintenanceManager = MemorySearchMaintenanceManager,
 >(params: {
   reason: string;
-  owner?: object;
-  isOwnerClosing?: () => boolean;
+  owner: object;
+  isOwnerClosing: () => boolean;
   takeDirtyGeneration: () => MemoryReindexRetryState;
   restoreDirtyGeneration: (generation: MemoryReindexRetryState) => void;
   acquireManager: () => Promise<TManager | null>;
-  syncManager?: (
+  syncManager: (
     manager: TManager,
     syncParams: { reason: string; force?: boolean },
   ) => Promise<void>;
-  abortManager?: (manager: TManager) => void;
+  abortManager: (manager: TManager) => void;
   onEmbeddingError?: (error: unknown) => void;
 }): Promise<MemorySyncOutcome> {
-  const ownerState = params.owner as { closing?: boolean; closed?: boolean } | undefined;
-  const isOwnerClosing = () =>
-    Boolean(params.isOwnerClosing?.() || ownerState?.closing || ownerState?.closed);
-  if (isOwnerClosing()) {
+  if (params.isOwnerClosing()) {
     return undefined;
   }
   const dirtyGeneration = params.takeDirtyGeneration();
@@ -84,7 +72,7 @@ export async function runMemorySearchMaintenance<
     params.restoreDirtyGeneration(dirtyGeneration);
     return undefined;
   }
-  if (isOwnerClosing()) {
+  if (params.isOwnerClosing()) {
     params.restoreDirtyGeneration(dirtyGeneration);
     await manager.close();
     return undefined;
@@ -92,23 +80,13 @@ export async function runMemorySearchMaintenance<
 
   let maintenanceError: Error | undefined;
   let incompleteReason: MemorySyncOutcome;
-  const cancellable = manager as CancellableMaintenanceManager;
-  const abort = params.abortManager
-    ? () => params.abortManager?.(manager)
-    : typeof cancellable.beginClosing === "function"
-      ? () => cancellable.beginClosing?.()
-      : undefined;
-  const untrack = trackActiveMaintenance(params.owner, abort);
+  const untrack = trackActiveMaintenance(params.owner, () => params.abortManager(manager));
   try {
     // The transient manager owns exactly this handed-off generation, merged with
     // its initial repair state. Full-retry flags still select rebuilds in runSync.
     manager.adoptReindexRetryState(dirtyGeneration);
     const runSync = (syncParams: { reason: string; force?: boolean }) =>
-      params.syncManager
-        ? params.syncManager(manager, syncParams)
-        : typeof cancellable.syncBackground === "function"
-          ? cancellable.syncBackground(syncParams)
-          : manager.sync(syncParams);
+      params.syncManager(manager, syncParams);
     try {
       await runSync({ reason: params.reason });
     } catch (err) {
@@ -142,7 +120,7 @@ export async function runMemorySearchMaintenance<
     maintenanceError ??= toErrorObject(err, "Memory search maintenance close failed");
   }
   if (maintenanceError) {
-    if (!isOwnerClosing() && isMemoryEmbeddingOperationError(maintenanceError)) {
+    if (!params.isOwnerClosing() && isMemoryEmbeddingOperationError(maintenanceError)) {
       params.onEmbeddingError?.(maintenanceError);
     }
     throw maintenanceError;

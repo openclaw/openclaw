@@ -338,12 +338,15 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   protected async syncPublishedIndexInBackground(params: { reason: string }): Promise<void> {
     await this.syncing?.catch(() => undefined);
     if (this.reindexProgress) {
-      return await this.syncBackground(params);
+      return await this.syncAdmitted(params);
     }
     await this.syncOutcomes.track(() =>
       searchMaintenance.runMemorySearchMaintenance({
         reason: params.reason,
         owner: this,
+        isOwnerClosing: () => this.closing || this.closed,
+        syncManager: (manager, syncParams) => manager.syncBackground(syncParams),
+        abortManager: (manager) => manager.beginClosing(),
         takeDirtyGeneration: () => this.takeSearchMaintenanceRequest(),
         restoreDirtyGeneration: (generation) => this.adoptReindexRetryState(generation),
         acquireManager: () =>

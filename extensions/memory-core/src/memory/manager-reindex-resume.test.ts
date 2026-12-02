@@ -42,6 +42,7 @@ describe("background reindex resumption", () => {
     "idle",
     "watch",
     "joined",
+    "recovery-close",
     "bootstrap",
     "changed",
     "targeted",
@@ -156,6 +157,7 @@ describe("background reindex resumption", () => {
         return readSourceState.apply(this, args);
       });
       let joined: Promise<void> | undefined;
+      let closing: Promise<void> | undefined;
       let injectedFailures = 0;
       // Delegate every write: interruption follows a durably completed source group.
       // oxlint-disable-next-line typescript/unbound-method -- Called with the intercepted owner.
@@ -184,6 +186,9 @@ describe("background reindex resumption", () => {
                 joined = manager.sync({ reason: "cli" });
                 void joined.catch(() => undefined);
               }
+            } else if (resume === "recovery-close" && groups.length === 2) {
+              joined = manager.sync({ reason: "cli" });
+              closing = manager.close();
             }
           }
         }
@@ -243,6 +248,23 @@ describe("background reindex resumption", () => {
             expect(shadow.isOpen).toBe(true);
             expect(shadow.shadowReleased).toBe(false);
           }
+        }
+
+        if (resume === "recovery-close") {
+          const databasePath = database.location()!;
+          // Keep the shadow suspended until recovery is due before the next quiet-period pass.
+          await vi.advanceTimersByTimeAsync(5 * 60_000 - 30_000 - 1);
+          release();
+          await vi.advanceTimersByTimeAsync(1);
+          await idle();
+          expect(joined).toBeDefined();
+          expect(closing).toBeDefined();
+          await Promise.all([joined, closing]);
+          using reopened = new DatabaseSync(databasePath, { readOnly: true });
+          expect(
+            reopened.prepare("SELECT path FROM memory_index_sources ORDER BY path").all(),
+          ).toEqual(sessionPaths.map((pathname) => ({ path: pathname })));
+          return;
         }
 
         if (resume === "close") {

@@ -631,8 +631,8 @@ it("cancels held detached maintenance embeddings during strict memory-core repla
     label: "memory-detached-maintenance-strict-reload",
   });
   let holdRequests = false;
-  const heldReqStarted = createDeferredCore<void>();
-  const heldResClosed = createDeferredCore<void>();
+  const heldReqStarted = createDeferredCore();
+  const heldResClosed = createDeferredCore();
   let heldResponse: http.ServerResponse | undefined;
   let heldResAborted = false;
   const server = http.createServer((req, res) => {
