@@ -734,9 +734,7 @@ describe("personal navigation rail", () => {
     const key = "agent:main:mine";
     const pin = `session:${key}`;
     const shortcut = `session-rail:${key}`;
-    const { sidebar, sessions, publish, dom } = await fixture({
-      sidebarEntries: [pin, shortcut],
-    });
+    const { sidebar, sessions, publish, dom } = await fixture({ sidebarEntries: [pin, shortcut] });
     publish({ category: "Research" }, "agent:main:other");
     await sidebar.updateComplete;
     const target = dom.query('[data-session-section="category:Research"]')!;
