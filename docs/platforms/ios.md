@@ -48,9 +48,10 @@ Open **Automations** in the sidebar to schedule a task for the selected agent. W
 ## Appearance
 
 Open **Settings → Device → Appearance** to choose a built-in theme, **System**,
-**Light**, or **Dark**, and an accent color. The 11 built-in families use the same
-palettes as Android. Native navigation, controls, typography, and Dynamic Type
-stay native; themes do not select different fonts.
+**Light**, or **Dark**, and an accent color. The default Claw family keeps the
+native iOS surfaces and text colors, even when you change just its accent. The
+other built-in families use Android-derived colors. Navigation, controls,
+typography, and Dynamic Type stay native; themes do not select different fonts.
 
 When your Gateway connection has a writable profile, appearance uses the same
 `ui.theme`, `ui.themeMode`, and `ui.accent` preferences as Android and the Dashboard.
