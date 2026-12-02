@@ -461,8 +461,6 @@ struct RootTabs: View {
         // Screens that choose their own edge style (Chat, Sessions) keep it; the nearer modifier wins.
         .scrollEdgeEffectStyle(.soft, for: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // The swipe-up shortcut fades the chat out and its destination in, bars included.
-        .modifier(ChatEndPullHandoffFade(handoff: self.endPullHandoff))
         .environment(self.endPullHandoff)
     }
 

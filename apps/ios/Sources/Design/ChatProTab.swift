@@ -173,6 +173,7 @@ struct ChatProTab: View {
                     .environment(catalog)
                     .id(catalog.id)
                     .chatEndPullHandoffLift()
+                    .chatEndPullArrival()
             }
             .task(id: self.viewModel.map(ObjectIdentifier.init)) {
                 // Screenshots start with text in the composer: `--openclaw-composer-text <text>`.
@@ -272,7 +273,7 @@ struct ChatProTab: View {
             // The main chat's page is the agent's profile.
             let title = self.isMainChat ? String(localized: "Agent info") : shortcut.title
             return OpenClawChatEndPull(title: title, systemImage: shortcut.systemImage) {
-                self.handOff { self.openInfo() }
+                self.handOff(waitsForArrival: true) { self.openInfo() }
             }
         case .newChat:
             // The same request as New Chat in the chat menu.
@@ -292,9 +293,9 @@ struct ChatProTab: View {
     }
 
     /// Lifts the chat out and brings the destination up, the way RootTabs opens Sessions.
-    private func handOff(_ open: @escaping @MainActor () -> Void) {
+    private func handOff(waitsForArrival: Bool = false, _ open: @escaping @MainActor () -> Void) {
         guard let handoff = self.endPullHandoff else { return open() }
-        handoff.open(reduceMotion: self.reduceMotion, open)
+        handoff.open(reduceMotion: self.reduceMotion, waitsForArrival: waitsForArrival, open)
     }
 
     private var chatHeader: some View {

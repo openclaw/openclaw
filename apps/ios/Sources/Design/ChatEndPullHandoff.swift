@@ -1,79 +1,112 @@
 import SwiftUI
+import UIKit
 
 /// The step from a chat to the place the swipe-up shortcut opens in the same column (Sessions, Main chat,
-/// Chat info, New chat). The chat lifts a little and fades, then the destination rises into place and fades
-/// in, about a quarter second in all, with no bounce. With Reduce Motion both halves are a plain fade.
+/// Chat info, New chat). A still picture of the chat covers the screen while the destination is built
+/// beneath it, so the column is never empty, however long that first build takes. Once the destination is
+/// drawn, the picture lifts a little and fades out while the destination rises into place: a short
+/// crossfade with no bounce. With Reduce Motion it is only the crossfade.
 @MainActor @Observable
 final class ChatEndPullHandoff {
     private(set) var lift: CGFloat = 0
-    private(set) var opacity: Double = 1
     @ObservationIgnored private var isRunning = false
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var pendingOpen: (@MainActor () -> Void)?
+    @ObservationIgnored private var cover: UIView?
+    @ObservationIgnored private var pendingReveal: (@MainActor () -> Void)?
 
     /// The chat moves up with the finger as it leaves; the destination comes up from below.
     static let exitLift: CGFloat = -8
     static let entryRise: CGFloat = 14
+    static let crossfade: TimeInterval = 0.22
 
-    func open(reduceMotion: Bool, _ open: @escaping @MainActor () -> Void) {
+    /// `waitsForArrival` holds the crossfade until the destination calls `destinationArrived()`. A pushed
+    /// page joins the window a few run loop turns after the push; anything else is drawn on the next one.
+    func open(reduceMotion: Bool, waitsForArrival: Bool = false, _ open: @escaping @MainActor () -> Void) {
         guard !self.isRunning else { return }
         self.isRunning = true
         self.generation += 1
         let generation = self.generation
-        self.pendingOpen = open
-        // The finger was already moving up, so the chat leaves at speed instead of easing in.
-        withAnimation(.easeOut(duration: 0.1)) {
-            self.opacity = 0
-            if !reduceMotion { self.lift = Self.exitLift }
-        } completion: {
-            guard self.generation == generation, let open = self.pendingOpen else { return }
-            self.pendingOpen = nil
-            // The swap happens while nothing shows, so the destination's own transitions stay out of it.
-            self.settle {
-                open()
-                self.lift = reduceMotion ? 0 : Self.entryRise
-            }
-            // The rise starts from the lowered pose only once that pose has been drawn.
-            DispatchQueue.main.async {
-                guard self.generation == generation else { return }
-                withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(duration: 0.2, bounce: 0)) {
-                    self.lift = 0
-                    self.opacity = 1
-                } completion: {
-                    if self.generation == generation { self.isRunning = false }
-                }
-            }
+        self.cover = Self.coverScreen()
+        self.settle {
+            open()
+            self.lift = reduceMotion ? 0 : Self.entryRise
         }
-        // If a completion never arrives (the view was rebuilt mid-way), still open and show the column.
+        let reveal: @MainActor @Sendable () -> Void = { [weak self] in
+            self?.reveal(generation: generation, reduceMotion: reduceMotion)
+        }
+        if waitsForArrival {
+            self.pendingReveal = reveal
+        } else {
+            DispatchQueue.main.async { MainActor.assumeIsolated { reveal() } }
+        }
+        // If the destination never reports in (it was replaced mid-way), still show it.
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: .seconds(1))
             guard let self, self.isRunning, self.generation == generation else { return }
-            self.generation += 1
-            let open = self.pendingOpen
-            self.pendingOpen = nil
-            self.settle {
-                open?()
-                self.lift = 0
-                self.opacity = 1
-            }
-            self.isRunning = false
+            self.reveal(generation: generation, reduceMotion: reduceMotion)
         }
+    }
+
+    /// Called once the destination has been laid out in the window.
+    func destinationArrived() {
+        guard let reveal = self.pendingReveal else { return }
+        self.pendingReveal = nil
+        reveal()
+    }
+
+    private func reveal(generation: Int, reduceMotion: Bool) {
+        guard self.generation == generation, self.isRunning else { return }
+        self.pendingReveal = nil
+        let cover = self.cover
+        self.cover = nil
+        if let layer = cover?.layer {
+            // Core Animation directly: it runs on the render server and ignores UIKit's animation switch.
+            let ease = CAMediaTimingFunction(name: .easeOut)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1
+            fade.toValue = 0
+            fade.duration = Self.crossfade
+            fade.timingFunction = ease
+            layer.opacity = 0
+            layer.add(fade, forKey: "chatEndPullFade")
+            if !reduceMotion {
+                let move = CABasicAnimation(keyPath: "transform.translation.y")
+                move.fromValue = 0
+                move.toValue = Self.exitLift
+                move.duration = Self.crossfade
+                move.timingFunction = ease
+                layer.setValue(Self.exitLift, forKeyPath: "transform.translation.y")
+                layer.add(move, forKey: "chatEndPullLift")
+            }
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.crossfade + 0.05))
+            cover?.removeFromSuperview()
+            if let self, self.generation == generation { self.isRunning = false }
+        }
+        withAnimation(.spring(duration: 0.28, bounce: 0)) {
+            self.lift = 0
+        }
+    }
+
+    /// A still picture of the app's window, laid over it.
+    private static func coverScreen() -> UIView? {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow }
+        guard let window, let picture = window.snapshotView(afterScreenUpdates: false) else { return nil }
+        picture.frame = window.bounds
+        picture.isUserInteractionEnabled = false
+        picture.accessibilityElementsHidden = true
+        window.addSubview(picture)
+        return picture
     }
 
     private func settle(_ change: () -> Void) {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction, change)
-    }
-}
-
-/// Fades the sidebar's detail column, bars included, with the handoff. Only this modifier reads the
-/// handoff's opacity, so its frames do not re-run the root view.
-struct ChatEndPullHandoffFade: ViewModifier {
-    let handoff: ChatEndPullHandoff
-
-    func body(content: Content) -> some View {
-        content.opacity(self.handoff.opacity)
     }
 }
 
@@ -88,8 +121,50 @@ struct ChatEndPullHandoffLift: ViewModifier {
     }
 }
 
+/// Tells the handoff when a pushed destination has been laid out in the window.
+private struct ChatEndPullArrivalSignal: UIViewRepresentable {
+    let arrived: @MainActor () -> Void
+
+    func makeUIView(context _: Context) -> SignalView {
+        let view = SignalView()
+        view.arrived = self.arrived
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_: SignalView, context _: Context) {}
+
+    final class SignalView: UIView {
+        var arrived: (@MainActor () -> Void)?
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard self.window != nil, let arrived = self.arrived else { return }
+            self.arrived = nil
+            // After this pass is committed, so the page is on screen before the picture fades.
+            DispatchQueue.main.async { MainActor.assumeIsolated { arrived() } }
+        }
+    }
+}
+
+private struct ChatEndPullArrival: ViewModifier {
+    @Environment(ChatEndPullHandoff.self) private var handoff: ChatEndPullHandoff?
+
+    func body(content: Content) -> some View {
+        content.background {
+            ChatEndPullArrivalSignal { [weak handoff] in handoff?.destinationArrived() }
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 extension View {
     func chatEndPullHandoffLift() -> some View {
         self.modifier(ChatEndPullHandoffLift())
+    }
+
+    /// For a destination the handoff waits for: reports once it is laid out in the window.
+    func chatEndPullArrival() -> some View {
+        self.modifier(ChatEndPullArrival())
     }
 }
