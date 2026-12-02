@@ -1,6 +1,7 @@
 import OpenClawProtocol
 
 public enum GatewayServerCapability: String, CaseIterable, Sendable {
+    case chatInputCustody = "chat-input-custody-v1"
     case chatSendRoutingContract = "chat-send-routing-contract"
     case sessionScopedChatMetadata = "session-scoped-chat-metadata"
     case sessionScopedStreamDeltas = "session-scoped-stream-deltas"
