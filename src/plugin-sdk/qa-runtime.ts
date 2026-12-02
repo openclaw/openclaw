@@ -2,6 +2,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { selectSessionTranscriptActiveEntries } from "../config/sessions/transcript-tree.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import { runExec } from "./process-runtime.js";
 import { loadQaRuntimeModule as loadQaRunnerRuntimeModule } from "./qa-runner-runtime.js";
@@ -15,6 +16,27 @@ export function selectQaActiveSessionTranscriptEvents(events: readonly unknown[]
     recordOf: (row) => row.event,
     failClosedOnInvalidLeafControl: true,
   });
+}
+
+// QA compares the same prepared provider facts the Gateway uses for runtime selection.
+export async function readQaCodexModelRouteSupport(
+  config: OpenClawConfig,
+  provider: string,
+  modelId: string,
+) {
+  const { buildAgentHarnessSupportContext } = await import("../agents/harness/support.js");
+  const { modelProvider } = buildAgentHarnessSupportContext({
+    config,
+    provider,
+    modelId,
+    requestedRuntime: "codex",
+    contextManagement: "native",
+    agentId: "qa",
+  });
+  return {
+    transportOverrides: modelProvider?.requestTransportOverrides,
+    compatibleIds: modelProvider?.runtimePolicy?.compatibleIds,
+  };
 }
 
 export { mergeAttemptToolMediaPayloads } from "../agents/embedded-agent-runner/run/tool-media-payloads.js";

@@ -94,7 +94,8 @@ alternate models that both runtimes can execute. The live collector checks provi
 selection before starting either cell.
 
 Generate the efficiency report from the second suite summary with
-`qa parity-report --runtime-axis --token-efficiency`. A live pair contributes
+`qa parity-report --runtime-axis --token-efficiency --summary <path-to-qa-suite-summary.json>`.
+A live pair contributes
 to the comparison only when both cells record configured selection and their
 billed assistant turns came from the expected runtimes. The report lists
 missing or mismatched evidence and fails the gate. Mock estimates remain

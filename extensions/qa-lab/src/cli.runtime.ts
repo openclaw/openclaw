@@ -29,7 +29,6 @@ import type { QaCliBackendAuthMode } from "./gateway-child.js";
 import { renderJsonlReplayMarkdownReport, runJsonlReplay } from "./jsonl-replay.js";
 import { startQaLabServer } from "./lab-server.js";
 import { runQaManualLane } from "./manual-lane.runtime.js";
-import { splitQaModelRef } from "./model-selection.js";
 import { resolveQaRuntimeModelPair } from "./model-selection.runtime.js";
 import { runQaMultipass } from "./multipass.runtime.js";
 import { resolveQaChannelDriverSelection } from "./profile-channel-selection.runtime.js";
@@ -39,7 +38,6 @@ import {
   resolveQaRunProfileMembership,
 } from "./profile-planning.js";
 import { DEFAULT_QA_LIVE_PROVIDER_MODE } from "./providers/index.js";
-import { readQaLiveProviderConfig } from "./providers/live-config.js";
 import { QA_CHANNEL_DEFAULT_SUITE_CONCURRENCY } from "./qa-channel-transport.js";
 import {
   addQaCredentialSet,
@@ -79,6 +77,7 @@ import {
 import { isQaSelfCheckSuccessful } from "./self-check.js";
 import { runQaSuiteWithInfraRetry } from "./suite-infra-retry.js";
 import { runQaFlowSuiteFromRuntime, runQaSuite } from "./suite-launch.runtime.js";
+import { resolveQaEfficiencyBenchmarkModels } from "./suite-model-selection.js";
 import {
   resolveQaSuiteScenarioChannel,
   resolveQaSuiteScenarioChannels,
@@ -737,26 +736,6 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   const claudeCliAuthMode = parseQaCliBackendAuthMode(opts.cliAuthMode);
   const primaryModel = opts.primaryModel?.trim() || undefined;
   const alternateModel = opts.alternateModel?.trim() || undefined;
-  if (opts.tokenEfficiency && providerMode === "live-frontier") {
-    const models = resolveQaRuntimeModelPair({ providerMode, primaryModel, alternateModel });
-    const custom = Object.values(models).flatMap((model) => {
-      const provider = splitQaModelRef(model)?.provider.trim().toLowerCase();
-      return provider && provider !== "openai" && provider !== "codex" ? [{ model, provider }] : [];
-    });
-    // Codex can also execute a custom native-command route. Its prepared Gateway owns
-    // endpoint and credential eligibility; a plain foreign provider cannot reach it.
-    const { providers } = await readQaLiveProviderConfig({
-      providerIds: custom.map(({ provider }) => provider),
-    });
-    const unsupported = custom.find(
-      ({ provider }) => providers[provider]?.auth !== "native-command",
-    );
-    if (unsupported) {
-      throw new Error(
-        `--token-efficiency cannot compare ${unsupported.model} with Codex. Select models supported by both runtimes with --model and --alt-model.`,
-      );
-    }
-  }
   const channelDriver = normalizeQaSuiteChannelDriver(opts.channelDriver);
   const explicitScenarioIds = resolveQaParityPackScenarioIds({
     parityPack: opts.parityPack,
@@ -859,6 +838,17 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   if (runner === "multipass" && liveChannelId) {
     throw new Error("--channel-driver live with --channel requires --runner host.");
   }
+  const benchmarkModels = opts.tokenEfficiency
+    ? await resolveQaEfficiencyBenchmarkModels({
+        providerMode: opts.providerMode === undefined ? undefined : providerMode,
+        primaryModel,
+        alternateModel,
+        scenarioIds,
+        scenarios: opts.scenarioDefinitions ?? readQaScenarioPack().scenarios,
+      })
+    : undefined;
+  const suiteProviderMode =
+    benchmarkModels?.providerMode ?? (opts.providerMode !== undefined ? providerMode : undefined);
   if (runner === "multipass") {
     rejectNonFlowScenarioIds({ option: "--runner multipass", scenarioIds });
     const thinkingDefault = parseQaThinkingLevel("--thinking", opts.thinking);
@@ -866,9 +856,9 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
       repoRoot,
       outputDir: resolveRepoRelativeOutputDir(repoRoot, opts.outputDir),
       transportId,
-      ...(opts.providerMode !== undefined ? { providerMode } : {}),
-      primaryModel,
-      alternateModel,
+      ...(suiteProviderMode !== undefined ? { providerMode: suiteProviderMode } : {}),
+      primaryModel: benchmarkModels?.primaryModel ?? primaryModel,
+      alternateModel: benchmarkModels?.alternateModel ?? alternateModel,
       fastMode: opts.fastMode,
       ...(thinkingDefault ? { thinkingDefault } : {}),
       allowFailures: true,
@@ -961,9 +951,9 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
         }
       : {}),
     ...(channelId ? { channelId } : {}),
-    ...(opts.providerMode !== undefined ? { providerMode } : {}),
-    primaryModel,
-    alternateModel,
+    ...(suiteProviderMode !== undefined ? { providerMode: suiteProviderMode } : {}),
+    primaryModel: benchmarkModels?.primaryModel ?? primaryModel,
+    alternateModel: benchmarkModels?.alternateModel ?? alternateModel,
     fastMode: opts.fastMode,
     failFast: opts.failFast,
     ...(thinkingDefault ? { thinkingDefault } : {}),

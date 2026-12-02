@@ -692,7 +692,7 @@ describe("qa cli", () => {
         providerMode: "live-frontier",
         alternateModel: "anthropic/claude-sonnet-4-6",
       },
-      /cannot compare anthropic\/claude-sonnet-4-6 with Codex/,
+      /cannot compare anthropic\/claude-sonnet-4-6 across OpenClaw and Codex/,
     ],
     [{ runtimePair: "openclaw,openclaw" }, /different runtimes/i],
     [{ runtimePair: "openclaw,,codex" }, /exactly two runtimes/i],
@@ -890,27 +890,41 @@ describe("qa cli", () => {
     },
   );
 
-  it("leaves a custom native-command benchmark route to the gateway", async () => {
+  it.each([
+    ["openai", { headers: { "X-QA": "fixture" } }],
+    ["custom", { auth: "native-command" }],
+  ] as const)("rejects a route that cannot serve both runtimes (%s)", async (provider, route) => {
+    const model = `${provider}/qa-model`;
     await writeJson(path.join(suiteArtifactsDir, "provider-config.json"), {
       models: {
         providers: {
-          custom: {
-            auth: "native-command",
-            baseUrl: "https://example.test/v1",
+          [provider]: {
+            baseUrl: "https://api.openai.com/v1",
             models: [{ id: "qa-model" }],
+            ...route,
           },
         },
       },
     });
+    await expect(
+      runSuite({
+        tokenEfficiency: true,
+        providerMode: "live-frontier",
+        primaryModel: model,
+        scenarioIds: ["channel-chat-baseline"],
+      }),
+    ).rejects.toThrow(`cannot compare ${model}`);
+    expect(runQaSuite).not.toHaveBeenCalled();
+  });
+
+  it("keeps a scenario's default mock provider for an efficiency run", async () => {
     await runSuite({
       tokenEfficiency: true,
-      providerMode: "live-frontier",
-      primaryModel: "custom/qa-model",
-      alternateModel: "openai/gpt-5.4",
-      scenarioIds: ["channel-chat-baseline"],
+      primaryModel: "mock-openai/gpt-5.6-luna",
+      scenarioIds: ["agent-progress-evidence"],
     });
     expectFields(mockFirstObjectArg(runQaSuite), {
-      primaryModel: "custom/qa-model",
+      providerMode: "mock-openai",
       runtimeSelection: "configured",
     });
   });
