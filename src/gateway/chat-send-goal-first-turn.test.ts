@@ -33,7 +33,9 @@ it("runs a goal started as the first message of a new session, like one started 
   });
   const claim = await acquireTestPortBlock({ offsets: [0] });
   try {
-    await new Promise<void>((resolve) => endpoint.listen(claim.port, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => {
+      endpoint.listen(claim.port, "127.0.0.1", resolve);
+    });
     const address = endpoint.address();
     if (!address || typeof address === "string") {
       throw new Error("model endpoint has no port");
