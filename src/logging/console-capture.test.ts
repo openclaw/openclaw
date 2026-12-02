@@ -121,11 +121,15 @@ describe("enableConsoleCapture", () => {
     vi.stubGlobal("console", { ...console, log });
     try {
       enableConsoleCapture();
-      expect(
+      const writeReport = () =>
         writeCapturedConsoleReport("token=sample\u2028retry", (text) =>
           text.replaceAll("\u2028", "\\u2028"),
-        ),
-      ).toBe(true);
+        );
+      vi.stubEnv("OPENCLAW_TEST_RUNTIME_LOG", undefined);
+      expect(writeReport()).toBe(true);
+      expect(log).not.toHaveBeenCalled();
+      vi.stubEnv("OPENCLAW_TEST_RUNTIME_LOG", "1");
+      expect(writeReport()).toBe(true);
       expect(log).toHaveBeenCalledWith("token=***\\u2028retry");
     } finally {
       vi.unstubAllGlobals();

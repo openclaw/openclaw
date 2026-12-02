@@ -10,7 +10,7 @@ import { formatJsonConsoleLine } from "./json-console-line.js";
 import { type LogLevel, normalizeLogLevel } from "./levels.js";
 import { getLogger } from "./logger.js";
 import { redactSensitiveText } from "./redact.js";
-import { loggingState } from "./state.js";
+import { loggingState, shouldEmitRuntimeLog } from "./state.js";
 import { formatTimestamp } from "./timestamps.js";
 import type { ConsoleStyle, LoggerSettings } from "./types.js";
 
@@ -239,6 +239,9 @@ export function writeCapturedConsoleReport(
   const original = loggingState.rawConsole;
   if (!original) {
     return false;
+  }
+  if (!shouldEmitRuntimeLog()) {
+    return true;
   }
   writeLoggedConsoleOutput({
     level: "info",
