@@ -30,13 +30,13 @@ mode.
 The current audited safe-deny names are:
 
 ```text
-agents_list, automations, canvas, code_execution, create_goal, dashboard,
+agents_list, ask_user, automations, canvas, code_execution, create_goal, dashboard,
 dismiss_task, gateway, get_goal, github_identity_status, github_publish,
 image_generate, intent, memory_forget, memory_get, memory_recall, memory_search,
 memory_store, message, music_generate, openclaw, plugins, portal,
 progress_card, screen, secrets, session_status, show_widget, skill_library,
 skill_workshop, suggest_task, terminal, theme, tts, update_goal,
-video_generate, web_fetch, wiki_apply, wiki_get, wiki_lint, wiki_search, wiki_status, x_search,
+video_generate, web_fetch, web_search, wiki_apply, wiki_get, wiki_lint, wiki_search, wiki_status, x_search,
 agents_wait, sessions, sessions_send, sessions_list, sessions_history, sessions_search,
 sessions_spawn, sessions_yield, subagents, conversations_list, conversations_send,
 conversations_turn
@@ -61,15 +61,22 @@ outside the audited set. Denying `plugins` denies OpenClaw's plugin-management
 tool and enforces that Codex's plugin-discovery features (`tool_suggest`,
 `recommended_plugins`) stay disabled without disabling unrelated hosted apps or
 MCP servers. Denying goal tools (`get_goal`, `create_goal`, `update_goal`)
-enforces that Codex native `goals` stays disabled.
+enforces that Codex native `goals` stays disabled. Denying `ask_user` disables
+Codex native user-input questions (`tools.experimental_request_user_input.enabled=false`
+and `features.default_mode_request_user_input=false`) and suppresses native
+question guidance. Denying `web_search` sets `web_search="disabled"` and turns
+off `features.standalone_web_search`, `features.web_search_cached`, and
+`features.web_search_request`, rotating an existing search-enabled thread onto a
+disabled configuration.
 OpenClaw sets `agents.enabled=false` and turns off `features.multi_agent` and
 `features.multi_agent_v2` on every thread it starts or resumes, so
 `spawn_agent`, `send_input`, `resume_agent` and the v2 cross-thread tools are
 not available; delegation uses `sessions_spawn`. When a session, conversation,
-delegation, goal, or plugin-management deny applies, managed Codex requirements
-or legacy managed config that pin the corresponding Codex feature on make the
-turn fail before inference instead of re-enabling it. Without such a deny, a
-managed pin wins and Codex keeps its native tools.
+delegation, goal, plugin-management, `ask_user`, or `web_search` deny applies,
+managed Codex requirements (including `allowedWebSearchModes` excluding
+`"disabled"`) or legacy managed config that pin the corresponding Codex feature
+or setting on make the turn fail before inference instead of re-enabling it.
+Without such a deny, a managed pin wins and Codex keeps its native tools.
 
 Policy-restricted turns have no Codex environment selection or native Code Mode.
 OpenClaw disables inherited and configured MCP servers, attests that they remain

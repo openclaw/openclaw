@@ -3,6 +3,10 @@ import { isHostScopedAgentToolActive } from "openclaw/plugin-sdk/agent-harness-r
 import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import {
+  buildCodexSafeDenyThreadConfigPatch,
+  deniesCodexNativeWebSearch,
+} from "../../native-tool-policy.js";
 import type { CodexAppServerClient } from "./client.js";
 import {
   buildCodexDefaultCollaborationPolicy,
@@ -445,6 +449,7 @@ export function buildCodexRuntimeThreadConfigForRun(
     ...(options.restrictedToolSurfaceInheritedMcpServerNames ?? []),
     ...(isJsonObject(configMcpServers) ? Object.keys(configMcpServers) : []),
   ];
+  const webSearchDenied = deniesCodexNativeWebSearch(params.pluginHarnessToolPolicySafeDeniedTools);
   // Codex validates each transport before it applies `enabled`. Preserve the
   // transport here; the deny patch below disables it and attestation proves it stayed inactive.
   const webSearchConfig = resolveCodexWebSearchPlan({
@@ -452,7 +457,7 @@ export function buildCodexRuntimeThreadConfigForRun(
     disableTools: params.disableTools,
     nativeToolSurfaceEnabled: isCodexResponsesOAuthRun(params) || options.nativeCodeModeEnabled,
     nativeProviderWebSearchSupport: options.nativeProviderWebSearchSupport,
-    webSearchAllowed: options.webSearchAllowed,
+    webSearchAllowed: webSearchDenied ? false : options.webSearchAllowed,
   }).threadConfig;
   const baseConfig = buildCodexRuntimeThreadConfig(
     mergeCodexThreadConfigs(config, webSearchConfig),
@@ -478,9 +483,7 @@ export function buildCodexRuntimeThreadConfigForRun(
             "skills.bundled.enabled": false,
           }
         : undefined,
-      params.pluginHarnessToolPolicySafeDeniedTools?.includes("image_generate")
-        ? { "features.image_generation": false }
-        : undefined,
+      buildCodexSafeDenyThreadConfigPatch(params.pluginHarnessToolPolicySafeDeniedTools),
       messageOnlySourceReply ||
         params.pluginHarnessToolPolicyRestricted === true ||
         params.requireWorkspaceOnly === true
@@ -597,6 +600,7 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
     restrictedToolSurface: boolean;
     requiredNativeShell?: boolean;
     additionalDeniedFeatures?: readonly string[];
+    denyWebSearch?: boolean;
     allowedManagedRequirementsFingerprint?: string;
     allowConfiguredManagedHooks?: boolean;
     privateManagedHooksPresent?: boolean;
@@ -634,6 +638,20 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
       hasManagedHooks ||= hasNonEmptyJsonValue(hooks);
       if (hasManagedHooks && !managedHooksAllowed) {
         throw new Error("Codex restricted tool surface cannot override managed hooks");
+      }
+    }
+  }
+  if (options.restrictedToolSurface || options.denyWebSearch) {
+    for (const key of ["allowedWebSearchModes", "allowed_web_search_modes"] as const) {
+      const allowedModes = requirements[key];
+      if (allowedModes === undefined || allowedModes === null) {
+        continue;
+      }
+      if (!Array.isArray(allowedModes) || allowedModes.some((mode) => typeof mode !== "string")) {
+        throw new Error("Codex configRequirements/read returned invalid web search requirements");
+      }
+      if (allowedModes.length > 0 && !allowedModes.includes("disabled")) {
+        throw new Error("Codex tool policy cannot override required web_search modes");
       }
     }
   }

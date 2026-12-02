@@ -98,3 +98,97 @@ export function readCodexAuthoredConfigValue(
     ? readCodexConfigValue(layer.config, key)
     : undefined;
 }
+
+const CODEX_LEGACY_FEATURE_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["multi_agent", ["collab"]],
+  ["image_generation", ["imagegenext"]],
+]);
+
+const isCodexFeatureEnabled = (value: unknown) =>
+  value === true || (isJsonObject(value) && value.enabled === true);
+
+/** Whether an active layer that session flags cannot override itself enables one of these keys. */
+function codexManagedLayerEnables(
+  layers: readonly unknown[] | null | undefined,
+  keys: readonly string[],
+  enables: (value: unknown) => boolean,
+): boolean {
+  return (
+    layers?.some((layer) => {
+      if (
+        !isJsonObject(layer) ||
+        layer.disabledReason ||
+        !isJsonObject(layer.name) ||
+        typeof layer.name.type !== "string" ||
+        CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(layer.name.type) ||
+        !isJsonObject(layer.config)
+      ) {
+        return false;
+      }
+      const config = layer.config;
+      return keys.some((key) => enables(readCodexConfigValue(config, key)));
+    }) === true
+  );
+}
+
+/** Rejects a non-overridable effective setting that enables a safe-denied native capability. */
+export function assertCodexManagedConfigDoesNotPinDeniedSettings(
+  effectiveConfig: CodexConfigReadResponse,
+  options: {
+    deniedFeatures: readonly string[];
+    askUserDenied?: boolean;
+    webSearchDenied?: boolean;
+  },
+): void {
+  const { config, origins, layers } = effectiveConfig;
+  // Built-in defaults have no origin and remain overridable by session flags, so an
+  // origin-less value is managed only when an active managed layer itself enables it.
+  const isNonOverridable = (
+    origin: { name: { type: string } } | undefined,
+    keys: readonly string[],
+    enables: (value: unknown) => boolean,
+  ) =>
+    origin
+      ? !CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(origin.name.type)
+      : codexManagedLayerEnables(layers, keys, enables);
+  const readEffectiveSetting = (key: string) =>
+    (origins ? readCodexAuthoredConfigValue(effectiveConfig, key) : undefined) ??
+    readCodexConfigValue(config, key);
+
+  const features = config.features;
+  if (isJsonObject(features)) {
+    for (const feature of options.deniedFeatures) {
+      const keys = [feature, ...(CODEX_LEGACY_FEATURE_ALIASES.get(feature) ?? [])];
+      const featureKeys = keys.map((key) => `features.${key}`);
+      for (const key of keys) {
+        if (!isCodexFeatureEnabled(features[key])) {
+          continue;
+        }
+        // Codex reports a table's (and a boolean's) origin on its enabled field.
+        const origin = origins?.[`features.${key}.enabled`] ?? origins?.[`features.${key}`];
+        if (isNonOverridable(origin, featureKeys, isCodexFeatureEnabled)) {
+          throw new Error(`Codex tool policy cannot override managed feature ${feature}`);
+        }
+      }
+    }
+  }
+  if (options.askUserDenied) {
+    const key = "tools.experimental_request_user_input.enabled";
+    const origin = origins?.[key] ?? origins?.["tools.experimental_request_user_input"];
+    if (
+      readEffectiveSetting(key) === true &&
+      isNonOverridable(origin, [key], (value) => value === true)
+    ) {
+      throw new Error(`Codex tool policy cannot override managed setting ${key}`);
+    }
+  }
+  if (options.webSearchDenied) {
+    const enablesSearch = (value: unknown) => typeof value === "string" && value !== "disabled";
+    if (
+      enablesSearch(readEffectiveSetting("web_search")) &&
+      isNonOverridable(origins?.web_search, ["web_search"], enablesSearch)
+    ) {
+      throw new Error("Codex tool policy cannot override managed setting web_search");
+    }
+  }
+}

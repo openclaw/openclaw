@@ -207,6 +207,45 @@ describe("Codex subagent native tool policy", () => {
     expect(config["agents.enabled"]).toBe(false);
   });
 
+  it("enforces web_search and ask_user denies natively without disabling native coding tools", async () => {
+    const deny = ["ask_user", "web_search"];
+    const policy = await prepare({
+      sessionKey: "agent:main:main",
+      sessionId: "policy-search-and-ask",
+      config: { agents: { entries: { main: { tools: { profile: "coding", deny } } } } },
+    });
+    expect(policy.toolPolicyRestricted).toBe(false);
+    expect(policy.safeDeniedToolNames).toEqual(deny);
+    for (const tool of deny) {
+      expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(false);
+    }
+    const config = threadConfig(
+      policy,
+      {
+        "features.apps": true,
+        "features.default_mode_request_user_input": true,
+        "tools.experimental_request_user_input.enabled": true,
+        "features.standalone_web_search": true,
+        "features.web_search_cached": true,
+        "features.web_search_request": true,
+        web_search: "live",
+      },
+      { webSearchAllowed: true },
+    );
+    expect(config).toMatchObject({
+      "features.code_mode": true,
+      "features.shell_tool": true,
+      "features.default_mode_request_user_input": false,
+      "tools.experimental_request_user_input.enabled": false,
+      "features.standalone_web_search": false,
+      "features.web_search_cached": false,
+      "features.web_search_request": false,
+      web_search: "disabled",
+    });
+    expect(config["features.unified_exec"]).not.toBe(false);
+    expect(config["features.view_image"]).not.toBe(false);
+  });
+
   it.each(["nodes", "computer", "browser", "mobile_ui", "view_image", "exec", "sessions_*"])(
     "restricts the whole native surface for unaudited or indivisible denial %s",
     async (deniedTool) => {

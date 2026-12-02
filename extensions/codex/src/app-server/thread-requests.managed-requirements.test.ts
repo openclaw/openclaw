@@ -63,4 +63,26 @@ describe("configured app-server managed requirements", () => {
       }),
     ).resolves.toEqual({ enableManagedHooks: false });
   });
+
+  it("rejects managed web search modes that exclude disabled when web_search is denied", async () => {
+    const rejectRequest = vi.fn(async () => ({
+      requirements: { allowedWebSearchModes: ["cached", "live"] },
+    }));
+    await expect(
+      assertCodexManagedRequirementsDoNotOverrideToolPolicy({ request: rejectRequest } as never, {
+        restrictedToolSurface: false,
+        denyWebSearch: true,
+      }),
+    ).rejects.toThrow("cannot override required web_search modes");
+
+    const allowRequest = vi.fn(async () => ({
+      requirements: { allowedWebSearchModes: ["disabled", "cached"] },
+    }));
+    await expect(
+      assertCodexManagedRequirementsDoNotOverrideToolPolicy({ request: allowRequest } as never, {
+        restrictedToolSurface: false,
+        denyWebSearch: true,
+      }),
+    ).resolves.toEqual({ enableManagedHooks: false });
+  });
 });

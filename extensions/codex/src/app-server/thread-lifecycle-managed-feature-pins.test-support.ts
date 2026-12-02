@@ -87,6 +87,11 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
     { denied: "update_goal", feature: "goals" },
     { denied: "plugins", feature: "tool_suggest" },
     { denied: "plugins", feature: "recommended_plugins" },
+    // Question and web-search denies fail closed when managed policy pins Codex counterparts on.
+    { denied: "ask_user", feature: "default_mode_request_user_input" },
+    { denied: "web_search", feature: "standalone_web_search" },
+    { denied: "web_search", feature: "web_search_cached" },
+    { denied: "web_search", feature: "web_search_request" },
   ])(
     "fails closed when requirements pin $feature on for a $denied deny",
     async ({ denied, feature }) => {
@@ -102,6 +107,16 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
     },
   );
 
+  it("fails closed when requirements exclude disabled web_search mode for a web_search deny", async () => {
+    const { request, result } = run(
+      "web_search",
+      { config: {}, layers: [] },
+      { allowedWebSearchModes: ["cached", "live"] },
+    );
+    await expect(result).rejects.toThrow("cannot override required web_search modes");
+    expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
+  });
+
   it.each(Object.entries(LEGACY_PINS))(
     "fails closed when a legacy managed layer pins delegation on (%s) for a session-tool deny",
     async (_shape, configRead) => {
@@ -115,6 +130,8 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
     { denied: "create_goal", feature: "goals" },
     { denied: "plugins", feature: "tool_suggest" },
     { denied: "plugins", feature: "recommended_plugins" },
+    { denied: "ask_user", feature: "default_mode_request_user_input" },
+    { denied: "web_search", feature: "standalone_web_search" },
   ])(
     "fails closed when a legacy managed layer pins $feature on for a $denied deny",
     async ({ denied, feature }) => {
@@ -144,6 +161,58 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
 
   it.each([
     {
+      name: "tools.experimental_request_user_input.enabled in raw legacy layer",
+      denied: "ask_user",
+      // Matches Codex 0.172.0 config/read where config.tools omits experimental_request_user_input.
+      configRead: {
+        config: { tools: { web_search: null } },
+        origins: {
+          "tools.experimental_request_user_input.enabled": {
+            name: LEGACY_FILE,
+            version: "sha256:x",
+          },
+        },
+        layers: [
+          {
+            name: LEGACY_FILE,
+            version: "sha256:x",
+            config: { tools: { experimental_request_user_input: { enabled: true } } },
+          },
+        ],
+      },
+      message: "cannot override managed setting tools.experimental_request_user_input.enabled",
+    },
+    {
+      name: "web_search mode in legacy layer",
+      denied: "web_search",
+      configRead: {
+        config: { web_search: "indexed" },
+        origins: { web_search: { name: LEGACY_FILE, version: "sha256:x" } },
+        layers: [],
+      },
+      message: "cannot override managed setting web_search",
+    },
+    {
+      name: "web_search mode without an origin",
+      denied: "web_search",
+      configRead: {
+        config: { web_search: "live" },
+        origins: {},
+        layers: [managedLayer({ web_search: "live" })],
+      },
+      message: "cannot override managed setting web_search",
+    },
+  ])(
+    "fails closed when a legacy managed layer pins $name for a $denied deny",
+    async ({ denied, configRead, message }) => {
+      const { request, result } = run(denied, configRead, {});
+      await expect(result).rejects.toThrow(message);
+      expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
+    },
+  );
+
+  it.each([
+    {
       name: "session-overridable V2 delegation layer",
       denied: "sessions_send",
       configRead: legacy(
@@ -163,6 +232,24 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
       denied: "plugins",
       configRead: {
         config: { features: { tool_suggest: true }, file_opener: "none" },
+        origins: { file_opener: { name: LEGACY_FILE, version: "sha256:x" } },
+        layers: [managedLayer({ file_opener: "none" })],
+      },
+    },
+    {
+      name: "legacy layer already setting web_search=disabled",
+      denied: "web_search",
+      configRead: {
+        config: { web_search: "disabled" },
+        origins: { web_search: { name: LEGACY_FILE, version: "sha256:x" } },
+        layers: [],
+      },
+    },
+    {
+      name: "default web_search beside an unrelated managed layer",
+      denied: "web_search",
+      configRead: {
+        config: { web_search: "cached", file_opener: "none" },
         origins: { file_opener: { name: LEGACY_FILE, version: "sha256:x" } },
         layers: [managedLayer({ file_opener: "none" })],
       },
