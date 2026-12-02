@@ -1,5 +1,6 @@
 import type { Locator, Page, Request } from "playwright";
 import { expect, it } from "vitest";
+import { escapeMarkdownText } from "../../../src/shared/text/escape-markdown.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -206,15 +207,16 @@ suite.define(() => {
         async ({ page }) => {
           // Relative-label minute refreshes are separate from quote geometry and focus.
           await page.clock.setFixedTime(new Date("2026-10-25T09:19:30Z"));
-          const selected = `${passage} The selected deployment and rollback instructions must remain available in full.\nKeep the complete second line and the long identifier deployment_configuration_review_012345678901234567890123456789.`;
+          const selected =
+            "# enable_cache = true\n[manual]: https://example.com/manual\nKeep the complete deployment_configuration_review_012345678901234567890123456789.";
           const comment =
             "Keep all of the selected context.\nExplain the rollback steps before changing the deployment.";
-          const { source, gateway } = await openChat(page, selected);
-          await addComment(page, source, comment);
+          const { gateway } = await openChat(page, `~~~text\n${selected}\n~~~`);
+          await addComment(page, page.locator(".chat-bubble pre code"), comment);
           const params = await sendComment(page, gateway);
           const quoted = selected
             .split("\n")
-            .map((line) => `> ${line}`)
+            .map((line) => `> ${escapeMarkdownText(line)}`)
             .join("\n");
           expect(params.message).toBe(`${quoted}\n\n${comment}`);
           await gateway.emitChatFinal({
@@ -231,7 +233,7 @@ suite.define(() => {
           await waitForChatScrollIdle(page);
           const blockquote = page.locator(".chat-bubble blockquote");
           await blockquote.waitFor();
-          // The quoted passage keeps both lines; the comment follows as ordinary message text.
+          // The quoted passage keeps all lines literal; the comment follows as ordinary message text.
           const quoteText = (await blockquote.textContent())?.replace(/\s+/g, " ").trim();
           expect(quoteText).toBe(selected.replace(/\s+/g, " "));
           const bubble = page.locator(".chat-bubble").filter({ has: page.locator("blockquote") });
