@@ -1144,7 +1144,7 @@ describe("CI timing sampler provenance", () => {
   it("replays complete captures byte-for-byte without GitHub and rejects invalid cohorts", async () => {
     const jobs = pair().jobs;
     for (const job of jobs) {
-      job.log += "\n\u001b[31mUnicode 雪 🦊\u001b[0m\r\n";
+      job.log += "\n\u001b[31mUnicode 雪 🦊\u2028line\u2029paragraph\u001b[0m\r\n".repeat(2_048);
     }
     const fixture = makeFixture({ jobs });
     invoke(fixture, false, 2, [], "capture");
