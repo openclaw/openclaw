@@ -71,24 +71,30 @@ else if (args[0] === 'pack') {
     engines: {},
   });
   vi.spyOn(serviceConversion, "stageReleaseService").mockImplementation(async () => {
-    expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toHaveLength(1);
+    const entries = await fs.readdir(path.join(resolvePrefix(), "releases"));
+    expect(entries.filter((entry) => entry !== ".update.lock")).toHaveLength(1);
     throw new Error("fixture service staging failed");
   });
   try {
     openOpenClawStateDatabase({ env: process.env });
     const run = await createUpdateRunAsync({ trigger: "cli" });
-    expect(
-      await prepareUpdate({
-        runId: run.runId,
-        runningRoot,
-        runningVersion: "2026.11.20",
-        channel: "stable",
-        node,
-      }),
-    ).toEqual({
+    const outcome = await prepareUpdate({
+      runId: run.runId,
+      runningRoot,
+      runningVersion: "2026.11.20",
+      channel: "stable",
+      node,
+    });
+    const record = await getUpdateRunAsync(run.runId);
+    expect(record).toMatchObject({ status: "failed", phase: "finished", reason: "update-failed" });
+    expect(record?.steps.find((step) => step.step === "outcome")?.detail).toContain(
+      "fixture service staging failed",
+    );
+    expect(outcome).toEqual({
       status: "failed",
       reason: "update-failed",
       message: "The update failed before anything changed. The current version is still running.",
+      record,
     });
     expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
     expect(await readTrial()).toBeNull();

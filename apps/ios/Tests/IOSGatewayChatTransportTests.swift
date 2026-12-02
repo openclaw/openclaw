@@ -123,6 +123,7 @@ struct IOSGatewayChatTransportTests {
     }
 
     private func withSessionTransport(
+        gateway: GatewayNodeSession = GatewayNodeSession(),
         unreadAckAdvertisement: Bool? = true,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
@@ -181,7 +182,6 @@ struct IOSGatewayChatTransportTests {
                 return try .data(JSONSerialization.data(withJSONObject: frame))
             })
         })
-        let gateway = GatewayNodeSession()
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.allowStoredDeviceAuth = false
         do {
@@ -198,6 +198,58 @@ struct IOSGatewayChatTransportTests {
         } catch {
             await gateway.disconnect()
             throw error
+        }
+    }
+
+    @Test func `active chat subscription moves and releases on the same socket`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            try await transport.setActiveSessionKey("agent:reviewer:first")
+            try await transport.setActiveSessionKey("agent:reviewer:first")
+            try await transport.setActiveSessionKey("agent:reviewer:next")
+            await transport.releaseActiveSessionSubscription()
+            let requests = await recorder.all()
+            #expect(requests.map(\.method) == [
+                "sessions.messages.subscribe", "sessions.messages.subscribe",
+                "sessions.messages.unsubscribe", "sessions.messages.unsubscribe",
+            ])
+            #expect(requests.map { $0.params["key"]?.value as? String } == [
+                "agent:reviewer:first", "agent:reviewer:next", "agent:reviewer:first", "agent:reviewer:next",
+            ])
+        }
+    }
+
+    @Test @MainActor func `reconnecting subscribes only the active chat on the replacement socket`() async throws {
+        let gateway = GatewayNodeSession()
+        let transport = IOSGatewayChatTransport(gateway: gateway)
+        let active = "agent:reviewer:active"
+        try await self.withSessionTransport(gateway: gateway) { _, _ in
+            try await transport.setActiveSessionKey("agent:reviewer:retired")
+            try await transport.setActiveSessionKey(active)
+        }
+        try await self.withSessionTransport(gateway: gateway) { _, recorder in
+            try await transport.setActiveSessionKey(active)
+            try await transport.setActiveSessionKey(active)
+            let replay = await recorder.all()
+            #expect(replay.map(\.method) == ["sessions.messages.subscribe"])
+            #expect(replay.first?.params["key"]?.value as? String == active)
+        }
+    }
+
+    @Test func `shared chat stays subscribed until the last presentation releases it`() async throws {
+        try await self.withSessionTransport { original, recorder in
+            let shared = IOSChatMessageSubscriptions()
+            let first = IOSGatewayChatTransport(gateway: original.gateway, subscriptions: shared)
+            let other = IOSGatewayChatTransport(gateway: original.gateway, subscriptions: shared)
+            let key = "agent:reviewer:next"
+            try await first.setActiveSessionKey(key)
+            try await other.setActiveSessionKey(key)
+            await first.releaseActiveSessionSubscription()
+            let retained = await recorder.all()
+            #expect(retained.map(\.method) == ["sessions.messages.subscribe"])
+            await other.releaseActiveSessionSubscription()
+            let released = await recorder.all()
+            #expect(released.map(\.method) == ["sessions.messages.subscribe", "sessions.messages.unsubscribe"])
+            #expect(released.allSatisfy { $0.params["key"]?.value as? String == key })
         }
     }
 

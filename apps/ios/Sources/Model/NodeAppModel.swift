@@ -850,7 +850,8 @@ final class NodeAppModel {
             outboxGatewayID: outboxGatewayID,
             mediaArtifactLoader: IOSMediaArtifactLoader(connectionProvider: connectionProvider),
             sourceResourceLoader: IOSSourceResourceLoader(
-                gateway: self.operatorSession, connectionProvider: connectionProvider))
+                gateway: self.operatorSession, connectionProvider: connectionProvider),
+            subscriptions: self.chatMessageSubscriptions)
     }
 
     /// Gateway identity the transcript cache is scoped to: the active
@@ -877,6 +878,7 @@ final class NodeAppModel {
 
     /// Chat and the persistent sidebar consume the same Gateway-scoped request lifecycle.
     let chatPresentation = IOSChatViewModelOwner()
+    private let chatMessageSubscriptions = IOSChatMessageSubscriptions()
     var liveSettingsAccount: SettingsAccount?
     @ObservationIgnored var settingsAccountDiskMemo: SettingsAccount?
     var agentAvatarImages: [String: UIImage] = [:]
@@ -3379,6 +3381,12 @@ extension NodeAppModel {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         self.focusChatSession(sessionKey)
+        // Start loading the selected chat before the drawer redraws. Cold routing still restores first.
+        if let current = self.chatPresentation.viewModel, current.sessionKey != self.chatSessionKey,
+           self.chatSessionRoutingContract != nil
+        {
+            self.chatPresentation.sync(appModel: self)
+        }
         self.openChatRequestID &+= 1
     }
 
@@ -4343,6 +4351,19 @@ extension NodeAppModel {
         return self.isGatewayConnected(owner) ? 1_000_000_000 : nil
     }
 
+    private func waitForGatewayReconnectRecheck(owner: GatewaySessionRole, delay: UInt64) async {
+        guard !self.isBackgrounded, self.isGatewayConnected(owner) else {
+            try? await Task.sleep(nanoseconds: delay)
+            return
+        }
+        // A live foreground socket needs no retry. Resume on a drop or on entering
+        // the background, where the existing grace period and lease deadlines apply.
+        let connectedInForeground = Observations { !self.isBackgrounded && self.isGatewayConnected(owner) }
+        for await connected in connectedInForeground where !connected {
+            return
+        }
+    }
+
     private func isCurrentGatewayRoute(generation: UInt64, stableID: String) -> Bool {
         generation == self.gatewayRouteGeneration &&
             GatewayStableIdentifier.matches(
@@ -4591,7 +4612,7 @@ extension NodeAppModel {
                   self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
             {
                 if let delay = self.gatewayReconnectLoopDelay(owner: .operator) {
-                    try? await Task.sleep(nanoseconds: delay)
+                    await self.waitForGatewayReconnectRecheck(owner: .operator, delay: delay)
                     continue
                 }
 
@@ -4911,7 +4932,7 @@ extension NodeAppModel {
                   self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
             {
                 if let delay = self.gatewayReconnectLoopDelay(owner: .node) {
-                    try? await Task.sleep(nanoseconds: delay)
+                    await self.waitForGatewayReconnectRecheck(owner: .node, delay: delay)
                     continue
                 }
                 if !self.isLocalGatewayFixtureEnabled {
@@ -6725,6 +6746,9 @@ extension NodeAppModel {
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
+        let status = await self.watchMessagingService.status()
+        // An installed companion can receive the snapshot later even when it is not reachable.
+        guard shouldContinue(), status.supported, status.paired, status.appInstalled else { return }
         let deliveryGeneration = self.gatewayConnectGeneration
         let sessionKey = self.chatSessionKey
         let agentID = self.chatDeliveryAgentId

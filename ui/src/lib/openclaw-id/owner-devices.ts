@@ -1,4 +1,4 @@
-// Owner devices for the account menu's "Your devices" (OCF-280): which listed
+// Owner devices for the account menu's "Signed-in devices" (OCF-280): which listed
 // device is this browser, who approved each device, which devices a device
 // approved, and the signed Revocation that removes one. The claw keeps an
 // allowlist: revoking a device deletes it together with every device it
