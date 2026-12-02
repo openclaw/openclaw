@@ -286,11 +286,11 @@ keep these invariants. Implementation details and rationale are
   `src/update/run.ts`, `src/update/store.ts`.
 - **Keep the updater small.** Non-test TypeScript under `src/update/` has a
   line budget in `config/update-lines-baseline.txt`, enforced by
-  `pnpm check:update-lines-ratchet` and allowed only to fall.
+  `pnpm check:update-lines-ratchet`.
   Count literal LF lines, including blanks and comments, but exclude tests and
   test-support files.
-  A change adding lines must name what it removes; lower the baseline whenever
-  the total shrinks.
+  Offset new lines with removals or explicitly raise the baseline to the exact
+  new count in the same PR for review. Lower the baseline whenever the total shrinks.
 - **Prepare while the old Gateway serves.** Prepare the candidate separately
   and check it at its serving path with its own loader; candidate checks must
   not write live state the running build still reads.

@@ -12,7 +12,8 @@ import {
 } from "./lib/shrink-ratchet.mts";
 
 const BASELINE = "config/update-lines-baseline.txt";
-const HEADER = "# Non-test TypeScript LF lines under src/update; this budget may only shrink.\n";
+const HEADER =
+  "# Non-test TypeScript LF lines under src/update; this budget must match the current count.\n";
 
 function countLines(root: string, ref: string | null) {
   const files = execFileSync(
@@ -74,16 +75,20 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
       throw new Error("The update-line ratchet needs a comparison base; pass --base <ref>.");
     }
     const previous = loadRatchetReference(root, base, BASELINE, parseBaseline);
-    const before = countLines(root, base);
     const baseline = loadRatchetSnapshot(root, BASELINE, args.staged, parseBaseline);
     const current = countLines(root, args.staged ? "" : null);
-    const allowed = Math.min(previous ?? before, before);
-    if (baseline > allowed) {
-      throw new Error(`${BASELINE} may only shrink: ${baseline} > ${allowed}.`);
+    // Only raising an existing budget opts in to exceeding the base tree's size.
+    if (previous === null || baseline <= previous) {
+      const before = countLines(root, base);
+      if (baseline > before) {
+        throw new Error(
+          `${BASELINE} exceeds the comparison tree's count: ${baseline} > ${before}.`,
+        );
+      }
     }
     if (current > baseline) {
       throw new Error(
-        `Update-line ratchet rejects growth: ${current} > ${baseline} LF lines in src/update. Remove ${current - baseline} lines; a change adding lines must name what it removes.`,
+        `Update-line ratchet rejects growth: ${current} > ${baseline} LF lines in src/update. Remove ${current - baseline} lines or explicitly raise ${BASELINE} to ${current} for review.`,
       );
     }
     if (args.prune) {

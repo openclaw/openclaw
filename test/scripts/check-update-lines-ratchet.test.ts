@@ -64,7 +64,17 @@ it("counts recursive LF lines, including untracked TypeScript, but not tests or 
   expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining("3 > 2 LF lines"));
 });
 
-it("requires lowering the budget on shrink and prevents buying the lines back after merge", () => {
+it("allows a PR to raise the budget to its current size", () => {
+  const f = fixture();
+  f.write(source, "one\ntwo\nthree\n");
+  f.write(baseline, "3\n");
+  expect(f.check()).toBe(0);
+  f.write(baseline, "4\n");
+  expect(f.check()).toBe(1);
+  expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining("from 4 to 3"));
+});
+
+it("requires lowering the budget on shrink and prevents buying the lines back without a new increase", () => {
   const f = fixture();
   f.git("rm", source);
   f.write("src/update/replacement.ts", "replacement\n");
@@ -75,19 +85,18 @@ it("requires lowering the budget on shrink and prevents buying the lines back af
   const merged = f.commit();
   vi.stubEnv("GITHUB_ACTIONS", "true");
   f.write(source, "regrowth\n");
-  f.write(baseline, "2\n");
   expect(f.check([], merged)).toBe(1);
   expect(f.check(["--prune"], merged)).toBe(1);
-  expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining("may only shrink: 2 > 1"));
+  expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining("2 > 1 LF lines"));
 });
 
 it("checks the index with --staged rather than unstaged sources or budget edits", () => {
   const f = fixture();
-  f.write(source, "one\n");
-  f.write(baseline, "1\n");
-  f.git("add", ".");
   f.write(source, "one\ntwo\nthree\n");
   f.write(baseline, "3\n");
+  f.git("add", ".");
+  f.write(source, "one\ntwo\nthree\nfour\n");
+  f.write(baseline, "5\n");
   expect(f.check(["--staged"])).toBe(0);
   expect(f.check()).toBe(1);
   expect(f.check(["--staged", "--prune"])).toBe(1);
@@ -98,5 +107,7 @@ it("limits the first baseline to the comparison tree's actual size", () => {
   f.write(source, "one\ntwo\nthree\n");
   f.write(baseline, "3\n");
   expect(f.check()).toBe(1);
-  expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining("may only shrink: 3 > 2"));
+  expect(console.error).toHaveBeenLastCalledWith(
+    expect.stringContaining("exceeds the comparison tree's count: 3 > 2"),
+  );
 });
