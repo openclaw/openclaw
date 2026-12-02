@@ -328,6 +328,8 @@ public enum OpenClawChatGatewayPayloadCodec {
         case sessionPullRequestsChanged = "controlUi.sessionPullRequests.changed"
         case questionRequested = "question.requested"
         case questionResolved = "question.resolved"
+        case presence
+        case sessionTyping = "session.typing"
     }
 
     /// Checks only the name, before a transport buffers or decodes the payload.
@@ -387,6 +389,20 @@ public enum OpenClawChatGatewayPayloadCodec {
             return decode(QuestionRecord.self).map(OpenClawChatTransportEvent.questionRequested)
         case .questionResolved:
             return decode(OpenClawQuestionResolvedEvent.self).map(OpenClawChatTransportEvent.questionResolved)
+        case .presence, .sessionTyping:
+            return self.peopleEvent(kind, frame)
+        }
+    }
+
+    /// Who has a chat open and who is typing in it.
+    private static func peopleEvent(_ kind: EventKind, _ frame: EventFrame) -> OpenClawChatTransportEvent? {
+        guard let payload = frame.payload else { return nil }
+        switch kind {
+        case .sessionTyping:
+            return (try? GatewayPayloadDecoding.decode(payload, as: OpenClawSessionTypingEvent.self))
+                .map(OpenClawChatTransportEvent.sessionTyping)
+        default:
+            return (try? JSONEncoder().encode(payload)).map(OpenClawChatTransportEvent.presence)
         }
     }
 
