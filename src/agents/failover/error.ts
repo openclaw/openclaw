@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.types.js";
+import type { RateLimitAccountResets } from "../auth-profiles/usage-state.js";
 import { isProviderRequestSizeCeilingError, isTimeoutErrorMessage } from "./message-patterns.js";
 import type { FailoverReason } from "./signal.js";
 
@@ -55,6 +56,7 @@ export type FallbackAttemptRecord = {
   error?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
+  rateLimitAccounts?: RateLimitAccountResets;
 };
 
 /** Structured error used to carry model fallback/failover metadata across layers. */
@@ -88,6 +90,8 @@ export class FailoverError extends Error {
   readonly soonestCooldownExpiry?: number | null;
   /** Absolute provider reset, preserved when diagnostics become user-facing text. */
   readonly rateLimitResetAt?: number;
+  /** Which account resets first when every account is limited; the reset above stays enforced. */
+  readonly rateLimitAccounts?: RateLimitAccountResets;
 
   constructor(
     message: string,
@@ -117,6 +121,7 @@ export class FailoverError extends Error {
     this.requested = params.requested;
     this.soonestCooldownExpiry = params.soonestCooldownExpiry;
     this.rateLimitResetAt = params.rateLimitResetAt;
+    this.rateLimitAccounts = params.rateLimitAccounts;
   }
 }
 

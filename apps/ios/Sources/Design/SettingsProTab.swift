@@ -57,6 +57,7 @@ struct SettingsProTab: View {
     @State var suppressCredentialPersist = false
     @State var watchDirectSetupStatusText: String?
     @State var isSendingWatchDirectSetup = false
+    @State var systemReview: NodeAppModel.ExecApprovalPrompt?
     @State var notificationStatus: SettingsNotificationStatus = .checking
     @State var diagnosticsLastRunText: String?
     @State var diagnosticsIssueCount: Int?
