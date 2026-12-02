@@ -14,6 +14,10 @@ import {
   getSubagentRunByRunId,
   resetSubagentRegistryForTests,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import {
+  getAttachedBackend,
+  getSessionControllerOperation,
+} from "../sessions/session-controller.state.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import {
@@ -120,8 +124,11 @@ async function startModel(markerPath: string, ending: Revocation) {
   const allowFollowupReply = createDeferred();
   const releaseLeaf = createDeferred();
   const firstSettleQueued = createDeferred();
-  const settleAccepted = createDeferred();
-  const control: { turnoverAnswers?: string[]; beforeEffect?: () => Promise<void> } = {};
+  const settleAccepted = createDeferred<string | undefined>();
+  const control: {
+    firstWake?: { sessionKey: string; runId: string; message: string; answers: string[] };
+    beforeEffect?: () => Promise<void>;
+  } = {};
   const receivedAnswers: string[] = [];
   let turnoverWakes = 0;
   let failedRunnerInput: Item[] | undefined;
@@ -160,9 +167,20 @@ async function startModel(markerPath: string, ending: Revocation) {
       const added = newInputText(input, failedRunnerInput);
       const answers = deliveredLeafAnswers(added, leaves);
       receivedAnswers.push(...answers);
-      if (control.turnoverAnswers?.every((answer) => answers.includes(answer))) {
+      const firstWake = control.firstWake;
+      if (
+        firstWake &&
+        added.some((text) => text.includes(firstWake.message)) &&
+        firstWake.answers.every((answer) => answers.includes(answer))
+      ) {
+        const operation = getSessionControllerOperation(firstWake.sessionKey);
+        const runId = operation && getAttachedBackend(operation)?.runId;
+        settleAccepted.resolve(runId);
+        if (runId !== firstWake.runId) {
+          reply("RUNNER-DONE");
+          return;
+        }
         turnoverWakes += 1;
-        settleAccepted.resolve();
         await control.beforeEffect?.();
         if (ending === "model error") {
           failedRunnerInput = input;
@@ -345,25 +363,37 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
       await wait((await send(ROOT_FOLLOWUP)).runId);
       // Only the first wake's leaves can already name its blocker. Other results
       // may be delivered in a later wake, after the busy requester replies.
-      model.control.turnoverAnswers = await within(
+      model.control.firstWake = await within(
         untilPublished(() => {
-          const answers = LEAF_ANSWERS.filter((_, index) => {
-            const leaf = leaves[index]!;
-            const delivery = getSubagentRunByRunId(leaf.runId)?.delivery?.requesterDelivery;
-            return (
-              delivery?.state === "waiting" &&
+          const batch = leaves.flatMap((leaf, index) => {
+            const row = getSubagentRunByRunId(leaf.runId);
+            const delivery = row?.delivery?.requesterDelivery;
+            const prepared = row?.requesterSettleWake?.privateInput;
+            return delivery?.state === "waiting" &&
               delivery.runId === settleRun.runId &&
-              delivery.blockingRunId
-            );
+              delivery.blockingRunId &&
+              prepared?.runId === settleRun.runId
+              ? [{ prepared, answer: LEAF_ANSWERS[index]! }]
+              : [];
           });
-          return answers.length ? answers : undefined;
+          const first = batch[0];
+          return first
+            ? {
+                runId: first.prepared.runId,
+                message: first.prepared.message,
+                sessionKey: runner.childSessionKey,
+                answers: batch.map((item) => item.answer),
+              }
+            : undefined;
         }),
       );
       model.allowFollowupReply();
       await wait(followup.runId);
 
-      await within(model.settleAccepted);
-      await wait(settleRun.runId);
+      expect(await within(model.settleAccepted), "provider run for the first queued wake").toBe(
+        settleRun.runId,
+      );
+      expect(["ok", "error"]).toContain((await wait(settleRun.runId)).status);
       const requiresDelivery = revocation === "none" || revocation === "model error";
       for (const leaf of leaves) {
         const row = await within(
