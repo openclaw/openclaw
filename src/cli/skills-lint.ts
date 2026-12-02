@@ -27,13 +27,15 @@ function isInScope(candidate: string, roots: readonly string[]): boolean {
 
 function isMissingReference(
   ref: Reference,
+  baseDir: string,
   dir: string,
   collection: string,
   projectRoots: ReadonlySet<string>,
   skillDirs: ReadonlyMap<string, string>,
 ): boolean {
-  let name = ref.target.split(/[?#]/u, 1)[0] ?? "";
+  let name = ref.target;
   if (ref.kind === "link") {
+    name = name.split(/[?#]/u, 1)[0] ?? "";
     try {
       name = decodeURIComponent(name);
     } catch {
@@ -47,21 +49,21 @@ function isMissingReference(
   }
   const owner =
     !anchored && ref.kind === "path" && ref.owner ? skillDirs.get(ref.owner) : undefined;
-  const base = owner ?? dir;
-  const local = path.resolve(base, name);
-  const boundaries = owner ? [owner] : [dir, path.dirname(dir), collection, ...projectRoots];
-  const candidates = new Set([local]);
-  if (ref.kind === "path" && !anchored && !owner && (!name.startsWith("./") || ref.checkout)) {
-    const relative = name.replace(/^\.\//u, "");
-    if (SOURCE_PATH.test(relative)) {
+  const boundaries = owner
+    ? [owner]
+    : [path.dirname(baseDir), path.dirname(dir), collection, ...projectRoots];
+  const candidates = new Set([path.resolve(owner ?? baseDir, name)]);
+  if (name.startsWith("../")) {
+    candidates.add(path.resolve(dir, name));
+  }
+  if (ref.kind === "path" && !anchored && !owner) {
+    if (ref.checkout || SOURCE_PATH.test(name)) {
       for (const root of projectRoots) {
-        candidates.add(path.resolve(root, relative));
+        candidates.add(path.resolve(root, name));
       }
-    } else {
-      const slash = relative.indexOf("/");
-      const resourceDir = path.join(dir, relative.slice(0, slash));
+    } else if (!name.startsWith("./")) {
+      const resourceDir = path.join(dir, name.slice(0, name.indexOf("/")));
       if (
-        slash < 0 ||
         !isInScope(resourceDir, [dir]) ||
         !fs.statSync(resourceDir, { throwIfNoEntry: false })?.isDirectory()
       ) {
@@ -72,7 +74,8 @@ function isMissingReference(
 
   return [...candidates].every(
     (candidate) =>
-      isInScope(candidate, boundaries) && !fs.statSync(candidate, { throwIfNoEntry: false }),
+      isInScope(candidate, boundaries) &&
+      !fs.statSync(candidate, { throwIfNoEntry: false })?.isFile(),
   );
 }
 
@@ -142,7 +145,7 @@ export async function lintAgentSkills(agentId?: string, directory?: string) {
         ? resolvePathViaExistingAncestorSync(skill.discoveryRoot.path)
         : path.dirname(dir);
       for (const ref of findMarkdownFileReferences(content)) {
-        if (isMissingReference(ref, dir, collection, roots, skillDirs)) {
+        if (isMissingReference(ref, skill.baseDir, dir, collection, roots, skillDirs)) {
           findings.push({ skill: skill.name, file, line: ref.line, target: ref.target });
         }
       }

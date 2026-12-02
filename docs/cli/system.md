@@ -40,6 +40,8 @@ Use `--mode now` to submit a system event to ordinary session execution. It
 targets the **main** session by default and waits behind existing work. The
 legacy default mode, `next-heartbeat`, attaches the event to a suitable scheduled
 automation for that session; it reports an error if no eligible job exists.
+A one-shot reminder can receive the event even if it must wait for its active
+hours. A reminder with an empty window (equal start and end) cannot.
 If the Gateway restarts before that job runs, the notice stays with the job.
 Disabling or removing the job discards its pending notices.
 It does not move to another reminder or to the next user message.
