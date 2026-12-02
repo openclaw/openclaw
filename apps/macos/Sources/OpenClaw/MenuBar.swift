@@ -397,35 +397,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard !Task.isCancelled else { return }
                 self.credentialLogger
                     .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
-                self.showCredentialStartupFailure(
-                    schemaMismatch: error as? NewerStateSchemaError,
-                    serviceRecovery: Self.credentialStartupRecovery(
-                        for: error, installedService: installedService))
+                self.showCredentialStartupFailure(error, installedService: installedService)
             }
         }
     }
 
-    static func credentialStartupRecovery(
-        for error: Error, installedService: GatewayLaunchAgentManager.InstalledServiceCLI?) -> String?
+    static func credentialStartupAlert(
+        for error: Error,
+        installedService: GatewayLaunchAgentManager.InstalledServiceCLI?) -> (title: String, message: String)
     {
-        guard let installedService, !installedService.usesAppManagedCLI else { return nil }
-        return (error as? ClientCredentialStartup.GatewayServiceSchemaRefusal)?.recoverySuggestion
+        if let mismatch = error as? NewerStateSchemaError {
+            return ("OpenClaw app update required", mismatch.localizedDescription)
+        }
+        if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
+           !installedService.usesAppManagedCLI
+        {
+            return ("The macOS app and Gateway are on different versions", "Run openclaw update.")
+        }
+        return (
+            "OpenClaw client credentials need recovery",
+            "Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
+                "If you restored a backup, restore its matching client credentials too.")
     }
 
-    private func showCredentialStartupFailure(schemaMismatch: NewerStateSchemaError?, serviceRecovery: String?) {
-        let title = schemaMismatch == nil
-            ? "OpenClaw client credentials need recovery"
-            : "OpenClaw app update required"
-        let message = schemaMismatch?.localizedDescription ?? serviceRecovery ??
-            ("Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
-                "If you restored a backup, restore its matching client credentials too.")
+    private func showCredentialStartupFailure(
+        _ error: Error, installedService: GatewayLaunchAgentManager.InstalledServiceCLI?)
+    {
+        let (title, message) = Self.credentialStartupAlert(for: error, installedService: installedService)
         self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
         if AppLaunchRuntimePlan.current.allowsActivation {
             let alert = NSAlert()
             alert.alertStyle = .critical
             alert.messageText = title
             alert.informativeText = message
-            if schemaMismatch != nil, let releases = URL(string: "https://github.com/openclaw/openclaw/releases") {
+            if error is NewerStateSchemaError,
+               let releases = URL(string: "https://github.com/openclaw/openclaw/releases")
+            {
                 // This path cannot depend on Sparkle or Gateway credentials having started.
                 alert.addButton(withTitle: "Open Downloads")
                 alert.addButton(withTitle: "Quit")
