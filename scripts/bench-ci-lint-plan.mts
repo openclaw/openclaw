@@ -40,8 +40,11 @@ const elapsedMs = performance.now() - started;
 const used = process.cpuUsage(cpu);
 const coreShards = createOxlintShards({ splitCore: true, only: new Set(["core"]) });
 const coreStripes = Array.from({ length: 5 }, (_, index) =>
-  selectCoreOxlintStripe(coreShards, { index: index + 1, total: 5 }, { isolateLargeTargets: true })
-    .map(({ args }) => args),
+  selectCoreOxlintStripe(
+    coreShards,
+    { index: index + 1, total: 5 },
+    { isolateLargeTargets: true },
+  ).map(({ args }) => args),
 );
 console.log(
   JSON.stringify({

@@ -506,14 +506,30 @@ describe("run-oxlint", () => {
   });
 
   it("keeps UI off the Gateway row without moving other five-stripe targets", () => {
-    const shards = ["alpha", "agents", "infra", "small", "gateway", "beta", "gamma", "delta", "epsilon", "ui", "packages"]
-      .map((name) => ({
-        name: name === "ui" || name === "packages" ? `core:${name}` : `core:src:${name}`,
-        args: ["--tsconfig", "config/tsconfig/oxlint.core.json", name === "ui" || name === "packages" ? name : `src/${name}`],
-      }));
+    const shards = [
+      "alpha",
+      "agents",
+      "infra",
+      "small",
+      "gateway",
+      "beta",
+      "gamma",
+      "delta",
+      "epsilon",
+      "ui",
+      "packages",
+    ].map((name) => ({
+      name: name === "ui" || name === "packages" ? `core:${name}` : `core:src:${name}`,
+      args: [
+        "--tsconfig",
+        "config/tsconfig/oxlint.core.json",
+        name === "ui" || name === "packages" ? name : `src/${name}`,
+      ],
+    }));
     const targets = (index: number, total: number) =>
-      selectCoreOxlintStripe(shards, { index, total }, { isolateLargeTargets: true })
-        .flatMap((shard) => shard.args.slice(2));
+      selectCoreOxlintStripe(shards, { index, total }, { isolateLargeTargets: true }).flatMap(
+        (shard) => shard.args.slice(2),
+      );
     expect(targets(4, 5)).toEqual(["src/small", "src/epsilon", "ui"]);
     expect(targets(5, 5)).toEqual(["src/gateway"]);
     expect(targets(1, 5)).toEqual(["src/alpha", "src/beta", "packages"]);
