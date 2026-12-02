@@ -513,7 +513,8 @@
     "!dist/plugin-sdk/skill-workshop-host-runtime.d.ts",
     "!dist/plugin-sdk/skill-workshop-host-cli.d.ts",
     "!dist/plugin-sdk/meeting-plugin-entry.d.ts",
-    "!dist/plugin-sdk/agent-control-runtime.d.ts"
+    "!dist/plugin-sdk/agent-control-runtime.d.ts",
+    "!dist/plugin-sdk/status-page.d.ts"
   ],
   "type": "module",
   "main": "dist/index.js",
@@ -1723,6 +1724,9 @@
     "./plugin-sdk/status-helpers": {
       "types": "./dist/plugin-sdk/status-helpers.d.ts",
       "default": "./dist/plugin-sdk/status-helpers.js"
+    },
+    "./plugin-sdk/status-page": {
+      "default": "./dist/plugin-sdk/status-page.js"
     },
     "./plugin-sdk/speech": {
       "default": "./dist/plugin-sdk/speech.js"
