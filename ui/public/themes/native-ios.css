@@ -3,22 +3,22 @@
 :root.openclaw-native-ios[data-theme] {
   background: var(--bg);
 
-  --bg: #0b0c11;
+  --bg: #1b1b1a;
   --bg-content: var(--bg);
   --bg-accent: var(--bg-elevated);
-  --bg-elevated: #13151c;
+  --bg-elevated: #2b2b29;
   --card: var(--bg-elevated);
   --popover: var(--bg-elevated);
   --panel: var(--bg);
   --panel-strong: var(--bg-elevated);
   --chrome: var(--bg);
   --chrome-strong: var(--bg);
-  --text: #f2f2f7;
+  --text: #ddddd7;
   --text-strong: var(--text);
   --chat-text: var(--text);
   --card-foreground: var(--text);
   --popover-foreground: var(--text);
-  --muted: #a8aabf;
+  --muted: #a09f98;
   --muted-strong: var(--muted);
   --muted-foreground: var(--muted);
   --accent: #ff6b66;
@@ -42,10 +42,10 @@
 }
 
 :root.openclaw-native-ios[data-theme-mode="light"] {
-  --bg: #f6f7f9;
-  --bg-elevated: #fff;
-  --text: #1c1c1e;
-  --muted: #5a5e6e;
+  --bg: #f7f6f5;
+  --bg-elevated: #fbfafa;
+  --text: #353531;
+  --muted: #5e5e58;
   --accent: #b73833;
   --accent-foreground: #fff;
   --accent-hover: #a63732;

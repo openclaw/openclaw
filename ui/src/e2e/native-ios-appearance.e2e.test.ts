@@ -46,7 +46,7 @@ suite.define(() => {
         await expect.poll(() => page.locator("html").getAttribute("data-theme-mode")).toBe("light");
         expect(
           await page.locator("html").evaluate((root) => getComputedStyle(root).backgroundColor),
-        ).toBe("rgb(246, 247, 249)");
+        ).toBe("rgb(247, 246, 245)");
       });
     },
   );
@@ -185,7 +185,7 @@ suite.define(() => {
           expect((await appearance()).font).not.toContain("Lora");
           expect(await page.evaluate(() => window.nativeAppearanceFrames)).toEqual([device.mode]);
           expect(await page.evaluate(() => window.nativeAppearanceBackgrounds)).toEqual([
-            device.mode === "dark" ? "rgb(11, 12, 17)" : "rgb(246, 247, 249)",
+            device.mode === "dark" ? "rgb(27, 27, 26)" : "rgb(247, 246, 245)",
           ]);
           expect(paletteRequests).toHaveLength(1);
           await page.goto(new URL("settings/talk", suite.server.baseUrl).toString());
