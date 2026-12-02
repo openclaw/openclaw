@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { projectDiagnosticValue } from "./credential-redaction.js";
+import { projectDiagnosticValue, redactDiagnosticText } from "./credential-redaction.js";
 
 describe("diagnostic descriptor snapshots", () => {
   it("keeps media and credential classification isolated through reentrant policy callbacks", () => {
@@ -97,4 +97,10 @@ describe("diagnostic descriptor snapshots", () => {
     expect(projectDiagnosticValue(value)).toEqual({ value: "<redacted>" });
     expect(descriptorKeys).toEqual(["value"]);
   });
+});
+
+it("redacts namespaced and bare credential headers", () => {
+  expect(redactDiagnosticText("x-api-key: fixture-key\napi_token:fixture-token")).not.toMatch(
+    /fixture-(?:key|token)/,
+  );
 });

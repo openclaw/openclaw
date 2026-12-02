@@ -103,3 +103,8 @@ describe("live model error helpers", () => {
     }
   });
 });
+
+it("recognizes retirement notices without matching ordinary model IDs", () => {
+  expect(isModelNotFoundErrorMessage("registry/model-name was retired at 2026-09-25")).toBe(true);
+  expect(isModelNotFoundErrorMessage("registry/model-name is current")).toBe(false);
+});
