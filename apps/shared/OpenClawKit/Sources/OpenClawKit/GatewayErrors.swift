@@ -22,6 +22,11 @@ public enum GatewayNodeSessionRequestError: Error, Sendable {
     case routeChangedBeforeDispatch
 }
 
+/// A live socket was lost with an RPC pending. The server may have accepted it.
+public struct GatewayRequestSocketLost: LocalizedError, Sendable {
+    public let errorDescription: String? = "Gateway connection lost before the response arrived."
+}
+
 public enum GatewayConnectAuthDetailCode: String, Sendable {
     case authRequired = "AUTH_REQUIRED"
     case authUnauthorized = "AUTH_UNAUTHORIZED"

@@ -39,7 +39,13 @@ export function schedulePluginMaintenance(): void {
       let step: UpdateRunStep | undefined;
       try {
         // Updater and plugin-install modules stay off the Gateway's startup path.
-        const [maintenance, config, channels, install, lifecycle] = await Promise.all([
+        const [
+          { runPluginMaintenance },
+          { readUpdateChannelConfig },
+          { resolveEffectiveUpdateChannel },
+          { resolveStartupInstallStatus },
+          { resolvePluginBatchReload },
+        ] = await Promise.all([
           import("./run.js"),
           import("../cli/update-cli/update-command-config.js"),
           import("../infra/update-channels.js"),
@@ -51,16 +57,16 @@ export function schedulePluginMaintenance(): void {
           throw new Error("Running release root not found");
         }
         const [{ storedChannel }, { status }, reload] = await Promise.all([
-          config.readUpdateChannelConfig(false),
-          install.resolveStartupInstallStatus(false, new AbortController().signal),
-          lifecycle.resolvePluginBatchReload(),
+          readUpdateChannelConfig(false),
+          resolveStartupInstallStatus(false, new AbortController().signal),
+          resolvePluginBatchReload(),
         ]);
-        const result = await maintenance.runPluginMaintenance({
+        const result = await runPluginMaintenance({
           root,
           node: process.execPath,
           env: process.env,
           maintenanceParent: "gateway",
-          channel: channels.resolveEffectiveUpdateChannel({
+          channel: resolveEffectiveUpdateChannel({
             ...status,
             configChannel: storedChannel,
             currentVersion: VERSION,
