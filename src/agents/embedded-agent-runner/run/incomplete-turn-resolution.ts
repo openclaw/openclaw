@@ -27,6 +27,7 @@ import {
 } from "../delivery-evidence.js";
 import type { EmbeddedAgentRunResult, EmbeddedRunLivenessState } from "../types.js";
 import {
+  hasArmedExecWake,
   hasAsyncActivity,
   hasAttemptTerminalState,
   resolveCurrentAttemptAssistant,
@@ -280,7 +281,7 @@ interface YieldContinuationAttempt {
   messagingToolSentTexts?: readonly string[];
   messagingToolSentMediaUrls?: readonly string[];
   messagingToolSentTargets?: readonly MessagingToolSend[];
-  toolMetas?: readonly { asyncStarted?: boolean }[];
+  toolMetas?: readonly { asyncStarted?: boolean; execWakeArmed?: boolean }[];
   yieldAcknowledgment?: string;
 }
 
@@ -301,6 +302,9 @@ export function hasRunContinuationEvidence(attempt: YieldContinuationAttempt): b
 /**
  * A deliberate yield can also leave accepted work or already-sent output. A waiting
  * acknowledgment is kept only for an armed completion, so that wake is its continuation.
+ * A same-attempt background exec with an armed exit wake counts here, not in
+ * `hasRunContinuationEvidence`: the exec's exit starts a future turn for this
+ * conversation, while that set describes work continuing this run's execution.
  */
 export function hasYieldContinuationEvidence(attempt: YieldContinuationAttempt): boolean {
   return (
@@ -308,6 +312,7 @@ export function hasYieldContinuationEvidence(attempt: YieldContinuationAttempt):
     hasAcceptedSessionSpawn(attempt.acceptedSessionSpawns) ||
     hasCommittedMessagingToolDeliveryEvidence(attempt) ||
     (attempt.successfulCronAdds ?? 0) > 0 ||
+    hasArmedExecWake(attempt.toolMetas) ||
     hasRunContinuationEvidence(attempt)
   );
 }

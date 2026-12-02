@@ -16,6 +16,9 @@ vi.mock("./auth-profile-success.js", () => ({
 }));
 
 type ToolError = NonNullable<Parameters<typeof makeEmbeddedRunnerAttempt>[0]["lastToolError"]>;
+type AttemptToolMeta = NonNullable<
+  Parameters<typeof makeEmbeddedRunnerAttempt>[0]["toolMetas"]
+>[number];
 async function prepareYield(
   input: {
     yieldDetected?: boolean;
@@ -26,6 +29,7 @@ async function prepareYield(
     continuation?: boolean;
     trigger?: "cron";
     terminalState?: EmbeddedRunTerminalState;
+    toolMetas?: AttemptToolMeta[];
   } = {},
 ) {
   const assistant = buildEmbeddedRunnerAssistant({
@@ -45,7 +49,7 @@ async function prepareYield(
     runtimeContinuationStarted: input.continuation ?? true,
     codeModeEngaged: input.codeModeEngaged,
     lastToolError: input.lastToolError ?? { toolName: "exec", error: "Command exited with code 1" },
-    toolMetas: [{ toolName: "exec", isError: true }],
+    toolMetas: input.toolMetas ?? [{ toolName: "exec", isError: true }],
   });
   const terminal = makeTerminalInput({
     attempt,
@@ -103,6 +107,26 @@ it.each([
     expect(terminal.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
   },
 );
+
+it("suppresses the yield diagnostic when a same-attempt background exec armed the exit wake", async () => {
+  const { terminal, prepared } = await prepareYield({
+    continuation: false,
+    toolMetas: [{ toolName: "exec", execWakeArmed: true }],
+  });
+  const result = await resolveEmbeddedRunTerminal({ ...terminal, prepared });
+  expectComplete(result);
+  expect(result.result.payloads ?? []).toEqual([]);
+});
+
+it("keeps emitting the yield diagnostic for a background handle with no armed wake", async () => {
+  const { terminal, prepared } = await prepareYield({
+    continuation: false,
+    toolMetas: [{ toolName: "exec", execWakeArmed: undefined }],
+  });
+  const result = await resolveEmbeddedRunTerminal({ ...terminal, prepared });
+  expectComplete(result);
+  expect(result.result.payloads ?? []).toEqual([{ text: YIELD_DIAGNOSTIC_TEXT }]);
+});
 
 it.each([
   [false, { reason: "completed", status: "ok", stopReason: "stop" }],

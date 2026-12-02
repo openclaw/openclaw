@@ -36,6 +36,7 @@ import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import {
   buildBackgroundExecFollowUp,
   buildExecRuntimeErrorOutcome,
+  hasExitWake,
   MAX_EXEC_YIELD_MS,
 } from "./bash-tools.exec-output.js";
 import {
@@ -715,6 +716,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
                   ...(warnings.length ? { warningText: warnings.join("\n") } : {}),
                   // Structured callers receive details without the visible content.
                   followUp: backgroundFollowUp,
+                  // Same fact that renders the exit-wake guidance, so runtime
+                  // continuation evidence can never diverge from the handle text.
+                  ...(hasExitWake(run.session) ? { exitWakeArmed: true as const } : {}),
                 },
               },
           approvalReview,

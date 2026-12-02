@@ -4,6 +4,7 @@ import {
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
+  hasYieldContinuationEvidence,
   resolveIncompleteTurnPayloadText,
   resolveReplayInvalidFlag,
   resolveRunLivenessState,
@@ -34,6 +35,21 @@ function refusalAttempt(provider: string, replaySafe: boolean) {
     replayMetadata: { hadPotentialSideEffects: !replaySafe, replaySafe },
   });
 }
+
+describe("yield continuation evidence", () => {
+  it("counts a same-attempt background exec that armed the exit wake", () => {
+    expect(hasYieldContinuationEvidence({ toolMetas: [{ execWakeArmed: true }] })).toBe(true);
+  });
+
+  it.each([
+    ["a tool call with no continuation flags", [{}]],
+    ["an unarmed background exec handle", [{ asyncStarted: false }]],
+    ["a handle whose wake was never armed", [{ execWakeArmed: undefined }]],
+    ["no tool calls at all", []],
+  ] as const)("still reports no continuation for %s", (_label, toolMetas) => {
+    expect(hasYieldContinuationEvidence({ toolMetas })).toBe(false);
+  });
+});
 
 describe("incomplete-turn terminal metadata", () => {
   it("accepts a completed speech-only answer with provider reasoning", () => {

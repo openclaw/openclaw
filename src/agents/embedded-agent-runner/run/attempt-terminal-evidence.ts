@@ -112,6 +112,15 @@ export function hasAsyncActivity(toolMetas?: readonly { asyncStarted?: boolean }
 }
 
 /**
+ * A same-attempt background exec whose exit was armed to wake this conversation.
+ * The exit itself starts the future turn, so this is a continuation source even
+ * though no async-task consumer owns the completion.
+ */
+export function hasArmedExecWake(toolMetas?: readonly { execWakeArmed?: boolean }[]): boolean {
+  return (toolMetas ?? []).some((entry) => entry.execWakeArmed === true);
+}
+
+/**
  * A visible parent that delegates its entire response to completion children or
  * to a still-running detached media run must remain alive for completion delivery.
  * Existing output, explicit silence, and non-user turns keep their established

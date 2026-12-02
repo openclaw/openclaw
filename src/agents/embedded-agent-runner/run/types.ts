@@ -424,6 +424,8 @@ export type EmbeddedRunAttemptResult = {
     asyncStarted?: boolean;
     asyncTaskRunId?: string;
     asyncTaskId?: string;
+    /** Producer-recorded: this exec background handle armed the conversation's exit wake. */
+    execWakeArmed?: boolean;
     /** Producer-recorded: this exec result parked a Code Mode run (status "waiting"). */
     codeModeSuspended?: boolean;
   }>;

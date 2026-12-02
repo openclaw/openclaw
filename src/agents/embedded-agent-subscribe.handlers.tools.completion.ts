@@ -167,6 +167,12 @@ export async function prepareToolExecutionEnd(
   const meta = callSummary.meta;
   const asyncStarted = !isToolError && isAsyncStartedToolResult(sanitizedResult);
   const asyncTaskIds = asyncStarted ? readAsyncStartedTaskIds(sanitizedResult) : {};
+  // An exec background handle is not an async-task start: its exit owns a future
+  // wake turn, not a tool-owned completion. Keep that fact on its own lane so
+  // async-task consumers (replay, media delegation) stay exec-free.
+  const execRunDetails = isExecToolName(toolName) ? readExecToolDetails(sanitizedResult) : null;
+  const execWakeArmed =
+    !isToolError && execRunDetails?.status === "running" && execRunDetails.exitWakeArmed === true;
   // A Code Mode exec that returns "waiting" parked a run the model resumes via
   // `wait`; record that here so recovery can tell parked nested work apart
   // from any other still-active lifecycle item.
@@ -186,6 +192,7 @@ export async function prepareToolExecutionEnd(
     isError: observerIsError,
     ...(terminate ? { terminate: true } : {}),
     ...(asyncStarted ? { asyncStarted: true, ...asyncTaskIds } : {}),
+    ...(execWakeArmed ? { execWakeArmed: true } : {}),
     ...(codeModeSuspended ? { codeModeSuspended: true } : {}),
   };
   ctx.state.toolMetas.push(terminalMeta);

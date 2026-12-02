@@ -645,6 +645,9 @@ test("tells a woken conversation to end its wait and names its other running com
       "Its exit wakes this conversation with the result, silent success included. If only waiting remains, end this turn now; do not poll it or start another command for the same result.",
     );
     expect(first.followUp).toContain("run one command that loops until it holds");
+    // The same fact the guidance states arrives structured, so the runtime
+    // yield guard can count this handle as armed continuation evidence.
+    expect(first.exitWakeArmed).toBe(true);
     // A waiter on its own push must not read a moving head as settled.
     expect(first.followUp).toContain(
       "pin the expected state: for example, wait for the exact commit you pushed and exit non-zero if it moved.",
@@ -877,6 +880,11 @@ test("reports manual collection after destination capture fails, then recovers o
       expect(followUp).toContain(
         recovered ? "Its exit wakes this conversation with the result" : "poll with a timeout",
       );
+      if (recovered) {
+        expect(handle.exitWakeArmed).toBe(true);
+      } else {
+        expect(handle.exitWakeArmed).toBeUndefined();
+      }
       if (!recovered) {
         expect(followUp).not.toContain("wakes this conversation");
       }

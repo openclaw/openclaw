@@ -32,6 +32,8 @@ export type ExecToolDetails = {
       tail?: string;
       warningText?: string;
       followUp?: string;
+      /** This handle armed the conversation's exit wake; its exit starts a future turn. */
+      exitWakeArmed?: true;
     }
   | {
       status: "completed" | "failed";
