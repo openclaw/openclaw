@@ -17,6 +17,7 @@ import { devNull, loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
+import type { ManagedWorktreeRecord } from "../../src/agents/worktrees/types.js";
 import { getFreePort } from "../lib/gateway-bench-probes.js";
 import {
   BASE_GATEWAY_BENCH_CONFIG,
@@ -78,6 +79,17 @@ function lookup(source: string) {
   return source.split(signature)[1]!.split("\n}")[0]!.replace(list, "entries.find(");
 }
 type Measurement = ReturnType<ReturnType<typeof startMeasurement>>;
+const arms = ["A1", "A2", "B"] as const;
+type Arm = (typeof arms)[number];
+type Sample = {
+  arm: Arm;
+  sample: number;
+  load: number[];
+  rpc: Measurement;
+  match: Measurement;
+  owner: Measurement;
+};
+
 function startMeasurement() {
   const allocation = getHeapStatistics().total_allocated_bytes;
   const cpu = process.threadCpuUsage();
@@ -93,7 +105,7 @@ function startMeasurement() {
   };
 }
 const readings: Measurement[] = [];
-let arm: "A1" | "A2" | "B" = "A1";
+let arm: Arm = "A1";
 const probe = {
   arm: () => arm,
   measure: () => {
@@ -179,7 +191,7 @@ try {
   const { resolveRegisteredRepository } =
     await import("../../src/agents/worktrees/repository-paths.js");
   const { fingerprint } = await resolveRegisteredRepository(repo);
-  const peers = [];
+  const peers: ManagedWorktreeRecord[] = [];
   const adminRoot = path.join(repo, ".git", "worktrees");
   await fs.mkdir(adminRoot);
   for (let index = 0; index < leases; index++) {
@@ -202,7 +214,7 @@ try {
       repoRoot: repo,
       repoFingerprint: fingerprint,
       branch: id,
-      ownerKind: "manual" as const,
+      ownerKind: "manual",
       baseRef: "HEAD",
       createdAt: 1,
       lastActiveAt: 1,
@@ -311,13 +323,9 @@ try {
       resolutions[label] = count;
     }
     readings.length = 0;
-    const results = [];
+    const results: Sample[] = [];
     for (let sample = 0; sample < 5; sample++) {
-      for (const label of (sample % 2 ? ["B", "A2", "A1"] : ["A1", "A2", "B"]) as (
-        | "A1"
-        | "A2"
-        | "B"
-      )[]) {
+      for (const label of sample % 2 ? arms.toReversed() : arms) {
         arm = label;
         const load = loadavg();
         const finish = startMeasurement();
@@ -338,7 +346,7 @@ try {
     });
     assert.equal(unlocked.removed, true);
     const summary = Object.fromEntries(
-      (["A1", "A2", "B"] as const).map((label) => [
+      arms.map((label) => [
         label,
         Object.fromEntries(
           (["rpc", "match", "owner"] as const).map((scope) => [
