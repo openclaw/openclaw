@@ -605,7 +605,7 @@ export function ChatClawHubCardBody(
                           </Show>
                           <Show
                             when={
-                              readyStatus()?.installed &&
+                              readyStatus()?.connection === "connected" &&
                               !installing() &&
                               !authorizing() &&
                               !authFailure() &&
