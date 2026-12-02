@@ -19,7 +19,7 @@ import { resolveStoredCredentialReadOnlyAvailability } from "../auth-profiles/re
 import { createSelectedAuthProfileUnavailableError } from "../auth-profiles/selection-error.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
-  getStoredRateLimitResetAt,
+  getStoredRateLimitReset,
   isProfileInCooldown,
   resolveProfilesUnavailableReason,
 } from "../auth-profiles/usage-state.js";
@@ -85,10 +85,9 @@ export function createAuthProfileCooldownError(params: {
       reason,
       status: resolveFailoverStatus(reason),
       code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-      rateLimitResetAt:
-        reason === "rate_limit" && store
-          ? getStoredRateLimitResetAt(store, profileIds, params.modelId)
-          : undefined,
+      ...(reason === "rate_limit" && store
+        ? getStoredRateLimitReset(store, profileIds, params.modelId)
+        : {}),
       provider: params.provider,
       model: params.modelId,
       profileId: profileIds[0],
