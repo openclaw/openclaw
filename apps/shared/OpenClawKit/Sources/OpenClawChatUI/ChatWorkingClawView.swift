@@ -62,6 +62,7 @@ struct ChatWorkingClawView: View {
                     self.artwork(pose: .resting)
                 } else {
                     ChatAnimatedClaw(size: self.artworkSize, color: self.tint ?? OpenClawChatTheme.accent)
+                        .flipsForRightToLeftLayoutDirection(true)
                         .frame(width: self.artworkSize, height: self.artworkSize)
                 }
                 #else
