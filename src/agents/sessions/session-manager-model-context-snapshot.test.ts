@@ -744,6 +744,15 @@ it.each([
           expect(JSON.stringify(context)).not.toMatch(/private-durable-context|unpersisted/);
           expect(context.messages).toMatchObject(expectedMessages);
           expect(readModel).toHaveBeenCalledTimes(expectedReads);
+          if (change === "truncated") {
+            const read: Awaited<
+              ReturnType<typeof contextWorker.readSessionTranscriptModelContextInWorker>
+            > = await readModel.mock.results[0]!.value;
+            const received = read.events.find((event) => asOptionalRecord(event)?.id === replyId);
+            const content = assistantMessage(context.messages[0]).content;
+            expect(content).toBe(asOptionalRecord(asOptionalRecord(received)?.message)?.content);
+            expect(() => content.push({ type: "text", text: "shared edit" })).toThrow(TypeError);
+          }
           if (change === "unchanged") {
             const branch = manager[sessionManagerReadTranscriptBranch]();
             const question = branch.find((entry) => entry.id === questionId);

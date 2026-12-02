@@ -233,8 +233,10 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       state,
     );
     if (this.state && cacheKey === this.sessionSharingCacheKey(this.state.sessionKey)) {
-      for (const field of ["chatMentions", "chatMentionsBeforeHistory"] as const) {
-        this.state[field] = withoutMemberInvitations(this.state[field], state.result?.members);
+      for (const draft of [this.state, this.state.chatInputRecall?.draft]) {
+        if (draft) {
+          draft.chatMentions = withoutMemberInvitations(draft.chatMentions, state.result?.members);
+        }
       }
     }
   }

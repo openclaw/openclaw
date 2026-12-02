@@ -13,6 +13,7 @@ import {
 import { t } from "../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
+import { ApprovalAgentAvatar } from "./approval-agent.tsx";
 import {
   ApprovalCountdown,
   approvalRemainingLabel,
@@ -20,7 +21,6 @@ import {
 } from "./approval-countdown.tsx";
 import {
   approvalTitle,
-  ApprovalAgentAvatar,
   ExecApprovalCard,
   resolveApprovalDecisions,
 } from "./exec-approval-card-solid.tsx";
@@ -41,6 +41,7 @@ export type ExecApprovalProps = {
 function renderApprovalQueueList(params: {
   queue: readonly ExecApprovalRequest[];
   activeId: string;
+  agentLabel: (id: string) => string;
   onSelect: (approvalId: string) => void;
 }) {
   const others = params.queue.filter((entry) => entry.id !== params.activeId);
@@ -55,12 +56,12 @@ function renderApprovalQueueList(params: {
         {(entry) => {
           const command = entry.request.command;
           const agentId = entry.request.agentId?.trim();
-          const agent = agentId || "—";
+          const agent = createMemo(() => (agentId ? params.agentLabel(agentId) : "—"));
           return (
             <button
               class="exec-approval-list__item"
               type="button"
-              aria-label={t("execApproval.reviewRequest", { agent, command })}
+              aria-label={t("execApproval.reviewRequest", { agent: agent(), command })}
               onClick={() => params.onSelect(entry.id)}
             >
               <Show
@@ -69,8 +70,15 @@ function renderApprovalQueueList(params: {
               >
                 {(id) => <ApprovalAgentAvatar agentId={id()} class="exec-approval-list__agent" />}
               </Show>
-              <span class="exec-approval-list__command mono" title={command}>
-                {command}
+              <span class="exec-approval-list__request">
+                {agentId && (
+                  <span class="exec-approval-list__name" title={agentId}>
+                    {agent()}
+                  </span>
+                )}
+                <span class="exec-approval-list__command mono" title={command}>
+                  {command}
+                </span>
               </span>
               <span class="exec-approval-list__expiry" aria-hidden="true">
                 <ApprovalCountdown expiresAtMs={entry.expiresAtMs} compact={true} />
@@ -206,8 +214,9 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
                   error: bridgeProps.props!.errors.get(active()!.id) ?? null,
                   variant: "modal",
                   queueCount: queue().length,
-                  renderPendingQueue: () =>
+                  renderPendingQueue: (agentLabel) =>
                     renderApprovalQueueList({
+                      agentLabel,
                       queue: queue(),
                       activeId: active()!.id,
                       onSelect: selectApproval,

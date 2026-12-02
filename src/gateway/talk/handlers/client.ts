@@ -528,9 +528,9 @@ export const talkClientHandlers: GatewayRequestHandlers = {
                 if (!hasRelay && chat && isRpcSourceRegistered(chat)) {
                   abortChatRunById(request.context, {
                     runId,
-                    sessionKey: target.canonicalKey,
                     expectedEntry: chat,
                     stopReason: "voice session binding failed",
+                    diagnosticReason: "talk",
                   });
                 }
                 release();

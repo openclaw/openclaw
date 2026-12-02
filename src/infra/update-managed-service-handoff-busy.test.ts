@@ -71,7 +71,7 @@ it.each([false, true])(
       `;
       const child = spawnSync(
         resolveTestNodeExecPath(),
-        ["--import", "tsx", binding.nodeOption, "--input-type=module", "--eval", source],
+        ["--import", "tsx/esm", binding.nodeOption, "--input-type=module", "--eval", source],
         {
           cwd: fileURLToPath(new URL("../../", import.meta.url)),
           env: childEnv,

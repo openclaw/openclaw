@@ -61,8 +61,7 @@ export type CronFormState = {
   triggerOnce: boolean;
   sessionTarget: "main" | "isolated" | "current" | `session:${string}`;
   wakeMode: CronJob["wakeMode"];
-  // System-owned payloads are always payloadLocked; the form only
-  // displays it, never submits it.
+  // Commands and scripts are read-only. Script copies submit the saved source, not editor text.
   payloadKind: CronPayload["kind"];
   payloadLocked: boolean;
   payloadText: string;
@@ -90,6 +89,7 @@ export type CronFormState = {
 };
 
 export type CronFieldKey =
+  | "recentChatSource"
   | "name"
   | "eventServer"
   | "eventName"

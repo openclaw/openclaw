@@ -1,16 +1,27 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   findExpiredDeprecatedDoctorRecords,
   main,
 } from "../../scripts/check-doctor-deprecation-registry.js";
-import { listDoctorDeprecationCompatRecords } from "../../src/commands/doctor/shared/deprecation-compat.js";
+import type * as DeprecationCompat from "../../src/commands/doctor/shared/deprecation-compat.js";
 import { createCapturedIo } from "../helpers/captured-io.js";
 
-const deadlineRecord = {
-  code: "doctor-test-deadline",
-  status: "deprecated",
-  removeAfter: "2026-07-26",
-} as const;
+// The live registry may hold no deprecated records; the guard's output is checked
+// against a fixed inventory instead.
+const { deadlineRecord } = vi.hoisted(() => ({
+  deadlineRecord: {
+    code: "doctor-test-deadline",
+    status: "deprecated",
+    removeAfter: "2026-07-26",
+  } as const,
+}));
+vi.mock("../../src/commands/doctor/shared/deprecation-compat.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof DeprecationCompat>()),
+  listDoctorDeprecationCompatRecords: () => [
+    deadlineRecord,
+    { ...deadlineRecord, code: "doctor-test-pending", status: "removal-pending" },
+  ],
+}));
 
 describe("doctor deprecation registry guard", () => {
   it.each([
@@ -31,20 +42,14 @@ describe("doctor deprecation registry guard", () => {
   });
 
   it("prints every offending code and date with actionable guidance", () => {
-    const asOf = "9999-12-31";
-    const offenders = findExpiredDeprecatedDoctorRecords(
-      listDoctorDeprecationCompatRecords(),
-      asOf,
-    );
     const { io, readStderr } = createCapturedIo();
-    const exitCode = main(["--as-of", asOf], io);
+    const exitCode = main(["--as-of", "9999-12-31"], io);
     const stderr = readStderr();
 
-    expect(offenders.length).toBeGreaterThan(0);
     expect(exitCode).toBe(1);
-    for (const offender of offenders) {
-      expect(stderr).toContain(`${offender.code}: removeAfter ${offender.removeAfter}`);
-    }
+    expect(stderr).toContain("1 deprecated record(s) reached removeAfter by 9999-12-31");
+    expect(stderr).toContain("doctor-test-deadline: removeAfter 2026-07-26");
+    expect(stderr).not.toContain("doctor-test-pending");
     expect(stderr).toContain("Remove each migration after supported-upgrade proof");
     expect(stderr).toContain("move it to removal-pending with a documented blocker");
   });

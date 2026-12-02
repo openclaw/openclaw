@@ -27,11 +27,10 @@ function attachment(
   kind: AttachmentItem["attachment"]["kind"],
   label: string,
   url: string,
-  artifactId?: string,
 ): AttachmentItem {
   return {
     type: "attachment",
-    attachment: { kind, label, url, ...(artifactId ? { artifactId } : {}) },
+    attachment: { kind, label, url },
   };
 }
 const commentResponse = (text: string) =>

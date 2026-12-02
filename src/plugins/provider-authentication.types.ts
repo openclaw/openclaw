@@ -185,7 +185,7 @@ export type ProviderAppGuidedSetup = {
 };
 
 /** Context passed to an auth method's `revoke` hook for one saved sign-in. */
-export type ProviderAuthRevokeContext = {
+type ProviderAuthRevokeContext = {
   profileId: string;
   credential: OAuthCredential;
   config: OpenClawConfig;
@@ -324,6 +324,8 @@ export type ProviderOAuthProfileIdRepair = {
 
 export type ProviderModelSelectedContext = {
   config: OpenClawConfig;
+  /** IDs already configured for this provider before onboarding offered new model rows. */
+  modelIdsBeforeSetup?: readonly string[];
   model: string;
   prompter: WizardPrompter;
   agentDir?: string;

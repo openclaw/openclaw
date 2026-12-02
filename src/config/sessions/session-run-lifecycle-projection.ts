@@ -457,7 +457,13 @@ export function projectSessionLifecyclePatch(
     !restartResumeSkipReason(params.canonicalKey, entry)
   ) {
     // A timed-out shutdown marker must not turn cancellation into a lost continuation.
-    patch.resumeAfterRestart = entry.resumeAfterRestart ?? createRestartResumeMarker({});
+    // A matching execution can supersede the earlier marker before shutdown captures its replacement.
+    const sourceRunId =
+      params.event.data?.executionStarted === true && entry.lifecycleRunId === eventRunId
+        ? eventRunId
+        : undefined;
+    const marker = entry.resumeAfterRestart ?? createRestartResumeMarker({});
+    patch.resumeAfterRestart = sourceRunId ? { ...marker, sourceRunId } : marker;
   }
   const stopped =
     patch.status === "killed" &&
@@ -477,7 +483,7 @@ export function projectSessionLifecyclePatch(
         status: "paused",
         note: stopped
           ? "Paused after an interruption. Resume to continue."
-          : `Paused after an error. Resume to continue. ${patch.lastRunError ?? (patch.status === "timeout" ? "Run timed out." : "Run failed.")}`,
+          : `Paused after an error. ${patch.lastRunError ?? (patch.status === "timeout" ? "Run timed out." : "Run failed.")}`,
       },
       endedAt,
     );

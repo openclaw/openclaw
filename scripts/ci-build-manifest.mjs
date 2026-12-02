@@ -495,25 +495,6 @@ let runUiTests =
     !docsOnly &&
     !nodeDataOnly &&
     !releaseFastLane);
-// The UI owner graph also covers protocol and Gateway-served inputs
-// outside ui/. Ordinary UI test leaves retain their cheaper unit owner.
-const selectUiE2eFamily = (family) =>
-  fullUiPullRequest ||
-  (!docsOnly &&
-    !nodeDataOnly &&
-    !releaseFastLane &&
-    (runtimePullRequest &&
-    (!frozenTarget || releaseGate) &&
-    !compatibilityTarget &&
-    changedPaths !== null &&
-    typeof changedNodeTestPlan.hasUiE2eAffectingChange === "function"
-      ? changedNodeTestPlan.hasUiE2eAffectingChange(changedPaths, { family })
-      : runUiTests));
-let runControlUiE2e = selectUiE2eFamily("control-ui");
-let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
-let runUiRealGateway =
-  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
-let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const nodeRunnerBackend = process.env.OPENCLAW_CI_NODE_RUNNER_BACKEND || runnerProfile;
 const boatNodeJobLimit = process.env.OPENCLAW_CI_BOAT_NODE_JOB_LIMIT;
 let remainingBoatNodeJobs = boatNodeJobLimit ? Number(boatNodeJobLimit) : 0;
@@ -726,6 +707,26 @@ if (runtimePullRequest && runNodeFull) {
     },
   });
 }
+// Node selection prepares shared source facts before UI queries traverse their own edges.
+// The UI owner graph also covers protocol and Gateway-served inputs
+// outside ui/. Ordinary UI test leaves retain their cheaper unit owner.
+const selectUiE2eFamily = (family) =>
+  fullUiPullRequest ||
+  (!docsOnly &&
+    !nodeDataOnly &&
+    !releaseFastLane &&
+    (runtimePullRequest &&
+    (!frozenTarget || releaseGate) &&
+    !compatibilityTarget &&
+    changedPaths !== null &&
+    typeof changedNodeTestPlan.hasUiE2eAffectingChange === "function"
+      ? changedNodeTestPlan.hasUiE2eAffectingChange(changedPaths, { family })
+      : runUiTests));
+let runControlUiE2e = selectUiE2eFamily("control-ui");
+let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
+let runUiRealGateway =
+  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
+let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const fullIosSimulatorPr = parseCiEnvFlag(process.env.OPENCLAW_CI_IOS_SIMULATOR_FULL);
 const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
   enabled: runIosBuild,
@@ -736,8 +737,15 @@ const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
       ? "compatibility target"
       : "scheduled, main, or release validation",
 });
+const onlyUnsharedUiE2eChanges =
+  ordinaryPullRequest &&
+  !fullUiPullRequest &&
+  Array.isArray(selectedTestTargets) &&
+  changedPaths !== null &&
+  typeof changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges === "function" &&
+  changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges(changedPaths);
 const uiOwnerScope = {
-  unit: runUiTests,
+  unit: runUiTests && !onlyUnsharedUiE2eChanges,
   mocked: runControlUiE2e,
   browser: runBrowserExtensionE2e,
   realGateway: runUiRealGateway,
@@ -1213,7 +1221,9 @@ const postgresConformancePaths = [
   "src/gateway/server-methods/cron-add.ts",
   "src/gateway/server-methods/cron-run.ts",
   "src/infra/gateway-lock.ts",
+  "src/infra/gateway-lock-payload.ts",
   "src/infra/gateway-lock-recovery*.ts",
+  "src/infra/gateway-owner-lease*.ts",
   "src/infra/gateway-postgres-*.ts",
   "src/cli/gateway-cli/run.ts",
   "src/commands/*preflight*.ts",
@@ -1263,8 +1273,10 @@ const postgresConformancePaths = [
   "src/infra/kysely-sync*.ts",
   "src/infra/sqlite-transaction.ts",
   "src/plugin-state/**",
+  "src/transcripts/meeting-chronology.postgres.test-support.ts",
   "src/transcripts/sqlite-schema.ts",
   "src/transcripts/store-read*.ts",
+  "src/transcripts/store-sqlite-read.ts",
   "src/transcripts/store-sqlite-write*.ts",
   "extensions/workboard/**",
   "extensions/logbook/src/store*.ts",
@@ -2043,7 +2055,9 @@ const manifest = {
   changed_root_test_paths_json:
     runCheck && runtimePullRequest && !frozenTarget && !compatibilityTarget
       ? JSON.stringify(
-          (changedPaths ?? []).filter((file) => getHarnessChangedPathFacts(file).isRootTestSource),
+          (changedPaths ?? []).filter(
+            (file) => getHarnessChangedPathFacts(file).isRootTestLintSource,
+          ),
         )
       : "[]",
   run_check_plan: runCheckPlan,

@@ -327,10 +327,27 @@ unsupported capability declarations.
 | `chat-only-assistant-text` | Renders assistant text from `chat`, omitting redundant assistant-text `agent` events. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).   |
 | `chat-queue-status`        | Displays authoritative pending-input receipts instead of transient successful queue acknowledgments. Refusals, drops, and errors remain visible.                                |
 
+For one-shot `agent` requests with `modelRun: true`, a client can declare
+`model-run-output` in `connect.params.caps`. If `hello-ok.features.events`
+lists `model-run-output`, the ordinary `accepted` response starts the idle
+window. Each subsequent `model-run-output` event carries only the original
+`{ requestId }` and renews that request’s wait. With an older Gateway, the
+original caller deadline applies.
+
+Advertise `chat-history-queue-observation` to receive the queue-wide
+[pending-input observation](/gateway/protocol/rpc-session-control#chat-input-reconciliation)
+with chat history and startup.
+
 Without the health/presence options, clients retain full cached hello health and
 presence. The Control UI advertises `hello-health-on-demand` and
 `hello-presence-self`; the presence stream avoids caching a roster across
 connections. Keep the `ultrafast` legacy projection while released decoders need it.
+
+Clients that negotiate `model-catalog-snapshot` and send `modelCatalog` receive an
+initial `models.snapshot` event after hello. This works for native apps and other
+operator clients as well as the browser Control UI; the Gateway uses the same
+`models.list` scope and session-access checks for each client. Clients that do not
+request a snapshot continue to load the catalog through `models.list`.
 
 Capabilities do not grant authorization. For tools that require client capabilities:
 
