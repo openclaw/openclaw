@@ -2,6 +2,7 @@ import os from "node:os";
 import { getSupportedThinkingLevels } from "@openclaw/ai/internal/runtime";
 import { projectSessionEntryMessage } from "../../packages/agent-core/src/harness/session/session.js";
 import type { WorkerToolSurface } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import type { WorkerModelObserver } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import type { WorkerTurnAdmissionParams } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { toToolDefinitions } from "../agents/agent-tool-definition-adapter.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
@@ -83,6 +84,7 @@ type RunWorkerEmbeddedTurnParams = Omit<
   sessionKey: string;
   inference: { stream: ReturnType<typeof createWorkerInferenceStreamAdapter> };
   nativeInference?: NativeRuntimeResolved;
+  observeModel?: WorkerModelObserver;
   transcript: WorkerTranscriptClient;
   live: WorkerLiveClient;
   gatewayTools: Parameters<typeof createWorkerGatewayToolProxies>[1];
@@ -405,7 +407,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
     })();
     session.agent.sessionId = params.sessionId;
     const guardNativeStream = params.nativeInference
-      ? createNativeInferenceStreamGuard(params.nativeInference)
+      ? createNativeInferenceStreamGuard(params.nativeInference, params.observeModel)
       : undefined;
     session.agent.streamFn = async (_model, context, options) => {
       if (params.nativeInference && guardNativeStream) {

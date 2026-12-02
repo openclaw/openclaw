@@ -314,11 +314,12 @@ html.openclaw-native-macos.openclaw-native-web-chrome
   );
   --shell-native-titlebar-controls-left: var(--shell-native-titlebar-controls-inset);
   --shell-native-titlebar-controls-width: 124px;
+  /* With the sidebar collapsed, the session title continues the controls row. */
   --shell-titlebar-inset: max(
     12px,
     calc(
       var(--shell-native-titlebar-controls-inset) + var(--shell-native-titlebar-controls-width) +
-        20px - var(--shell-nav-width)
+        8px - var(--shell-nav-width)
     )
   );
 
@@ -357,6 +358,17 @@ html.openclaw-native-macos.openclaw-native-web-chrome
         var(--resize-handle-rest-color) 0
       )
       0 1;
+  }
+
+  /* Paint the title mark on the sidebar border itself so resizing can't misalign them. */
+  &.shell--session:not(.shell--nav-collapsed) .shell-nav {
+    --titlebar-center: calc(var(--rail-header-height) / 2);
+    border-image-source: linear-gradient(
+      transparent calc(var(--titlebar-center) - 8px),
+      var(--resize-handle-rest-color) 0 calc(var(--titlebar-center) + 8px),
+      transparent 0 var(--rail-header-height),
+      var(--resize-handle-rest-color) 0
+    );
   }
 
   .sidebar-resizer {

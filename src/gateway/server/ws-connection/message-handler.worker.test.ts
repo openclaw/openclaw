@@ -53,6 +53,71 @@ import { buildWorkerHello } from "./worker-connection-frames.js";
 describe("dedicated worker websocket protocol", () => {
   setupWorkerProtocolTestState();
 
+  const observationIdentity = {
+    ...ATTACHED_IDENTITY,
+    protocolFeatures: [...HANDSHAKE.protocolFeatures, "worker-model-observation-v1"],
+  };
+
+  it("reserves the full ordinary frame budget during observation bursts and rejects extra fields", async () => {
+    const harness = attachHarness({ identity: observationIdentity });
+    const report = vi.fn(async () => ({ ok: true, result: { recorded: true } }));
+    Object.assign(harness.service, { observeModel: report });
+    await admit(harness);
+    expect(harness.responses[0]).not.toHaveProperty("payload.reportModelCalls");
+    const observation = {
+      runEpoch: 1,
+      occurredAtMs: 1,
+      modelCallId: "00112233-4455-4677-8899-aabbccddeeff",
+      stage: "attempt",
+      attempt: 1,
+      httpStatus: 503,
+    };
+    for (let i = 0; i < 20; i++) {
+      harness.sendRequest("worker.model.observe", observation, `obs-${i}`);
+    }
+    for (let i = 0; i < 16; i++) {
+      harness.sendRequest("worker.heartbeat", { sentAtMs: 1, status: "busy" }, `hb-${i}`);
+    }
+    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(25));
+    expect(harness.close).not.toHaveBeenCalled();
+    expect(harness.logGateway.warn).toHaveBeenCalledExactlyOnceWith(
+      "worker model observation queue full",
+    );
+    for (const invalid of [
+      { sessionId: "other-turn" },
+      { body: "private" },
+      { transportError: true },
+      { attempt: 0 },
+      { httpStatus: 700 },
+      { stage: "succeeded" },
+    ]) {
+      harness.sendRequest("worker.model.observe", { ...observation, ...invalid });
+    }
+    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(31));
+    expect(report).toHaveBeenCalledTimes(8);
+    expect(harness.responses.slice(-6)).toEqual(
+      Array(6).fill(expect.objectContaining({ ok: false })),
+    );
+    expect(JSON.stringify(harness.responses)).not.toContain("private");
+  });
+
+  it("rejects non-request observation spoofs and parses JSON null once", async () => {
+    const harness = attachHarness({ identity: observationIdentity });
+    await admit(harness);
+    harness.sendFrame({ type: "event", method: "worker.model.observe" });
+    await waitForWorkerProtocol(() =>
+      expect(harness.close).toHaveBeenCalledWith(1008, "invalid-frame"),
+    );
+    const nullHarness = attachHarness({ identity: observationIdentity });
+    await admit(nullHarness);
+    using nullParseSpy = vi.spyOn(JSON, "parse");
+    nullHarness.sendFrame(null);
+    await waitForWorkerProtocol(() =>
+      expect(nullHarness.close).toHaveBeenCalledWith(1008, "invalid-frame"),
+    );
+    expect(nullParseSpy).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
     WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES + 1,
