@@ -3,6 +3,7 @@ import { listExistingAgentDatabaseTargets } from "../infra/session-sqlite-migrat
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
+  isOpenClawAgentDatabaseOpen,
 } from "../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
@@ -112,5 +113,31 @@ describe("doctor stale invalid-entry session windows", () => {
         .db.prepare("SELECT entry_valid FROM session_nodes WHERE session_key = ?")
         .get(keys.cleared),
     ).toEqual({ entry_valid: -1 });
+  });
+
+  it.each([false, true])("leaves a database it opened closed again (apply: %s)", async (apply) => {
+    state = await createOpenClawTestState({ prefix: "openclaw-doctor-stale-windows-" });
+    const fixture = createCanonicalRepairFixture(state.stateDir);
+    fixture.insert("agent:main:cleared", { sessionId: "cleared", updatedAt: 1 });
+    const targets = listExistingAgentDatabaseTargets(fixture.cfg, fixture.env);
+    await closeOpenClawAgentDatabasesAsync();
+    closeOpenClawAgentDatabasesForTest();
+    expect(isOpenClawAgentDatabaseOpen(targets[0].sqlitePath)).toBe(false);
+
+    await repairStaleInvalidEntryWindows({ apply, env: fixture.env, targets, now: NOW });
+
+    expect(isOpenClawAgentDatabaseOpen(targets[0].sqlitePath)).toBe(false);
+  });
+
+  it("reports an unusable database as a warning and keeps scanning", async () => {
+    const target = { agentId: "main", sqlitePath: "/nonexistent/openclaw-agent.sqlite" };
+
+    await expect(
+      repairStaleInvalidEntryWindows({ apply: true, env: {}, targets: [target], now: NOW }),
+    ).resolves.toEqual({ found: 0, repaired: 0 });
+    expect(note).toHaveBeenCalledWith(
+      expect.stringContaining("Agent main database"),
+      "Doctor warnings",
+    );
   });
 });

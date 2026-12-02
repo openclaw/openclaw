@@ -4,6 +4,11 @@ import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import type { ExistingAgentDatabaseTarget } from "../infra/session-sqlite-migration-readers.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { withOpenClawAgentDatabaseWrite } from "../state/openclaw-agent-db-write.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync,
+  isOpenClawAgentDatabaseOpen,
+} from "../state/openclaw-agent-db.js";
+import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
 
 const STALE_WINDOW_AGE_MS = 24 * 60 * 60 * 1_000;
 
@@ -27,6 +32,37 @@ function staleInvalidEntryWindowQuery(
     );
 }
 
+type StaleWindowOptions = { agentId: string; env: NodeJS.ProcessEnv; path: string };
+
+async function countStaleWindows(options: StaleWindowOptions, cutoff: number): Promise<number> {
+  const read = withOpenClawAgentDatabaseReadOnly(
+    (database) =>
+      executeSqliteQuerySync(database.db, staleInvalidEntryWindowQuery(database, cutoff)).rows
+        .length,
+    options,
+  );
+  return read.found ? read.value : 0;
+}
+
+function endStaleWindows(options: StaleWindowOptions, cutoff: number, now: number) {
+  return withOpenClawAgentDatabaseWrite(options, (database) => {
+    const ids = executeSqliteQuerySync(
+      database.db,
+      staleInvalidEntryWindowQuery(database, cutoff),
+    ).rows.map((row) => row.session_id);
+    if (ids.length > 0) {
+      executeSqliteQuerySync(
+        database.db,
+        getSessionKysely(database.db)
+          .updateTable("session_windows")
+          .set({ status: "killed", ended_at: now })
+          .where("session_id", "in", ids),
+      );
+    }
+    return ids.length;
+  });
+}
+
 /** End running windows whose session entry was cleared and can no longer complete them. */
 export async function repairStaleInvalidEntryWindows(params: {
   apply: boolean;
@@ -40,34 +76,23 @@ export async function repairStaleInvalidEntryWindows(params: {
   let repaired = 0;
   for (const target of params.targets) {
     const options = { agentId: target.agentId, env: params.env, path: target.sqlitePath };
-    if (!params.apply) {
-      const read = withOpenClawAgentDatabaseReadOnly(
-        (database) =>
-          executeSqliteQuerySync(database.db, staleInvalidEntryWindowQuery(database, cutoff)).rows
-            .length,
-        options,
-      );
-      found += read.found ? read.value : 0;
-      continue;
-    }
-    const count = await withOpenClawAgentDatabaseWrite(options, (database) => {
-      const ids = executeSqliteQuerySync(
-        database.db,
-        staleInvalidEntryWindowQuery(database, cutoff),
-      ).rows.map((row) => row.session_id);
-      if (ids.length > 0) {
-        executeSqliteQuerySync(
-          database.db,
-          getSessionKysely(database.db)
-            .updateTable("session_windows")
-            .set({ status: "killed", ended_at: now })
-            .where("session_id", "in", ids),
-        );
+    const wasOpen = isOpenClawAgentDatabaseOpen(target.sqlitePath);
+    try {
+      const operation = await runDoctorAgentDatabaseOperationAsync({
+        agentId: target.agentId,
+        path: target.sqlitePath,
+        run: () =>
+          params.apply ? endStaleWindows(options, cutoff, now) : countStaleWindows(options, cutoff),
+      });
+      if (operation.ok) {
+        found += operation.value;
+        repaired += params.apply ? operation.value : 0;
       }
-      return ids.length;
-    });
-    found += count;
-    repaired += count;
+    } finally {
+      if (!wasOpen) {
+        await closeOpenClawAgentDatabaseByPathAsync(target.sqlitePath);
+      }
+    }
   }
   if (found > 0) {
     note(
