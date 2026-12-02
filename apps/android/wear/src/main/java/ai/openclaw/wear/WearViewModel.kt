@@ -936,7 +936,8 @@ internal class WearViewModel(
               )
             }
             restoredReply?.let { onOriginalRestored(it.runId) }
-            if (prior?.terminalAwaitingHistory != null && session != null) reloadHistoryIfSelected(session, generation)
+            val terminal = prior?.terminalAwaitingHistory
+            if (terminal != null && session != null) reloadHistoryIfSelected(session, generation, terminal.message)
           }
         } else {
           tracker.markAmbiguous(attempt)
@@ -1902,11 +1903,12 @@ internal class WearViewModel(
   private fun reloadHistoryIfSelected(
     session: WearSession,
     routeGeneration: Long,
+    observedMessage: WearChatMessage? = null,
   ) {
     val current = mutableState.value
     if (!isCurrentSessionAction(session, routeGeneration, current)) return
     val selected = current.selectedSession ?: return
-    loadHistory(selected)
+    loadHistory(selected, observedMessage)
   }
 
   private fun isCurrentSessionAction(

@@ -1506,18 +1506,27 @@ class WearChatEventFlowTest {
         assertEquals(listOf("Hello", "Hello", "Edited message"), flow.sentMessages)
         assertTrue(flow.runId != first)
 
-        flow.historyMessages = """[{"id":"reply","role":"assistant","content":"Original reply","idempotencyKey":"$first"}]"""
+        val reply =
+          buildJsonObject {
+            put("id", "reply")
+            put("role", "assistant")
+            put("content", "Original reply")
+            put("idempotencyKey", first)
+          }
+        flow.historyMessages = "[$reply]"
         if (originalOutcome == "stop") {
           flow.emit("delta", text = "Working", eventRunId = first)
           flow.abortGate = CompletableDeferred()
           flow.clickAppAction("Abort run")
           flow.emit("aborted", eventRunId = first)
         } else if (originalOutcome == "final-before") {
-          flow.emit("final", eventRunId = first)
+          flow.historyMessages = "[]"
+          flow.emit("final", eventRunId = first, message = reply)
         }
         copyGate.complete(Unit)
         flow.idle()
         if (originalOutcome == "final-after") flow.emit("final", eventRunId = first)
+        if (originalOutcome == "final-before") assertEquals("Original reply", flow.state.messages.lastOrNull()?.text)
         if (originalOutcome == "stop") {
           assertTrue("Speech must wait for the original's Stop", speech.spokenTextList.isEmpty())
           flow.abortGate?.complete(Unit)
