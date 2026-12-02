@@ -234,7 +234,10 @@ export function createAgentDatabaseDomainOwner(context: {
     input: AgentDatabaseDomainOperations["database.domain.execute"]["input"],
   ) => {
     const current = requireBinding(input.id);
-    const loading = current.backend[SQLITE_WORKER_PREPARE_COMMAND]?.(input.command.type);
+    const loading = current.backend[SQLITE_WORKER_PREPARE_COMMAND]?.(
+      input.command.type,
+      input.command,
+    );
     if (loading) {
       await loading;
     }

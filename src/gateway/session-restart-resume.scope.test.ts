@@ -11,6 +11,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { retainSessionColdNavigationInTransaction } from "../config/sessions/session-cold-storage-navigation.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionPendingInput } from "../config/sessions/session-pending-input-history.js";
+import { createLiveRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -26,10 +27,29 @@ const cfg = { agents: { entries: { main: {} } } };
 const setScope = (scope: string | undefined) =>
   vi.stubEnv("OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE", scope);
 
+it("retains the interrupted source across shutdown only within the same pending continuation", () => {
+  const entry = { resumeAfterRestart: { scope: "first", sourceRunId: "original" } };
+  try {
+    setScope("first");
+    expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBe("original");
+    const active = { ...entry, lifecycleRunId: "replacement" };
+    expect(
+      createLiveRestartResumeMarker(active, { sourceRunId: "original" }).sourceRunId,
+    ).toBeUndefined();
+    expect(createLiveRestartResumeMarker(active, { sourceRunId: "replacement" }).sourceRunId).toBe(
+      "replacement",
+    );
+    setScope("second");
+    expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 /** A session whose process was lost (no graceful marker) with a message queued behind its work. */
 async function crashSession(
   name: string,
-  run: "chat" | "requester-settle" | "ended" | "none",
+  run: "chat" | "requester-settle" | "ended" | "writer" | "none",
   written: string | undefined,
   agentHarnessId?: string,
 ) {
@@ -58,7 +78,7 @@ async function crashSession(
     });
   }
   const events =
-    run === "none"
+    run === "none" || run === "writer"
       ? []
       : [
           { ts: 110, data: { phase: "start", startedAt: 110 } },
@@ -75,8 +95,17 @@ async function crashSession(
       }));
     }
   }
+  if (run === "writer") {
+    // The process died after claiming the writer, before its lifecycle start was persisted.
+    await patchSessionEntryCore(target, () => ({
+      activeWriterRunId: runId,
+      ...(agentHarnessId === "antigravity-native"
+        ? { nativeRestartRecovery: { runId, state: "running" as const } }
+        : {}),
+    }));
+  }
   expect(loadExactSessionEntry(target)?.entry.lifecycleRestartScope).toBe(
-    run === "none" ? undefined : written,
+    run === "none" || run === "writer" ? undefined : written,
   );
   const queued = await stageSessionPendingInput(target, {
     runId: `${name}-queued`,
@@ -111,7 +140,8 @@ function observeAdmission() {
   return { admission, dispatch };
 }
 
-it.for(["chat", "ended"] as const)("recovers the Antigravity queue after a $0 run", (run) =>
+const nativeRuns = ["chat", "ended", "writer"] as const;
+it.for(nativeRuns)("recovers the Antigravity queue after a $0 run", (run) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot(cfg);
     const scope = "native-unknown-outcome";
@@ -179,6 +209,8 @@ it.for([
   { run: "ended", written: "token-a", startup: "token-b", resumes: false },
   { run: "none", written: undefined, startup: "token-b", resumes: false },
   { run: "none", written: undefined, startup: undefined, resumes: true },
+  // Without a native receipt, an unstarted writer keeps the ordinary queued-input recovery.
+  { run: "writer", written: undefined, startup: undefined, resumes: true },
 ] as const)(
   "recovers a $run crash interrupted under scope $written only at startup scope $startup",
   ({ run, written, startup, resumes }) =>
@@ -239,6 +271,7 @@ it("keeps a recovered crash marker in scope across a second restart", () =>
       ).rejects.toThrow();
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
         scope: "token-a",
+        sourceRunId: "crash-twice-run",
       });
       await resumeMarkedSessions({
         context: createContext([], () => cfg),

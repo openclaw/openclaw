@@ -8,6 +8,10 @@ describe("WizardNextResultSchema", () => {
   it.each([
     { preparedModelRef: "ollama/qwen3:0.6b" },
     { modelActivation: { modelRef: "openai/gpt-5.6-luna" } },
+    { modelActivation: { modelRef: "antigravity-native/fixture", verification: "catalog" } },
+    {
+      modelActivation: { modelRef: "antigravity-native/fixture", starterPermissionMode: "guarded" },
+    },
     { modelActivation: { modelRef: "openai/gpt-5.6-luna", gatewayRestartRequired: true } },
     {
       modelActivation: {
@@ -54,6 +58,8 @@ describe("WizardNextResultSchema", () => {
   it.each([
     { preparedModelRef: "" },
     { modelActivation: { modelRef: "" } },
+    { modelActivation: { modelRef: "antigravity-native/fixture", verification: "unverified" } },
+    { modelActivation: { modelRef: "antigravity-native/fixture", starterPermissionMode: "full" } },
     { modelActivation: { modelRef: "local/setup", modelTarget: "primary" } },
     { modelActivation: { modelRef: "openai/gpt-5.6-luna", gatewayRestartRequired: false } },
     { modelActivation: { modelRef: "openai/gpt-5.6-luna", gatewayRestartRequired: "true" } },

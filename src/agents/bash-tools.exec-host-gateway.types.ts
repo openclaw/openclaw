@@ -1,7 +1,7 @@
 import type { SafeBinProfile } from "../infra/exec-safe-bin-policy.js";
 import type { SpawnInitiation } from "../process/spawn-initiation.js";
 import type { SecretEgressSentinelBinding } from "../secrets/egress-proxy/proxy-server.js";
-import type { ExecToolApprovalReview, ExecToolDetails } from "./bash-tools.exec-result.types.js";
+import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type {
   DurableExecOptions,
   ExecHostCommandParams,
@@ -10,7 +10,11 @@ import type {
 import type { AgentToolResult } from "./runtime/index.js";
 
 export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
+  /** Isolated local placement has no fallback, policy auto-run, or detached approval owner. */
+  requiresForegroundAllowOnce?: boolean;
   workdir: string;
+  /** Released scratch-bound grants only; never sent to approval creation. */
+  legacyScratchRequestedEnv?: Record<string, string>;
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
   durable?: DurableExecOptions;
   githubProfileDir?: string;
@@ -18,8 +22,6 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   pty: boolean;
   safeBins: Set<string>;
   safeBinProfiles: Readonly<Record<string, SafeBinProfile>>;
-  runId?: string;
-  onApprovalReview?: (review: ExecToolApprovalReview) => void;
   scopeKey?: string;
   approvalFollowupText?: string;
   approvalFollowup?: ExecApprovalFollowupFactory;

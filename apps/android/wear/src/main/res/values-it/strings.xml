@@ -80,6 +80,13 @@
     <string name="phone_unavailable_detail" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Tieni vicino il telefono associato e installa l\'app OpenClaw corrispondente."</string>
     <string name="selection_not_found" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"La selezione non è più disponibile"</string>
     <string name="message_not_sent" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Azione non accettata"</string>
+    <string name="draft" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Bozza"</string>
+    <string name="draft_sent" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Messaggio inviato"</string>
+    <string name="draft_sent_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Inviato alla chat da cui hai iniziato."</string>
+    <string name="draft_saved" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Bozza salvata"</string>
+    <string name="draft_saved_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Apri la chat originale per modificare o inviare la bozza."</string>
+    <string name="draft_delivery_unconfirmed" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Consegna non confermata"</string>
+    <string name="draft_delivery_unconfirmed_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Controlla la chat originale prima di inviare di nuovo."</string>
     <string name="something_went_wrong" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Si è verificato un problema"</string>
     <string name="refresh_and_try_again" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Aggiorna gli elenchi e riprova."</string>
     <string name="model_catalog_refresh_failed" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Non è stato possibile aggiornare alcuni modelli. I modelli elencati sono ancora disponibili."</string>

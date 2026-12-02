@@ -282,6 +282,88 @@ describe("gateway-hosted exec approvals", () => {
     EXEC_APPROVAL_E2E_TIMEOUT_MS,
   );
 
+  it.skipIf(process.platform !== "linux")(
+    "launches isolated foreground exec only after a real Gateway allow-once",
+    async () => {
+      const ambientKey = "OPENCLAW_ISOLATED_EXEC_TEST_MARKER";
+      const { operator, workspaceDir } = await startApprovalGateway(() => ({}), {
+        extraEnvKeys: [ambientKey],
+      });
+      setTestEnvValue(ambientKey, "synthetic Gateway-only environment");
+      await fs.writeFile(path.join(workspaceDir, "proof.txt"), "fixture");
+      const executable = path.join(workspaceDir, "runner-fixture");
+      const receipt = path.join(workspaceDir, "runner-receipt");
+      await fs.writeFile(
+        executable,
+        [
+          "#!/bin/sh",
+          'test "$#" = 3 && test "$1" = -- && test "$PWD" = / || exit 70',
+          'test -z "$OPENCLAW_ISOLATED_EXEC_TEST_MARKER" || exit 71',
+          'cd -- "$2" || exit 72',
+          'printf "%s\\n" "$3" >> runner-receipt',
+          'exec /bin/sh -c "$3"',
+          "",
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+      // This stub proves the exact local process ABI, not its OS identity. The
+      // packaged three-principal qualification exercises the deployment runner.
+      const runnerPlacement = { isolatedLocalRunner: { executable } };
+      const runId = "isolated-foreground-guarded-run";
+      const tool = createExecTool({
+        cwd: workspaceDir,
+        mode: "ask",
+        host: "gateway",
+        agentId: "main",
+        runId,
+        ...runnerPlacement,
+      });
+      const command = "test -e *.txt && /usr/bin/printf 'approved literal\\n'";
+      await expect(tool.execute("isolated-pty", { command, pty: true })).rejects.toThrow(
+        "only supports approved foreground commands",
+      );
+      expect(await operator.request("exec.approval.list", {})).toEqual([]);
+
+      for (const decision of ["deny", "allow-once"] as const) {
+        const pending = tool.execute("isolated-" + decision, { command, timeoutSeconds: 10 });
+        let approvalId: string | undefined;
+        await vi.waitFor(
+          async () => {
+            const requests = await operator.request<
+              Array<{
+                id: string;
+                request: { command?: string; runId?: string; ask?: string; cwd?: string };
+              }>
+            >("exec.approval.list", {});
+            const request = expectDefined(
+              requests.find((entry) => entry.request.command === command),
+            );
+            expect(request.request).toMatchObject({ runId, ask: "always", cwd: workspaceDir });
+            approvalId = request.id;
+          },
+          { timeout: 15_000, interval: 100 },
+        );
+        expect(existsSync(receipt)).toBe(false);
+        await operator.request("exec.approval.resolve", { id: approvalId, decision });
+        if (decision === "deny") {
+          expect((await pending).details).toMatchObject({ status: "failed" });
+          expect(existsSync(receipt)).toBe(false);
+        } else {
+          expect((await pending).details).toMatchObject({
+            status: "completed",
+            exitCode: 0,
+            aggregated: "approved literal\n",
+          });
+          // The reviewer sees the submitted text. Execution uses the pinned operands.
+          expect(await fs.readFile(receipt, "utf8")).toBe(
+            "'/usr/bin/test' -e *.txt && '/usr/bin/printf' 'approved literal\\n'\n",
+          );
+        }
+      }
+    },
+    EXEC_APPROVAL_E2E_TIMEOUT_MS,
+  );
+
   it(
     "keeps a scheduled approval floor in a reused full-permission session",
     async () => {
@@ -452,6 +534,7 @@ describe("gateway-hosted exec approvals", () => {
           setTestEnvValue(oldName, oldValue);
           setTestEnvValue(newName, newValue);
           return {
+            plugins: { enabled: false },
             hooks: { enabled: true, token: `\${${oldName}}` },
           };
         },

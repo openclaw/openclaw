@@ -2,6 +2,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   closeOwnedStdioProcess,
+  createOwnedStdioProcess,
   OwnedStdioCleanupError,
 } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/sandbox";
@@ -32,7 +33,8 @@ process.stdin.on("data", (chunk) => {
   input += chunk;
 });
 process.stdin.on("end", () => {
-  if (JSON.parse(input).message.content !== "Known private test prompt") process.exit(31);
+  const expected = (mode === "context" ? "Retained context\n\n" : "") + "Known private test prompt";
+  if (JSON.parse(input).message.content !== expected) process.exit(31);
   if (mode === "silent-tool") {
     const tool = require("node:child_process").spawn(process.execPath, ["-e",
       'process.send("started"); setTimeout(() => require("node:fs").writeFileSync("delayed", "should not run"), 1200);',
@@ -54,18 +56,51 @@ process.stdin.on("end", () => {
 
 async function withFixture(
   mode: string,
-  body: (options: Parameters<typeof runAgyTurn>[0], cwd: string) => Promise<void>,
+  body: (
+    options: Parameters<typeof runAgyTurn>[0] & { transcriptGeneration: string },
+    cwd: string,
+  ) => Promise<void>,
 ) {
   const cwd = await mkdtemp(join(resolvePreferredOpenClawTmpDir(), "openclaw-agy-test-"));
   try {
     await body(
       {
-        launch: {
-          argv: [process.execPath, "-e", fixture, mode, expectedId, replacementId, model],
-          cwd,
-          env: {},
+        open: async (signal, assertCurrent) => {
+          const child = await createOwnedStdioProcess({
+            argv: [process.execPath, "-e", fixture, mode, expectedId, replacementId, model],
+            cwd,
+            env: {},
+            exactEnv: true,
+            terminateOnHostLoss: true,
+            abortSignal: signal,
+            assertCurrent,
+            stdoutConsumption: "awaited",
+          });
+          return {
+            consumeStdout: (consume) => child.consumeStdout(consume),
+            async writePrompt(message) {
+              const stdin = child.stdin;
+              if (!stdin) {
+                throw new Error("Missing fixture agent stdin");
+              }
+              await new Promise<void>((resolve, reject) => {
+                stdin.write(message, (error) => (error ? reject(error) : resolve()));
+              });
+              stdin.end();
+            },
+            requiresServiceExit: false,
+            async waitForSuccess() {
+              const exit = await child.wait();
+              return exit.code === 0 && !exit.signal;
+            },
+            cancel: () => child.kill("SIGKILL"),
+            close: async (force) => {
+              await closeOwnedStdioProcess(child, { force });
+            },
+          };
         },
         requestedModel: model,
+        transcriptGeneration: "unchanged-transcript",
         expectedConversationId: expectedId,
         signal: AbortSignal.timeout(10_000),
         assertCurrent() {},
@@ -192,9 +227,10 @@ describe("Antigravity native turn", () => {
 
 it("registers a fresh binding before stdin and resumes without rewriting it", async () => {
   await withFixture("valid", async (wire, cwd) => {
-    const route = { backend: "account", profile: "profile-a", model } as const;
+    const route = { backend: "account", agentId: "main", profile: "profile-a", model } as const;
     let saved: AgySessionBinding | undefined;
     const store = {
+      delete: vi.fn(async () => false),
       lookup: async () => saved,
       registerIfAbsent: vi.fn(async (_id: string, binding: AgySessionBinding) => {
         expect(await readdir(cwd)).toEqual([]);
@@ -203,7 +239,78 @@ it("registers a fresh binding before stdin and resumes without rewriting it", as
       }),
     };
     const preparePlacement = vi.fn(async () => ({
-      launch: wire.launch,
+      open: wire.open,
+      [Symbol.asyncDispose]: async () => {},
+    }));
+    const restoreContext = vi.fn(async () => "");
+    const options = {
+      ...wire,
+      sessionId: "host-session",
+      workspace: cwd,
+      route,
+      catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
+      store,
+      restoreContext,
+      preparePlacement,
+    };
+    await expect(runBoundAgyTurn(options)).resolves.toMatchObject({ conversationId: expectedId });
+    await expect(runBoundAgyTurn(options)).resolves.toMatchObject({ conversationId: expectedId });
+    expect(preparePlacement.mock.calls).toEqual([[undefined], [expectedId]]);
+    expect(store.registerIfAbsent).toHaveBeenCalledTimes(1);
+    // The bound conversation already holds the retained history.
+    expect(restoreContext).toHaveBeenCalledOnce();
+  });
+});
+
+it("does not send a new branch to the prior generation's native cursor", async () => {
+  await withFixture("context", async (wire, cwd) => {
+    const route = { backend: "account", agentId: "main", profile: "profile-a", model } as const;
+    let saved: (AgySessionBinding & { transcriptGeneration: string }) | undefined = {
+      version: 2,
+      route,
+      workspace: cwd,
+      conversationId: expectedId,
+      transcriptGeneration: "before-rewind",
+    };
+    const restoreContext = vi.fn(async () => "Retained context");
+    const preparePlacement = vi.fn(async () => ({
+      open: wire.open,
+      [Symbol.asyncDispose]: async () => {},
+    }));
+    const options = {
+      ...wire,
+      sessionId: "host-session",
+      transcriptGeneration: "after-rewind",
+      workspace: cwd,
+      route,
+      catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
+      store: {
+        lookup: async () => saved,
+        delete: async () => {
+          saved = undefined;
+          return true;
+        },
+        registerIfAbsent: vi.fn(async () => !saved),
+      },
+      restoreContext,
+      preparePlacement,
+    };
+    await expect(runBoundAgyTurn(options)).resolves.toMatchObject({ text: "Pong!" });
+    expect(preparePlacement).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(restoreContext).toHaveBeenCalledOnce();
+    expect(options.store.registerIfAbsent).toHaveBeenCalledWith(
+      "host-session",
+      expect.objectContaining({ transcriptGeneration: "after-rewind" }),
+    );
+  });
+});
+
+it("carries retained context into a fresh conversation and launches nothing without it", async () => {
+  await withFixture("context", async (wire, cwd) => {
+    const route = { backend: "account", agentId: "main", profile: "profile-a", model } as const;
+    let saved: AgySessionBinding | undefined;
+    const preparePlacement = vi.fn(async () => ({
+      open: wire.open,
       [Symbol.asyncDispose]: async () => {},
     }));
     const options = {
@@ -212,25 +319,43 @@ it("registers a fresh binding before stdin and resumes without rewriting it", as
       workspace: cwd,
       route,
       catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
-      store,
+      store: {
+        lookup: async () => saved,
+        delete: async () => false,
+        registerIfAbsent: async (_id: string, binding: AgySessionBinding) => {
+          saved = binding;
+          return true;
+        },
+      },
       preparePlacement,
     };
-    await expect(runBoundAgyTurn(options)).resolves.toMatchObject({ conversationId: expectedId });
-    await expect(runBoundAgyTurn(options)).resolves.toMatchObject({ conversationId: expectedId });
-    expect(preparePlacement.mock.calls).toEqual([[undefined], [expectedId]]);
-    expect(store.registerIfAbsent).toHaveBeenCalledTimes(1);
+    await expect(
+      runBoundAgyTurn({
+        ...options,
+        restoreContext: async () => {
+          throw new Error("Retained history unavailable");
+        },
+      }),
+    ).rejects.toThrow("Retained history unavailable");
+    expect(preparePlacement).not.toHaveBeenCalled();
+    expect(saved).toBeUndefined();
+    await expect(
+      runBoundAgyTurn({ ...options, restoreContext: async () => "Retained context" }),
+    ).resolves.toMatchObject({ conversationId: expectedId, text: "Pong!" });
+    expect(saved?.conversationId).toBe(expectedId);
   });
 });
 
-it("refuses mismatched backend, catalog profile, stale binding, and unlisted model before launch", async () => {
+it("refuses a mismatched catalog or cursor before launch", async () => {
   await withFixture("valid", async (wire, cwd) => {
-    const route = { backend: "account", profile: "profile-a", model } as const;
+    const route = { backend: "account", agentId: "main", profile: "profile-a", model } as const;
     const store = {
       lookup: vi.fn<() => Promise<AgySessionBinding | undefined>>(),
+      delete: vi.fn(async () => false),
       registerIfAbsent: vi.fn(),
     };
     const preparePlacement = vi.fn(async () => ({
-      launch: wire.launch,
+      open: wire.open,
       [Symbol.asyncDispose]: async () => {},
     }));
     const catalog = { ...route, models: [{ id: model, label: "Flash Low" }] };
@@ -241,6 +366,7 @@ it("refuses mismatched backend, catalog profile, stale binding, and unlisted mod
       route,
       catalog,
       store,
+      restoreContext: async () => "",
       preparePlacement,
     };
     await expect(
@@ -249,16 +375,30 @@ it("refuses mismatched backend, catalog profile, stale binding, and unlisted mod
     await expect(
       runBoundAgyTurn({ ...opts, catalog: { ...catalog, profile: "other" } }),
     ).rejects.toThrow(/catalog/);
+    await expect(
+      runBoundAgyTurn({ ...opts, catalog: { ...catalog, agentId: "other-agent" } }),
+    ).rejects.toThrow(/catalog/);
     await expect(runBoundAgyTurn({ ...opts, catalog: { ...catalog, models: [] } })).rejects.toThrow(
       /catalog/,
     );
-    store.lookup.mockResolvedValue({
-      version: 1,
+    const binding: AgySessionBinding = {
+      version: 2,
       route,
-      workspace: join(cwd, "elsewhere"),
+      workspace: cwd,
       conversationId: expectedId,
+    };
+    store.lookup.mockResolvedValueOnce({ ...binding, workspace: join(cwd, "elsewhere") });
+    await expect(runBoundAgyTurn(opts)).rejects.toThrow(/agent, workspace, profile, or model/);
+    store.lookup.mockResolvedValueOnce({
+      ...binding,
+      route: { ...route, agentId: "other-agent" },
     });
-    await expect(runBoundAgyTurn(opts)).rejects.toThrow(/workspace, profile, or model/);
+    await expect(runBoundAgyTurn(opts)).rejects.toThrow(/agent, workspace, profile, or model/);
+    store.lookup.mockResolvedValueOnce({
+      ...binding,
+      route: { ...route, profile: "new-enrollment" },
+    });
+    await expect(runBoundAgyTurn(opts)).rejects.toThrow(/agent, workspace, profile, or model/);
     expect(preparePlacement).not.toHaveBeenCalled();
     expect(await readdir(cwd)).toEqual([]);
   });
@@ -266,16 +406,21 @@ it("refuses mismatched backend, catalog profile, stale binding, and unlisted mod
 
 it("does not submit input if an existing binding wins the create-once write", async () => {
   await withFixture("valid", async (wire, cwd) => {
-    const route = { backend: "gemini-key", profile: "profile-k", model } as const;
+    const route = { backend: "gemini-key", agentId: "main", profile: "profile-k", model } as const;
     const opts = {
       ...wire,
       sessionId: "host-session",
       workspace: cwd,
       route,
       catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
-      store: { lookup: async () => undefined, registerIfAbsent: async () => false },
+      store: {
+        lookup: async () => undefined,
+        delete: async () => false,
+        registerIfAbsent: async () => false,
+      },
+      restoreContext: async () => "",
       preparePlacement: async () => ({
-        launch: wire.launch,
+        open: wire.open,
         [Symbol.asyncDispose]: async () => {},
       }),
     };
@@ -288,7 +433,12 @@ it.each(["stale-before-launch", "settled-child"] as const)(
   "does not release the bound turn before placement settlement: %s",
   async (mode) => {
     await withFixture("valid", async (wire, cwd) => {
-      const route = { backend: "gemini-key", profile: "profile-k", model } as const;
+      const route = {
+        backend: "gemini-key",
+        agentId: "main",
+        profile: "profile-k",
+        model,
+      } as const;
       let active = true;
       let finishCleanup!: () => void;
       let enterCleanup!: () => void;
@@ -308,12 +458,17 @@ it.each(["stale-before-launch", "settled-child"] as const)(
         workspace: cwd,
         route,
         catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
-        store: { lookup: async () => undefined, registerIfAbsent: async () => true },
+        store: {
+          lookup: async () => undefined,
+          delete: async () => false,
+          registerIfAbsent: async () => true,
+        },
+        restoreContext: async () => "",
         preparePlacement: async () => {
           if (mode === "stale-before-launch") {
             active = false;
           }
-          return { launch: wire.launch, [Symbol.asyncDispose]: cleanup };
+          return { open: wire.open, [Symbol.asyncDispose]: cleanup };
         },
         assertCurrent() {
           if (!active) {

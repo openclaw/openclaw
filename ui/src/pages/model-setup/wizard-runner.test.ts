@@ -20,6 +20,39 @@ function createRunner(options: Pick<RunnerOptions, "getClient"> & Partial<Runner
 }
 
 describe("ModelSetupWizardRunner", () => {
+  it("does not treat a masked browser sign-in code as a pasted callback URL", async () => {
+    const url = "https://accounts.google.com/o/oauth2/auth?state=synthetic";
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const client = new GatewayBrowserClient({ url: "ws://gateway.example.test" });
+    vi.spyOn(client, "request")
+      .mockResolvedValueOnce({ done: false, status: "running" })
+      .mockResolvedValueOnce({
+        done: false,
+        status: "running",
+        step: {
+          id: "code",
+          type: "text",
+          sensitive: true,
+          externalUrl: url,
+          message: "Enter the one-time code",
+        },
+      })
+      .mockResolvedValue({ done: true, status: "cancelled" });
+    const runner = createRunner({ getClient: () => client });
+    try {
+      runner.prepareSignIn("oauth", "Antigravity");
+      await runner.start("antigravity-personal");
+      expect(runner.state).toMatchObject({
+        phase: "step",
+        step: { sensitive: true, externalUrl: url },
+      });
+      expect(runner.state).not.toHaveProperty("externalAuthInput", true);
+    } finally {
+      await runner.cancel();
+      open.mockRestore();
+    }
+  });
+
   it("binds runtime enablement to its explicit agent and cancels late admission on the original client", async () => {
     const sessionId = "00000000-0000-4000-8000-000000000002";
     const generateUUID = vi.spyOn(uuid, "generateUUID").mockReturnValue(sessionId);

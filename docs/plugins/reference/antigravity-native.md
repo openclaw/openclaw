@@ -19,4 +19,4 @@ Runs selected turns through the Google Antigravity CLI.
 
 ## Surface
 
-This plugin declares no channels, providers, commands, or contracts.
+- Providers: `antigravity-native`

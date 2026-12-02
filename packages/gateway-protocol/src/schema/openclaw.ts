@@ -427,8 +427,11 @@ export const SystemAgentSetupActivateStartResultSchema = WizardStartResultSchema
 
 export const SystemAgentSetupActivateResultSchema = closedObject({
   ok: Type.Boolean(),
-  /** Present on success: the model ref that answered the live test. */
+  /** Present on success: the model ref selected by the activation. */
   modelRef: Type.Optional(Type.String()),
+  /** Catalog-only setup has not sent a live inference prompt. */
+  verification: Type.Optional(Type.Literal("catalog")),
+  starterPermissionMode: Type.Optional(Type.Literal("guarded")),
   modelTarget: Type.Optional(Type.Literal("utility")),
   latencyMs: Type.Optional(Type.Number()),
   /** Human-readable setup summary lines (workspace, model, gateway). */

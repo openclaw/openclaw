@@ -1,4 +1,8 @@
-import type { ApiKeyCredential, AuthProfileCredential } from "../agents/auth-profiles/types.js";
+import type {
+  ApiKeyCredential,
+  AuthProfileCredential,
+  OAuthCredential,
+} from "../agents/auth-profiles/types.js";
 import type { PromptMode } from "../agents/system-prompt.types.js";
 import type {
   ModelProviderConfig,
@@ -68,6 +72,20 @@ export type ProviderAuthResult = {
   replaceDefaultModels?: boolean;
 };
 
+/** An inactive native enrollment. No credential, filesystem path, or browser URL crosses setup. */
+export type ProviderNativeEnrollmentStage = Readonly<{
+  runtimeId: string;
+  generation: string;
+  /** Release staging resources without relying on the retired sign-in generation. */
+  release: (disposition: "discard" | "retain") => Promise<void>;
+}>;
+
+export type NativeSetupViewerOpener = (source: {
+  openStream: (signal: AbortSignal) => Promise<import("node:stream").Duplex>;
+  /** An explicit handoff back to the wizard, not an assertion of provider success. */
+  confirm?: { message: string; label: string };
+}) => { signal: AbortSignal; close: () => void; confirmed?: Promise<boolean> };
+
 /** Interactive auth context passed to provider login/setup methods. */
 export type ProviderAuthContext = {
   config: OpenClawConfig;
@@ -76,6 +94,12 @@ export type ProviderAuthContext = {
   /** Save connection credentials without discovering or selecting a starter model. */
   credentialOnly?: boolean;
   env?: NodeJS.ProcessEnv;
+  /** Canonical configured agent, when supplied by app-guided setup. Not an authority grant. */
+  agentId?: string;
+  /** Hand a pending native enrollment to its authenticated setup owner, once. */
+  stageNativeEnrollment?: (stage: ProviderNativeEnrollmentStage) => void;
+  /** Operator-only sign-in display for this exact live wizard; no ordinary desktop access. */
+  openNativeSetupViewer?: NativeSetupViewerOpener;
   agentDir?: string;
   workspaceDir?: string;
   prompter: WizardPrompter;
@@ -180,6 +204,15 @@ export type ProviderAppGuidedSetup = {
   ) => Promise<ProviderAuthResult | null>;
 };
 
+/** Context passed to an auth method's `revoke` hook for one saved sign-in. */
+type ProviderAuthRevokeContext = {
+  profileId: string;
+  credential: OAuthCredential;
+  config: OpenClawConfig;
+  /** Aborts when the Gateway's revoke deadline passes. */
+  signal: AbortSignal;
+};
+
 export type ProviderAuthMethod = {
   id: string;
   label: string;
@@ -223,6 +256,19 @@ export type ProviderAuthMethod = {
   ) => Promise<boolean>;
   /** Provider-owned local model discovery for the shared guided setup ladder. */
   appGuidedSetup?: ProviderAppGuidedSetup;
+  /**
+   * Revoke a saved OAuth sign-in's grant at the provider. Its presence enables the
+   * Disconnect action. Resolve when the grant is revoked or already invalid; OpenClaw
+   * then deletes the saved profile. Throw an Error with a user-facing message when the
+   * grant may still be active; OpenClaw keeps the profile and shows that message.
+   */
+  revoke?: (ctx: ProviderAuthRevokeContext) => Promise<void>;
+  /** Disconnect action label, for example "Disconnect Example Account". Defaults to "Disconnect account". */
+  disconnectLabel?: string;
+  /** HTTPS page where the person reviews or removes apps connected to their provider account. */
+  accountManagementUrl?: string;
+  /** Link text for `accountManagementUrl`. Defaults to "Manage connected apps". */
+  accountManagementLabel?: string;
 };
 
 export type ProviderPluginWizardSetup = {
@@ -298,6 +344,8 @@ export type ProviderOAuthProfileIdRepair = {
 
 export type ProviderModelSelectedContext = {
   config: OpenClawConfig;
+  /** IDs already configured for this provider before onboarding offered new model rows. */
+  modelIdsBeforeSetup?: readonly string[];
   model: string;
   prompter: WizardPrompter;
   agentDir?: string;

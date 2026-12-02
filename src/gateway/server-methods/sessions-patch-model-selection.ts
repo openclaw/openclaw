@@ -14,7 +14,10 @@ import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { resolveAgentHarnessSessionExecutionRestriction } from "../../agents/harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
-import type { AgentHarness } from "../../agents/harness/types.js";
+import {
+  harnessUsesNativeRuntimePermissions,
+  type AgentHarness,
+} from "../../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import {
@@ -296,7 +299,11 @@ export function resolveSessionNativeRuntimeRestriction(params: {
   if (params.operation === "selection" && !persisted && optional) {
     return undefined;
   }
-  const canRecover = params.callerCanConsent && optional && persisted;
+  const canRecover =
+    params.callerCanConsent &&
+    optional &&
+    persisted &&
+    harnessUsesNativeRuntimePermissions(harness);
   const details: AgentRuntimeRestrictionErrorDetails = {
     code: "AGENT_RUNTIME_RESTRICTED",
     runtimeId: harness.id,
@@ -436,7 +443,10 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         choice.runtime.kind === "set" &&
         choice.runtime.runtime !== "openclaw" &&
         params.callerCanConsent === true &&
-        hasRememberedNativeRuntimeConsent(params.cfg, params.agentId, choice.runtime.runtime)
+        hasRememberedNativeRuntimeConsent(params.cfg, params.agentId, choice.runtime.runtime) &&
+        harnessUsesNativeRuntimePermissions(
+          harness ?? getRegisteredAgentHarness(choice.runtime.runtime)?.harness,
+        )
       ) {
         params.entry.permissionMode = "full";
         params.entry.sandboxMode = "off";
@@ -444,7 +454,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
       if (grantingConsent) {
         if (
           !harness ||
-          harness.executionEnvironment !== "host-only" ||
+          !harnessUsesNativeRuntimePermissions(harness) ||
           harness.id !== params.patch.nativeRuntimeConsent
         ) {
           return invalid("Native runtime consent does not match the selected external runtime.");

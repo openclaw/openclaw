@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenClaw Antigravity isolated tool admission
+
+[Socket]
+ListenStream=/run/openclaw-antigravity-tools.sock
+SocketUser=root
+SocketGroup=openclaw-agy-tool-connect
+SocketMode=0660
+Accept=yes
+Backlog=16
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

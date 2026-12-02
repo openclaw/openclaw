@@ -68,6 +68,7 @@ export async function prepareNativeRestartQueueRelease({
                   replay = await continueSessionQueuedInputs(context, scope, {
                     signal,
                     assertCurrent: assertRecoveryCurrent,
+                    joinTurns: true,
                     ownsInput: (row) => ownsInput(row, scope.agentId),
                   });
                   if (replay) {

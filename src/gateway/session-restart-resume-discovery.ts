@@ -86,7 +86,10 @@ async function prepareRestartStore(
         entry.resumeAfterRestart ||
         entry.mainRestartRecovery ||
         entry.lifecycleRunId ||
-        (entry.nativeRestartRecovery && entry.nativeRestartRecovery.state !== "running")
+        // A native receipt precedes the lifecycle start write, so its unreleased writer is enough.
+        (entry.nativeRestartRecovery &&
+          (entry.nativeRestartRecovery.state !== "running" ||
+            entry.nativeRestartRecovery.runId === entry.activeWriterRunId))
       ) {
         return true;
       }
@@ -212,7 +215,7 @@ export function resolveStartupRestartMarker(
         selected.status === "interrupted" &&
         selected.updatedAt <= performance.timeOrigin &&
         selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
-        ? createRestartResumeMarker({})
+        ? createRestartResumeMarker(orphanedRun ? { sourceRunId: orphanedRun } : {})
         : undefined));
   return { orphanedRun, stale, marker };
 }

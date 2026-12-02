@@ -1,5 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { combineNonStreamingReplyParts } from "../../shared/text/trim-code-text.js";
@@ -23,6 +27,7 @@ import { prepareWebchatReplyMediaForDisplay } from "./chat-reply-media.js";
 import {
   buildTranscriptReplyTextFromInputs,
   readChatSendReplyPayload,
+  replaceChatSendReplyPayload,
   selectChatSendFinalReplyInputs,
   type DeliveredChatSendReply,
 } from "./chat-send-command-replies.js";
@@ -258,6 +263,27 @@ export async function finalizeChatSendDispatchedReplies(
         : sourceSession;
     const { storePath: latestStorePath, entry: latestEntry } = resolvedTranscriptSession;
     const sessionId = latestEntry?.sessionId ?? backingSessionId ?? clientRunId;
+    const persistedUser = await persistUserTurnTranscript(
+      contextFreeCommand ? { contextFreeCommand: true } : undefined,
+    );
+    const prompt = persistedUser?.admission;
+    // Dispatch threads the current response to the WebUI request ID. The history
+    // reader needs the committed user entry in this exact transcript instead.
+    const inputs =
+      prompt &&
+      prompt.sessionId === sessionId &&
+      prompt.agentId === transcriptAgentId &&
+      prompt.sessionKey === resolvedTranscriptSession.canonicalKey
+        ? selectedInputs.flatMap((input) => {
+            const payload = readChatSendReplyPayload(input);
+            return payload.replyToId === clientRunId
+              ? replaceChatSendReplyPayload(
+                  input,
+                  copyReplyPayloadMetadata(payload, { ...payload, replyToId: prompt.entryId }),
+                )
+              : [input];
+          })
+        : selectedInputs;
     const {
       payloads: finalPayloads,
       inputs: finalInputs,
@@ -270,7 +296,7 @@ export async function finalizeChatSendDispatchedReplies(
       scope: mediaScope,
       storePath: sourceSession.storePath,
       transcriptTarget: { sessionKey: transcriptSessionKey, agentId: transcriptAgentId },
-      inputs: selectedInputs,
+      inputs,
       abortSignal: params.abortSignal,
       includeSensitiveMedia: false,
       includeSensitiveDisplay: true,
@@ -302,11 +328,6 @@ export async function finalizeChatSendDispatchedReplies(
       canAppendAssistantTranscript &&
       (transcriptReply || persistedContentForAppend?.length),
     );
-    if (contextFreeCommand) {
-      await persistUserTurnTranscript({ contextFreeCommand: true });
-    } else {
-      await persistUserTurnTranscript();
-    }
     if (!authorizeDelivery("transcript append")) {
       return;
     }

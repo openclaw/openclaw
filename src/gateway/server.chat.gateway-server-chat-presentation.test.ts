@@ -210,6 +210,31 @@ describe("gateway server chat", () => {
     },
   );
 
+  test("maps the current request reply target to its committed user message", () =>
+    withMainSessionStore(async () => {
+      const requestId = "idem-webchat-reply-attribution";
+      mockDispatchedReplies("final", [{ text: "Attribution test reply", replyToId: requestId }]);
+      const terminal = waitForChatEvent(requestId);
+      await sendChat(requestId, "Attribution test prompt");
+      await terminal;
+      await vi.waitFor(async () => {
+        const rows = (await readHistory()).filter(isRecord);
+        const user = rows.find(
+          (row) => row.role === "user" && extractFirstTextBlock(row) === "Attribution test prompt",
+        );
+        const reply = rows.find(
+          (row) =>
+            row.role === "assistant" && extractFirstTextBlock(row) === "Attribution test reply",
+        );
+        const id = isRecord(user?.__openclaw) ? user.__openclaw.id : undefined;
+        expect(id).toEqual(expect.any(String));
+        expect(id).not.toBe(requestId);
+        expect(reply).toMatchObject({
+          __openclaw: { replyToMessage: { ok: true, message: { __openclaw: { id } } } },
+        });
+      });
+    }));
+
   test("routes slash commands without agent runs", () =>
     withMainSessionStore(async () => {
       const spy = vi.mocked(agentCommandMock);

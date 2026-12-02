@@ -1,10 +1,5 @@
 import { addAbortListener } from "node:events";
-import {
-  closeOwnedStdioProcess,
-  createBoundedLineFramer,
-  createOwnedStdioProcess,
-  type OwnedStdioProcessOptions,
-} from "openclaw/plugin-sdk/process-runtime";
+import { createBoundedLineFramer } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const MAX_FRAME_BYTES = 1024 * 1024;
@@ -118,9 +113,18 @@ function decodeFrame(line: Buffer): AgyFrame {
   }
 }
 
+export type AgyTurnTransport = {
+  consumeStdout: (consume: (chunk: Uint8Array) => Promise<void>) => Promise<void>;
+  writePrompt: (message: string) => Promise<void>;
+  requiresServiceExit: boolean;
+  waitForSuccess: () => Promise<boolean>;
+  cancel: () => void;
+  close: (force: boolean) => Promise<void>;
+};
+
 type RunAgyTurnOptions = {
-  /** Host-admitted, isolated launch. This module owns the wire, not native tool authority. */
-  launch: Pick<OwnedStdioProcessOptions, "argv" | "cwd"> & { env: NodeJS.ProcessEnv };
+  /** No arbitrary argv, filesystem, or inherited vendor environment crosses this boundary. */
+  open: (signal: AbortSignal, assertCurrent: () => void) => Promise<AgyTurnTransport>;
   requestedModel: string;
   expectedConversationId?: string;
   prompt: string;
@@ -137,18 +141,12 @@ export async function runAgyTurn(options: RunAgyTurnOptions): Promise<AgyTurnRes
   if (Buffer.byteLength(message) > MAX_FRAME_BYTES) {
     throw new Error("Antigravity input exceeds the native turn size limit.");
   }
-  const child = await createOwnedStdioProcess({
-    ...options.launch,
-    exactEnv: true,
-    terminateOnHostLoss: true,
-    abortSignal: options.signal,
-    assertCurrent: options.assertCurrent,
-    stdoutConsumption: "awaited",
-  });
+  options.assertCurrent();
+  const child = await options.open(options.signal, options.assertCurrent);
   // Spawn admission only observes cancellation until the child is ready. A
   // native tool can keep stdout silent, so stop the owned tree independently.
   using lifetime = new DisposableStack();
-  lifetime.use(addAbortListener(options.signal, () => child.kill("SIGKILL")));
+  lifetime.use(addAbortListener(options.signal, child.cancel));
   const framer = createBoundedLineFramer(MAX_FRAME_BYTES, "Antigravity output frame is too large.");
   let outputBytes = 0;
   // More than one inference step makes attribution ambiguous until step and checkpoint scope
@@ -158,6 +156,7 @@ export async function runAgyTurn(options: RunAgyTurnOptions): Promise<AgyTurnRes
   let init: AgyInit | undefined;
   let terminal: Extract<AgyFrame, { kind: "terminal" }> | undefined;
   let completed = false;
+  let serviceExited = false;
   try {
     options.signal.throwIfAborted();
     await child.consumeStdout(async (chunk) => {
@@ -168,6 +167,28 @@ export async function runAgyTurn(options: RunAgyTurnOptions): Promise<AgyTurnRes
       }
       for (const line of framer.push(buffer)) {
         options.signal.throwIfAborted();
+        if (
+          child.requiresServiceExit &&
+          terminal &&
+          !serviceExited &&
+          line.equals(Buffer.from('{"event":"openclaw_service_exit","ok":true}'))
+        ) {
+          serviceExited = true;
+          continue;
+        }
+        if (
+          child.requiresServiceExit &&
+          !init &&
+          line.equals(
+            Buffer.from(
+              '{"event":"openclaw_service_exit","ok":false,"reason":"account-verification-required"}',
+            ),
+          )
+        ) {
+          throw new Error(
+            "Google Antigravity is signed in but not ready to run. Check the account’s verification in stock Antigravity. No prompt was sent.",
+          );
+        }
         const frame = decodeFrame(line);
         if (terminal) {
           throw new Error("Antigravity emitted output after the terminal result.");
@@ -185,17 +206,10 @@ export async function runAgyTurn(options: RunAgyTurnOptions): Promise<AgyTurnRes
             throw new Error("Antigravity did not acknowledge the requested model.");
           }
           init = { conversationId: frame.id, acknowledgedModel: frame.model };
-          if (!child.stdin) {
-            throw new Error("Antigravity did not open a prompt pipe.");
-          }
-          const stdin = child.stdin;
           await options.bindConversation(init);
           options.signal.throwIfAborted();
           options.assertCurrent();
-          await new Promise<void>((resolve, reject) => {
-            stdin.write(message, (error) => (error ? reject(error) : resolve()));
-          });
-          stdin.end();
+          await child.writePrompt(message);
         } else {
           if (frame.kind === "init" || frame.id !== init.conversationId) {
             throw new Error("Antigravity changed conversation identity during the turn.");
@@ -215,18 +229,16 @@ export async function runAgyTurn(options: RunAgyTurnOptions): Promise<AgyTurnRes
       }
     });
     options.signal.throwIfAborted();
-    const exit = await child.wait();
+    const successful = await child.waitForSuccess();
     if (framer.pendingByteLength || !init || !terminal) {
       throw new Error("Antigravity exited before returning a complete native result.");
     }
-    if (exit.code !== 0 || exit.signal || !terminal.successful) {
+    if (!successful || !terminal.successful || (child.requiresServiceExit && !serviceExited)) {
       throw new Error("Antigravity did not complete the native turn successfully.");
     }
     completed = true;
     return { ...init, text: terminal.text, turnUsage: usageSteps === 1 ? usage : undefined };
   } finally {
-    // A resolved close has joined descendant extinction. Forced relay retirement
-    // after that confirmation is diagnostic, not a failed Antigravity turn.
-    await closeOwnedStdioProcess(child, { force: !completed });
+    await child.close(!completed);
   }
 }

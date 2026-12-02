@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -79,10 +80,10 @@ it.for([false, true])(
           const run = asOptionalRecord(params)?.idempotencyKey;
           observed.push([run, options.client?.internal?.operatorRunAuthority?.profileId]);
           if (run === "original-a") {
+            options.onExecution?.(continueFirst.promise);
             entered.resolve();
-            await continueFirst.promise;
           }
-          return {};
+          return { status: "started" };
         });
       const root = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
       const params = { context, signal: boot.signal, log: { warn: vi.fn() } };
@@ -156,6 +157,10 @@ it.for([false, true])(
               }),
             ]);
             const fresh = waitForInputs()!.then(() => observed.push("fresh send admitted"));
+            // The chat handler ACKs before its native reply is committed. Give
+            // the startup owner time to attempt the next admission if it only
+            // waited for that ACK.
+            await sleep(300);
             expect(observed).toEqual([["original-a", owner.id]]);
             continueFirst.resolve();
             await expect(acknowledged).resolves.toEqual({ queueReleased: true });

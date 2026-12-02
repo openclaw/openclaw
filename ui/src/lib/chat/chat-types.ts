@@ -90,6 +90,8 @@ export type DurableDraftModelSelection = {
 
 export type DurableComposerDraft = {
   revision: number;
+  /** Unchanged attachments keep their identity across caption edits. */
+  attachmentVersion?: string;
   text: string;
   mentions?: readonly HumanMention[];
   goalMode?: ChatGoalDraftMode;
@@ -542,6 +544,8 @@ export type ToolCard = {
   resultMessageId?: string;
   /** agents_wait per-ID errors recorded before the output cap; they have no completion row. */
   subagentCollectionErrors?: number;
+  /** Name from a matching stop notice folded into this chat row. */
+  recordedStopName?: string;
   /** Gateway display projection omitted content; the durable result may still be complete. */
   outputTruncated?: boolean;
   /** Bounded external preview; does not authorize full-message recovery. */

@@ -1,0 +1,32 @@
+[Unit]
+Description=OpenClaw managed Antigravity account service
+After=network.target
+
+[Service]
+Type=exec
+User=openclaw-antigravity
+Group=openclaw-antigravity-gateway
+ExecStart=/usr/bin/node /usr/local/lib/openclaw-antigravity/local-service.mjs
+UMask=0077
+StateDirectory=openclaw-antigravity
+StateDirectoryMode=0700
+RuntimeDirectory=openclaw-antigravity
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=no
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+BindReadOnlyPaths=/usr/local/lib/openclaw-antigravity/chrome-extensions:/opt/google/chrome/extensions
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
+KillMode=control-group
+TimeoutStopSec=10s
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

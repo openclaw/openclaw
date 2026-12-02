@@ -9,6 +9,7 @@ import {
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
+import { harnessUsesNativeRuntimePermissions } from "../../agents/harness/types.js";
 import {
   prepareSessionCapabilityRead,
   withPreparedSessionCapabilityRead,
@@ -521,6 +522,7 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
     entry ||
     !restriction ||
     !hasGatewayAdminScope(client) ||
+    !harnessUsesNativeRuntimePermissions(harness) ||
     !details ||
     details.reason === "sandbox-required" ||
     details.reason === "remote-execution"

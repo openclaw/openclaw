@@ -1,5 +1,26 @@
 import { action, createMemo, createOptimistic } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
+import { t } from "../../lib/reactive/i18n.ts";
+
+export function loginCompletionCopy(
+  label: string | undefined,
+  catalogOnly: boolean,
+  model: string | undefined,
+  signedInEmail: string | undefined,
+) {
+  const readiness = catalogOnly
+    ? t("modelSetup.catalogOnlyDescription")
+    : model
+      ? t("modelProviders.login.modelReady", { model })
+      : undefined;
+  return {
+    doneMessage:
+      label && !catalogOnly
+        ? t("modelSetup.providerConnected", { provider: label })
+        : t("modelSetup.wizard.connected"),
+    doneDescription: [signedInEmail, readiness].filter(Boolean).join("\n") || undefined,
+  };
+}
 
 /** Wizard steps and Start Chat share presentation, never mutation authority. */
 export function createLoginSavingPresentation(options: {

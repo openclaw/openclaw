@@ -1,5 +1,5 @@
 import { Dynamic, type JSX } from "@solidjs/web";
-import { createSignal, createMemo, For, Match, Show, Switch } from "solid-js";
+import { createSignal, createMemo, For, lazy, Loading, Match, Show, Switch } from "solid-js";
 import type { WizardStep } from "../api/types.ts";
 import { registerModelSetupEnglish } from "../i18n/locales/en-model-setup.ts";
 import { formatUiExternalText } from "../lib/format-error.ts";
@@ -17,6 +17,10 @@ import "../styles/wizard-step-controls.css";
 import { ModelSetupSignIn, PasteSignIn } from "./wizard-sign-in.tsx";
 
 registerEnglishCatalog(registerModelSetupEnglish);
+
+const PrivateSetupViewer = lazy(() => import("./desktop/setup-viewer.tsx"), {
+  export: "PrivateSetupViewer",
+});
 
 type WizardStepOption = NonNullable<WizardStep["options"]>[number];
 type WizardStepControlsProps = {
@@ -522,11 +526,29 @@ function MultipleChoice(props: WizardStepControlsProps & { options: WizardStepOp
   );
 }
 
+function SetupViewerStep(props: WizardStepControlsProps) {
+  return (
+    <Show when={props.step.privateSetupViewer} keyed>
+      {(sessionId) => (
+        <Loading fallback={<div role="status">{t("modelSetup.wizard.privateViewerOpening")}</div>}>
+          <PrivateSetupViewer sessionId={sessionId} />
+        </Loading>
+      )}
+    </Show>
+  );
+}
+
 function OptionsStep(props: WizardStepControlsProps) {
   const options = createMemo(() => props.step.options ?? []);
   return (
     <>
-      <Message {...props} />
+      <Show
+        when={props.presentation === "model-setup" && props.step.externalUrl}
+        fallback={<Message {...props} />}
+      >
+        <SignIn {...props} waiting={false} />
+      </Show>
+      <SetupViewerStep {...props} />
       <Show
         when={props.step.type === "multiselect"}
         fallback={
@@ -607,13 +629,19 @@ function ContinueStep(props: WizardStepControlsProps) {
 function ProgressStep(props: WizardStepControlsProps) {
   return (
     <>
-      <Show when={!props.step.externalUrl && !props.step.deviceCode}>
-        <div class="wizard-step__progress" role="status" aria-live="polite">
-          <span class="wizard-step__spinner" aria-hidden="true" />
-          <Message {...props} />
-        </div>
+      <Show when={props.step.privateSetupViewer}>
+        <Message {...props} />
+        <SetupViewerStep {...props} />
       </Show>
-      <SignIn {...props} waiting />
+      <Show when={!props.step.privateSetupViewer}>
+        <Show when={!props.step.externalUrl && !props.step.deviceCode}>
+          <div class="wizard-step__progress" role="status" aria-live="polite">
+            <span class="wizard-step__spinner" aria-hidden="true" />
+            <Message {...props} />
+          </div>
+        </Show>
+        <SignIn {...props} waiting />
+      </Show>
       <Show when={props.leadingAction}>
         <ActionRow
           modal={props.presentation === "model-setup"}

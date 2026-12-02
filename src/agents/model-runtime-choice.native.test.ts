@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { applyModelRuntimeDirective } from "../auto-reply/reply/directive-handling.model-runtime.js";
 import { prepareModelSelectionRuntime } from "../auto-reply/reply/model-runtime-normalization.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -217,7 +218,7 @@ it.each(["worker", "gateway", "optional", "account"] as const)(
     });
     expect(selection.status).toBe(inference === "worker" ? "ready" : "rejected");
     if (selection.status === "ready") {
-      expect(selection.runtime).toEqual({ kind: "set", runtime: "openclaw" });
+      expect(selection.runtime).toEqual({ kind: "set", runtime: "openclaw", source: "user" });
       expect(selection.validateRuntimeSelection?.()).toBeUndefined();
     } else {
       expect(selection.message).toContain('Runtime "openclaw" is not available');
@@ -290,6 +291,37 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
     status: "ready",
     runtime: { kind: "set", runtime: "claude-cli" },
   });
+
+  // The same runtime ID can be selected independently after a provider switch.
+  // That does not give the new route the retired pin's provenance or consent.
+  const previous: SessionEntry = {
+    sessionId: "previous-provider",
+    updatedAt: 1,
+    agentRuntimeOverride: "claude-cli",
+    agentRuntimeOverrideSource: "user",
+    nativeRuntimeConsent: "claude-cli",
+  };
+  const switched = await prepareModelSelectionRuntime({
+    cfg,
+    agentId: "main",
+    provider: entry.provider,
+    previousProvider: "previous-connection",
+    model: entry.id,
+    sessionEntry: previous,
+    catalog: [entry],
+    hydrateThinkingCatalog: false,
+  });
+  expect(switched.status).toBe("ready");
+  if (switched.status !== "ready") {
+    throw new Error("Expected the new provider's configured runtime");
+  }
+  const legacy = { ...previous, agentRuntimeOverrideSource: undefined };
+  for (const stored of [previous, legacy]) {
+    expect(applyModelRuntimeDirective(stored, switched.runtime).updated).toBe(true);
+    expect(stored.agentRuntimeOverride).toBe("claude-cli");
+    expect(stored.agentRuntimeOverrideSource).toBeUndefined();
+    expect(stored.nativeRuntimeConsent).toBeUndefined();
+  }
 });
 
 it("points a signed-out Claude CLI route at claude auth login", async () => {
@@ -613,14 +645,16 @@ it("validates off-catalog host routes without granting an incompatible runtime",
 });
 
 it.each(["implicit", "configured"] as const)(
-  "admits a %s native-only model for spawn like the turn path",
+  "admits a %s native-only model for spawn with its catalog capabilities",
   async (routing) => {
     // Only the native runtime lists this model; no API row can materialize it.
     const entry: ModelCatalogEntry = {
       provider: "fixture",
       id: "native-only",
       name: "Native only",
-      reasoning: true,
+      reasoning: false,
+      input: ["text"],
+      contextWindow: 65_536,
       nativeRuntime: "native-test",
     };
     const cfg: OpenClawConfig =
@@ -662,7 +696,14 @@ it.each(["implicit", "configured"] as const)(
     ).toMatchObject({
       kind: "resolved",
       ref: { provider: "fixture", model: "native-only" },
-      model: { provider: "fixture", id: "native-only" },
+      model: {
+        provider: "fixture",
+        id: "native-only",
+        reasoning: false,
+        input: ["text"],
+        contextWindow: 65_536,
+        maxTokens: 32_768,
+      },
     });
   },
 );

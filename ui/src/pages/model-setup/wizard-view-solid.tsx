@@ -133,6 +133,9 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
     <Show when={displayPhase() !== "idle"}>
       <openclaw-modal-dialog
         prop:initialFocus={initialFocus}
+        style={{
+          "--openclaw-modal-width": stepState()?.step.privateSetupViewer ? "860px" : undefined,
+        }}
         ref={(element) => props.onDialogRef?.(element)}
         label={t(copy().dialog)}
         onModal-cancel={() => (canCancel() ? props.onCancel() : props.onClose())}
@@ -146,6 +149,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
               "model-setup-wizard--sign-in": signInStep(),
             },
           ]}
+          style={stepState()?.step.privateSetupViewer ? { height: "auto" } : undefined}
         >
           {/* The modal adopts this container; replace completion contents inside its stable parent. */}
           <Show when={displayPhase() === "done" ? "done" : "active"} keyed>

@@ -63,6 +63,9 @@ export function createChatPaneRecoveryActions(
                       const response = await client.request<{ queueReleased: boolean }>(
                         "sessions.nativeRecovery.resume",
                         { sessionKey: row.key, agentId, sessionId, runId },
+                        // The durable FIFO may need to finish earlier turns before
+                        // all original inputs have been admitted.
+                        { timeoutMs: null },
                       );
                       if (isCurrent() && !response.queueReleased) {
                         state.lastError = t("chat.nativeRecovery.queued");

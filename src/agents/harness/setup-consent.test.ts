@@ -54,6 +54,25 @@ describe("native runtime setup consent", () => {
     expect(prompter.select).not.toHaveBeenCalled();
   });
 
+  it("does not ask for native permissions when a host-only harness uses only host tools", async () => {
+    const config = {};
+    const prompter = createWizardPrompter();
+    const hostGoverned = {
+      ...harness,
+      hostToolAuthority: "exclusive",
+      conversationToolPolicySupport: "exact",
+    } as const;
+    expect(
+      await requestNativeRuntimeConsent({
+        config,
+        agentId: "main",
+        harness: hostGoverned,
+        prompter,
+      }),
+    ).toBe(config);
+    expect(prompter.select).not.toHaveBeenCalled();
+  });
+
   it("leaves config untouched when the operator cancels", async () => {
     const config = {};
     const prompter = createWizardPrompter();

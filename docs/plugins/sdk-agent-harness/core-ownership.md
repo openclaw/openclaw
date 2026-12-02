@@ -183,8 +183,19 @@ workspace-only, and unsupported session-permission contexts before native
 preparation and invocation. The harness does not implement a second sandbox
 policy or silently reinterpret a working directory as confinement.
 
-The Control UI may offer an administrator an explicit per-chat recovery action
-for optional sandboxing. The Gateway owns that mutation and revalidates the
+A host-only `AgentHarnessV2` may also declare `hostToolAuthority: "exclusive"`
+alongside `conversationToolPolicySupport: "exact"` to support **Ask me**
+(Guarded) sessions. Every model-initiated tool action must go through the
+attempt's already-authorized host tools. Block any native or ambient tool
+paths before effects, including when resuming a native session. If the runtime
+cannot enforce that boundary, refuse the attempt. The marker alone is not a
+tool grant and does not enable a sandbox, workspace-only placement or remote
+execution. Its sessions keep their current permission mode and do not use or
+offer native-permission consent.
+
+For host-only harnesses that use their own native permissions, the Control UI
+may offer an administrator an explicit per-chat recovery action for optional
+sandboxing. The Gateway owns that mutation and revalidates the
 original session and permission state; the capability declaration never grants
 permission to remove a required sandbox or other configured restrictions.
 
@@ -209,7 +220,8 @@ profile handling for harnesses that enforce native availability independently.
 Harnesses with an independently managed native surface can also declare
 `conversationToolPolicySafeDenyTools` using standard OpenClaw tool names. Core
 preserves the native surface only when every expanded deny is a known core tool
-in that audited safe list and passes the matching names in
+or a plugin tool declared in current manifest metadata, and is also in that
+audited safe list. Core passes the matching names in
 `params.pluginHarnessToolPolicySafeDeniedTools`. The harness must disable any
 native equivalents for those names. Finite allowlists, undeclared or unknown
 tool names, wildcards, and groups containing any undeclared name remain
@@ -256,15 +268,46 @@ native session's model and connection.
 ### Native setup verification
 
 For profileless Models activation, a harness with `authBootstrap: "harness"`
-can implement `verifySetup(ctx): Promise<void>`. The context provides `config`,
-`provider`, `modelId`, `workspaceDir`, `signal`, and `assertCurrent()`.
+can implement `verifySetup(ctx): Promise<void>`. The context provides the
+exact configured `agentId` and its `agentDir` along with `config`, `provider`,
+`modelId`, `workspaceDir`, `signal`, and `assertCurrent()`.
 Import its type from `openclaw/plugin-sdk/agent-harness`.
 
 Confirm live access to the selected model without a turn; cached or bundled
 catalogs are insufficient. Recheck `assertCurrent()` before native I/O and
 after awaits, and close connections in `finally`. Core rechecks the hook and
-plugin artifacts before commit. Credential-backed routes and harnesses without
-the hook retain the normal inference probe.
+plugin artifacts before commit. A harness that owns per-agent enrollment can
+call `bindEnrollmentGeneration(generation)` once after verifying the native
+account. Use an opaque nonsecret identifier, not a profile path or credential.
+Setup refuses a changed identity or generation before activation. The binding
+reports what was verified; it does not create or activate an enrollment.
+If the user separately authorized a successful, tool-free inference test during
+this pending sign-in, bind `bindEnrollmentGeneration(generation, { verification: "inference" })`
+only when the receipt matches the pending agent, generation, and selected model.
+Revalidation reads that evidence; it never runs or repeats the test. A runtime
+with exclusive Gateway tool authority can include `starterPermissionMode: "guarded"`
+for the verified model’s new-chat action. This is a requested mode, not an
+exception to Gateway session authorization or required placement.
+Credential-backed routes and harnesses without the hook retain the normal
+inference probe.
+
+A manual, authenticated Gateway setup can accept an inactive enrollment through
+the sign-in callback's `stageNativeEnrollment`, when supplied. Only the same
+plugin and selected runtime may verify and activate it. The platform owner
+stages vendor state without making it visible to catalog or turn lookup. Pass
+only an opaque generation and a release operation, never credentials, OAuth
+callback data, or paths. The harness verifies `pendingEnrollmentGeneration` and
+binds that exact value. Setup calls `activateSetupEnrollment` only after a fresh
+check of the agent, generation, and runtime artifact, even if config is unchanged.
+Await a definite mutation receipt for settlement and rollback. Setup calls the
+release operation with `discard` only if activation never wrote or rollback
+completed. With `retain`, close staging resources but leave the native profile
+intact. Release can run after plugin reload: it must not borrow the original
+provider registration or its scoped store.
+
+These callbacks do not authorize launching a browser, running a privileged
+process, or trusting a local socket. Do not offer protected sign-in without a
+qualified platform owner and operator-only viewer.
 
 ### Bound native session ownership
 
@@ -293,6 +336,14 @@ Include `modelRef: { provider, model }` only when both values are known from tha
 same binding. Do not infer a missing value from outer configuration, credentials,
 or usage. Host-auth ownership requires this tuple before credential preparation;
 native-auth pending branches may omit it until their native owner selects a model.
+
+Declare `promptProjection: "captures"` only when the harness calls
+`userTurnTranscriptRecorder.captureModelPromptProjection(text, assertCurrent)` before
+every provider dispatch of the user turn, then `markSentToProvider()`. After such a
+dispatch, a later capture on the same turn is an error, so a fallback candidate can
+never store different model-facing text. Omit the field (default `"external"`) when the
+native runtime builds its own prompt: a later fallback then keeps the stored transcript
+text for a turn this harness sent without a projection.
 
 Declare `nativeModelPolicySupport: "exact"` only when the harness binds the actual
 native selection before every inference dispatch, including after resume. Use

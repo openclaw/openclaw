@@ -51,6 +51,7 @@ export type FallbackAttemptRecord = {
   reason: FailoverReason;
   status?: number;
   code?: string;
+  authMode?: string;
   error?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
@@ -66,6 +67,9 @@ export class FailoverError extends Error {
   readonly status?: number;
   readonly code?: string;
   readonly rawError?: string;
+  readonly userMessage?: string;
+  /** A provider-formatted notice can accompany its sanitized response diagnostics. */
+  readonly providerAuthoredUserMessage?: true;
   /** Controller-owned count exhaustion; zero means retries were disabled. Not a provider fact. */
   readonly rateLimitRetriesExhausted?: number;
   // Preserve the provider fact before the message becomes user-facing copy.
@@ -79,6 +83,8 @@ export class FailoverError extends Error {
   // Actual timeout presence is independent of both its phase and the retry category.
   readonly timeout?: Pick<AgentRunTerminalOutcome, "timeoutPhase" | "providerStarted">;
   readonly attempts?: readonly FallbackAttemptRecord[];
+  /** The route the person asked for; reply copy describes its attempt, not the last fallback. */
+  readonly requested?: { provider: string; model: string };
   readonly soonestCooldownExpiry?: number | null;
   /** Absolute provider reset, preserved when diagnostics become user-facing text. */
   readonly rateLimitResetAt?: number;
@@ -97,6 +103,8 @@ export class FailoverError extends Error {
     this.status = params.status;
     this.code = params.code;
     this.rawError = params.rawError;
+    this.userMessage = params.userMessage;
+    this.providerAuthoredUserMessage = params.providerAuthoredUserMessage;
     this.rateLimitRetriesExhausted = params.rateLimitRetriesExhausted;
     this.requestSizeCeiling = isProviderRequestSizeCeilingError(params.rawError ?? message);
     this.authProfileFailure = params.authProfileFailure;
@@ -106,6 +114,7 @@ export class FailoverError extends Error {
     this.cliTimeout = params.cliTimeout;
     this.timeout = params.timeout;
     this.attempts = params.attempts;
+    this.requested = params.requested;
     this.soonestCooldownExpiry = params.soonestCooldownExpiry;
     this.rateLimitResetAt = params.rateLimitResetAt;
   }

@@ -19,7 +19,65 @@
     },
     "build": {
       "bundledDist": true,
-      "openclawVersion": "2026.11.7"
+      "openclawVersion": "2026.11.7",
+      "staticAssets": [
+        {
+          "source": "assets/SETUP.md",
+          "output": "assets/SETUP.md"
+        },
+        {
+          "source": "assets/local-service.mjs",
+          "output": "assets/local-service.mjs"
+        },
+        {
+          "source": "assets/local-service-wire.mjs",
+          "output": "assets/local-service-wire.mjs"
+        },
+        {
+          "source": "assets/local-service-turn.mjs",
+          "output": "assets/local-service-turn.mjs"
+        },
+        {
+          "source": "assets/local-service-browser.mjs",
+          "output": "assets/local-service-browser.mjs"
+        },
+        {
+          "source": "assets/local-service-verification.mjs",
+          "output": "assets/local-service-verification.mjs"
+        },
+        {
+          "source": "assets/verification-guard/manifest.json",
+          "output": "assets/verification-guard/manifest.json"
+        },
+        {
+          "source": "assets/verification-guard/handoff.mjs",
+          "output": "assets/verification-guard/handoff.mjs"
+        },
+        {
+          "source": "assets/verification-guard/bridge.html",
+          "output": "assets/verification-guard/bridge.html"
+        },
+        {
+          "source": "assets/verification-guard/bridge.mjs",
+          "output": "assets/verification-guard/bridge.mjs"
+        },
+        {
+          "source": "assets/openclaw-antigravity.service",
+          "output": "assets/openclaw-antigravity.service"
+        },
+        {
+          "source": "assets/tool-runner.py",
+          "output": "assets/tool-runner.py"
+        },
+        {
+          "source": "assets/openclaw-antigravity-tools.socket",
+          "output": "assets/openclaw-antigravity-tools.socket"
+        },
+        {
+          "source": "assets/openclaw-antigravity-tools@.service",
+          "output": "assets/openclaw-antigravity-tools@.service"
+        }
+      ]
     },
     "release": {
       "publishToClawHub": false,

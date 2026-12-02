@@ -48,6 +48,7 @@ const enMemoryImport = {
     subtitle:
       "Review Codex consolidated memory and Claude Code auto-memory before copying it into OpenClaw.",
     agent: "Destination agent",
+    chooseAgent: "Choose an agent",
     replaceExisting: "Replace existing files",
     replaceHint: "Existing destination files are backed up before replacement.",
     backfill: {

@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "OpenClaw private Antigravity verification guard",
+  "version": "1.0.0",
+  "permissions": [
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "https://accounts.google.com/*",
+    "https://ssl.gstatic.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "bridge.html"
+      ],
+      "matches": [
+        "http://127.0.0.1/*"
+      ]
+    }
+  ]
+}

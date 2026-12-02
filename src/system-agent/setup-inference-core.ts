@@ -16,6 +16,7 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { ProviderAuthChoiceMetadata } from "../plugins/provider-auth-choices.js";
+import type { NativeSetupViewerOpener } from "../plugins/provider-authentication.types.js";
 import type { SetupRecommendedInstall } from "../plugins/recommended-tool-installs.js";
 import type { ProviderAuthResult } from "../plugins/types.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -27,6 +28,7 @@ import type {
   SetupInferenceManualProvider,
   SetupInferencePrepareOption,
 } from "./setup-inference-auth-options.js";
+import type { createSetupNativeEnrollment } from "./setup-inference-enrollment.js";
 import type { SetupNativeSessionCatalogOption } from "./setup-native-session-catalogs.js";
 import type { SystemAgentVerifiedInferenceBinding } from "./verified-inference.js";
 
@@ -148,6 +150,8 @@ export type ActivateSetupInferenceResult =
       /** The summary first; later lines are notices (audit or context-window warnings). */
       lines: string[];
       modelName?: string;
+      verification?: "catalog";
+      starterPermissionMode?: "guarded";
       gatewayRestartRequired?: true;
     })
   | (Extract<VerifySetupInferenceResult, { ok: false }> & {
@@ -233,6 +237,10 @@ export type ActivateSetupInferenceParams = {
   prompter?: WizardPrompter;
   /** Cancels provider-owned browser callbacks and device-code polling. */
   signal?: AbortSignal;
+  /** Retained from the authenticated Control UI setup wizard only. */
+  openNativeSetupViewer?: NativeSetupViewerOpener;
+  /** Bind the wizard to its initiating connection before showing native sign-in secrets. */
+  onNativeEnrollmentStaged?: () => void;
   /** Session cancellation gate; interactive credentials must never persist after cancel. */
   isCancelled?: () => boolean;
   /** Revalidate the caller's live authority before provider I/O or persistent effects. */
@@ -248,6 +256,32 @@ export type ActivateSetupInferenceParams = {
   /** Finish application or recovery only after releasing the Gateway setup queue. */
   onActivationCompletion?: (complete: () => Promise<boolean>) => void;
 };
+
+// Show meaningful progress without mistaking a slow provider for a stalled wizard.
+export function startSetupVerificationProgress(
+  prompter: WizardPrompter | undefined,
+  catalogOnly: boolean,
+): () => void {
+  const label = catalogOnly ? "Checking model catalog…" : "Testing your AI connection…";
+  const progress = prompter?.progress(label);
+  if (!progress) {
+    return () => {};
+  }
+  const started = Date.now();
+  const timer = setInterval(() => {
+    const seconds = Math.round((Date.now() - started) / 1000);
+    if (seconds >= 3) {
+      progress.update(
+        `${label} ${seconds}s. You can cancel; nothing changes until the check passes.`,
+      );
+    }
+  }, 1000);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    progress.stop();
+  };
+}
 
 export class SetupInferenceCancelledError extends Error {
   constructor() {
@@ -551,6 +585,7 @@ export function validateSetupModelTarget(
 }
 export type StageContext = {
   params: ActivateSetupInferenceParams;
+  nativeEnrollment?: ReturnType<typeof createSetupNativeEnrollment>;
   snapshot: ConfigFileSnapshot;
   cfg: OpenClawConfig;
   routeAgentId: string;

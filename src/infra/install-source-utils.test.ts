@@ -257,13 +257,34 @@ describe("packNpmSpecToArchive", () => {
   });
 });
 
-it("resolveNpmPackArchiveMetadata reads npm 12 pack output", async () => {
-  const archivePath = await createArchive("tar-bytes");
-  mockPackCommandResult({ stdout: JSON.stringify({ "openclaw-plugin": packEntry }) });
-  expect(await resolveNpmPackArchiveMetadata({ archivePath, timeoutMs: 1000 })).toEqual({
-    ok: true,
-    archivePath,
-    tarballName: packEntry.filename,
-    metadata: packMetadata,
+describe.each([
+  ["openclaw-plugin", "openclaw-plugin-1.2.3.tgz"],
+  ["@scope/plugin", "scope-plugin-1.2.3.tgz"],
+  ["id", "id-1.2.3.tgz"],
+  ["name", "name-1.2.3.tgz"],
+  ["version", "version-1.2.3.tgz"],
+  ["filename", "filename-1.2.3.tgz"],
+])("npm pack metadata for %s", (name, filename) => {
+  it.each(
+    ["entry", "array", "name-keyed"].flatMap((shape) =>
+      ["pack", "archive"].map((consumer) => ({ shape, consumer })),
+    ),
+  )("preserves $shape metadata through $consumer", async ({ shape, consumer }) => {
+    const archivePath = await createFixtureFile(filename, "tar-bytes");
+    const metadata = { ...packFields, name, resolvedSpec: `${name}@1.2.3` };
+    const entry = { ...packFields, name, id: metadata.resolvedSpec, filename };
+    const output = shape === "entry" ? entry : shape === "array" ? [entry] : { [name]: entry };
+    mockPackCommandResult({ stdout: JSON.stringify(output) });
+
+    expect(
+      consumer === "pack"
+        ? await runPack(metadata.resolvedSpec)
+        : await resolveNpmPackArchiveMetadata({ archivePath, timeoutMs: 1000 }),
+    ).toEqual({
+      ok: true,
+      archivePath,
+      ...(consumer === "archive" ? { tarballName: filename } : {}),
+      metadata,
+    });
   });
 });

@@ -1,6 +1,11 @@
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import { WizardSession } from "../../wizard/session.js";
-import { isWizardSessionUnwatched, noteWizardReader } from "../server-wizard-sessions.js";
+import { isSetupViewerClient, openNativeSetupViewer } from "../desktop/setup-viewer.js";
+import {
+  bindWizardLoginOwner,
+  isWizardSessionUnwatched,
+  noteWizardReader,
+} from "../server-wizard-sessions.js";
 import {
   createAdmittedWizardSession,
   startGatewayWizard,
@@ -145,6 +150,27 @@ export async function startSetupActivationWizard(params: {
             signal,
             runnerSession,
             assertCurrent,
+            ...(params.activation.kind === "provider-auth" && isSetupViewerClient(client)
+              ? {
+                  onNativeEnrollmentStaged: () => {
+                    client.connectionSignal.throwIfAborted();
+                    bindWizardLoginOwner(runnerSession, client);
+                    const close = () => runnerSession.close(new Error("Setup connection closed."));
+                    client.connectionSignal.addEventListener("abort", close, { once: true });
+                    void runnerSession
+                      .whenSettled()
+                      .then(() => client.connectionSignal.removeEventListener("abort", close));
+                  },
+                  openNativeSetupViewer: (source) => {
+                    assertCurrent();
+                    return openNativeSetupViewer({
+                      session: runnerSession,
+                      owner: client,
+                      source,
+                    });
+                  },
+                }
+              : {}),
           }),
         { timeoutMs: params.timeoutMs },
       ),
@@ -159,6 +185,10 @@ export async function runSetupActivation(params: {
   signal: AbortSignal;
   runnerSession: WizardSession;
   assertCurrent: () => void;
+  openNativeSetupViewer?: Parameters<
+    typeof activateGatewaySetupInference
+  >[0]["openNativeSetupViewer"];
+  onNativeEnrollmentStaged?: () => void;
 }): Promise<void> {
   const { prompter, signal, runnerSession, assertCurrent } = params;
   const result = await activateGatewaySetupInference({
@@ -168,6 +198,10 @@ export async function runSetupActivation(params: {
     runtime: createSystemAgentGatewayRuntime(),
     prompter,
     signal,
+    onNativeEnrollmentStaged: params.onNativeEnrollmentStaged,
+    ...(params.openNativeSetupViewer
+      ? { openNativeSetupViewer: params.openNativeSetupViewer }
+      : {}),
     isCancelled: () => signal.aborted,
     assertCurrent,
     beforePersistentEffect: () => {
@@ -195,6 +229,10 @@ export async function runSetupActivation(params: {
   }
   runnerSession.setModelActivation({
     modelRef: result.modelRef,
+    ...(result.verification ? { verification: result.verification } : {}),
+    ...(result.starterPermissionMode
+      ? { starterPermissionMode: result.starterPermissionMode }
+      : {}),
     ...(result.modelName ? { modelName: result.modelName } : {}),
     ...(result.modelTarget ? { modelTarget: result.modelTarget } : {}),
     ...(result.gatewayRestartRequired ? { gatewayRestartRequired: true } : {}),

@@ -47,6 +47,7 @@ export type ModelSetupActivationState =
       phase: "success";
       modelRef: string;
       modelTarget?: "utility";
+      verification?: "catalog";
       latencyMs?: number;
       warning?: string;
     };
@@ -179,6 +180,7 @@ export function mapActivationResult(params: {
     return {
       phase: "success",
       modelRef: result.modelRef,
+      ...(result.verification ? { verification: result.verification } : {}),
       ...(result.modelTarget ? { modelTarget: result.modelTarget } : {}),
       ...(result.latencyMs !== undefined ? { latencyMs: result.latencyMs } : {}),
       ...(warning ? { warning } : {}),

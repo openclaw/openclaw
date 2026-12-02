@@ -70,13 +70,20 @@ export async function continueSessionQueuedInputs(
     endCause?: SessionPendingInputEndCause;
     /** A recovered source owner, rather than human chat, resumes this exact input. */
     ownsInput?: (row: SessionPendingInputRow) => boolean;
+    /** Do not admit the next native restart input while a previously released turn is running. */
+    joinTurns?: true;
   },
 ): Promise<DeferredQueuedInputReplay | undefined> {
   const assertCurrent = () => {
     options.signal.throwIfAborted();
     options.assertCurrent();
   };
+  let precedingTurn: Promise<void> | undefined;
   const admit = async (row: SessionPendingInputRow) => {
+    if (precedingTurn) {
+      await precedingTurn;
+      precedingTurn = undefined;
+    }
     assertCurrent();
     if (options.endCause) {
       await failQueuedInput(target, row, assertCurrent, options.endCause);
@@ -167,6 +174,7 @@ export async function continueSessionQueuedInputs(
               ? row.request_hash.slice(8)
               : row.request_hash,
             operatorAuthority: authority,
+            ...(options.joinTurns ? { joinTurn: true } : {}),
             requesterProfile: {
               id: authority.profileId,
               displayName: profile.displayName,
@@ -212,6 +220,9 @@ export async function continueSessionQueuedInputs(
       } finally {
         const release = admitted.release;
         if (execution) {
+          if (options.joinTurns) {
+            precedingTurn = execution;
+          }
           void execution.then(release, release);
           admitted = undefined;
         }

@@ -37,6 +37,9 @@ export function buildGatewaySessionSnapshot(params: {
     })
       ? deriveGatewaySessionLifecycleProjectionPatch({ entry: lifecycleRow, event })
       : {};
+  if (event?.preserveSessionActivity) {
+    delete patch.updatedAt;
+  }
   const sessionRow = { ...storedRow, ...patch };
   // Session events are shared; a metadata update must not overwrite a recipient’s personal pins.
   if (!params.includeLegacyPins) {

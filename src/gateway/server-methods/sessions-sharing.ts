@@ -57,6 +57,7 @@ import { knownSessionIdentities, type SharingActorFacts } from "./sessions-shari
 import {
   projectSessionMemberPermissions,
   resolveSessionMemberInvitationAccess,
+  stopWorkLosingSessionWrite,
 } from "./sessions-sharing-permissions.js";
 import {
   publishSharingChange,
@@ -328,6 +329,7 @@ function createSessionMemberMutationHandler(
       const managed = access.target;
       let addActor: SharingActorFacts | undefined;
       let refused = false;
+      let stopped: Promise<void> | undefined;
       if (action === "add") {
         const projection = requireSessionRowProjection(context);
         do {
@@ -371,14 +373,6 @@ function createSessionMemberMutationHandler(
           }
           const assertGrantCurrent = () => {
             access.assertCurrent();
-            const currentGrant = resolveSessionMemberInvitationAccess(
-              params.identityId,
-              grant.value,
-              context.getCommittedRuntimeConfig?.() ?? context.getRuntimeConfig(),
-            );
-            if (!currentGrant.ok || currentGrant.value !== grant.value) {
-              throw new Error("Invitee role changed before invitation commit");
-            }
           };
           const added = await addSessionMember(
             scope,
@@ -409,8 +403,6 @@ function createSessionMemberMutationHandler(
           }
           now = Date.now();
           actor = actorIdentity(client);
-        }
-        if (action === "remove") {
           publishSessionMemberAccessReduced({
             context,
             actor,
@@ -418,6 +410,12 @@ function createSessionMemberMutationHandler(
             identityId: params.identityId,
             ts: now,
           });
+          stopped = stopWorkLosingSessionWrite(
+            context,
+            current,
+            removed.identityId,
+            removed.access,
+          );
           return;
         }
         publishSharingChange({
@@ -436,6 +434,7 @@ function createSessionMemberMutationHandler(
       if (refused) {
         return;
       }
+      await stopped;
       respond(
         true,
         { ok: true, sessionKey: managed.canonicalKey, identityId: params.identityId },
@@ -639,6 +638,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
     validateSessionMemberSetAccessParams,
     async ({ params, respond, client, context }, access) => {
       let refused = false;
+      let stopped: Promise<void> | undefined;
       await runExclusiveSharingMutation(access.target, access.lifecycleStorePath, async () => {
         const { target } = access.current();
         const readGrant = () =>
@@ -662,10 +662,6 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           },
           () => {
             access.assertCurrent();
-            const current = readGrant();
-            if (!current.ok) {
-              throw new Error(current.error);
-            }
           },
         );
         if (!changed) {
@@ -688,6 +684,14 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
             access: params.access,
             ts,
           });
+          // Start Stop in the commit continuation; join its I/O outside the mutation.
+          stopped = stopWorkLosingSessionWrite(
+            context,
+            target,
+            params.identityId,
+            changed.previousAccess,
+            params.access,
+          );
         } else {
           publishSharingChange({
             context,
@@ -703,6 +707,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           });
         }
       });
+      await stopped;
       if (!refused) {
         respond(true, {
           ok: true,
