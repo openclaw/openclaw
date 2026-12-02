@@ -116,7 +116,7 @@ extension OpenClawChatComposer {
             visualSize: self.cleanIconControlSize)
     }
 
-    private var phonePrimaryRole: ChatComposerPrimaryRole? {
+    var phonePrimaryRole: ChatComposerPrimaryRole? {
         ChatComposerPrimaryRole.resolve(
             // A preparing or failed tile also counts as draft content, so it never offers Start Talk.
             hasDraftToSend: self.viewModel.hasDraftToSend || !self.viewModel.composerPreparingAttachments.isEmpty,

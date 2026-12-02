@@ -139,9 +139,12 @@ extension OpenClawSnapshotUITests {
         XCTAssertFalse(app.buttons["chat-send-message"].exists)
         stop.tap()
         XCTAssertTrue(stop.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(end.isHittable)
+        XCTAssertEqual(end.value as? String, "Listening")
         XCTAssertEqual(end.frame.midX, endX, accuracy: 1)
         self.attachScreenshot(named: "talk-live-idle")
+        end.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["chat-realtime-control"].waitForExistence(timeout: 3))
     }
 
     func testMuteReadsAsSelectedAndLeavesTalkOn() throws {
