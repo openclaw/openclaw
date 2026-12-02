@@ -188,6 +188,22 @@ describe("Google Live consult result scheduling", () => {
     },
   );
 
+  it("asks for the answer again when sending it to the first call failed", async () => {
+    const results = await connectBridge();
+    callConsult("first");
+    callConsult("repeated");
+    const answer = { text: "It starts at 3." };
+    sendToolResponse.mockImplementationOnce(() => {
+      throw new Error("socket closed");
+    });
+    expect(() => results.final("first", answer)).toThrow("socket closed");
+    results.final("repeated", answer);
+    expect(sentScheduling()).toEqual([
+      ["first", "WHEN_IDLE", undefined],
+      ["repeated", "WHEN_IDLE", undefined],
+    ]);
+  });
+
   it("does not carry spoken-turn state into a resumed transport", async () => {
     vi.useFakeTimers();
     const results = await connectBridge();
