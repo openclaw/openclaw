@@ -42,12 +42,12 @@ function resolveCliToolSource(name: string, kind?: CliToolUseStartDelta["kind"])
 }
 
 // Live tool output text is read only from content block arrays; other shapes stay untouched.
-function withBrowserTabDetails(result: unknown, browserTab: unknown): unknown {
+function withPresentationDetails(result: unknown, presentation: Record<string, unknown>): unknown {
   if (isRecord(result) && Array.isArray(result.content)) {
-    return { ...result, details: { ...asOptionalRecord(result.details), browserTab } };
+    return { ...result, details: { ...asOptionalRecord(result.details), ...presentation } };
   }
   if (typeof result === "string" || typeof result === "number" || typeof result === "boolean") {
-    return { content: [{ type: "text", text: String(result) }], details: { browserTab } };
+    return { content: [{ type: "text", text: String(result) }], details: presentation };
   }
   return result;
 }
@@ -211,11 +211,19 @@ export function createCliEventHandlers(params: {
         result: readResult(),
       });
     }
-    // Resolve presentation metadata before the result retires loopback correlation.
+    // Resolve presentation metadata before the result retires loopback correlation. Claude
+    // relays only content, so the browser tab and the sign-in action come from the capture.
+    const loopbackCall = tracked
+      ? params.toolTracking.resolveCliLoopbackCall(event.toolCallId)
+      : undefined;
     const browserTab =
-      tracked && !event.isError && stripOpenClawMcpToolPrefix(event.name) === "browser"
-        ? params.toolTracking.resolveCliLoopbackBrowserTab(event.toolCallId)
+      !event.isError && stripOpenClawMcpToolPrefix(event.name) === "browser"
+        ? loopbackCall?.browserTab
         : undefined;
+    const presentation = {
+      ...(browserTab === undefined ? {} : { browserTab }),
+      ...(loopbackCall?.mcpConnect ? { mcpConnect: loopbackCall.mcpConnect } : {}),
+    };
     const executedArgs = tracked ? params.toolTracking.handleCliToolResult(event) : undefined;
     const startedCall = toolArgsByCallId.get(event.toolCallId);
     toolArgsByCallId.delete(event.toolCallId);
@@ -291,9 +299,9 @@ export function createCliEventHandlers(params: {
           toolCallId: event.toolCallId,
           isError: event.isError,
           result:
-            browserTab === undefined
+            Object.keys(presentation).length === 0
               ? readResult()
-              : withBrowserTabDetails(readResult(), browserTab),
+              : withPresentationDetails(readResult(), presentation),
           ...(tracked && startedArgs ? { args: startedArgs } : {}),
           ...(resultContentSource ? { resultContentSource } : {}),
         },
