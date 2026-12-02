@@ -88,6 +88,15 @@ function findNextStandaloneTag(
   return null;
 }
 
+/** A result record that reports an error, an error subtype, or raw tool-call text, not an answer. */
+export function isFailedClaudeResult(message: Record<string, unknown>): boolean {
+  return (
+    message.is_error === true ||
+    (typeof message.subtype === "string" && message.subtype.startsWith("error")) ||
+    (typeof message.result === "string" && hasClaudeRawToolInvocation(message.result))
+  );
+}
+
 /** Detect Claude's legacy tool protocol only when it occupies standalone assistant lines. */
 export function hasClaudeRawToolInvocation(text: string): boolean {
   if (!text.includes("<invoke") || !text.includes("<parameter")) {
