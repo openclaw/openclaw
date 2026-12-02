@@ -999,11 +999,9 @@ extension OpenClawChatViewModel {
         Task { [weak self] in await self?.refreshQuestions() }
         Task { [weak self] in await self?.refreshSwarmCapability(sessionSnapshot: context.session) }
 
-        let history = await self.refreshHistory(
+        let history = await self.refreshHistoryOnOpen(
             request: context.historyRequest,
-            policy: HistoryRefreshPolicy(
-                preservingOptimisticLocalMessages: context.preservingHeldHistory,
-                syncThinkingOptions: true))
+            preservingHeldHistory: context.preservingHeldHistory)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
             if let errorDescription = history.errorDescription { self.errorText = errorDescription }
