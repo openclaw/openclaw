@@ -23,8 +23,15 @@ agent, or use the `knowledge-correct` skill.
 - `requestId`, the exact target `id`, `expectedRevision`, `expectedHash`, and a
   nonblank `reason`;
 - the current `expectedOntologyFingerprint` and an optional `expectedVaultId`;
-- a complete `replacement` of the same kind: `{kind: "claim", ...}` or
-  `{kind: "relationship", ...}`, validated like a create.
+- a same-kind `replacement`. For a claim date change, send
+  `{kind: "claim", occurred_at: "2025-02-03"}`. Knowledge reads the authored
+  body, writable assertion fields and citations from the fenced claim. To
+  change the citations too, supply their complete `evidence` array. Supplied
+  evidence uses full SHA-256 digests.
+- For any other change, supply the complete claim or relationship replacement
+  using its create fields.
+
+Claim replacements share the original claim’s directory so relative Markdown links keep their targets.
 
 The target must be a valid active (or expired) claim or explicit relationship.
 The replacement cannot depend on the original or its dependents. New evidence
