@@ -850,7 +850,8 @@ final class NodeAppModel {
             outboxGatewayID: outboxGatewayID,
             mediaArtifactLoader: IOSMediaArtifactLoader(connectionProvider: connectionProvider),
             sourceResourceLoader: IOSSourceResourceLoader(
-                gateway: self.operatorSession, connectionProvider: connectionProvider))
+                gateway: self.operatorSession, connectionProvider: connectionProvider),
+            subscriptions: self.chatMessageSubscriptions)
     }
 
     /// Gateway identity the transcript cache is scoped to: the active
@@ -877,6 +878,7 @@ final class NodeAppModel {
 
     /// Chat and the persistent sidebar consume the same Gateway-scoped request lifecycle.
     let chatPresentation = IOSChatViewModelOwner()
+    private let chatMessageSubscriptions = IOSChatMessageSubscriptions()
     var liveSettingsAccount: SettingsAccount?
     @ObservationIgnored var settingsAccountDiskMemo: SettingsAccount?
     var agentAvatarImages: [String: UIImage] = [:]
@@ -3379,6 +3381,12 @@ extension NodeAppModel {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         self.focusChatSession(sessionKey)
+        // Start loading the selected chat before the drawer redraws. Cold routing still restores first.
+        if let current = self.chatPresentation.viewModel, current.sessionKey != self.chatSessionKey,
+           self.chatSessionRoutingContract != nil
+        {
+            self.chatPresentation.sync(appModel: self)
+        }
         self.openChatRequestID &+= 1
     }
 
@@ -3597,12 +3605,13 @@ extension NodeAppModel {
             invalidateExecApprovalSurfacesForGatewayChange()
         }
         let operatorLoopRequired = shouldStartOperatorGatewayLoop(
-            token: nextConfig.token,
+            token: nextConfig.operatorCredentials.token,
             bootstrapToken: nextConfig.bootstrapToken,
-            password: nextConfig.password,
+            password: nextConfig.operatorCredentials.password,
             deviceAuthGatewayID: nextConfig.nodeOptions.deviceAuthGatewayID ?? effectiveStableID,
             allowStoredDeviceAuth: nextConfig.nodeOptions.allowStoredDeviceAuth,
             ingressPrincipal: nextConfig.ingressAuthorization?.principal,
+            personalTailscaleAuthentication: nextConfig.personalTailscaleAuthentication,
             deviceIdentityProfile: nextConfig.nodeOptions.deviceIdentityProfile)
         if let activeConfig = activeGatewayConnectConfig,
            activeConfig.hasSameConnectionInputs(as: nextConfig),
@@ -4064,6 +4073,7 @@ extension NodeAppModel {
         deviceAuthGatewayID: String,
         allowStoredDeviceAuth: Bool = true,
         ingressPrincipal: CloudflareAccessPrincipal? = nil,
+        personalTailscaleAuthentication: Bool,
         deviceIdentityProfile: GatewayDeviceIdentityProfile = .primary) -> Bool
     {
         let bindingStore = GatewayAccessDeviceAuthBindingStore.shared
@@ -4083,7 +4093,8 @@ extension NodeAppModel {
             bootstrapToken: bootstrapToken,
             password: password,
             hasStoredOperatorToken: canUseStoredOperatorAuth && storedOperatorAuth != nil,
-            hasVerifiedIngressPrincipal: ingressPrincipal != nil)
+            // Tailscale sign-in connects without a shared secret: the Gateway admits the person or refuses.
+            hasVerifiedIngressPrincipal: ingressPrincipal != nil || personalTailscaleAuthentication)
     }
 
     nonisolated static func shouldStartOperatorGatewayLoop(
@@ -4198,17 +4209,19 @@ extension NodeAppModel {
                 bootstrapToken: nil,
                 password: config.password,
                 nodeOptions: reconnectOptions,
-                ingressAuthorization: config.ingressAuthorization)
+                ingressAuthorization: config.ingressAuthorization,
+                personalTailscaleAuthentication: config.personalTailscaleAuthentication)
             self.activeGatewayConnectConfig = reconnectConfig
 
             if self.operatorGatewayTask == nil,
                self.shouldStartOperatorGatewayLoop(
-                   token: config.token,
+                   token: config.operatorCredentials.token,
                    bootstrapToken: nil,
-                   password: config.password,
+                   password: config.operatorCredentials.password,
                    deviceAuthGatewayID: deviceAuthGatewayID,
                    allowStoredDeviceAuth: true,
                    ingressPrincipal: config.ingressAuthorization?.principal,
+                   personalTailscaleAuthentication: config.personalTailscaleAuthentication,
                    deviceIdentityProfile: reconnectOptions.deviceIdentityProfile)
             {
                 let sessionBox = config.webSocketSessionBox()
@@ -4336,6 +4349,19 @@ extension NodeAppModel {
             return 2_000_000_000
         }
         return self.isGatewayConnected(owner) ? 1_000_000_000 : nil
+    }
+
+    private func waitForGatewayReconnectRecheck(owner: GatewaySessionRole, delay: UInt64) async {
+        guard !self.isBackgrounded, self.isGatewayConnected(owner) else {
+            try? await Task.sleep(nanoseconds: delay)
+            return
+        }
+        // A live foreground socket needs no retry. Resume on a drop or on entering
+        // the background, where the existing grace period and lease deadlines apply.
+        let connectedInForeground = Observations { !self.isBackgrounded && self.isGatewayConnected(owner) }
+        for await connected in connectedInForeground where !connected {
+            return
+        }
     }
 
     private func isCurrentGatewayRoute(generation: UInt64, stableID: String) -> Bool {
@@ -4586,12 +4612,12 @@ extension NodeAppModel {
                   self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
             {
                 if let delay = self.gatewayReconnectLoopDelay(owner: .operator) {
-                    try? await Task.sleep(nanoseconds: delay)
+                    await self.waitForGatewayReconnectRecheck(owner: .operator, delay: delay)
                     continue
                 }
 
                 self.apply(.attemptStarted, to: .operator, route: (routeGeneration, stableID))
-                let reconnectAuth = self.currentGatewayReconnectAuth(fallback: config)
+                let reconnectAuth = (self.activeGatewayConnectConfig ?? config).operatorCredentials
                 // Bootstrap handoff enables stored auth in the active config. Reconnects must
                 // consume that current ownership state instead of the loop's one-shot bootstrap options.
                 let reconnectOptions = self.currentGatewayReconnectOptions(
@@ -4906,7 +4932,7 @@ extension NodeAppModel {
                   self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
             {
                 if let delay = self.gatewayReconnectLoopDelay(owner: .node) {
-                    try? await Task.sleep(nanoseconds: delay)
+                    await self.waitForGatewayReconnectRecheck(owner: .node, delay: delay)
                     continue
                 }
                 if !self.isLocalGatewayFixtureEnabled {
@@ -6720,6 +6746,9 @@ extension NodeAppModel {
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
+        let status = await self.watchMessagingService.status()
+        // An installed companion can receive the snapshot later even when it is not reachable.
+        guard shouldContinue(), status.supported, status.paired, status.appInstalled else { return }
         let deliveryGeneration = self.gatewayConnectGeneration
         let sessionKey = self.chatSessionKey
         let agentID = self.chatDeliveryAgentId
@@ -9280,12 +9309,13 @@ extension NodeAppModel {
 
         let hadReconnectLoop = self.operatorGatewayTask != nil
         let canStartReconnectLoop = hadReconnectLoop || self.shouldStartOperatorGatewayLoop(
-            token: cfg.token,
+            token: cfg.operatorCredentials.token,
             bootstrapToken: cfg.bootstrapToken,
-            password: cfg.password,
+            password: cfg.operatorCredentials.password,
             deviceAuthGatewayID: cfg.nodeOptions.deviceAuthGatewayID ?? cfg.effectiveStableID,
             allowStoredDeviceAuth: cfg.nodeOptions.allowStoredDeviceAuth,
             ingressPrincipal: cfg.ingressAuthorization?.principal,
+            personalTailscaleAuthentication: cfg.personalTailscaleAuthentication,
             deviceIdentityProfile: cfg.nodeOptions.deviceIdentityProfile)
         guard canStartReconnectLoop else {
             GatewayDiagnostics.log(

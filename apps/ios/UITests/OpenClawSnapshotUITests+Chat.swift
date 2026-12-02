@@ -1378,6 +1378,38 @@ extension OpenClawSnapshotUITests {
             .firstMatch.waitForExistence(timeout: 5))
     }
 
+    func testFirstAndLastReactionUpdateOnlyTheSelectedReplyPill() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-reaction-tool-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let promptPill = app.buttons["chat-message-reactions-reaction-prompt"]
+        let replyPill = app.buttons["chat-message-reactions-reply"]
+        XCTAssertTrue(promptPill.waitForExistence(timeout: 8))
+        let originalPromptLabel = promptPill.label
+        XCTAssertTrue(originalPromptLabel.contains("👍"))
+        XCTAssertFalse(replyPill.exists)
+
+        let reply = app.staticTexts["Hi! I’m here."]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        reply.press(forDuration: 0.8)
+        let add = app.buttons["chat-add-reaction"]
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.tap()
+        let choice = app.buttons["chat-reaction-choice-😂"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 3))
+        choice.tap()
+        XCTAssertTrue(replyPill.waitForExistence(timeout: 5))
+        XCTAssertTrue(replyPill.label.contains("😂"))
+        XCTAssertEqual(promptPill.label, originalPromptLabel)
+
+        replyPill.tap()
+        let selected = app.buttons["chat-reaction-😂"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 3))
+        XCTAssertTrue(selected.isSelected)
+        selected.tap()
+        XCTAssertTrue(replyPill.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(promptPill.label, originalPromptLabel)
+    }
+
     func testAssistantReplyHoldOffersActionsInMenu() throws {
         XCUIDevice.shared.orientation = .portrait
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone message interaction proof only")

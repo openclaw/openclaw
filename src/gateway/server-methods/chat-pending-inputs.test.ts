@@ -354,7 +354,7 @@ describe("pending input read boundary", () => {
         activeRunIds: ["followup"],
         status: "queued",
       });
-      requestRpcSourceCancellation(source);
+      requestRpcSourceCancellation(source, undefined);
       for (const receipt of inputs.receipts) {
         await receipt.run(() => appendTranscriptMessage(scope, { message: receipt.message }));
       }
@@ -486,7 +486,7 @@ describe("pending input read boundary", () => {
           if (index === 3) {
             retireSessionControllerSourceCancellation(ref.input);
           } else if (index === 4) {
-            requestRpcSourceCancellation(ref);
+            requestRpcSourceCancellation(ref, undefined);
           }
         }
         const readPage = async () => {
@@ -751,7 +751,7 @@ it.each(["chat.history", "chat.startup"] as const)(
         queuedCount: 1,
         items: [{ runId: "retained-20" }],
       });
-      expect(requestRpcSourceCancellation(retainedSource)).toBe(true);
+      expect(requestRpcSourceCancellation(retainedSource, undefined)).toBe(true);
       retained[0]?.finish("cancelled", "failed");
       await retained[0]?.settled?.();
       const cancelledPage = await call({ inputRunIds: ["retained-0"], limit: 1 });

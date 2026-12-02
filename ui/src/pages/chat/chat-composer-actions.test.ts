@@ -258,14 +258,13 @@ describe("renderChatComposer controls", () => {
     }
   });
 
-  it("toggles Talk separately from dictation without submitting the draft", async () => {
+  it("toggles Talk separately from dictation without submitting a message", async () => {
     const request = vi.fn().mockResolvedValue({
       realtime: { ready: true, providers: [] },
       transcription: { ready: true, providers: [] },
     });
     const onToggleRealtimeTalk = vi.fn();
     const view = renderComposer({
-      draft: "keep this",
       gatewayClient: createTestGatewayClient(request),
       onToggleRealtimeTalk,
     });
@@ -283,7 +282,7 @@ describe("renderChatComposer controls", () => {
     expect(onToggleRealtimeTalk).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps Talk available beside Stop so a detached run can be rejoined", async () => {
+  it("keeps Stop primary instead of showing the idle Talk button during a run", async () => {
     const request = vi.fn().mockResolvedValue({
       realtime: { ready: true },
       transcription: { ready: true },
@@ -296,13 +295,8 @@ describe("renderChatComposer controls", () => {
       expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
     );
 
-    expect(query(container, ".chat-send-btn--stop")).not.toBeNull();
-    await vi.waitFor(() => {
-      const talk = button(container, t("chat.composer.realtimeTalkCapability"));
-      expect(talk.disabled).toBe(false);
-      talk.click();
-      expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
-    });
+    expect(primaryButton(container)).toBe(query(container, ".chat-send-btn--stop"));
+    expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
   });
 
   it("holds Talk during initial history while preserving draft input and dictation", async () => {
@@ -319,12 +313,8 @@ describe("renderChatComposer controls", () => {
     await vi.waitFor(() =>
       expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
     );
-    const talk = await vi.waitFor(() =>
-      button(container, t("chat.composer.realtimeTalkCapability")),
-    );
-    talk.click();
-    expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
-    expect(talk.disabled).toBe(true);
+    expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
+    expect(primaryButton(container).disabled).toBe(true);
     expect(button(container, t("chat.composer.dictationCapability")).disabled).toBe(false);
     expect(textarea(container).disabled).toBe(false);
   });

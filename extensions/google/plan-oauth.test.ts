@@ -345,3 +345,31 @@ describe("Sign in with Google (AI Ultra)", () => {
     await closed.promise;
   });
 });
+
+describe("signing in again to a Google AI Ultra plan account", () => {
+  const planCredential = (
+    accountId: string,
+    displayName?: string,
+  ): OAuthCredential & {
+    type: "oauth";
+    provider: string;
+  } => ({
+    type: "oauth",
+    provider: "google",
+    access: "access",
+    refresh: "refresh",
+    expires: 2_100_000_000_000,
+    accountId,
+    ...(displayName ? { displayName } : {}),
+  });
+
+  it("recognizes the same Google account so its saved name is kept", () => {
+    const matches = googlePlanAuthMethod.matchesSharedAccount;
+    expect(matches?.(planCredential("1076915035"), planCredential("1076915035", "Work"))).toBe(
+      true,
+    );
+    expect(matches?.(planCredential("1076915035"), planCredential("2000000000", "Work"))).toBe(
+      false,
+    );
+  });
+});
