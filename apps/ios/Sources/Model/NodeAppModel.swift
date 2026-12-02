@@ -5188,6 +5188,7 @@ extension NodeAppModel {
             scopesAreExplicit: forceExplicitScopes,
             caps: [
                 OpenClawGatewayClientCapability.agentKind,
+                OpenClawGatewayClientCapability.approvals,
                 OpenClawGatewayClientCapability.inlineWidgets,
                 OpenClawGatewayClientCapability.modelSelectionPolicy,
                 OpenClawGatewayClientCapability.ultrafast,
