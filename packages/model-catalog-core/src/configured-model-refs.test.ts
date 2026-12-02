@@ -94,14 +94,14 @@ it.each<[string, ConfiguredModelRef["kind"]?]>([
 });
 
 it.each(["image", "video", "music"])(
-  "marks mediaModels.%s refs as generation selections",
+  "marks mediaModels.%s refs as media generation selections",
   (kind) => {
     const path = `agents.defaults.mediaModels.${kind}`;
     expect(
       collectConfiguredModelRefs(nested(path, { primary: "p/a", fallbacks: ["p/b"] })),
     ).toEqual([
-      { ...ref(`${path}.primary`, "p/a", "literal"), capability: "generation" },
-      { ...ref(`${path}.fallbacks.0`, "p/b", "literal"), capability: "generation" },
+      { ...ref(`${path}.primary`, "p/a", "literal"), capability: "media" },
+      { ...ref(`${path}.fallbacks.0`, "p/b", "literal"), capability: "media" },
     ]);
   },
 );

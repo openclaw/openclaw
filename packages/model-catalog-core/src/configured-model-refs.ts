@@ -11,9 +11,9 @@ export type ConfiguredModelRef = {
   kind: "selector" | "literal";
   /**
    * Capability-owned selectors do not select a conversational model runtime: `decision`
-   * models, and `generation` models for image, video and music output.
+   * models, and `media` models that generate images, video or music.
    */
-  capability?: "decision" | "generation";
+  capability?: "decision" | "media";
 };
 
 /** Agent config keys that can contain direct model references. */
@@ -108,7 +108,7 @@ export function collectConfiguredModelRefs(
         `${path}.mediaModels.${capability}`,
         mediaModels[capability],
         "literal",
-        "generation",
+        "media",
       );
     }
     pushModelRef(`${path}.heartbeat.model`, asOptionalRecord(agent.heartbeat)?.model, "selector");
