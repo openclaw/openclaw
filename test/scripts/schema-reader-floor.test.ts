@@ -1,11 +1,15 @@
+import fs from "node:fs";
+import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { readHeadFloorSides } from "../../scripts/check-schema-reader-floor.mts";
+import { SCHEMA_READER_FLOOR_PATHS } from "../../scripts/lib/schema-reader-floor-files.mjs";
 import {
   evaluateSchemaReaderFloor,
   type FloorInput,
   type PostgresStep,
   type SchemaFamily,
 } from "../../scripts/lib/schema-reader-floor.mts";
+import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 
 type Sides = Awaited<ReturnType<typeof readHeadFloorSides>>;
 let current: Sides;
@@ -250,4 +254,72 @@ it("reads the base catalog from the base SQL, not the head's generated catalogs"
 it("fails any classifier edit", () => {
   const [message] = evaluate("agent", {}, ["src/infra/sqlite-schema-contract.ts"]);
   expect(message).toContain("cannot be decided cheaply");
+});
+
+it("reads every runtime file that stores, declares or computes a reader floor", () => {
+  const files = ["src/state", "src/infra/database-engine"].flatMap((root) =>
+    listDirectoryTreeStrictSync(root)
+      .map((entry) => path.posix.join(root, entry.relativePath.replaceAll("\\", "/")))
+      .filter(
+        (file) =>
+          file.endsWith(".ts") &&
+          !file.endsWith(".test.ts") &&
+          !/test-support|\.generated/u.test(file),
+      ),
+  );
+  const sources = new Map(files.map((file) => [file, fs.readFileSync(file, "utf8")]));
+  // Stores a floor: writes the min_reader column (an assigned value, `= ?`, or the column DDL).
+  const stores = /\bmin_reader\b[ \t]*(?::[ \t]*(?!number\b)|=[ \t]*\?|INTEGER|BIGINT)/u;
+  // Declares a PostgreSQL step floor: a `minReader` getter or a `get...MinReader` helper.
+  const declares = /\bget minReader\(\)|export function get\w*MinReader\(/u;
+  const writers = files.filter((file) => {
+    const source = sources.get(file)!;
+    return stores.test(source) || declares.test(source);
+  });
+  // Top-level comma-separated items between the parenthesis at `open` and its match.
+  const items = (source: string, open: number) => {
+    const found: string[] = [];
+    let depth = 0;
+    let start = open + 1;
+    for (let index = open; index < source.length; index++) {
+      const char = source[index]!;
+      if ("([{".includes(char)) {
+        depth++;
+      } else if (")]}".includes(char)) {
+        depth--;
+        if (depth === 0) {
+          found.push(source.slice(start, index));
+          break;
+        }
+      } else if (char === "," && depth === 1) {
+        found.push(source.slice(start, index));
+        start = index + 1;
+      }
+    }
+    return found.filter((item) => item.trim() !== "");
+  };
+  // Computes the floor it stores: passes the floor argument to a writer's export.
+  const writerFunctions = writers.flatMap((file) => {
+    const source = sources.get(file)!;
+    return [...source.matchAll(/export function (\w+)\(/gu)].flatMap((match) => {
+      const parameters = items(source, match.index + match[0].length - 1);
+      const slot = parameters.findIndex((parameter) => /\bminReader\b/u.test(parameter));
+      return slot < 0
+        ? []
+        : [{ name: match[1]!, slot, object: /^\s*\w+\??\s*:\s*\{/u.test(parameters[slot]!) }];
+    });
+  });
+  const callers = files.filter((file) => {
+    const source = sources.get(file)!;
+    return writerFunctions.some(({ name, slot, object }) =>
+      [...source.matchAll(new RegExp(`(?<!function )\\b${name}\\(`, "gu"))].some((call) => {
+        const argument = items(source, call.index + call[0].length - 1)[slot];
+        return argument !== undefined && (!object || /\bminReader\b/u.test(argument));
+      }),
+    );
+  });
+  const listed = new Set<string>(SCHEMA_READER_FLOOR_PATHS);
+  expect(
+    [...new Set([...writers, ...callers])].filter((file) => !listed.has(file)).toSorted(),
+  ).toEqual([]);
 });

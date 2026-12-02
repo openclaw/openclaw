@@ -7,7 +7,7 @@ export const SCHEMA_READER_FLOOR_SQL_FILES = {
 
 export const SCHEMA_READER_FLOOR_VERSION_FILE = "src/state/openclaw-schema-versions.ts";
 
-/** Classifier and check sources: any edit counts as a possible floor raise. */
+/** Classifier, floor publishers and check sources: any edit counts as a possible floor raise. */
 export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "src/infra/sqlite-additive-column.ts",
   "src/infra/sqlite-schema-catalog.ts",
@@ -18,6 +18,11 @@ export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "src/infra/sqlite-schema-issues.ts",
   "src/infra/sqlite-schema-sql.ts",
   "src/infra/database-engine/schema-floor.ts",
+  "src/infra/database-engine/adapters.ts",
+  "src/state/openclaw-agent-db-metadata-write.ts",
+  "src/state/openclaw-agent-db-schema-helpers.ts",
+  "src/state/openclaw-agent-db-schema.ts",
+  "src/state/openclaw-state-schema-publication.ts",
   "scripts/check-schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor-files.mjs",

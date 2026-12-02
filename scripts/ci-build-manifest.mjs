@@ -1358,6 +1358,11 @@ const schemaReaderFloorPaths = [
   "scripts/lib/schema-reader-floor-files.mjs",
   "scripts/lib/sqlite-schema-catalog.mts",
   "src/infra/database-engine/schema-floor.ts",
+  "src/infra/database-engine/adapters.ts",
+  "src/state/openclaw-agent-db-metadata-write.ts",
+  "src/state/openclaw-agent-db-schema-helpers.ts",
+  "src/state/openclaw-agent-db-schema.ts",
+  "src/state/openclaw-state-schema-publication.ts",
 ];
 const runSchemaReaderFloor =
   existsSync("scripts/check-schema-reader-floor.mts") &&
