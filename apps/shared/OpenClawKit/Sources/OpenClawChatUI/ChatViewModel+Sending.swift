@@ -319,6 +319,12 @@ extension OpenClawChatViewModel {
         let optimisticMessageID: UUID?
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
+        /// People picked in the composer; spans are found in the text that is actually sent.
+        var mentionPicks: [ChatMentionPick] = []
+
+        var outgoingMentions: [OpenClawChatHumanMention] {
+            ChatMentionPick.mentions(in: self.outgoingMessageText, picks: self.mentionPicks)
+        }
 
         /// An attachment-only send carries empty text, as the Control UI sends it. A reply to a recorded
         /// message is sent linked to it, with its own text only (web `chat-send-submit.ts`).
@@ -517,7 +523,7 @@ extension OpenClawChatViewModel {
         if queueMode != nil {
             guard self.canSendDuringRun, !Self.isSlashCommandDraft(trimmed) else { return nil }
         }
-        return SendDraft(
+        var draft = SendDraft(
             input: input,
             attachments: attachments,
             preparationIDs: preparationIDs,
@@ -531,6 +537,8 @@ extension OpenClawChatViewModel {
             composerRevision: composerRevision(for: sessionKey),
             optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) ? nil : UUID(),
             isDraftStored: composerDraftKey != nil)
+        draft.mentionPicks = Self.isSlashCommandDraft(trimmed) ? [] : self.composerMentionPicks
+        return draft
     }
 
     private func validateSendDraft(_ draft: SendDraft) async -> Bool {
@@ -773,6 +781,7 @@ extension OpenClawChatViewModel {
                 expectedSessionRoutingContract: attempt.draft.session.sessionRoutingContract,
                 expectedSessionSettings: sendSessionSettingsExpectation)
             target.replyToId = attempt.draft.replyToID
+            target.mentions = attempt.draft.outgoingMentions
             let response = try await transport.sendMessage(
                 sessionKey: sessionKey,
                 target: target,

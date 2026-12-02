@@ -10724,15 +10724,14 @@ describe("ci workflow guards", () => {
         writeFileSync(includeFile, JSON.stringify(patterns));
       }
       const outputFile = path.join(root, "output");
-      const discovery = requiredWorkflowStep(
-        readCiWorkflow().jobs["checks-ui-e2e"].steps,
-        "Discover Control UI E2E requirements",
-      );
+      const job = readCiWorkflow().jobs["checks-ui-e2e"];
+      const discovery = requiredWorkflowStep(job.steps, "Discover Control UI E2E requirements");
       const result = runWorkflowShellScript(`set -e\n${discovery.run}`, {
         cwd: root,
         env: {
           ...process.env,
           GITHUB_OUTPUT: outputFile,
+          OPENCLAW_UI_E2E_WEBKIT_FILES: job.env.OPENCLAW_UI_E2E_WEBKIT_FILES,
           OPENCLAW_VITEST_INCLUDE_FILE: patterns === null ? "" : includeFile,
         },
       });
@@ -11598,6 +11597,7 @@ describe("ci workflow guards", () => {
     expect(uiE2e["timeout-minutes"]).toBe(25);
     expect(uiE2e.env).toEqual({
       OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY: "1",
+      OPENCLAW_UI_E2E_WEBKIT_FILES: expect.stringMatching(/\S/u),
       OPENCLAW_UI_E2E_SKIP_PRODUCTION_ARTIFACT:
         "${{ needs.preflight.outputs.reuse_browser_extension_build == 'true' && needs.preflight.outputs.run_ui_e2e == 'true' && needs.preflight.outputs.compatibility_target != 'true' && '1' || '0' }}",
     });
