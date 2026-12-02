@@ -147,6 +147,7 @@ type QaToolActivity = {
   toolName: string;
   input: unknown;
   kind: "tool" | "code-mode-control";
+  hasPendingCodeModeWait?: boolean;
   callIndex: number;
   /** Last transcript entry present when this operation was dispatched. */
   startAfterIndex?: number;
@@ -169,6 +170,12 @@ function activityInput(input: unknown) {
     value = safeParseQaJson(value);
   }
   return isRecord(value) ? value : undefined;
+}
+
+export function readQaCodeModeSource(input: unknown) {
+  const args = activityInput(input);
+  const source = typeof args?.code === "string" ? args.code : args?.input;
+  return typeof source === "string" ? source : undefined;
 }
 
 function nativeCodeModeCellId(result: Record<string, unknown>) {
@@ -206,8 +213,8 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
   const calls = new Map<string, QaToolActivity>();
   const conflictingIds = new Set<string>();
   const parentIds = new Set<string>();
-  const codeModeRunIds = new Map<string, number>();
-  const nativeCellIds = new Map<string, number>();
+  const codeModeRunIds = new Map<string, QaToolActivity>();
+  const nativeCellIds = new Map<string, QaToolActivity>();
 
   const addCall = (call: QaToolActivity) => {
     const prior = call.toolCallId ? calls.get(call.toolCallId) : undefined;
@@ -324,16 +331,13 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
     }
     for (const call of readQaAssistantToolCalls(message)) {
       const { block, id: toolCallId, name: toolName, arguments: input } = call;
-      const controlInput = activityInput(input);
       addCall({
         toolCallId,
         toolName,
         input,
         kind:
           toolName === "exec" &&
-          (block.toolKind === "code_mode_exec" ||
-            typeof controlInput?.code === "string" ||
-            typeof controlInput?.input === "string")
+          (block.toolKind === "code_mode_exec" || readQaCodeModeSource(input) !== undefined)
             ? "code-mode-control"
             : "tool",
         callIndex: index,
@@ -352,6 +356,26 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
     if (call.toolName === "exec" && call.toolCallId && parentIds.has(call.toolCallId)) {
       call.kind = "code-mode-control";
     }
+    const input = activityInput(call.input);
+    if (call.toolName === "wait") {
+      const source =
+        typeof input?.runId === "string"
+          ? codeModeRunIds.get(input.runId)
+          : typeof input?.cell_id === "string"
+            ? nativeCellIds.get(input.cell_id)
+            : undefined;
+      if (source?.resultIndex !== undefined && call.callIndex > source.resultIndex) {
+        call.kind = "code-mode-control";
+        // A native poll can return while the checkpoint cell is still running.
+        source.hasPendingCodeModeWait =
+          Boolean(call.toolCallId && !conflictingIds.has(call.toolCallId)) &&
+          (!call.result ||
+            (call.successful &&
+              typeof input?.cell_id === "string" &&
+              nativeCodeModeCellId(call.result) === input.cell_id));
+      }
+      continue;
+    }
     const details = call.result && isRecord(call.result.details) ? call.result.details : undefined;
     if (
       call.kind !== "code-mode-control" ||
@@ -362,31 +386,13 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
       continue;
     }
     if (details?.status === "waiting" && typeof details.runId === "string") {
-      codeModeRunIds.set(
-        details.runId,
-        Math.min(codeModeRunIds.get(details.runId) ?? Infinity, call.resultIndex),
-      );
+      codeModeRunIds.set(details.runId, call);
     }
-    if (typeof activityInput(call.input)?.input === "string" && call.result) {
+    if (typeof input?.input === "string" && call.result) {
       const cellId = nativeCodeModeCellId(call.result);
       if (cellId) {
-        nativeCellIds.set(
-          cellId,
-          Math.min(nativeCellIds.get(cellId) ?? Infinity, call.resultIndex),
-        );
+        nativeCellIds.set(cellId, call);
       }
-    }
-  }
-  for (const call of activity) {
-    const input = activityInput(call.input);
-    const sourceIndex =
-      typeof input?.runId === "string"
-        ? codeModeRunIds.get(input.runId)
-        : typeof input?.cell_id === "string"
-          ? nativeCellIds.get(input.cell_id)
-          : undefined;
-    if (call.toolName === "wait" && sourceIndex !== undefined && call.callIndex > sourceIndex) {
-      call.kind = "code-mode-control";
     }
   }
   const ordered = activity.toSorted((left, right) => {

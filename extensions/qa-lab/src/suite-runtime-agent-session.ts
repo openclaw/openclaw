@@ -17,10 +17,13 @@ import {
   extractGatewayMessageText,
 } from "./gateway-log-sentinel.js";
 import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
-import { readQaAssistantToolCalls } from "./runtime-transcript.js";
 import { findSubagentHandoffReply } from "./subagent-handoff-reply.js";
 import type { QaSkillStatusEntry, QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
-import { projectQaToolActivity, readQaNestedToolActivity } from "./tool-activity.js";
+import {
+  projectQaToolActivity,
+  readQaCodeModeSource,
+  readQaNestedToolActivity,
+} from "./tool-activity.js";
 
 type QaGatewayCallEnv = Pick<
   QaSuiteRuntimeEnv,
@@ -70,11 +73,6 @@ function readSessionTranscriptEventMessage(event: unknown) {
   return isRecord(event) && isRecord(event.message) ? event.message : undefined;
 }
 
-function readWaitingCodeModeRunId(message: Record<string, unknown>) {
-  const details = isRecord(message.details) ? message.details : undefined;
-  return details?.status === "waiting" ? readNonEmptyString(details.runId) : undefined;
-}
-
 function summarizeSessionTranscriptEvents(
   events: unknown[],
   eventCursor = events.length,
@@ -90,17 +88,14 @@ function summarizeSessionTranscriptEvents(
   const successfulToolCallCounts: Record<string, number> = {};
   const successfulToolCallEvents: Array<{ name: string; timestamp: number; toolCallId: string }> =
     [];
-  const codeModeExecCallIds = new Set<string>();
-  const codeModeRunIds = new Set<string>();
-  const completedToolCallIds = new Set<string>();
-  const waitRunIdsByCallId = new Map<string, string>();
+  let lastTurnBoundary = -1;
   let finalText = "";
   let lastAssistantContentTypes: string[] = [];
   let lastAssistantErrorMessage: string | undefined;
   let lastAssistantStopReason: string | undefined;
   let userMessageCount = 0;
 
-  for (const event of events) {
+  for (const [index, event] of events.entries()) {
     if (isRecord(event) && event.type === "compaction") {
       const summary = readNonEmptyString(event.summary);
       if (summary) {
@@ -117,11 +112,11 @@ function summarizeSessionTranscriptEvents(
     }
     if (message.role === "user") {
       userMessageCount += 1;
+      lastTurnBoundary = index;
       continue;
     }
     const nestedToolResult = readQaNestedToolActivity(message);
     if (message.role === "toolResult" || nestedToolResult) {
-      const toolCallId = nestedToolResult?.toolCallId ?? readNonEmptyString(message.toolCallId);
       const toolName = nestedToolResult?.toolName ?? readNonEmptyString(message.toolName);
       const details = isRecord(message.details) ? message.details : undefined;
       if (toolName && details?.sourceReplyRoute === "current-source") {
@@ -131,17 +126,6 @@ function summarizeSessionTranscriptEvents(
           toolName,
           ...(threadId ? { threadId } : {}),
         });
-      }
-      if (
-        pendingCodeModeExecNeedle &&
-        toolCallId &&
-        toolName === "exec" &&
-        codeModeExecCallIds.has(toolCallId)
-      ) {
-        const runId = readWaitingCodeModeRunId(message);
-        if (runId) {
-          codeModeRunIds.add(runId);
-        }
       }
       continue;
     }
@@ -165,33 +149,17 @@ function summarizeSessionTranscriptEvents(
       : [];
     lastAssistantErrorMessage = readNonEmptyString(message.errorMessage);
     lastAssistantStopReason = readNonEmptyString(message.stopReason);
-    for (const toolCall of readQaAssistantToolCalls(message, readNonEmptyString)) {
-      if (toolCall.id) {
-        if (
-          pendingCodeModeExecNeedle &&
-          toolCall.name === "exec" &&
-          isRecord(toolCall.arguments) &&
-          readNonEmptyString(toolCall.arguments.code)?.includes(pendingCodeModeExecNeedle)
-        ) {
-          codeModeExecCallIds.add(toolCall.id);
-        }
-        if (toolCall.name === "wait" && isRecord(toolCall.arguments)) {
-          const runId = readNonEmptyString(toolCall.arguments.runId);
-          if (runId) {
-            waitRunIdsByCallId.set(toolCall.id, runId);
-          }
-        }
-      }
+    if (
+      openClawMeta?.runTerminal === true ||
+      lastAssistantStopReason === "error" ||
+      lastAssistantStopReason === "aborted"
+    ) {
+      lastTurnBoundary = index;
     }
     scanner.recordMessage(message);
   }
 
   const activity = projectQaToolActivity(events);
-  for (const operation of activity) {
-    if (operation.completed && operation.toolCallId) {
-      completedToolCallIds.add(operation.toolCallId);
-    }
-  }
   const operations = activity.filter(
     (operation) => includeCodeModeControl || operation.kind === "tool",
   );
@@ -230,9 +198,11 @@ function summarizeSessionTranscriptEvents(
     eventCursor,
     ...(pendingCodeModeExecNeedle
       ? {
-          hasPendingCodeModeWait: Array.from(waitRunIdsByCallId).some(
-            ([toolCallId, runId]) =>
-              codeModeRunIds.has(runId) && !completedToolCallIds.has(toolCallId),
+          hasPendingCodeModeWait: activity.some(
+            (call) =>
+              call.callIndex > lastTurnBoundary &&
+              call.hasPendingCodeModeWait &&
+              readQaCodeModeSource(call.input)?.includes(pendingCodeModeExecNeedle),
           ),
         }
       : {}),
