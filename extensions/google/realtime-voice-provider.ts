@@ -73,6 +73,7 @@ import {
   supportsClientContentInterrupt,
 } from "./realtime-voice-model-contract.js";
 import { GoogleLiveOutputAudio } from "./realtime-voice-output-audio.js";
+import { GoogleLivePendingCalls } from "./realtime-voice-tool-calls.js";
 
 const GOOGLE_REALTIME_DEFAULT_VOICE = "Kore";
 const GOOGLE_REALTIME_DEFAULT_API_VERSION = "v1beta";
@@ -367,7 +368,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   private consecutiveSilenceBytes = 0;
   private audioStreamEnded = false;
   private responseInterrupted = false;
-  private pendingFunctionNames = new Map<string, string>();
+  private pendingCalls = new GoogleLivePendingCalls((response) => this.sendToolResponse(response));
   private seenFunctionCallIds = new Set<string>();
   private pendingToolResponses: GooglePendingToolResponse[] = [];
   private pendingToolResponseBytes = 0;
@@ -626,7 +627,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     result: unknown,
     options?: RealtimeVoiceToolResultOptions,
   ): void {
-    const name = this.pendingFunctionNames.get(callId);
+    const name = this.pendingCalls.name(callId);
     if (!name) {
       if (this.seenFunctionCallIds.has(callId)) {
         return;
@@ -662,11 +663,10 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       );
     }
 
-    let serializedResponse: string;
     let normalizedResponse: FunctionResponse;
     try {
-      serializedResponse = JSON.stringify(functionResponse);
-      normalizedResponse = JSON.parse(serializedResponse) as FunctionResponse;
+      const serialized = JSON.stringify(functionResponse);
+      normalizedResponse = JSON.parse(serialized) as FunctionResponse;
       if (
         !isRecord(normalizedResponse.response) ||
         (wrapsResult && !Object.hasOwn(normalizedResponse.response, "output"))
@@ -680,17 +680,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     }
 
     try {
-      const session = this.session;
-      if (session && (!this.resumingSession || this.sessionConfigured)) {
-        session.sendToolResponse({
-          functionResponses: [normalizedResponse],
-        });
-      } else {
-        this.queueToolResponseForReconnect(normalizedResponse, serializedResponse);
-      }
-      if (options?.willContinue !== true) {
-        this.pendingFunctionNames.delete(callId);
-      }
+      this.pendingCalls.submit(callId, normalizedResponse, options?.willContinue !== true);
     } catch (error) {
       const sendError =
         error instanceof Error ? error : new Error("Failed to send Google Live function response");
@@ -825,6 +815,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     }
 
     if (content.inputTranscription) {
+      this.pendingCalls.closeToRepeats();
       if (!this.appendTranscript("user", content.inputTranscription)) {
         return;
       }
@@ -976,14 +967,23 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         return;
       }
       this.seenFunctionCallIds.add(callId);
-      this.pendingFunctionNames.set(callId, name);
-      this.config.onToolCall?.({
-        itemId: callId,
-        callId,
-        name,
-        args: call.args ?? {},
-      });
+      const args = call.args ?? {};
+      // An identical consult call while the first one is still working rides along with it.
+      if (this.pendingCalls.receive(callId, name, args)) {
+        continue;
+      }
+      this.config.onToolCall?.({ itemId: callId, callId, name, args });
     }
+  }
+
+  private sendToolResponse(response: FunctionResponse): boolean {
+    const session = this.session;
+    if (session && (!this.resumingSession || this.sessionConfigured)) {
+      session.sendToolResponse({ functionResponses: [response] });
+      return true;
+    }
+    this.queueToolResponseForReconnect(response, JSON.stringify(response));
+    return false;
   }
 
   private handleToolCallCancellation(ids: string[] | undefined): void {
@@ -992,22 +992,21 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       if (!callId) {
         continue;
       }
-      const removedPendingCall = this.pendingFunctionNames.delete(callId);
-      const removedQueuedResponse = this.removePendingToolResponses(callId);
-      if (!removedPendingCall && !removedQueuedResponse) {
+      const hostCallId = this.pendingCalls.cancel(callId, this.removePendingToolResponses(callId));
+      if (!hostCallId) {
         continue;
       }
       // Provider cancellation invalidates any late consumer result for this call ID.
       this.config.onEvent?.({
         direction: "server",
         type: "tool.call.cancelled",
-        itemId: callId,
+        itemId: hostCallId,
       });
     }
   }
 
   private resetToolCallOwnership(): void {
-    this.pendingFunctionNames.clear();
+    this.pendingCalls.clear();
     this.seenFunctionCallIds.clear();
     this.pendingToolResponses = [];
     this.pendingToolResponseBytes = 0;

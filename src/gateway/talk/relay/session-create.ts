@@ -432,6 +432,10 @@ export function createTalkRealtimeRelaySession(
       if (role === "assistant" && outputOwnership.suppressingOutput) {
         return;
       }
+      if (role === "user") {
+        // New speech: a later provider consult call may be about that, not the last utterance.
+        relay.utteranceForcedConsult = undefined;
+      }
       const previousTranscriptSeq = relay.voiceTranscriptSeq;
       const enqueueTranscript = () => enqueueRelayVoiceTranscript(relay, role, text);
       if (
@@ -507,6 +511,7 @@ export function createTalkRealtimeRelaySession(
         const forcedConsult = relay.harness.forcedConsults.recordNativeConsult(
           toolCall.args,
           providerCallId,
+          { sameUtterance: relay.utteranceForcedConsult },
         );
         if (forcedConsult.kind === "in_flight" || forcedConsult.kind === "already_delivered") {
           if (forcedConsult.kind === "already_delivered") {

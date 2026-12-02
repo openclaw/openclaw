@@ -159,6 +159,7 @@ export function scheduleForcedAgentConsult(session: RelaySession, question: stri
   if (!handle) {
     return;
   }
+  session.utteranceForcedConsult = handle;
   session.harness.forcedConsults.schedule(handle, FORCED_CONSULT_FALLBACK_DELAY_MS, () => {
     if (!relaySessions.has(session.id)) {
       return;
@@ -170,10 +171,14 @@ export function scheduleForcedAgentConsult(session: RelaySession, question: stri
     const callId = handle.id;
     const itemId = `forced-consult-item-${randomUUID()}`;
     session.harness.forcedConsults.markStarted(handle);
-    session.harness.handleBargeIn(
-      { audioPlaybackActive: true, force: true },
-      noFallbackRelayOutputFlush,
-    );
+    // A provider call riding this consult means the model already waits for the result;
+    // there is no own answer to interrupt, and interrupting could cancel that call.
+    if (!session.harness.forcedConsults.hasRidingNativeCall(handle)) {
+      session.harness.handleBargeIn(
+        { audioPlaybackActive: true, force: true },
+        noFallbackRelayOutputFlush,
+      );
+    }
     broadcastToOwner(session, {
       type: "toolCall",
       itemId,
@@ -359,7 +364,16 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const suppressResponse = params.options?.suppressResponse === true;
   const final = params.options?.willContinue !== true;
   if (!final) {
-    if (!suppressResponse && asOptionalRecord(params.result)?.status === "working") {
+    // A provider call riding this consult got the working result itself, which already makes
+    // the model say it is checking; a second prompt only provokes another consult call.
+    const providerCallIsWorking =
+      session.bridge.bridge.supportsToolResultContinuation === true &&
+      session.harness.forcedConsults.hasRidingNativeCall(forcedConsult);
+    if (
+      !suppressResponse &&
+      !providerCallIsWorking &&
+      asOptionalRecord(params.result)?.status === "working"
+    ) {
       session.bridge.sendUserMessage(FORCED_CONSULT_CHECKING_PROMPT);
     }
     broadcastToolResultToOwner(session, {
