@@ -77,9 +77,9 @@ release's assessments immediately after every backport adaptation, including
 new validation failures and their resolution. Parallel release owners may need
 the same fix or adaptation before this release finishes. If access is
 unavailable, keep each pending update in local evidence and sync later. The
-[full ledger review](references/hotfix-ledger-management.md#full-ledger-review)
-is required: every eligible hotfix up to the latest ledger record gets a decided
-assessment before freeze, with no review cap.
+[scoped ledger review](references/hotfix-ledger-management.md#scoped-ledger-review)
+is required: decide predecessor carry-forward, new intake, and fixes shipped by
+this release before freeze. Do not create rows for historical baseline fixes.
 
 ## Fast-track publication uses GitHub approval
 
