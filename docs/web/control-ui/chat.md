@@ -959,6 +959,9 @@ group-targeted New session remains immediate.
 
 Panes share outbox recovery for the same conversation. Activity in another
 conversation does not restart that recovery; reconnecting checks every saved outbox.
+In **Inbox → System**, an outbox item shows the conversation title when
+available or **Conversation** otherwise. Select **Review** to open that
+conversation without sending or discarding the message.
 Messages refused while an agent prepares after a Gateway restart stay queued and
 retry automatically, including after the five-minute request deadline. Retries
 keep the original conversation and message identity. Remove the queued message
@@ -1029,7 +1032,7 @@ Other chat error banners, including cloud runner startup failures, show short me
 
 When an active run compacts the conversation while your next message is being prepared, OpenClaw follows the verified continuation automatically, even if the earlier run finishes before preparation does. This keeps the original message and send identity without displaying a retry error.
 
-When a reply fails and its thread notice is unavailable, the card above the composer shows the redacted error on one line, cut off with an ellipsis when it does not fit. It has no details or expansion control. **Refresh** reloads the conversation without resending a message or replacing your draft; **X** dismisses the card. Sign-in failures offer **Open Models**, and busy-state failures offer **Check status**. Reporting a bug remains available from Help. If the conversation changes before a message can run, OpenClaw does not automatically redirect that message into a replacement conversation.
+When a reply fails and its thread notice is unavailable, the card above the composer shows the redacted error on one line, cut off with an ellipsis when it does not fit. It has no details or expansion control; **X** dismisses the card. Sign-in failures offer **Open Models**, and busy-state failures offer **Check status**. If the conversation changes before your message can run, OpenClaw does not redirect the message to a replacement conversation. Select **Refresh** to load the updated history without replacing your draft, then send the message again. Reporting a bug remains available from Help.
 
 <AccordionGroup>
   <Accordion title="Send and history semantics">
@@ -1111,7 +1114,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
     Persistent provider, model, voice, transport, reasoning effort, exact VAD threshold, silence duration, and prefix padding defaults live in **Settings → Communications → Talk**; changing them requires `operator.admin` access. Configuring Gateway relay forces the backend relay path; configuring WebRTC keeps the session client-owned and fails instead of silently falling back to relay if the provider cannot create a browser session.
 
-    The composer has two voice controls. The microphone button dictates into the draft: click it to start, click again to stop and keep the transcript. The waveform button next to it starts and stops Talk in the configured mode (realtime, or split STT/TTS) and never submits the draft. Dictation and Talk are mutually exclusive. The microphone caret lists **System default** and every microphone exposed by the browser, including USB, Bluetooth, and virtual inputs; the choice applies to both dictation and Talk. The selected device ID stays browser-local and is never sent to the Gateway; if that exact device disappears or the browser cannot open it, Talk asks you to choose another input instead of silently recording from a different microphone.
+    The microphone button dictates into the draft: click it to start, click again to stop and keep the transcript. In an idle, empty composer, the waveform replaces Send and starts Talk in the configured mode (realtime, or split STT/TTS). Text or an attachment brings Send back. While the agent is working, the microphone menu offers **Tap to talk** without replacing **Stop response** or the follow-up action. During a call, the waveform ends Talk without canceling the agent’s response. Dictation and Talk are mutually exclusive. The microphone caret lists **System default** and every microphone exposed by the browser, including USB, Bluetooth, and virtual inputs; the choice applies to both dictation and Talk. The selected device ID stays browser-local and is never sent to the Gateway; if that exact device disappears or the browser cannot open it, Talk asks you to choose another input instead of silently recording from a different microphone.
 
     If Talk is unavailable or its provider is still being checked, the waveform button is hidden and the microphone menu shows what is missing, with **Configure** actions. Starting a Talk session still waits for history to load. The microphone no longer starts Talk on tap or dictates on hold; a saved **Hold to dictate** preference is ignored.
 

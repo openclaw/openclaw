@@ -480,7 +480,6 @@ extensions/minimax/music-generation-provider.ts	2
 extensions/minimax/oauth.ts	1
 extensions/minimax/onboard.ts	1
 extensions/minimax/src/minimax-web-search-provider.runtime.ts	4
-extensions/minimax/video-generation-provider.ts	3
 extensions/moonshot/index.ts	2
 extensions/moonshot/native-video.ts	2
 extensions/msteams/doctor-contract-api.ts	1
@@ -537,7 +536,6 @@ extensions/openai/index.ts	2
 extensions/openai/provider-policy-api.ts	2
 extensions/opencode/provider-catalog.ts	2
 extensions/opencode/session-catalog-plugin.ts	1
-extensions/opencode/stream.ts	3
 extensions/openrouter/music-generation-provider.ts	2
 extensions/openrouter/provider-routing.ts	2
 extensions/openrouter/stream.ts	2
@@ -1137,7 +1135,7 @@ src/agents/embedded-agent-utils.ts	2
 src/agents/exec-auto-reviewer.ts	1
 src/agents/exec-defaults.ts	2
 src/agents/execution-auth-binding.ts	1
-src/agents/failover-error.ts	3
+src/agents/failover-error.ts	2
 src/agents/fallback-skip-cache.ts	1
 src/agents/fast-mode.ts	1
 src/agents/harness/builtin-openclaw.ts	2
@@ -1683,7 +1681,7 @@ src/gateway/probe.ts	1
 src/gateway/restart-trace.ts	2
 src/gateway/secret-input-paths.ts	1
 src/gateway/server-chat-state.ts	1
-src/gateway/server-chat.ts	3
+src/gateway/server-chat.ts	1
 src/gateway/server-core-runtime.ts	1
 src/gateway/server-cron-reconciled.ts	1
 src/gateway/server-cron.ts	1
@@ -2227,7 +2225,7 @@ src/tui/tui-autocomplete.ts	1
 src/tui/tui-command-handlers.ts	5
 src/tui/tui-event-handlers.ts	1
 src/tui/tui-formatters.ts	2
-src/tui/tui-session-actions.ts	3
+src/tui/tui-session-actions.ts	2
 src/tui/tui-session-events.ts	1
 src/tui/tui-session-projection.ts	2
 src/tui/tui-task-suggestions.ts	6
@@ -2287,7 +2285,7 @@ ui/src/components/markdown-assistant-transcript.ts	1
 ui/src/components/markdown-parser.ts	1
 ui/src/components/mcp-app-theme.ts	1
 ui/src/components/session-data.ts	1
-ui/src/components/session-organizer.ts	5
+ui/src/components/session-organizer.ts	2
 ui/src/components/terminal/terminal-connection.ts	2
 ui/src/components/terminal/terminal-panel-upload.ts	2
 ui/src/components/terminal/terminal-pending-actions.ts	1

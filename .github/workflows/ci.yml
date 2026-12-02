@@ -183,6 +183,7 @@ jobs:
       run_prompt_snapshots: ${{ steps.manifest.outputs.run_prompt_snapshots }}
       run_sqlite_session_lifecycle: ${{ steps.manifest.outputs.run_sqlite_session_lifecycle }}
       run_postgres_conformance: ${{ steps.manifest.outputs.run_postgres_conformance }}
+      run_schema_reader_floor: ${{ steps.manifest.outputs.run_schema_reader_floor }}
       checks_fast_core_matrix: ${{ steps.manifest.outputs.checks_fast_core_matrix }}
       run_plugin_contracts_shards: ${{ steps.manifest.outputs.run_plugin_contracts_shards }}
       plugin_contracts_matrix: ${{ steps.manifest.outputs.plugin_contracts_matrix }}
@@ -4887,6 +4888,32 @@ jobs:
           image: pgvector/pgvector:pg16@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
           target: src/gateway/server-database-engine-cron.postgres.test.ts
 
+  # Red when a PR raises a store's reader floor or makes a non-additive schema change.
+  # No in-repo bypass: maintainers land an intended raise by hand.
+  schema-reader-floor:
+    permissions:
+      contents: read
+    name: schema-reader-floor
+    needs: [preflight]
+    if: needs.preflight.outputs.run_schema_reader_floor == 'true'
+    runs-on: *shared_small_linux_runner
+    timeout-minutes: 10
+    env:
+      CHECKOUT_BASE_SHA: *ci_diff_base
+    steps:
+      # Inline: another alias of the shared checkout step exceeds YAML's alias budget.
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_REPO: ${{ github.repository }}
+          CHECKOUT_TOKEN: ${{ github.token }}
+          CHECKOUT_SHA: ${{ needs.preflight.outputs.checkout_revision }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: *owned_checkout_run
+      - *linux_node_setup_step
+      - name: Check reader floors against the base
+        run: pnpm check:schema-reader-floor "$CHECKOUT_BASE_SHA"
+
   check-docs:
     permissions:
       contents: read
@@ -5190,7 +5217,7 @@ jobs:
       matrix:
         phase: [tests]
     runs-on: *hosted_xcode_runner
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && matrix.phase == 'tests' && 75 || 30 }}
+    timeout-minutes: &macos_swift_timeout_minutes ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && matrix.phase == 'tests' && 75 || 30 }}
     env:
       NATIVE_RUNTIME_ARTIFACT_ID: ${{ needs.build-artifacts.outputs.native_runtime_artifact_id }}
       BUNDLED_RECOVERY_RUNTIME: ${{ needs.build-artifacts.outputs.bundled_recovery_runtime }}
@@ -5200,6 +5227,8 @@ jobs:
     steps: &macos_swift_steps
       - name: Start Swift cache clock
         id: swift-cache-clock
+        env:
+          JOB_TIMEOUT_MINUTES: *macos_swift_timeout_minutes
         continue-on-error: true
         timeout-minutes: 1
         run: |
@@ -5210,6 +5239,8 @@ jobs:
           assert sys.version_info >= (3, 10), "Native job clock requires Python 3.10+"
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"started={time.monotonic()}", file=output)
+              deadline = int(time.time()) + 60 * int(os.environ["JOB_TIMEOUT_MINUTES"])
+              print(f"deadline={deadline}", file=output)
           PYTHON
 
       - *platform_checkout_step
@@ -5566,6 +5597,8 @@ jobs:
 
       - name: Swift test
         id: swift-test
+        env:
+          MACOS_SWIFT_JOB_DEADLINE: ${{ steps.swift-cache-clock.outputs.deadline }}
         if: ${{ !cancelled() && steps.select-xcode.outcome == 'success' && steps.macos-native-assets.outcome == 'success' && matrix.phase == 'tests' && steps.swift-test-build.outcome == 'success' && (hashFiles('apps/macos/Sources/OpenClaw/NativeExecPolicyOwner.swift') == '' || steps.native-test-cli.outcome == 'success') }}
         run: |
           set -euo pipefail
@@ -6134,6 +6167,7 @@ jobs:
             -only-testing:OpenClawTests/OpenClawTypographyTests
             -only-testing:OpenClawTests/GatewayConnectionSecurityTests
             -only-testing:OpenClawTests/GatewaySettingsStoreTests
+            -only-testing:OpenClawTests/SessionDashboardScreenTests
             -only-testing:OpenClawTests/QRScannerResultHandoffTests
           )
           if [[ "$IOS_CI_PHASE" == "tests" ]]; then
@@ -7060,6 +7094,7 @@ jobs:
       - docker-seed-e2e
       - published-driver-update
       - postgres-conformance
+      - schema-reader-floor
     if: ${{ always() && !cancelled() && github.event_name == 'pull_request' && github.repository == 'openclaw/openclaw' && !github.event.pull_request.draft && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ${{ (vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'hybrid' || github.event_name == 'workflow_dispatch' || github.run_attempt > 1 || github.repository != 'openclaw/openclaw' || github.event.pull_request.head.repo.full_name != github.repository || needs.preflight.outputs.runner_profile == 'github') && 'ubuntu-24.04' || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
@@ -7144,6 +7179,7 @@ jobs:
       - docker-seed-e2e
       - published-driver-update
       - postgres-conformance
+      - schema-reader-floor
       - pr-failure-report
     if: ${{ (github.event_name != 'schedule' || (github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main')) && ((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.OPENCLAW_CI_ON_PUSH == 'true') && always() && (github.event_name == 'schedule' || !cancelled()) && (github.event_name != 'pull_request' || !github.event.pull_request.draft)) }}
     # Preserve critical-path routing for Blacksmith PR failures.
@@ -7217,6 +7253,7 @@ jobs:
             docker-seed-e2e=${{ needs.docker-seed-e2e.result }}|${{ needs.preflight.outputs.run_docker_seed_e2e }}
             published-driver-update=${{ needs.published-driver-update.result }}|${{ needs.preflight.outputs.run_published_driver_update == 'true' && needs.preflight.outputs.checkout_revision == github.sha }}
             postgres-conformance=${{ needs.postgres-conformance.result }}|${{ needs.preflight.outputs.run_postgres_conformance }}
+            schema-reader-floor=${{ needs.schema-reader-floor.result }}|${{ needs.preflight.outputs.run_schema_reader_floor }}
             pr-failure-report=${{ (github.run_attempt != 1 || needs.preflight.outputs.run_checks_node_core_nondist != 'true') && 'skipped' || needs.pr-failure-report.result }}|${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.run_checks_node_core_nondist == 'true' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
         run: |
           set -euo pipefail
@@ -7286,6 +7323,7 @@ jobs:
       - check-additional-shard
       - check-extension-package-boundary
       - postgres-conformance
+      - schema-reader-floor
       - check-docs
       - skills-python
       - checks-windows

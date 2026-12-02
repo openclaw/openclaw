@@ -564,6 +564,9 @@ function applySessionRouteStateRepair(params: {
   if (params.repair.reasons.includes("pinned runtime")) {
     for (const key of params.repair.pinnedRuntimeKeys) {
       clear(key);
+      if (key === "agentRuntimeOverride") {
+        clear("agentRuntimeOverrideSource");
+      }
     }
   }
   if (params.repair.reasons.includes("CLI session binding")) {

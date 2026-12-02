@@ -38,6 +38,7 @@ import {
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { NODE_WORKER_E2E_TEST_FILES } from "../../scripts/lib/ci-node-worker-e2e-inventory.mts";
 import { createWindowsTestShards } from "../../scripts/lib/ci-windows-test-plan.mts";
+import { SCHEMA_READER_FLOOR_PATHS } from "../../scripts/lib/schema-reader-floor-files.mjs";
 import {
   BOUNDARY_CHECKS,
   selectChecksForShard,
@@ -396,6 +397,40 @@ describe("PostgreSQL conformance selection", () => {
     });
     expect(result.status, result.output).toBe(0);
     expect(result.outputs.run_postgres_conformance).toBe(String(selected));
+  });
+
+  it.each<[string[] | null, boolean, Partial<Parameters<typeof runCiManifestFixture>[0]>?]>([
+    [["src/state/openclaw-agent-schema.sql"], true],
+    [["src/state/openclaw-state-db-additive-columns.ts"], true],
+    [["src/infra/sqlite-schema-contract.ts"], true],
+    [["src/state/openclaw-agent-member-access-schema.ts"], true],
+    [["src/infra/unrelated.ts"], false],
+    [["src/state/openclaw-agent-schema.sql"], false, { eventName: "push" }],
+    [["src/state/openclaw-agent-schema.sql"], false, { targetFiles: [] }],
+  ])("selects the reader-floor check for %j: %s (%j)", (changedPaths, selected, options) => {
+    const result = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "pull_request",
+      changedPaths,
+      targetFiles: ["scripts/check-schema-reader-floor.mts"],
+      ...options,
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs.run_schema_reader_floor).toBe(String(selected));
+  });
+
+  it("selects the reader-floor check for every file the check reads", () => {
+    const missed = SCHEMA_READER_FLOOR_PATHS.filter((file) => {
+      const result = runCiManifestFixture({
+        bundledPlanner: true,
+        eventName: "pull_request",
+        changedPaths: [file],
+        targetFiles: ["scripts/check-schema-reader-floor.mts"],
+      });
+      expect(result.status, result.output).toBe(0);
+      return result.outputs.run_schema_reader_floor !== "true";
+    });
+    expect(missed).toEqual([]);
   });
 
   it.each([
@@ -939,7 +974,6 @@ function runCheckShardFixture(options: {
   installCollectChecks(root);
   if (typeCheck) {
     mkdirSync(path.join(root, "scripts"));
-    mkdirSync(path.join(root, ".ci-harness/scripts"), { recursive: true });
     copyFileSync(
       new URL("../../scripts/ci-static-step.sh", import.meta.url),
       path.join(root, ".ci-harness/scripts/ci-static-step.sh"),
@@ -1655,10 +1689,7 @@ describe("ci workflow guards", () => {
       {
         path: "src/shared/runtime.ts",
         tasks: ["guards", "prod-types", "lint", "test-types", "guards-architecture"],
-        fastTasks: [],
         baselineRatchets: true,
-        contracts: false,
-        channelContracts: false,
         performance: false,
         coreStripes: [1],
         lintCoreStripes: [1, 2],
@@ -1668,10 +1699,7 @@ describe("ci workflow guards", () => {
       {
         path: "ui/src/styles/chat.css",
         tasks: ["lint"],
-        fastTasks: [],
         baselineRatchets: false,
-        contracts: false,
-        channelContracts: false,
         performance: false,
         coreStripes: [],
         lintCoreStripes: [],
@@ -1682,10 +1710,7 @@ describe("ci workflow guards", () => {
         path: "extensions/telegram/src/send.ts",
         boundaryOwner: "additional-checks",
         tasks: ["guards", "prod-types", "lint", "test-types", "guards-architecture"],
-        fastTasks: [],
         baselineRatchets: true,
-        contracts: false,
-        channelContracts: false,
         performance: false,
         coreStripes: [],
         lintCoreStripes: [],
@@ -1697,10 +1722,7 @@ describe("ci workflow guards", () => {
         path: "src/wizard/i18n/locales/en.ts",
         nodeDataOnly: true,
         tasks: ["guards", "prod-types", "lint", "test-types", "guards-architecture"],
-        fastTasks: [],
         baselineRatchets: false,
-        contracts: false,
-        channelContracts: false,
         performance: false,
         coreStripes: [1],
         lintCoreStripes: [1, 2],
@@ -1712,10 +1734,7 @@ describe("ci workflow guards", () => {
       ({
         path: changedPath,
         tasks,
-        fastTasks,
         baselineRatchets,
-        contracts,
-        channelContracts,
         performance,
         coreStripes,
         lintCoreStripes,
@@ -1862,10 +1881,10 @@ describe("ci workflow guards", () => {
           readJsonOutput(manifest.outputs, "checks_fast_core_matrix").include.map(
             (row: { task: string }) => row.task,
           ),
-        ).toEqual(fastTasks);
+        ).toEqual([]);
         expect(manifest.outputs.run_baseline_ratchets).toBe(String(baselineRatchets));
-        expect(manifest.outputs.run_plugin_contracts_shards).toBe(String(contracts));
-        expect(manifest.outputs.run_channel_contracts_shards).toBe(String(channelContracts));
+        expect(manifest.outputs.run_plugin_contracts_shards).toBe("false");
+        expect(manifest.outputs.run_channel_contracts_shards).toBe("false");
         expect(
           evaluateWorkflowExpression(
             workflow.jobs.preflight.outputs.narrow_check_paths_json,
@@ -2232,6 +2251,7 @@ describe("ci workflow guards", () => {
           "test/scripts/ios-release-e2e.test.ts",
           "test/scripts/ios-release-e2e-diagnostics.test.ts",
           "test/scripts/simslim.test.ts",
+          "test/vitest/helper.mjs",
         ];
         const paths = [
           "scripts/ios-release-e2e.ts",
@@ -2380,13 +2400,10 @@ describe("ci workflow guards", () => {
       },
     );
 
-    it.each([
-      { profile: "blacksmith" as const, changedCorePaths: true },
-      { profile: "hybrid" as const, changedCorePaths: true },
-    ])(
+    it.each([{ profile: "blacksmith" as const }, { profile: "hybrid" as const }])(
       "executes every selected compiler graph on the $profile workflow",
-      ({ profile, changedCorePaths }) => {
-        const centralCorePaths = profile === "blacksmith" && changedCorePaths;
+      ({ profile }) => {
+        const centralCorePaths = profile === "blacksmith";
         const graphs = [
           "core",
           "ui",
@@ -2401,7 +2418,7 @@ describe("ci workflow guards", () => {
         const manifest = runCiManifestFixture({
           bundledPlanner: true,
           checkFamilyScope: true,
-          changedCoreTestSupport: changedCorePaths,
+          changedCoreTestSupport: true,
           ciTypeGraphNames: graphs,
           eventName: "pull_request",
           runnerProfile: profile,
@@ -2409,9 +2426,7 @@ describe("ci workflow guards", () => {
           changedPlannerSource: changedPlannerSource(),
         });
         expect(manifest.status, manifest.output).toBe(0);
-        expect(manifest.outputs.changed_core_test_paths_json).toBe(
-          changedCorePaths ? JSON.stringify(paths) : "",
-        );
+        expect(manifest.outputs.changed_core_test_paths_json).toBe(JSON.stringify(paths));
         expect(manifest.outputs.type_graph_boundary_owner).toBe("check-plan");
         const workflow = readCiWorkflow();
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
@@ -2437,11 +2452,11 @@ describe("ci workflow guards", () => {
           "central compiler row",
         );
         expect(JSON.parse(production.type_graph_names_json)).toEqual(["core", "ui", "extensions"]);
-        expect(JSON.parse(central.type_graph_names_json)).toEqual(
-          profile === "blacksmith" && !centralCorePaths
-            ? ["extensions-test", "test-root-tooling", "scripts"]
-            : ["extensions-test", "scripts", "test-root-tooling"],
-        );
+        expect(JSON.parse(central.type_graph_names_json)).toEqual([
+          "extensions-test",
+          "scripts",
+          "test-root-tooling",
+        ]);
         const hosted = profile === "hybrid";
         const coreNames = ["core-test-agents-root", "core-test-gateway-root"];
         expect(JSON.parse(central.core_type_graph_names_json)).toEqual(hosted ? [] : coreNames);
@@ -2927,45 +2942,40 @@ describe("ci workflow guards", () => {
         "Run focused iOS lifecycle simulator tests",
       ]) {
         const step = job.steps.find((candidate: WorkflowStep) => candidate.name === name);
-        const commands: string[][][] = [];
-        for (const tier of ["main"]) {
-          const commandFile = path.join(root, "commands.jsonl");
-          writeFileSync(commandFile, "");
-          const restartFile = path.join(root, "restart-commands.jsonl");
-          writeFileSync(restartFile, "");
-          const result = runWorkflowShellScript(step.run, {
-            cwd: root,
-            env: {
-              ...process.env,
-              PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-              COMMANDS: commandFile,
-              RESTART_COMMANDS: restartFile,
-              IOS_CI_PHASE: "tests",
-              IOS_MAIN_TIER: String(tier === "main"),
-              IOS_FROZEN_TARGET: "false",
-              HISTORICAL_TARGET: "false",
-              IOS_SIMULATOR_ID: "fixture-phone",
-            },
-          });
-          expect(result.status, result.stderr).toBe(0);
-          const restarts = readFileSync(restartFile, "utf8")
-            .trim()
-            .split("\n")
-            .filter(Boolean)
-            .map((line) => JSON.parse(line) as string[]);
-          expect(restarts).toEqual(
-            name.includes("lifecycle")
-              ? [["scripts/ios-access-restart-proof.py", "fixture-phone"]]
-              : [],
-          );
-          const calls = readFileSync(commandFile, "utf8")
-            .trim()
-            .split("\n")
-            .map((line) => JSON.parse(line) as string[]);
-          expect(calls[0]).toContain("never");
-          commands.push(calls);
-        }
-        const main = expectDefined(commands[0], "main-tier commands");
+        const commandFile = path.join(root, "commands.jsonl");
+        writeFileSync(commandFile, "");
+        const restartFile = path.join(root, "restart-commands.jsonl");
+        writeFileSync(restartFile, "");
+        const result = runWorkflowShellScript(step.run, {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+            COMMANDS: commandFile,
+            RESTART_COMMANDS: restartFile,
+            IOS_CI_PHASE: "tests",
+            IOS_MAIN_TIER: "true",
+            IOS_FROZEN_TARGET: "false",
+            HISTORICAL_TARGET: "false",
+            IOS_SIMULATOR_ID: "fixture-phone",
+          },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const restarts = readFileSync(restartFile, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as string[]);
+        expect(restarts).toEqual(
+          name.includes("lifecycle")
+            ? [["scripts/ios-access-restart-proof.py", "fixture-phone"]]
+            : [],
+        );
+        const main = readFileSync(commandFile, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as string[]);
+        expect(main[0]).toContain("never");
         expect(main).toHaveLength(1);
         expect(
           expectDefined(main[0], "main-tier unit command").some((arg) =>
@@ -4634,9 +4644,9 @@ describe("ci workflow guards", () => {
       { eventName: "workflow_dispatch", releaseGate: true, full: false, legacy: false },
     ] as const)(
       "executes Android test/lint and retained full-tier commands for %j",
-      ({ eventName, releaseGate, full, legacy }) => {
+      ({ eventName, releaseGate }) => {
         const manifest = runCiManifestFixture({
-          bundledPlanner: !legacy,
+          bundledPlanner: true,
           eventName,
           releaseGate,
           historicalCompatibility: !releaseGate,
@@ -4647,17 +4657,12 @@ describe("ci workflow guards", () => {
           manifest.outputs,
           "android_matrix",
         ).include;
-        expect(rows.map(({ task }) => task)).toEqual(
-          legacy
-            ? ["test-play-compat", "test-third-party", "build-play-compat"]
-            : [
-                "test-play",
-                "test-third-party",
-                "test-wear",
-                ...(full ? ["build-play", "build-wear"] : []),
-                "ktlint",
-              ],
-        );
+        expect(rows.map(({ task }) => task)).toEqual([
+          "test-play",
+          "test-third-party",
+          "test-wear",
+          "ktlint",
+        ]);
         const context = {
           eventName,
           releaseGate,
@@ -4680,46 +4685,23 @@ describe("ci workflow guards", () => {
               result.calls.flat().filter((arg) => arg.startsWith("-PopenclawBuildTimestamp=")),
             ).toEqual([]);
           }
-          if (row.task === "build-play") {
-            expect(result.calls.map((call) => call.filter((arg) => arg.startsWith(":")))).toEqual([
-              [":app:assemblePlayDebug", ":app:lintPlayDebug"],
-              [":app:assembleThirdPartyDebug", ":app:lintThirdPartyDebug"],
-              [":benchmark:assembleDebug", ":wear-shared:assembleDebug", ":wear-shared:lintDebug"],
-            ]);
-          }
           return result.tasks;
         });
         expect(tasks.toSorted()).toEqual(
-          (legacy
-            ? [
-                ":app:testPlayDebugUnitTest",
-                ":app:testThirdPartyDebugUnitTest",
-                ":app:assemblePlayDebug",
-              ]
-            : [
-                ":app:testPlayDebugUnitTest",
-                ":wear-shared:testDebugUnitTest",
-                ":app:testThirdPartyDebugUnitTest",
-                ":wear:testDebugUnitTest",
-                ":app:lintPlayDebug",
-                ":app:lintThirdPartyDebug",
-                ":wear-shared:lintDebug",
-                ":wear:lintDebug",
-                ":app:ktlintCheck",
-                ":benchmark:ktlintCheck",
-                ":wear:ktlintCheck",
-                ":wear-shared:ktlintCheck",
-                ...(full
-                  ? [
-                      ":app:assemblePlayDebug",
-                      ":app:assembleThirdPartyDebug",
-                      ":benchmark:assembleDebug",
-                      ":wear-shared:assembleDebug",
-                      ":wear:assembleDebug",
-                    ]
-                  : []),
-              ]
-          ).toSorted(),
+          [
+            ":app:testPlayDebugUnitTest",
+            ":wear-shared:testDebugUnitTest",
+            ":app:testThirdPartyDebugUnitTest",
+            ":wear:testDebugUnitTest",
+            ":app:lintPlayDebug",
+            ":app:lintThirdPartyDebug",
+            ":wear-shared:lintDebug",
+            ":wear:lintDebug",
+            ":app:ktlintCheck",
+            ":benchmark:ktlintCheck",
+            ":wear:ktlintCheck",
+            ":wear-shared:ktlintCheck",
+          ].toSorted(),
         );
         expect(new Set(tasks).size, "no duplicate lint or build invocations").toBe(tasks.length);
         for (const result of ["failure", "cancelled", "skipped"]) {
@@ -5237,13 +5219,11 @@ describe("ci workflow guards", () => {
       `,
       });
       expect(manifest.status, manifest.output).toBe(0);
-      const dedicated = ["plugin", "channel"].flatMap((family) => {
+      for (const family of ["plugin", "channel"]) {
         expect(manifest.outputs[`run_${family}_contracts_shards`]).toBe("false");
         const rows = readJsonOutput(manifest.outputs, `${family}_contracts_matrix`).include;
         expect(rows).toHaveLength(0);
-        return rows.flatMap((row: { groups: unknown[] }) => row.groups);
-      });
-      expect(dedicated).toHaveLength(0);
+      }
       const coverage = expectDefined(
         manifest.output.split("\n").find((line) => line.startsWith("dedicated-coverage:")),
         "precise planner coverage input",
@@ -5255,7 +5235,7 @@ describe("ci workflow guards", () => {
         includePrExemptRuntimeTests: false,
         releaseFastLane: false,
         runnerBackend: runnerProfile,
-        dedicatedContractShards: dedicated,
+        dedicatedContractShards: [],
         dedicatedCoreTypeChecks: true,
         dedicatedBuildArtifacts: false,
         dedicatedNativeChecks: { ...nativeChecks, macos: false, ios: false },
@@ -5480,15 +5460,6 @@ describe("ci workflow guards", () => {
           configuredProfile: "blacksmith",
           eventName: "workflow_dispatch" as const,
           targetSupportsContract: false,
-        },
-      },
-      {
-        expected: "github",
-        name: "frozen target with the marker uses event-aware dispatch behavior",
-        options: {
-          configuredProfile: "blacksmith",
-          eventName: "workflow_dispatch" as const,
-          targetSupportsContract: true,
         },
       },
       ...[
@@ -7505,7 +7476,6 @@ describe("ci workflow guards", () => {
         options: {
           checkoutRevision: defaultRevision,
           eventName: "schedule" as const,
-          ref: "refs/heads/main",
           workflowRevision,
         },
       },
@@ -7514,7 +7484,6 @@ describe("ci workflow guards", () => {
         options: {
           checkoutRevision: defaultRevision,
           eventName: "push" as const,
-          ref: "refs/heads/main",
           workflowRevision,
         },
       },
@@ -7731,10 +7700,6 @@ describe("ci workflow guards", () => {
       scripts: [...requiredScripts, "check:temp-path-guardrails"],
     });
     expect(current.status, current.output).toBe(0);
-    expect(current.calls).toContain("check:temp-path-guardrails");
-    expect(current.calls.indexOf("check:temp-path-guardrails")).toBeLessThan(
-      current.calls.indexOf("dup:check"),
-    );
     expect(current.calls).toEqual([
       "tool-display:check",
       "check:host-env-policy:swift",
@@ -8610,40 +8575,38 @@ describe("ci workflow guards", () => {
   );
 
   it("runs the regular startup corpus once on full canonical main pushes", () => {
-    const files = ["src/config/config-startup-corpus.test.ts"];
+    const file = "src/config/config-startup-corpus.test.ts";
     const groups = createNodeTestShardBundles({
       compactMode: "push",
       includeReleaseOnlyPluginShards: false,
       includeReleaseOnlyRuntimeTests: false,
     }).flatMap((shard) => shard.groups);
     const steps: WorkflowStep[] = readCiWorkflow().jobs["checks-fast-core"].steps;
-    for (const file of files) {
-      expect(
-        buildVitestRunPlans([file]).map((plan) => plan.config),
-        file,
-      ).toEqual(["test/vitest/vitest.runtime-config.config.ts"]);
-      const nodeOwners = groups.filter(
-        (group) =>
-          group.configs.includes("test/vitest/vitest.runtime-config.config.ts") &&
-          (!group.includePatterns ||
-            group.includePatterns.some((pattern) => minimatch(file, pattern))),
-      );
-      expect(nodeOwners, file).toHaveLength(1);
-      const extraOwners = steps.filter(
-        (step) =>
-          step.run?.includes(file) &&
-          (!step.if ||
-            evaluateWorkflowCondition(step.if, {
-              eventName: "push",
-              repository: "openclaw/openclaw",
-              ref: "refs/heads/main",
-              matrix: { task: "startup-corpus" },
-              runCheck: true,
-              runAttempt: 1,
-            })),
-      );
-      expect(nodeOwners.length + extraOwners.length, file).toBe(1);
-    }
+    expect(
+      buildVitestRunPlans([file]).map((plan) => plan.config),
+      file,
+    ).toEqual(["test/vitest/vitest.runtime-config.config.ts"]);
+    const nodeOwners = groups.filter(
+      (group) =>
+        group.configs.includes("test/vitest/vitest.runtime-config.config.ts") &&
+        (!group.includePatterns ||
+          group.includePatterns.some((pattern) => minimatch(file, pattern))),
+    );
+    expect(nodeOwners, file).toHaveLength(1);
+    const extraOwners = steps.filter(
+      (step) =>
+        step.run?.includes(file) &&
+        (!step.if ||
+          evaluateWorkflowCondition(step.if, {
+            eventName: "push",
+            repository: "openclaw/openclaw",
+            ref: "refs/heads/main",
+            matrix: { task: "startup-corpus" },
+            runCheck: true,
+            runAttempt: 1,
+          })),
+    );
+    expect(nodeOwners.length + extraOwners.length, file).toBe(1);
   });
 
   it.each<{
@@ -10231,9 +10194,6 @@ describe("ci workflow guards", () => {
         targets: ["src/focused.test.ts"],
       }),
     ]);
-    expect(
-      readJsonOutput(changedPullRequest.outputs, "checks_node_core_nondist_matrix").include,
-    ).not.toContainEqual(expect.objectContaining({ check_name: "changed-extension-owner-plan" }));
     expect(changedPullRequest.outputs.run_checks_node_core_dist).toBe("false");
     expect(changedPullRequest.outputs.run_sqlite_session_lifecycle).toBe("false");
     expect(changedPullRequest.outputs.run_docker_seed_e2e).toBe("true");
@@ -11460,15 +11420,15 @@ describe("ci workflow guards", () => {
   );
 
   it.each([
-    { eventName: "pull_request" as const, buildSelected: true, reuse: true },
-    { eventName: "pull_request" as const, buildSelected: false, reuse: false },
+    { buildSelected: true, reuse: true },
+    { buildSelected: false, reuse: false },
   ])(
-    "keeps one browser proof with $eventName build=$buildSelected",
-    ({ eventName, buildSelected, reuse }) => {
+    "keeps one browser proof with pull_request build=$buildSelected",
+    ({ buildSelected, reuse }) => {
       const manifest = runCiManifestFixture({
         bundledPlanner: true,
         historicalCompatibility: false,
-        eventName,
+        eventName: "pull_request",
         changedPaths: ["extensions/browser/chrome-extension/bootstrap.chromium.test.ts"],
         selectedTestTargets: [
           ...CI_MANIFEST_FIXTURE_TARGETS.browser,
@@ -11498,7 +11458,7 @@ describe("ci workflow guards", () => {
       ] as const) {
         expect(
           evaluateWorkflowCondition(browserProof.if, {
-            eventName,
+            eventName: "pull_request",
             repository: "openclaw/openclaw",
             runAttempt: 1,
             preflightOutputs: manifest.outputs,
@@ -11860,7 +11820,6 @@ describe("ci workflow guards", () => {
     expect(discovery["timeout-minutes"]).toBe(20);
     expect(scenario.if).toBe("matrix.task == 'control-ui'");
     expect(scenario["timeout-minutes"]).toBe(20);
-    expect(uiE2e["timeout-minutes"]).toBeGreaterThan(scenario["timeout-minutes"]);
     expect(scenario.env).toEqual({
       OPENCLAW_UI_E2E_DIAGNOSTIC_DIR:
         ".artifacts/control-ui-e2e-timeouts/shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}",
@@ -13096,8 +13055,7 @@ describe("ci workflow guards", () => {
       const byText = (a: unknown, b: unknown) => String(a).localeCompare(String(b));
       const expectUnknown = (rows: { full: unknown; selected: unknown }[]) =>
         expect(rows.every((row) => row.full === null && row.selected === null)).toBe(true);
-      const runtimes =
-        policy === "dual-all" ? ["node", "bun"] : [policy === "node" ? "node" : "bun"];
+      const runtimes = policy === "dual-all" ? ["node", "bun"] : ["node"];
       const config = "test/vitest/vitest.utils.config.ts";
       const targets = expectDefined(listNodeTestConfigFiles(config), "config targets").slice(0, 2);
       expect(targets).toHaveLength(2);
@@ -13755,6 +13713,7 @@ describe("ci workflow guards", () => {
       "docker-seed-e2e",
       "published-driver-update",
       "postgres-conformance",
+      "schema-reader-floor",
       "pr-failure-report",
     ];
 
@@ -14361,9 +14320,8 @@ describe("ci workflow guards", () => {
     expect(smokeBuildStep.run).not.toContain("package-openclaw-for-docker");
     expect(smokeBuildStep.run).not.toContain("npm pack");
     expect(smokeBuildStep.env).not.toHaveProperty("OPENCLAW_BUILD_PRIVATE_QA");
-    const smokePlanRunStep = requiredWorkflowStep(smokeProfileJob.steps, "Run smoke profile part");
-    expect(smokePlanRunStep.run).toContain("restore the public pack step in ci.yml");
-    expect(smokePlanRunStep.run).not.toContain("OPENCLAW_CURRENT_PACKAGE_TGZ");
+    expect(smokeRunStep.run).toContain("restore the public pack step in ci.yml");
+    expect(smokeRunStep.run).not.toContain("OPENCLAW_CURRENT_PACKAGE_TGZ");
     expect(workflow.jobs["qa-smoke-ci-artifacts"]).toBeUndefined();
     expect(workflow.jobs["qa-smoke-ci"]).toBeUndefined();
     expect(smokeProfileJob.needs).toEqual(["preflight"]);

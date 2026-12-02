@@ -19,6 +19,7 @@ import {
 } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelMessageCapability } from "../../channels/plugins/message-capabilities.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
+import { isDashboardDiscordRead } from "../../channels/scheduled-discord-read.js";
 import { listRouteBindings } from "../../config/bindings.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { WEBCHAT_PROMPT_REACTIONS_CAPABILITY } from "../../config/sessions/client-capabilities.js";
@@ -66,7 +67,11 @@ export type MessageToolDiscoveryParams = {
   senderIsOwner?: boolean;
   /** Scheduled session identity; independent of the current turn's authority. */
   isScheduledRun?: boolean;
-  scheduledAccountScope?: { channels?: readonly string[]; accountId: string };
+  scheduledAccountScope?: {
+    channels?: readonly string[];
+    accountId: string;
+    discoverDiscordRead?: boolean;
+  };
   preparedMessageToolCatalog?: PreparedMessageToolCatalog;
 };
 
@@ -281,11 +286,22 @@ export function resolveMessageToolScheduledAccountScope(
     return undefined;
   }
   const origin = policy.ownerOrigin;
+  // Discovery is stable across runs; it describes a supported action, never a grant.
+  const dashboard = isDashboardDiscordRead(
+    policy,
+    parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true,
+  );
+  const scope = {
+    accountId: policy.ownerAccountId,
+    ...(dashboard ? { discoverDiscordRead: true } : {}),
+  };
   return origin?.kind === "local"
-    ? { accountId: policy.ownerAccountId }
+    ? scope
     : origin?.kind === "external"
-      ? { accountId: policy.ownerAccountId, channels: [origin.channel] }
-      : undefined;
+      ? { ...scope, channels: [origin.channel] }
+      : dashboard
+        ? { ...scope, channels: [] }
+        : undefined;
 }
 
 export function resolveEffectiveCurrentChannelContext(options?: MessageToolCurrentContextOptions) {
@@ -455,6 +471,22 @@ function* resolveMessageToolSchemaActionsSteps(
     for (const action of discovered) {
       available = true;
       actions.add(action);
+    }
+  }
+  if (
+    !actions.has("read") &&
+    params.scheduledAccountScope?.discoverDiscordRead &&
+    listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog).some(
+      (plugin) => plugin.id === "discord",
+    )
+  ) {
+    const supported = yield* listChannelSupportedActionsSteps({
+      ...buildMessageActionDiscoveryInput(params, "discord"),
+      accountId: undefined,
+    });
+    if (supported.includes("read")) {
+      actions.add("read");
+      available = true;
     }
   }
   if (!available) {

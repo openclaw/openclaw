@@ -53,15 +53,15 @@ struct SettingsProTab: View {
     @State var pendingTargetSuppression = GatewayPendingTargetSuppression()
     @State var showQRScanner = false
     @State var pairUsingCode = false
-    @State var scannerError: String?
     @State var showResetOnboardingAlert = false
     @State var suppressCredentialPersist = false
     @State var watchDirectSetupStatusText: String?
     @State var isSendingWatchDirectSetup = false
+    @State var systemReview: NodeAppModel.ExecApprovalPrompt?
     @State var notificationStatus: SettingsNotificationStatus = .checking
     @State var diagnosticsLastRunText: String?
     @State var diagnosticsIssueCount: Int?
-    let directRoute: SettingsRoute?
+    let directRoute: SettingsRoute
     let registersNavigationDestinations: Bool
     let acceptsGatewaySetupRequests: Bool
     let headerSidebarAction: OpenClawSidebarHeaderAction?
@@ -71,7 +71,7 @@ struct SettingsProTab: View {
     let onGatewaySetupRequestHandled: ((Int) -> Void)?
 
     init(
-        directRoute: SettingsRoute? = nil,
+        directRoute: SettingsRoute,
         registersNavigationDestinations: Bool = true,
         acceptsGatewaySetupRequests: Bool = false,
         headerSidebarAction: OpenClawSidebarHeaderAction? = nil,
@@ -90,6 +90,11 @@ struct SettingsProTab: View {
         self.onGatewaySetupRequestHandled = onGatewaySetupRequestHandled
     }
 
+    /// The fallback root also owns the Gateway destinations in its navigation stack.
+    var usesGatewaySettingsState: Bool {
+        self.directRoute == nil || self.directRoute == .gateway || self.directRoute == .gatewayDetails
+    }
+
     var body: some View {
         self.settingsModalPresentation(
             self.settingsLifecycle(
@@ -97,44 +102,20 @@ struct SettingsProTab: View {
     }
 
     @ViewBuilder private var settingsContent: some View {
+        let detail = self.destination(for: self.directRoute)
         if self.registersNavigationDestinations {
-            self.settingsRootContent
-                .navigationDestination(for: SettingsRoute.self) { route in
-                    self.destination(for: route)
-                }
-        } else {
-            self.settingsRootContent
-        }
-    }
-
-    @ViewBuilder
-    private var settingsRootContent: some View {
-        if let directRoute {
-            self.destination(for: directRoute)
-        } else {
-            self.settingsNavigationContent
-        }
-    }
-
-    private var settingsNavigationContent: some View {
-        List {
-            self.offlineDeviceSection
-            self.gatewayDestination
-        }
-        .accessibilityIdentifier("SettingsHub.Fallback")
-        .font(OpenClawType.body)
-        .navigationTitle("Settings")
-        .toolbar {
-            if let headerSidebarAction {
-                OpenClawSidebarToolbarItem(
-                    action: headerSidebarAction,
-                    placement: .topBarLeading)
+            detail.navigationDestination(for: SettingsRoute.self) { route in
+                self.destination(for: route)
             }
+        } else {
+            detail
         }
     }
 
     private func settingsLifecycle(_ content: some View) -> some View {
-        content
+        let registryChanges = NotificationCenter.default.publisher(for: GatewaySettingsStore.gatewayRegistryDidChange)
+            .receive(on: DispatchQueue.main)
+        return content
             .onDisappear {
                 self.invalidateGatewaySetupAttempt()
             }
@@ -157,8 +138,9 @@ struct SettingsProTab: View {
                     self.refreshNotificationSettings()
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: GatewaySettingsStore.gatewayRegistryDidChange)
-                .receive(on: DispatchQueue.main)) { _ in self.refreshGatewayRegistry() }
+            .onReceive(registryChanges) { _ in
+                if self.usesGatewaySettingsState { self.refreshGatewayRegistry() }
+            }
             .onChange(of: self.appModel.isLocalGatewayFixtureEnabled) { _, _ in
                 // Leaving a fixture must reload the saved registry and credentials before they are editable.
                 self.syncSettingsState()
@@ -278,23 +260,6 @@ struct SettingsProTab: View {
                 }
             } message: {
                 Text("This disconnects, clears saved Gateway credentials, and restarts onboarding.")
-                    .font(OpenClawType.subhead)
-            }
-            .alert(
-                "QR Scanner Unavailable",
-                isPresented: Binding(
-                    get: { self.scannerError != nil },
-                    set: {
-                        if !$0 {
-                            self.scannerError = nil
-                        }
-                    })) {
-                Button(role: .cancel) {} label: {
-                    Text("OK")
-                        .font(OpenClawType.subheadSemiBold)
-                }
-            } message: {
-                Text(self.scannerError ?? "")
                     .font(OpenClawType.subhead)
             }
             .alert(

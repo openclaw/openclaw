@@ -332,7 +332,7 @@ async function performPreparedGatewaySessionReset({
       preempt: {
         activeRun: "abort",
         waitingInputs: "cancel",
-        reason: createAgentRunDirectAbortError(),
+        reason: createAgentRunDirectAbortError("reset"),
         shouldPreempt: () => resetPreparationError === undefined,
         stopChildren: async (applyParentStop) => {
           const cleanup = await prepareSessionResetCleanupGuard({

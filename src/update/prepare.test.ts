@@ -43,7 +43,14 @@ import {
   registerIrohPreparationTests,
 } from "./prepare-iroh.test-support.js";
 import { preparePackage } from "./prepare-package.js";
-import { bin, executable, node, repository, root } from "./prepare.test-support.js";
+import {
+  bin,
+  executable,
+  node,
+  registerGitBuildContextTests,
+  repository,
+  root,
+} from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as targets from "./target.js";
@@ -75,27 +82,7 @@ describe("release preparation", () => {
     expect(await targets.gitTargetSupportsReleaseUpdates(checkout, "HEAD", 30_000)).toBe(true);
   });
 
-  it("builds the pinned revision in a detached worktree without changing the checkout", async () => {
-    const target = await repository();
-    const staging = path.join(root, "staging");
-    const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
-    expect(result).toMatchObject({ ok: true, version: "2026.11.21", buildId: "fixture-build" });
-    expect(await fs.readFile(path.join(staging, "openclaw", "dist", "ui-built"), "utf8")).toBe(
-      "ready",
-    );
-    expect(await fs.readFile(path.join(staging, "openclaw", "ui-builds.txt"), "utf8")).toBe("ui\n");
-    expect(await fs.readFile(path.join(staging, "openclaw", "steps.txt"), "utf8")).toBe(
-      "install --frozen-lockfile\nbuild\n",
-    );
-    expect((await exec("git", ["-C", target.checkout, "status", "--porcelain"])).stdout).toBe("");
-    expect(
-      await resolveTarget({ kind: "git", channel: "dev", checkout: target.checkout }),
-    ).toMatchObject({
-      kind: "git",
-      sha: target.sha,
-      version: "2026.11.21",
-    });
-  });
+  registerGitBuildContextTests();
 
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
     // Installers bootstrap pnpm only for their own build; the update must provision it again.
@@ -426,7 +413,7 @@ if (args[0] === 'pack') {
       const selected = await resolveTarget({
         kind: "package",
         channel: "stable",
-        archiveWorkspace: staging,
+        staging,
         ...(source === "tag" ? { tag: `file:${archive}` } : {}),
       });
       if (selected.kind !== "package" || !selected.archivePath) {
@@ -933,7 +920,6 @@ describe("update preflight", () => {
     const target = await repository(false, ">=999");
     expect(
       await preflight({
-        kind: "git",
         runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
@@ -949,7 +935,6 @@ describe("update preflight", () => {
     );
     expect(
       await preflight({
-        kind: "package",
         runningRoot: root,
         target: {
           kind: "package",
@@ -968,7 +953,6 @@ describe("update preflight", () => {
     await fs.rm(path.join(bin, "pnpm"));
     expect(
       await preflight({
-        kind: "git",
         runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
@@ -982,7 +966,6 @@ describe("update preflight", () => {
     await fs.appendFile(path.join(target.checkout, "package.json"), "\n");
     expect(
       await preflight({
-        kind: "git",
         runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
@@ -994,7 +977,6 @@ describe("update preflight", () => {
   it("requires installation space but not a full copy of state databases", async () => {
     const target = await repository();
     const params = {
-      kind: "git" as const,
       runningRoot: target.checkout,
       target: { kind: "git" as const, ...target, version: "2026.11.21" },
       prefix: root,
@@ -1017,7 +999,6 @@ describe("update preflight", () => {
     const target = await repository();
     expect(
       await preflight({
-        kind: "git",
         runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,

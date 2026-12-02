@@ -43,7 +43,7 @@ import {
 } from "./tui-session-projection.js";
 import { describeTuiStop, sendTuiStop, TUI_TURN_ONLY_STOP } from "./tui-session-stop.js";
 import * as submit from "./tui-submit-state.js";
-import { renderTuiHistoryToolResult } from "./tui-tool-activity.js";
+import { includeTuiHistoryMessage, renderTuiHistoryToolResult } from "./tui-tool-activity.js";
 import type {
   TuiHistoryLoadResult,
   TuiOptions,
@@ -499,10 +499,7 @@ export function createSessionActions(context: SessionActionContext) {
         scope: readTuiSessionProjectionScope(state),
         options: {
           shouldIncludeMessage: (message) =>
-            Boolean(message) &&
-            typeof message === "object" &&
-            ((message as { role?: unknown }).role !== "toolResult" ||
-              (state.sessionInfo.verboseLevel ?? "off") !== "off"),
+            includeTuiHistoryMessage(message, state.sessionInfo.verboseLevel),
         },
       });
       chatLog.clearAll();

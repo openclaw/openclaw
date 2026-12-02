@@ -51,6 +51,7 @@ import {
   sessionMutationTargetChanged,
   type SessionMutationAuthorizationParams,
 } from "./session-sharing-authorization.js";
+import { admittedSessionSend } from "./session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
   SessionMutationFactsUnavailableError,
@@ -600,6 +601,12 @@ export async function resolveSessionMutationAuthorizationAsync(
         },
         retain,
         retainForRun: () => ({
+          ...((startsSessionRun ||
+            params.method === "sessions.send" ||
+            params.method === "sessions.steer") &&
+            authorization.admittedTarget && {
+              [admittedSessionSend]: authorization.admittedTarget,
+            }),
           participationCeiling: bindSessionParticipationSource(
             authorization.participationCeiling,
             () => preparedTargets[0]?.read().target,

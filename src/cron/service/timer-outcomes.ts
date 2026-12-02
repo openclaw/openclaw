@@ -1,4 +1,4 @@
-import { buildProviderReauthCommand } from "../../agents/failover-error.js";
+import { buildProviderReauthCommand } from "../../agents/provider-reauth-command.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
@@ -20,6 +20,7 @@ import {
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
   isJobEnabled,
+  isRecurringTimeSchedule,
   normalizeConsecutiveErrors,
   recordScheduleComputeError,
   resolveNextRunAtMsOrDisable,
@@ -125,7 +126,10 @@ export function applyJobResult(
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
-  delete job.state.runningScheduleChangeId;
+  // A recurring edit keeps its first slot even when the retired run records an error.
+  if (result.status !== "error" || !isRecurringTimeSchedule(job.schedule)) {
+    delete job.state.runningScheduleChangeId;
+  }
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   job.state.lastRunAtMs = result.startedAt;

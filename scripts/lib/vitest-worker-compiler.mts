@@ -8,7 +8,10 @@ import { createFsSafeWindowsHelperAssetPlugin } from "./fs-safe-windows-helper-a
 import { createManagedHandoffBuildConfigs } from "./managed-handoff-build-config.mts";
 import { vitestWorkerRuntimeAssets } from "./package-root-modules.mts";
 import { createPublicSessionCardAssetsPlugin } from "./public-session-card-assets.mts";
-import { createPublicSessionLocalesPlugin } from "./public-session-locales.mts";
+import {
+  createPublicSessionLocalesLoader,
+  createPublicSessionLocalesPlugin,
+} from "./public-session-locales.mts";
 import { runtimeProcessBuildEntries } from "./runtime-process-build-entries.mts";
 import {
   getStandaloneRuntimeProcessOutputOptions,
@@ -162,11 +165,12 @@ async function compileVitestWorkerArtifacts(
     !id.startsWith("@openclaw/fs-safe/") &&
     id !== "@openclaw/proc-safe" &&
     !id.startsWith("@openclaw/proc-safe/");
+  const loadLocales = createPublicSessionLocalesLoader(root);
   const createInputPlugins = (outputPrefix: string) => {
     const schemaPlugin = createStateSchemaInlinePlugin(root);
     return [
       createPublicSessionCardAssetsPlugin(root, recordInput),
-      createPublicSessionLocalesPlugin(root, recordInput),
+      createPublicSessionLocalesPlugin(root, recordInput, loadLocales),
       createSqliteSchemaAssetsPlugin(root, recordInput),
       {
         ...schemaPlugin,
@@ -222,6 +226,10 @@ async function compileVitestWorkerArtifacts(
     ].map((workerEntry) =>
       path.normalize(fs.realpathSync(path.join(root, workerEntry.sourceModulePath))),
     ),
+  );
+  // The private handoff fixture also loads configured plugins from the source host.
+  sourceHostWorkerEntries.add(
+    path.normalize(fs.realpathSync(path.join(root, "src/cli/daemon-cli.ts"))),
   );
   const fixtureModuleBoundaries = new Map([
     [path.join(root, "src/daemon/service.ts"), "triage-maintenance/service.js"],
