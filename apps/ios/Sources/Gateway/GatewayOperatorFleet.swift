@@ -142,10 +142,7 @@ final class GatewayOperatorFleet {
                 let tokenVersionBeforeConnect = bindingStore.tokenVersion(for: storedOperatorAuth)
                 try await runtime.session.connect(
                     url: config.url,
-                    credentials: GatewayNodeSessionCredentials(
-                        token: config.token,
-                        bootstrapToken: config.bootstrapToken,
-                        password: config.password),
+                    credentials: config.operatorCredentials,
                     connectOptions: options,
                     sessionBox: sessionBox,
                     extraHeadersProvider: {
@@ -378,6 +375,7 @@ extension GatewayConnectionController {
             bootstrapToken: credentials.bootstrapToken,
             password: credentials.password,
             nodeOptions: nodeOptions,
-            ingressAuthorization: ingressAuthorization)
+            ingressAuthorization: ingressAuthorization,
+            personalTailscaleAuthentication: entry.personalTailscaleAuthentication == true)
     }
 }

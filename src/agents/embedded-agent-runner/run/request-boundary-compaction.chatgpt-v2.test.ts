@@ -1,5 +1,6 @@
 import { zstdDecompressSync } from "node:zlib";
 import { createApiRegistry } from "@openclaw/ai";
+import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
 import type { Context, Model, StreamFn } from "@openclaw/llm-core";
 import { Type } from "typebox";
@@ -25,6 +26,7 @@ import { createToolResultPromptProjectionState } from "../session-prompt-state.j
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
+import { contextPressureSignal, resolveProjectedRequestPressure } from "./preemptive-compaction.js";
 import {
   createRequestBoundaryCompaction,
   resolveRequestBoundaryCompaction,
@@ -398,7 +400,7 @@ describe("ChatGPT V2 at the embedded normal request boundary", () => {
     expect(reopened.execute).not.toHaveBeenCalled();
   });
 
-  it("compacts a settled 90% window before a large tool result reaches the next boundary", async () => {
+  it("compacts a settled window above the trigger before a large tool result reaches the next boundary", async () => {
     const f = await largeWindowFixture();
     const manager = f.sessionManager;
     f.execute.mockResolvedValue({
@@ -436,11 +438,9 @@ describe("ChatGPT V2 at the embedded normal request boundary", () => {
   });
 
   it.each([
-    { window: 500_000, reserve: 20_000, tokens: 449_000, compact: false },
-    { window: 500_000, reserve: 20_000, tokens: 450_000, compact: true },
     { window: 32_000, reserve: 8_000, tokens: 23_900, compact: false },
     { window: 32_000, reserve: 8_000, tokens: 24_000, compact: true },
-  ])("uses the earlier V2 threshold at $tokens / $window tokens", async (test) => {
+  ])("caps the V2 threshold by the reserve at $tokens / $window tokens", async (test) => {
     const f = await fixture(SessionManager.inMemory(), false);
     const boundary = createRequestBoundaryCompaction({
       ...f.boundaryParams,
@@ -458,6 +458,42 @@ describe("ChatGPT V2 at the embedded normal request boundary", () => {
     expect(requests).toHaveLength(test.compact ? 1 : 0);
     expect(f.onFallback).not.toHaveBeenCalled();
   });
+
+  it.each(["native-checkpoint", "text"] as const)(
+    "%s boundary compaction starts at the client threshold on a 200k window",
+    async (variant) => {
+      const threshold = resolveCompactionThreshold({
+        contextWindowTokens: 200_000,
+        reserveTokensFloor: 20_000,
+      });
+      expect(threshold).toBe(170_000);
+      for (const tokens of [threshold - 1_000, threshold]) {
+        requests = [];
+        const f = await fixture(SessionManager.inMemory(), variant === "text");
+        // The text summary needs history older than the retained tail.
+        f.session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 500 } });
+        const boundary = createRequestBoundaryCompaction({
+          ...f.boundaryParams,
+          variant,
+          contextTokenBudget: 200_000,
+          reserveTokens: 20_000,
+        });
+        await boundary(
+          f.session.agent.streamFn,
+          { ...model, contextWindow: 200_000 },
+          { messages: [] },
+          { sessionId: f.session.sessionId },
+          { requestIndex: 1, messageCount: 0, contextTokens: tokens },
+        ).catch((error: unknown) => {
+          // The text variant ends the attempt after committing its summary.
+          if (!(error instanceof MidTurnPrecheckSignal)) {
+            throw error;
+          }
+        });
+        expect(requests, `${variant} at ${tokens}`).toHaveLength(tokens < threshold ? 0 : 1);
+      }
+    },
+  );
 
   it("skips soft compaction while tools are pending without lowering the client threshold", async () => {
     const f = await fixture(SessionManager.inMemory(), false);
@@ -580,6 +616,32 @@ describe("ChatGPT V2 at the embedded normal request boundary", () => {
     ).resolves.toBeUndefined();
     expect(requests).toHaveLength(0);
     expect(f.onFallback).not.toHaveBeenCalled();
+  });
+
+  it("admits the V2 request on the triggering request's measured history", async () => {
+    const f = await fixture();
+    // The first two history messages cost more than the 8k budget when estimated from scratch.
+    f.onModelRequest
+      .mockReturnValueOnce({ requestIndex: 1, messageCount: 2, contextTokens: 7_000 })
+      .mockImplementationOnce((_model, context, _signal, fixedTokenPressure, previousRequest) => {
+        const decision = resolveProjectedRequestPressure({
+          context,
+          previousRequest,
+          fixedTokenPressure,
+          contextTokenBudget: f.boundaryParams.contextTokenBudget,
+          reserveTokens: 0,
+        });
+        if (decision.route !== "fits") {
+          throw contextPressureSignal("overflow");
+        }
+        return previousRequest;
+      });
+
+    await f.submit();
+    expect(requests.map((request) => request.input.at(-1)?.type)).toEqual([
+      "compaction_trigger",
+      "compaction",
+    ]);
   });
 
   it("compacts through a provider stream that dispatches after returning", async () => {

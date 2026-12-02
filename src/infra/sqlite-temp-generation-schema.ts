@@ -101,21 +101,15 @@ function prepareTranscriptIndexSchema(schema: SqliteTempTrackingSchema): {
     }),
   );
   // Update before the conflict-free insert preserves an outer INSERT OR REPLACE policy.
-  const createSql = (existingTriggers: ReadonlySet<string>) => `
-    CREATE TEMP TABLE IF NOT EXISTS ${statusTable};
-    INSERT INTO temp.${status} VALUES (1, -1, -1, 0, NULL, 0)
-      ON CONFLICT(id) DO UPDATE SET sibling_write_revision = -1;
-    CREATE TEMP TABLE IF NOT EXISTS ${pendingTable};
-    CREATE INDEX IF NOT EXISTS temp.${pendingIndex};
-    ${triggers
-      .map(({ name, definition }) => {
-        const drop = existingTriggers.has(name.toLowerCase())
-          ? `DROP TRIGGER IF EXISTS temp.${quoteSqliteIdentifier(name)};`
-          : "";
-        return `${drop}CREATE TEMP ${definition};`;
-      })
-      .join("\n")}
-  `;
+  const createSql = (existingTriggers: ReadonlySet<string>) =>
+    [
+      createTempObject(`TABLE IF NOT EXISTS ${statusTable}`),
+      `INSERT INTO temp.${status} VALUES (1, -1, -1, 0, NULL, 0)
+        ON CONFLICT(id) DO UPDATE SET sibling_write_revision = -1;`,
+      createTempObject(`TABLE IF NOT EXISTS ${pendingTable}`),
+      `CREATE INDEX IF NOT EXISTS temp.${pendingIndex};`,
+      renderSqliteTempTriggers(triggers, existingTriggers),
+    ].join("\n");
   return {
     createSql,
     objects: [
@@ -145,4 +139,23 @@ function prepareTranscriptIndexSchema(schema: SqliteTempTrackingSchema): {
       })),
     ],
   };
+}
+
+function createTempObject(definition: string): string {
+  return `CREATE TEMP ${definition};`;
+}
+
+/** Render connection-local trigger definitions, dropping existing names before replacement. */
+export function renderSqliteTempTriggers(
+  triggers: readonly { name: string; definition: string }[],
+  existingTriggers: ReadonlySet<string>,
+): string {
+  return triggers
+    .map(({ name, definition }) => {
+      const drop = existingTriggers.has(name.toLowerCase())
+        ? `DROP TRIGGER IF EXISTS temp.${quoteSqliteIdentifier(name)};`
+        : "";
+      return drop + createTempObject(definition);
+    })
+    .join("\n");
 }

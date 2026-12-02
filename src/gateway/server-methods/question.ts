@@ -18,15 +18,17 @@ import {
   handleQuestionChannelRequested,
   handleQuestionChannelResolved,
 } from "../../infra/question-channel-runtime.js";
-import { GatewayOperatorRecoveryAuthorizationError } from "../../infra/restart-recovery-errors.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import {
   listSecretStoreEntries,
   SecretStoreValidationError,
 } from "../../secrets/store/secret-store.js";
+import { QUESTION_COMPOSER_REPLACEMENT } from "../../shared/question-composer-replacement.js";
+import { OperatorRefusalError } from "../operator-refusal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import { authorizeGatewaySessionCreation, hasOperatorBoundary } from "../operator-role-policy.js";
 import { canSelectQuestion, usesOwnRunQuestionAccess } from "../question-access.js";
+import { questionForClient } from "../question-client-presentation.js";
 import { QuestionManager, type QuestionObservation } from "../question-manager.js";
 import {
   prepareQuestionProducer,
@@ -181,8 +183,6 @@ export function createQuestionHandlers(
         requester && validateAuthority
           ? () => {
               try {
-                producer?.authority.assertCurrent();
-                operatorAuthority?.assertCurrent();
                 sessionAccess?.assertSourceCurrent();
                 return validateAuthority(requester);
               } catch {
@@ -255,7 +255,6 @@ export function createQuestionHandlers(
               })
             : undefined;
         const create = (prepared?: PreparedQuestionSession) => {
-          producer?.authority.assertCurrent();
           if (sessionKey && requiresSharing()) {
             const authorizationError = prepared?.authorizeMutation(client);
             if (!prepared?.target || authorizationError) {
@@ -315,6 +314,7 @@ export function createQuestionHandlers(
           // The manager awaits returned promises while its public callback type stays void.
           const managerRequest = {
             ...(request.id ? { id: request.id } : {}),
+            message: request.message,
             questions,
             ...(requestedSession?.ok
               ? { agentId: requestedSession.agentId }
@@ -424,7 +424,7 @@ export function createQuestionHandlers(
           create();
         }
       } catch (error) {
-        if (error instanceof GatewayOperatorRecoveryAuthorizationError) {
+        if (error instanceof OperatorRefusalError) {
           respondError(respond, ErrorCodes.FORBIDDEN, error.message);
           return;
         }
@@ -497,7 +497,10 @@ export function createQuestionHandlers(
         await selected.withCurrent(() => {
           if ("cancel" in request) {
             authorize.assertCurrent();
-            respond(true, manager.cancel(request.id, request.resolvedBy), undefined);
+            // Only an accepted chat.send can label a cancellation as replacement input.
+            const resolvedBy =
+              request.resolvedBy === QUESTION_COMPOSER_REPLACEMENT ? undefined : request.resolvedBy;
+            respond(true, manager.cancel(request.id, resolvedBy), undefined);
             return;
           }
           const secretQuestion = question.questions[0];
@@ -625,7 +628,16 @@ export function createQuestionHandlers(
       }
       await selected
         .withCurrent(() => {
-          respond(true, { question: selected.observation!.record }, undefined);
+          respond(
+            true,
+            {
+              question: questionForClient(
+                selected.observation!.record,
+                options.client?.connect?.caps,
+              ),
+            },
+            undefined,
+          );
         })
         .catch((error: unknown) => {
           if (!managerError(error, respond)) {
@@ -661,7 +673,7 @@ export function createQuestionHandlers(
             observation?.record === question &&
             question.status === "pending" &&
             !authorize.authorize(prepared[index])
-              ? [question]
+              ? [questionForClient(question, options.client?.connect?.caps)]
               : [],
           );
           respond(true, { questions }, undefined);

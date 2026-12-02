@@ -5,6 +5,7 @@ export {
   isTemplatesDraftsCreateParams,
   isTemplatesDraftsReadParams,
   isTemplatesDraftsSaveParams,
+  isTemplatesDraftsSignInParams,
   isTemplatesDraftsReviewParams,
   isTemplatesDraftsPublishParams,
   isTemplatesCatalogSearchResult,
@@ -31,6 +32,7 @@ export {
   isProjectsRemoveParams,
   isProjectsMoveSessionOptionsParams,
   isProjectsMoveSessionParams,
+  isProjectsRenameParams,
   isWorktreesListParams,
   isBoardGetParams,
   isBoardUpdateParams,
@@ -52,4 +54,5 @@ export {
   isWorktreesBranchesParams,
   isFsListDirParams,
   isFsListDirResult,
+  isTemplatesAddStatusParams,
 } from "./predicates.js";
