@@ -11,6 +11,14 @@ describe("isolated Vitest build selection", () => {
       expected: undefined,
     })),
     {
+      args: [
+        "--config",
+        "test/vitest/vitest.extensions.config.ts",
+        "extensions/google-meet/src/transports/chrome-startup.test.ts",
+      ],
+      expected: undefined,
+    },
+    {
       args: ["--config", "test/vitest/vitest.bundled.config.ts", "src/plugins/loader.test.ts"],
       expected: { profile: "qaRuntime", privateQa: false },
     },
