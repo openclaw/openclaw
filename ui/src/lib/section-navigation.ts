@@ -4,39 +4,31 @@ import type { ApplicationNavigationOptions } from "../app/context-types.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 
-/** Sections whose sidebar lists their items, so their landing page waits for one to open. */
-export type ListingSection = "automations";
-
 export type SectionLocation = { route: RouteId; options: ApplicationNavigationOptions };
 
-// The page last opened from each section in this tab, per Gateway, so returning reopens it.
-// It is a signal so a section's sidebar can mark the item its page has open.
+// The last Automations page opened in this tab, validated against its Gateway scope.
+// It is a signal so the sidebar can mark the item its page has open.
 type OpenedEntry = {
   scope: ReturnType<typeof gatewayPresentationScope>;
   location: SectionLocation;
 };
-const [opened, setOpened] = createSignal<ReadonlyMap<ListingSection, OpenedEntry>>(new Map());
+const [opened, setOpened] = createSignal<OpenedEntry | null>(null);
 
-export function sectionLocation(
-  gateway: ApplicationGateway,
-  section: ListingSection,
-): SectionLocation | null {
-  const entry = opened().get(section);
+export function automationsLocation(gateway: ApplicationGateway): SectionLocation | null {
+  const entry = opened();
   return entry?.scope === gatewayPresentationScope(gateway) ? entry.location : null;
 }
 
-export function rememberSectionLocation(
+export function rememberAutomationsLocation(
   gateway: ApplicationGateway,
-  section: ListingSection,
   location: SectionLocation | null,
 ): void {
   if (!location) {
-    forgetSectionLocation(section);
+    forgetAutomationsLocation();
     return;
   }
   const scope = gatewayPresentationScope(gateway);
-  setOpened((entries) => {
-    const current = entries.get(section);
+  setOpened((current) => {
     // Writing the same location again would wake every reader for nothing.
     if (
       current?.scope === scope &&
@@ -44,49 +36,29 @@ export function rememberSectionLocation(
       current.location.options.search === location.options.search &&
       current.location.options.pathname === location.options.pathname
     ) {
-      return entries;
-    }
-    return new Map(entries).set(section, { scope, location });
-  });
-}
-
-/** Choosing a section again starts it over, whichever Gateway it was opened on. */
-export function forgetSectionLocation(section: ListingSection): void {
-  setOpened((current) => {
-    if (!current.has(section)) {
       return current;
     }
-    const next = new Map(current);
-    next.delete(section);
-    return next;
+    return { scope, location };
   });
 }
 
-// Each listing section's sidebar reports whether its scope has anything to list, so the shell
-// shows only the rail beside a section with nothing in it. An unreported or unread section lists.
-const [itemSources, setItemSources] = createSignal<
-  ReadonlyMap<ListingSection, () => boolean | undefined>
->(new Map());
+/** Choosing Automations again starts it over, whichever Gateway it was opened on. */
+export function forgetAutomationsLocation(): void {
+  setOpened(null);
+}
 
-/** The section's source for whether it lists anything, for as long as the calling owner lives. */
-export function createSectionItemsSource(
-  section: ListingSection,
-  read: () => boolean | undefined,
-): void {
+// Only explicit false from the sidebar hides the list; an unreported or unread source lists.
+const [itemSource, setItemSource] = createSignal<{ read: () => boolean | undefined } | null>(null);
+
+/** The sidebar's source for whether it lists anything, for as long as the calling owner lives. */
+export function createAutomationsListSource(read: () => boolean | undefined): void {
   onSettled(() => {
-    setItemSources((current) => new Map(current).set(section, read));
-    return () =>
-      setItemSources((current) => {
-        if (current.get(section) !== read) {
-          return current;
-        }
-        const next = new Map(current);
-        next.delete(section);
-        return next;
-      });
+    setItemSource({ read });
+    return () => setItemSource((current) => (current?.read === read ? null : current));
   });
 }
 
-export function sectionListsItems(section: ListingSection): boolean {
-  return itemSources().get(section)?.() !== false;
+export function automationsListItems(): boolean {
+  const read = itemSource()?.read;
+  return read?.() !== false;
 }

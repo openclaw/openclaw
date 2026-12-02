@@ -2,7 +2,7 @@
 
 import { afterEach, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { sectionListsItems } from "../lib/section-navigation.ts";
+import { automationsListItems } from "../lib/section-navigation.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import {
   createContext,
@@ -62,7 +62,7 @@ it("keeps a failed compact inventory reachable and retries its own read", async 
   Object.assign(sidebar, { connected: true, navigationView: "automations" });
   await sidebar.updateComplete;
   await waitForSolid(() => expect(sidebar.textContent).toContain("Compact inventory unavailable"));
-  expect(sectionListsItems("automations")).toBe(true);
+  expect(automationsListItems()).toBe(true);
   const reads = inventory.read.mock.calls.length;
   [...sidebar.querySelectorAll<HTMLButtonElement>("button")]
     .find((button) => button.textContent?.trim() === "Retry")!

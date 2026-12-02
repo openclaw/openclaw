@@ -7,7 +7,11 @@ import {
   cronListResponseFixture,
 } from "../test-helpers/cron.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { automationRow, cronSidebarFeatureMethods } from "./cron-fixtures.test-support.ts";
+import {
+  automationRow,
+  cronSidebarFeatureMethods,
+  openAutomation,
+} from "./cron-fixtures.test-support.ts";
 import { sidebarCronJob, captureSidebarUiProof } from "./sidebar-customization.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Sidebar automation inventory" });
@@ -28,6 +32,53 @@ const pageResponse = (offset: number) => ({
 });
 
 suite.define(() => {
+  it("reopens the remembered automation and clears it on close or section reselect", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 800 }, locale: "en-US" },
+      async ({ page }) => {
+        const job = createCronJob("garden", "Garden inventory");
+        const gateway = await installMockGateway(page, {
+          featureMethods: [...cronSidebarFeatureMethods, "cron.runs", "cron.status"],
+          methodResponses: {
+            "cron.list": cronListResponseFixture(
+              cronJobsListResponse([job], { snapshotRevision: "navigation" }),
+            ),
+            "cron.get": job,
+            "cron.runs": createCronRunsResult([]),
+            "cron.status": { enabled: true, jobs: 1, nextWakeAtMs: null },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "automations");
+        const clock = page.locator('.sidebar-rail [data-sidebar-entry="route:cron"] a');
+        const leaveAndReturn = async () => {
+          await page.locator('[data-navigation-view="online"]').click();
+          await page.waitForURL(/\/activity$/u);
+          await page.locator("openclaw-activity-page").waitFor();
+          await page.locator('[data-navigation-view="online"][aria-pressed="true"]').waitFor();
+          await clock.click();
+        };
+        const row = await openAutomation(page, job.id);
+        await expect.poll(() => row.getAttribute("aria-current")).toBe("page");
+        await leaveAndReturn();
+        await expect.poll(() => page.locator(".cron-detail-title").textContent()).toBe(job.name);
+        expect(new URL(page.url()).search).toBe("?job=garden");
+
+        await clock.click();
+        await page.locator(".cron-overview-empty").waitFor();
+        expect(new URL(page.url()).search).toBe("");
+        await expect.poll(() => row.getAttribute("aria-current")).toBeNull();
+        await openAutomation(page, job.id);
+        await page.locator('.sidebar-automations a[href$="?new"]').click();
+        await page.locator("fieldset.cron-editor").waitFor();
+        await page.getByRole("button", { name: "Cancel", exact: true }).click();
+        await page.locator(".cron-overview-empty").waitFor();
+        await leaveAndReturn();
+        await page.locator(".cron-overview-empty").waitFor();
+        expect(new URL(page.url()).search).toBe("");
+        expect((await gateway.getRequests("cron.get")).length).toBeGreaterThan(0);
+      },
+    );
+  });
   it.each([true, false])(
     "keeps the focused automation when its inventory refreshes (enabled=%s)",
     async (enabled) => {
