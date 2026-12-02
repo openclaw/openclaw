@@ -90,6 +90,10 @@ without an agent-qualified identity are discarded as invalid bookkeeping when
 cleanup reads the tab store. Their tabs stay open: OpenClaw does not guess an
 owner or adopt them into another session. Close those tabs manually if needed.
 
+If cleanup cannot reach a sandbox browser, OpenClaw retries closing its tab.
+After 24 hours without tab activity, an unsuccessful connection ends tracking
+for that tab. The cleanup log records retirement separately from a confirmed close.
+
 Periodic cleanup belongs to the Browser plugin service and continues after the
 request that first started browser control ends. Stopping or reloading that
 service cancels future sweeps and waits for active cleanup to finish.

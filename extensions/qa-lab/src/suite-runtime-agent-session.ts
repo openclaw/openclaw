@@ -73,6 +73,23 @@ function readSessionTranscriptEventMessage(event: unknown) {
   return isRecord(event) && isRecord(event.message) ? event.message : undefined;
 }
 
+function readOpenClawMeta(message: Record<string, unknown> | undefined) {
+  const meta = message?.["__openclaw"];
+  return isRecord(meta) ? meta : undefined;
+}
+
+function isTurnBoundary(message: Record<string, unknown> | undefined) {
+  if (message?.role !== "assistant") {
+    return message?.role === "user";
+  }
+  const stopReason = readNonEmptyString(message.stopReason);
+  return (
+    stopReason === "error" ||
+    stopReason === "aborted" ||
+    readOpenClawMeta(message)?.runTerminal === true
+  );
+}
+
 function summarizeSessionTranscriptEvents(
   events: unknown[],
   eventCursor = events.length,
@@ -110,9 +127,11 @@ function summarizeSessionTranscriptEvents(
     if (!message) {
       continue;
     }
+    if (isTurnBoundary(message)) {
+      lastTurnBoundary = index;
+    }
     if (message.role === "user") {
       userMessageCount += 1;
-      lastTurnBoundary = index;
       continue;
     }
     const nestedToolResult = readQaNestedToolActivity(message);
@@ -136,7 +155,7 @@ function summarizeSessionTranscriptEvents(
     if (text) {
       finalText = text;
     }
-    const openClawMeta = isRecord(message["__openclaw"]) ? message["__openclaw"] : undefined;
+    const openClawMeta = readOpenClawMeta(message);
     const mirrorIdentity = readNonEmptyString(openClawMeta?.mirrorIdentity);
     if (mirrorIdentity && text) {
       assistantMirrors.push({ identity: mirrorIdentity, text });
@@ -149,13 +168,6 @@ function summarizeSessionTranscriptEvents(
       : [];
     lastAssistantErrorMessage = readNonEmptyString(message.errorMessage);
     lastAssistantStopReason = readNonEmptyString(message.stopReason);
-    if (
-      openClawMeta?.runTerminal === true ||
-      lastAssistantStopReason === "error" ||
-      lastAssistantStopReason === "aborted"
-    ) {
-      lastTurnBoundary = index;
-    }
     scanner.recordMessage(message);
   }
 
@@ -429,6 +441,80 @@ async function readQaSessionTranscriptEvents(
   return { normalizedSessionKey, events, selectedEvents, sessionId };
 }
 
+function describeNativeCheckpointWait(
+  events: unknown[],
+  needle: string,
+  checkpoint: number,
+  resumeCursor?: number,
+) {
+  const user = (event: unknown) => readSessionTranscriptEventMessage(event)?.role === "user";
+  const start = checkpoint === 1 ? events.findIndex(user) : (resumeCursor ?? 0) - 1;
+  if (start < 0 || !user(events[start])) {
+    return "unknown";
+  }
+  const turn = events.slice(start + 1);
+  const end = turn.findIndex(
+    (event) =>
+      (isRecord(event) && event.type === "compaction") ||
+      isTurnBoundary(readSessionTranscriptEventMessage(event)),
+  );
+  const terminal = readSessionTranscriptEventMessage(turn[end]);
+  const activity = projectQaToolActivity(end < 0 ? turn : turn.slice(0, end + 1), {
+    traceNativeWait: true,
+  });
+  const execs = activity.filter(
+    (call) =>
+      call.kind === "code-mode-control" && readQaCodeModeSource(call.input)?.includes(needle),
+  );
+  if (execs.some((call) => call.nativeWait === "matched")) {
+    return "matched";
+  }
+  if (execs.some((call) => call.nativeWait === "unconfirmed")) {
+    return "unconfirmed";
+  }
+  const terminalMeta = readOpenClawMeta(terminal);
+  // A missing mirror row is not proof that the native handler never ran.
+  return terminal?.role === "assistant" &&
+    terminal.stopReason === "stop" &&
+    terminalMeta?.runTerminal === true &&
+    !terminalMeta.settlementWarning &&
+    (execs.length > 0 || activity.some((call) => call.toolName === "qa_restart_wait")) &&
+    !activity.some((call) => call.toolName === "wait" && call.kind !== "code-mode-control")
+    ? "not-recorded"
+    : "unknown";
+}
+
+async function waitForRestartCheckpoint(
+  env: QaSuiteRuntimeEnv,
+  sessionKey: string,
+  checkpoint: 1 | 2 | 3,
+  probeText: string,
+  resumeCursor?: number,
+) {
+  const needle = `CHECKPOINT-${checkpoint}`;
+  try {
+    return await env.transport.waitForCondition(
+      () =>
+        readSessionTranscriptSummary(env, sessionKey, {
+          probeText,
+          pendingCodeModeExecNeedle: needle,
+        })
+          .then((summary) => (summary.hasPendingCodeModeWait ? summary : undefined))
+          .catch(() => undefined),
+      resolveQaLiveTurnTimeoutMs(env, 180_000),
+      50,
+    );
+  } catch {
+    const trace = await readQaSessionTranscriptEvents(env, sessionKey)
+      .then(({ events }) => describeNativeCheckpointWait(events, needle, checkpoint, resumeCursor))
+      .catch(() => "unknown");
+    // Transport failures may carry outbound message text; only this fixed diagnostic is public.
+    throw new Error(
+      `Pending restart checkpoint not observed; checkpoint=${checkpoint} nativeWait=${trace}`,
+    );
+  }
+}
+
 async function readSessionToolActivity(
   env: Parameters<typeof readRawQaSessionStore>[0],
   sessionKey: string,
@@ -507,4 +593,5 @@ export {
   readSkillStatus,
   seedQaSessionEntries,
   seedQaSessionTranscript,
+  waitForRestartCheckpoint,
 };

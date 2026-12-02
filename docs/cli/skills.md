@@ -233,9 +233,13 @@ produce exit code 1. Lint reads local files without refreshing the Gateway,
 publishing plugin links or changing the skills.
 
 Relative Markdown links, `{baseDir}/`, `./` and `../` paths start in the
-loaded skill's own folder. A link such as `../review/SKILL.md` therefore checks
-a physical sibling. A named reference such as “`review`’s `scripts/check.sh`”
-uses that catalog skill's folder. Unanchored source paths such as
+folder advertised by the loader. For a symlinked skill, `../review/SKILL.md`
+can name a sibling beside the installed link or beside its physical target.
+Markdown links ignore URL fragments; a `#` in a literal path is part of the filename.
+A named reference such as “`review`’s `scripts/check.sh`” uses that catalog skill's folder.
+Bare paths without `./`, such as `referencez/gone.md`, are not checked unless
+they name a known source tree or skill resource directory, or explicitly name the owning skill.
+Unanchored source paths such as
 `src/gateway/server.ts` can also refer to the skill's checkout, the selected project, or the
 OpenClaw installation. A path marked `(repo checkout)` uses those source roots too.
 Fenced examples, external URLs and anchor-only links
