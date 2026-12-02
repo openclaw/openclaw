@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { listAgentIds, resolveAgentEffectiveModelPrimary } from "../../../agents/agent-scope.js";
 import {
   applyUnsetPathsForWrite,
   resolveManagedUnsetPathsForWrite,
@@ -10,6 +11,7 @@ import {
   preserveDeferredPluginMigrationConfig,
   setDeferredPluginMigrationConfigFacts,
 } from "../../../config/deferred-plugin-migration-config.js";
+import { isImplicitPrimaryEraConfig } from "../../../config/implicit-primary-era.js";
 import { stampConfigWriteMetadata } from "../../../config/io.meta.js";
 import { containsConfigIncludeDirective } from "../../../config/io.read-helpers.js";
 import { createConfigValidationFailedError } from "../../../config/io.write-errors.js";
@@ -34,6 +36,7 @@ import {
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
+import { UTILITY_MODEL_SEPARATION_LEGACY_ISSUE } from "./legacy-config-migrations.runtime.models.js";
 import { findRetiredConfigUpgradeRequirement } from "./retired-config-formats.js";
 
 export type AutomaticConfigRepairPlan = {
@@ -82,11 +85,13 @@ async function planConfigRepair(
     backupDiscovery,
     reportValidationFailure,
     env = process.env,
+    preserveImplicitPrimary = true,
   }: {
     pluginContracts: boolean;
     backupDiscovery?: true;
     reportValidationFailure?: true;
     env?: NodeJS.ProcessEnv;
+    preserveImplicitPrimary?: boolean;
   },
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
 ): Promise<AutomaticConfigRepairPlan | null> {
@@ -114,7 +119,11 @@ async function planConfigRepair(
   const migration = withPluginContracts(() =>
     applyLegacyDoctorMigrations(migrationSource, {
       sourceConfigBeforeMigrations: snapshot.sourceConfigBeforeMigrations,
-      context: { authoredRaw: snapshot.parsed, resolvedRaw: snapshot.sourceConfig },
+      context: {
+        authoredRaw: snapshot.parsed,
+        resolvedRaw: snapshot.sourceConfig,
+        preserveImplicitPrimary,
+      },
       pluginContracts,
     }),
   );
@@ -124,9 +133,10 @@ async function planConfigRepair(
     pending: deferredPluginMigrations ?? [],
   });
   const normalized = inheritLegacyDefaultAgentId(migration.next ?? migrationSource, migrated);
-  const primary = pluginContracts
-    ? await preserveImplicitOpenAIPrimary(normalized, { env })
-    : { config: normalized, changes: [] };
+  const primary =
+    pluginContracts && preserveImplicitPrimary
+      ? await preserveImplicitOpenAIPrimary(normalized, { env })
+      : { config: normalized, changes: [] };
   // Backup discovers owners before durable heartbeat retirement; its view must
   // never become the writable repair or replace the captured original bytes.
   const config = backupDiscovery
@@ -163,7 +173,14 @@ async function planConfigRepair(
     const issues = (pluginContracts ? findDoctorLegacyConfigIssues : findLegacyConfigIssues)(
       validationConfig,
       validationConfig,
-    ).filter((issue) => !issue.reviewOnly);
+    ).filter(
+      (issue) =>
+        !issue.reviewOnly &&
+        // A skipped preservation step must not block independent startup repairs.
+        (preserveImplicitPrimary ||
+          issue.path !== UTILITY_MODEL_SEPARATION_LEGACY_ISSUE.path ||
+          issue.message !== UTILITY_MODEL_SEPARATION_LEGACY_ISSUE.message),
+    );
     if (reportValidationFailure && (!validated.ok || issues.length > 0)) {
       throw createConfigValidationFailedError(
         dedupeByKey([...(!validated.ok ? validated.issues : []), ...issues], (issue) =>
@@ -205,11 +222,36 @@ export async function planAutomaticConfigRepair(
   snapshot: ConfigFileSnapshot,
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
   env: NodeJS.ProcessEnv = process.env,
+  startupState?: { stateAppVersion?: string },
 ): Promise<AutomaticConfigRepairPlan | null> {
-  return withArtifactPreservingStateReads(
-    () => planConfigRepair(snapshot, { pluginContracts: true, env }, additionalMigration),
+  const startupStateAppVersion = startupState?.stateAppVersion;
+  const preserveImplicitPrimary =
+    !startupState ||
+    isImplicitPrimaryEraConfig(snapshot.sourceConfig, startupStateAppVersion ?? null);
+  const plan = await withArtifactPreservingStateReads(
+    () =>
+      planConfigRepair(
+        snapshot,
+        { pluginContracts: true, env, preserveImplicitPrimary },
+        additionalMigration,
+      ),
     { agentDatabases: true },
   );
+  if (
+    plan &&
+    startupStateAppVersion &&
+    snapshot.sourceConfig.meta?.lastTouchedVersion === undefined &&
+    listAgentIds(plan.config).some(
+      (agentId) =>
+        !resolveAgentEffectiveModelPrimary(snapshot.sourceConfig, agentId) &&
+        resolveAgentEffectiveModelPrimary(plan.config, agentId),
+    )
+  ) {
+    plan.changes.push(
+      `The unstamped config's shared state was last written by OpenClaw ${startupStateAppVersion}; change the preserved model with openclaw models set <provider/model>.`,
+    );
+  }
+  return plan;
 }
 
 /** Core-only admission can inspect a candidate without obtaining a writable repair plan. */

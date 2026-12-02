@@ -38,6 +38,7 @@ import {
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { NODE_WORKER_E2E_TEST_FILES } from "../../scripts/lib/ci-node-worker-e2e-inventory.mts";
 import { createWindowsTestShards } from "../../scripts/lib/ci-windows-test-plan.mts";
+import { SCHEMA_READER_FLOOR_PATHS } from "../../scripts/lib/schema-reader-floor-files.mjs";
 import {
   BOUNDARY_CHECKS,
   selectChecksForShard,
@@ -396,6 +397,40 @@ describe("PostgreSQL conformance selection", () => {
     });
     expect(result.status, result.output).toBe(0);
     expect(result.outputs.run_postgres_conformance).toBe(String(selected));
+  });
+
+  it.each<[string[] | null, boolean, Partial<Parameters<typeof runCiManifestFixture>[0]>?]>([
+    [["src/state/openclaw-agent-schema.sql"], true],
+    [["src/state/openclaw-state-db-additive-columns.ts"], true],
+    [["src/infra/sqlite-schema-contract.ts"], true],
+    [["src/state/openclaw-agent-member-access-schema.ts"], true],
+    [["src/infra/unrelated.ts"], false],
+    [["src/state/openclaw-agent-schema.sql"], false, { eventName: "push" }],
+    [["src/state/openclaw-agent-schema.sql"], false, { targetFiles: [] }],
+  ])("selects the reader-floor check for %j: %s (%j)", (changedPaths, selected, options) => {
+    const result = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "pull_request",
+      changedPaths,
+      targetFiles: ["scripts/check-schema-reader-floor.mts"],
+      ...options,
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs.run_schema_reader_floor).toBe(String(selected));
+  });
+
+  it("selects the reader-floor check for every file the check reads", () => {
+    const missed = SCHEMA_READER_FLOOR_PATHS.filter((file) => {
+      const result = runCiManifestFixture({
+        bundledPlanner: true,
+        eventName: "pull_request",
+        changedPaths: [file],
+        targetFiles: ["scripts/check-schema-reader-floor.mts"],
+      });
+      expect(result.status, result.output).toBe(0);
+      return result.outputs.run_schema_reader_floor !== "true";
+    });
+    expect(missed).toEqual([]);
   });
 
   it.each([
@@ -10689,15 +10724,14 @@ describe("ci workflow guards", () => {
         writeFileSync(includeFile, JSON.stringify(patterns));
       }
       const outputFile = path.join(root, "output");
-      const discovery = requiredWorkflowStep(
-        readCiWorkflow().jobs["checks-ui-e2e"].steps,
-        "Discover Control UI E2E requirements",
-      );
+      const job = readCiWorkflow().jobs["checks-ui-e2e"];
+      const discovery = requiredWorkflowStep(job.steps, "Discover Control UI E2E requirements");
       const result = runWorkflowShellScript(`set -e\n${discovery.run}`, {
         cwd: root,
         env: {
           ...process.env,
           GITHUB_OUTPUT: outputFile,
+          OPENCLAW_UI_E2E_WEBKIT_FILES: job.env.OPENCLAW_UI_E2E_WEBKIT_FILES,
           OPENCLAW_VITEST_INCLUDE_FILE: patterns === null ? "" : includeFile,
         },
       });
@@ -11563,6 +11597,7 @@ describe("ci workflow guards", () => {
     expect(uiE2e["timeout-minutes"]).toBe(25);
     expect(uiE2e.env).toEqual({
       OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY: "1",
+      OPENCLAW_UI_E2E_WEBKIT_FILES: expect.stringMatching(/\S/u),
       OPENCLAW_UI_E2E_SKIP_PRODUCTION_ARTIFACT:
         "${{ needs.preflight.outputs.reuse_browser_extension_build == 'true' && needs.preflight.outputs.run_ui_e2e == 'true' && needs.preflight.outputs.compatibility_target != 'true' && '1' || '0' }}",
     });
@@ -13678,6 +13713,7 @@ describe("ci workflow guards", () => {
       "docker-seed-e2e",
       "published-driver-update",
       "postgres-conformance",
+      "schema-reader-floor",
       "pr-failure-report",
     ];
 

@@ -305,6 +305,30 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(drawer.sessions.map(\.key), [pin.key])
     }
 
+    func testDrawerShowsOpenClawBrandBeforeFirstRoster() throws {
+        let app = NodeAppModel()
+        app.connectedGatewayID = UUID().uuidString
+        let sidebar = RootSidebar(
+            model: RootSidebarModel(), selectedDestination: .chat, isSidebarVisible: true,
+            selectDestination: { _ in }, selectSession: { _ in }, openPagesEditor: {}, openSearch: {})
+            .environment(app)
+            .environment(GatewayConnectionController(appModel: app, startDiscovery: false))
+        let host = UIHostingController(rootView: sidebar)
+        let bounds = CGRect(x: 0, y: 0, width: 340, height: 850)
+        let window = UIWindow(frame: bounds)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(size: bounds.size).image { _ in
+            host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
+        }
+        let words = try Self.words(in: Self.labels(in: image))
+        XCTAssertTrue(words.contains("Sessions"), "The drawer must be visible")
+        XCTAssertTrue(words.contains("OpenClaw"), "Before the first roster, the drawer shows the product brand")
+        XCTAssertFalse(words.contains("Agent"))
+    }
+
     func testDrawerDoesNotExposePartialPinsWhileReconnecting() async throws {
         for scheme: ColorScheme in [.light, .dark] {
             try await exerciseDrawer(scheme: scheme)

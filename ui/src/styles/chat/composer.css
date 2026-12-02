@@ -662,13 +662,6 @@
   }
 }
 
-.agent-chat__capability-menu-clear-overrides {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text);
-}
-
 .chat-talk-input-picker__settings svg {
   width: 13px;
   height: 13px;
@@ -3184,7 +3177,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     padding-inline: 0;
   }
 
-  .agent-chat__input--mobile-toolbar .chat-controls__trigger-provider-icon {
+  .agent-chat__input--mobile-toolbar
+    .chat-controls__trigger-provider-icon:not(
+      .chat-controls__trigger-provider-icon--disambiguates
+    ) {
     display: none;
   }
 }

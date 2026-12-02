@@ -53,10 +53,13 @@ app. Click **Open** to continue.
 <Step title="Approve find local networks">
 macOS may ask whether **OpenClaw** or **bun** may find devices on your local
 network. Connecting to a Gateway on this Mac does not require Local Network
-access. macOS may ask when you choose **Nearby** or connect directly to a
-Gateway on your local network. It may also ask separately for **bun**, the
-runtime included with OpenClaw.app's bundled Gateway. Choose **Allow** if you
-want to find or connect to a Gateway on your local network.
+access. The prompt may appear when you choose **Nearby** or connect directly to
+a Gateway on your local network. It may also appear when this Mac's Gateway lets
+other devices find it, either because the Gateway listens on your local network
+or because **Remote Login** is on. macOS may also ask separately for **bun**,
+the runtime included with OpenClaw.app's bundled Gateway. Choose **Allow** if
+you want to find or connect to a Gateway on your local network, or let other
+devices find this Mac.
 
 A separate firewall prompt may ask whether **bun** can accept incoming network
 connections. **Allow** permits incoming connections subject to your Gateway's
@@ -132,10 +135,17 @@ a new workspace. Git is optional; setup continues without it. Install the tools
 if you want to use Git.
 </Step>
 <Step title="Connect your AI">
-Choose a detected connection, sign in to a provider, or enter an API key or
-token. The manual picker waits for your choice before testing, installing,
-or saving anything. OpenClaw verifies your connection with a live AI test, then finishes setup and
-opens the dashboard.
+Pick one entry from the list: **ChatGPT**, **Claude**, **Gemini**, **API key**,
+or **A model on your own computer** (Ollama or LM Studio). Logins OpenClaw
+finds on the Gateway host are tagged **On this Mac**, or **On your Gateway**
+when the Gateway runs elsewhere. Nothing is tested,
+installed, or saved until you pick an entry. Picking an entry, or a sign-in
+under **More providers**, replaces the list with that provider's card: its
+sign-in steps, key form, and live AI test. The **A model on your own computer**
+card also links to Ollama and LM Studio downloads, with **Check again** for
+after you install one. **Choose another AI** returns to the list. **More
+providers** lists the other supported sign-in options. OpenClaw runs a live AI
+test and finishes setup automatically once the connection is verified.
 
 See [AI connection options](/start/onboarding#ai-connection-options) below for login reuse,
 local models, and custom endpoints.
@@ -208,6 +218,14 @@ does not show them in the sidebar. To browse them in place, turn them on in
 **Settings → Appearance → Session sources**; an existing choice there is kept.
 For shared-home settings and authentication details, see
 [Native Codex state](/plugins/codex-harness/native-features#share-threads-with-codex-desktop-and-cli).
+
+### Claude Code login
+
+If Claude Code is installed but not signed in, or its sign-in expired or was
+revoked, OpenClaw tells you which when you test it. For a local Gateway,
+choose **Open Terminal** to run `claude auth login`. For a remote Gateway,
+run `claude auth login` on the Gateway host. After signing in, choose
+**Try again** to test Claude Code.
 
 ### Other connections
 

@@ -33,7 +33,7 @@ import {
   respondPendingApprovalLookupError,
   respondUnknownOrExpiredApproval,
 } from "./approval-record-lookup.js";
-import type { ApprovalRequestAuthority } from "./approval-request-authority.js";
+import { approvalReviewer, type ApprovalRequestAuthority } from "./approval-request-authority.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 import { assertValidParams, type Validator } from "./validation.js";
 
@@ -514,6 +514,7 @@ export async function handleApprovalResolve<
     resolvedBy: string | null;
     snapshot: ExecApprovalRecord<TPayload>;
     resolver?: { kind: "channel"; id: string };
+    operatorReview: { reviewerId?: string };
     guard: OperatorApprovalStoreGuard;
   }) => Promise<boolean>;
   forwardResolved?: (event: ResolvedApprovalEvent<TPayload>) => Promise<void> | void;
@@ -631,6 +632,7 @@ export async function handleApprovalResolve<
   const resolvedBy =
     params.client?.connect?.client?.displayName ?? params.client?.connect?.client?.id ?? null;
   const resolver = custody ? ({ kind: "channel", id: custody.resolverId } as const) : undefined;
+  const operatorReview = approvalReviewer(params.client, Boolean(custody));
   const sourceSessionKey = resolved.snapshot.request.sessionKey;
   const sourceAgentId = resolved.snapshot.request.agentId;
   const guard: OperatorApprovalStoreGuard = {
@@ -656,6 +658,7 @@ export async function handleApprovalResolve<
           resolvedBy,
           snapshot: resolved.snapshot,
           resolver,
+          operatorReview,
           guard,
         })
       : resolver
@@ -666,11 +669,12 @@ export async function handleApprovalResolve<
               resolver,
               resolvedBy,
               "operator",
-              { guard },
+              { guard, operatorReview },
             )
           ).outcome === "resolved"
         : await params.manager.resolve(resolved.approvalId, params.decision, resolvedBy, {
             guard,
+            operatorReview,
           });
   } catch (err) {
     respondFailure(err);
