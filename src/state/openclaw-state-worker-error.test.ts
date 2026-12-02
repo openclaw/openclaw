@@ -103,6 +103,16 @@ it.each([
   ).toBe(false);
 });
 
+it("retains local offline-maintenance process identity through worker errors", () => {
+  const localHolder = { pid: 42, startTime: 100 };
+  const error = new StateDatabaseOfflineMaintenanceError(
+    "/fixture/state.sqlite",
+    "maintenance pending",
+    localHolder,
+  );
+  expect(roundTrip(error)).toMatchObject({ databasePath: error.databasePath, localHolder });
+});
+
 it("shares the state access error family across module copies", async () => {
   vi.resetModules();
   const copy = await import("../infra/gateway-state-owner-errors.js");

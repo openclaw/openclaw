@@ -142,7 +142,13 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
   if (isTransientStateSchemaOwner(owner)) {
     throw new StateDatabaseAdmissionPendingError(databasePath, maintenancePending);
   }
-  throw new StateDatabaseOfflineMaintenanceError(databasePath, maintenancePending);
+  throw new StateDatabaseOfflineMaintenanceError(
+    databasePath,
+    maintenancePending,
+    namespace === "same" && owner.startTime !== undefined
+      ? { pid: owner.pid, startTime: owner.startTime }
+      : undefined,
+  );
 }
 
 export function defaultPayload(databasePath: string): LockPayload {

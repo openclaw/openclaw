@@ -95,6 +95,7 @@ export const StateDatabaseOfflineMaintenanceError = resolveGlobalSingleton(
       constructor(
         readonly databasePath: string,
         message: string,
+        readonly localHolder?: { pid: number; startTime: number },
       ) {
         super(message);
       }

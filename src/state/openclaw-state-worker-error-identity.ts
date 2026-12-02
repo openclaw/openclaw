@@ -183,7 +183,13 @@ export function identifyError(error: Error) {
     return { type: "state-admission-pending" as const, databasePath: error.databasePath };
   }
   if (error instanceof StateDatabaseOfflineMaintenanceError) {
-    return { type: "state-offline-maintenance" as const, databasePath: error.databasePath };
+    return {
+      type: "state-offline-maintenance" as const,
+      databasePath: error.databasePath,
+      ...(error.localHolder
+        ? { holderPid: error.localHolder.pid, holderStartTime: error.localHolder.startTime }
+        : {}),
+    };
   }
   if (error instanceof StateDatabaseMaintenanceScopeError) {
     return { type: "state-maintenance-scope" as const };
@@ -281,7 +287,13 @@ export function createError(node: ErrorIdentity & { message: string }): Error {
     case "state-admission-pending":
       return new StateDatabaseAdmissionPendingError(node.databasePath, node.message);
     case "state-offline-maintenance":
-      return new StateDatabaseOfflineMaintenanceError(node.databasePath, node.message);
+      return new StateDatabaseOfflineMaintenanceError(
+        node.databasePath,
+        node.message,
+        node.holderPid !== undefined && node.holderStartTime !== undefined
+          ? { pid: node.holderPid, startTime: node.holderStartTime }
+          : undefined,
+      );
     case "state-maintenance-scope":
       return new StateDatabaseMaintenanceScopeError("");
     case "ownership-metadata":
