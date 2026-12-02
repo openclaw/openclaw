@@ -7,7 +7,9 @@ import {
 import type { ChatMetadataParams } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
+import { resolveRuntimeModelConfigCacheKey } from "../../config/runtime-snapshot.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import { diffConfigPaths } from "../config-diff.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { prepareOperatorModelPresentation } from "../operator-model-presentation.js";
@@ -25,6 +27,7 @@ import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import { ChatMetadataStartingError } from "./chat-metadata-facts.js";
 import { prepareChatMetadataSessionRead } from "./chat-metadata-session-read.js";
+import { isHashlessPatchLwwPath } from "./config-patch-intent.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { preparePersonalModelAccountSelection } from "./users-model-account-access.js";
@@ -39,12 +42,35 @@ export async function resolveChatMetadataReadParams(
 ): Promise<ChatMetadataReadParams | undefined> {
   const { respond, context, client, signal } = options;
   const cfg = context.getRuntimeConfig();
+  const commandsConfigKey =
+    params.includeModels === false && !params.sessionKey && !params.authProfileId
+      ? resolveRuntimeModelConfigCacheKey(cfg)
+      : undefined;
   draftAccountSelection?.assertCurrent();
   // The requester is checked once here; a started read publishes with this captured profile.
   const requester = await prepareAuthenticatedProfile(options);
   const isRequestCurrent = () => !signal?.aborted;
+  const configChanged = () => {
+    const current = context.getRuntimeConfig();
+    if (current === cfg) {
+      return false;
+    }
+    if (
+      commandsConfigKey === undefined ||
+      resolveRuntimeModelConfigCacheKey(current) !== commandsConfigKey
+    ) {
+      return true;
+    }
+    // The metadata key tracks resolution provenance. Keep the exception scoped
+    // to UI preference writes even when other settings share that key.
+    const paths = diffConfigPaths(cfg, current, "", ["ui.prefs", "meta.lastTouchedVersion"]);
+    return (
+      !paths.some(isHashlessPatchLwwPath) ||
+      paths.some((path) => path !== "meta.lastTouchedVersion" && !isHashlessPatchLwwPath(path))
+    );
+  };
   const assertRequestCurrent = () => {
-    if (!isRequestCurrent() || context.getRuntimeConfig() !== cfg) {
+    if (!isRequestCurrent() || configChanged()) {
       throw new PreparedModelRuntimePublicationSupersededError(
         "Chat metadata access changed while preparing its metadata. Retry the request.",
       );

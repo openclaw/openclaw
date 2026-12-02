@@ -770,7 +770,21 @@ describe("chat metadata dispatch authority", () => {
       ),
   );
 
-  it.each(["config replacement", "abort"] as const)(
+  it("keeps a commands-only read across a saved display preference", () =>
+    withMetadataFixture(async (fixture, state) => {
+      await publishFixture(fixture, state);
+      const { pending, respond } = await changeDuringMetadata(
+        fixture,
+        { agentId: "main", includeModels: false },
+        () => {
+          fixture.setConfig({ ...fixture.config, ui: { prefs: { chatShowThinking: false } } });
+        },
+      );
+      await pending;
+      expect(respond).toHaveBeenCalledExactlyOnceWith(true, fixture.metadata);
+    }));
+
+  it.each(["config replacement", "display preference and role change", "abort"] as const)(
     "rejects a neutral draft after %s during metadata preparation",
     (change) =>
       withMetadataFixture(async (fixture, state) => {
@@ -778,12 +792,18 @@ describe("chat metadata dispatch authority", () => {
         const abort = new AbortController();
         const request = await changeDuringMetadata(
           fixture,
-          { agentId: "main" },
+          change === "config replacement"
+            ? { agentId: "main" }
+            : { agentId: "main", includeModels: false },
           () => {
-            if (change === "config replacement") {
+            if (change !== "abort") {
               const next = structuredClone(fixture.config);
               next.gateway.roles.definitions.reader.agents = [];
-              fixture.setConfig(next);
+              fixture.setConfig(
+                change === "display preference and role change"
+                  ? { ...next, ui: { prefs: { chatShowThinking: false } } }
+                  : next,
+              );
             } else {
               abort.abort();
             }
