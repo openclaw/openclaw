@@ -4,8 +4,7 @@ import SwiftUI
 import UIKit
 
 /// The sheet behind each activity pill. Same family as the model and "+" sheets: a system sheet with a
-/// grabber, an inset grouped list under an inline title, Close on the leading side, a resting height
-/// that fits the content.
+/// grabber, an inset grouped list under an inline title, and Close on the leading side.
 struct ChatActivitySheetView: View {
     let viewModel: OpenClawChatViewModel
     let sheet: ChatActivitySheet
@@ -13,7 +12,7 @@ struct ChatActivitySheetView: View {
     let onHideProgress: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var path = NavigationPath()
-    @State private var detent: PresentationDetent?
+    @State private var expanded: Bool?
     @State private var fittedHeight: CGFloat?
 
     var body: some View {
@@ -39,8 +38,7 @@ struct ChatActivitySheetView: View {
                 } action: { _, height in
                     // The plan's rows settle after the first pass. Its floating actions cover whatever the resting
                     // height leaves out, so that sheet keeps fitting its content until the reader expands it.
-                    let refits = self.sheet == .progress && self.detent == nil
-                    if self.path.isEmpty, height > 0, self.fittedHeight == nil || refits {
+                    if self.sheet == .progress, self.path.isEmpty, self.expanded != true, height > 0 {
                         self.fittedHeight = height
                     }
                 }
@@ -52,8 +50,8 @@ struct ChatActivitySheetView: View {
         .tint(.primary)
         .accessibilityIdentifier("chat-activity-sheet")
         .presentationDetents([self.restingDetent, .large], selection: Binding(
-            get: { self.detent ?? self.restingDetent },
-            set: { self.detent = $0 == .large ? .large : nil }))
+            get: { (self.expanded ?? (self.sheet == .subagents)) ? .large : self.restingDetent },
+            set: { self.expanded = $0 == .large }))
         .presentationContentInteraction(self.isPullRequest ? .scrolls : .automatic)
         .presentationDragIndicator(.visible)
         // Below full height iOS draws a sheet as glass, which lets the composer's red button tint it.
@@ -72,7 +70,7 @@ struct ChatActivitySheetView: View {
     }
 
     private var restingDetent: PresentationDetent {
-        if case .pullRequest = self.sheet { return .medium }
+        if self.sheet == .subagents || self.isPullRequest { return .medium }
         let fitted = (self.fittedHeight ?? 0) - ChatActivitySheetMetrics.emptySpaceAfterLastGroup
         return .height(max(ChatActivitySheetMetrics.minimumHeight, fitted))
     }
