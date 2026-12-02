@@ -13,6 +13,8 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { registerAgentHarness, getRegisteredAgentHarness } from "../agents/harness/registry.js";
 import * as runtimePlugins from "../agents/runtime-plugins.js";
+import { sessionManagerAppendInitialMetadata } from "../agents/sessions/session-manager-metadata.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
 import * as goalOperationReads from "../config/sessions/goals-operations-read.js";
@@ -422,6 +424,16 @@ describe("Goal chat admission and continuation", () => {
           state: "requested",
           generation: provisionalPlacement.generation,
         });
+        // The run numbers its first transcript rows after the committed Goal turn.
+        const target = { ...scope(), sessionId: entryAtAck!.sessionId };
+        const manager = await SessionManager.openAsync(target, undefined, {
+          maxBytes: 1024 * 1024,
+          maxEvents: 100,
+        });
+        await manager[sessionManagerAppendInitialMetadata]("synthetic", "synthetic-model", "high");
+        expect(
+          loadTranscriptEventsSync(target).map((event) => (event as { type: string }).type),
+        ).toEqual(["session", "message", "model_change", "thinking_level_change"]);
       });
     } finally {
       await placements.retireSessionPlacementAsync({
