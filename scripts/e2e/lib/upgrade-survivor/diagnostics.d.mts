@@ -13,7 +13,6 @@ export function readPostCoreSnapshot(artifactRoot: string): {
   childExitCode: number;
   result: Record<string, unknown>;
 } | null;
-export function recordFormerlyBundledDoctorLogs(artifactRoot: string, proofArtifacts: string): void;
 export function publishDiagnostics(
   artifactRoot: string,
   destination: string,

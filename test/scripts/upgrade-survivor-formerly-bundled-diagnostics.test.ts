@@ -1,10 +1,7 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import {
-  publishDiagnostics,
-  recordFormerlyBundledDoctorLogs,
-} from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
+import { publishDiagnostics } from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
@@ -22,19 +19,14 @@ it.each(["failed", "passed"] as const)(
   (outcome) => {
     const root = tempDirs.make("survivor-doctor-logs-");
     const artifacts = path.join(root, "artifacts");
-    const proof = path.join(artifacts, "formerly-bundled-doctor-fixture");
-    mkdirSync(proof, { recursive: true });
+    mkdirSync(artifacts, { recursive: true });
     const names = ["doctor-fix.out", "doctor-fix.err", "registry.log"];
     for (const name of names) {
       writeFileSync(
-        path.join(proof, name),
+        path.join(artifacts, `formerly-bundled-doctor-${name}`),
         `Doctor ${name}\napiKey=sk-proj-${"a".repeat(48)}\n${"bounded line\n".repeat(2000)}`,
       );
     }
-    recordFormerlyBundledDoctorLogs(artifacts, proof);
-    // The host cannot traverse the root-managed proof directory. Only the
-    // collector's readable private snapshot crosses that identity boundary.
-    rmSync(proof, { recursive: true });
     if (outcome === "failed") {
       const captured = runProcess(
         process.execPath,
@@ -62,11 +54,11 @@ it.each(["failed", "passed"] as const)(
       path.join(published, outcome === "failed" ? "failure.json" : "summary.json"),
     );
     for (const name of names) {
-      const log = report.logs[`formerly-bundled-doctor/${name}`];
+      const log = report.logs[`formerly-bundled-doctor-${name}`];
       expect(log).toContain(`Doctor ${name}`);
       expect(log).not.toContain(`sk-proj-${"a".repeat(48)}`);
       expect(Buffer.byteLength(JSON.stringify(log))).toBeLessThanOrEqual(16 * 1024);
-      expect(report.omissions[`formerly-bundled-doctor/${name}`]).toContain("truncated");
+      expect(report.omissions[`formerly-bundled-doctor-${name}`]).toContain("truncated");
     }
   },
 );
@@ -74,10 +66,8 @@ it.each(["failed", "passed"] as const)(
 it("does not publish an earlier attempt's Doctor logs when the next attempt fails before Doctor", () => {
   const root = tempDirs.make("survivor-doctor-retry-");
   const artifacts = path.join(root, "artifacts");
-  const proof = path.join(artifacts, "formerly-bundled-doctor");
-  mkdirSync(proof, { recursive: true });
-  writeFileSync(path.join(proof, "doctor-fix.out"), "previous attempt");
-  recordFormerlyBundledDoctorLogs(artifacts, proof);
+  mkdirSync(artifacts, { recursive: true });
+  writeFileSync(path.join(artifacts, "formerly-bundled-doctor-doctor-fix.out"), "previous attempt");
   const prepared = runProcess("/bin/bash", [
     "-c",
     'source "$1"; ARTIFACT_DIR="$2"; prepare_diagnostics_capture',
@@ -101,6 +91,6 @@ it("does not publish an earlier attempt's Doctor logs when the next attempt fail
   const published = path.join(root, "published");
   publishDiagnostics(artifacts, published, redactSensitiveText);
   expect(
-    readJson(path.join(published, "failure.json")).logs["formerly-bundled-doctor/doctor-fix.out"],
+    readJson(path.join(published, "failure.json")).logs["formerly-bundled-doctor-doctor-fix.out"],
   ).toBeNull();
 });
