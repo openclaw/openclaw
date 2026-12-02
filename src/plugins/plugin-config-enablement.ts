@@ -1,7 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizePluginId, normalizePackEntryConfig } from "./config-state.js";
+import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
-import { createPackEntryRecordNormalizer } from "./plugin-manifest-id-normalizer.js";
 import { validatePluginSchemaValue } from "./schema-validator.js";
 
 export type PluginConfigEnablement =
@@ -19,10 +18,9 @@ export function resolvePluginConfigEnablement(params: {
     return { mode: "ready" };
   }
   // Settings live under the canonical lowercase policy key, not the manifest spelling.
-  const settings = normalizePackEntryConfig(
-    params.config.plugins,
-    createPackEntryRecordNormalizer([manifest]),
-  ).entries[normalizePluginId(params.pluginId)]?.config;
+  const settings = normalizePluginsConfig(params.config.plugins).entries[
+    normalizePluginId(params.pluginId)
+  ]?.config;
   const hasConfig = settings !== undefined;
   const result = validatePluginSchemaValue({
     origin: manifest.origin,

@@ -5,22 +5,14 @@ import type { PluginEntryConfig } from "../config/types.plugins.js";
 import { mergeDeep } from "../infra/deep-merge.js";
 import { normalizePluginConfigList } from "./config-normalization-shared.js";
 import { normalizePluginId } from "./config-state.js";
-import { packEntryConfigKeys, type PackEntryWriteTarget } from "./pack-entry-alias.js";
 
 /** Returns config with a plugin enabled/disabled and optional built-in channel state synced. */
 export function setPluginEnabledInConfig(
   config: OpenClawConfig,
   pluginId: string,
   enabled: boolean,
-  options: { updateChannelConfig?: boolean; packEntry?: PackEntryWriteTarget } = {},
+  options: { updateChannelConfig?: boolean } = {},
 ): OpenClawConfig {
-  if (options.packEntry) {
-    const entries = { ...config.plugins?.entries };
-    for (const key of packEntryConfigKeys(entries, options.packEntry)) {
-      entries[key] = { ...entries[key], enabled };
-    }
-    return { ...config, plugins: { ...config.plugins, entries } };
-  }
   const builtInChannelId = normalizeChatChannelId(pluginId);
   const resolvedId = normalizePluginId(builtInChannelId ?? pluginId);
   const rawEntries = Object.entries(config.plugins?.entries ?? {});

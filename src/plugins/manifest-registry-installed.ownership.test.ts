@@ -7,16 +7,9 @@ import {
   recordInstalledPluginIndexInstallOwner as withOwner,
   resolveInstalledPluginIndexInstallOwner as installOwner,
 } from "./installed-plugin-index-install-owner.js";
-import {
-  projectInstalledPluginIndexForStore,
-  refreshPersistedInstalledPluginIndex,
-  writePersistedInstalledPluginIndex,
-} from "./installed-plugin-index-store-write.js";
+import { writePersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { readPersistedInstalledPluginIndex as readIndex } from "./installed-plugin-index-store.js";
-import {
-  loadInstalledPluginIndex,
-  resolveInstalledPluginIndexPolicyHash,
-} from "./installed-plugin-index.js";
+import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
 import {
   hasMissingInstalledPluginOwnerMetadata,
   createInstalledPluginOwnershipResolver as ownershipOf,
@@ -24,15 +17,8 @@ import {
 import { resolvePluginManifestInstallOwner as manifestOwner } from "./manifest-install-owner.js";
 import { loadPluginManifestRegistryForInstalledIndex as loadRegistry } from "./manifest-registry-installed.js";
 import { createIndex } from "./manifest-registry-installed.test-helpers.js";
-import { matchesPluginEntryExportId } from "./module-export.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
-import {
-  loadPluginMetadataSnapshot,
-  projectPluginMetadataSnapshot,
-} from "./plugin-metadata-snapshot.js";
-import { writeArtifacts } from "./public-surface.test-support.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
-import { readPersistedInstalledPluginIndexRowSync } from "./test-helpers/installed-plugin-index.js";
 
 const tempDirs: string[] = [];
 
@@ -57,19 +43,16 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
   it("preserves package entry identities through a persisted cold reload", async () => {
     const stateDir = makeTempDir();
     const packageDir = path.join(stateDir, "extensions", "pack");
-    fs.mkdirSync(path.join(packageDir, "dist"), { recursive: true });
+    fs.mkdirSync(packageDir, { recursive: true });
     writeJson(packageDir, "package.json", {
       name: "pack",
       version: "1.0.0",
-      openclaw: {
-        extensions: ["./src/one.ts", "./src/two.ts"],
-        runtimeExtensions: ["./dist/one-bundle.cjs", "./dist/two-bundle.cjs"],
-      },
+      openclaw: { extensions: ["./one.cjs", "./two.cjs"] },
     });
     writeJson(packageDir, "openclaw.plugin.json", { id: "pack", configSchema: { type: "object" } });
     for (const entry of ["one", "two"]) {
       fs.writeFileSync(
-        path.join(packageDir, "dist", `${entry}-bundle.cjs`),
+        path.join(packageDir, `${entry}.cjs`),
         `module.exports = { id: "pack/${entry}", register() {} };\n`,
         "utf8",
       );
@@ -102,11 +85,6 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
       ["pack/two", "pack", false],
     ]);
     await writePersistedInstalledPluginIndex(index, { stateDir });
-    const row = expectDefined(
-      readPersistedInstalledPluginIndexRowSync({ stateDir }),
-      "saved index",
-    );
-    expect(row.value_json).not.toContain('"legacyRuntimeId"');
     clearPluginMetadataLifecycleCaches();
     const persisted = expectDefined(await readIndex({ stateDir }), "persisted package index");
     const pluginIds = ["pack/one", "pack/two"];
@@ -125,14 +103,12 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
     expect(
       allEntries.plugins.map((p) => [p.id, path.basename(p.source), manifestOwner(p)]),
     ).toEqual([
-      ["pack/one", "one-bundle.cjs", "pack"],
-      ["pack/two", "two-bundle.cjs", "pack"],
+      ["pack/one", "one.cjs", "pack"],
+      ["pack/two", "two.cjs", "pack"],
     ]);
 
     const enabledEntries = loadRegistry(registryParams);
     expect(enabledEntries.plugins.map(({ id }) => id)).toEqual(["pack/one"]);
-
-    expect(matchesPluginEntryExportId(enabledEntries.plugins[0]!, "pack/one-bundle")).toBe(true);
 
     const ownerless = {
       ...persisted,
@@ -206,160 +182,6 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
     };
     expect(ownershipOf(ambiguous).resolvePackage("pack/one").ok).toBe(false);
     expect(hasMissingInstalledPluginOwnerMetadata(ambiguous, env)).toBe(true);
-  });
-
-  it("projects old row and config keys before cold filtering and retains them on refresh", async () => {
-    const stateDir = makeTempDir();
-    const root = path.join(stateDir, "pack");
-    writeArtifacts(root, {
-      "package.json": {
-        name: "pack",
-        openclaw: {
-          extensions: ["./one.ts", "./two.ts"],
-          runtimeExtensions: ["./one-bundle.mjs", "./two-bundle.mjs"],
-        },
-      },
-      "openclaw.plugin.json": { id: "pack", configSchema: { type: "object" } },
-      "one-bundle.mjs": "",
-      "two-bundle.mjs": "",
-    });
-    const env = { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" };
-    const config = {
-      plugins: {
-        load: { paths: [root] },
-        allow: ["pack/one-bundle"],
-        entries: {
-          "pack/one-bundle": { enabled: true, config: { note: "keep" } },
-          "pack/two-bundle": { enabled: false },
-        },
-      },
-    };
-    const fresh = loadInstalledPluginIndex({ config, env, stateDir, installRecords: {} });
-    expect(fresh.plugins.map((p) => [p.pluginId, p.enabled])).toEqual([
-      ["pack/one", true],
-      ["pack/two", false],
-    ]);
-    const raw = expectDefined(projectInstalledPluginIndexForStore(fresh), "serialized index");
-    for (const plugin of raw.plugins) {
-      plugin.pluginId += "-bundle";
-      plugin.enabled = false;
-    }
-    await writePersistedInstalledPluginIndex(raw, { stateDir });
-    const saved = () =>
-      expectDefined(readPersistedInstalledPluginIndexRowSync({ stateDir }), "SQLite row")
-        .value_json;
-    const before = saved();
-    clearPluginMetadataLifecycleCaches();
-    const index = expectDefined(await readIndex({ stateDir }), "released index");
-    const registry = loadRegistry({ index, config, env });
-    expect(registry.plugins.map((p) => p.id)).toEqual(["pack/one"]);
-    expect(matchesPluginEntryExportId(registry.plugins[0]!, "pack/one-bundle")).toBe(true);
-    const diagnostic = {
-      level: "warn" as const,
-      pluginId: "pack/one-bundle",
-      message: "recorded under the released ID",
-    };
-    const scoped = {
-      index: { ...index, diagnostics: [diagnostic] },
-      config,
-      env,
-      pluginIds: ["pack/one-bundle"],
-    };
-    for (const manifestRegistry of [undefined, registry]) {
-      const release = loadRegistry({ ...scoped, manifestRegistry });
-      expect(release.plugins.map((plugin) => plugin.id)).toEqual(["pack/one"]);
-      const source = loadRegistry({ ...scoped, manifestRegistry, pluginIds: ["pack/one"] });
-      expect(source.diagnostics).toContainEqual(diagnostic);
-      expect(release.diagnostics).toEqual(source.diagnostics);
-    }
-    const snapshot = loadPluginMetadataSnapshot({
-      index,
-      config,
-      env,
-      stateDir,
-      allowCurrent: false,
-    });
-    const sourceView = projectPluginMetadataSnapshot(snapshot, ["pack/one"]);
-    expect(sourceView.plugins.map((plugin) => plugin.id)).toEqual(["pack/one"]);
-    expect(projectPluginMetadataSnapshot(snapshot, scoped.pluginIds)).toBe(sourceView);
-    expect(saved()).toBe(before);
-    const unknown = { ...index, plugins: [{ ...index.plugins[0]!, pluginId: "pack/unlinked" }] };
-    const refused = loadRegistry({ index: unknown, config, env, includeDisabled: true });
-    expect(refused.plugins).toHaveLength(0);
-    expect(refused.diagnostics).toContainEqual(
-      expect.objectContaining({
-        pluginId: "pack/unlinked",
-        message: expect.stringContaining("Unresolved"),
-      }),
-    );
-    const sourceConfig = {
-      plugins: {
-        ...config.plugins,
-        allow: ["pack/one"],
-        entries: {
-          "pack/one": config.plugins.entries["pack/one-bundle"],
-          "pack/two": config.plugins.entries["pack/two-bundle"],
-        },
-      },
-    };
-    for (const [policy, savedEnabled] of [
-      [sourceConfig, false],
-      [config, true],
-    ] as const) {
-      await writePersistedInstalledPluginIndex(
-        { ...raw, policyHash: resolveInstalledPluginIndexPolicyHash(policy, env) },
-        { stateDir },
-      );
-      const runtime = await refreshPersistedInstalledPluginIndex({
-        config: policy,
-        env,
-        stateDir,
-        installRecords: {},
-        reason: "source-changed",
-      });
-      expect(runtime.plugins.map((p) => [p.pluginId, p.enabled])).toEqual([
-        ["pack/one", true],
-        ["pack/two", false],
-      ]);
-      expect(
-        expectDefined(await readIndex({ stateDir }), "republished baseline").plugins.map((p) => [
-          p.pluginId,
-          p.enabled,
-        ]),
-      ).toEqual([
-        ["pack/one-bundle", savedEnabled],
-        ["pack/two-bundle", false],
-      ]);
-    }
-    expect(saved()).not.toMatch(/packEntry(?:Runtime|Stored)Id/);
-  });
-
-  it("rejects a shared runtime basename even when a scoped index omits the sibling", () => {
-    const stateDir = makeTempDir();
-    const root = path.join(stateDir, "pack");
-    writeArtifacts(root, {
-      "package.json": {
-        name: "pack",
-        openclaw: {
-          extensions: ["./one.ts", "./two.ts"],
-          runtimeExtensions: ["./left/index.mjs", "./right/index.mjs"],
-        },
-      },
-      "openclaw.plugin.json": {
-        id: "pack",
-        legacyPluginIds: ["pack/index"],
-        configSchema: { type: "object" },
-      },
-      "left/index.mjs": "",
-      "right/index.mjs": "",
-    });
-    const config = { plugins: { load: { paths: [root] } } };
-    const env = { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" };
-    const index = loadInstalledPluginIndex({ config, env, stateDir, installRecords: {} });
-    const scoped = { ...index, plugins: index.plugins.filter((p) => p.pluginId === "pack/one") };
-    const registry = loadRegistry({ index: scoped, config, env, includeDisabled: true });
-    const entry = expectDefined(registry.plugins[0], "scoped entry");
-    expect(matchesPluginEntryExportId(entry, "pack/index")).toBe(false);
   });
 
   it("rechecks replaced package paths in the next ownership phase", () => {

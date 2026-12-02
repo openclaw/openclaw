@@ -7,7 +7,6 @@ import {
 } from "../../../plugins/config-state.js";
 import type { PluginManifestRecord } from "../../../plugins/manifest-registry.js";
 import * as manifestRegistry from "../../../plugins/manifest-registry.js";
-import { recordPackEntryAlias } from "../../../plugins/pack-entry-alias.js";
 import { createPluginManifestRecordFixture } from "../../../plugins/plugin-metadata.test-support.js";
 import {
   collectStalePluginConfigWarnings,
@@ -244,19 +243,6 @@ describe("doctor stale plugin config helpers", () => {
     };
     expect(scanStalePluginConfig(cfg)).toEqual([]);
     expect(maybeRepairStalePluginConfig(cfg).config).toEqual(cfg);
-  });
-
-  it("keeps settings under a declared pack alias while removing an unlinked ID", () => {
-    const alias = "pack/one-bundle";
-    vi.mocked(manifestRegistry.loadPluginManifestRegistryCore).mockReturnValue({
-      plugins: [recordPackEntryAlias(manifest("pack/one"), alias)],
-      diagnostics: [],
-    });
-    const entries = { [alias]: { enabled: false, config: { note: "keep" } } };
-    const result = maybeRepairStalePluginConfig({
-      plugins: { allow: [alias, "pack/missing"], entries },
-    });
-    expect(result.config.plugins).toEqual({ allow: [alias], entries });
   });
 
   it.each(["context-engine", ["memory", "context-engine"]] as const)(

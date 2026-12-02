@@ -6,7 +6,7 @@ import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import type { DeferredPluginMigration } from "../../../infra/deferred-plugin-migrations.js";
 import { isPathInside } from "../../../infra/path-guards.js";
 import { resolveUpdateRehearsalRoot } from "../../../infra/update-rehearsal-paths.js";
-import { normalizePackEntryConfig } from "../../../plugins/config-state.js";
+import { normalizePluginsConfig } from "../../../plugins/config-state.js";
 import { withPluginMetadataSnapshotScope } from "../../../plugins/current-plugin-metadata-snapshot.js";
 import { createBlockedPluginDiagnosticLookup } from "../../../plugins/discovery-availability.js";
 import { resolvePluginDoctorContractArtifact } from "../../../plugins/doctor-contract-artifact.js";
@@ -24,9 +24,7 @@ import {
 } from "../../../plugins/official-external-plugin-catalog.js";
 import { isPayloadMissing } from "../../../plugins/payload-verification.js";
 import { createPluginCache, withPluginCache } from "../../../plugins/plugin-cache.js";
-import { createPackEntryRecordNormalizer } from "../../../plugins/plugin-manifest-id-normalizer.js";
 import { normalizePluginPolicyId } from "../../../plugins/plugin-policy-id.js";
-import { groupPluginRecords } from "../../../plugins/record-groups.js";
 import {
   isArtifactPreservingStateRead,
   withOpenClawStateDatabaseReadSnapshot,
@@ -43,7 +41,6 @@ import {
 } from "./missing-configured-plugin-install.ids.js";
 
 export type PluginMigrationInspection = {
-  resolvePackEntryId?: (id: string) => string;
   requiredPluginIds: readonly string[];
   inspectionRequiredPluginIds: readonly string[];
   statelessPlugins: readonly { id: string; version?: string }[];
@@ -87,17 +84,15 @@ export async function inspectPluginMigrationAvailability(params: {
           const manifestIdsByPolicyId = new Map(
             metadata.plugins.map((plugin) => [normalizePluginPolicyId(plugin.id), plugin.id]),
           );
-          const resolvePackEntryId = createPackEntryRecordNormalizer(metadata.index.plugins);
           const manifestId = (id: string) =>
             manifestIdsByPolicyId.get(normalizePluginPolicyId(id)) ?? id;
-          const ownerId = (id: string) => manifestId(resolvePackEntryId?.(id) ?? id);
-          const configuredByOwner = groupPluginRecords(
-            new Set([...collectConfiguredPluginIds(params.cfg, env)].map(manifestId)),
-            ownerId,
+          const configuredPluginIds = new Set(
+            [...collectConfiguredPluginIds(params.cfg, env)].map(manifestId),
           );
-          const configuredPluginIds = new Set(configuredByOwner.keys());
           const configuredChannelIds = collectConfiguredChannelIds(params.cfg, env);
-          const blockedPluginIds = new Set([...collectBlockedPluginIds(params.cfg)].map(ownerId));
+          const blockedPluginIds = new Set(
+            [...collectBlockedPluginIds(params.cfg)].map(manifestId),
+          );
           const context = await resolveConfiguredPluginInstallContext({
             cfg: params.cfg,
             env,
@@ -121,7 +116,7 @@ export async function inspectPluginMigrationAvailability(params: {
           });
           const inspectedIds = new Set([
             ...selected,
-            ...(params.retainedPluginIds ?? []).map(ownerId),
+            ...(params.retainedPluginIds ?? []).map(manifestId),
           ]);
           const requiredPluginIds: string[] = [];
           const inspectionRequiredPluginIds: string[] = [];
@@ -156,7 +151,7 @@ export async function inspectPluginMigrationAvailability(params: {
           const statelessPlugins: { id: string; version?: string }[] = [];
           const unavailablePluginIds: string[] = [];
           const discoveryBlockedPluginIds: string[] = [];
-          const normalizedConfig = normalizePackEntryConfig(params.cfg.plugins, resolvePackEntryId);
+          const normalizedConfig = normalizePluginsConfig(params.cfg.plugins);
           const pending = [...inspectedIds].toSorted().flatMap((pluginId) => {
             if (!passesManifestOwnerBasePolicy({ plugin: { id: pluginId }, normalizedConfig })) {
               unavailablePluginIds.push(pluginId);
@@ -168,18 +163,13 @@ export async function inspectPluginMigrationAvailability(params: {
             if (blocked) {
               discoveryBlockedPluginIds.push(pluginId);
             }
-            const savedIds = configuredByOwner.get(pluginId) ?? [pluginId];
-            const installIds = savedIds.includes(pluginId) ? savedIds : [pluginId, ...savedIds];
             const unavailable =
               Boolean(blocked) ||
               !context.knownIds.has(pluginId) ||
-              installIds.some(
-                (id) =>
-                  (Object.hasOwn(context.records, id) &&
-                    isPayloadMissing(env, context.records[id]?.installPath)) ||
-                  context.installedPluginIdsWithRepairablePackages.has(id) ||
-                  context.configuredPluginIdsWithStaleDescriptors.has(id),
-              );
+              (Object.hasOwn(context.records, pluginId) &&
+                isPayloadMissing(env, context.records[pluginId]?.installPath)) ||
+              context.installedPluginIdsWithRepairablePackages.has(pluginId) ||
+              context.configuredPluginIdsWithStaleDescriptors.has(pluginId);
             if (unavailable || !plugin) {
               unavailablePluginIds.push(pluginId);
             }
@@ -191,7 +181,7 @@ export async function inspectPluginMigrationAvailability(params: {
             // config paths stay deferred because their source may be stale during an update.
             const availableWithoutPackageConvergence =
               (bundled && !blocked) ||
-              (!unavailable && installIds.some((id) => context.records[id]?.source === "path")) ||
+              (!unavailable && context.records[pluginId]?.source === "path") ||
               (plugin?.origin === "config" &&
                 rehearsalRoot !== undefined &&
                 isPathInside(rehearsalRoot, plugin.rootDir) &&
@@ -208,30 +198,26 @@ export async function inspectPluginMigrationAvailability(params: {
             if (!selected.has(pluginId) || available) {
               return [];
             }
-            const obligation = {
-              ...(requiredIds.has(pluginId) ? { requiresStateMigration: true as const } : {}),
-              ...(inspectionRequiredIds.has(pluginId)
-                ? { requiresDoctorInspection: true as const }
-                : {}),
-              reason: blocked
-                ? "The configured plugin is present but blocked. Fix the blocked plugin path before retrying its data/settings upgrade."
-                : params.deferInstallation
-                  ? "Package convergence must wait until the updating parent releases its install records."
-                  : "The configured plugin package is missing or has not converged.",
-              command: blocked ? "openclaw doctor --fix" : "openclaw update repair",
-            };
-            // The released key still owns its retained settings and explicit removal.
-            return savedIds.map((savedId) =>
-              Object.assign(
-                { pluginId: savedId },
-                obligation,
-                resolveDeferredPluginMigrationConfigPaths({
+            return [
+              {
+                pluginId,
+                ...(requiredIds.has(pluginId) ? { requiresStateMigration: true as const } : {}),
+                ...(inspectionRequiredIds.has(pluginId)
+                  ? { requiresDoctorInspection: true as const }
+                  : {}),
+                ...resolveDeferredPluginMigrationConfigPaths({
                   config: params.cfg,
-                  pluginId: savedId,
+                  pluginId,
                   compatibilityMigrationPaths: plugin?.configContracts?.compatibilityMigrationPaths,
                 }),
-              ),
-            );
+                reason: blocked
+                  ? "The configured plugin is present but blocked. Fix the blocked plugin path before retrying its data/settings upgrade."
+                  : params.deferInstallation
+                    ? "Package convergence must wait until the updating parent releases its install records."
+                    : "The configured plugin package is missing or has not converged.",
+                command: blocked ? "openclaw doctor --fix" : "openclaw update repair",
+              },
+            ];
           });
           const lookup = createInstalledPluginIndexScopeLookup(metadata.index);
           const replacementPluginIds: Record<string, string> = {};
@@ -269,7 +255,6 @@ export async function inspectPluginMigrationAvailability(params: {
           });
           return {
             pending,
-            ...(resolvePackEntryId ? { resolvePackEntryId } : {}),
             requiredPluginIds: requiredPluginIds.toSorted(),
             inspectionRequiredPluginIds: inspectionRequiredPluginIds.toSorted(),
             statelessPlugins,

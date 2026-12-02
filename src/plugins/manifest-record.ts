@@ -27,7 +27,6 @@ import {
   getOfficialExternalPluginCatalogEntryForPackage,
   getOfficialExternalPluginCatalogManifest,
 } from "./official-external-plugin-catalog.js";
-import { readPackEntryAlias, recordPackEntryAlias } from "./pack-entry-alias.js";
 import { isPathInside } from "./path-safety.js";
 import {
   pluginCacheExistsSync,
@@ -348,8 +347,7 @@ export function buildPluginManifestRecord(params: {
   const packageChannelCommands = normalizeManifestChannelCommandDefaults(
     params.candidate.packageManifest?.channel?.commands,
   );
-  const packAlias = readPackEntryAlias(params.candidate);
-  const record: PluginManifestRecord = {
+  return {
     id: pluginId,
     categories: params.manifest.categories,
     backupResources: params.manifest.backupResources,
@@ -377,13 +375,7 @@ export function buildPluginManifestRecord(params: {
     enabledByDefaultOnPlatforms: params.manifest.enabledByDefaultOnPlatforms,
     generationOverlap: params.manifest.generationOverlap,
     autoEnableWhenConfiguredProviders: params.manifest.autoEnableWhenConfiguredProviders,
-    // A pack manifest describes the package. Its aliases do not identify an individual child.
-    legacyPluginIds:
-      params.candidate.effectivePluginId &&
-      params.candidate.effectivePluginId !== params.manifest.id &&
-      (params.candidate.packageManifest?.extensions?.length ?? 0) > 1
-        ? undefined
-        : params.manifest.legacyPluginIds,
+    legacyPluginIds: params.manifest.legacyPluginIds,
     format: params.candidate.format ?? "openclaw",
     bundleFormat: params.candidate.bundleFormat,
     kind: params.manifest.kind,
@@ -481,7 +473,6 @@ export function buildPluginManifestRecord(params: {
         }
       : {}),
   };
-  return recordPackEntryAlias(record, packAlias);
 }
 
 export function buildBundleManifestRecord(params: {

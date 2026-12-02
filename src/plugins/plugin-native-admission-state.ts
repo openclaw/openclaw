@@ -10,7 +10,6 @@ import type {
   InstalledPluginIndexRecord,
 } from "./installed-plugin-index-types.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
-import { storedPackEntryId } from "./pack-entry-alias.js";
 import { safeRealpathSync } from "./path-safety.js";
 import type {
   InspectionNativeEsmPolicy,
@@ -399,7 +398,7 @@ export function preparePluginNativeAdmissions(
     }
     // Admission needs source and publication identity, not the inventory's catalogs or receipts.
     state.owners.set(root, {
-      pluginId: storedPackEntryId(record),
+      pluginId: record.pluginId,
       rootDir: record.rootDir,
       installRecordHash: record.installRecordHash,
       source: record.source,

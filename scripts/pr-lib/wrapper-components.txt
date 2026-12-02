@@ -1753,7 +1753,6 @@ src/plugins/install-root-context.ts
 src/plugins/install-source-info.ts
 src/plugins/install-types.ts
 src/plugins/installed-plugin-index-config-path-scope.ts
-src/plugins/installed-pack-entry.ts
 src/plugins/installed-plugin-index-facts.ts
 src/plugins/installed-plugin-index-hash.ts
 src/plugins/installed-plugin-index-install-owner.ts
@@ -1811,7 +1810,6 @@ src/plugins/official-external-plugin-catalog-hosted.ts
 src/plugins/official-external-plugin-catalog-snapshot-store.ts
 src/plugins/official-external-plugin-catalog-source.ts
 src/plugins/official-external-plugin-catalog.ts
-src/plugins/pack-entry-alias.ts
 src/plugins/package-compat.ts
 src/plugins/package-entry-resolution.ts
 src/plugins/package-entrypoints.ts
@@ -2053,6 +2051,7 @@ src/secrets/channel-contract-api.ts
 src/secrets/channel-env-var-names.ts
 src/secrets/channel-env-vars.ts
 src/secrets/channel-secret-basic-runtime.ts
+src/secrets/egress-proxy/environment.ts
 src/secrets/exact-hostname.ts
 src/secrets/model-provider-header-policy.ts
 src/secrets/official-external-channel-secret-contract.ts

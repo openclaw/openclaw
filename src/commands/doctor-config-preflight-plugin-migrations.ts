@@ -29,7 +29,7 @@ import type {
 } from "../infra/state-migrations.types.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { normalizePackEntryConfig } from "../plugins/config-state.js";
+import { normalizePluginsConfig } from "../plugins/config-state.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
 import { passesManifestOwnerBasePolicy } from "../plugins/manifest-owner-policy.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
@@ -92,9 +92,8 @@ export function createDoctorPluginMigrationPreparation(params: {
   integrityCheck?: "quick" | "full";
 }) {
   const previousById = new Map<string, DeferredPluginMigration>();
-  let resolvePackEntryId: PluginMigrationInspection["resolvePackEntryId"];
-  const ownerKey = (id: string) => normalizePluginPolicyId(resolvePackEntryId?.(id) ?? id);
-  const matchesOwner = (left: string, right: string) => ownerKey(left) === ownerKey(right);
+  const matchesOwner = (left: string, right: string) =>
+    normalizePluginPolicyId(left) === normalizePluginPolicyId(right);
   const hasOwner = (ids: ReadonlySet<string>, pluginId: string) =>
     [...ids].some((id) => matchesOwner(id, pluginId));
   const previousOwner = (pluginId: string) =>
@@ -151,7 +150,6 @@ export function createDoctorPluginMigrationPreparation(params: {
     if (!inspection) {
       return;
     }
-    resolvePackEntryId = inspection.resolvePackEntryId;
     statelessPlugins = new Map(inspection.statelessPlugins.map(({ id, version }) => [id, version]));
     runtimePluginAliases = new Set(inspection.runtimePluginAliases);
     unavailablePluginIds = new Set(inspection.unavailablePluginIds);
@@ -306,7 +304,6 @@ export function createDoctorPluginMigrationPreparation(params: {
             resolveDeferredPluginMigrationConfigPaths({
               config: snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
               pluginId: plugin.pluginId,
-              resolvePackEntryId,
               compatibilityMigrationPaths: metadata?.plugins.find((record) =>
                 matchesOwner(record.id, plugin.pluginId),
               )?.configContracts?.compatibilityMigrationPaths,
@@ -330,7 +327,6 @@ export function createDoctorPluginMigrationPreparation(params: {
           ...resolveDeferredPluginMigrationConfigPaths({
             config: sourceSnapshot?.sourceConfigBeforeMigrations ?? sourceSnapshot?.sourceConfig,
             pluginId: failure.pluginId,
-            resolvePackEntryId,
             compatibilityMigrationPaths: metadata?.plugins.find((record) =>
               matchesOwner(record.id, failure.pluginId),
             )?.configContracts?.compatibilityMigrationPaths,
@@ -366,7 +362,7 @@ export function createDoctorPluginMigrationPreparation(params: {
             hasOwner(inactivePluginIds, plugin.pluginId) &&
             !hasOwner(discoveryBlockedPluginIds, plugin.pluginId) &&
             (plugin.requiresStateMigration ||
-              hasDeferredPluginMigrationConfig(sourceConfig, plugin, resolvePackEntryId)),
+              hasDeferredPluginMigrationConfig(sourceConfig, plugin)),
         )
         .map((plugin) => plugin.pluginId);
       if (
@@ -414,7 +410,7 @@ export function createDoctorPluginMigrationPreparation(params: {
             sourceSnapshot?.valid &&
             sourceConfig &&
             !installationDeferred &&
-            !hasDeferredPluginMigrationConfig(sourceConfig, plugin, resolvePackEntryId)
+            !hasDeferredPluginMigrationConfig(sourceConfig, plugin)
           ) {
             const successor = Object.entries(replacementPluginIds).find(([id]) =>
               matchesOwner(id, plugin.pluginId),
@@ -433,11 +429,8 @@ export function createDoctorPluginMigrationPreparation(params: {
                 ([id, entry]) => matchesOwner(id, plugin.pluginId) && entry.enabled === true,
               ) &&
               passesManifestOwnerBasePolicy({
-                plugin: { id: resolvePackEntryId?.(plugin.pluginId) ?? plugin.pluginId },
-                normalizedConfig: normalizePackEntryConfig(
-                  sourceConfig.plugins,
-                  resolvePackEntryId,
-                ),
+                plugin: { id: plugin.pluginId },
+                normalizedConfig: normalizePluginsConfig(sourceConfig.plugins),
               });
             if (
               !explicitlyEnabled &&

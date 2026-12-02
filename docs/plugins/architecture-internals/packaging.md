@@ -84,24 +84,8 @@ A plugin directory may include a `package.json` with `openclaw.extensions`:
 ```
 
 Each entry becomes a plugin. If the pack lists multiple extensions, the plugin
-id becomes `<manifestOrPackageName>/<fileBase>`. The manifest id takes precedence
-over the unscoped package name. The file base comes from the declared
-`openclaw.extensions` entry. For example, `./src/safety.ts` keeps the id
-`my-pack/safety` when its `runtimeExtensions` entry points to `./dist/safety-bundle.mjs`.
-Each entry must resolve to a different runtime file. Discovery reports an error
-for entries that share a file.
-
-Older releases used the compiled filename for pack IDs. The package declaration
-links that spelling to the source ID. Startup, settings lookup, and reload
-accept either name for the same entry, including after a cold start. The
-installed index and user config keep their saved IDs. When a background source
-refresh republishes a row under its old ID, an unchanged policy keeps its cached
-enabled flag if resolving the alias alone would change it. A name that no longer
-matches a declaration cannot identify a child. Update that reference explicitly.
-
-If two declarations would have the same ID, or one declaration would take a
-sibling's runtime ID, the conflicting entries keep their released runtime IDs.
-Other entries in the same pack keep their declared source IDs.
+id becomes `<manifestOrPackageName>/<fileBase>` (manifest id wins when
+present; otherwise the unscoped `package.json` name).
 
 If your plugin imports npm deps, install them in that directory so
 `node_modules` is available (`npm install` / `pnpm install`).

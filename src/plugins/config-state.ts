@@ -81,37 +81,6 @@ function resolvePluginsConfigSnapshot(input?: OpenClawConfig["plugins"]): Plugin
   return value;
 }
 
-/** Fold a checked package alias only in the runtime view; retain the authored keys for writes. */
-export function normalizePackEntryConfig(
-  input: OpenClawConfig["plugins"],
-  resolve: ((id: string) => string) | undefined,
-): NormalizedPluginsConfig {
-  if (!resolve) {
-    return normalizePluginsConfig(input);
-  }
-  const normalized = normalizePluginsConfigWithResolverCore(input, (id) =>
-    resolve(normalizePluginId(id)),
-  );
-  // A second spelling cannot implicitly enable a child the operator explicitly disabled.
-  for (const [key, entry] of Object.entries(input?.entries ?? {})) {
-    const id = normalizePluginPolicyId(resolve(normalizePluginId(key)));
-    if (
-      entry?.enabled === false &&
-      normalized.entries[id]?.enabled === true &&
-      (id !== normalizePluginPolicyId(key) ||
-        Object.keys(input?.entries ?? {}).some(
-          (other) => other !== key && normalizePluginPolicyId(resolve(other)) === id,
-        ))
-    ) {
-      normalized.entries[id].enabled = false;
-    }
-  }
-  if (normalized.slots.memory) {
-    normalized.slots.memory = resolve(normalized.slots.memory);
-  }
-  return normalized;
-}
-
 /** Registration facts belong to the prepared runtime/source policy pair, across load scopes. */
 export function resolvePreparedPluginRegistrationConfigKey(params: {
   runtimeConfig: OpenClawConfig["plugins"];

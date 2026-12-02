@@ -66,16 +66,11 @@ function uniquePaths(paths: readonly string[][]): string[][] {
   return [...new Map(paths.map((path) => [JSON.stringify(path), path])).values()];
 }
 
-function pluginConfigPaths(
-  config: unknown,
-  pluginId: string,
-  resolvePackEntryId?: (id: string) => string,
-): string[][] {
+function pluginConfigPaths(config: unknown, pluginId: string): string[][] {
   const entries = isRecord(config) && isRecord(config.plugins) ? config.plugins.entries : undefined;
-  const policyId = (id: string) => normalizePluginPolicyId(resolvePackEntryId?.(id) ?? id);
   return isRecord(entries)
     ? Object.keys(entries)
-        .filter((id) => policyId(id) === policyId(pluginId))
+        .filter((id) => normalizePluginPolicyId(id) === normalizePluginPolicyId(pluginId))
         .map((id) => ["plugins", "entries", id, "config"])
     : [];
 }
@@ -84,7 +79,6 @@ function pluginConfigPaths(
 export function hasDeferredPluginMigrationConfig(
   config: unknown,
   pending: DeferredPluginMigration,
-  resolvePackEntryId?: (id: string) => string,
 ): boolean {
   if (
     (pending.validationExcludedPaths ?? []).some(
@@ -93,7 +87,7 @@ export function hasDeferredPluginMigrationConfig(
   ) {
     return true;
   }
-  const configPaths = pluginConfigPaths(config, pending.pluginId, resolvePackEntryId);
+  const configPaths = pluginConfigPaths(config, pending.pluginId);
   return [...(pending.configPaths ?? []), ...configPaths].some((segments) => {
     const value = readPathValue(config, segments);
     return (
@@ -115,7 +109,6 @@ export function hasDeferredPluginMigrationConfig(
 export function resolveDeferredPluginMigrationConfigPaths(params: {
   config: unknown;
   pluginId: string;
-  resolvePackEntryId?: (id: string) => string;
   compatibilityMigrationPaths?: readonly string[];
 }): Pick<DeferredPluginMigration, "configPaths" | "validationExcludedPaths"> {
   const compatibilityPaths = (params.compatibilityMigrationPaths ?? []).flatMap((pathPattern) =>
@@ -124,7 +117,7 @@ export function resolveDeferredPluginMigrationConfigPaths(params: {
     ),
   );
   const configPaths = uniquePaths([
-    ...pluginConfigPaths(params.config, params.pluginId, params.resolvePackEntryId),
+    ...pluginConfigPaths(params.config, params.pluginId),
     ["session", "store"],
     ...compatibilityPaths,
   ]).filter((path) => readPathValue(params.config, path) !== undefined);

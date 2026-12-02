@@ -24,10 +24,7 @@ import {
   resolveInstalledPluginIndexInstallOwner,
 } from "./installed-plugin-index-install-owner.js";
 import type { InstalledPluginIndex, InstalledPluginIndexRecord } from "./installed-plugin-index.js";
-import {
-  extractPluginInstallRecordsFromInstalledPluginIndex,
-  projectInstalledPackIndex,
-} from "./installed-plugin-index.js";
+import { extractPluginInstallRecordsFromInstalledPluginIndex } from "./installed-plugin-index.js";
 import {
   normalizeManifestObjectList,
   optionalManifestFields,
@@ -46,7 +43,6 @@ import {
   type PluginPackageChannel,
   type PluginPackageChannelCliOption,
 } from "./manifest.js";
-import { readPackEntryAlias, recordPackEntryAlias } from "./pack-entry-alias.js";
 import {
   parsePluginCacheJson,
   pluginCacheExistsSync,
@@ -55,7 +51,6 @@ import {
 } from "./plugin-cache-files.js";
 import { getPluginCache } from "./plugin-cache.js";
 import { tracePluginLifecyclePhase } from "./plugin-lifecycle-trace.js";
-import { createPackEntryRecordNormalizer } from "./plugin-manifest-id-normalizer.js";
 import { normalizePluginDependencySpecs } from "./status-dependencies-core.js";
 import type { PluginDependencySpecMap } from "./status-dependencies.types.js";
 
@@ -533,10 +528,7 @@ export function prepareInstalledPluginCandidateResolver(params: {
       : [],
   );
   return (plugin) => {
-    const candidate = recordPackEntryAlias(
-      toPluginCandidate(plugin, env),
-      readPackEntryAlias(plugin),
-    );
+    const candidate = toPluginCandidate(plugin, env);
     // Explicit managed paths carry the requested workspace during discovery;
     // restore that same provenance when hydrating the persisted inventory.
     if (
@@ -577,26 +569,21 @@ export function loadPluginManifestRegistryForInstalledIndex(params: {
         return { plugins: [], diagnostics: [] };
       }
       const env = params.env ?? process.env;
-      const index = projectInstalledPackIndex(params.index, params.config, env);
-      const resolvePackId =
-        params.pluginIds?.some((id) => id.includes("/")) &&
-        createPackEntryRecordNormalizer(index.plugins);
-      const scopedIds = resolvePackId ? params.pluginIds?.map(resolvePackId) : params.pluginIds;
-      const pluginIdSet = scopedIds?.length ? new Set(scopedIds) : null;
+      const pluginIdSet = params.pluginIds?.length ? new Set(params.pluginIds) : null;
       const diagnostics = pluginIdSet
-        ? index.diagnostics.filter((diagnostic) => {
+        ? params.index.diagnostics.filter((diagnostic) => {
             const pluginId = diagnostic.pluginId;
-            return !pluginId || pluginIdSet.has(resolvePackId ? resolvePackId(pluginId) : pluginId);
+            return !pluginId || pluginIdSet.has(pluginId);
           })
-        : index.diagnostics;
+        : params.index.diagnostics;
       if (params.manifestRegistry && !params.bundledChannelConfigCollector) {
-        const cache = getInstalledPluginIndexFacts(index)
+        const cache = getInstalledPluginIndexFacts(params.index)
           ? getPluginCache().metadata.preparedManifests
           : undefined;
         let selections = cache?.get(params.manifestRegistry);
         const key = cache
           ? JSON.stringify([
-              resolveInstalledManifestRegistryIndexFingerprint(index),
+              resolveInstalledManifestRegistryIndexFingerprint(params.index),
               pluginIdSet ? [...pluginIdSet].toSorted() : null,
               params.includeDisabled === true,
             ])
@@ -607,7 +594,7 @@ export function loadPluginManifestRegistryForInstalledIndex(params: {
         }
         const prepared = {
           plugins: selectInstalledPluginManifestRecords(
-            index,
+            params.index,
             params.manifestRegistry,
             pluginIdSet,
             params.includeDisabled,
@@ -628,7 +615,7 @@ export function loadPluginManifestRegistryForInstalledIndex(params: {
         workspaceDir: params.workspaceDir,
         env,
       });
-      const candidates = index.plugins
+      const candidates = params.index.plugins
         .filter((plugin) => params.includeDisabled || plugin.enabled)
         .filter((plugin) => !pluginIdSet || pluginIdSet.has(plugin.pluginId))
         .map(resolveCandidate);

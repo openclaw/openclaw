@@ -14,7 +14,6 @@ import { runPluginRegisterSyncInRegistry } from "./loader-module-runtime.js";
 import { recordPluginError } from "./loader-records.js";
 import type { PluginRegistrationPlan } from "./loader-registration-plan.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
-import { matchesPluginEntryExportId } from "./module-export.js";
 import { openPluginRootFileSync } from "./path-safety.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { withProfile } from "./plugin-load-profile.js";
@@ -76,7 +75,13 @@ export function loadSetupRuntimeChannelCandidate(params: {
   if (!setupRegistration.plugin) {
     return false;
   }
-  if (!channelPluginIdBelongsToManifest(manifestRecord, setupRegistration.plugin.id)) {
+  if (
+    !channelPluginIdBelongsToManifest({
+      channelId: setupRegistration.plugin.id,
+      pluginId: record.id,
+      manifestChannels: manifestRecord.channels,
+    })
+  ) {
     params.pushPluginLoadError(
       `plugin id mismatch (config uses "${record.id}", setup export uses "${setupRegistration.plugin.id}")`,
     );
@@ -140,10 +145,7 @@ export function loadSetupRuntimeChannelCandidate(params: {
       return recordSetupFailure(error, "load", "failed to load setup-runtime entry");
     }
     const runtimeRegistration = resolveBundledRuntimeChannelRegistration(runtimeMod);
-    if (
-      runtimeRegistration.id &&
-      !matchesPluginEntryExportId(manifestRecord, runtimeRegistration.id)
-    ) {
+    if (runtimeRegistration.id && runtimeRegistration.id !== record.id) {
       params.pushPluginLoadError(
         `plugin id mismatch (config uses "${record.id}", runtime entry uses "${runtimeRegistration.id}")`,
       );
@@ -171,7 +173,7 @@ export function loadSetupRuntimeChannelCandidate(params: {
     if (runtimePluginRegistration.plugin) {
       if (
         runtimePluginRegistration.plugin.id &&
-        !matchesPluginEntryExportId(manifestRecord, runtimePluginRegistration.plugin.id)
+        runtimePluginRegistration.plugin.id !== record.id
       ) {
         params.pushPluginLoadError(
           `plugin id mismatch (config uses "${record.id}", runtime export uses "${runtimePluginRegistration.plugin.id}")`,

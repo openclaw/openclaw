@@ -27,7 +27,6 @@ import { resolvePluginManifestInstallOwner } from "./manifest-install-owner.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import type { PluginPackageChannel } from "./manifest.js";
-import { readPackEntryAlias, recordPackEntryAlias } from "./pack-entry-alias.js";
 import { isPathInside } from "./path-safety.js";
 import { pluginCacheRealpathSync, readPluginCacheFile } from "./plugin-cache-files.js";
 import { hasKind } from "./slots.js";
@@ -315,7 +314,7 @@ export function buildInstalledPluginIndexRecords(params: {
       indexRecord.packageJson = packageJson;
     }
     return recordInstalledPluginIndexInstallOwner(
-      recordPackEntryAlias(indexRecord, readPackEntryAlias(record)),
+      indexRecord,
       installOwner,
       candidate ? isPluginCandidateInstallOwnerAmbiguous(candidate) : false,
     );

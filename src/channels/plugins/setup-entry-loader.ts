@@ -88,7 +88,11 @@ export function loadSetupChannelPluginFromManifestRecord(params: {
       }
       if (
         !registration.plugin ||
-        !channelPluginIdBelongsToManifest(params.record, registration.plugin.id)
+        !channelPluginIdBelongsToManifest({
+          channelId: registration.plugin.id,
+          pluginId: params.record.id,
+          manifestChannels: params.record.channels,
+        })
       ) {
         return {};
       }

@@ -61,18 +61,11 @@ import {
 } from "./installed-plugin-index-store.js";
 import {
   INSTALLED_PLUGIN_INDEX_WARNING,
-  prepareStoredPackEntryEnablement,
   type InstalledPluginIndex,
   type RefreshInstalledPluginIndexParams,
 } from "./installed-plugin-index.js";
 import { forgetPublishedPluginSnapshotCandidates } from "./installed-plugin-snapshot-candidates.kernel.js";
 import type { PluginSnapshotCandidateOperation } from "./installed-plugin-snapshot-candidates.types.js";
-import {
-  retainStoredPackEntryIds,
-  storedPackEntryRow,
-  readPackEntryAlias,
-  projectPackEntryRow,
-} from "./pack-entry-alias.js";
 import { PLUGIN_LIFECYCLE_LEASE_IDENTITY } from "./plugin-lifecycle-lease-identity.js";
 import {
   withPluginLifecycleLeaseAsync,
@@ -199,37 +192,6 @@ function resolveNextInstalledPluginIndexRevision(current: number | null): number
   return Math.max(Date.now(), (current ?? 0) + 1);
 }
 
-type IndexWriteOptions = InstalledPluginIndexStoreOptions &
-  Pick<RefreshInstalledPluginIndexParams, "config">;
-
-function preparePackRowsForStore(index: InstalledPluginIndex, options: IndexWriteOptions) {
-  if (!index.plugins.some(readPackEntryAlias)) {
-    return undefined;
-  }
-  const isEnabledUnderStoredId = prepareStoredPackEntryEnablement(index, options);
-  return (previous: InstalledPluginIndex | null | undefined) => {
-    const previousEnabled =
-      isEnabledUnderStoredId && previous?.policyHash === index.policyHash
-        ? new Map(previous.plugins.map((row) => [row.pluginId, row.enabled]))
-        : undefined;
-    return retainStoredPackEntryIds(index.plugins, previous?.plugins).map((row) => {
-      const stored = storedPackEntryRow(row);
-      // A source refresh keeps the cached bit when only interpreting the ID alias changes it.
-      if (stored.pluginId !== row.pluginId && previousEnabled && isEnabledUnderStoredId) {
-        const before = previousEnabled.get(stored.pluginId);
-        if (
-          before !== undefined &&
-          before !== row.enabled &&
-          isEnabledUnderStoredId(stored) === before
-        ) {
-          stored.enabled = before;
-        }
-      }
-      return stored;
-    });
-  };
-}
-
 function serializePersistedInstalledPluginIndex(index: InstalledPluginIndex) {
   return {
     version: index.version,
@@ -249,7 +211,7 @@ function serializePersistedInstalledPluginIndex(index: InstalledPluginIndex) {
     plugins: index.plugins.map((plugin) => {
       const installOwner = resolveInstalledPluginIndexInstallOwner(plugin);
       return {
-        ...storedPackEntryRow(plugin),
+        ...plugin,
         ...(installOwner ? { installOwner } : {}),
         ...(isInstalledPluginIndexInstallOwnerAmbiguous(plugin)
           ? { installOwnerAmbiguous: true }
@@ -272,17 +234,11 @@ function serializePersistedInstalledPluginIndex(index: InstalledPluginIndex) {
  */
 export function projectInstalledPluginIndexForStore(
   index: InstalledPluginIndex,
-  previous?: InstalledPluginIndex,
-  options: IndexWriteOptions = {},
 ): InstalledPluginIndex | null {
-  const prepared = preparePersistedInstalledPluginIndex(index);
-  prepared.plugins = preparePackRowsForStore(index, options)?.(previous) ?? index.plugins;
-  const persisted = serializePersistedInstalledPluginIndex(prepared);
-  const stored = parseInstalledPluginIndex(safeParseJson(JSON.stringify(persisted)));
-  if (stored && previous) {
-    preservePluginSourceAdmissions(previous, stored);
-  }
-  return stored;
+  const persisted = serializePersistedInstalledPluginIndex(
+    preparePersistedInstalledPluginIndex(index),
+  );
+  return parseInstalledPluginIndex(safeParseJson(JSON.stringify(persisted)));
 }
 
 function writePersistedInstalledPluginIndexRow(
@@ -324,7 +280,7 @@ function writePersistedInstalledPluginIndexRow(
 
 export function writePersistedInstalledPluginIndexToSqlite(
   index: InstalledPluginIndex,
-  options: IndexWriteOptions & { database?: OpenClawStateDatabase },
+  options: InstalledPluginIndexStoreOptions & { database?: OpenClawStateDatabase },
   lease: InstalledPluginIndexWriteLease,
   preserveAdmissions = false,
   pluginCohort?: PluginCohortIndexBinding,
@@ -333,7 +289,6 @@ export function writePersistedInstalledPluginIndexToSqlite(
 ): InstalledPluginIndexWriteReceipt {
   assertWritableInstalledPluginIndexStoreOptions(options);
   const persisted = preparePersistedInstalledPluginIndex(index);
-  const packRowsForStore = preparePackRowsForStore(index, options);
   return runOpenClawStateWriteTransaction(
     ({ db, path: databasePath }) => {
       const before = readInstalledPluginIndexRow(db);
@@ -353,9 +308,6 @@ export function writePersistedInstalledPluginIndexToSqlite(
         previousInstallRecords = state.status === "valid" ? state.records : {};
       }
       lease.assertOwnedInTransaction(db);
-      if (packRowsForStore) {
-        persisted.plugins = packRowsForStore(previous);
-      }
       if (preserveAdmissions) {
         preservePluginSourceAdmissions(previous, persisted);
         preservePluginSourceSnapshots(previous, persisted);
@@ -391,15 +343,6 @@ export function writePersistedInstalledPluginIndexToSqlite(
         );
       }
       // Refresh returns this projection; publish its replaced diagnostic array with the row.
-      if (packRowsForStore) {
-        index.plugins = persisted.plugins.map((stored, i) => {
-          const entry = index.plugins[i]!;
-          const alias = readPackEntryAlias(entry);
-          return alias
-            ? projectPackEntryRow({ ...stored, enabled: entry.enabled }, entry.pluginId, alias)
-            : stored;
-        });
-      }
       index.diagnostics = persisted.diagnostics;
       index.retiredSourceSnapshots = persisted.retiredSourceSnapshots;
       const after = writePersistedInstalledPluginIndexRow(db, persisted, revision);

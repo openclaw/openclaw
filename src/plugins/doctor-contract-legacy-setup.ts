@@ -31,7 +31,14 @@ export function loadLegacyChannelStateMigrationDetector(
       ) as Partial<BundledChannelSetupEntryContract> | null; // SAFETY: Shapes are checked below before invoking callbacks.
       if (entry?.kind !== "bundled-channel-setup-entry") {
         const { plugin } = resolveSetupChannelRegistration(entry);
-        if (!plugin?.id || !channelPluginIdBelongsToManifest(record, plugin.id)) {
+        if (
+          !plugin?.id ||
+          !channelPluginIdBelongsToManifest({
+            channelId: plugin.id,
+            pluginId: record.id,
+            manifestChannels: record.channels,
+          })
+        ) {
           return null;
         }
         const detector = plugin.lifecycle?.detectLegacyStateMigrations;

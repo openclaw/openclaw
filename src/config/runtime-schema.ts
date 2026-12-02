@@ -1,5 +1,4 @@
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
-import { createPackEntryRecordNormalizer } from "../plugins/plugin-manifest-id-normalizer.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import {
@@ -25,21 +24,8 @@ export function buildRuntimeConfigSchemaFromRegistry(
 }
 
 function collectRuntimeSchemaMetadata(registry: PluginManifestRegistry, config: OpenClawConfig) {
-  const plugins = collectPluginSchemaMetadataCore(registry);
-  const resolve = createPackEntryRecordNormalizer(registry.plugins);
-  if (resolve) {
-    // Redact and validate the actual authored path even when its key is a compiled entry name.
-    const byId = new Map(plugins.map((plugin) => [plugin.id, plugin]));
-    for (const key of Object.keys(config.plugins?.entries ?? {})) {
-      const id = resolve(key);
-      const owner = byId.get(id);
-      if (key !== id && owner && !byId.has(key)) {
-        plugins.push({ ...owner, id: key, providerRequest: undefined });
-      }
-    }
-  }
   return {
-    plugins,
+    plugins: collectPluginSchemaMetadataCore(registry),
     channels: collectChannelSchemaMetadataCore(
       registry,
       resolveChannelSchemaSelection(registry, config),
