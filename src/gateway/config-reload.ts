@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import { runOutsideSetupCredentialAccess } from "../agents/auth-profiles/setup-access.js";
 import type { ConfigRuntimeEnvPublication } from "../config/config-env-vars.js";
 import {
@@ -423,13 +422,8 @@ export function startGatewayConfigReloader(
     await appliedRevision.flush(currentConfig);
     await checkpoint();
     let publishedSource: { rollback: () => Promise<void>; commit?: () => void } | undefined;
-    // An empty section can change the snapshot without selecting a reload action.
-    const unchanged =
-      !pluginLifecycle &&
-      changedPaths.length === 0 &&
-      isDeepStrictEqual(currentCompareConfig, nextCompareConfig);
     const publishSource =
-      unchanged && opts.onEffectiveConfigUnchanged
+      changedPaths.length === 0 && !pluginLifecycle && opts.onEffectiveConfigUnchanged
         ? async () => {
             publishedSource ??= await opts.onEffectiveConfigUnchanged!(
               nextConfig,
@@ -524,7 +518,7 @@ export function startGatewayConfigReloader(
       }
       await notifyCommitted();
     };
-    if (unchanged) {
+    if (changedPaths.length === 0 && !pluginLifecycle) {
       if (
         candidate &&
         acceptedSourceSnapshot &&
@@ -562,9 +556,7 @@ export function startGatewayConfigReloader(
     opts.log.info(
       changedPaths.length > 0
         ? `config change detected; evaluating reload (${changedPaths.join(", ")})`
-        : pluginLifecycle
-          ? "plugin metadata changed with identical config; applying plugin lifecycle"
-          : "config structure changed without reload actions; publishing snapshot",
+        : "plugin metadata changed with identical config; applying plugin lifecycle",
     );
     if (followUp.mode === "none") {
       opts.log.info(`config reload skipped by writer intent (${followUp.reason})`);

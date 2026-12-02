@@ -266,7 +266,8 @@ describe("managed reload authored source", () => {
     activateSecretsRuntimeSnapshotWithSource(await prepare(initial), initial);
     const handlers = createSecretHandlers(createActivator(), prepare);
     const { clock, scheduler } = createConfigReloadTestClock();
-    const harness = createReloaderHarness(async () => makeSnapshot({ config: initial }), {
+    const readSnapshot = vi.fn(async () => makeSnapshot({ config: initial }));
+    const harness = createReloaderHarness(readSnapshot, {
       scheduler,
       initialConfig: initial,
       onNoopConfigCommit: handlers.onHotReload,
@@ -274,10 +275,17 @@ describe("managed reload authored source", () => {
     });
     await harness.reloader.ready;
     const application = createRuntimeConfigWriteApplication();
-    harness.emitWrite(attachRuntimeConfigWriteApplication(makeWrite(config, "saved"), application));
+    const write = makeWrite(config, "saved");
+    readSnapshot.mockResolvedValue(write.snapshot);
+    harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
     await clock.advanceBy(0);
     expect(getRuntimeConfigSnapshot()?.approvals).toEqual({});
     await expect(application.result).resolves.toBe("applied");
+    harness.watcher.emit("change");
+    await clock.advanceBy(0);
+    expect(harness.onConfigCandidateCommitted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ persistedHash: "saved", changedPaths: ["approvals"] }),
+    );
   });
 
   it("acknowledges a delayed managed write already applied by the watcher with resolved secrets", async () => {

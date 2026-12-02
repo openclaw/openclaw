@@ -195,11 +195,24 @@ export function resolveConfigReloadDelta(
     previousPluginInstallConfig,
     nextPluginInstallConfig,
   );
-  const changedPaths = [...configChangedPaths, ...pluginInstallRecordChangedPaths];
+  // Refined paths select reload actions. Adding an empty parent (e.g. approvals: {})
+  // can select none but still needs a snapshot commit and config.changed notification.
+  const structuralPaths = configChangedPaths.length
+    ? []
+    : diffConfigPaths(currentCompareConfig, nextCompareConfig);
+  const changedPaths = [
+    ...configChangedPaths,
+    ...structuralPaths,
+    ...pluginInstallRecordChangedPaths,
+  ];
   const buildPlan = (pluginLifecycle: GatewayReloadPlan["pluginLifecycle"]) =>
     buildGatewayReloadPlan(changedPaths, {
       pluginLifecycle,
-      noopPaths: [...configInstallMetadata.noopPaths, ...installMetadata.noopPaths],
+      noopPaths: [
+        ...structuralPaths,
+        ...configInstallMetadata.noopPaths,
+        ...installMetadata.noopPaths,
+      ],
       forceChangedPaths: [
         ...configInstallMetadata.forceChangedPaths,
         ...installMetadata.forceChangedPaths,
