@@ -1,6 +1,7 @@
 import { createServer } from "node:net";
 import path from "node:path";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { createModelProviderRouteOverrideResolver } from "../config/model-provider-config.js";
 import { selectSessionTranscriptActiveEntries } from "../config/sessions/transcript-tree.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
@@ -19,11 +20,17 @@ export function selectQaActiveSessionTranscriptEvents(events: readonly unknown[]
 }
 
 // QA compares the same prepared provider facts the Gateway uses for runtime selection.
-export async function readQaCodexModelRouteSupport(
+export async function isQaOpenClawCodexRouteComparable(
   config: OpenClawConfig,
   provider: string,
   modelId: string,
 ) {
+  // Transport overrides alone rule out native Codex. This also works before
+  // provider plugins have been loaded in the QA command process.
+  const overrides = createModelProviderRouteOverrideResolver({ provider, authoredConfig: config });
+  if (overrides(modelId) === "present") {
+    return false;
+  }
   const { buildAgentHarnessSupportContext } = await import("../agents/harness/support.js");
   const { modelProvider } = buildAgentHarnessSupportContext({
     config,
@@ -33,10 +40,11 @@ export async function readQaCodexModelRouteSupport(
     contextManagement: "native",
     agentId: "qa",
   });
-  return {
-    transportOverrides: modelProvider?.requestTransportOverrides,
-    compatibleIds: modelProvider?.runtimePolicy?.compatibleIds,
-  };
+  const compatibleIds = modelProvider?.runtimePolicy?.compatibleIds;
+  return (
+    modelProvider?.requestTransportOverrides !== "present" &&
+    (!compatibleIds || (compatibleIds.includes("openclaw") && compatibleIds.includes("codex")))
+  );
 }
 
 export { mergeAttemptToolMediaPayloads } from "../agents/embedded-agent-runner/run/tool-media-payloads.js";

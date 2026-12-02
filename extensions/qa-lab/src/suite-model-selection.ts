@@ -67,15 +67,12 @@ export async function resolveQaEfficiencyBenchmarkModels(
     let comparable =
       (id === "openai" || id === "codex") && providers[provider]?.auth !== "native-command";
     if (comparable && (providers[provider] || id === "codex")) {
-      const { readQaCodexModelRouteSupport } = await import("openclaw/plugin-sdk/qa-runtime");
-      const { transportOverrides, compatibleIds } = await readQaCodexModelRouteSupport(
+      const { isQaOpenClawCodexRouteComparable } = await import("openclaw/plugin-sdk/qa-runtime");
+      comparable = await isQaOpenClawCodexRouteComparable(
         { models: { providers } },
         provider,
         model,
       );
-      comparable =
-        transportOverrides !== "present" &&
-        (!compatibleIds || (compatibleIds.includes("openclaw") && compatibleIds.includes("codex")));
     }
     if (!comparable) {
       throw new Error(
