@@ -6,6 +6,7 @@ import type { AgentsListResult } from "../../api/types.ts";
 import { createNativeNotificationsCapability } from "../../app/native-notifications.ts";
 import { terminalOpenResult } from "../../components/terminal/terminal-panel.test-support.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
+import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { PaletteDraftHost } from "../../test-helpers/palette-session-draft.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -174,11 +175,26 @@ it.each([
 );
 
 it("leaves the Mac app's ask until the reply ends when the new session opens in front", async () => {
-  const { flow, permissionGestures } = notificationFixture("native");
+  const { context, flow, permissionGestures } = notificationFixture("native");
+  const { gateway, publishEvent } = createApplicationGateway(context.gateway.snapshot);
+  vi.spyOn(context.gateway, "subscribeEvents").mockImplementation(gateway.subscribeEvents);
+  const key = "agent:main:dashboard:notification-onboarding";
+  vi.mocked(context.sessions.createResult).mockResolvedValue({
+    key,
+    initialRun: { status: "started", runId: "foreground" },
+  });
+  const finish = (sessionKey: string, runId: string) =>
+    publishEvent({ type: "event", event: "chat", payload: { sessionKey, runId, state: "final" } });
 
   await submitFromClick(flow, false);
-
+  finish("agent:main:other", "foreground");
+  finish(key, "subagent-announcement");
+  await Promise.resolve();
   expect(permissionGestures).toEqual([]);
+  finish(key, "foreground");
+  finish(key, "foreground");
+  await Promise.resolve();
+  expect(permissionGestures).toHaveLength(1);
 });
 
 it.each(["programmatic", "empty", "command", "blocked"] as const)(

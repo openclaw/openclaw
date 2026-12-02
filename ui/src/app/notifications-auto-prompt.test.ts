@@ -19,19 +19,27 @@ function nativeContext() {
     webPush: { snapshot: { supported: false } },
   } as unknown as Parameters<typeof autoPromptNotificationsOnSend>[0];
   const chat = (state: string) =>
-    publishEvent({ type: "event", event: "chat", payload: { sessionKey: "main", state } });
+    publishEvent({
+      type: "event",
+      event: "chat",
+      payload: { sessionKey: "main", runId: "submitted", state },
+    });
   return { context, requestPermission, chat };
 }
 
-it("asks the Mac app for notifications once the first reply ends, not while it streams", () => {
+it("asks the Mac app for notifications once the first reply ends, not while it streams", async () => {
   const { context, requestPermission, chat } = nativeContext();
 
-  autoPromptNotificationsOnSend(context, { afterReply: true });
+  autoPromptNotificationsOnSend(context, { afterReply: true })?.({
+    sessionKey: "main",
+    runId: "submitted",
+  });
   chat("delta");
   autoPromptNotificationsOnSend(context, { afterReply: true });
   expect(requestPermission).not.toHaveBeenCalled();
 
   chat("final");
   chat("final");
+  await Promise.resolve();
   expect(requestPermission).toHaveBeenCalledOnce();
 });

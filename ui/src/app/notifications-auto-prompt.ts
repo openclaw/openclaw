@@ -1,3 +1,4 @@
+import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import type { ApplicationContext } from "./context.ts";
 
 const NOTIFICATIONS_AUTO_PROMPT_KEY = "openclaw.control.notificationsAutoPrompt.v1";
@@ -29,6 +30,16 @@ export function shouldAutoPromptNotificationsOnSend(
   );
 }
 
+export function promptComposerNotifications(
+  context: NotificationsContext,
+  candidate: NotificationsAutoPromptCandidate,
+  afterReply: boolean,
+) {
+  return hasActiveNotificationPromptGesture() && shouldAutoPromptNotificationsOnSend(candidate)
+    ? autoPromptNotificationsOnSend(context, { afterReply })
+    : undefined;
+}
+
 function markAutoPrompted(storage: Storage): void {
   // Persist the one-shot contract before asking so re-entrant sends cannot prompt twice.
   try {
@@ -38,11 +49,13 @@ function markAutoPrompted(storage: Storage): void {
   }
 }
 
-/** When `afterReply` is true, the Mac app waits for the streaming reply to finish before asking. */
+type SubmittedRun = { sessionKey: string; runId: string };
+
+/** Browser and background prompts use the gesture. A foreground Mac send binds its admitted run. */
 export function autoPromptNotificationsOnSend(
   context: NotificationsContext,
   options: { afterReply: boolean },
-): void {
+): ((run: SubmittedRun | Promise<SubmittedRun | null>) => void) | undefined {
   let storage: Storage;
   try {
     storage = localStorage;
@@ -71,23 +84,42 @@ export function autoPromptNotificationsOnSend(
       request();
       return;
     }
-    // The macOS dialog is a system window that would cover the streaming reply. Native
-    // requests do not need a user gesture, so wait until a reply ends; if the app closes
-    // before then, the one-shot ask is already marked done and Settings remains the fallback.
-    const stop = context.gateway.subscribeEvents((event) => {
-      const state = (event.payload as { state?: unknown } | undefined)?.state;
-      if (
-        event.event === "chat" &&
-        (state === "final" || state === "aborted" || state === "error")
-      ) {
-        stop();
-        // Re-check permission so a denial made while waiting cannot reopen System Settings.
-        if (nativeNotifications.snapshot.permission === "notDetermined") {
-          request();
+    return (admission) => {
+      // sessions.create assigns the run on the Gateway. Its final can cross the create reply,
+      // so subscribe now and compare terminal identities once admission settles.
+      const submitted = Promise.resolve(admission);
+      let asked = false;
+      const stop = context.gateway.subscribeEvents((event) => {
+        if (event.event !== "chat") {
+          return;
         }
-      }
-    });
-    return;
+        const chat = event.payload as Partial<SubmittedRun & { state: string }> | undefined;
+        if (chat?.state !== "final" && chat?.state !== "aborted" && chat?.state !== "error") {
+          return;
+        }
+        const { sessionKey, runId } = chat;
+        void submitted.then(
+          (run) => {
+            if (
+              !asked &&
+              run &&
+              runId === run.runId &&
+              areUiSessionKeysEquivalent(sessionKey, run.sessionKey)
+            ) {
+              asked = true;
+              stop();
+              if (nativeNotifications.snapshot.permission === "notDetermined") {
+                request();
+              }
+            }
+          },
+          () => {},
+        );
+      });
+      void submitted.then((run) => {
+        if (!run) stop();
+      }, stop);
+    };
   }
 
   const snapshot = context.webPush.snapshot;
@@ -117,4 +149,5 @@ export function autoPromptNotificationsOnSend(
   } catch {
     // Notification prompting must never interrupt chat sending.
   }
+  return undefined;
 }
