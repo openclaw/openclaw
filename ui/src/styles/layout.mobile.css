@@ -51,6 +51,7 @@
       position: fixed;
       top: calc(8px + var(--safe-area-top));
       height: calc(var(--shell-content-height) - 16px);
+      padding-top: var(--drawer-toast-clearance, 0px);
       left: var(--safe-area-left);
       z-index: 70;
       width: min(90vw, 336px);
