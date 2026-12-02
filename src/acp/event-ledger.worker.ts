@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { jsonNativeFieldsValid, jsonType } from "../infra/database-engine/json-values.js";
 import { engineUnboundedRowLimit } from "../infra/database-engine/row-limit.js";
 import { engineGreatest } from "../infra/database-engine/scalar.js";
 import {
@@ -20,12 +21,9 @@ import {
   type AcpEventLedgerEntry,
   type AcpEventLedgerReplay,
   type AcpReplayBoundary,
+  type AcpReplayLookup,
 } from "./event-ledger.types.js";
-import type {
-  AcpReplayAppendInput,
-  AcpReplayStartInput,
-  AcpReplayReadInput,
-} from "./event-ledger.worker-contract.js";
+import type { AcpReplayAppendInput, AcpReplayStartInput } from "./event-ledger.worker-contract.js";
 
 const MAX_SESSIONS = 200;
 const MAX_EVENTS_PER_SESSION = 5_000;
@@ -477,22 +475,19 @@ function appendSqliteUpdate(
   trimSqliteLedger(db);
 }
 
-function readSqliteReplay(db: EngineConnection, input: AcpReplayReadInput): AcpEventLedgerReplay {
+function readSqliteReplay(db: EngineConnection, input: AcpReplayLookup): AcpEventLedgerReplay {
   const query = getNodeSqliteKysely<AcpLedgerDatabase>(db);
   let selected = query
     .selectFrom("acp_replay_sessions")
-    .select(["session_id", "session_key"])
+    .select(["session_id", "session_key", "cwd"])
     .where("complete", "=", 1);
-  if (input.kind === "key") {
-    selected = selected
-      .where("session_key", "=", input.sessionKey)
-      .orderBy("updated_at", "desc")
-      .orderBy("session_id", "asc");
-  } else {
+  if (input.sessionKey !== undefined) {
+    selected = selected.where("session_key", "=", input.sessionKey);
+  }
+  if (input.sessionId !== undefined) {
     selected = selected.where("session_id", "=", input.sessionId);
-    if (input.kind === "bound") {
-      selected = selected.where("session_key", "=", input.sessionKey);
-    }
+  } else {
+    selected = selected.orderBy("updated_at", "desc").orderBy("session_id", "asc");
   }
   // Eligibility and payload share one statement's snapshot; incomplete sessions
   // never join their history, and empty complete sessions retain their identity.
@@ -500,10 +495,38 @@ function readSqliteReplay(db: EngineConnection, input: AcpReplayReadInput): AcpE
     db,
     query
       .selectFrom(selected.limit(1).as("session"))
-      .leftJoin("acp_replay_events as event", "event.session_id", "session.session_id")
+      .leftJoin("acp_replay_events as event", (join) => {
+        const bound = join.onRef("event.session_id", "=", "session.session_id");
+        if (!input.checkpointOnly) {
+          return bound;
+        }
+        // Resume needs only the latest checkpoint, not the recorded ACP updates.
+        return bound.on("event.seq", "=", (eb) =>
+          eb
+            .selectFrom("acp_replay_events as marker")
+            .select("marker.seq")
+            .whereRef("marker.session_id", "=", "session.session_id")
+            .where("marker.run_id", "is", null)
+            .where((expr) => {
+              const json = expr.ref("marker.update_json");
+              return expr(
+                expr
+                  .case()
+                  .when(jsonNativeFieldsValid(db, json))
+                  .then(jsonType(db, json, expr.val("$.gatewayHistoryThrough")))
+                  .end(),
+                "is not",
+                null,
+              );
+            })
+            .orderBy("marker.seq", "desc")
+            .limit(1),
+        );
+      })
       .select([
         "session.session_id as replay_session_id",
         "session.session_key as replay_session_key",
+        "session.cwd",
         "event.session_id",
         "event.seq",
         "event.at",
@@ -521,12 +544,13 @@ function readSqliteReplay(db: EngineConnection, input: AcpReplayReadInput): AcpE
     complete: true,
     sessionId: session.replay_session_id,
     sessionKey: session.replay_session_key,
+    cwd: session.cwd,
     events: [],
   };
   for (const row of rows) {
     const record = readLedgerRecord(row);
     if (record && "gatewayHistoryThrough" in record) {
-      replay.boundary = { ...record, seq: normalizeSqliteInteger(row.seq) };
+      (replay.checkpoints ??= []).push({ ...record, seq: normalizeSqliteInteger(row.seq) });
     } else if (record) {
       replay.events.push(record);
     }
@@ -584,7 +608,7 @@ export const acpReplayOperations = {
       },
       { operationLabel: "acp.replay.incomplete" },
     ),
-  "acpReplay.read": (input: AcpReplayReadInput, { open }) => readSqliteReplay(open().db, input),
+  "acpReplay.read": (input: AcpReplayLookup, { open }) => readSqliteReplay(open().db, input),
   "acpReplay.sessionKey": (input: { sessionId: string }, { open }) =>
     readSqliteSessionById(open().db, input.sessionId)?.session_key,
 } satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;

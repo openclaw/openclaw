@@ -118,41 +118,18 @@ export class AcpTranslatorSessionUpdates {
     }
   }
 
-  readLedgerReplay(params: {
-    sessionId: string;
-    sessionKey: string;
-  }): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplay(params),
-      `replay fallback for ${params.sessionId}`,
-    );
-  }
-
-  readLedgerReplayBySessionId(sessionId: string): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplayBySessionId({ sessionId }),
-      `exact replay fallback for ${sessionId}`,
-    );
-  }
-
-  readLedgerReplayBySessionKey(sessionKey: string): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplayBySessionKey({ sessionKey }),
-      `session-key replay fallback for ${sessionKey}`,
-    );
-  }
-
-  private async readReplay(
-    read: () => Promise<AcpEventLedgerReplay>,
-    failure: string,
+  async readLedgerReplay(
+    lookup: Parameters<AcpEventLedger["readReplay"]>[0],
   ): Promise<AcpEventLedgerReplay> {
     if (this.stopped) {
       return { complete: false, events: [] };
     }
     try {
-      return await this.track(read());
+      return await this.track(this.options.eventLedger.readReplay(lookup));
     } catch (err) {
-      this.options.log(`event ledger ${failure}: ${String(err)}`);
+      this.options.log(
+        `event ledger replay fallback for ${lookup.sessionId ?? lookup.sessionKey}: ${String(err)}`,
+      );
       return { complete: false, events: [] };
     }
   }

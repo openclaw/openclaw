@@ -39,7 +39,7 @@ import { parseSessionMeta } from "./session-mapper.js";
 import type { SessionSnapshot } from "./translator.presentation.js";
 import type { AcpPendingApprovalRelay } from "./translator.prompt-state.js";
 import { AcpTranslatorPromptStream } from "./translator.prompt-stream.js";
-import { readGatewayReplayHistory, prepareSessionReplay } from "./translator.replay.js";
+import { readGatewayReplayHistory, mergeSessionUpdates } from "./translator.replay.js";
 import { AcpTranslatorSessionState } from "./translator.session-state.js";
 import { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 import { ACP_AGENT_INFO } from "./types.js";
@@ -224,31 +224,47 @@ export class AcpGatewayAgent {
   }
 
   readonly newSession = async (params: NewSessionRequest): Promise<NewSessionResponse> => {
-    this.assertSupportedSessionSetup(params.mcpServers);
-    assertAbsoluteCwd(params.cwd, "session/new");
-    this.enforceSessionCreateRateLimit("newSession");
-
     const sessionId = randomUUID();
+    return { sessionId, ...(await this.openSession("new", sessionId, params)) };
+  };
+
+  readonly loadSession = (params: LoadSessionRequest): Promise<LoadSessionResponse> =>
+    this.openSession("load", params.sessionId, params);
+
+  readonly resumeSession = (params: ResumeSessionRequest): Promise<ResumeSessionResponse> =>
+    this.openSession("resume", params.sessionId, params);
+
+  private async openSession(
+    mode: "new" | "load" | "resume",
+    sessionId: string,
+    params: NewSessionRequest | LoadSessionRequest | ResumeSessionRequest,
+  ): Promise<LoadSessionResponse> {
+    this.assertSupportedSessionSetup(params.mcpServers ?? []);
+    if (mode !== "load") {
+      assertAbsoluteCwd(params.cwd, `session/${mode}`);
+    }
+    const existing = mode === "new" ? undefined : this.sessionStore.getSession(sessionId);
+    if (!existing) {
+      this.enforceSessionCreateRateLimit(`${mode}Session`);
+    }
     const meta = parseSessionMeta(params["_meta"]);
-    const fallbackKey = `acp-bridge:${sessionId}`;
-    const hasExplicitRouting = Boolean(
-      meta.sessionKey ||
+    const explicit =
       meta.sessionLabel ||
-      this.opts.defaultSessionKey ||
-      this.opts.defaultSessionLabel,
-    );
-    let sessionKey = fallbackKey;
-    let boundary: AcpReplayBoundary | undefined;
-    if (hasExplicitRouting) {
-      sessionKey = await this.resolveSessionKeyFromMeta({ meta, fallbackKey });
-      try {
-        const history = await readGatewayReplayHistory(this.gateway, sessionKey, true);
-        sessionKey = history.key ?? sessionKey;
-        boundary = history.boundary;
-      } catch (err) {
-        this.log(`attachment history unavailable for ${sessionKey}: ${String(err)}`);
-      }
-    } else {
+      meta.sessionKey ||
+      this.opts.defaultSessionLabel ||
+      this.opts.defaultSessionKey;
+    const ledgerKey =
+      mode === "new" ? undefined : await this.sessionUpdates.readLedgerSessionKey(sessionId);
+    const fallbackKey =
+      mode === "new" ? `acp-bridge:${sessionId}` : (existing?.sessionKey ?? ledgerKey ?? sessionId);
+    const requestedKey =
+      mode === "new" && !explicit
+        ? fallbackKey
+        : await this.resolveSessionKeyFromMeta({ meta, fallbackKey });
+    let sessionKey = requestedKey;
+    let current: AcpReplayBoundary | undefined;
+    let history: Awaited<ReturnType<typeof readGatewayReplayHistory>> | undefined;
+    if (mode === "new" && !explicit) {
       // The creation receipt binds an empty chat without a separate history read.
       const created = await this.gateway.request<{
         key: string;
@@ -256,104 +272,123 @@ export class AcpGatewayAgent {
         entry?: { lifecycleRevision?: string };
       }>("sessions.create", { key: sessionKey, cwd: params.cwd });
       sessionKey = created.key ?? sessionKey;
-      boundary = {
+      current = {
         gatewayHistoryThrough: null,
         gatewaySessionId: created.sessionId,
         gatewayLifecycleRevision: created.entry?.lifecycleRevision,
       };
-    }
-    const session = this.sessionStore.createSession({
-      sessionId,
-      sessionKey,
-      cwd: params.cwd,
-    });
-    await this.sessionUpdates.startLedgerSession(session, {
-      complete: true,
-      reset: true,
-      boundary,
-    });
-    this.log(`newSession: ${session.sessionId} -> ${session.sessionKey}`);
-    const sessionSnapshot = await this.sessionState.getSnapshot(session.sessionKey);
-    const presentation = await this.publishSessionSnapshot(session, sessionSnapshot, true);
-    return { sessionId: session.sessionId, ...presentation };
-  };
-
-  readonly loadSession = async (params: LoadSessionRequest): Promise<LoadSessionResponse> => {
-    this.assertSupportedSessionSetup(params.mcpServers);
-    if (!this.sessionStore.hasSession(params.sessionId)) {
-      this.enforceSessionCreateRateLimit("loadSession");
-    }
-
-    const meta = parseSessionMeta(params["_meta"]);
-    const hasExplicitRouting = Boolean(
-      meta.sessionKey ||
-      meta.sessionLabel ||
-      this.opts.defaultSessionKey ||
-      this.opts.defaultSessionLabel,
-    );
-    let ledgerReplay: AcpEventLedgerReplay | undefined;
-    let fallbackKey = params.sessionId;
-    if (!hasExplicitRouting) {
-      ledgerReplay = await this.sessionUpdates.readLedgerReplayBySessionId(params.sessionId);
-      if (!ledgerReplay.complete) {
-        ledgerReplay = await this.sessionUpdates.readLedgerReplayBySessionKey(params.sessionId);
-      }
-      // Trimmed replay history still keeps the bridge session's binding.
-      fallbackKey =
-        ledgerReplay.sessionKey ??
-        (await this.sessionUpdates.readLedgerSessionKey(params.sessionId)) ??
-        fallbackKey;
-    }
-    const requestedKey = await this.resolveSessionKeyFromMeta({ meta, fallbackKey });
-    const [sessionSnapshot, history] = await Promise.all([
-      this.sessionState.getSnapshot(requestedKey),
-      readGatewayReplayHistory(this.gateway, requestedKey).catch((err: unknown) => {
-        this.log(`session transcript fallback for ${requestedKey}: ${String(err)}`);
-        return undefined;
-      }),
-    ]);
-    const sessionKey = history?.key ?? requestedKey;
-    if (!ledgerReplay) {
-      // Older bridges stored a routed alias until the first chat event supplied the canonical key.
-      for (const key of new Set([sessionKey, requestedKey])) {
-        ledgerReplay = await this.sessionUpdates.readLedgerReplay({
-          sessionId: params.sessionId,
-          sessionKey: key,
+    } else {
+      history = await readGatewayReplayHistory(this.gateway, requestedKey, mode !== "load").catch(
+        (err: unknown) => {
+          this.log(`session transcript fallback for ${requestedKey}: ${String(err)}`);
+          return undefined;
+        },
+      );
+      current = history?.boundary;
+      sessionKey = history?.key ?? requestedKey;
+      if (mode === "resume" && !history?.key && !existing && !explicit && ledgerKey) {
+        const resolved = await this.gateway.request<{ key?: string }>("sessions.resolve", {
+          key: ledgerKey,
         });
-        if (
-          !ledgerReplay.complete &&
-          (params.sessionId === sessionKey || params.sessionId === requestedKey)
-        ) {
-          ledgerReplay = await this.sessionUpdates.readLedgerReplayBySessionKey(key);
+        if (!resolved?.key) {
+          throw new Error(`Session key not found: ${ledgerKey}`);
         }
-        if (ledgerReplay.complete) {
-          break;
+        sessionKey = resolved.key;
+      }
+    }
+    const sessionSnapshot =
+      mode === "resume" && (!existing || sessionKey !== existing.sessionKey)
+        ? await this.sessionState.getExistingSnapshot(sessionKey)
+        : await this.sessionState.getSnapshot(sessionKey);
+    let replay: AcpEventLedgerReplay = { complete: false, events: [] };
+    let rerouted = false;
+    if (mode !== "new") {
+      const keys = new Set([sessionKey, requestedKey]);
+      if (ledgerKey && !keys.has(ledgerKey)) {
+        // A stored bridge alias may predate canonical Gateway keys. An explicit
+        // route to a different conversation must not adopt that ledger's events.
+        const resolved = await this.gateway.request<{ key?: string }>("sessions.resolve", {
+          key: ledgerKey,
+          allowMissing: true,
+        });
+        if (resolved?.key === sessionKey) {
+          keys.add(ledgerKey);
+        } else {
+          rerouted = Boolean(explicit);
+        }
+      }
+      const checkpointOnly = mode === "resume";
+      if (ledgerKey && keys.has(ledgerKey)) {
+        replay = await this.sessionUpdates.readLedgerReplay({
+          sessionId,
+          sessionKey: ledgerKey,
+          checkpointOnly,
+        });
+      }
+      if (!replay.complete && keys.has(sessionId)) {
+        for (const key of keys) {
+          replay = await this.sessionUpdates.readLedgerReplay({ sessionKey: key, checkpointOnly });
+          if (replay.complete) {
+            break;
+          }
         }
       }
     }
-    ledgerReplay ??= { complete: false, events: [] };
+    const previous = replay.checkpoints?.at(-1);
     if (
-      (!history && ledgerReplay.complete) ||
-      (ledgerReplay.boundary?.gatewaySessionId && !history?.boundary.gatewaySessionId)
+      (!history && replay.complete) ||
+      ((rerouted || previous?.gatewaySessionId) && !current?.gatewaySessionId) ||
+      (previous?.gatewayLifecycleRevision &&
+        previous.gatewaySessionId === current?.gatewaySessionId &&
+        !current?.gatewayLifecycleRevision)
     ) {
       throw new Error("Cannot verify the current Gateway conversation for replay.");
     }
-    const replay = prepareSessionReplay(history, ledgerReplay);
+    const replaced =
+      (rerouted && !replay.sessionId) ||
+      Boolean(
+        previous?.gatewaySessionId &&
+        (previous.gatewaySessionId !== current?.gatewaySessionId ||
+          previous.gatewayLifecycleRevision !== current?.gatewayLifecycleRevision),
+      );
+    const checkpoint =
+      current?.gatewaySessionId &&
+      (replaced ||
+        !previous?.gatewaySessionId ||
+        previous.gatewayHistoryThrough !== current.gatewayHistoryThrough)
+        ? current
+        : undefined;
     const session = this.sessionStore.createSession({
-      sessionId: params.sessionId,
+      sessionId,
       sessionKey,
-      ledgerSessionId: ledgerReplay.sessionId ?? params.sessionId,
+      ledgerSessionId: replay.sessionId ?? sessionId,
       cwd: params.cwd,
     });
-    // A reset keeps the public key and can even keep the transcript ID. Replace
-    // the writable ledger itself, so the next load also sees only this lifetime.
-    await this.sessionUpdates.startLedgerSession(session, replay.start);
-    this.log(`loadSession: ${session.sessionId} -> ${session.sessionKey}`);
-    for (const update of replay.updates) {
-      await this.sessionUpdates.emit({ sessionId: session.sessionId, update });
+    if (
+      checkpoint ||
+      !replay.complete ||
+      replaced ||
+      replay.sessionKey !== sessionKey ||
+      replay.cwd !== params.cwd
+    ) {
+      await this.sessionUpdates.startLedgerSession(session, {
+        complete: mode === "new" || Boolean(current?.gatewaySessionId) || replay.complete,
+        reset: replaced,
+        ifMissing: !replay.complete,
+        boundary: checkpoint,
+      });
     }
-    return await this.publishSessionSnapshot(session, sessionSnapshot, false);
-  };
+    if (mode === "load") {
+      for (const update of mergeSessionUpdates(
+        history?.messages ?? [],
+        replaced ? undefined : replay,
+      )) {
+        await this.sessionUpdates.emit({ sessionId, update });
+      }
+    }
+    this.log(`${mode}Session: ${sessionId} -> ${sessionKey}`);
+    return this.publishSessionSnapshot(session, sessionSnapshot, mode === "new");
+  }
 
   readonly listSessions = async (params: ListSessionsRequest): Promise<ListSessionsResponse> => {
     const requestedCwd = normalizeOptionalString(params.cwd);
@@ -414,58 +449,6 @@ export class AcpGatewayAgent {
           })
         : null,
     };
-  };
-
-  readonly resumeSession = async (params: ResumeSessionRequest): Promise<ResumeSessionResponse> => {
-    this.assertSupportedSessionSetup(params.mcpServers ?? []);
-    assertAbsoluteCwd(params.cwd, "session/resume");
-
-    const existingSession = this.sessionStore.getSession(params.sessionId);
-    if (!existingSession) {
-      this.enforceSessionCreateRateLimit("resumeSession");
-    }
-
-    const meta = parseSessionMeta(params["_meta"]);
-    const hasExplicitRouting = Boolean(
-      meta.sessionKey ||
-      meta.sessionLabel ||
-      this.opts.defaultSessionKey ||
-      this.opts.defaultSessionLabel,
-    );
-    let fallbackKey = existingSession?.sessionKey ?? params.sessionId;
-    if (!existingSession && !hasExplicitRouting) {
-      // Resume needs the binding even when bounded replay history is incomplete.
-      const ledgerKey = await this.sessionUpdates.readLedgerSessionKey(params.sessionId);
-      if (ledgerKey) {
-        // Gateway owns canonicalization of the bridge alias into its agent namespace.
-        const resolved = await this.gateway.request<{ ok: true; key: string }>("sessions.resolve", {
-          key: ledgerKey,
-        });
-        if (!resolved?.key) {
-          throw new Error(`Session key not found: ${ledgerKey}`);
-        }
-        fallbackKey = resolved.key;
-      }
-    }
-    const sessionKey = await this.resolveSessionKeyFromMeta({
-      meta,
-      fallbackKey,
-    });
-
-    const shouldRequireGatewaySession =
-      !existingSession || sessionKey !== existingSession.sessionKey;
-    const sessionSnapshot = shouldRequireGatewaySession
-      ? await this.sessionState.getExistingSnapshot(sessionKey)
-      : await this.sessionState.getSnapshot(sessionKey);
-
-    const session = this.sessionStore.createSession({
-      sessionId: params.sessionId,
-      sessionKey,
-      cwd: params.cwd,
-    });
-    await this.sessionUpdates.startLedgerSession(session, { complete: false });
-    this.log(`resumeSession: ${session.sessionId} -> ${session.sessionKey}`);
-    return await this.publishSessionSnapshot(session, sessionSnapshot, false);
   };
 
   readonly closeSession = async (params: CloseSessionRequest): Promise<CloseSessionResponse> => {

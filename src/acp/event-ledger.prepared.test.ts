@@ -125,7 +125,7 @@ describe("ACP replay worker", () => {
     const before = Date.now();
     await f.record("accepted");
     const after = Date.now();
-    const replay = await f.ledger.readReplayBySessionId(f.session);
+    const replay = await f.ledger.readReplay({ sessionId: f.session.sessionId });
     expect(replay.events.slice(3).map((event) => [event.seq, event.runId, event.update])).toEqual([
       [4, undefined, update(large)],
       [5, "run-漢😀", update("small after large")],
@@ -143,7 +143,7 @@ describe("ACP replay worker", () => {
     expectAcpReplayUtf8Accounting(db);
     await closeOpenClawStateDatabaseAsync();
     await f.record("after reopen");
-    const reopened = await f.ledger.readReplayBySessionId(f.session);
+    const reopened = await f.ledger.readReplay({ sessionId: f.session.sessionId });
     expect(reopened.events.at(-1)).toMatchObject({ seq: 7, update: update("after reopen") });
     expectAcpReplayUtf8Accounting(f.db());
   });
@@ -161,7 +161,7 @@ describe("ACP replay worker", () => {
       2,
       JSON.stringify({ sessionUpdate: "user_message_chunk", content: content("tail") }),
     ]);
-    await expect(ledger.readReplayBySessionId(session)).resolves.toEqual({
+    await expect(ledger.readReplay({ sessionId: session.sessionId })).resolves.toEqual({
       complete: false,
       events: [],
     });
@@ -249,7 +249,7 @@ describe("ACP replay worker", () => {
       ...Array.from({ length: 4_999 }, (_, index) => (index + 3) * 10),
       50_011,
     ]);
-    await expect(first.readReplayBySessionId({ sessionId: "b" })).resolves.toEqual({
+    await expect(first.readReplay({ sessionId: "b" })).resolves.toEqual({
       complete: false,
       events: [],
     });

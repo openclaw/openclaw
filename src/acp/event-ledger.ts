@@ -34,10 +34,6 @@ export function createSqliteAcpEventLedger(
       }),
     markIncomplete: (session) => execute("acpReplay.incomplete", { ...session, now: Date.now() }),
     readSessionKey: (session) => execute("acpReplay.sessionKey", session),
-    readReplay: ({ sessionId, sessionKey }) =>
-      execute("acpReplay.read", { kind: "bound", sessionId, sessionKey }),
-    readReplayBySessionId: ({ sessionId }) => execute("acpReplay.read", { kind: "id", sessionId }),
-    readReplayBySessionKey: ({ sessionKey }) =>
-      execute("acpReplay.read", { kind: "key", sessionKey }),
+    readReplay: (lookup) => execute("acpReplay.read", lookup),
   };
 }

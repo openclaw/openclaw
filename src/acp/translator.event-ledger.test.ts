@@ -127,7 +127,7 @@ it("replays complete sessions by ACP ID and Gateway key into one canonical ledge
   await listed.chat(followUpRun, "final", "Follow-up answer");
   await expect(followUp).resolves.toEqual({ stopReason: "end_turn" });
   expect(await userPrompts(ledger, ref)).toHaveLength(2);
-  await expect(ledger.readReplayBySessionId({ sessionId: ref.sessionKey })).resolves.toEqual({
+  await expect(ledger.readReplay({ sessionId: ref.sessionKey })).resolves.toEqual({
     complete: false,
     events: [],
   });

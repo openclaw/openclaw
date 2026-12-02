@@ -93,7 +93,9 @@ it.each<Route>([
       ...(lookup ? [["sessions.resolve", lookup]] : []),
       ...(reset ? [["sessions.reset", { key: selectedKey }]] : []),
       ...(expected === undefined ? [["sessions.create", { key: selectedKey, cwd }]] : []),
-      ...(expected !== undefined ? [["chat.history", { sessionKey: selectedKey, limit: 1 }]] : []),
+      ...(expected !== undefined
+        ? [["chat.history", { sessionKey: selectedKey, limit: 1, maxChars: 1 }]]
+        : []),
       ["sessions.list", { limit: 200, search: selectedKey, includeDerivedTitles: true }],
     ]);
   },
@@ -269,10 +271,8 @@ it("loads the current chat and its ACP events by either handle across detach and
   await agent.setSessionMode({ sessionId, modeId: "off" });
   await agent.prompt(createPromptRequest(sessionId, "Exact editor prompt"));
   messages.push({ role: "user", content: "After", __openclaw: { id: "after", runId: "r3" } });
-  const load = async (handle: string) => {
-    sessionUpdate.mockClear();
-    await agent.loadSession(createLoadSessionRequest(handle, cwd));
-    return sessionUpdate.mock.calls.flatMap(([{ update }]) => {
+  const timeline = () =>
+    sessionUpdate.mock.calls.flatMap(([{ update }]) => {
       if (update.sessionUpdate === "current_mode_update") {
         return [update.currentModeId];
       }
@@ -285,24 +285,32 @@ it("loads the current chat and its ACP events by either handle across detach and
       }
       return [];
     });
+  const load = async (handle: string) => {
+    sessionUpdate.mockClear();
+    await agent.loadSession(createLoadSessionRequest(handle, cwd));
+    return timeline();
   };
+  const beforeReset = ["Before", "off", "Exact editor prompt", "Committed answer", "After"];
+  expect(await load(sessionKey)).toEqual(beforeReset);
+  await agent.setSessionMode({ sessionId: sessionKey, modeId: "high" });
   for (const handle of [sessionId, sessionKey]) {
-    expect(await load(handle)).toEqual([
-      "Before",
-      "off",
-      "Exact editor prompt",
-      "Committed answer",
-      "After",
-    ]);
+    expect.soft(await load(handle)).toEqual([...beforeReset, "high"]);
   }
   lifecycleRevision = "after-reset";
   messages.push(
     { role: "system", content: "Reset", __openclaw: { kind: "reset", id: "reset-boundary" } },
     { role: "user", content: "New chat", __openclaw: { id: "new", runId: "r4" } },
   );
-  expect(await load(sessionKey)).toEqual(["New chat"]);
-  await agent.setSessionMode({ sessionId: sessionKey, modeId: "high" });
-  expect(await load(sessionId)).toEqual(["New chat", "high"]);
+  sessionUpdate.mockClear();
+  await agent.resumeSession(createLoadSessionRequest(sessionId, cwd));
+  expect(timeline()).toEqual([]);
+  for (const modeId of ["high", "off"]) {
+    await agent.setSessionMode({ sessionId, modeId });
+  }
+  expect(timeline()).toEqual(["high", "off"]);
+  for (const handle of [sessionKey, sessionId]) {
+    expect.soft(await load(handle)).toEqual(["New chat", "high", "off"]);
+  }
 });
 
 it("rejects resume for a missing Gateway session without creating bridge state", async () => {
@@ -391,7 +399,9 @@ it.each(["resume", "load"] as const)(
     expectConfigOption(result.configOptions, "thought_level", { currentValue: "adaptive" });
     expect(sessionStore.getSession(sessionId)?.sessionKey).toBe(sessionKey);
     if (resume) {
-      expect(request.mock.calls.map(([method]) => method)).not.toContain("chat.history");
+      expect(request.mock.calls.filter(([method]) => method === "chat.history")).toEqual([
+        ["chat.history", { sessionKey, limit: 1, maxChars: 1 }],
+      ]);
     }
     expect(sessionUpdate).toHaveBeenCalledWith({
       sessionId,

@@ -23,8 +23,6 @@ function harness(notify: SessionUpdateNotify = vi.fn(async () => {})) {
     markIncomplete: vi.fn(async () => {}),
     readSessionKey: vi.fn<AcpEventLedger["readSessionKey"]>(async () => undefined),
     readReplay: vi.fn(async () => ({ complete: true, events: [] })),
-    readReplayBySessionId: vi.fn(async () => ({ complete: true, events: [] })),
-    readReplayBySessionKey: vi.fn(async () => ({ complete: true, events: [] })),
   } satisfies AcpEventLedger;
   const updates = new AcpTranslatorSessionUpdates({
     connection: { notify },
@@ -64,13 +62,7 @@ describe("AcpTranslatorSessionUpdates", () => {
     await updates.startLedgerSession({ ...session, cwd: "/tmp" }, { complete: true });
     await updates.recordUserPrompt(session, "run-1", []);
     await updates.emit(emission);
-    expect(
-      await Promise.all([
-        updates.readLedgerReplay(session),
-        updates.readLedgerReplayBySessionId(session.sessionId),
-        updates.readLedgerReplayBySessionKey(session.sessionKey),
-      ]),
-    ).toEqual([emptyReplay, emptyReplay, emptyReplay]);
+    expect(await updates.readLedgerReplay(session)).toEqual(emptyReplay);
     expect(notify).not.toHaveBeenCalled();
     for (const method of Object.values(ledger)) {
       expect(method).not.toHaveBeenCalled();

@@ -337,10 +337,12 @@ This is a retained-content estimate, not a limit on SQLite file, page, or WAL si
 
 An ACP attachment records the Gateway session ID, lifecycle revision (when
 present), and last visible message ID (or `null` for an empty chat) in a private
-ledger event. A reset can preserve the Gateway session ID but changes its
-lifecycle revision. Reload replaces a stale binding and its events in the
-existing ledger start transaction. Older ledgers without a verifiable boundary
-can still contribute run-matched events; the next bound marker identifies where
+ledger event. Reconnecting at a new transcript position appends a checkpoint;
+each checkpoint places the following ACP events without moving earlier ones.
+A reset can preserve the Gateway session ID but changes its lifecycle revision.
+Both load and resume replace a stale binding and its events in the existing
+ledger start transaction before recording new activity. Older ledgers without a
+verifiable boundary can still contribute run-matched events; the next bound marker identifies where
 exact recording for the verified conversation starts. Markers contain no
 transcript text. Older readers skip non-update records. Tables, pruning, schema
 version, and byte accounting are unchanged.

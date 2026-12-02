@@ -93,7 +93,7 @@ export async function readGatewayReplayHistory(
     gateway.request<HistoryPage>("chat.history", {
       sessionKey,
       limit: tailOnly ? 1 : 1000,
-      ...(!tailOnly ? { maxChars: 500_000 } : {}),
+      maxChars: tailOnly ? 1 : 500_000,
       ...page,
     });
   let page = await request({});
@@ -136,53 +136,13 @@ export async function readGatewayReplayHistory(
   };
 }
 
-export function prepareSessionReplay(
-  history: GatewayReplayHistory | undefined,
-  replay: AcpEventLedgerReplay,
-) {
-  const current = history?.boundary;
-  const previous = replay.boundary;
-  const messages = history?.messages ?? [];
-  const replaced = Boolean(
-    previous?.gatewaySessionId &&
-    (previous.gatewaySessionId !== current?.gatewaySessionId ||
-      previous.gatewayLifecycleRevision !== current?.gatewayLifecycleRevision),
-  );
-  // A pre-generation ledger needs a surviving anchor inside this reset window.
-  // Otherwise only events tied to a visible run can be used before the new marker.
-  const bound =
-    previous &&
-    ((previous.gatewaySessionId && previous.gatewayLifecycleRevision) ||
-      (previous.gatewayHistoryThrough &&
-        messages.some((m) => m["__openclaw"]?.id === previous.gatewayHistoryThrough)));
-  return {
-    start: {
-      complete: Boolean(current?.gatewaySessionId) || replay.complete,
-      reset: replaced,
-      // An incomplete or temporarily unreadable ledger is not proof that its
-      // retained events should be deleted or promoted back to complete.
-      ifMissing: !replay.complete,
-      boundary:
-        current?.gatewaySessionId && (replaced || (!bound && !previous?.gatewaySessionId))
-          ? current
-          : undefined,
-    },
-    updates: mergeSessionUpdates(
-      messages,
-      replaced ? [] : replay.events,
-      previous?.gatewayHistoryThrough,
-      bound ? previous.seq : Infinity,
-    ),
-  };
-}
-
 /** The Gateway orders visible turns; only a recorded chunk of the same run and kind replaces one. */
-function* mergeSessionUpdates(
+export function* mergeSessionUpdates(
   messages: GatewayTranscriptMessage[],
-  events: AcpEventLedgerReplay["events"],
-  through: string | null | undefined,
-  boundFrom: number,
+  replay: AcpEventLedgerReplay | undefined,
 ): Generator<SessionUpdate> {
+  const events = replay?.events ?? [];
+  const checkpoints = replay?.checkpoints ?? [];
   type Run = {
     user?: number;
     assistant?: number;
@@ -192,12 +152,13 @@ function* mergeSessionUpdates(
   };
   const runs = new Map<string, Run>();
   const rowRuns = new Map<number, Run>();
-  let attachment = 0;
+  const positions = new Map<string, number>();
   if (events.length) {
     const recorded = new Set(events.map((event) => event.runId));
     for (const [index, message] of messages.entries()) {
-      if (through && message["__openclaw"]?.id === through) {
-        attachment = index + 1;
+      const messageId = message["__openclaw"]?.id;
+      if (messageId) {
+        positions.set(messageId, index + 1);
       }
       const id = readSessionMessageIdentity(message);
       if (id?.role !== "user" && id?.role !== "assistant") {
@@ -218,13 +179,29 @@ function* mergeSessionUpdates(
   }
   const insertions = new Map<number, SessionUpdate[]>();
   let position = 0;
+  let bound = false;
+  let checkpointPosition = 0;
+  const remaining = checkpoints.values();
+  let checkpoint = remaining.next().value;
   for (const event of events) {
-    const run = event.runId ? runs.get(event.runId) : undefined;
-    if (event.seq < boundFrom && !run) {
-      continue;
+    // A checkpoint places only subsequent events. Before a verified boundary,
+    // retain only updates tied to a run in the current Gateway window.
+    while (checkpoint && checkpoint.seq < event.seq) {
+      const anchor = checkpoint.gatewayHistoryThrough
+        ? positions.get(checkpoint.gatewayHistoryThrough)
+        : undefined;
+      bound =
+        Boolean(checkpoint.gatewaySessionId && checkpoint.gatewayLifecycleRevision) ||
+        anchor !== undefined;
+      checkpointPosition = Math.max(checkpointPosition, anchor ?? 0);
+      checkpoint = remaining.next().value;
     }
-    if (event.seq >= boundFrom) {
-      position = Math.max(position, attachment);
+    const run = event.runId ? runs.get(event.runId) : undefined;
+    if (!run) {
+      if (!bound) {
+        continue;
+      }
+      position = Math.max(position, checkpointPosition);
     }
     const kind = event.update.sessionUpdate;
     if (run) {
