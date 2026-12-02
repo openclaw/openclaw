@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
@@ -15,7 +14,7 @@ import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../../../../src/config/io.runtime.js";
 import { startGatewayWithClient } from "../../../../src/gateway/test-helpers.e2e.js";
-import { setTestEnvValue } from "../../../../src/test-utils/env.js";
+import { captureEnv, setTestEnvValue } from "../../../../src/test-utils/env.js";
 import { acquireTestPortBlock } from "../../../../src/test-utils/port-claims.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config.js";
 import { runCodexAppServerAttempt } from "./run-attempt.js";
@@ -57,6 +56,7 @@ describeLive("Codex automations run survives the dynamic-tool watchdog (live)", 
         scopes: ["operator.admin"],
       });
       let closeHost: (() => void) | undefined;
+      let restoreCodexHome: (() => void) | undefined;
       try {
         const sessionKey = "agent:main:live-automations";
         // A script job that sleeps ~15s so the bounded wait (10s) elapses before the
@@ -77,45 +77,51 @@ describeLive("Codex automations run survives the dynamic-tool watchdog (live)", 
         });
         const jobId = added.id;
 
-        // Point the staged Codex copy at a responses-compatible endpoint so the model can
-        // actually run; the real config is left untouched. The default is the Kimi coding
-        // responses endpoint, which serves the configured model and supports tool calling.
+        // Live runs must not reuse the developer's real Codex home: a copied provider
+        // section can carry http_headers, env_http_headers, env_key or
+        // experimental_bearer_token that Codex sends to whatever base_url it is pointed
+        // at. A fresh CODEX_HOME holding exactly one explicit provider keeps every
+        // credential source under this test's control and leaves ~/.codex untouched.
         const liveBaseUrl =
           process.env.OPENCLAW_LIVE_CODEX_BASE_URL ?? "https://api.kimi.com/coding/v1";
-        const liveApiKey = process.env.OPENCLAW_LIVE_CODEX_API_KEY ?? "";
+        const liveApiKey = process.env.OPENCLAW_LIVE_CODEX_API_KEY?.trim() ?? "";
+        if (!liveApiKey) {
+          throw new Error(
+            "OPENCLAW_LIVE_CODEX_API_KEY is required: the dedicated live provider authenticates only through its env_key.",
+          );
+        }
         const liveModel = process.env.OPENCLAW_LIVE_CODEX_MODEL ?? "kimi-for-coding";
-        const stagedCodexDir = path.join(os.homedir(), ".codex");
-        const stagedConfig = path.join(stagedCodexDir, "config.toml");
-        const configText = await fs.readFile(stagedConfig, "utf8");
-        const configuredModel = liveModel || /^model\s*=\s*"([^"]+)"/m.exec(configText)?.[1];
+        const liveCodexHome = path.join(root, "codex-home");
+        await fs.mkdir(liveCodexHome, { recursive: true });
         await fs.writeFile(
-          stagedConfig,
-          configText
-            // The staged config references an external model catalog by relative path that is not
-            // a staged live-auth file; drop it so config/read resolves inside the isolated HOME.
-            .replace(/^model_catalog_json\s*=.*$/m, "")
-            .replace(/^base_url\s*=\s*"[^"]*"/m, `base_url = "${liveBaseUrl}"`)
-            .replace(/^model\s*=\s*"[^"]*"/m, `model = "${configuredModel}"`)
-            // Prevent inherited provider credentials from reaching the live endpoint:
-            // Codex reads env_key from the provider section and sends it as bearer auth;
-            // dropping it ensures only the explicitly supplied auth.json key is used.
-            .replace(/^env_key\s*=.*$/m, "")
-            // Codex also falls back to auth.json OPENAI_API_KEY when requires_openai_auth
-            // is true; disabling it prevents the original provider's key from leaking.
-            .replace(/^requires_openai_auth\s*=.*$/m, "requires_openai_auth = false"),
+          path.join(liveCodexHome, "config.toml"),
+          [
+            `model = ${JSON.stringify(liveModel)}`,
+            'model_provider = "openclaw-live"',
+            "disable_response_storage = true",
+            'web_search = "disabled"',
+            'approval_policy = "never"',
+            "",
+            "[model_providers.openclaw-live]",
+            'name = "OpenClaw live test provider"',
+            `base_url = ${JSON.stringify(liveBaseUrl)}`,
+            'wire_api = "responses"',
+            // The sole credential: Codex reads this variable from the spawn environment,
+            // so no inherited auth.json, provider headers or bearer token is involved.
+            'env_key = "OPENCLAW_LIVE_CODEX_API_KEY"',
+            "requires_openai_auth = false",
+            "supports_websockets = false",
+            "request_max_retries = 0",
+            "stream_max_retries = 0",
+            "",
+          ].join("\n"),
           "utf8",
         );
-        if (liveApiKey) {
-          await fs.writeFile(
-            path.join(stagedCodexDir, "auth.json"),
-            JSON.stringify({ OPENAI_API_KEY: liveApiKey }),
-            "utf8",
-          );
-        } else {
-          // No live key supplied — remove staged auth.json so inherited credentials
-          // cannot reach the substituted endpoint.
-          await fs.rm(path.join(stagedCodexDir, "auth.json"), { force: true });
-        }
+        // Point the spawned Codex process (and the attempt's home verification) at the
+        // staged home; the operator's CODEX_HOME is restored in the outer finally.
+        const codexHomeEnv = captureEnv(["CODEX_HOME"]);
+        restoreCodexHome = () => codexHomeEnv.restore();
+        setTestEnvValue("CODEX_HOME", liveCodexHome);
 
         const runtime = resolveCodexAppServerRuntimeOptions({
           pluginConfig: { appServer: { homeScope: "user", command: CODEX_BIN } },
@@ -135,23 +141,16 @@ describeLive("Codex automations run survives the dynamic-tool watchdog (live)", 
             { limit: 100, cursor: null, includeHidden: false },
             { timeoutMs: 60_000 },
           );
-          // The provider only serves the model named in config.toml; model/list reports the
-          // built-in catalog defaults, which this provider rejects with model_not_found.
-          const modelId =
-            configuredModel ??
-            listed.data.find((model) => model.isDefault)?.model ??
-            listed.data[0]?.model;
+          // The live provider serves only the model named in its config.toml; model/list
+          // reports Codex's built-in catalog defaults, which this provider rejects.
+          const modelId = liveModel;
           console.log(
             "LIVE_AUTOMATIONS_MODELS " +
               JSON.stringify({
                 modelId,
-                configuredModel: configuredModel ?? null,
                 models: listed.data.map((m) => m.model),
               }),
           );
-          if (!modelId) {
-            throw new Error("Codex model/list returned no models");
-          }
 
           initializeGlobalHookRunner(createMockPluginRegistry([]));
           const toolEvents: Array<{ phase?: string; at: number; isError?: boolean; text: string }> =
@@ -266,6 +265,7 @@ describeLive("Codex automations run survives the dynamic-tool watchdog (live)", 
           await client.closeAndWait();
         }
       } finally {
+        restoreCodexHome?.();
         closeHost?.();
         await fixture.server.close();
         await portClaim.release();
