@@ -161,17 +161,21 @@ describe("isolated Vitest admission", () => {
       const env = { HTTP_PROXY: "http://openclaw:fixture@127.0.0.1:1234", CI: "true" };
       try {
         admitArgs(args, new Set([uiConfig]));
-        await runVitest(vi.fn(), args, env);
+        await runVitest(vi.fn(), ["run", "-c", "./" + uiConfig, "--shard", "1/4"], env);
         expect(run).toHaveBeenCalledWith(
           expect.any(String),
           expect.stringContaining("@sha256:"),
-          args,
+          ["run", "-c", uiConfig, "--shard", "1/4"],
           env,
           "node",
         );
-        await expect(
-          runVitest(vi.fn(), args, { ...env, OPENCLAW_VITEST_INCLUDE_FILE: "host.json" }),
-        ).rejects.toThrow("OPENCLAW_VITEST_INCLUDE_FILE");
+        for (const key of [
+          "OPENCLAW_VITEST_INCLUDE_FILE",
+          "OPENCLAW_E2E_SHOT",
+          "OPENCLAW_DEEPSEEK_UI_LIVE",
+        ]) {
+          await expect(runVitest(vi.fn(), args, { ...env, [key]: "1" })).rejects.toThrow(key);
+        }
       } finally {
         process.exitCode = previousExit;
         run.mockRestore();

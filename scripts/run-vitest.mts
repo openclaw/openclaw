@@ -1114,19 +1114,38 @@ export async function runVitest(
           env[key] &&
           (key.startsWith("OPENCLAW_UI_E2E_") ||
             key.startsWith("OPENCLAW_CONTROL_UI_E2E_") ||
-            key === "OPENCLAW_VITEST_INCLUDE_FILE" ||
-            key === "OPENCLAW_CAPTURE_UI_PROOF"),
+            /^(?:OPENCLAW|DAYBREAK)_(?:.*_)?(?:CAPTURE|PROOF|LIVE|SHOT|SCREENSHOT|VIDEO_DIR|OUTPUT_DIR)(?:_|$)/u.test(
+              key,
+            ) ||
+            key.startsWith("OPENCLAW_DESKTOP_REAL_") ||
+            key === "OPENCLAW_VITEST_INCLUDE_FILE"),
       );
       if (hostInput) {
         throw new Error(
           `Automatic Control UI isolation cannot preserve ${hostInput}. Use a keyless host for custom test inputs or exported artifacts.`,
         );
       }
+      // The snapshot has a different root. Rewrite only the config operand, not file or name filters.
+      const args = [...vitestArgs];
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i]!;
+        if (/^(?:--config|-c)=?$/u.test(arg)) {
+          args[i + 1] = relativeConfig;
+          break;
+        }
+        if (/^(?:--config|-c)=/u.test(arg)) {
+          args[i] = "--config=" + relativeConfig;
+          break;
+        }
+        if (vitestOptionConsumesNextArg(arg, args[i + 1])) {
+          i++;
+        }
+      }
       const { runIsolatedVitest } = await import("./lib/vitest-isolated.mts");
       process.exitCode = await runIsolatedVitest(
         repoRoot,
         "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
-        vitestArgs,
+        args,
         env,
         (await import("./lib/test-runtime.mts")).resolveTestRuntime(env),
       );
