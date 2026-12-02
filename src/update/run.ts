@@ -114,7 +114,7 @@ export async function prepareUpdate(params: {
       root: params.runningRoot,
       node,
       env,
-      maintenanceParent: "updater",
+      maintenanceParent: process.platform === "win32" ? "updater" : undefined,
       channel: params.channel,
       timeoutMs: Math.max(1, deadline - Date.now()),
       acceptCapabilities: params.acceptCapabilities,
