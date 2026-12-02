@@ -552,8 +552,9 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       throw updateFailure;
     }
     const result = output("update");
-    const recorded = output("recorded-run").lastRun;
-    assert.equal(update.status, 0, "Published updater failed");
+    const updateStatus = output("recorded-run");
+    const recorded = updateStatus.lastRun;
+    const resident = result.status === "succeeded";
     const servingRoot = verifyPublishedDriverUpdate({
       result,
       recorded,
@@ -561,7 +562,17 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       packageRoot,
       state,
     });
-    if (result.status === "succeeded") {
+    const selectedPackageRelease = updateStatus.packageReleases?.find(
+      (release) => release.selected,
+    );
+    if (selectedPackageRelease) {
+      assert.equal(
+        servingRoot,
+        selectedPackageRelease.path,
+        "Update status selected a different serving package root",
+      );
+    }
+    if (resident) {
       updateSource = path.join(state, "git-install/openclaw");
     }
     for (const record of [result.run ?? result, recorded]) {
@@ -594,13 +605,31 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       `Installed candidate tree exceeds the release budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
     );
     assert.equal(fs.readFileSync(orphanSidecar, "utf8"), orphanSidecarBytes);
-    assert.notEqual(
-      fs.readFileSync(env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE, "utf8"),
-      beforePid,
-      "Update did not replace the managed service",
-    );
+    if (resident) {
+      // The launcher stays resident while activating a new serving worker.
+      await run("service-active-after-update", path.join(bin, "systemctl"), [
+        "--user",
+        "is-active",
+        "--quiet",
+        "openclaw-gateway.service",
+      ]);
+    } else {
+      assert.notEqual(
+        fs.readFileSync(env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE, "utf8"),
+        beforePid,
+        "Update did not replace the managed service",
+      );
+    }
     await ready("after-ready", port);
     const target = await probe("running-version", build.version);
+    if (resident) {
+      assert.equal(typeof build.buildId, "string", "Candidate build identity is missing");
+      assert.equal(
+        target.server.buildId,
+        build.buildId,
+        "Resident service did not boot the candidate build",
+      );
+    }
     for (const session of sessions) {
       const history = await gateway(`${session.kind}-after`, "chat.history", {
         ...session.params,

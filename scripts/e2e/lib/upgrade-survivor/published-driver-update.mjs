@@ -28,6 +28,18 @@ export function verifyPublishedDriverUpdate({ result, recorded, version, package
   assert.equal(recorded.phase, "finished");
   assert.equal(recorded.status, "succeeded");
   assert.equal(result.after?.version, version);
+  if (!legacy) {
+    const serving = recorded.verification;
+    assert(
+      serving?.booted && serving.serviceRunning && serving.coreReady && serving.versionMatch,
+      "Resident update did not verify the managed Gateway",
+    );
+    assert.equal(serving.runningVersion, version, "Resident update verified the wrong version");
+    assert(
+      result.after.buildId && serving.runningBuildId === result.after.buildId,
+      "Resident update did not verify the candidate serving build",
+    );
+  }
   // The original npm package remains as a frontend after conversion. The budget
   // walker also rejects symlink roots, so pass the actual selected directory.
   return fs.realpathSync(legacy ? packageRoot : path.join(state, "git-install/openclaw"));

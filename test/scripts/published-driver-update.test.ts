@@ -26,13 +26,24 @@ it("verifies the finished release run and resolves the serving tree rather than 
     runId: "release-run",
     phase: "finished",
     status: "succeeded",
-    after: { version },
+    after: { version, buildId: "candidate-build" },
+    verification: {
+      booted: true,
+      serviceRunning: true,
+      coreReady: true,
+      versionMatch: true,
+      runningVersion: version,
+      runningBuildId: "candidate-build",
+    },
   };
   const verify = (recorded = result, cliResult = result) =>
     verifyPublishedDriverUpdate({ result: cliResult, recorded, version, packageRoot, state });
 
   expect(verify()).toBe(realpathSync(release));
   expect(() => verify({ ...result, runId: "stale-run" })).toThrow("different update run");
+  expect(() =>
+    verify({ ...result, verification: { ...result.verification, runningBuildId: "old-build" } }),
+  ).toThrow("serving build");
   expect(() => verify(result, { ...result, phase: "activating", status: "running" })).toThrow();
 });
 
