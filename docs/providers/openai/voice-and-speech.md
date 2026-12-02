@@ -33,7 +33,8 @@ sidebarTitle: "Voice and speech"
 
     `extraBody` is merged into `/audio/speech` request JSON after OpenClaw's
     generated fields, so use it for OpenAI-compatible endpoints that require
-    additional keys such as `lang`. Prototype keys are ignored.
+    additional keys such as `lang`. Phone calls always request `response_format: "pcm"`.
+    Prototype keys are ignored.
 
     ```json5
     {
