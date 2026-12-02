@@ -212,6 +212,9 @@ struct ChatProTab: View {
                 }
                 self.headerAgentIdentity
                     .frame(maxWidth: .infinity, alignment: self.isMainChat ? .center : .leading)
+                    // Over the identity's frame, so the main chat's agent stays centered.
+                    .overlay(alignment: .topTrailing) { if self.isMainChat { self.peoplePill } }
+                if !self.isMainChat { self.peoplePill }
                 self.chatActionsMenu
             }
             .padding(.horizontal, OpenClawProMetric.pagePadding)
@@ -230,6 +233,12 @@ struct ChatProTab: View {
         }
         .axisBehavior(.horizontalOnly)
         .sharedBackgroundVisibility(.hidden)
+        if self.viewModel?.sessionViewers.isEmpty == false {
+            ToolbarItem(placement: .topBarTrailing) {
+                self.peoplePill
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
         ToolbarItem(placement: .topBarTrailing) {
             self.chatActionsMenu
         }
@@ -646,6 +655,14 @@ struct ChatProTab: View {
         OpenClawChatVoiceNoteControl(
             recorder: self.appModel.voiceNoteRecorder,
             isTalkActive: self.appModel.isTalkCaptureActive)
+    }
+
+    /// Who else has this chat open; nothing on a Gateway only one person signs in to.
+    @ViewBuilder
+    private var peoplePill: some View {
+        if let viewers = self.viewModel?.sessionViewers, !viewers.isEmpty {
+            ChatPeoplePill(viewers: viewers)
+        }
     }
 
     private var chatActionsMenu: some View {
