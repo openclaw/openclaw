@@ -109,9 +109,16 @@ struct ChatActivitySheetView: View {
             ChatActivitySubagentsPage(onOpen: self.onOpenChild, viewModel: self.viewModel)
         case .pullRequest(_, true):
             List(self.viewModel.linkedPullRequests, id: \.url) { pr in
-                ChatPRListRow(pr: pr, showsAuthor: true) { self.path.append(pr.id) }
-                    .listRowInsets(EdgeInsets())
-                    .accessibilityIdentifier("chat-pr-list-\(pr.id)")
+                ChatPRListRow(
+                    pr: pr,
+                    status: self.pullRequestStatus,
+                    date: self.viewModel.pullRequestWatch.reader.entries[pr.url]?.overview.date,
+                    showsAuthor: true)
+                {
+                    self.path.append(pr.id)
+                }
+                .listRowInsets(EdgeInsets())
+                .accessibilityIdentifier("chat-pr-list-\(pr.id)")
             }
             .navigationTitle(Text("Pull requests"))
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -123,6 +130,11 @@ struct ChatActivitySheetView: View {
         case let .pullRequest(id, false):
             self.pullRequestPage(id)
         }
+    }
+
+    private var pullRequestStatus: String {
+        self.viewModel.sessionPullRequests
+            .flatMap { $0.key == self.viewModel.sessionKey ? $0.snapshot.status : nil } ?? ""
     }
 
     private func pullRequestPage(_ id: String) -> some View {
