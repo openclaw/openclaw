@@ -34,6 +34,7 @@ import {
 } from "./published-driver-sqlite.mjs";
 import {
   publishedDriverFixtureVersion,
+  verifyPublishedDriverUpdate,
   withPublishedDriverUpdate,
 } from "./published-driver-update.mjs";
 
@@ -385,10 +386,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         : {}),
     });
 
+    let updateSource = packageRoot;
     const updateTo = async (name, tarball, extra = []) => {
       await run(name + "-target", "tar", ["-xOf", tarball, "package/dist/build-info.json"]);
       return withPublishedDriverUpdate({
-        fromVersion: readJson(path.join(packageRoot, "package.json")).version,
+        fromVersion: readJson(path.join(updateSource, "package.json")).version,
         toVersion: output(name + "-target").version,
         tarball,
         env,
@@ -644,9 +646,30 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       throw updateFailure;
     }
     const result = output("update");
-    const recorded = output("recorded-run").lastRun;
-    assert(recorded, "Update omitted its durable run");
-    for (const record of [result.run, recorded].filter(Boolean)) {
+    const updateStatus = output("recorded-run");
+    const recorded = updateStatus.lastRun;
+    const resident = result.status !== "ok";
+    const selectedPackageRelease = updateStatus.packageReleases?.find(
+      (release) => release.selected,
+    );
+    const servingRoot = verifyPublishedDriverUpdate({
+      result,
+      recorded,
+      version: build.version,
+      packageRoot,
+      state,
+    });
+    if (selectedPackageRelease) {
+      assert.equal(
+        servingRoot,
+        selectedPackageRelease.path,
+        "Update status selected a different serving package root",
+      );
+    }
+    if (resident) {
+      updateSource = path.join(state, "git-install/openclaw");
+    }
+    for (const record of [result.run ?? result, recorded]) {
       assert(
         !/candidate-startup-failed|authority-check-failed/i.test(JSON.stringify(record)),
         "Update recorded startup or authority failure",
@@ -660,29 +683,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         }
       }
     }
-    assert.equal(update.status, 0, "Published updater failed");
-    assert.equal(result.status, "ok");
-    assert.equal(recorded.runId, result.run?.runId, "Status read a different update run");
-    assert.equal(recorded.phase, "finished");
-    assert.equal(recorded.status, "succeeded");
-    assert.equal(result.after?.version, build.version);
-    assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), build);
+    assert.equal(readJson(path.join(servingRoot, "package.json")).version, build.version);
+    assert.deepEqual(readJson(path.join(servingRoot, "dist/build-info.json")), build);
     // This driver degrades past the walk cap that 2026.9.x updaters enforce, so check the tree
-    // it installed against the release budget those updaters still need. Public update status
-    // resolves product-owned release slots; do not import product internals into this harness.
-    const selectedPackageRelease = output("recorded-run").packageReleases?.find(
-      (release) => release.selected,
-    );
-    const servingPackageRoot =
-      selectedPackageRelease?.path ?? (linkedRoot ? fs.realpathSync(packageRoot) : packageRoot);
-    if (selectedPackageRelease) {
-      assert.equal(
-        fs.realpathSync(packageRoot),
-        servingPackageRoot,
-        "Update status selected a different serving package root",
-      );
-    }
-    const installedTree = await measureInstalledPackageTree(servingPackageRoot);
+    // it installed against the release budget those updaters still need.
+    const installedTree = await measureInstalledPackageTree(servingRoot);
     writeJson("installed-tree", {
       entries: installedTree.entries,
       bytes: installedTree.bytes,
@@ -694,13 +699,20 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       `Installed candidate tree exceeds the release budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
     );
     assert.equal(fs.readFileSync(orphanSidecar, "utf8"), orphanSidecarBytes);
-    assert.notEqual(
-      fs.readFileSync(env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE, "utf8"),
-      beforePid,
-      "Update did not replace the managed service",
-    );
+    if (!resident) {
+      assert.notEqual(
+        fs.readFileSync(env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE, "utf8"),
+        beforePid,
+        "Update did not replace the managed service",
+      );
+    }
     await ready("after-ready", port);
     const target = await probe("running-version", build.version);
+    if (resident) {
+      // In resident mode the launcher, not the service shim, owns child replacement.
+      assert.equal(typeof build.buildId, "string", "Candidate build identity is missing");
+      assert.equal(target.server.buildId, build.buildId);
+    }
     for (const session of sessions) {
       const history = await gateway(`${session.kind}-after`, "chat.history", {
         ...session.params,
@@ -767,7 +779,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "openclaw-gateway.service",
       ]);
       await provePublishedDriverScopedRestore({
-        packageRoot,
+        servingRoot,
         state,
         env,
         artifacts,
@@ -800,12 +812,10 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           "The published updater did not bind the service to a release path",
         );
       }
-      const firstBytes = () =>
-        ["package.json", "dist/build-info.json"].map((file) =>
-          fs.readFileSync(path.join(fs.realpathSync(packageRoot), file), "utf8"),
-        );
-      const firstBefore = firstBytes();
-      const firstReleaseRoot = fs.realpathSync(packageRoot);
+      const firstReleaseRoot = servingRoot;
+      const firstBefore = ["package.json", "dist/build-info.json"].map((file) =>
+        fs.readFileSync(path.join(firstReleaseRoot, file), "utf8"),
+      );
       const configBeforeFollowUp = readJson(env.OPENCLAW_CONFIG_PATH);
       const temporaryLinks = () =>
         fs
@@ -986,7 +996,13 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         await run("follow-up-status", "openclaw", ["update", "status", "--json"]);
         const status = output("follow-up-status");
         writeJson("follow-up-releases", status.packageReleases ?? null);
-        assert.equal(after.packageRoot.type, "link", "The candidate did not leave a release link");
+        if (!resident) {
+          assert.equal(
+            after.packageRoot.type,
+            "link",
+            "The candidate did not leave a release link",
+          );
+        }
         assert(
           !JSON.stringify(status.lastRun ?? {}).includes("packageRelease"),
           "Public run history exposed the release record",
@@ -1007,15 +1023,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         // The previous release is never written: compare the bytes it served before.
         assert.deepEqual(
           ["package.json", "dist/build-info.json"].map((file) =>
-            fs.readFileSync(
-              path.join(
-                ownedPrefix && !linkedRoot
-                  ? path.join(prefix, "releases", firstRelease, "lib/node_modules/openclaw")
-                  : firstReleaseRoot,
-                file,
-              ),
-              "utf8",
-            ),
+            fs.readFileSync(path.join(firstReleaseRoot, file), "utf8"),
           ),
           firstBefore,
           "The previous release changed",
