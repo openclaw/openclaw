@@ -644,7 +644,7 @@ public enum ChatSessionSidebarModel {
         }
 
         var updated = sessions
-        updated[index] = session
+        if session != sessions[index] { updated[index] = session }
         return self.clearingForeignGlobalObserverDigest(in: updated, activeAgentId: activeAgentId)
     }
 
