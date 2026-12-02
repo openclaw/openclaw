@@ -158,6 +158,11 @@ export function validateCandidateChangelogProvenance({
   // Revalidate that exact inventory here instead of rediscovering a narrower set from git text.
   const diagnostics: string[] = [];
   const excludedPullRequests = new Set<number>();
+  let baselineEvidence: Set<number>[] | undefined;
+  const shippedInAnyBaseline = (number: number) =>
+    (baselineEvidence ??= shippedBaselines.map((entry) =>
+      loadShippedHistoryPullRequests(entry.ref),
+    )).some((evidence) => evidence.has(number));
   for (const baseline of shippedBaselines) {
     const loaded = loadShippedBaseline
       ? loadShippedBaseline(baseline.ref)
@@ -174,13 +179,11 @@ export function validateCandidateChangelogProvenance({
         `release contribution record repeats shipped PR exclusions across baselines: ${duplicateExclusions.map((number) => `#${number}`).join(", ")}`,
       );
     }
-    // Stable records can omit work that shipped through a beta row or backport. Accept
-    // the exclusion when the immutable baseline tag history or its records prove it.
-    let history: Set<number> | undefined;
+    // Stable records can omit work that reached a stable tag through a backport carrier.
+    // Accept the exclusion only when a commit in one of the record's immutable stable
+    // baseline tags cites the PR; the work then shipped and cannot vanish from notes.
     const absent = baseline.pullRequests.filter(
-      (number) =>
-        !loaded.pullRequests.has(number) &&
-        !(history ??= loadShippedHistoryPullRequests(baseline.ref)).has(number),
+      (number) => !loaded.pullRequests.has(number) && !shippedInAnyBaseline(number),
     );
     if (absent.length > 0) {
       throw new Error(
