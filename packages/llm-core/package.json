@@ -19,6 +19,11 @@
       "import": "./dist/model-contracts/anthropic.mjs",
       "default": "./dist/model-contracts/anthropic.mjs"
     },
+    "./model-profile": {
+      "types": "./dist/model-profile.d.mts",
+      "import": "./dist/model-profile.mjs",
+      "default": "./dist/model-profile.mjs"
+    },
     "./types": {
       "types": "./dist/types.d.mts",
       "import": "./dist/types.mjs",
