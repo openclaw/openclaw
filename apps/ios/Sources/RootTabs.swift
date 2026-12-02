@@ -365,7 +365,7 @@ struct RootTabs: View {
                 // Sidebar open/close rebuilds this branch with fresh closures; the gate keeps
                 // that from re-running the chat tab and its transcript (see `ChatProTab ==`).
                     .equatable()
-                    // Pulling past the end of the transcript opens the session list.
+                    // Once turned on in Settings > Chat, pulling past the end opens Sessions or the chosen page.
                     .environment(
                         \.openClawChatEndPull,
                         OpenClawChatEndPull(

@@ -1,7 +1,6 @@
 import Combine
 import OpenClawChatUI
 import OpenClawKit
-import OSLog
 import SwiftUI
 
 /// A failed host switch, in words someone can read in two seconds. The controller's message names
@@ -285,7 +284,6 @@ private struct SidebarConnectionMenu: UIViewRepresentable {
 struct RootSidebarGatewayControl: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(GatewayConnectionController.self) private var gatewayController
-    private static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "GatewayPicker")
     @State private var registry = GatewaySettingsStore.GatewayRegistry.empty
     let fallbackName: String
     let openSettings: () -> Void
@@ -311,64 +309,15 @@ struct RootSidebarGatewayControl: View {
                 .receive(on: DispatchQueue.main)) { _ in self.refreshRegistry() }
     }
 
-    /// The picker shows the host it's still on, so the toast only says what to do first.
-    private func refuseSwitch(_ text: String) {
-        self.appModel.toasts.post(OpenClawToast(text, systemImage: "exclamationmark.circle", kind: .warning))
-    }
-
-    private func postSwitchFailure(_ message: String, stableID: String) {
-        Self.logger.error("Host switch failed: \(message, privacy: .public)")
-        let entry = self.registry.entries.first { GatewayStableIdentifier.matches($0.stableID, stableID) }
-        let toast = GatewaySwitchFailureToast(
-            message: message,
-            problemKind: self.appModel.gatewayPreconnectProblemKind(for: stableID),
-            hostName: entry.map(self.registry.compactName))
-        guard toast.offersRetry else {
-            self.appModel.toasts.post(.failure(toast.text))
-            return
-        }
-        self.appModel.toasts.post(.failure(toast.text, retry: { self.switchGateway(stableID) }))
-    }
-
     private func refreshRegistry() {
         self.registry = self.appModel.loadDisplayedGatewayRegistry()
     }
 
     private func switchGateway(_ stableID: String) {
-        guard !self.appModel.isGatewayPickerRequestInFlight,
-              !self.gatewayController.hasPendingConnectionHandoff
-        else { return }
-        let currentID = self.appModel.activeGatewayConnectConfig?.effectiveStableID
-            ?? self.appModel.connectedGatewayID ?? self.registry.activeStableID
-        guard !GatewayStableIdentifier.matches(stableID, currentID) else { return }
-        if self.appModel.chatPresentation.viewModel?.isAttachmentOwnerPinned == true ||
-            self.appModel.voiceNoteRecorder.ownsPendingChatAttachment
-        {
-            self.refuseSwitch(String(localized: "Finish recording or remove attachments first."))
-            return
-        }
-        if let draft = self.appModel.chatPresentation.viewModel?.input, !draft.isEmpty {
-            self.refuseSwitch(String(localized: "Send or clear your draft first."))
-            return
-        }
-        self.appModel.isGatewayPickerRequestInFlight = true
-        Task { @MainActor in
-            defer {
-                self.appModel.isGatewayPickerRequestInFlight = false
-                self.refreshRegistry()
-            }
-            switch await self.gatewayController.switchToGateway(stableID: stableID) {
-            case .accepted:
-                // Clear only request admission below. The controller-owned
-                // handoff state keeps the picker and composer protected through
-                // trust review, reset, and route commitment.
-                break
-            case let .failed(message):
-                self.postSwitchFailure(message, stableID: stableID)
-            case .superseded:
-                // The newer attempt is the one the picker shows; nothing to say about this one.
-                break
-            }
-        }
+        GatewayConnectionSwitch(
+            appModel: self.appModel,
+            gatewayController: self.gatewayController,
+            registry: self.registry,
+            finished: { self.refreshRegistry() })(stableID)
     }
 }

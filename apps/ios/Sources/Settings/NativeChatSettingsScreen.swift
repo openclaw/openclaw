@@ -11,6 +11,9 @@ struct NativeChatSettingsScreen: View {
     @AppStorage(ChatPreferences.wrapCodeLinesKey) private var wrapsCodeLines = false
     @AppStorage(ChatPreferences.followUpModeKey) private var followUpMode = ""
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
+    @AppStorage(ChatEndPullShortcut.storageKey) private var endPullShortcut = ChatEndPullShortcut.sessions.rawValue
+    @AppStorage(ChatEndPullShortcut.enabledKey) private var endPullEnabled = false
+    @State private var savedConnectionCount = 0
 
     @State private var snapshot: VerbositySnapshot?
     @State private var verbosity = "off"
@@ -60,6 +63,8 @@ struct NativeChatSettingsScreen: View {
 
     var body: some View {
         Form {
+            self.endPullSection
+
             Section {
                 Toggle(isOn: self.binding(ChatPreferences.showsReasoningKey)) {
                     Text("Reasoning")
@@ -157,9 +162,64 @@ struct NativeChatSettingsScreen: View {
             }
         }
         .navigationTitle("Chat")
+        .onAppear { self.refreshSavedConnectionCount() }
+        .onReceive(NotificationCenter.default.publisher(for: GatewaySettingsStore.gatewayRegistryDidChange)
+            .receive(on: DispatchQueue.main)) { _ in self.refreshSavedConnectionCount() }
         .task(id: self.appModel.operatorAuthorityGeneration) {
             await self.loadVerbosity()
         }
+    }
+
+    /// The preview leads the screen. While the shortcut is off it moves through every destination;
+    /// once it is on, it shows the chosen one.
+    private var endPullSection: some View {
+        Section {
+            ChatEndPullPreview(
+                destinations: self.endPullEnabled ? [self.endPullShortcutBinding.wrappedValue] : self.endPullChoices,
+                avatar: self.appModel.agentAvatarImage(for: self.appModel.chatAgentId),
+                userAccent: ColorHexSupport.color(fromHex: self.appModel.gatewayAccentColorHex) ?? OpenClawBrand.accent)
+                .settingsFeaturePreviewRow()
+                .accessibilityIdentifier("chat-end-pull-preview")
+            Toggle(isOn: self.$endPullEnabled.animation()) {
+                Text("Swipe up shortcut").font(SettingsType.label)
+            }
+            .tint(OpenClawBrand.switchOn)
+            .accessibilityIdentifier("chat-end-pull-enabled")
+            if self.endPullEnabled {
+                Picker(selection: self.endPullShortcutBinding) {
+                    ForEach(self.endPullChoices) { shortcut in
+                        Text(verbatim: shortcut.title).font(OpenClawType.body).tag(shortcut)
+                    }
+                } label: {
+                    Text("Opens").font(SettingsType.label)
+                }
+                .settingsMenuPicker()
+                .accessibilityIdentifier("chat-end-pull-shortcut")
+            }
+        } footer: {
+            SettingsFootnote("In a chat, swipe up past the last message and let go when the ring is full.")
+        }
+    }
+
+    /// Switching shows up only with a second agent or a second saved connection.
+    private var endPullChoices: [ChatEndPullShortcut] {
+        ChatEndPullShortcut.choices(
+            agentCount: self.appModel.displayAgents.count,
+            connectionCount: self.savedConnectionCount)
+    }
+
+    /// A saved choice that no longer applies reads as Sessions, which is also what the gesture does.
+    private var endPullShortcutBinding: Binding<ChatEndPullShortcut> {
+        Binding {
+            ChatEndPullShortcut.resolved(
+                stored: self.endPullShortcut,
+                agentCount: self.appModel.displayAgents.count,
+                connectionCount: self.savedConnectionCount)
+        } set: { self.endPullShortcut = $0.rawValue }
+    }
+
+    private func refreshSavedConnectionCount() {
+        self.savedConnectionCount = self.appModel.loadDisplayedGatewayRegistry().entries.count
     }
 
     private func loadVerbosity() async {
