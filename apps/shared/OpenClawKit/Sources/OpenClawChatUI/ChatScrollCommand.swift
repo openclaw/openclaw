@@ -94,6 +94,7 @@ final class ChatScrollFollowState {
     var hasNewerContentBelow = false
     #if os(iOS)
     var isKeyboardTransitioning = false
+    var isGlidingToSentTurn = false
     #endif
 
     init() {
@@ -165,6 +166,10 @@ struct ChatJumpToLatestSlot<Content: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .animation(.easeOut(duration: 0.12), value: self.showsButton)
+        // On a distant send the new bubble crosses this button before its normal fade ends.
+        .opacity(self.scroll.isGlidingToSentTurn ? 0 : 1)
+        .allowsHitTesting(!self.scroll.isGlidingToSentTurn)
+        .accessibilityHidden(self.scroll.isGlidingToSentTurn)
         #else
         if self.showsButton {
             self.button

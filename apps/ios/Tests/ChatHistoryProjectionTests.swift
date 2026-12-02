@@ -105,6 +105,17 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(afterReceipt.history.map(\.id), beforeReceipt.history.map(\.id))
         XCTAssertEqual(afterReceipt.receipt?.id, .row(callID))
         XCTAssertEqual(afterReceipt.live?.id, .live)
+        let runningOnly = beforeReceipt.slots(hasAnswer: false, hasPendingTool: true)
+        XCTAssertEqual(runningOnly.activity?.id, .live)
+        XCTAssertNil(runningOnly.tail)
+        let finishedOnly = afterReceipt.slots(hasAnswer: false, hasPendingTool: false)
+        XCTAssertEqual(finishedOnly.activity?.id, .row(callID))
+        XCTAssertNil(finishedOnly.tail, "The same tool cannot still show Running under its receipt")
+        for (answer, nextCall) in [(true, false), (false, true)] {
+            let continuing = afterReceipt.slots(hasAnswer: answer, hasPendingTool: nextCall)
+            XCTAssertEqual(continuing.activity?.id, .row(callID))
+            XCTAssertEqual(continuing.tail?.id, .live)
+        }
         XCTAssertNil(completed.narratedStretch)
         XCTAssertEqual(completed.rows.map(\.id), sealed.inspectionRows.map(\.id), "The completed call keeps its place")
         model.handleTransportEvent(.chat(.init(

@@ -84,19 +84,19 @@ struct ChatNativeTranscriptRows<Content: View>: View {
     let showsAvatar: Bool
     let showsWorking: Bool
     let hasAnswer: Bool
+    let hasPendingTool: Bool
     @ViewBuilder let content: (ChatAssistantListCell) -> Content
 
     var body: some View {
         ForEach(self.end.history) { cell in self.row(cell) }
-        if let live = end.live {
+        if self.end.live != nil {
+            let slots = self.end.slots(hasAnswer: self.hasAnswer, hasPendingTool: self.hasPendingTool)
             VStack(spacing: 0) {
-                if let receipt = self.end.receipt {
-                    self.row(receipt)
-                } else {
-                    Color.clear.frame(height: 0).accessibilityHidden(true)
-                }
+                if let activity = slots.activity { self.row(activity) }
             }
-            self.row(live)
+            VStack(spacing: 0) {
+                if let tail = slots.tail { self.row(tail) }
+            }
         }
     }
 

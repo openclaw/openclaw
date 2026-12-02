@@ -23,6 +23,16 @@ struct ChatAssistantListCell: Identifiable {
         var receipt: ChatAssistantListCell?
         var live: ChatAssistantListCell?
 
+        /// A result replaces the working label in the same row. Words or a subsequent call
+        /// get a separate row below the receipt; don't leave the old Running label there.
+        func slots(
+            hasAnswer: Bool,
+            hasPendingTool: Bool) -> (activity: ChatAssistantListCell?, tail: ChatAssistantListCell?)
+        {
+            let needsTail = hasAnswer || (self.receipt != nil && hasPendingTool)
+            return (self.receipt ?? (needsTail ? nil : self.live), needsTail ? self.live : nil)
+        }
+
         init(_ cells: [ChatAssistantListCell], runID: String?) {
             self.history = cells[...]
             guard self.history.last?.id == .live else { return }

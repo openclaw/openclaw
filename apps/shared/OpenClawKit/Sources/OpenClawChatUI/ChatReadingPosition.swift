@@ -255,13 +255,17 @@ struct ChatReadingPolicy {
         // Changing the bottom inset while the reader drags or bounces asks List to move
         // the content under their finger. Recompute it from their resting point at idle.
         guard !interacting else { return sent.floor }
-        guard let turn = row(sent.key) else { return sent.floor }
-        let rest = Self.restOffset(turn, geometry: geometry)
         let end = geometry.contentHeight - geometry.viewportHeight + geometry.baseInsetBottom
-        // The reader can stop beyond the sent turn. Let new rows fill the existing room,
-        // but don't take the floor out from under the point the reader just chose.
-        let held = self.mode == nil ? min(sent.floor, geometry.offsetY - end) : 0
-        sent.floor = max(0, max(rest - end, held).rounded(.up))
+        let roomForSend = row(sent.key).map { Self.restOffset($0, geometry: geometry) - end } ?? sent.floor
+        // List may have clamped its offset already when the working row disappears. Keep
+        // enough room for the row's last screen position, not the shorter list's new end.
+        var roomForReader: CGFloat = 0
+        if self.mode == nil, let anchor = self.anchor, let current = row(anchor.key) {
+            roomForReader = anchor.offsetY + (current.frame.minY - anchor.top) - end
+        } else if self.mode == nil {
+            roomForReader = min(sent.floor, geometry.offsetY - end)
+        }
+        sent.floor = max(0, max(roomForSend, roomForReader).rounded(.up))
         self.sentTurn = sent
         return sent.floor
     }
@@ -521,6 +525,7 @@ final class ChatReadingPosition {
     private var writtenInsets: UIEdgeInsets?
     private var entrance: Entrance?
     private var sendClock: JumpClock?
+    private var fieldAtSend: (time: CFTimeInterval, text: CGRect)?
     /// The run's live cell shows only the working row, no words.
     var workingRowOnly = false
 
@@ -528,12 +533,12 @@ final class ChatReadingPosition {
         weak var marker: Marker?
     }
 
-    /// The sent message's way in. `travels`: from the composer field to its row, drawn by moving
+    /// The sent message's way in, from the captured composer field to its row, drawn by moving
     /// the row's cell layer (render only; the row's layout and accessibility frame are at rest).
     /// Otherwise a short fade in place.
     private struct Entrance {
         var key: ChatReadingRowKey
-        var travels: Bool
+        var field: CGRect?
         /// The cell's offset from its row at the start, in screen points; the spring takes it to zero.
         var start: CGPoint = .zero
         weak var layer: CALayer?
@@ -634,6 +639,7 @@ final class ChatReadingPosition {
         self.jumpClock = nil
         self.finishEntrance()
         self.policy = ChatReadingPolicy()
+        self.fieldAtSend = nil
         self.setRoom(.zero)
         self.prependSignpost.end()
         self.sentinel?.setNeedsLayout()
@@ -642,7 +648,7 @@ final class ChatReadingPosition {
     // MARK: Send
 
     /// A message was sent: it rests in the next layout pass, the transcript glides there, and the
-    /// message travels from the composer field (`travels`, a touch on Send) or fades in place.
+    /// message travels from the composer field (a touch on Send) or fades in place.
     /// Reduce Motion: nothing moves or fades; the message is simply there.
     func turnSent(in messages: [OpenClawChatMessage]) {
         guard let id = messages.last(where: { $0.role.lowercased() == "user" })?.presentationID else { return }
@@ -651,9 +657,10 @@ final class ChatReadingPosition {
         self.finishEntrance()
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         self.policy.turnSent(id, glides: !reduceMotion)
-        self.entrance = reduceMotion ? nil : Entrance(
-            key: .cell(.row(id)),
-            travels: ChatSendEntrance.takeComposerSend())
+        self.follow?.isGlidingToSentTurn = !reduceMotion
+        let field = self.fieldAtSend.flatMap { CACurrentMediaTime() - $0.time < 5 ? $0.text : nil }
+        self.fieldAtSend = nil
+        self.entrance = reduceMotion ? nil : Entrance(key: .cell(.row(id)), field: field)
         self.sentinel?.setNeedsLayout()
     }
 
@@ -664,12 +671,12 @@ final class ChatReadingPosition {
               let cell = self.cell(for: entrance.key, in: collection) else { return }
         entrance.layer = cell.layer
         // A reply already under the turn: no travel across it, the message is simply in place.
-        if entrance.travels, self.hasRow(below: entrance.key, in: collection) {
+        if entrance.field != nil, self.hasRow(below: entrance.key, in: collection) {
             self.entrance = nil
             self.startSendClock()
             return
         }
-        if entrance.travels, var start = Self.travelStart(of: cell, in: collection) {
+        if let field = entrance.field, var start = Self.travelStart(of: cell, from: field) {
             // After a seek, the bubble starts with the last 390 points of transcript.
             // Moving it up from the field as well would animate that extra distance twice.
             if self.policy.glide?.skippedHistory == true { start.y = 0 }
@@ -736,12 +743,16 @@ final class ChatReadingPosition {
             }
         }
         let running = self.policy.glide != nil || self.entrance != nil
-        if !running { self.sendClock = nil }
+        if !running {
+            self.sendClock = nil
+            self.follow?.isGlidingToSentTurn = false
+        }
         return running
     }
 
     private func finishEntrance(stopClock: Bool = true) {
         if stopClock {
+            self.follow?.isGlidingToSentTurn = false
             self.sendClock?.stop()
             self.sendClock = nil
         }
@@ -787,13 +798,13 @@ final class ChatReadingPosition {
         CATransaction.commit()
     }
 
-    /// Where the sent cell starts, relative to where it rests: its bubble's first text line on the
-    /// field's first line (a message taller than the field: last lines together, so it rises out of
-    /// the field). Nil when the field is not on screen.
-    private static func travelStart(of cell: UICollectionViewCell, in collection: UICollectionView) -> CGPoint? {
-        guard let window = collection.window,
-              let field = composerField(in: window, excluding: collection), field.window != nil,
-              !field.isHidden, field.alpha > 0.01 else { return nil }
+    /// Freeze the field while the keyboard is still up. By the time List lays out the sent cell,
+    /// the cleared field is already heading down with the keyboard.
+    func composerWillSend() {
+        self.fieldAtSend = nil
+        guard let collection = self.scroller, let window = collection.window,
+              let field = Self.composerField(in: window, excluding: collection),
+              !field.isHidden, field.alpha > 0.01 else { return }
         let inset = field.textContainerInset
         let padding = field.textContainer.lineFragmentPadding
         let box = field.convert(field.bounds, to: window)
@@ -802,6 +813,11 @@ final class ChatReadingPosition {
             y: box.minY + inset.top,
             width: box.width,
             height: max(0, box.height - inset.top - inset.bottom))
+        self.fieldAtSend = (CACurrentMediaTime(), text)
+    }
+
+    private static func travelStart(of cell: UICollectionViewCell, from text: CGRect) -> CGPoint? {
+        guard let window = cell.window else { return nil }
         guard let bubble = bubbleMarker(in: cell) else {
             // Photos alone: the row rises from the field's top.
             return CGPoint(x: 0, y: text.minY - cell.convert(cell.bounds, to: window).minY)
@@ -1154,25 +1170,6 @@ final class ChatReadingPosition {
             guard self.window != nil else { return }
             self.owner?.attach(from: self)
         }
-    }
-}
-
-/// The composer notes a send it starts with a touch on Send; that message travels from the field.
-/// Sends from a hardware key or a Shortcut leave no note and fade in place. One note for the app:
-/// a touch and the send it starts are one person's action, consumed by the next sent turn.
-@MainActor
-enum ChatSendEntrance {
-    private static var notedAt: CFTimeInterval?
-
-    static func composerWillSend() {
-        self.notedAt = CACurrentMediaTime()
-    }
-
-    /// True once per noted send. A send waits for at most a health check or an outbox write.
-    static func takeComposerSend() -> Bool {
-        defer { self.notedAt = nil }
-        guard let notedAt else { return false }
-        return CACurrentMediaTime() - notedAt < 5
     }
 }
 

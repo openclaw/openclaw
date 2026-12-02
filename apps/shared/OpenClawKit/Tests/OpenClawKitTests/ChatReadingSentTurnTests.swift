@@ -45,7 +45,7 @@ struct ChatReadingSentTurnTests {
     /// The sent turn, 80 pt tall, with 7 pt of list padding under it.
     private static let turn = ChatReadingRow(key: .cell(.row(id)), frame: CGRect(x: 0, y: 913, width: 390, height: 80))
 
-    @Test("sent turn keeps its position as the reply grows") func sentTurnKeepsItsPositionAsTheReplyGrows() throws {
+    @Test func `sent turn keeps its position as the reply grows`() throws {
         for height: CGFloat in [48, 72] {
             var turn = Self.turn
             turn.frame.size.height = height
@@ -67,13 +67,15 @@ struct ChatReadingSentTurnTests {
             for _ in 0...ChatReadingPolicy.Glide.rowPassLimit {
                 #expect(policy.layout(
                     Self.geometry(offset: write.y, content: 3400, bottom: bottom),
-                    interacting: false, row: { _ in nil }, topRow: { nil }) == nil)
+                    interacting: false,
+                    row: { _ in nil },
+                    topRow: { nil }) == nil)
             }
             #expect(policy.mode == .turn(Self.id))
         }
     }
 
-    @Test func toolReceiptDoesNotChangeScrollRoomDuringDrag() {
+    @Test func `tool receipt does not change scroll room during drag`() {
         var policy = ChatReadingPolicy()
         policy.turnSent(Self.id, glides: false)
         let sent = Self.pass(&policy, offset: 400, content: 1000, bottom: 100, turn: Self.turn)
@@ -90,7 +92,7 @@ struct ChatReadingSentTurnTests {
         #expect(held.write == nil)
     }
 
-    @Test func firstTextKeepsTheReadersRestingPointBeyondTheSentTurn() {
+    @Test func `first text keeps the readers resting point beyond the sent turn`() {
         var policy = ChatReadingPolicy()
         policy.turnSent(Self.id, glides: false)
         let sent = Self.pass(&policy, offset: 400, content: 1000, bottom: 100, turn: Self.turn)
@@ -106,7 +108,22 @@ struct ChatReadingSentTurnTests {
         }
     }
 
-    @Test("distant send animates only its last 390 points") func distantSendAnimatesOnlyItsLast390Points() {
+    @Test func `finishing at the readers resting point keeps the final line still`() {
+        var policy = ChatReadingPolicy()
+        policy.turnSent(Self.id, glides: false)
+        _ = Self.pass(&policy, offset: 400, content: 1000, bottom: 100, turn: Self.turn)
+        // The reader stopped past the sent bubble's rest while the working row was visible.
+        // When it disappears, List may already have clamped the offset to the shorter end.
+        let idle = Self.geometry(offset: 929, content: 1429, bottom: 100)
+        policy.readerSettled(idle, topRow: Self.turn)
+        let before = Self.pass(&policy, offset: 929, content: 1429, bottom: 100, turn: Self.turn)
+        #expect(before.floor == 0)
+        let final = Self.pass(&policy, offset: 889, content: 1389, bottom: 100, turn: Self.turn)
+        #expect(final.floor == 40)
+        #expect(final.write == ChatReadingWrite(y: 929, reason: .anchor))
+    }
+
+    @Test func `distant send animates only its last 390 points`() {
         var policy = ChatReadingPolicy()
         policy.turnSent(Self.id, glides: true)
         // A normal keyboard dismissal can reveal more than 390 points without crossing

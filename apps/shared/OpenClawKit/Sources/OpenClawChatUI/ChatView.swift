@@ -362,7 +362,12 @@ extension OpenClawChatView {
             dictationControl: self.dictationControl,
             voiceNoteControl: self.voiceNoteControl,
             focusRequest: self.composerFocusRequest,
-            resolveInputModel: self.resolveComposerModel)
+            resolveInputModel: self.resolveComposerModel,
+            onTouchSend: {
+                #if os(iOS)
+                self.scroll.readingPosition.composerWillSend()
+                #endif
+            })
     }
 
     #if !os(iOS)
@@ -729,7 +734,8 @@ extension OpenClawChatView {
             readingPosition: self.scroll.readingPosition,
             showsAvatar: self.showsAssistantAvatars,
             showsWorking: self.showsWorkingIndicator,
-            hasAnswer: self.hasVisibleStreamingAssistantText)
+            hasAnswer: self.hasVisibleStreamingAssistantText,
+            hasPendingTool: liveRun.flatMap { inputs.liveToolCalls[$0] }?.contains { !$0.isComplete } == true)
         { cell in
             self.listCellContent(cell, transcript: transcript, inputs: inputs)
         }
