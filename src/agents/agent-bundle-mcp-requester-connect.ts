@@ -26,7 +26,12 @@ async function connectRequesterOAuthServer(params: {
       details: { status: "error", error: message, mcpServer: params.serverName },
     };
   }
-  const result = await params.authorize(new URL("/oauth/mcp/callback", params.publicOrigin).href);
+  const result = await params
+    .authorize(new URL("/oauth/mcp/callback", params.publicOrigin).href)
+    .catch(() => {
+      // Authorization errors can carry server text; connect results stay OpenClaw-authored.
+      throw new Error("MCP sign-in could not be started. Try connecting again.");
+    });
   if (result.status === "authorized") {
     return {
       content: [

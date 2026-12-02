@@ -16,7 +16,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
+import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import {
   readMcpOAuthPendingAuthorization as readPending,
   readMcpOAuthStore as readStoreFor,
@@ -220,37 +220,54 @@ describe("MCP OAuth provider", () => {
   );
 
   itWithHome(
-    "keeps credentials when a sign-in link cannot renew a client pinned to another callback",
+    "starts a fresh link for an unusable credential pinned to another callback",
     async () => {
-      const url = "https://mcp.example.com/mcp";
-      const { storeKey } = operatorMcpOAuthIdentity("docs", url);
-      // Signed in earlier by the offline CLI loopback; the provider now asks for more scope.
-      const saved = {
-        tokens: { access_token: "synthetic-access", token_type: "Bearer" },
-        clientInformation: {
-          client_id: "cli-client",
-          redirect_uris: ["http://localhost:8989/oauth/callback"],
-        },
-        pendingAuthorizationChallenge: {
-          requiresAuthorization: true as const,
-          scope: "docs.write",
-        },
-      };
-      seedMcpOAuthStoreForTest(storeKey, saved);
-      const cfg: OpenClawConfig = {
-        gateway: { port: 18790 },
-        mcp: { servers: { docs: { url, auth: "oauth" } } },
-      };
-      await expect(startOperatorMcpOAuthLink({ cfg, serverName: "docs" })).rejects.toThrow(
-        /signed in through a different callback.*openclaw mcp logout docs/,
-      );
-      const after = await readStoreFor(storeKey);
-      expect(after).toMatchObject({
-        tokens: saved.tokens,
-        clientInformation: saved.clientInformation,
-      });
-      expect(after.lastAuthorizationUrl).toBeUndefined();
-      expect(authMock).not.toHaveBeenCalled();
+      const { auth: realAuth } = await vi.importActual<
+        typeof import("@modelcontextprotocol/client")
+      >("@modelcontextprotocol/client");
+      authMock.mockImplementation(realAuth);
+      const fixture = await startAuthorizationServer();
+      try {
+        const url = `${fixture.issuer}/mcp`;
+        const { storeKey } = operatorMcpOAuthIdentity("docs", url);
+        // Signed in earlier by the offline CLI loopback; its last refresh outcome is unknown.
+        const saved = {
+          tokens: { access_token: "synthetic-access", refresh_token: "r", token_type: "Bearer" },
+          clientInformation: {
+            client_id: "cli-client",
+            redirect_uris: ["http://localhost:8989/oauth/callback"],
+          },
+          refreshClaim: "fenced-claim",
+        };
+        seedMcpOAuthStoreForTest(storeKey, saved);
+        const cfg: OpenClawConfig = {
+          gateway: { port: 18790 },
+          mcp: { servers: { docs: { url, auth: "oauth" } } },
+        };
+        const link = await startOperatorMcpOAuthLink({ cfg, serverName: "docs" });
+        assert(link.status === "redirect", "expected a sign-in link");
+        const authorizationUrl = new URL(link.authorizationUrl);
+        expect(authorizationUrl.searchParams.get("client_id")).toBe("fixture-client");
+        expect(authorizationUrl.searchParams.get("redirect_uri")).toBe(link.redirectUrl);
+        // An abandoned link leaves the saved tokens and their sign-in requirement in place.
+        expect(await readStoreFor(storeKey)).toMatchObject({
+          tokens: saved.tokens,
+          refreshClaim: saved.refreshClaim,
+        });
+
+        const callbackUrl = new URL(link.redirectUrl);
+        callbackUrl.searchParams.set("state", authorizationUrl.searchParams.get("state")!);
+        callbackUrl.searchParams.set("code", authorizationCode(link.authorizationUrl));
+        await expect(
+          completeOperatorMcpOAuthLink({ cfg, serverName: "docs", callbackUrl: callbackUrl.href }),
+        ).resolves.toBe("authorized");
+        expect(
+          await readMcpOAuthCredentialsStatus(operatorMcpOAuthIdentity("docs", url)),
+        ).toMatchObject({ state: "authorized" });
+        expect((await readStoreFor(storeKey)).tokens?.access_token).not.toBe("synthetic-access");
+      } finally {
+        await fixture.close();
+      }
     },
   );
 

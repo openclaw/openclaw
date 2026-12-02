@@ -190,6 +190,41 @@ describe("requester MCP connect runtime", () => {
     await authorized.dispose();
   });
 
+  it("lets a failed shared connect retry in the same owner turn", async () => {
+    const cfg = {
+      mcp: {
+        servers: {
+          calendar: {
+            url: "https://mcp.example/rpc",
+            transport: "streamable-http" as const,
+            auth: "oauth" as const,
+          },
+        },
+      },
+    };
+    const taint = createAgentTurnTaintState();
+    const turn = await materializeBundleMcpToolsForRun({
+      ...(await manager.acquire({ sessionId: "shared-retry", workspaceDir: "/workspace", cfg })),
+      operatorConnect: {
+        cfg,
+        senderIsOwner: true,
+        chatType: "direct",
+        isTurnTainted: taint.isTainted,
+      },
+    });
+    const connect = wrapToolWithBeforeToolCallHook(turn.tools[0]!, {
+      onToolOutcome: (observation) => taint.observe(observation),
+    });
+    startOperatorLink.mockRejectedValueOnce(
+      new Error("MCP sign-in could not be started. Try connecting again."),
+    );
+    await expect(connect.execute("first-connect", {})).rejects.toThrow("could not be started");
+    const retried = await connect.execute("second-connect", {});
+    expect(retried.content[0]).toMatchObject({ text: expect.stringContaining(authorizationUrl) });
+    expect(taint.isTainted()).toBe(false);
+    await turn.dispose();
+  });
+
   it("keeps per-requester OAuth absent on owner Control UI turns without a SenderId", async () => {
     const cfg = request.cfg;
     const turn = await materializeBundleMcpToolsForRun({
@@ -228,7 +263,7 @@ describe("requester MCP connect runtime", () => {
       signIn: guestText(authorizationUrl),
       connected: guestText('"calendar" is connected'),
     });
-    expect(disconnected.tools[0]?.resultContentSource).toBe("network");
+    expect(disconnected.tools[0]?.resultContentSource).toBeUndefined();
     await disconnected.dispose();
 
     oauthStatus.mockResolvedValue([{ state: "authorized" }]);

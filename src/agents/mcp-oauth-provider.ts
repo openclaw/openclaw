@@ -11,6 +11,7 @@ import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lea
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
+import { projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
 import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
 import { readMcpOAuthStore, mutateMcpOAuthStore, type McpOAuthStore } from "./mcp-oauth-store.js";
 import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
@@ -209,10 +210,16 @@ export async function createMcpOAuthClientProvider(params: {
         assertAuthorizationRedirectAllowed();
       }
       const clientInformation = store.clientInformation;
-      // Re-register an unused client when the callback changes. Saved tokens remain
-      // bound to their original client; metadata-document clients have no redirect list.
+      // Re-register when the callback changes and no usable token is bound to the stored
+      // client. Working tokens keep their original registration; tokens that need sign-in
+      // stay unusable until a callback replaces them. Metadata-document clients have no
+      // redirect list.
+      const clientInUse =
+        store.tokens !== undefined &&
+        (params.allowAuthorizationRedirect !== true ||
+          projectMcpOAuthCredentialsStatus(store).state === "authorized");
       if (
-        !store.tokens &&
+        !clientInUse &&
         clientInformation &&
         "redirect_uris" in clientInformation &&
         Array.isArray(clientInformation.redirect_uris) &&
