@@ -6,6 +6,7 @@ import {
   resolveProviderSystemPromptContribution,
   transformProviderSystemPrompt,
 } from "../../../plugins/provider-runtime.js";
+import { isSubagentSessionKey } from "../../../routing/session-key.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
@@ -371,14 +372,20 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   phases.mark("attempt.system-prompt.render");
   // The spawn envelope also serves harnesses that do not render embedded prompts.
   // Embedded sessions supply the same standing policy on launch and follow-up.
+  // A subagent's standing policy reads its spawn facts from its own session row.
+  const subagentEntry =
+    preparedSessionEntry ??
+    (isSubagentSessionKey(attempt.sessionKey)
+      ? (await policyPreparation.reader?.readEntry(assertPreparationCurrent, "list"))?.entry
+      : undefined);
   const extraPrompt = splitSessionExtraSystemPrompt({
     ...attempt,
     standingInstructions: await resolveSubagentStandingInstructions({
       sessionKey: attempt.sessionKey,
       agentId: params.setup.sessionAgentId,
       config: attempt.config,
-      spawnDepth: preparedSessionEntry?.spawnDepth,
-      spawnMode: preparedSessionEntry?.subagentSpawnMode,
+      spawnDepth: subagentEntry?.spawnDepth,
+      spawnMode: subagentEntry?.subagentSpawnMode,
       cleanupBundleMcpOnRunEnd: attempt.cleanupBundleMcpOnRunEnd,
     }),
   });
