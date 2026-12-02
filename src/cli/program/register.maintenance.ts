@@ -142,7 +142,7 @@ export function registerMaintenanceCommands(
             ? "stale-plan"
             : "mutation-surface-unsupported";
         const message = !valid
-          ? "Update-phase repair requires --repair --non-interactive --json without other Doctor options. Choose at most one of --plan or --apply-plan."
+          ? "Update-phase repair requires --update-phase --repair --non-interactive --json without other Doctor options. Choose at most one of --plan or --apply-plan."
           : reason === "stale-plan"
             ? "This build cannot verify the supplied repair plan. No repairs ran."
             : "This build cannot limit repairs to a verified mutation plan. No repairs ran.";

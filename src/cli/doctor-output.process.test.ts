@@ -165,7 +165,10 @@ it.each<{
       result: "blocked",
       reason: testCase.reason,
       maintenance: { version: 1, direction: "unknown", stores: [], action: "diagnostics" },
-      message: expect.any(String),
+      message:
+        testCase.reason === "invalid-options"
+          ? "Update-phase repair requires --update-phase --repair --non-interactive --json without other Doctor options. Choose at most one of --plan or --apply-plan."
+          : expect.any(String),
     });
   }
   expect(result.stdout).not.toContain(root);
