@@ -358,6 +358,28 @@ describe("createVideoGenerateTool", () => {
     },
   );
 
+  it.each(["minimax", "minimax-portal"] as const)(
+    "exposes reference-audio params when %s is the sole configured video provider",
+    (providerId) => {
+      const config: OpenClawConfig = {
+        plugins: { allow: ["minimax"], entries: { minimax: { enabled: true } } },
+        agents: {
+          defaults: { mediaModels: { video: { primary: `${providerId}/MiniMax-H3` } } },
+        },
+        models: {
+          providers: {
+            [providerId]: {
+              apiKey: "test-minimax-key",
+              baseUrl: "https://api.minimax.io/anthropic",
+              models: [],
+            },
+          },
+        },
+      };
+      expectAudioReferences(createTool({ config }), true);
+    },
+  );
+
   it("runs explicit deployment refs and preserves timeout-only video defaults", async () => {
     const provider = mockProvider({ models: [], isConfigured: () => true });
     vi.spyOn(videoGenerationRuntime, "listRuntimeVideoGenerationProviders").mockImplementation(
