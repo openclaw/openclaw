@@ -94,6 +94,22 @@ struct ChatSendMotion: Equatable {
     /// Past this the spring is within a tenth of a point on any phone travel; it ends exactly there.
     static let settle: TimeInterval = 0.44
 
+    #if os(iOS)
+    /// Additive so a row remeasurement carries both the rest and the visible path with it.
+    func animate(_ layer: CALayer, keyPath: String, key: String, from distance: CGFloat, overshoot: CGFloat = 0) {
+        guard abs(distance) > 0.5 else { return }
+        let animation = CAKeyframeAnimation(keyPath: keyPath)
+        animation.isAdditive = true
+        animation.duration = Self.settle
+        animation.values = (0...52).map { step -> NSNumber in
+            let remaining = 1 - self.progress(Self.settle * Double(step) / 52)
+            let value = distance * remaining
+            return NSNumber(value: Double(remaining < 0 ? min(overshoot, max(-overshoot, value)) : value))
+        }
+        layer.add(animation, forKey: key)
+    }
+    #endif
+
     var response: TimeInterval
     var dampingFraction: Double
 
@@ -206,7 +222,6 @@ struct ChatReadingPolicy {
         var distance: CGFloat?
         /// Remember a seek across history even after the new row enters the viewport.
         var skippedHistory = false
-        var elapsed: TimeInterval = 0
     }
 
     private(set) var mode: ScrollFollowTarget? = .latest
@@ -275,16 +290,10 @@ struct ChatReadingPolicy {
         turn.frame.minY + turn.contentTopInset - geometry.insetTop - self.sentTopGap
     }
 
-    /// One display frame of the send's glide.
-    mutating func glideFrame(
-        _ geometry: ChatReadingGeometry,
-        elapsed: TimeInterval,
-        interacting: Bool,
-        row: (ChatReadingRowKey) -> ChatReadingRow?) -> ChatReadingWrite?
-    {
-        guard self.glide != nil else { return nil }
-        self.glide?.elapsed = elapsed
-        return self.layout(geometry, interacting: interacting, row: row, topRow: { nil })
+    /// Once the row is realized, commit its rest. Core Animation presents the remaining
+    /// distance without waiting for List to measure the preceding reply on the main thread.
+    mutating func commitSendGlide() {
+        self.glide = nil
     }
 
     /// Coming to rest, even at the bottom, holds the row the reader chose.
@@ -464,8 +473,8 @@ struct ChatReadingPolicy {
         return write
     }
 
-    /// The target, or the glide's way to it: the distance left shrinks on the spring while the
-    /// target itself may move (rows sizing, the keyboard), so the glide lands wherever the rest is.
+    /// Keep the bounded starting distance while List realizes the turn. Once its rest is
+    /// committed the render server animates this distance, independently of later layout passes.
     private mutating func glided(
         _ target: CGFloat,
         _ reason: ChatReadingWrite.Reason,
@@ -481,12 +490,8 @@ struct ChatReadingPolicy {
         let distance = glide.distance ?? (glide.skippedHistory
             ? min(max(travel, -Glide.maxDistance), Glide.maxDistance) : travel)
         glide.distance = distance
-        let progress = ChatSendMotion.rise.progress(glide.elapsed)
-        self.glide = glide.elapsed >= ChatSendMotion.settle ? nil : glide
-        let remaining = progress > 1
-            ? min(5, max(-5, distance * (1 - progress)))
-            : distance * (1 - progress)
-        return Self.write(target - remaining, reason, from: geometry)
+        self.glide = glide
+        return Self.write(target - distance, reason, from: geometry)
     }
 
     private static func write(
@@ -524,7 +529,6 @@ final class ChatReadingPosition {
     private var room = UIEdgeInsets.zero
     private var writtenInsets: UIEdgeInsets?
     private var entrance: Entrance?
-    private var sendClock: JumpClock?
     private var fieldAtSend: (time: CFTimeInterval, text: CGRect)?
     /// The run's live cell shows only the working row, no words.
     var workingRowOnly = false
@@ -539,8 +543,6 @@ final class ChatReadingPosition {
     private struct Entrance {
         var key: ChatReadingRowKey
         var field: CGRect?
-        /// The cell's offset from its row at the start, in screen points; the spring takes it to zero.
-        var start: CGPoint = .zero
         weak var layer: CALayer?
         /// The working row under the slot, hidden while the message rises past it.
         weak var working: CALayer?
@@ -551,6 +553,18 @@ final class ChatReadingPosition {
     }
 
     func setMode(_ mode: ScrollFollowTarget?) {
+        if mode != self.policy.mode, self.entrance != nil {
+            // Give the gesture the offset it touched, not the model's already committed rest.
+            if mode == nil, let collection = self.scroller,
+               collection.layer.animation(forKey: "openclaw.sendRise") != nil,
+               let presented = collection.layer.presentation()?.bounds.origin
+            {
+                self.finishEntrance()
+                ChatScrollWriter.perform("ReadingPosition.turn") { collection.contentOffset = presented }
+            } else {
+                self.finishEntrance()
+            }
+        }
         self.policy.setMode(mode)
         self.sentinel?.setNeedsLayout()
     }
@@ -664,96 +678,61 @@ final class ChatReadingPosition {
         self.sentinel?.setNeedsLayout()
     }
 
-    /// The sent row laid out: put its cell at the composer field (or start its fade) in this pass,
-    /// before the frame renders, and run the spring from the next frame.
+    /// Commit the rest once and move the presentation from the field to it. A display-link
+    /// offset write here missed the middle of the rise while List realized distant history.
     private func beginEntrance(in collection: UICollectionView) {
-        guard var entrance = self.entrance, entrance.layer == nil,
-              let cell = self.cell(for: entrance.key, in: collection) else { return }
-        entrance.layer = cell.layer
-        // A reply already under the turn: no travel across it, the message is simply in place.
-        if entrance.field != nil, self.hasRow(below: entrance.key, in: collection) {
-            self.entrance = nil
-            self.startSendClock()
+        guard var entrance = self.entrance else { return }
+        if entrance.layer != nil {
+            self.holdWorkingRow(in: collection)
             return
         }
-        if let field = entrance.field, var start = Self.travelStart(of: cell, from: field) {
-            // After a seek, the bubble starts with the last 390 points of transcript.
-            // Moving it up from the field as well would animate that extra distance twice.
-            if self.policy.glide?.skippedHistory == true { start.y = 0 }
-            entrance.start = start
-            Self.translate(cell.layer, by: start)
-            self.entrance = entrance
+        guard self.policy.glide?.distance != nil, let geometry = self.geometry(collection),
+              let cell = self.cell(for: entrance.key, in: collection) else { return }
+        let hasReply = self.hasRow(below: entrance.key, in: collection)
+        var start = entrance.field.flatMap { Self.travelStart(of: cell, from: $0) } ?? .zero
+        if self.policy.glide?.skippedHistory == true { start.y = 0 }
+        self.policy.commitSendGlide()
+        let rest = self.policy.layout(
+            geometry, interacting: false, row: { self.row($0, in: collection) }, topRow: { nil })
+        entrance.layer = cell.layer
+        self.entrance = entrance
+        let key = entrance.key
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.entrance?.key == key else { return }
+                self.finishEntrance()
+            }
+        }
+        self.apply(rest, to: collection)
+        if let rest {
+            ChatSendMotion.rise.animate(
+                collection.layer,
+                keyPath: "bounds.origin.y",
+                key: "openclaw.sendRise",
+                from: geometry.offsetY - rest.y,
+                overshoot: 5)
+        }
+        if !hasReply, entrance.field != nil {
+            ChatSendMotion.slide.animate(cell.layer, keyPath: "position.x", key: "openclaw.sendSlide", from: start.x)
+            ChatSendMotion.rise.animate(cell.layer, keyPath: "position.y", key: "openclaw.sendLift", from: start.y)
             self.holdWorkingRow(in: collection)
-        } else {
+        } else if !hasReply {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 0
             fade.toValue = 1
             fade.duration = 0.2
-            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
             cell.layer.add(fade, forKey: "openclaw.sendArrival")
-            self.entrance = nil
         }
-        self.startSendClock()
+        CATransaction.commit()
     }
 
-    private func startSendClock() {
-        guard self.sendClock == nil, self.policy.glide != nil || self.entrance != nil else { return }
-        // Start at the presentation of the cell. Waiting for the first display-link callback
-        // to start the clock left the bubble parked during the keyboard's first layout passes.
-        self.sendClock = JumpClock(start: CACurrentMediaTime()) { [weak self] elapsed in
-            self?.sendFrame(elapsed) ?? false
-        }
-    }
-
-    /// One display frame of the send: the glide's offset, then the cell's remaining travel.
-    private func sendFrame(_ elapsed: TimeInterval) -> Bool {
-        guard let collection = self.scroller, let geometry = self.geometry(collection) else {
-            self.finishEntrance()
-            return false
-        }
-        if self.policy.glide != nil {
-            let interacting = collection.isTracking || collection.isDragging || collection.isDecelerating
-            self.apply(
-                self.policy.glideFrame(
-                    geometry,
-                    elapsed: elapsed,
-                    interacting: interacting,
-                    row: { self.row($0, in: collection) }),
-                to: collection)
-        }
-        if var entrance = self.entrance {
-            // A recycled cell gives the travel to the row's current cell.
-            if let cell = self.cell(for: entrance.key, in: collection), cell.layer !== entrance.layer {
-                entrance.layer.map { Self.translate($0, by: .zero) }
-                entrance.layer = cell.layer
-                self.entrance = entrance
-            }
-            let x = 1 - ChatSendMotion.slide.progress(elapsed)
-            // The transcript owns the overshoot. Do not add a second one from the cell.
-            let y = max(0, 1 - ChatSendMotion.rise.progress(elapsed))
-            // A reply that starts during the rise: the message lands at once rather than cross it.
-            if elapsed >= ChatSendMotion.settle || self.hasRow(below: entrance.key, in: collection) {
-                self.finishEntrance(stopClock: false)
-            } else if let layer = entrance.layer {
-                self.holdWorkingRow(in: collection)
-                Self.translate(layer, by: CGPoint(x: entrance.start.x * x, y: entrance.start.y * y))
-            }
-        }
-        let running = self.policy.glide != nil || self.entrance != nil
-        if !running {
-            self.sendClock = nil
-            self.follow?.isGlidingToSentTurn = false
-        }
-        return running
-    }
-
-    private func finishEntrance(stopClock: Bool = true) {
-        if stopClock {
-            self.follow?.isGlidingToSentTurn = false
-            self.sendClock?.stop()
-            self.sendClock = nil
-        }
-        if let layer = self.entrance?.layer { Self.translate(layer, by: .zero) }
+    private func finishEntrance() {
+        self.follow?.isGlidingToSentTurn = false
+        self.scroller?.layer.removeAnimation(forKey: "openclaw.sendRise")
+        self.entrance?.layer?.removeAnimation(forKey: "openclaw.sendSlide")
+        self.entrance?.layer?.removeAnimation(forKey: "openclaw.sendLift")
         if let working = self.entrance?.working {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -777,22 +756,14 @@ final class ChatReadingPosition {
                       (self.row(key, in: collection)?.frame.minY ?? 0) >= turn.frame.maxY - 0.5
               }),
               let layer = self.cell(for: key, in: collection)?.layer else { return }
-        if entrance.working !== layer { entrance.working?.opacity = 1 }
+        guard entrance.working !== layer else { return }
+        entrance.working?.opacity = 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.opacity = 0
         CATransaction.commit()
         entrance.working = layer
         self.entrance = entrance
-    }
-
-    private static func translate(_ layer: CALayer, by offset: CGPoint) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.sublayerTransform = offset == .zero
-            ? CATransform3DIdentity
-            : CATransform3DMakeTranslation(offset.x, offset.y, 0)
-        CATransaction.commit()
     }
 
     /// Freeze the field while the keyboard is still up. By the time List lays out the sent cell,
@@ -1135,8 +1106,7 @@ final class ChatReadingPosition {
         private var start: CFTimeInterval?
         private let frame: @MainActor (TimeInterval) -> Bool
 
-        init(start: CFTimeInterval? = nil, frame: @escaping @MainActor (TimeInterval) -> Bool) {
-            self.start = start
+        init(frame: @escaping @MainActor (TimeInterval) -> Bool) {
             self.frame = frame
             super.init()
             let link = CADisplayLink(target: self, selector: #selector(self.tick(_:)))

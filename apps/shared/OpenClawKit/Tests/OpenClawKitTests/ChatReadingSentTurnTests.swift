@@ -1,6 +1,9 @@
 import CoreGraphics
 import Foundation
 import Testing
+#if os(iOS)
+import QuartzCore
+#endif
 @testable import OpenClawChatUI
 
 /// Where a sent turn rests, and when its hold gives way to the reply. Viewport 600 pt, no top inset.
@@ -135,11 +138,8 @@ struct ChatReadingSentTurnTests {
         #expect(first.write == ChatReadingWrite(y: 495, reason: .turn))
         let geometry = Self.geometry(offset: 495, content: 1000, bottom: 100, floor: first.floor)
         let row: (ChatReadingRowKey) -> ChatReadingRow? = { $0 == Self.turn.key ? Self.turn : nil }
-        let early = policy.glideFrame(geometry, elapsed: 0.1, interacting: false, row: row)
-        #expect(abs((early?.y ?? 0) - (495 + 390 * ChatSendMotion.rise.progress(0.1))) < 0.01)
-        let peak = policy.glideFrame(geometry, elapsed: 0.30, interacting: false, row: row)
-        #expect((peak?.y ?? 0) > 889)
-        let landed = policy.glideFrame(geometry, elapsed: ChatSendMotion.settle, interacting: false, row: row)
+        policy.commitSendGlide()
+        let landed = policy.layout(geometry, interacting: false, row: row, topRow: { nil })
         #expect(landed == ChatReadingWrite(y: 885, reason: .turn))
         #expect(policy.glide == nil)
 
@@ -159,9 +159,25 @@ struct ChatReadingSentTurnTests {
         #expect(realized.write == ChatReadingWrite(y: 2495, reason: .turn))
         measured.frame.origin.y += 190
         let measuredGeometry = Self.geometry(offset: 2685, content: 3190, floor: realized.floor)
-        let frame = policy.glideFrame(measuredGeometry, elapsed: 0.1, interacting: false, row: { _ in measured })
-        let screenTop = measured.frame.minY - (frame?.y ?? measuredGeometry.offsetY)
-        #expect(abs(screenTop - (28 + 390 * (1 - ChatSendMotion.rise.progress(0.1)))) < 0.01)
+        policy.commitSendGlide()
+        let rest = policy.layout(measuredGeometry, interacting: false, row: { _ in measured }, topRow: { nil })
+        #expect(rest?.y == measured.frame.minY - 28)
+        #expect((rest?.y ?? 0) - measuredGeometry.offsetY == 390)
+
+        #if os(iOS)
+        // The render server already has the entire path when List starts measuring the
+        // preceding answer. No display-link callback is needed to move the first 310 pt.
+        let layer = CALayer()
+        ChatSendMotion.rise.animate(layer, keyPath: "bounds.origin.y", key: "rise", from: -390, overshoot: 5)
+        let motion = layer.animation(forKey: "rise") as? CAKeyframeAnimation
+        let samples = motion?.values as? [NSNumber]
+        #expect(motion?.isAdditive == true)
+        #expect(motion?.duration == ChatSendMotion.settle)
+        #expect(samples?.first?.doubleValue == -390 && samples?.last?.doubleValue == 0)
+        let points = (samples ?? []).map(\.doubleValue)
+        #expect(points.max() == 5)
+        #expect(zip(points, points.dropFirst()).allSatisfy { abs($1 - $0) < 30 })
+        #endif
     }
 
     @Test func `the reader's touch during the glide gives the scroll back to them`() {
