@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -50,7 +51,7 @@ internal fun WearMessageRecoveryDialog(
   Dialog(visible = true, onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
     Box(Modifier.fillMaxSize().background(OpenClawWearTheme.canvasColors.canvas)) {
       Box(
-        Modifier.fillMaxSize().padding(top = 28.dp, bottom = if (edited) 22.dp else 12.dp),
+        Modifier.fillMaxSize().padding(top = if (edited) 28.dp else 24.dp, bottom = if (edited) 22.dp else 0.dp),
         contentAlignment = Alignment.Center,
       ) {
         Box(Modifier.fillMaxWidth(.79f).verticalScroll(rememberScrollState())) { content() }
@@ -74,6 +75,8 @@ internal fun WearMessageRecoveryActions(
   val changed = editing && (!originalUnconfirmed || draft.trim() != original)
   val colors = OpenClawWearTheme.colors
   val messageSurface = Modifier.fillMaxWidth().background(colors.surfaceRaised, RoundedCornerShape(13.dp))
+  val compact = LocalConfiguration.current.screenHeightDp <= 200
+  val previewHeight = if (compact) 20.dp else 38.dp
   val editLabel = stringResource(R.string.recovery_edit_copy)
 
   Column(
@@ -142,7 +145,11 @@ internal fun WearMessageRecoveryActions(
     } else {
       Text(
         original,
-        modifier = messageSurface.padding(horizontal = 10.dp, vertical = 5.dp).heightIn(max = 38.dp).verticalScroll(rememberScrollState()),
+        modifier =
+          messageSurface
+            .padding(horizontal = 10.dp, vertical = if (compact) 1.dp else 5.dp)
+            .heightIn(max = previewHeight)
+            .verticalScroll(rememberScrollState()),
         color = colors.text,
         textAlign = TextAlign.Center,
         fontSize = 15.sp,
@@ -163,7 +170,14 @@ internal fun WearMessageRecoveryActions(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onStartEdit).minimumInteractiveComponentSize(),
         contentAlignment = Alignment.Center,
       ) {
-        Text(editLabel, color = colors.text, textAlign = TextAlign.Center, fontSize = 13.sp, lineHeight = 15.sp)
+        Text(
+          editLabel,
+          modifier = Modifier.padding(bottom = 20.dp),
+          color = colors.text,
+          textAlign = TextAlign.Center,
+          fontSize = 13.sp,
+          lineHeight = 15.sp,
+        )
       }
     }
   }

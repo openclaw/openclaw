@@ -904,7 +904,8 @@ internal class WearViewModel(
         } else {
           tracker.markSucceeded(attempt)
         }
-        reloadHistoryIfSelected(session, generation)
+        val observedOriginal = originalsOfPendingCopies[attempt]?.terminalAwaitingHistory?.message
+        reloadHistoryIfSelected(session, generation, observedOriginal)
       } catch (err: CancellationException) {
         tracker.markAmbiguous(attempt)
         throw err
@@ -2199,6 +2200,7 @@ internal fun mergeObservedMessageIntoSnapshot(
   messages: List<WearChatMessage>,
   message: WearChatMessage,
 ): List<WearChatMessage> {
+  if (message.id != null && messages.any { it.id == message.id }) return messages.takeLast(MAX_TRANSCRIPT_MESSAGES)
   val canonicalTail = messages.lastOrNull()
   if (
     message.id == null &&

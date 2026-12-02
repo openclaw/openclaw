@@ -1479,7 +1479,7 @@ class WearChatEventFlowTest {
   @Test
   @Config(qualifiers = "w400dp-h800dp-mdpi")
   fun unconfirmedReplyRetriesItsOriginalKeyAndSendsOnlyAnExplicitEditAsNew() {
-    for (originalOutcome in listOf("final-before", "final-after", "stop")) {
+    for (originalOutcome in listOf("final-before", "final-after", "stop", "accepted-copy")) {
       withFlow { flow ->
         flow.sendFails = true
         assertTrue(flow.vm.sendReply("  Hello  "))
@@ -1498,6 +1498,7 @@ class WearChatEventFlowTest {
         flow.clickAppAction("Edit as a new message", inDialog = true)
         val field = checkNotNull(flow.editableDraft(inDialog = true))
         field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("Edited message"))
+        flow.sendFails = originalOutcome != "accepted-copy"
         flow.sendErrorCode = "invalid_request"
         val copyGate = CompletableDeferred<Unit>()
         flow.sendGate = copyGate
@@ -1519,20 +1520,23 @@ class WearChatEventFlowTest {
           flow.abortGate = CompletableDeferred()
           flow.clickAppAction("Abort run")
           flow.emit("aborted", eventRunId = first)
-        } else if (originalOutcome == "final-before") {
+        } else if (originalOutcome != "final-after") {
           flow.historyMessages = "[]"
           flow.emit("final", eventRunId = first, message = reply)
         }
         copyGate.complete(Unit)
         flow.idle()
         if (originalOutcome == "final-after") flow.emit("final", eventRunId = first)
-        if (originalOutcome == "final-before") assertEquals("Original reply", flow.state.messages.lastOrNull()?.text)
+        if (originalOutcome == "final-before" || originalOutcome == "accepted-copy") {
+          assertTrue("Original reply must survive an early history snapshot", flow.state.messages.any { it.text == "Original reply" })
+        }
         if (originalOutcome == "stop") {
           assertTrue("Speech must wait for the original's Stop", speech.spokenTextList.isEmpty())
           flow.abortGate?.complete(Unit)
         }
         flow.idle()
-        assertEquals(if (originalOutcome == "stop") emptyList() else listOf("Original reply"), speech.spokenTextList)
+        val speaksOriginal = originalOutcome == "final-before" || originalOutcome == "final-after"
+        assertEquals(if (speaksOriginal) listOf("Original reply") else emptyList(), speech.spokenTextList)
       }
     }
   }
@@ -1612,7 +1616,7 @@ class WearChatEventFlowTest {
     }
 
   @Test
-  @Config(qualifiers = "w227dp-h227dp-round-xhdpi")
+  @Config(qualifiers = "w192dp-h192dp-round-xhdpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun aLongUnconfirmedMessageKeepsItsRecoveryActionsInView() =
     withFlow { flow ->
@@ -1622,7 +1626,8 @@ class WearChatEventFlowTest {
       assertTrue(flow.vm.sendReply(message))
       flow.settleApp()
       for (label in listOf("Send again", "Edit as a new message")) {
-        assertTrue("$label must be on screen", flow.appAction(label, inDialog = true).boundsInRoot.height > 0)
+        val action = flow.appAction(label, inDialog = true)
+        assertTrue("$label must be fully in view", action.size.height > 0 && action.boundsInRoot.height >= action.size.height - 1)
       }
     }
 
