@@ -41,6 +41,7 @@ import { readSessionColdStorageProtection } from "./session-cold-storage-eligibi
 import type { SessionColdRestorationGuard } from "./session-cold-storage-guard.types.js";
 import { retainSessionColdNavigationInTransaction } from "./session-cold-storage-navigation.js";
 import { writeSessionColdRecordsInTransaction } from "./session-cold-storage-records.js";
+import { retainSessionColdFilesForReset } from "./session-cold-storage-reset-files.js";
 import { readSessionAdmissionProtectionKeys } from "./session-cold-storage-selection.js";
 import {
   readSessionColdLockedValidation,
@@ -338,6 +339,7 @@ export function mutateSessionColdTranscriptInWorker(
             db.deleteFrom("session_transcript_index_state").where("session_id", "=", session_id),
           );
           writeSessionColdRecordsInTransaction(database, session_id, records(database), "restore");
+          retainSessionColdFilesForReset(database, current);
           executeSqliteQuerySync(
             database.db,
             db.deleteFrom("session_transcript_cold_archives").where("session_id", "=", session_id),
