@@ -20,16 +20,15 @@ struct SessionFamilyRowsTests {
     }
 
     @Test func `a parent lists five children, then Show more adds five at a time`() {
+        #expect(SessionFamilyShowMoreButton.title == "Show more")
         let nodes = Self.family(children: 12)
         let first = SessionFamilyRows.rows(nodes, collapsed: [])
         #expect(Self.ids(first) == ["parent"] + (1...5).map { "child-\($0)" } + ["showMore:parent"])
         #expect(first.last == .showMore(parentID: "parent", depth: 1, hiddenCount: 7, nextLimit: 10))
-        #expect(SessionFamilyShowMoreButton.title(hiddenCount: 7) == "Show 5 more")
 
         let second = SessionFamilyRows.rows(nodes, collapsed: [], shownChildren: ["parent": 10])
         #expect(second.count == 1 + 10 + 1)
         #expect(second.last == .showMore(parentID: "parent", depth: 1, hiddenCount: 2, nextLimit: 12))
-        #expect(SessionFamilyShowMoreButton.title(hiddenCount: 2) == "Show 2 more")
 
         let all = SessionFamilyRows.rows(nodes, collapsed: [], shownChildren: ["parent": 12])
         #expect(Self.ids(all) == ["parent"] + (1...12).map { "child-\($0)" })

@@ -8,6 +8,7 @@ import {
   type ReplyPayload,
   formatBtwTextForExternalDelivery,
 } from "../../auto-reply/reply-payload.js";
+import { attachMcpConnectChannelAction } from "../../auto-reply/reply/mcp-channel-actions.js";
 import {
   normalizeReplyPayloadOutcome,
   type NormalizeReplyOutcome,
@@ -133,7 +134,14 @@ export async function deliverAgentCommandResult(
     !sourcePayloads?.length;
   // Host-owned diagnostics/media retain their explicit source-suppression grant.
   // A mixed result must not carry ordinary model text along with that grant.
-  const payloads = suppressAutomaticDelivery ? params.payloads : sourcePayloads;
+  const basePayloads = suppressAutomaticDelivery ? params.payloads : sourcePayloads;
+  // The sign-in address reaches the human as the reply's Connect button, never model text.
+  const payloads =
+    basePayloads &&
+    attachMcpConnectChannelAction({
+      payloads: basePayloads,
+      action: result.latestMcpConnectAction,
+    });
   const deliver = deliveryRequested && !suppressAutomaticDelivery;
   const bestEffortDeliver = opts.bestEffortDeliver === true;
   const turnSourceChannel = opts.runContext?.messageChannel ?? opts.messageChannel;

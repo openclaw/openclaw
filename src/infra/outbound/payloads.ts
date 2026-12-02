@@ -17,6 +17,7 @@ import {
   hasReplyChannelData,
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
+  renderMessagePresentationControlFallbackLabel,
   type LegacyInteractiveReply,
   type MessagePresentation,
   type ReplyPayloadDelivery,
@@ -359,13 +360,23 @@ export function normalizeReplyPayloadsForDelivery(
 }
 
 export function formatOutboundPayloadLog(
-  payload: Pick<NormalizedOutboundPayload, "text" | "channelData"> & {
+  payload: Pick<NormalizedOutboundPayload, "text" | "channelData" | "presentation"> & {
     mediaUrls: readonly string[];
   },
 ): string {
   const lines = payload.text ? [payload.text.trimEnd()] : [];
   for (const url of payload.mediaUrls) {
     lines.push(`Attachment: ${url}`);
+  }
+  // A terminal has no buttons; link buttons (for example a sign-in) print as "<label>: <url>".
+  for (const block of payload.presentation?.blocks ?? []) {
+    if (block.type === "buttons") {
+      for (const button of block.buttons) {
+        if (button.action?.type === "url") {
+          lines.push(renderMessagePresentationControlFallbackLabel(button));
+        }
+      }
+    }
   }
   return lines.join("\n");
 }

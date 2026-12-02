@@ -15,6 +15,28 @@ extension OpenClawSnapshotUITests {
         start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
+    func testSubagentSheetOpensExpandedAndRemainsResizable() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "iPhone sheet detents")
+        self.launchApp(for: Self.activityTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-working", "12",
+        ])
+        let app = try XCTUnwrap(self.app)
+        self.activityPill("subagents", in: app).tap()
+        XCTAssertTrue(app.segmentedControls.buttons["Running 12"].waitForExistence(timeout: 5))
+        let grabber = app.buttons["Sheet Grabber"]
+        let initialY = grabber.frame.midY
+        XCTAssertLessThan(initialY, app.frame.height * 0.25, "The list should open at the large detent")
+        grabber.tap()
+        XCTAssertGreaterThan(grabber.frame.midY, app.frame.height * 0.4)
+        let start = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+        start.press(forDuration: 0.1, thenDragTo: top)
+        XCTAssertEqual(grabber.frame.midY, initialY, accuracy: 2)
+        let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9))
+        start.press(forDuration: 0.1, thenDragTo: bottom)
+        XCTAssertTrue(grabber.waitForNonExistence(timeout: 5))
+    }
+
     func testSubagentPickerKeepsEqualWidthsAcrossDigitChanges() throws {
         self.continueAfterFailure = false
         self.launchApp(
@@ -22,7 +44,6 @@ extension OpenClawSnapshotUITests {
             additionalArguments: ["--openclaw-activity-fixture", "--openclaw-subagent-count-boundary"])
         let app = try XCTUnwrap(self.app)
         self.activityPill("subagents", in: app).tap()
-        app.buttons["Sheet Grabber"].swipeUp()
         let tabs = app.segmentedControls.firstMatch
         let running = tabs.buttons["Running 10"], finished = tabs.buttons["Finished 99"]
         XCTAssertTrue(finished.waitForExistence(timeout: 5))
@@ -180,7 +201,6 @@ extension OpenClawSnapshotUITests {
         self.activityPill("subagents", in: app).tap()
         let tabs = app.segmentedControls.firstMatch
         XCTAssertTrue(tabs.buttons["Running 2"].waitForExistence(timeout: 8))
-        app.buttons["Sheet Grabber"].swipeUp()
         let header = tabs.frame
         let flight = app.buttons["chat-activity-child-agent:main:subagent:activity-flights"]
         let hotels = app.buttons["chat-activity-child-agent:main:subagent:activity-hotels"]
@@ -404,7 +424,6 @@ extension OpenClawSnapshotUITests {
         ])
         let app = try XCTUnwrap(self.app)
         self.activityPill("subagents", in: app).tap()
-        app.buttons["Sheet Grabber"].swipeUp()
         let tabs = app.segmentedControls.firstMatch
         XCTAssertTrue(tabs.buttons["Running 2"].waitForExistence(timeout: 5))
         XCTAssertTrue(tabs.buttons["Finished 2"].exists)
@@ -458,7 +477,6 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(tabs.buttons["Finished 4"].waitForExistence(timeout: 6))
         XCTAssertFalse(hotels.exists)
         tabs.buttons["Finished 4"].tap()
-        app.buttons["Sheet Grabber"].swipeUp()
         XCTAssertTrue(hotels.waitForExistence(timeout: 5))
         XCTAssertTrue(hotels.label.contains("Stopped"))
     }
