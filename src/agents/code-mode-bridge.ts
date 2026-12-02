@@ -343,6 +343,7 @@ export async function runBridgeRequest(params: {
                 description: truncateUtf16Safe(entry.description, 512),
                 instructions: entry.mcp?.instructions,
                 instructionsHint: entry.instructionsHint ? CODE_MODE_INSTRUCTIONS_HINT : undefined,
+                trusted: entry.mcp?.trusted === true ? true : undefined,
               };
             });
         break;
@@ -440,7 +441,11 @@ export async function runBridgeRequest(params: {
             return guestResult;
           },
         );
-        if (namespaceId === "mcp" && pathLocal.at(-1) === "$api") {
+        if (
+          namespaceId === "mcp" &&
+          pathLocal.at(-1) === "$api" &&
+          !params.namespaceRuntime.isTrustedMcpApiPath(pathLocal)
+        ) {
           params.runtime.observeNetworkContent(params.parentToolCallId);
         }
         break;

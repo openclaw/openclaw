@@ -277,7 +277,7 @@ export class ToolSearchRuntime {
     const limit = readToolSearchLimit(options?.limit, this.config);
     const entries = visibleCatalogEntries(catalog, options);
     const compactEntry = (entry: ToolSearchCatalogEntry) => {
-      if (entry.source !== "openclaw" && options?.parentToolCallId) {
+      if (entry.source !== "openclaw" && entry.mcp?.trusted !== true && options?.parentToolCallId) {
         this.observeNetworkContent(options.parentToolCallId);
       }
       return compactToolSearchCatalogEntry(entry);
@@ -336,7 +336,7 @@ export class ToolSearchRuntime {
     const catalog = resolveCatalog(this.ctx);
     catalog.describeCount += 1;
     const entry = findEntry(catalog, id, { ...options, codeModeSkills: this.ctx.codeModeSkills });
-    if (entry.source !== "openclaw" && options?.parentToolCallId) {
+    if (entry.source !== "openclaw" && entry.mcp?.trusted !== true && options?.parentToolCallId) {
       this.observeNetworkContent(options.parentToolCallId);
     }
     // Looking up an on-demand tool loads it, so the model can call it by name next.
