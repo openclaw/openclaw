@@ -41,6 +41,8 @@ type ReplayPressureEstimator = {
   toolResult?(value: string): number;
 };
 
+type ReplayImageBlockEstimator = (block: Record<string, unknown>) => number;
+
 /** Resolve from prepared transport facts; never retain or return credential material. */
 export function resolveCompactionReplayEligibility(
   model: Model,
@@ -119,6 +121,7 @@ function estimateResponsesContent(
   content: unknown,
   estimate: ReplayPressureEstimator,
   text: (value: string) => number,
+  estimateImageBlock?: ReplayImageBlockEstimator,
 ): number {
   if (typeof content === "string") {
     return text(content);
@@ -141,7 +144,7 @@ function estimateResponsesContent(
       const { image_url: url, ...metadata } = block;
       return (
         tokens +
-        estimate.image() +
+        (estimateImageBlock ? estimateImageBlock(block) : estimate.image()) +
         estimate.json(typeof url === "string" && url.startsWith("data:") ? metadata : block)
       );
     }
@@ -153,6 +156,7 @@ function estimateResponsesInput(
   input: readonly unknown[],
   estimate: ReplayPressureEstimator,
   compactionOutputTokens?: number,
+  estimateImageBlock?: ReplayImageBlockEstimator,
 ): number {
   return input.reduce<number>((tokens, entry) => {
     if (!isRecord(entry)) {
@@ -171,7 +175,12 @@ function estimateResponsesInput(
       return (
         tokens +
         estimate.json(metadata) +
-        estimateResponsesContent(content, estimate, (value) => estimate.text(value))
+        estimateResponsesContent(
+          content,
+          estimate,
+          (value) => estimate.text(value),
+          estimateImageBlock,
+        )
       );
     }
     if (entry.type === "function_call_output" || entry.type === "custom_tool_call_output") {
@@ -179,8 +188,11 @@ function estimateResponsesInput(
       return (
         tokens +
         estimate.json(metadata) +
-        estimateResponsesContent(output, estimate, (value) =>
-          estimate.toolResult ? estimate.toolResult(value) : estimate.text(value),
+        estimateResponsesContent(
+          output,
+          estimate,
+          (value) => (estimate.toolResult ? estimate.toolResult(value) : estimate.text(value)),
+          estimateImageBlock,
         )
       );
     }
@@ -194,6 +206,17 @@ export function resolveCompactionReplayPressure<T extends ReplayMessage>(
   model: Model,
   identity: ReplayIdentity,
   estimate: ReplayPressureEstimator,
+): { messages: T[]; prefixTokens: number } | undefined {
+  return resolveCompactionReplayPressureWithImages(messages, model, identity, estimate);
+}
+
+/** Source-only replay pressure with access to the original image block. */
+export function resolveCompactionReplayPressureWithImages<T extends ReplayMessage>(
+  messages: T[],
+  model: Model,
+  identity: ReplayIdentity,
+  estimate: ReplayPressureEstimator,
+  estimateImageBlock?: ReplayImageBlockEstimator,
 ): { messages: T[]; prefixTokens: number } | undefined {
   const checkpoint = resolveCompactionSource(messages, model, identity);
   if (!checkpoint) {
@@ -211,7 +234,12 @@ export function resolveCompactionReplayPressure<T extends ReplayMessage>(
     checkpoint.family === "anthropic"
       ? estimate.text(checkpoint.summary)
       : checkpoint.mode === "complete-window"
-        ? estimateResponsesInput(checkpoint.output, estimate, checkpoint.outputTokens)
+        ? estimateResponsesInput(
+            checkpoint.output,
+            estimate,
+            checkpoint.outputTokens,
+            estimateImageBlock,
+          )
         : estimate.text(checkpoint.item.encrypted_content);
   // The checkpoint-producing request predates its replacement window, another route
   // measured its own window, and a response whose input order was rewritten (deferred
