@@ -60,6 +60,10 @@ for server-backed storage requirements.
 
 `--no-restart` prepares the release but leaves the running Gateway alone; its next
 start still receives the same automatic trial and rollback protection.
+Before another update can proceed, restart the Gateway service with
+`openclaw gateway restart`. If you run the Gateway yourself, start it with
+`openclaw gateway run` instead, after stopping it if it is running. Either path
+settles the prepared release; waiting alone does not start a Gateway.
 Running `openclaw --container <name> gateway run` targets the container, not the
 host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
@@ -80,6 +84,15 @@ the old serving version and the prepared new version. Run
 trial, and observed Gateway separately. An unavailable or remote Gateway is
 not treated as a verified local release. Saved update results are historical,
 not a current health check.
+
+If the CLI's update time limit ends while the Gateway is switching releases,
+the update continues without the CLI. Run `openclaw update status` to see the
+result; do not start another update just because the CLI stopped waiting.
+With `--json`, a pending activation still has `status: "running"` and
+`phase: "activating"`; this is not a completed update. `--no-restart` can return
+the same pending record by request, without waiting for activation. The CLI's
+time limit is not stored in the run record, and exit code 0 alone does not
+prove that the update finished.
 
 An older npm package does not silently downgrade a newer managed Gateway.
 Managed start/restart keeps the selected release. Use
