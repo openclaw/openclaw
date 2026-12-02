@@ -464,17 +464,36 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
       // Tolerate an absent file (no marker written yet): counts must be 0 then,
       // not ENOENT — recovery's beforeRecovery read happens after prior legs.
       const readMarker = () => (fsSync.existsSync(MARKER_PATH) ? fsSync.readFileSync(MARKER_PATH, "utf8") : "");
-      try {
-        const reply = await client.request(
-          "agent",
-          {
-            sessionKey: SESSION_KEY,
-            message: "BUDGET_CHECK_ALTERNATING",
-            deliver: false,
-            idempotencyKey: "budget-alternating-1",
-          },
-          { expectFinal: true, timeoutMs: 300_000 },
+
+      // Runtime proof capture: every accepted user input is bracketed by a real
+      // filesystem marker read. The appended ledger proves effects per run from
+      // actual workflow writes, not mock bookkeeping.
+      const markerLedger: Array<{ ts: string; event: string; before: number; after: number; delta: number }> = [];
+      const measure = async <T>(event: string, fn: () => Promise<T>): Promise<T> => {
+        const before = readMarker().split("\n").filter(Boolean).length;
+        const value = await fn();
+        const after = readMarker().split("\n").filter(Boolean).length;
+        markerLedger.push({ ts: new Date().toISOString(), event, before, after, delta: after - before });
+        return value;
+      };
+      const flushMarkerLedger = () => {
+        fsSync.mkdirSync(path.join(process.cwd(), ".artifacts"), { recursive: true });
+        fsSync.writeFileSync(
+          path.join(process.cwd(), ".artifacts", "marker-evidence.json"),
+          JSON.stringify(markerLedger, null, 2),
         );
+      };
+
+      const inputRequest = (message: string, idempotencyKey: string) =>
+        measure(idempotencyKey, () =>
+          client.request(
+            "agent",
+            { sessionKey: SESSION_KEY, message, deliver: false, idempotencyKey },
+            { expectFinal: true, timeoutMs: 300_000 },
+          ),
+        );
+      try {
+        const reply = await inputRequest("BUDGET_CHECK_ALTERNATING", "budget-alternating-1");
         expect(reply).toMatchObject({ status: "ok" });
 
         // The marker file proves the workflow actually executed exactly once;
@@ -494,47 +513,20 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
         expect(model.failures()).toEqual([]);
 
         // Fresh user input refills the per-input budget.
-        await client.request(
-          "agent",
-          {
-            sessionKey: SESSION_KEY,
-            message: "BUDGET_CHECK_SECOND_PROMPT",
-            deliver: false,
-            idempotencyKey: "budget-second-prompt-1",
-          },
-          { expectFinal: true, timeoutMs: 300_000 },
-        );
+        await inputRequest("BUDGET_CHECK_SECOND_PROMPT", "budget-second-prompt-1");
         const marker2 = await fs.readFile(effectPath, "utf8");
         expect(marker2.split("\n").filter(Boolean)).toHaveLength(2);
 
         // Tool Search dispatch path: the budget must charge the RESOLVED target
         // (lobster), not the dispatcher, so a dispatch after this turn's fresh
         // budget executes once and cannot loop.
-        await client.request(
-          "agent",
-          {
-            sessionKey: SESSION_KEY,
-            message: "BUDGET_CHECK_DISPATCH",
-            deliver: false,
-            idempotencyKey: "budget-dispatch-1",
-          },
-          { expectFinal: true, timeoutMs: 300_000 },
-        );
+        await inputRequest("BUDGET_CHECK_DISPATCH", "budget-dispatch-1");
         const marker3 = await fs.readFile(effectPath, "utf8");
         expect(marker3.split("\n").filter(Boolean)).toHaveLength(3);
 
         // A third prompt WITHOUT fresh user input style repeat still caps at one
         // execution for that turn: alternating calls within one turn execute once.
-        await client.request(
-          "agent",
-          {
-            sessionKey: SESSION_KEY,
-            message: "BUDGET_CHECK_ALT2",
-            deliver: false,
-            idempotencyKey: "budget-alternating-refill",
-          },
-          { expectFinal: true, timeoutMs: 300_000 },
-        );
+        await inputRequest("BUDGET_CHECK_ALT2", "budget-alternating-refill");
 
         // Race leg: within ONE fresh turn, TWO dispatches of the same
         // side-effecting tool are issued together. Admission runs per call
@@ -543,16 +535,7 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
         // while completion accounting would otherwise lag execution, exactly one
         // additional marker line may appear for the turn.
         const beforeRace = readMarker().split("\n").filter(Boolean).length;
-        await client.request(
-          "agent",
-          {
-            sessionKey: SESSION_KEY,
-            message: "BUDGET_CHECK_PARALLEL",
-            deliver: false,
-            idempotencyKey: "budget-parallel-race",
-          },
-          { expectFinal: true, timeoutMs: 300_000 },
-        );
+        await inputRequest("BUDGET_CHECK_PARALLEL", "budget-parallel-race");
         const afterRace = readMarker().split("\n").filter(Boolean).length;
         if (afterRace !== beforeRace + 1) {
           throw new Error(
@@ -567,11 +550,7 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
         // before execution (zero extra markers). Refusal payloads are captured
         // from this run's replayed model requests for the PR evidence.
         const beforeSeq = readMarker().split("\n").filter(Boolean).length;
-        await client.request(
-          "agent",
-          { sessionKey: SESSION_KEY, message: "BUDGET_CHECK_SEQ 1", deliver: false, idempotencyKey: "budget-seq-1" },
-          { expectFinal: true, timeoutMs: 300_000 },
-        );
+        await inputRequest("BUDGET_CHECK_SEQ 1", "budget-seq-1");
         const afterSeq = readMarker().split("\n").filter(Boolean).length;
         if (afterSeq !== beforeSeq + 1) {
           throw new Error(`SEQ LEG expected exactly one effect for sequential same-target calls, saw ${afterSeq - beforeSeq}`);
@@ -609,11 +588,7 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
         //   guarantee fail→success ordering, so recovery is asserted across
         //   inputs — matching the per-input reset semantics under test.
         const beforeRecovery = readMarker().split("\n").filter(Boolean).length;
-        await client.request(
-          "agent",
-          { sessionKey: SESSION_KEY, message: "BUDGET_CHECK_RECOVERY", deliver: false, idempotencyKey: "budget-recovery-1" },
-          { expectFinal: true, timeoutMs: 300_000 },
-        );
+        await inputRequest("BUDGET_CHECK_RECOVERY", "budget-recovery-1");
         // Gateway runs lobster with cwd = process.cwd(); the real workflow's
         // marker lands there, not in TEST_TMP. Read the same path lobster uses.
         const failEnvelopes = model.settled().filter((e) => e.phrase === "BUDGET_CHECK_RECOVERY").map((e) => e.payload.slice(0, 140));
@@ -624,11 +599,7 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
           );
         }
         // afterRetry captures the post-retry state of the SAME accepted input.
-        await client.request(
-          "agent",
-          { sessionKey: SESSION_KEY, message: "BUDGET_CHECK_RECOVERY_RETRY", deliver: false, idempotencyKey: "budget-recovery-2" },
-          { expectFinal: true, timeoutMs: 300_000 },
-        );
+        await inputRequest("BUDGET_CHECK_RECOVERY_RETRY", "budget-recovery-2");
         // The working dispatch's structured success envelope must exist. If it is
         // missing entirely, the gateway refused/dropped the retry — surface that
         // with a distinct message instead of the bare count mismatch.
@@ -655,7 +626,13 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
           path.join(process.cwd(), ".artifacts", "recovery-evidence.json"),
           JSON.stringify(recAll.map((e) => ({ phrase: e.phrase, payload: e.payload })), null, 2),
         );
+        flushMarkerLedger();
       } finally {
+        try {
+          flushMarkerLedger();
+        } catch {
+          /* best-effort evidence flush */
+        }
         await disconnectGatewayClient(client);
         await instance.stopGateway();
       }
