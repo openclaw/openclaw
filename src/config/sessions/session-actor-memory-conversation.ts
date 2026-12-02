@@ -171,6 +171,7 @@ export function selectSessionActorMemoryConversations(
   for (const [conversationRef, address] of context.conversations.catalog) {
     if (
       (channel && address.identity.channel !== channel) ||
+      (query.nativeChannelId && address.identity.nativeChannelId !== query.nativeChannelId) ||
       (query.deliveryAddress &&
         (address.identity.accountId !== query.deliveryAddress.accountId ||
           address.identity.deliveryTarget !== query.deliveryAddress.target ||

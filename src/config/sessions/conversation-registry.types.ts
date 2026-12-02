@@ -29,6 +29,8 @@ export type ConversationRecord = {
 export type ConversationReadQuery = {
   channel?: string;
   deliveryAddress?: { accountId: string; target: string; threadId?: string };
+  /** Matches the channel's native conversation id, which can differ from a DM's user address. */
+  nativeChannelId?: string;
   conversationRef?: string;
   conversationRefs?: readonly string[];
   limit?: number;

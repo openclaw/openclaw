@@ -3,7 +3,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
-import { resolveCurrentConversationByDelivery } from "../config/sessions/conversation-registry.js";
+import {
+  resolveCurrentConversationByDelivery,
+  resolveCurrentConversationByNativeChannel,
+} from "../config/sessions/conversation-registry.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
@@ -213,6 +216,34 @@ async function resolveConfirmedDestination(input: {
       route: params.route,
     };
   }
+  // A DM is addressed to a user but physically delivered to its DM channel, so the
+  // recorder's base channel address must still find the conversation stored under
+  // the user's address by matching the channel's native conversation id.
+  const nativeChannelId = baseChannelNativeId(params.to, params.threadId);
+  if (nativeChannelId) {
+    const byNativeChannel = await resolveCurrentConversationByNativeChannel(
+      { agentId, storePath },
+      {
+        channel: params.channel,
+        accountId: normalizeAccountId(params.accountId),
+        nativeChannelId,
+      },
+    );
+    if (byNativeChannel.ambiguous) {
+      logWarn("Conversation context lookup is ambiguous: multiple current destinations match.");
+      return { skip: "Conversation context skipped: multiple current destinations match." };
+    }
+    const matched = byNativeChannel.conversation;
+    if (matched?.sessionKey) {
+      return {
+        destination: {
+          sessionKey: matched.sessionKey,
+          peer: { kind: matched.kind, id: matched.peerId },
+        },
+        route: params.route,
+      };
+    }
+  }
   // `null` means the caller already proved there is no channel route.
   const route =
     params.route === null
@@ -231,6 +262,24 @@ async function resolveConfirmedDestination(input: {
     : {
         skip: "Conversation context skipped: destination conversation could not be resolved without a network lookup.",
       };
+}
+
+// A thread-less base channel address carries only the channel's native conversation id.
+const BASE_CHANNEL_TARGET_PATTERN = /^(channel|conversation|thread):(.+)$/iu;
+
+function baseChannelNativeId(
+  to: string,
+  threadId: string | number | null | undefined,
+): string | undefined {
+  if (threadId != null) {
+    return undefined;
+  }
+  const trimmed = to.trim();
+  const prefixed = BASE_CHANNEL_TARGET_PATTERN.exec(trimmed);
+  if (prefixed) {
+    return normalizeOptionalString(prefixed[2]);
+  }
+  return /^\d+$/u.test(trimmed) ? trimmed : undefined;
 }
 
 // A caller-pinned conversation is the destination when the send went to its own address.
