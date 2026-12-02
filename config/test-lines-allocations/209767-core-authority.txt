@@ -6,4 +6,6 @@
 # Includes required settlement failure/retry and revoked-grant restart controls.
 # Includes reconciled worker-retirement requester-stop controls.
 # Includes the hosted-CI requester wire-identity regression.
-1600
+# Includes current-grant, physical-store, and grant-settlement fixture repairs from hosted CI.
+# Includes both real RPC and channel Stop generation-replacement regressions.
+1633

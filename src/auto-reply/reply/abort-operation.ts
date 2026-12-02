@@ -522,7 +522,7 @@ export async function executeFastAbortRequest(
             }
             return selection.target?.sessionId
               ? {
-                  storePath,
+                  storePath: selection.target.storePath ?? storePath,
                   sessionId: selection.target.sessionId,
                   lifecycleRevision: selection.target.entry.lifecycleRevision ?? null,
                 }
