@@ -75,3 +75,57 @@ struct ChatLiveAssistantText<Content: View>: View {
         }
     }
 }
+
+#if os(iOS)
+struct ChatNativeTranscriptRows<Content: View>: View {
+    let end: ChatAssistantListCell.LiveEnd
+    let spacing: ChatRowSpacing
+    let readingPosition: ChatReadingPosition
+    let showsAvatar: Bool
+    let showsWorking: Bool
+    let hasAnswer: Bool
+    @ViewBuilder let content: (ChatAssistantListCell) -> Content
+
+    var body: some View {
+        ForEach(self.end.history) { cell in self.row(cell) }
+        if let live = end.live {
+            VStack(spacing: 0) {
+                if let receipt = self.end.receipt {
+                    self.row(receipt)
+                } else {
+                    Color.clear.frame(height: 0).accessibilityHidden(true)
+                }
+            }
+            self.row(live)
+        }
+    }
+
+    private func row(_ cell: ChatAssistantListCell) -> some View {
+        let working = cell.id == .live && self.showsWorking
+        let top = self.spacing.top(cell, workingOnly: working && !self.hasAnswer)
+        let key = ChatReadingRowKey(cell)
+        return Group {
+            if cell.group.runID != nil {
+                ChatAssistantRunFrame(
+                    showsAssistantAvatar: self.showsAvatar,
+                    joinsAbove: cell.joinsAbove,
+                    joinsBelow: cell.joinsBelow)
+                {
+                    self.content(cell)
+                }
+            } else {
+                self.content(cell)
+            }
+        }
+        .padding(.top, top)
+        // A List clips hit testing at the cell edge. Give the live control the existing bottom margin.
+        .padding(.bottom, self.spacing.bottom(cell) - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
+        .background(ChatReadingRowMarker(
+            key: key,
+            owner: self.readingPosition,
+            isLiveAnswer: cell.id == .live,
+            contentTopInset: top))
+        .environment(\.openClawReadingAnswerRun, key.answerRun)
+    }
+}
+#endif

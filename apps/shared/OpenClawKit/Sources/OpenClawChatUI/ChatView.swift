@@ -723,20 +723,15 @@ extension OpenClawChatView {
             liveRunID: liveRun,
             hasLive: self.showsWorkingIndicator || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
-        let spacing = ChatRowSpacing(cells, peers: inputs.peers)
-        let end = ChatAssistantListCell.LiveEnd(cells, runID: liveRun)
-        ForEach(end.history) { cell in
-            self.nativeListRow(cell, spacing: spacing, transcript: transcript, inputs: inputs)
-        }
-        if let live = end.live {
-            VStack(spacing: 0) {
-                if let receipt = end.receipt {
-                    self.nativeListRow(receipt, spacing: spacing, transcript: transcript, inputs: inputs)
-                } else {
-                    Color.clear.frame(height: 0).accessibilityHidden(true)
-                }
-            }
-            self.nativeListRow(live, spacing: spacing, transcript: transcript, inputs: inputs)
+        ChatNativeTranscriptRows(
+            end: ChatAssistantListCell.LiveEnd(cells, runID: liveRun),
+            spacing: ChatRowSpacing(cells, peers: inputs.peers),
+            readingPosition: self.scroll.readingPosition,
+            showsAvatar: self.showsAssistantAvatars,
+            showsWorking: self.showsWorkingIndicator,
+            hasAnswer: self.hasVisibleStreamingAssistantText)
+        { cell in
+            self.listCellContent(cell, transcript: transcript, inputs: inputs)
         }
         #else
         self.groupRows(shownGroups, transcript: transcript)
@@ -771,39 +766,6 @@ extension OpenClawChatView {
     }
 
     #if os(iOS)
-    private func nativeListRow(
-        _ cell: ChatAssistantListCell,
-        spacing: ChatRowSpacing,
-        transcript: TranscriptPresentation,
-        inputs: ChatRowPassInputs) -> some View
-    {
-        let bottom = spacing.bottom(cell)
-        let working = cell.id == .live && self.showsWorkingIndicator
-        let top = spacing.top(cell, workingOnly: working && !self.hasVisibleStreamingAssistantText)
-        return Group {
-            if cell.group.runID != nil {
-                ChatAssistantRunFrame(
-                    showsAssistantAvatar: self.showsAssistantAvatars,
-                    joinsAbove: cell.joinsAbove,
-                    joinsBelow: cell.joinsBelow)
-                {
-                    self.listCellContent(cell, transcript: transcript, inputs: inputs)
-                }
-            } else {
-                self.listCellContent(cell, transcript: transcript, inputs: inputs)
-            }
-        }
-        .padding(.top, top)
-        // A List clips hit testing at the cell edge. Give the live control the existing bottom margin.
-        .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
-        .background(ChatReadingRowMarker(
-            key: ChatReadingRowKey(cell),
-            owner: self.scroll.readingPosition,
-            isLiveAnswer: cell.id == .live,
-            contentTopInset: top))
-        .environment(\.openClawReadingAnswerRun, ChatReadingRowKey(cell).answerRun)
-    }
-
     @ViewBuilder
     private func listCellContent(
         _ cell: ChatAssistantListCell,
