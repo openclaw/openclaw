@@ -1,18 +1,7 @@
 import { onSettled, Show } from "solid-js";
 import { t } from "../lib/reactive/i18n.ts";
-import type { OverlayNativeAdapter } from "./overlay-types.ts";
 import { Icon } from "./solid/icon.tsx";
 import { createPhoneSheetLayout } from "./solid/phone-sheet-layout.ts";
-
-export const pickerSheetAdapter: OverlayNativeAdapter = {
-  isOpen: (surface) => !surface.hidden,
-  show: (surface) => {
-    surface.hidden = false;
-  },
-  hide: (surface) => {
-    surface.hidden = true;
-  },
-};
 
 /** The bottom-sheet form of a picker's own surface: its phone test, swipe, grabber and close. */
 export function createPickerPhoneSheet(options: {

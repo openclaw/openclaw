@@ -20,13 +20,9 @@ import { createScrollPosition, createScrollStateRef } from "../lib/reactive/scro
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import type { OverlayPlacement } from "./overlay-anchor.ts";
 import { createOverlay } from "./overlay-lifecycle.ts";
-import { createPickerPhoneSheet, pickerSheetAdapter } from "./select-picker-phone-sheet.tsx";
-import {
-  pickerKeyboardIntent,
-  pickerTriggerAttributes,
-  PickerOptionContent,
-  PickerTriggerContent,
-} from "./select-picker-presentation.tsx";
+import type { OverlayNativeAdapter } from "./overlay-types.ts";
+import { createPickerPhoneSheet } from "./select-picker-phone-sheet.tsx";
+import { PickerOptionContent, PickerTriggerContent } from "./select-picker-presentation.tsx";
 import { pickerSearchInputProps } from "./select-picker-search.ts";
 import type { PickerOption, PickerParams, PickerGroup } from "./select-picker-types.ts";
 import type { PickerWindowRow } from "./select-picker-window.tsx";
@@ -40,6 +36,15 @@ import "./solid/overlay.css";
 type Section<Option> = { group?: PickerGroup; options: Option[]; expanded: boolean };
 const PickerWindow = lazy(() => import("./select-picker-window.tsx"));
 let nextId = 0;
+const sheetAdapter: OverlayNativeAdapter = {
+  isOpen: (surface) => !surface.hidden,
+  show: (surface) => {
+    surface.hidden = false;
+  },
+  hide: (surface) => {
+    surface.hidden = true;
+  },
+};
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
 export function PickerContent<Option extends PickerOption>(props: {
@@ -81,16 +86,9 @@ export function PickerContent<Option extends PickerOption>(props: {
     ...groupButtons,
     ...optionElements.values(),
   ];
-  onSettled(() =>
-    props.params.focusRef?.({
-      trigger,
-      elements: focusElements,
-      open(intent) {
-        setKeyboard(!!intent.keyboard);
-        open(intent.last, true, intent.query);
-      },
-    }),
-  );
+  onSettled(() => {
+    props.params.focusRef?.({ trigger, elements: focusElements });
+  });
   let sheetScroll: { root: Element; top: number } | undefined;
   let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   let hoverOpened = false;
@@ -195,7 +193,7 @@ export function PickerContent<Option extends PickerOption>(props: {
   // Native presentation mode belongs to this mounted overlay lifetime.
   const initialSheet = untrack(() => props.params.sheet);
   const overlay = createOverlay(id, undefined, {
-    native: initialSheet ? pickerSheetAdapter : undefined,
+    native: initialSheet ? sheetAdapter : undefined,
     exclusiveGroup: "menu",
     isValid: () => !props.params.disabled,
     acquireOcclusion: acquireNativeOverlaySurface,
@@ -337,14 +335,15 @@ export function PickerContent<Option extends PickerOption>(props: {
     const forward =
       props.params.variant === "submenu" && direction() === "rtl" ? "ArrowLeft" : "ArrowRight";
     if (!overlay.open) {
-      const intent = pickerKeyboardIntent(
-        event,
-        props.params.variant === "submenu" ? forward : undefined,
-      );
-      if (intent) {
+      const printable = event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
+      if (
+        ["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key) ||
+        (props.params.variant === "submenu" && event.key === forward) ||
+        printable
+      ) {
         event.preventDefault();
         event.stopPropagation();
-        open(intent.last, true, intent.query);
+        open(event.key === "ArrowUp", true, printable && event.key !== " " ? event.key : undefined);
       }
       return;
     }
@@ -520,12 +519,22 @@ export function PickerContent<Option extends PickerOption>(props: {
     );
   };
   const triggerAttributes = (): JSX.ButtonHTMLAttributes<HTMLButtonElement> => ({
-    ...pickerTriggerAttributes(props.params, selected(), opened()),
     ref: (element) => (trigger = element),
     onKeyDown: handleKeydown,
     "data-menu-trigger": id,
     id: triggerId(),
+    class: "picker-select__trigger",
+    type: "button",
+    "aria-label": selected()
+      ? `${props.params.label}: ${[selected()?.label, props.params.showSelectedDescription && selected()?.description].filter(Boolean).join(" · ")}`
+      : props.params.label,
+    "aria-haspopup": "listbox",
+    "aria-expanded": opened() ? "true" : "false",
     "aria-controls": controls(),
+    "aria-invalid": props.params.invalid ? "true" : undefined,
+    "aria-describedby": props.params.describedBy,
+    title: props.params.title,
+    disabled: props.params.disabled,
     onClick: () => {
       clearTimeout(hoverTimer);
       setKeyboard(false);

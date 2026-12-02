@@ -184,7 +184,12 @@ suite.define(() => {
         canStartTerminal: true,
         sessions: [],
       };
-      const node = { ...local, hostId: "node:builder", label: "Build machine", kind: "node" };
+      const node = {
+        ...local,
+        hostId: "node:builder",
+        label: "Alpine Research Station – North Ridge and Glacier Observatory",
+        kind: "node",
+      };
       const result = (hosts: (typeof local)[]) => ({
         catalogs: [{ ...cliAgentCatalog(true), id, label, hosts }],
       });
@@ -202,6 +207,13 @@ suite.define(() => {
       await gateway.emitGatewayEvent("node.runnerInventory.changed", { nodeId: "builder" });
       await destination.waitFor();
       await destination.selectOption(node.hostId);
+      if (id === "claude") {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const where = await page.getByText("Where", { exact: true }).boundingBox();
+        expect((await destination.boundingBox())!.y).toBeGreaterThanOrEqual(
+          where!.y + where!.height,
+        );
+      }
       const folder = page.getByRole("textbox", { name: "Existing absolute folder on this device" });
       await folder.fill("/workspace/native-project");
       expect(await page.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
@@ -236,26 +248,6 @@ suite.define(() => {
       expect(await destination.count()).toBe(0);
     },
   );
-
-  it("gives a long native host name its own line on a phone", async () => {
-    const page = await openPage({
-      ...createControlUiE2eContextOptions(),
-      viewport: { width: 390, height: 844 },
-    });
-    const catalog = cliAgentCatalog(true);
-    catalog.hosts.push({
-      ...catalog.hosts[0]!,
-      hostId: "node:ridge",
-      label: "Alpine Research Station – North Ridge and Glacier Observatory",
-      kind: "node",
-    });
-    await nativeGateway(page, catalog);
-    await page.goto(`${suite.server.baseUrl}new?agent=main&catalog=claude`);
-    const where = page.getByRole("combobox", { name: "Where", exact: true });
-    await where.selectOption("node:ridge");
-    const label = await page.getByText("Where", { exact: true }).boundingBox();
-    expect((await where.boundingBox())!.y).toBeGreaterThanOrEqual(label!.y + label!.height);
-  });
 
   it("selects the only native node without borrowing the Gateway workspace", async () => {
     const page = await openPage(createControlUiE2eContextOptions());

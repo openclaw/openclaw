@@ -6,7 +6,9 @@ import {
 } from "../../../src/agents/internal-runtime-context.js";
 import { stripInlineDirectiveTagsForDisplay } from "../../../src/utils/directive-tags.js";
 import { stripHeartbeatTokenForDisplay } from "../lib/chat/heartbeat-display.ts";
-import { newestSidebarNarrationSentence } from "./app-sidebar-narration-state.ts";
+import { clampText } from "../lib/format.ts";
+
+const SIDEBAR_NARRATION_MAX_LENGTH = 120;
 
 export function deriveSidebarNarrationLine(text: string): string {
   // TRANSITIONAL(marker-retirement): live narration strips inline markers because
@@ -32,7 +34,11 @@ export function deriveSidebarNarrationLine(text: string): string {
   if (!paragraph) {
     return "";
   }
-  return newestSidebarNarrationSentence(paragraph);
+  const fragments = paragraph.match(/[^.!?…]+(?:[.!?…]+(?=\s|$)|$)/g);
+  const newest =
+    fragments?.map((fragment) => fragment.trim()).findLast((fragment) => Boolean(fragment)) ??
+    paragraph;
+  return clampText(newest, SIDEBAR_NARRATION_MAX_LENGTH);
 }
 
 function trailingInternalDelimiterPrefix(text: string): string {

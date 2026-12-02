@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, lazy, Match, onSettled, Show, Switch } from "solid-js";
+import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
@@ -32,6 +33,7 @@ import {
   sidebarSessionPagination,
   storeSidebarCatalogGrouping,
   type SidebarRecentSession,
+  type SidebarToolActivity,
 } from "./app-sidebar-session-types.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
 import { SidebarScrollContext, type createSidebarScroll } from "./sidebar-context-controller.ts";
@@ -72,14 +74,17 @@ function SidebarReady() {
 }
 
 export class AppSidebarOwner extends AppSidebarSessionNavigationElement implements SessionListHost {
+  private readonly emptyNarrationLines = new Map<string, string>();
+  private readonly emptyNarrationTools = new Map<string, SidebarToolActivity>();
+  private readonly emptyObserverDigests = new Map<string, SessionObserverDigest>();
   override get sidebarNarrationLines() {
-    return this.narrationLoader.state.read().lines;
+    return this.narration?.read().lines ?? this.emptyNarrationLines;
   }
   override get sidebarTools() {
-    return this.narrationLoader.state.read().tools;
+    return this.narration?.read().tools ?? this.emptyNarrationTools;
   }
   override get sidebarObserverDigests() {
-    return this.narrationLoader.state.read().observerDigests;
+    return this.narration?.read().observerDigests ?? this.emptyObserverDigests;
   }
 
   isOrdinaryPinRoot(pin: SidebarRecentSession): boolean {

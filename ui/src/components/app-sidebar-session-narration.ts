@@ -1,11 +1,19 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { extractAssistantPhaseText } from "../../../src/shared/chat-message-content.js";
+import { createChangeListeners } from "../../../src/shared/listeners.js";
+import type { GatewayEventFrame } from "../api/gateway.ts";
 import { stripAssistantMessageText } from "../lib/chat/assistant-message-text.ts";
-import { createSidebarNarrationState } from "./app-sidebar-narration-state.ts";
+import { pickFreshestObserverDigest } from "../lib/observer-digest.ts";
+import {
+  isSessionNarrationEvent,
+  isSessionObserverDigest,
+} from "../lib/protocol-validators.generated/activity.js";
 import {
   createSidebarNarrationSubscriptions,
   type SidebarNarrationSubscriptions,
 } from "./app-sidebar-narration-subscriptions.ts";
+import { sidebarNarrationPayload, type SidebarToolActivity } from "./app-sidebar-session-types.ts";
 import {
   deriveSidebarNarrationLine,
   stripSidebarInternalRuntimeFragment,
@@ -15,10 +23,9 @@ import { readSidebarToolActivity } from "./sidebar-tool-activity.ts";
 const SIDEBAR_NARRATION_THROTTLE_MS = 2_000;
 const SIDEBAR_NARRATION_BUFFER_CHARS = 16_384;
 
-export function createSidebarNarration(
-  subscriptions: SidebarNarrationSubscriptions,
-  state = createSidebarNarrationState(subscriptions),
-) {
+export function createSidebarNarration(subscriptions: SidebarNarrationSubscriptions) {
+  const listeners = createChangeListeners();
+  const notify = listeners.publish;
   const streams = new Map<
     string,
     {
@@ -29,6 +36,7 @@ export function createSidebarNarration(
       visibleText: string;
     }
   >();
+  const runIds = new Map<string, string>();
   const throttles = new Map<
     string,
     {
@@ -37,8 +45,39 @@ export function createSidebarNarration(
       timer: ReturnType<typeof globalThis.setTimeout> | null;
     }
   >();
+  let lines = new Map<string, string>();
+  let observerDigests = new Map<string, SessionObserverDigest>();
+  let tools = new Map<string, SidebarToolActivity>();
+
+  function handleEvent(event: GatewayEventFrame): void {
+    const record = sidebarNarrationPayload(event);
+    if (!record) {
+      return;
+    }
+    if (event.event === "session.narration") {
+      handleNarrationEvent(record);
+      return;
+    }
+    const key = subscriptions.matchingDesiredKey(record.sessionKey, record.agentId);
+    if (!key) {
+      return;
+    }
+    if (event.event === "chat") {
+      handleChatEvent(record, key);
+      return;
+    }
+    if (event.event === "session.observer") {
+      handleObserverEvent(record, key);
+      return;
+    }
+    handleAgentEvent(record, key);
+  }
 
   function handleChatEvent(record: Record<string, unknown>, key: string): void {
+    observeRun(key, record.runId);
+    if (observerDigests.has(key)) {
+      return;
+    }
     const immediate =
       record.state === "final" || record.state === "aborted" || record.state === "error";
     const message = record.message as Record<string, unknown> | undefined;
@@ -91,6 +130,24 @@ export function createSidebarNarration(
     }
   }
 
+  function handleNarrationEvent(payload: unknown): void {
+    if (!isSessionNarrationEvent(payload)) {
+      return;
+    }
+    const key = subscriptions.matchingDesiredKey(payload.sessionKey, payload.agentId);
+    if (!key) {
+      return;
+    }
+    observeRun(key, payload.runId);
+    if (observerDigests.has(key)) {
+      return;
+    }
+    // The Gateway bounds already-sanitized text and owns digest pacing. Retire
+    // any full-owner stream and pending tool line before publishing its snapshot.
+    streams.delete(key);
+    publishImmediate(key, payload.text);
+  }
+
   function publishText(
     key: string,
     update: { streamLength: number; fragment: string; reset: boolean; immediate?: boolean },
@@ -99,8 +156,7 @@ export function createSidebarNarration(
       if (update.reset) {
         // An empty replacement retracts prior content; a stale line must not
         // outlive it (the draft it showed may have been withdrawn).
-        clearStream(key);
-        state.setLine(key, "");
+        clearNarration(key);
       }
       return;
     }
@@ -126,8 +182,10 @@ export function createSidebarNarration(
     const visibleFragment = stripSidebarInternalRuntimeFragment(stream, update.fragment);
     const nextVisibleText = `${stream.visibleText}${visibleFragment}`;
     if (!nextVisibleText) {
-      if (update.reset) {
-        state.setLine(key, "");
+      if (update.reset && lines.has(key)) {
+        lines = new Map(lines);
+        lines.delete(key);
+        notify();
       }
       return;
     }
@@ -143,7 +201,10 @@ export function createSidebarNarration(
   }
 
   function handleAgentEvent(record: Record<string, unknown>, key: string): void {
-    const { tools, runIds } = state.read();
+    if (record.stream === "lifecycle") {
+      observeRun(key, record.runId);
+      return;
+    }
     const runId = typeof record.runId === "string" ? record.runId.trim() : "";
     const sameRun = runId !== "" && runIds.get(key) === runId;
     const activity = readSidebarToolActivity(
@@ -154,26 +215,57 @@ export function createSidebarNarration(
     if (activity === null) {
       // A visibility change withdraws only the identified call in the current run.
       if (sameRun && tools.has(key)) {
-        const next = new Map(tools);
-        next.delete(key);
-        state.setTools(next);
+        tools = new Map(tools);
+        tools.delete(key);
+        notify();
       }
       return;
     }
     if (!activity) {
       return;
     }
-    state.observeRun(key, runId);
-    const current = state.read().tools;
-    const previous = current.get(key);
+    observeRun(key, runId);
+    const previous = tools.get(key);
     if (
       previous?.name !== activity.name ||
       previous.itemId !== activity.itemId ||
       previous.toolCallId !== activity.toolCallId ||
       previous.text !== activity.text
     ) {
-      state.setTools(new Map(current).set(key, activity));
+      tools = new Map(tools).set(key, activity);
+      notify();
     }
+  }
+
+  function handleObserverEvent(record: Record<string, unknown>, key: string): void {
+    const runId = typeof record.runId === "string" ? record.runId.trim() : "";
+    if (!runId) {
+      return;
+    }
+    const digest = { ...record, runId };
+    if (!isSessionObserverDigest(digest)) {
+      return;
+    }
+    observeRun(key, runId);
+    const previous = observerDigests.get(key);
+    if (previous && pickFreshestObserverDigest(previous, digest) === previous) {
+      return;
+    }
+    clearNarration(key);
+    observerDigests = new Map(observerDigests).set(key, digest);
+    notify();
+  }
+
+  function observeRun(key: string, runIdValue: unknown): void {
+    const runId = typeof runIdValue === "string" ? runIdValue.trim() : "";
+    if (!runId) {
+      return;
+    }
+    const previousRunId = runIds.get(key);
+    if (previousRunId && previousRunId !== runId) {
+      clearLine(key);
+    }
+    runIds.set(key, runId);
   }
 
   function publishThrottled(key: string, text: string): void {
@@ -196,7 +288,7 @@ export function createSidebarNarration(
           return;
         }
         throttle.lastPublishedAt = Date.now();
-        state.setLine(key, deriveSidebarNarrationLine(pending));
+        publishActivity(key, pending);
       },
       SIDEBAR_NARRATION_THROTTLE_MS - (now - throttle.lastPublishedAt),
     );
@@ -208,28 +300,60 @@ export function createSidebarNarration(
       globalThis.clearTimeout(timer);
     }
     throttles.set(key, { lastPublishedAt: Date.now(), pending: null, timer: null });
-    state.setLine(key, deriveSidebarNarrationLine(text));
+    publishActivity(key, text);
   }
 
-  function clearStream(key: string): void {
+  function publishActivity(key: string, text: string): void {
+    const line = deriveSidebarNarrationLine(text);
+    // A full visible buffer that normalizes to nothing retracts the prior line.
+    const changed = line ? lines.get(key) !== line : lines.has(key);
+    if (!changed) {
+      return;
+    }
+    lines = new Map(lines);
+    if (line) {
+      lines.set(key, line);
+    } else {
+      lines.delete(key);
+    }
+    notify();
+  }
+
+  function clearLine(key: string): void {
+    clearNarration(key);
+    runIds.delete(key);
+    if (tools.has(key)) {
+      tools = new Map(tools);
+      tools.delete(key);
+      notify();
+    }
+    if (observerDigests.has(key)) {
+      observerDigests = new Map(observerDigests);
+      observerDigests.delete(key);
+      notify();
+    }
+  }
+
+  function clearNarration(key: string): void {
     streams.delete(key);
     const throttle = throttles.get(key);
     if (throttle?.timer) {
       globalThis.clearTimeout(throttle.timer);
     }
     throttles.delete(key);
+    if (lines.has(key)) {
+      lines = new Map(lines);
+      lines.delete(key);
+      notify();
+    }
   }
 
-  state.attach({
-    chat: handleChatEvent,
-    agent: handleAgentEvent,
-    digest(key, text) {
-      streams.delete(key);
-      publishImmediate(key, text);
-    },
-    clearStream,
-  });
-  return state;
+  return {
+    read: () => ({ lines, observerDigests, tools, runIds }),
+    subscribe: listeners.subscribe,
+    handleEvent,
+    clearLine,
+  };
 }
 
 export function createStandaloneSidebarNarration() {
