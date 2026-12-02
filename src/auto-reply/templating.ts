@@ -284,7 +284,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   Transcript?: string;
   MediaUnderstanding?: MediaUnderstandingOutput[];
   MediaUnderstandingDecisions?: MediaUnderstandingDecision[];
-  /** Transcript projection before model-only attachment disposition notices are appended. */
+  /** Prepared transcript text without model-only attachment notices; keeps later link enrichment. */
   MediaUnderstandingTranscriptText?: string;
   LinkUnderstanding?: string[];
   Prompt?: string;
