@@ -70,7 +70,7 @@ export function sameChatItemsStructuralInput(
     sameEntries(previous.replyPeople, next.replyPeople) &&
     previous.replyLocalPerson === next.replyLocalPerson &&
     previous.searchOpen === next.searchOpen &&
-    previous.searchQuery === next.searchQuery &&
+    previous.searchQuery?.query === next.searchQuery?.query &&
     previous.skillCommands === next.skillCommands &&
     previous.messageRecovery?.messages === next.messageRecovery?.messages &&
     previous.messageRecovery?.revision === next.messageRecovery?.revision &&

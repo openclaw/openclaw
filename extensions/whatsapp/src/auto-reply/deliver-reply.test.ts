@@ -340,17 +340,28 @@ describe("deliverWebReply", () => {
     }
   });
 
-  it("quotes only the image when first-mode delivery splits its caption", async () => {
-    const { msg, params } = createImageDelivery("captiontrail", { textLimit: 7 }, "reply-2");
-    msg.admission.account.replyToMode = "first";
-    params.transport = createWhatsAppReplyTransportContext(msg);
-    cacheInboundMessageMeta("work", msg.platform.chatJid, "reply-2", { body: "original message" });
+  it.each(["first", "batched"] as const)(
+    "quotes only the image when %s-mode delivery splits its caption",
+    async (mode) => {
+      const { msg, params } = createImageDelivery(
+        "caption1234567tail",
+        { textLimit: 7 },
+        "reply-2",
+      );
+      params.transport.replyToMode = mode;
+      cacheInboundMessageMeta("work", msg.platform.chatJid, "reply-2", {
+        body: "original message",
+      });
 
-    await deliverWebReply(params);
+      await deliverWebReply(params);
 
-    expect(expectMedia(msg, { caption: "caption" }).options?.quoted?.key.id).toBe("reply-2");
-    expect(msg.platform.reply).toHaveBeenCalledWith("trail", undefined);
-  });
+      expect(expectMedia(msg, { caption: "caption" }).options?.quoted?.key.id).toBe("reply-2");
+      expect(vi.mocked(msg.platform.reply).mock.calls).toEqual([
+        ["1234567", undefined],
+        ["tail", undefined],
+      ]);
+    },
+  );
 
   it("still attempts later media after the first media fails", async () => {
     const { msg, params } = createDelivery({
