@@ -115,6 +115,13 @@ Agent auth inheritance is read-through. When an agent has no local profile, it r
 
 When `agents.defaults.authInheritance.agentId` names another agent, Doctor relocates that agent's credentials if `main` has none. If both stores contain credentials, Doctor leaves both untouched and reports a recoverable warning: keep the credentials agents should share in one store, then rerun `openclaw doctor --fix`. Agent-private credentials stay local. This repair applies during relocation; it does not change stores that have already completed the shared-state cutover.
 
+When `main` has left the agent roster and `agents.defaults.authInheritance.agentId`
+still names `main`, `openclaw models auth login --agent main --provider <id>` signs in
+to the shared credential store, and every agent without its own profile for that
+provider uses the new sign-in. This sign-in saves credentials only: it changes no
+agent's model or model policy, rejects `--set-default`, and leaves agent-private
+credentials in place. Other unknown agent IDs are still rejected.
+
 OAuth sibling synchronization writes the selected primary profile first, then the discovered shared owner before other siblings. This preserves read-through inheritance regardless of filesystem directory order. A shared owner outside the selected agents tree is not added to the synchronization targets.
 
 Auth usage and cooldown updates wait for write admission on their actual agent

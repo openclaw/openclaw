@@ -1378,6 +1378,38 @@ extension OpenClawSnapshotUITests {
             .firstMatch.waitForExistence(timeout: 5))
     }
 
+    func testFirstAndLastReactionUpdateOnlyTheSelectedReplyPill() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-reaction-tool-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let promptPill = app.buttons["chat-message-reactions-reaction-prompt"]
+        let replyPill = app.buttons["chat-message-reactions-reply"]
+        XCTAssertTrue(promptPill.waitForExistence(timeout: 8))
+        let originalPromptLabel = promptPill.label
+        XCTAssertTrue(originalPromptLabel.contains("👍"))
+        XCTAssertFalse(replyPill.exists)
+
+        let reply = app.staticTexts["Hi! I’m here."]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        reply.press(forDuration: 0.8)
+        let add = app.buttons["chat-add-reaction"]
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.tap()
+        let choice = app.buttons["chat-reaction-choice-😂"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 3))
+        choice.tap()
+        XCTAssertTrue(replyPill.waitForExistence(timeout: 5))
+        XCTAssertTrue(replyPill.label.contains("😂"))
+        XCTAssertEqual(promptPill.label, originalPromptLabel)
+
+        replyPill.tap()
+        let selected = app.buttons["chat-reaction-😂"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 3))
+        XCTAssertTrue(selected.isSelected)
+        selected.tap()
+        XCTAssertTrue(replyPill.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(promptPill.label, originalPromptLabel)
+    }
+
     func testAssistantReplyHoldOffersActionsInMenu() throws {
         XCUIDevice.shared.orientation = .portrait
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone message interaction proof only")
@@ -1536,11 +1568,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(sessions.waitForExistence(timeout: 8))
         self.attachScreenshot(named: "sessions-before-chat")
 
-        try self.startNewChatFromSidebar()
+        try self.selectSidebarDestination("RootTabs.Sidebar.Destination.chat")
         XCTAssertTrue(app.otherElements["chat-composer-surface"].waitForExistence(timeout: 8))
         self.attachScreenshot(named: "chat-return-to-sessions")
 
-        try self.selectSidebarDestination("View all")
+        try self.selectSidebarDestination("RootTabs.Sidebar.Destination.sessions")
         XCTAssertTrue(sessions.waitForExistence(timeout: 8))
         let session = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "SessionDashboard.Session.")).firstMatch
@@ -1548,7 +1580,7 @@ extension OpenClawSnapshotUITests {
         session.tap()
         XCTAssertTrue(app.otherElements["chat-composer-surface"].waitForExistence(timeout: 8))
 
-        try self.selectSidebarDestination("View all")
+        try self.selectSidebarDestination("RootTabs.Sidebar.Destination.sessions")
         XCTAssertTrue(sessions.waitForExistence(timeout: 8))
         self.attachScreenshot(named: "sessions-after-chat")
     }
@@ -1695,7 +1727,7 @@ extension OpenClawSnapshotUITests {
             stage: "relaunch",
             in: relaunchedApp)
         print("IOS_RELEASE_CHECKPOINT relaunch")
-        try self.selectSidebarDestination("View all")
+        try self.selectSidebarDestination("RootTabs.Sidebar.Destination.sessions")
         XCTAssertTrue(relaunchedApp.descendants(matching: .any)["Sessions.StatusScope"]
             .waitForExistence(timeout: 8))
         XCTAssertTrue(relaunchedApp.buttons["RootTabs.Sidebar.Show"].exists)

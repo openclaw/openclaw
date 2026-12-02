@@ -60,6 +60,8 @@ sidebarTitle: "Setup"
       </Step>
       <Step title="Select a model">
         `Cloud + Local` and `Local only` prompt for an Ollama base URL and inspect installed models; an `ollama.com` URL is rejected there because hosted access belongs to **Ollama Cloud**. If no tools-capable model is found, setup can ask permission to pull a recommended model. An installed `:latest` tag such as `gemma4:latest` is shown once instead of duplicating `gemma4`. `Cloud + Local` also checks whether the host is signed in for cloud access.
+
+        If the picker downloads a suggested model, setup saves image support when the Ollama host reports vision for that download.
       </Step>
       <Step title="Verify">
         ```bash
@@ -81,7 +83,11 @@ sidebarTitle: "Setup"
     uses the local default host. Without a model ID, setup prefers an installed
     model with tool support and at least 16K of context, favoring non-reasoning
     models and then smaller models. If none qualifies, it tries the `gemma4`
-    suggested model.
+    suggested model. When the daemon confirms it is signed out, automatic selection
+    skips Cloud tags and aliases hosted on Ollama Cloud. If the listing omits
+    capabilities, setup inspects the remaining models. If none can chat, both
+    normal setup and reset stop before downloading a suggested model or changing
+    the config. Sign in or pull a local chat model, then retry.
 
     You can select a Cloud tag such as `gemma4:cloud` even when the daemon doesn't
     list it. If the daemon reports that it is signed out, setup fails without saving

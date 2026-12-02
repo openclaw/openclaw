@@ -180,6 +180,13 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     const failure = await waitForReadTrace(true);
     expect(failure.tool.traceId).not.toBe(success.tool.traceId);
     expectTraceParents(failure.spans, failure.tool, failedReadSpanCounts);
+    expect(
+      failure.spans.filter(
+        (span) =>
+          span.name === "openclaw.tool.execution" &&
+          span.attributes["openclaw.toolName"] === "read",
+      ),
+    ).toHaveLength(1);
 
     type ProviderRequest = {
       allInputText?: string;
@@ -193,13 +200,12 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     const scenarioRequests = await readDebug<ProviderRequest[]>(
       `requests?after=${requestCursor.cursor}`,
     );
-    const readPlans = scenarioRequests.filter((request) => request.plannedToolName === "read");
-    expect(readPlans).toHaveLength(1);
-    expect(readPlans[0]?.plannedToolCallId).toBeTruthy();
-    expect(readPlans[0]?.plannedWireToolName).toBe("exec");
-    expect(scenarioRequests).toHaveLength(2);
+    expect(scenarioRequests.map((request) => request.plannedToolName)).toEqual(["read", undefined]);
+    const readCallId = scenarioRequests[0]?.plannedToolCallId;
+    expect(readCallId).toBeTruthy();
+    expect(scenarioRequests[0]?.plannedWireToolName).toBe("exec");
     const continuation = scenarioRequests[1]!;
-    expect(continuation.toolOutputCallId).toBe(readPlans[0]?.plannedToolCallId);
+    expect(continuation.toolOutputCallId).toBe(readCallId);
     expect(continuation.toolOutput).toMatch(/ENOENT|no such file/i);
     expect(continuation.allInputText).not.toContain(CODE_MODE_RECONCILIATION_NEEDLE);
     expect(continuation.body?.tools?.map((tool) => tool.name)).toEqual(
@@ -208,9 +214,7 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     const continuationInput = continuation.body?.input ?? [];
     for (const type of ["function_call", "function_call_output"]) {
       expect(
-        continuationInput.filter(
-          (item) => item.type === type && item.call_id === readPlans[0]?.plannedToolCallId,
-        ),
+        continuationInput.filter((item) => item.type === type && item.call_id === readCallId),
       ).toHaveLength(1);
     }
     const llmTaskSpanCursor = activeReceiver.capturedSpans.length;

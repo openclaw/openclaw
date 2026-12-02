@@ -240,7 +240,7 @@ it.each(dispatchCases)(
       const interruption =
         transcriptTargetInvalidation === "restart"
           ? createAgentRunRestartAbortError()
-          : createAgentRunDirectAbortError();
+          : createAgentRunDirectAbortError("rpc");
       const diagnosticFile = state.path("target-refusal.log");
       const readTargetRefusals = async () => {
         await flushLogger();

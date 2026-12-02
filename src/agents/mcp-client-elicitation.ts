@@ -121,6 +121,15 @@ export function createMcpClientElicitationHandler(params: {
       if (input.kind === "unsupported") {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, input.message);
       }
+      // Question cards render only field questions, so the server's description of the action
+      // has to travel with the first one.
+      const [first] = !rich && input.plan.kind === "form" ? input.plan.fields : [];
+      if (first && input.plan.kind === "form" && typeof value.message === "string") {
+        first.question = {
+          ...first.question,
+          question: `${input.plan.intro}\n\n${first.question.question}`,
+        };
+      }
       const presentUrl = urlPresenters.getStore();
       if (input.plan.kind === "url" && input.plan.question.url && presentUrl) {
         presentUrl(input.plan.question.url);

@@ -2,7 +2,9 @@
 // answer exists, so the CLI keeps the agent connection open for the session's follow-up.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { readAcceptedRunWarning } from "../../packages/gateway-client/src/agent-run-warning.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   hasCompletionMessageSessionSpawn,
   type AcceptedSessionSpawn,
@@ -137,7 +139,12 @@ export function createYieldFollower(params: {
     get following() {
       return following;
     },
-    onEvent(event: EventFrame) {
+    onEvent(event: EventFrame, acceptedRunId?: string) {
+      const warning = readAcceptedRunWarning(event, acceptedRunId);
+      if (warning !== undefined) {
+        runtime.error(sanitizeTerminalText(warning));
+        return;
+      }
       const payload = asOptionalRecord(event.payload);
       const relevant =
         (event.event === "agent" && payload?.stream === "lifecycle") ||

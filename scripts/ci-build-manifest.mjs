@@ -2054,7 +2054,9 @@ const manifest = {
   changed_root_test_paths_json:
     runCheck && runtimePullRequest && !frozenTarget && !compatibilityTarget
       ? JSON.stringify(
-          (changedPaths ?? []).filter((file) => getHarnessChangedPathFacts(file).isRootTestSource),
+          (changedPaths ?? []).filter(
+            (file) => getHarnessChangedPathFacts(file).isRootTestLintSource,
+          ),
         )
       : "[]",
   run_check_plan: runCheckPlan,

@@ -265,7 +265,10 @@ with `model: null`, rather than writing the displayed default back as a model.
 
 An agent can override only its fallback chain with `model: { fallbacks: [...] }`
 and keep inheriting the shared primary. Setting `fallbacks: []` explicitly disables
-fallbacks without pinning that primary. In **Settings → Agents → Overview**, editing
+fallbacks without pinning that primary. An empty effective chain also prevents initial
+selection from substituting a catalog model when a wildcard policy excludes the
+primary; the run fails with the model and policy to repair before calling a provider.
+In **Settings → Agents → Overview**, editing
 fallback chips preserves primary inheritance. Removing every chip saves an empty
 chain instead of restoring the shared fallbacks.
 
@@ -326,6 +329,8 @@ If no explicit order is configured, OpenClaw uses a round-robin order:
   the runtime can refresh them when no usable peer is available.
 - **Next key:** `usageStats.lastUsed` (oldest first, within each type/state tier).
 - **Cooldown/disabled profiles** are moved to the end, ordered by soonest expiry.
+
+Signing in or saving an API key never writes an auth order. When you set an order for a provider, add each new profile to it yourself; `openclaw models status --probe` reports a profile left out as `excluded_by_auth_order`.
 
 ### Session stickiness (cache-friendly)
 

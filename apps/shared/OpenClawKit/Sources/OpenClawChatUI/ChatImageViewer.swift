@@ -300,7 +300,6 @@ final class ChatImageViewerController: UIViewController,
     fileprivate let usesReducedThumbnails: Bool
     private let stripLoad: StripLoad?
     private var loadedStripThumbnails: [String: UIImage] = [:]
-    private var stripTask: Task<Void, Never>?
     private var pages: [Int: ChatImageViewerPageController] = [:]
     private(set) var currentIndex: Int
     /// The text view that had the keyboard when the viewer opened.
@@ -441,7 +440,6 @@ final class ChatImageViewerController: UIViewController,
         super.viewDidLoad()
         self.view.backgroundColor = OpenClawChatTheme.canvasUIColor.withAlphaComponent(0)
         self.view.accessibilityViewIsModal = true
-        self.loadStripThumbnails()
 
         self.addChild(self.pager)
         self.pager.view.frame = self.view.bounds
@@ -469,7 +467,10 @@ final class ChatImageViewerController: UIViewController,
         self.bar = bar
 
         if ChatImageViewerFilmstrip.isShown(count: self.items.count) {
-            let strip = UIHostingController(rootView: ChatImageViewerFilmstrip(chrome: self.chrome))
+            let strip =
+                UIHostingController(rootView: ChatImageViewerFilmstrip(chrome: self.chrome) { [weak self] visible in
+                    await self?.loadStripThumbnails(visible: visible)
+                })
             strip.sizingOptions = .intrinsicContentSize
             strip.view.backgroundColor = .clear
             self.addChild(strip)
@@ -589,7 +590,7 @@ final class ChatImageViewerController: UIViewController,
         let item = self.currentItem
         self.chrome.title = item.title
         self.chrome.position = ChatImageViewerItem.positionText(index: self.currentIndex, count: self.items.count)
-        self.chrome.shareImage = self.currentPage?.image
+        self.chrome.shareImage = self.currentPage?.shareImage
         self.chrome.shareName = item.title ?? item.label
         self.updateStrip()
         if #available(iOS 26, *), let scroll = self.currentPage?.scrollView {
@@ -614,22 +615,22 @@ final class ChatImageViewerController: UIViewController,
         }
     }
 
-    deinit {
-        self.stripTask?.cancel()
-    }
-
-    /// Fills the row of thumbnails in order, one small rendition at a time, so a stack's later
-    /// pages are recognizable before they are visited.
-    private func loadStripThumbnails() {
-        guard let stripLoad, ChatImageViewerFilmstrip.isShown(count: self.items.count) else { return }
-        let ids = self.items.map(\.artifactId)
-        self.stripTask = Task { [weak self] in
-            for id in ids {
-                guard !Task.isCancelled, self?.stripThumbnail(for: id) == nil else { continue }
-                guard let image = await stripLoad(id), !Task.isCancelled else { continue }
-                self?.loadedStripThumbnails[id] = image
-                self?.updateStrip()
-            }
+    /// Fetch the visible row first, then nearby thumbnails so a short scroll has pixels ready.
+    func loadStripThumbnails(visible: [Int]) async {
+        guard let stripLoad, let first = visible.min(), let last = visible.max() else { return }
+        let margin = (last - first + 2) / 2
+        let window = max(0, first - margin)...min(self.items.count - 1, last + margin)
+        let ids = Set(self.items[window].map(\.artifactId))
+        self.loadedStripThumbnails = self.loadedStripThumbnails.filter { ids.contains($0.key) }
+        self.updateStrip()
+        let visibleRange = first...last
+        for index in Array(visibleRange) + window.filter({ !visibleRange.contains($0) }) {
+            guard !Task.isCancelled else { return }
+            let id = self.items[index].artifactId
+            guard self.stripThumbnail(for: id) == nil else { continue }
+            guard let image = await stripLoad(id), !Task.isCancelled else { continue }
+            self.loadedStripThumbnails[id] = image
+            self.updateStrip()
         }
     }
 
@@ -729,6 +730,7 @@ final class ChatImageViewerPageController: UIViewController {
     private let load: ChatImageViewerController.Load
     private weak var host: ChatImageViewerController?
     private(set) var image: UIImage?
+    private(set) var shareImage: UIImage?
     fileprivate(set) var scrollView: ChatZoomableImageScrollView?
     private var loadTask: Task<Void, Never>?
 
@@ -748,6 +750,7 @@ final class ChatImageViewerPageController: UIViewController {
         self.load = load
         self.host = host
         self.image = thumbnail
+        self.shareImage = host.usesReducedThumbnails ? nil : thumbnail
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -820,7 +823,7 @@ final class ChatImageViewerPageController: UIViewController {
     }
 
     private func loadFullImageIfNeeded() {
-        if let image = self.image, self.item.pixelSize != nil || self.host?.usesReducedThumbnails != true,
+        if let image = self.shareImage,
            ChatImageViewerItem.thumbnailIsFullResolution(
                thumbnailPixelSize: CGSize(
                    width: image.size.width * image.scale,
@@ -853,6 +856,7 @@ final class ChatImageViewerPageController: UIViewController {
     private func show(_ decoded: UIImage) {
         let hadImage = self.image != nil
         self.image = decoded
+        self.shareImage = decoded
         if let scrollView {
             scrollView.setImage(decoded)
             if !hadImage, !UIAccessibility.isReduceMotionEnabled {

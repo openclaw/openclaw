@@ -158,7 +158,15 @@ export function compileStructuredInputForm(params: {
   if (fields.length === 0 && propertyEntries.length > 0) {
     return unsupported(`OpenClaw cannot show a ${protocol} form containing only synthetic fields.`);
   }
-  return { kind: "ready", plan: { kind: "form", intro, fields } };
+  return {
+    kind: "ready",
+    plan: {
+      kind: "form",
+      intro,
+      message: params.message === undefined ? undefined : intro,
+      fields,
+    },
+  };
 }
 
 /** Keeps browser navigation separate from confirmation that the external step is complete. */

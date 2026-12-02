@@ -11,6 +11,7 @@ import {
 import {
   createAgentRunDirectAbortError,
   isAgentRunRestartAbortReason,
+  readAgentRunAbortCause,
   resolveAgentRunErrorLifecycleFields,
 } from "../../agents/run-termination.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
@@ -141,7 +142,9 @@ async function runCronIsolatedAgentTurnInTrace(
       // does for its own effects; restart drains always pass the restart error.
       onLifecycleInterrupt: (reason) =>
         lifecycleAbortController.abort(
-          reason instanceof Error ? reason : createAgentRunDirectAbortError(),
+          reason instanceof Error
+            ? reason
+            : createAgentRunDirectAbortError(readAgentRunAbortCause(reason)),
         ),
       runPrepared: runPreparedCronTurn,
     });

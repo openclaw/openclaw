@@ -133,7 +133,7 @@ struct ChatUserImageSource {
     static func pageID(_ att: OpenClawChatMessageContent) -> String? {
         guard att.mediaKind == .image else { return nil }
         if let source = OpenClawChatInboundMedia.canonicalSource(att.url) { return source }
-        return att.content?.stringValue?.isEmpty == false ? self.alias(att) : nil
+        return att.hasInlineImagePayload ? self.alias(att) : nil
     }
 
     private static func alias(_ att: OpenClawChatMessageContent) -> String {
@@ -148,7 +148,7 @@ struct ChatUserImageSource {
             self.loadID = source
             self.memoryAlias = alias
             self.local = nil
-        } else if let encoded = att.content?.stringValue, let data = Data(base64Encoded: encoded) {
+        } else if let data = att.localImageData {
             self.loadID = alias
             self.memoryAlias = nil
             self.local = OpenClawChatMediaData(data: data, mimeType: att.mimeType ?? "image/jpeg")
@@ -326,6 +326,7 @@ struct ChatMediaImageAttachment: View {
                                 label: self.label),
                             artifactId: self.artifactId,
                             thumbnail: image,
+                            usesReducedThumbnails: self.viewerLoad != nil,
                             load: self.viewerLoad ?? self.load)
                     } label: {
                         // The UIKit thumbnail is the zoom transition's source. A known size or a

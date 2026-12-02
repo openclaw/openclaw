@@ -700,6 +700,28 @@ it("keeps the desktop panel fixed above its model chip across provider and searc
   }
 });
 
+function preserveProviderOrder() {
+  const key = "openclaw.control.modelProviderOrder.v1";
+  const savedOrder = localStorage.getItem(key);
+  onTestFinished(() => {
+    if (savedOrder === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, savedOrder);
+    }
+  });
+}
+
+it("moves a provider to the destination of a native drag", async () => {
+  await page.viewport(1280, 900);
+  preserveProviderOrder();
+  const { open } = mountPicker();
+  await open();
+  const tabs = page.getByRole("tab");
+  await page.getByRole("tab", { name: "Other" }).dropTo(page.getByRole("tab", { name: "Example" }));
+  await expect.element(tabs.first()).toHaveAccessibleName("Other");
+});
+
 it.each(["cancel", "drop"])(
   "keeps the dragged provider visible and restores tabs on %s",
   async (end) => {
@@ -712,15 +734,7 @@ it.each(["cancel", "drop"])(
     expect(tabs).toHaveLength(3);
     const selected = tabs[0]!;
     const dragged = tabs[1]!;
-    const orderKey = "openclaw.control.modelProviderOrder.v1";
-    const previousOrder = localStorage.getItem(orderKey);
-    onTestFinished(() => {
-      if (previousOrder === null) {
-        localStorage.removeItem(orderKey);
-      } else {
-        localStorage.setItem(orderKey, previousOrder);
-      }
-    });
+    preserveProviderOrder();
     const bounds = dragged.getBoundingClientRect();
     const point = { clientX: Math.round(bounds.x + 18), clientY: Math.round(bounds.y + 18) };
     const destination = { ...point, clientY: point.clientY + 40 };
@@ -757,15 +771,7 @@ it.each(["cancel", "drop"])(
 it("reveals the selected provider on open, vertical navigation and reorder", async () => {
   await page.viewport(1280, 900);
   const { picker, params, update, toggle, trigger } = mountPicker();
-  const key = "openclaw.control.modelProviderOrder.v1";
-  const savedOrder = localStorage.getItem(key);
-  onTestFinished(() => {
-    if (savedOrder === null) {
-      localStorage.removeItem(key);
-    } else {
-      localStorage.setItem(key, savedOrder);
-    }
-  });
+  preserveProviderOrder();
   params.modelOptions = Array.from({ length: 12 }, (_, index) =>
     modelOption(`provider-${index}`, "model", { label: `Model ${index}` }),
   );

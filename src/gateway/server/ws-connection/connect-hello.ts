@@ -298,6 +298,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.SYSTEM_AGENT_WIZARD_CANCEL,
         GATEWAY_SERVER_CAPS.SYSTEM_AGENT_SETUP_MODEL_REF,
         GATEWAY_SERVER_CAPS.TASK_SUGGESTIONS_ACCEPT_MODES,
+        GATEWAY_SERVER_CAPS.TALK_CHAT_SETTINGS,
         GATEWAY_SERVER_CAPS.TALK_SESSION_CLOSE_DISPOSITION,
         GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY,
       ],
@@ -347,6 +348,7 @@ export async function sendGatewayHello(
   // Capture the advertised fact before bootstrap bookkeeping can await. Committed
   // policy changes must retire this hello, never overwrite it with a newer claim.
   if (role === "operator" && activityClient) {
+    activityClient.recoveryScope = recoveryScope;
     activityClient.profileActivity = { viewerId: profileActivityViewerId };
   }
   context.recordAttachTiming?.("helloDescriptorsMs", descriptorsStartedAt);

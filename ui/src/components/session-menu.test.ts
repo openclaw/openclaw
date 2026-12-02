@@ -8,7 +8,6 @@ import { profileDirectory } from "../lib/profile-directory.ts";
 import type { ApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { createMediaQueryList } from "../test-helpers/media-query.ts";
 import {
-  containers,
   mountMenu,
   menuItemLabels,
   menuItem,
@@ -35,7 +34,7 @@ function press(target: EventTarget, key: string, options: KeyboardEventInit = {}
 function focusButton() {
   const button = document.createElement("button");
   document.body.append(button);
-  containers.push(button);
+  onTestFinished(() => button.remove());
   return button;
 }
 
@@ -643,7 +642,11 @@ describe("sidebar snooze menu", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const now = new Date(2026, 8, 29, 9);
     vi.setSystemTime(now);
-    const { menu, onAction } = await actionMenu({ snoozeAllowed: true, compact });
+    const { menu, onAction } = await actionMenu({
+      snoozeAllowed: true,
+      compact,
+      session: { isChild: true, pinnable: false },
+    });
     if (compact) {
       await selectMenuValue(menu, "compact:open-snooze");
       await settleSessionMenu(menu);
@@ -671,7 +674,7 @@ describe("sidebar snooze menu", () => {
     vi.setSystemTime(now);
     const { menu, onAction } = await actionMenu({
       snoozeAllowed: true,
-      session: { snoozedUntil: now + 3_600_000 },
+      session: { isChild: true, pinnable: false, snoozedUntil: now + 3_600_000 },
     });
     expect(menuItemLabels(menu)).toContain("Wake session · 10:00 AM");
     expect(menuItemLabels(menu)).not.toContain("Snooze");
@@ -683,7 +686,7 @@ describe("sidebar snooze menu", () => {
     expect(menuItemLabels(menu).some((label) => label.startsWith("Wake session"))).toBe(false);
   });
 
-  it.each([{ archived: true }, { isChild: true }, { pinnable: false }])(
+  it.each([{ archived: true }, { archived: true, isChild: true }])(
     "omits ineligible snoozes: %j",
     async (session) => {
       const { menu, onAction } = await actionMenu({ snoozeAllowed: true, session });

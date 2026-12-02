@@ -4,38 +4,8 @@ import XCTest
 @MainActor
 final class SidebarAttentionUITests: XCTestCase {
     func testPendingDetailsSurviveNavigationAndClearWithGatewayEvents() async throws {
-        let environment = ProcessInfo.processInfo.environment
-        try XCTSkipUnless(
-            environment["OPENCLAW_IOS_ATTENTION_FIXTURE_URL"] != nil,
-            "Requires an isolated synthetic Gateway")
-        let fixture = try XCTUnwrap(environment["OPENCLAW_IOS_ATTENTION_FIXTURE_URL"].flatMap(URL.init(string:)))
-        let setupCode = try XCTUnwrap(environment["OPENCLAW_IOS_LIVE_SETUP_CODE"])
-        continueAfterFailure = false
-        try await self.changeFixture(fixture, path: "reset")
-        let app = XCUIApplication()
+        let (app, fixture) = try await self.launchConnectedChat()
         defer { app.terminate() }
-        addUIInterruptionMonitor(withDescription: "Local network access") { alert in
-            guard alert.buttons["Allow"].exists else { return false }
-            alert.buttons["Allow"].tap()
-            return true
-        }
-        app.launchArguments = [
-            "--openclaw-reset-onboarding", "--openclaw-initial-tab", "chat",
-            "--openclaw-initial-destination", "chat", "-AppleLanguages", "(en)",
-        ]
-        app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setupField = app.textFields["Enter setup code"]
-        XCTAssertTrue(setupField.waitForExistence(timeout: 5))
-        setupField.tap()
-        setupField.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
-        XCTAssertTrue(app.staticTexts["Your research workspace is ready."].waitForExistence(timeout: 30))
         let sidebar = app.buttons["RootTabs.Sidebar.Show"]
         let pendingElsewhere = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@", "Needs approval"), object: sidebar)
@@ -146,6 +116,67 @@ final class SidebarAttentionUITests: XCTestCase {
         self.capture(app, named: "sidebar-cleared")
     }
 
+    func testSwitchingChatsKeepsSidebarRoster() async throws {
+        let (app, fixture) = try await self.launchConnectedChat()
+        defer { app.terminate() }
+        // Pairing is setup. Start the measured switch with an open sidebar on the saved Gateway.
+        app.terminate()
+        try await self.changeFixture(fixture, path: "reset")
+        app.launchArguments = [
+            "--openclaw-sidebar-visibility", "visible", "--openclaw-chat-session", "agent:main:main",
+            "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+        let planning = app.buttons.matching(NSPredicate(format: "label == %@", "Planning notes")).firstMatch
+        XCTAssertTrue(planning.waitForExistence(timeout: 30), app.debugDescription)
+        let before = try await self.sidebarRosterRequests(fixture)
+        XCTAssertGreaterThan(before, 0)
+        planning.tap()
+        XCTAssertTrue(app.staticTexts["Your planning notes are ready."].waitForExistence(timeout: 15))
+        let after = try await self.sidebarRosterRequests(fixture)
+        XCTAssertEqual(after, before, "Switching chats within the same agent must not reload the sidebar roster")
+    }
+
+    private func sidebarRosterRequests(_ fixture: URL) async throws -> Int {
+        let state = try await self.fixtureState(fixture)
+        return state.requests.filter { $0.method == "sessions.list" && $0.includeDerivedTitles == true }.count
+    }
+
+    private func launchConnectedChat() async throws -> (XCUIApplication, URL) {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(
+            environment["OPENCLAW_IOS_ATTENTION_FIXTURE_URL"] != nil,
+            "Requires an isolated synthetic Gateway")
+        let fixture = try XCTUnwrap(environment["OPENCLAW_IOS_ATTENTION_FIXTURE_URL"].flatMap(URL.init(string:)))
+        let setupCode = try XCTUnwrap(environment["OPENCLAW_IOS_LIVE_SETUP_CODE"])
+        continueAfterFailure = false
+        try await self.changeFixture(fixture, path: "reset")
+        let app = XCUIApplication()
+        addUIInterruptionMonitor(withDescription: "Local network access") { alert in
+            guard alert.buttons["Allow"].exists else { return false }
+            alert.buttons["Allow"].tap()
+            return true
+        }
+        app.launchArguments = [
+            "--openclaw-reset-onboarding", "--openclaw-initial-tab", "chat",
+            "--openclaw-initial-destination", "chat", "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
+        app.buttons["Connect Manually"].tap()
+        let setupField = app.textFields["Enter setup code"]
+        XCTAssertTrue(setupField.waitForExistence(timeout: 5))
+        setupField.tap()
+        setupField.typeText(setupCode)
+        app.buttons["Apply"].tap()
+        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
+        app.buttons["Go to Chat"].tap()
+        XCTAssertTrue(app.staticTexts["Your research workspace is ready."].waitForExistence(timeout: 30))
+        return (app, fixture)
+    }
+
     private func openSidebar(_ app: XCUIApplication) {
         let home = app.buttons["RootTabs.Sidebar.Destination.chat"]
         if !home.exists {
@@ -215,6 +246,7 @@ final class SidebarAttentionUITests: XCTestCase {
     private struct FixtureState: Decodable {
         struct Request: Decodable {
             let method: String
+            let includeDerivedTitles: Bool?
             let sessionKey: String?
             let id: String?
         }

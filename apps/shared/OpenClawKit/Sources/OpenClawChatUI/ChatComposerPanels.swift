@@ -62,7 +62,7 @@ final class ChatComposerPanelController {
     var statusStripFrame: CGRect?
     /// Bumped when the composer should take focus back after the picker closes.
     private(set) var focusRequest = 0
-    /// The model sheet opens on Provider accounts; it holds until the sheet is gone.
+    /// The model sheet opens with Provider accounts pushed; it holds until the sheet is gone.
     private(set) var opensAccounts = false
     private var returnsFocus = false
 
@@ -96,7 +96,7 @@ final class ChatComposerPanelController {
         self.effortChipFocusRequest += 1
     }
 
-    /// The composer's sign-in row: the model sheet, opened on Provider accounts.
+    /// The composer's sign-in row: the model sheet, opened with Provider accounts pushed.
     func openAccounts() {
         self.returnsFocus = false
         self.opensAccounts = true
@@ -161,7 +161,9 @@ struct ChatComposerPanelHost: ViewModifier {
                 content: {
                     ChatModelPickerSheet(
                         viewModel: self.viewModel,
-                        opensAccounts: self.controller.opensAccounts,
+                        // A model whose credentials block send opens on sign-in from the chip as well.
+                        opensAccounts: self.controller.opensAccounts ||
+                            self.viewModel.composerModelAvailabilityMessage != nil,
                         onPick: { self.controller.dismiss() },
                         onClose: { self.controller.dismiss() })
                         .openClawSheetHeaderEdge()
