@@ -11,9 +11,26 @@ struct ChatActivitySheetView: View {
     let onOpenChild: (String, String) -> Void
     let onHideProgress: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var path = NavigationPath()
+    @State private var path: [String]
     @State private var expanded: Bool?
     @State private var fittedHeight: CGFloat?
+
+    init(
+        viewModel: OpenClawChatViewModel,
+        sheet: ChatActivitySheet,
+        onOpenChild: @escaping (String, String) -> Void,
+        onHideProgress: @escaping () -> Void)
+    {
+        self.viewModel = viewModel
+        self.sheet = sheet
+        self.onOpenChild = onOpenChild
+        self.onHideProgress = onHideProgress
+        if case let .pullRequest(id, true) = sheet {
+            self._path = State(initialValue: [id])
+        } else {
+            self._path = State(initialValue: [])
+        }
+    }
 
     var body: some View {
         if self.sheet == .goal {
@@ -90,10 +107,40 @@ struct ChatActivitySheetView: View {
                 onTurnOff: { self.dismiss() })
         case .subagents:
             ChatActivitySubagentsPage(onOpen: self.onOpenChild, viewModel: self.viewModel)
-        case let .pullRequest(id):
-            ChatActivityPullRequestPage(viewModel: self.viewModel, pullRequestID: id)
-                .modifier(ChatPRSheetActions(viewModel: self.viewModel, id: id))
+        case .pullRequest(_, true):
+            List(self.viewModel.linkedPullRequests, id: \.url) { pr in
+                ChatPRListRow(
+                    pr: pr,
+                    status: self.pullRequestStatus,
+                    date: self.viewModel.pullRequestWatch.reader.entries[pr.url]?.overview.date,
+                    showsAuthor: true)
+                {
+                    self.path.append(pr.id)
+                }
+                .listRowInsets(EdgeInsets())
+                .accessibilityIdentifier("chat-pr-list-\(pr.id)")
+            }
+            .navigationTitle(Text("Pull requests"))
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .navigationDestination(for: String.self) { id in
+                self.pullRequestPage(id)
+                    .contentMargins(.top, self.listTopMargin, for: .scrollContent)
+                    .containerBackground(Color(uiColor: .systemGroupedBackground), for: .navigation)
+            }
+        case let .pullRequest(id, false):
+            self.pullRequestPage(id)
         }
+    }
+
+    private var pullRequestStatus: String {
+        self.viewModel.sessionPullRequests
+            .flatMap { $0.key == self.viewModel.sessionKey ? $0.snapshot.status : nil } ?? ""
+    }
+
+    private func pullRequestPage(_ id: String) -> some View {
+        ChatActivityPullRequestPage(viewModel: self.viewModel, pullRequestID: id)
+            .navigationBarTitleDisplayMode(.inline)
+            .modifier(ChatPRSheetActions(viewModel: self.viewModel, id: id, dismiss: self.dismiss))
     }
 }
 
@@ -894,8 +941,9 @@ private struct ChatActivitySubagentsPage: View {
                     ForEach(rows) { child in
                         ChatActivityChildRow(
                             child: child,
-                            model: self.viewModel.modelChoice(modelID: child.model, provider: child.modelProvider)?
-                                .name ?? child.model,
+                            modelChoice: self.viewModel.modelChoice(
+                                modelID: child.model,
+                                provider: child.modelProvider),
                             showsSeparator: child.id != rows.last?.id,
                             viewModel: self.viewModel,
                             row: activity.rows[child.key],
@@ -968,12 +1016,15 @@ private struct ChatActivityTabsBar<Tabs: View>: ViewModifier {
 
 private struct ChatActivityChildRow: View {
     let child: ChatActivityChild
-    let model: String?
+    let modelChoice: OpenClawChatModelChoice?
     let showsSeparator: Bool
     let viewModel: OpenClawChatViewModel
     let row: OpenClawChatSessionEntry?
     let onOpen: (String, String) -> Void
     @Environment(\.colorScheme) private var colorScheme
+    /// One point under the line's text, like the composer's model control beside its name.
+    @ScaledMetric(relativeTo: .footnote) private var markSize: CGFloat = 12
+    @ScaledMetric(relativeTo: .footnote) private var markGap: CGFloat = 4
     @State private var action: OpenClawChildStopAction?
     @State private var pending = false
     @State private var stopError: String?
@@ -988,8 +1039,8 @@ private struct ChatActivityChildRow: View {
                     Text(verbatim: self.child.name).font(OpenClawChatTypography.settingsBody)
                         .foregroundStyle(.primary).lineLimit(2)
                     TimelineView(.periodic(from: .now, by: self.child.state.isFinished ? 60 : 1)) { context in
-                        Text(self.metadata(at: context.date)).font(OpenClawChatTypography.settingsFootnote)
-                            .foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                        self.metadata(at: context.date).font(OpenClawChatTypography.settingsFootnote)
+                            .foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
                 Spacer(minLength: 0)
@@ -1004,6 +1055,10 @@ private struct ChatActivityChildRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityValue(Text(verbatim: (self.child.model == nil ? nil : self.child.modelProvider).map {
+            ChatPayloadDecoding.trimmedNonEmptyString(self.modelChoice?.providerName) ?? ChatModelPickerStore
+                .providerDisplayName($0)
+        } ?? ""))
         .accessibilityIdentifier("chat-activity-child-\(self.child.key)")
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             if let stop {
@@ -1052,7 +1107,17 @@ private struct ChatActivityChildRow: View {
         }
     }
 
-    private func metadata(at date: Date) -> AttributedString {
+    /// The model's provider mark, as the composer's model control shows it. Nil without a shipped mark.
+    private var markAsset: String? {
+        guard let provider = self.child.modelProvider,
+              let mark = ChatProviderMarks.markProviderID(provider: provider, modelID: self.child.model ?? "")
+        else { return nil }
+        return ChatProviderMarks.assetName(for: mark)
+    }
+
+    /// The status (when it is news), then the model with its provider's mark, then the time. Only the model
+    /// and time truncate.
+    private func metadata(at date: Date) -> some View {
         let now = date.timeIntervalSince1970 * 1000
         let time: String?
         if !self.child.state.isFinished {
@@ -1064,12 +1129,28 @@ private struct ChatActivityChildRow: View {
         } else {
             time = nil
         }
-        let facts = [self.model, time].compactMap(\.self).joined(separator: " · ")
-        guard self.child.state != .done, self.child.state != .working else { return AttributedString(facts) }
-        var status = AttributedString(ChatActivityChildFacts.stateName(self.child.state))
-        if self.child.state == .failed { status.foregroundColor = Color(uiColor: .systemRed) }
-        if !facts.isEmpty { status += AttributedString(" · " + facts) }
-        return status
+        let model = self.modelChoice?.name ?? self.child.model
+        let facts = [model, time].compactMap(\.self).joined(separator: " · ")
+        let showsStatus = self.child.state != .done && self.child.state != .working
+        let mark = model == nil ? nil : self.markAsset
+        return HStack(spacing: 0) {
+            if showsStatus {
+                let status = Text(verbatim: ChatActivityChildFacts.stateName(self.child.state))
+                (self.child.state == .failed ? status.foregroundStyle(Color(uiColor: .systemRed)) : status)
+                    + Text(verbatim: facts.isEmpty ? "" : " · ")
+            }
+            if let mark {
+                Image(mark)
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: self.markSize, height: self.markSize)
+                    .padding(.trailing, self.markGap)
+                    .accessibilityHidden(true)
+            }
+            Text(verbatim: facts).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+        }
+        .lineLimit(1)
     }
 }
 

@@ -699,10 +699,10 @@ Scheduling edits made while a run awaits reconciliation record a private
 `runningScheduleChangeId` in the existing job runtime state, in the same
 transaction as the edit. The fresh value distinguishes successive committed
 edits even when a passive editor's snapshot spans two runs. Completion and
-recovery preserve the edited scheduling state. When a Gateway crash interrupts
-a job with an edited interval or cron expression, recovery retains the marker
-for the replacement slot. The scheduler applies its missed-job policy to that
-slot and ignores the interrupted run's retry delay. A new run clears the marker
+recovery preserve the edited scheduling state. If the old run fails or a Gateway
+crash interrupts it, an edited interval or cron expression retains the marker.
+Its next slot follows the edited schedule, and restart catch-up applies the
+configured missed-job policy to that slot. A new run clears the marker
 at launch. Other pending-run cleanup clears it immediately. The marker uses no
 additional table, column, or public job field.
 
