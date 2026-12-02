@@ -69,15 +69,16 @@ final class SidebarAttentionUITests: XCTestCase {
             historyAfter,
             historyBefore,
             "Opening attention details must not navigate to the inactive conversation")
-        app.buttons["RootTabs.Sidebar.Destination.settings"].tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), app.debugDescription)
+        // Settings is a modal sheet; use a destination that leaves the sidebar reachable.
+        app.buttons["RootTabs.Sidebar.Destination.sessions"].tap()
+        XCTAssertTrue(app.buttons["Sessions.StatusScope"].waitForExistence(timeout: 10), app.debugDescription)
         self.openSidebar(app)
         XCTAssertTrue(
             question.waitForExistence(timeout: 10),
             "Questions must stay available after navigating away from Chat")
         question.tap()
         XCTAssertTrue(app.staticTexts["Which draft should we review first?"].waitForExistence(timeout: 5))
-        self.capture(app, named: "settings-question-details")
+        self.capture(app, named: "sessions-question-details")
         let priorReadbacks = try await self.approvalReadbackCount(fixture, id: "attention-approval-6")
         try await self.changeFixture(fixture, path: "approvals/expire-last")
         try await self.waitForApprovalReadback(fixture, id: "attention-approval-6", after: priorReadbacks)
