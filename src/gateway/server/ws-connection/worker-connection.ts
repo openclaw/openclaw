@@ -16,6 +16,7 @@ import {
   validateWorkerConnectRequestFrame,
   validateWorkerTranscriptCommitParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_EXEC_APPROVAL_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import {
   WORKER_GATEWAY_TOOL_METHODS,
@@ -32,6 +33,7 @@ import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../../packages/gatew
 import { WORKER_TURN_ADMISSION_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { GATEWAY_STARTUP_RETRY_AFTER_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../../../packages/gateway-protocol/src/worker-transcript-budget.js";
+import { wantsToolAttemptEvents } from "../../../agents/tool-attempt-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { rawDataByteLength } from "../../../infra/ws.js";
 import {
@@ -294,6 +296,15 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     );
     if (supportsModelReports && getWorkerTurnModelObserver(admission.identity)) {
       hello.reportModelCalls = true;
+    }
+    // Paired node hosts parse the launch assignment with their own installed schema.
+    // Negotiate optional observation directly with the admitted worker.
+    if (
+      admission.identity.sessionId !== null &&
+      admission.identity.protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE) &&
+      wantsToolAttemptEvents()
+    ) {
+      hello.observeToolAttempts = true;
     }
     if (
       admission.identity.sessionId !== null &&
