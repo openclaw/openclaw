@@ -46,7 +46,7 @@ type CardStatus = CardPresentation & {
   install?: PluginInstallRequest;
   restricted: boolean;
   disabled: boolean;
-  connection?: "connected" | "connecting" | "sign-in";
+  connection?: "connected" | "sign-in";
 };
 type StatusRead =
   | { status: "empty" }
@@ -243,12 +243,12 @@ export function ChatClawHubCardBody(
                 restricted: !admin,
                 disabled: plugin.local.installed && plugin.local.state === "disabled",
                 // These are configured MCP server connections, not universal plugin accounts.
+                // A saved pending authorization may never finish, so it still needs sign-in.
+                // Only the wizard this card started shows that it is waiting.
                 connection: inspection?.mcpAuth?.length
-                  ? inspection.mcpAuth.some((server) => server.state === "pending-authorization")
-                    ? "connecting"
-                    : inspection.mcpAuth.some((server) => server.state !== "authorized")
-                      ? "sign-in"
-                      : "connected"
+                  ? inspection.mcpAuth.some((server) => server.state !== "authorized")
+                    ? "sign-in"
+                    : "connected"
                   : undefined,
               };
             }
@@ -427,13 +427,11 @@ export function ChatClawHubCardBody(
     return t(
       result.disabled
         ? "chat.clawhub.disabled"
-        : result.connection === "connecting"
-          ? "chat.clawhub.connecting"
-          : result.connection === "sign-in"
-            ? "chat.clawhub.signInNeeded"
-            : result.connection === "connected"
-              ? "chat.clawhub.connected"
-              : "pluginsPage.installed",
+        : result.connection === "sign-in"
+          ? "chat.clawhub.signInNeeded"
+          : result.connection === "connected"
+            ? "chat.clawhub.connected"
+            : "pluginsPage.installed",
     );
   };
   const primaryLabel = () => {
@@ -457,7 +455,7 @@ export function ChatClawHubCardBody(
     return result?.installed
       ? t(
           result.connection === "sign-in" && !result.disabled
-            ? "chat.clawhub.connect"
+            ? "chat.clawhub.signIn"
             : "chat.clawhub.manage",
         )
       : result?.canInstall
@@ -603,14 +601,7 @@ export function ChatClawHubCardBody(
                             { "chat-clawhub-card__installed": readyStatus()?.installed },
                           ]}
                         >
-                          <Show
-                            when={
-                              (installing() ||
-                                authorizing() ||
-                                readyStatus()?.connection === "connecting") &&
-                              !readyStatus()?.disabled
-                            }
-                          >
+                          <Show when={(installing() || authorizing()) && !readyStatus()?.disabled}>
                             <span class="btn__spinner" aria-hidden="true" />
                           </Show>
                           <Show
