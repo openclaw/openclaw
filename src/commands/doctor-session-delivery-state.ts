@@ -183,7 +183,7 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
           (params.deferSchemaRepair &&
             (error instanceof SqliteSchemaMismatchError ||
               (error instanceof StartupMaintenanceRequiredError &&
-                error.kind === "state-migrations") ||
+                (error.kind === "state-migrations" || error.kind === "older-schema")) ||
               error instanceof AgentDatabaseMaintenanceRequiredError ||
               error instanceof OpenClawAgentDatabaseMediaMigrationRequiredError)))
       ) {

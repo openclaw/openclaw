@@ -9,6 +9,7 @@ import type { ConfigSnapshotReadOptions } from "../../config/io.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.js";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV } from "../../daemon/constants.js";
 import type { GatewayServerOptions } from "../../gateway/server-public.js";
+import * as installOwner from "../../infra/install-owner.js";
 import { createNewerSqliteSchemaVersionError } from "../../infra/sqlite-user-version.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../../infra/supervisor-markers.js";
@@ -30,6 +31,10 @@ import {
 import { withTempSecretFiles } from "../../test-utils/secret-file-fixture.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { VERSION } from "../../version.js";
+import {
+  applyResolvedCommandOutputMode,
+  withConsoleLogsRoutedToStderrForJson,
+} from "../json-output-mode.js";
 import { createCliRuntimeCapture } from "../test-runtime-capture.js";
 import {
   registerGatewayRunCleanupReceiptTests,
@@ -1042,7 +1047,9 @@ describe("gateway run option collisions", () => {
         await expectExit(78);
       });
       expect(triageAfterFailure).not.toHaveBeenCalled();
-      expect(parkCurrentLaunchAgentForMaintenance).toHaveBeenCalledOnce();
+      expect(parkCurrentLaunchAgentForMaintenance).toHaveBeenCalledTimes(
+        process.platform === "darwin" ? 1 : 0,
+      );
       expect(runtimeErrors.join("\n")).toContain(message);
       expect(await fs.readFile(storePath, "utf8")).toBe(original);
     } finally {
@@ -1077,7 +1084,7 @@ describe("gateway run option collisions", () => {
     );
     parkCurrentLaunchAgentForMaintenance.mockResolvedValueOnce(true);
 
-    await expectExit(78);
+    await withMockedPlatform("darwin", () => expectExit(78));
 
     expect(parkCurrentLaunchAgentForMaintenance).toHaveBeenCalledOnce();
     expect(bootLifecycle.complete).toHaveBeenCalledWith(
@@ -1092,11 +1099,60 @@ describe("gateway run option collisions", () => {
     expect(runtimeErrors.join("\n")).toContain(
       "state database schema migration required (audit-events-v2)",
     );
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
   });
 
-  it.each(["bootstrap", "server"] as const)(
-    "parks an older agent schema refused during %s after worker transport",
-    async (phase) => {
+  it("preserves the maintenance refusal and exit code when LaunchAgent parking fails", async () => {
+    const refusal = new OpenClawStateDatabaseSchemaMigrationRequiredError(
+      "audit-events-v2",
+      "/tmp/openclaw.sqlite",
+    );
+    beforeRun.mockRejectedValueOnce(refusal);
+    parkCurrentLaunchAgentForMaintenance.mockRejectedValueOnce(new Error("launchctl denied"));
+
+    await withConsoleLogsRoutedToStderrForJson(
+      ["node", "openclaw", "gateway", "run", "--json"],
+      async () => {
+        applyResolvedCommandOutputMode(true);
+        await withMockedPlatform("darwin", () => expectExit(78));
+      },
+      { restoreChanges: true },
+    );
+
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith({
+      ok: false,
+      error: {
+        type: "cli_error",
+        code: "gateway.maintenance_required",
+        kind: "audit-events-v2",
+        message: refusal.message,
+        maintenance: { version: 1, direction: "unknown", stores: [], action: "diagnostics" },
+      },
+    });
+    expect(runtimeErrors.join("\n")).toContain(refusal.message);
+    expect(gatewayErrorMessages.join("\n")).toContain("launchctl denied");
+    expect(startGatewayServer).not.toHaveBeenCalled();
+    expect(triageAfterFailure).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { phase: "bootstrap", platform: "win32", managed: false },
+    { phase: "server", platform: "win32", managed: true },
+    { phase: "server", platform: "linux", managed: true },
+    { phase: "server", platform: "darwin", managed: true },
+  ] as const)(
+    "reports an older agent schema during $phase on $platform after worker transport",
+    async ({ phase, platform, managed }) => {
+      const ownerRead = vi.spyOn(installOwner, "readInstallOwner").mockResolvedValue(
+        managed
+          ? {
+              schemaVersion: 1,
+              owner: "desktop-app",
+              displayName: "OpenClaw desktop",
+              updateHint: "Update through Microsoft Store.",
+            }
+          : null,
+      );
       const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-old-agent-schema-"));
       const pathname = path.join(root, "openclaw-agent.sqlite");
       try {
@@ -1138,18 +1194,51 @@ describe("gateway run option collisions", () => {
         }
         parkCurrentLaunchAgentForMaintenance.mockResolvedValueOnce(true);
 
-        await expectExit(78);
+        await withConsoleLogsRoutedToStderrForJson(
+          ["node", "openclaw", "gateway", "run", "--json"],
+          async () => {
+            applyResolvedCommandOutputMode(true);
+            await withMockedPlatform(platform, () => expectExit(78));
+          },
+          { restoreChanges: true },
+        );
 
-        expect(parkCurrentLaunchAgentForMaintenance).toHaveBeenCalledOnce();
-        expect(findStartupMaintenanceRequiredError(failure)?.kind).toBe("state-migrations");
+        expect(parkCurrentLaunchAgentForMaintenance).toHaveBeenCalledTimes(
+          platform === "darwin" ? 1 : 0,
+        );
+        expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith({
+          ok: false,
+          error: {
+            type: "cli_error",
+            code: "gateway.maintenance_required",
+            kind: "older-schema",
+            message: expect.stringContaining("uses schema version 25"),
+            maintenance: {
+              version: 1,
+              direction: "older",
+              stores: [{ kind: "agent", foundVersion: 25, supportedVersion: 45 }],
+              action: "repair",
+            },
+          },
+        });
+        expect(callOrder(defaultRuntime.writeJson)).toBeLessThan(callOrder(defaultRuntime.exit));
+        expect(findStartupMaintenanceRequiredError(failure)?.kind).toBe("older-schema");
         expect(triageAfterFailure).not.toHaveBeenCalled();
         expect(startGatewayServer).toHaveBeenCalledTimes(phase === "server" ? 1 : 0);
-        expect(runtimeErrors.join("\n")).toContain("uses schema version 25");
-        expect(runtimeErrors.join("\n")).toMatch(
-          /Stop the service.*then run openclaw doctor --fix, then start it again/s,
-        );
+        if (platform === "win32" && managed) {
+          expect(runtimeErrors.join("\n")).toContain("agent schema 25 (supported 45)");
+          expect(runtimeErrors.join("\n")).toContain("clawctl gateway-service repair");
+          expect(runtimeErrors.join("\n")).not.toContain("openclaw doctor");
+          expect(runtimeErrors.join("\n")).not.toContain("openclaw gateway stop");
+        } else {
+          expect(runtimeErrors.join("\n")).toContain("uses schema version 25");
+          expect(runtimeErrors.join("\n")).toMatch(
+            /Stop the service.*then run openclaw doctor --fix, then start it again/s,
+          );
+        }
         expect(await fs.readFile(pathname)).toEqual(original);
       } finally {
+        ownerRead.mockRestore();
         await fs.rm(root, { recursive: true, force: true });
       }
     },
@@ -1185,7 +1274,7 @@ describe("gateway run option collisions", () => {
     parkCurrentLaunchAgentForMaintenance.mockResolvedValueOnce(true);
     const restoreHooks = installGatewayRunRuntimeHooks({ refreshManagedProxy });
     try {
-      await expectExit(78);
+      await withMockedPlatform("darwin", () => expectExit(78));
     } finally {
       restoreHooks();
     }

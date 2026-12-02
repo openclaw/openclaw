@@ -22,7 +22,14 @@ export class OpenClawDatabaseSchemaPreflightError extends SqliteSchemaVersionErr
     options: { operation?: OpenClawDatabaseSchemaPreflightOperation } = {},
   ) {
     const operation = options.operation ?? "gateway-startup";
-    super(formatIncompatibleDatabaseSchemas(incompatibleDatabases, operation));
+    super(
+      formatIncompatibleDatabaseSchemas(incompatibleDatabases, operation),
+      incompatibleDatabases.map(({ kind, foundVersion, supportedVersion }) => ({
+        kind,
+        foundVersion,
+        supportedVersion,
+      })),
+    );
     this.name = "OpenClawDatabaseSchemaPreflightError";
   }
 }

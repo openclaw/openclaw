@@ -106,6 +106,74 @@ retains exit status `78` and parks a managed LaunchAgent when possible. A refuse
 shared-state database cannot record a new lifecycle row; the error log explains
 the refusal, and deep status reports it instead of an unavailable shutdown record.
 
+With `openclaw gateway run --json`, startup maintenance refusals emit one JSON
+failure before exit status `78`. Human diagnostics remain on stderr, and
+maintenance messages use the CLI's sensitive-text redaction:
+
+```json
+{
+  "ok": false,
+  "error": {
+    "type": "cli_error",
+    "code": "gateway.maintenance_required",
+    "kind": "older-schema",
+    "message": "The original maintenance diagnostic.",
+    "maintenance": {
+      "version": 1,
+      "direction": "older",
+      "stores": [{ "kind": "agent", "foundVersion": 25, "supportedVersion": 44 }],
+      "action": "repair"
+    }
+  }
+}
+```
+
+Use `code` and `kind` to classify the refusal, not the diagnostic text.
+The `kind` is `state-migrations`, `older-schema`, `newer-schema`, `agent-media`,
+`audit-events-v2`, `legacy-workshop-review-index`, `legacy-cron-run-logs`,
+`legacy-workspace`, or `legacy-session-store`. For `newer-schema`, use a
+compatible build or restore a matching backup. For repairable maintenance,
+stop OpenClaw through its service owner and run `openclaw doctor --fix` with
+the same installation, account, profile, and state/config paths before starting
+again. Only macOS attempts LaunchAgent parking.
+
+`maintenance.version` is `1`. Its `stores` contain only store kinds and schema
+versions, never paths or agent IDs. A typed `older-schema` refusal reports
+`direction: "older"` and `action: "repair"`. A `newer-schema` refusal reports
+`direction: "newer"` and `action: "upgrade"`, never repair. Other refusals report
+`direction: "unknown"` and `action: "diagnostics"`. An empty `stores` list means
+no structured schema facts are available, not that no databases need attention.
+The redacted diagnostic `message` can still contain private paths. Interfaces
+should display fixed copy derived from typed facts rather than that message.
+These facts classify a refusal. They do not authorize a migration.
+
+On Windows, an installation marked `desktop-app` by `openclaw-install-owner.json`
+receives package-owned recovery guidance instead of standalone stop/Doctor/start
+instructions. Use the installed package's recovery action
+(`clawctl gateway-service repair`), or update it through Microsoft Store.
+Newer schemas require a compatible package update, not repair.
+An absent marker preserves ordinary installation guidance.
+
+Package integrations can check `openclaw.doctorUpdatePhaseProtocol: 1` in the
+installed payload's `package.json` before invoking:
+
+```bash
+openclaw doctor --repair --non-interactive --update-phase --database-migrations-only --plan --json
+```
+
+This build cannot enumerate a complete database-only repair mutation surface.
+It emits one `openclaw.doctor.update-phase.v1` receipt with `result: "blocked"`
+and `reason: "mutation-surface-unsupported"`, then exits with status `78`.
+It does not issue a plan, run Doctor repairs, or change config, auth, or databases.
+Omitting `--database-migrations-only` or `--plan` also returns this refusal.
+Supplying `--apply-plan <id>` returns `reason: "stale-plan"` without changes
+because this build issues no plans. Conflicting or incomplete options return
+`reason: "invalid-options"` and exit status `2`.
+Each receipt includes `maintenance` version `1` with unknown direction, no store
+facts, and the diagnostics action. The protocol marker advertises typed refusal
+support, not automatic repair capability. Never fall back to ordinary Doctor
+after a blocked plan. Ordinary `doctor --json` remains read-only.
+
 When the shared-state database cannot be read at all (for example, the file is
 damaged), `openclaw gateway status --deep` fails with exit status `1` and names
 the database path and read error instead of reporting a config read failure.

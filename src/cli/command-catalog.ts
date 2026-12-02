@@ -1,6 +1,7 @@
 // Declarative CLI command catalog for startup policy and fast-path routing.
 import { hasFlag } from "./argv.js";
 import type { CliCommandCatalogEntry, CliCommandPathPolicy } from "./command-catalog-types.js";
+import { hasDoctorUpdatePhaseOptions } from "./doctor-output-mode.js";
 
 // These commands own their state boundary; bootstrap must not observe or initialize it first.
 const PASSIVE_STARTUP_POLICY = {
@@ -405,7 +406,9 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
       // Local maintenance must acquire ownership before config-health observation
       // can open the canonical database.
       networkProxy: ({ argv }) =>
-        hasCliOption(argv, "--state-sqlite") || hasCliOption(argv, "--client-credentials")
+        hasCliOption(argv, "--state-sqlite") ||
+        hasCliOption(argv, "--client-credentials") ||
+        hasDoctorUpdatePhaseOptions(argv)
           ? "bypass"
           : "default",
     },

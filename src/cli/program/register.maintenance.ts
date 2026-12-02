@@ -15,6 +15,15 @@ import { collectOption } from "./helpers.js";
 import { setCommandJsonMode } from "./json-mode.js";
 
 const STATE_SQLITE_ALLOWED_OPTION_NAMES = new Set(["stateSqlite", "json"]);
+const UPDATE_PHASE_ALLOWED_OPTION_NAMES = new Set([
+  "updatePhase",
+  "databaseMigrationsOnly",
+  "plan",
+  "applyPlan",
+  "repair",
+  "nonInteractive",
+  "json",
+]);
 const CLIENT_CREDENTIALS_ALLOWED_OPTION_NAMES = new Set([
   "clientCredentials",
   "repair",
@@ -50,6 +59,10 @@ export function registerMaintenanceCommands(
       false,
     )
     .option("--non-interactive", "Run without prompts (safe migrations only)", false)
+    .option("--update-phase", "Inspect package-managed update repair support", false)
+    .option("--database-migrations-only", "Limit update repair to database migrations", false)
+    .option("--plan", "With --update-phase: inspect repair support without changes", false)
+    .option("--apply-plan <id>", "With --update-phase: apply a previously verified repair plan")
     .option(
       "--client-credentials [source]",
       "Prepare local client credentials and runtime intent (requires --repair --non-interactive)",
@@ -109,6 +122,45 @@ export function registerMaintenanceCommands(
       if (hasCliProcessScope()) {
         installCliDoctorSignalExitHandlers();
         requestOneShotSettledExitWatchdog();
+      }
+      if (
+        opts.updatePhase === true ||
+        opts.databaseMigrationsOnly === true ||
+        opts.plan === true ||
+        typeof opts.applyPlan === "string"
+      ) {
+        const valid =
+          opts.updatePhase === true &&
+          opts.repair === true &&
+          opts.nonInteractive === true &&
+          opts.json === true &&
+          !(opts.plan === true && typeof opts.applyPlan === "string") &&
+          listExplicitOptionFlagsExcept(command, UPDATE_PHASE_ALLOWED_OPTION_NAMES).length === 0;
+        const reason = !valid
+          ? "invalid-options"
+          : typeof opts.applyPlan === "string"
+            ? "stale-plan"
+            : "mutation-surface-unsupported";
+        const message = !valid
+          ? "Update-phase repair requires --update-phase --repair --non-interactive --json without other Doctor options. Choose at most one of --plan or --apply-plan."
+          : reason === "stale-plan"
+            ? "This build cannot verify the supplied repair plan. No repairs ran."
+            : "This build cannot limit repairs to a verified mutation plan. No repairs ran.";
+        if (opts.json === true) {
+          defaultRuntime.writeJson({
+            schema: "openclaw.doctor.update-phase.v1",
+            result: "blocked",
+            reason,
+            maintenance: { version: 1, direction: "unknown", stores: [], action: "diagnostics" },
+            message,
+          });
+        } else {
+          // A passive refusal must not initialize the file-backed console logger.
+          process.stderr.write(`${message}\n`);
+        }
+        // Even version-only schema repair changes directory permissions and sidecars.
+        // No plan is issued until the migration owner can enumerate all those writes.
+        exitCliAfterOutput(defaultRuntime, valid ? 78 : 2);
       }
       if (
         typeof opts.stateSqlite === "string" &&

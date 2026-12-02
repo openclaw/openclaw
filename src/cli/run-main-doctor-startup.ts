@@ -1,4 +1,5 @@
 import type { DoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
+import { hasDoctorUpdatePhaseOptions } from "./doctor-output-mode.js";
 
 type DoctorCliStartup =
   | { handled: true }
@@ -8,6 +9,10 @@ export async function prepareDoctorCliStartup(
   argv: string[],
   options: { json: boolean },
 ): Promise<DoctorCliStartup> {
+  // The parsed update-phase action owns its receipt before any legacy Doctor admission.
+  if (hasDoctorUpdatePhaseOptions(argv)) {
+    return { handled: false, preflight: undefined };
+  }
   if (process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH?.trim() === "-") {
     // The native transport parent must not admit writers before its child owns Doctor.
     const { tryRunDoctorResultBridge } = await import("./run-main-doctor-result.js");

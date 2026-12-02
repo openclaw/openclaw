@@ -5,7 +5,10 @@ import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
 import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
 import type { EngineConnection } from "./sql-connection.js";
-import { StartupMaintenanceRequiredError } from "./startup-maintenance-required.js";
+import {
+  StartupMaintenanceRequiredError,
+  type StartupMaintenanceStore,
+} from "./startup-maintenance-required.js";
 
 const SQLITE_SCHEMA_VERSION_ERROR_NAME = "SqliteSchemaVersionError";
 export type SqliteSchemaErrorContext = "runtime" | "doctor-maintenance";
@@ -13,8 +16,8 @@ export type SqliteSchemaErrorContext = "runtime" | "doctor-maintenance";
 export class SqliteSchemaVersionError extends StartupMaintenanceRequiredError {
   override name = SQLITE_SCHEMA_VERSION_ERROR_NAME;
 
-  constructor(message: string) {
-    super("newer-schema", message);
+  constructor(message: string, stores?: readonly StartupMaintenanceStore[]) {
+    super("newer-schema", message, { stores });
   }
 }
 
@@ -78,6 +81,7 @@ export function createNewerSqliteSchemaVersionError(
   supportedVersion: number,
   writerAppVersion?: string,
   context: SqliteSchemaErrorContext = "runtime",
+  storeKind?: StartupMaintenanceStore["kind"],
 ): Error {
   const newerWriter = isNewerSqliteWriterVersion(writerAppVersion);
   const writerDetail = newerWriter
@@ -96,5 +100,6 @@ export function createNewerSqliteSchemaVersionError(
         ? `Use the newer install that supports schema ${schemaVersion} or newer, or run openclaw update to update this Gateway service before restarting. To use an older build, restore your pre-update backup created with openclaw backup create.\n`
         : `Use a build that supports schema ${schemaVersion} or newer with this state directory. To use an older build, restore your pre-update backup created with openclaw backup create.\n`) +
       `See ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}.`,
+    storeKind ? [{ kind: storeKind, foundVersion: schemaVersion, supportedVersion }] : undefined,
   );
 }

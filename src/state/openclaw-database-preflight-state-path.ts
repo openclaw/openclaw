@@ -97,6 +97,8 @@ export async function preflightOpenClawStateDatabasePath(
           contentVersion,
           OPENCLAW_STATE_SCHEMA_VERSION,
           readSqliteWriterAppVersion(database),
+          "runtime",
+          "state",
         ).message,
       });
     }

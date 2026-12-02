@@ -239,6 +239,7 @@ export function admitStateSchemaFacts(
         OPENCLAW_STATE_SCHEMA_VERSION,
         readSqliteWriterAppVersion(database),
         context,
+        "state",
       );
     }
     throw normalizeOpenClawStateSchemaReadError(error, pathname);
@@ -270,6 +271,7 @@ export function assertSupportedStateSchemaVersion(
         OPENCLAW_STATE_SCHEMA_VERSION,
         readSqliteWriterAppVersion(db),
         context,
+        "state",
       );
       error.message += ` Minimum reader schema version is ${minReader}.`;
       throw error;

@@ -126,6 +126,9 @@ describe("command-path-policy", () => {
     expect(doctorPolicy.networkProxy(commandContext(["doctor"], ["--client-credentials"]))).toBe(
       "bypass",
     );
+    expect(doctorPolicy.networkProxy(commandContext(["doctor"], ["--update-phase"]))).toBe(
+      "bypass",
+    );
     const memoryStatusPolicy = resolveCliCommandPathPolicy(["memory", "status"]);
     expectConfigGuardResolver(memoryStatusPolicy);
     expect(memoryStatusPolicy.loadPlugins).toBe("always");

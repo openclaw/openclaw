@@ -1,8 +1,17 @@
 import type { MachineOutputResolverParams } from "./machine-output-argv.js";
 import { hasMachineOutputOption } from "./machine-output-argv.js";
 
+export function hasDoctorUpdatePhaseOptions(argv: readonly string[]): boolean {
+  return ["--update-phase", "--database-migrations-only", "--plan", "--apply-plan"].some((flag) =>
+    hasMachineOutputOption(argv, flag),
+  );
+}
+
 /** Bare doctor JSON and non-TTY lint runs own machine-readable stdout. */
 export function isDoctorMachineOutput(params: MachineOutputResolverParams): boolean {
+  if (hasDoctorUpdatePhaseOptions(params.argv)) {
+    return hasMachineOutputOption(params.argv, "--json");
+  }
   const lint = hasMachineOutputOption(params.argv, "--lint");
   if (lint) {
     return hasMachineOutputOption(params.argv, "--json") || !params.stdoutIsTTY;

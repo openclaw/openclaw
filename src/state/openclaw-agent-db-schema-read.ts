@@ -59,6 +59,8 @@ export function assertSupportedAgentSchemaVersion(
       userVersion,
       OPENCLAW_AGENT_SCHEMA_VERSION,
       readSqliteWriterAppVersion(db),
+      "runtime",
+      "agent",
     );
     error.message += ` Minimum reader schema version is ${minReader}; this build supports ${OPENCLAW_AGENT_SCHEMA_VERSION}.`;
     throw error;
@@ -110,8 +112,17 @@ export function assertCanonicalAgentPersistenceVersion(
   }
   if (userVersion < OPENCLAW_AGENT_SCHEMA_VERSION && !isNewUnownedDatabase) {
     throw new StartupMaintenanceRequiredError(
-      "state-migrations",
+      "older-schema",
       `OpenClaw agent database ${pathname} uses schema version ${userVersion}; stop active agents and run openclaw doctor --fix to upgrade it to schema version ${OPENCLAW_AGENT_SCHEMA_VERSION} before using it.`,
+      {
+        stores: [
+          {
+            kind: "agent",
+            foundVersion: userVersion,
+            supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+          },
+        ],
+      },
     );
   }
 }
