@@ -92,7 +92,9 @@ struct ChatNativeTranscriptRows<Content: View>: View {
         if self.end.live != nil {
             let slots = self.end.slots(hasAnswer: self.hasAnswer, hasPendingTool: self.hasPendingTool)
             VStack(spacing: 0) {
-                if let activity = slots.activity { self.row(activity) }
+                if let activity = slots.activity {
+                    self.row(activity, replacingWorking: self.end.receipt != nil && slots.tail == nil)
+                }
             }
             VStack(spacing: 0) {
                 if let tail = slots.tail { self.row(tail) }
@@ -100,16 +102,20 @@ struct ChatNativeTranscriptRows<Content: View>: View {
         }
     }
 
-    private func row(_ cell: ChatAssistantListCell) -> some View {
+    private func row(_ cell: ChatAssistantListCell, replacingWorking: Bool = false) -> some View {
         let working = cell.id == .live && self.showsWorking
-        let top = self.spacing.top(cell, workingOnly: working && !self.hasAnswer)
+        // Before any words or another call, the receipt replaces the 44-point working control.
+        // Keep its outside margins too: resizing at the bottom resets an active rubber band.
+        let workingSlot = working || replacingWorking
+        let top = self.spacing.top(cell, workingOnly: workingSlot && !self.hasAnswer)
+        let bottom = replacingWorking ? OpenClawChatView.Layout.messageSpacing / 2 : self.spacing.bottom(cell)
         let key = ChatReadingRowKey(cell)
         return Group {
             if cell.group.runID != nil {
                 ChatAssistantRunFrame(
                     showsAssistantAvatar: self.showsAvatar,
                     joinsAbove: cell.joinsAbove,
-                    joinsBelow: cell.joinsBelow)
+                    joinsBelow: cell.joinsBelow && !replacingWorking)
                 {
                     self.content(cell)
                 }
@@ -119,7 +125,7 @@ struct ChatNativeTranscriptRows<Content: View>: View {
         }
         .padding(.top, top)
         // A List clips hit testing at the cell edge. Give the live control the existing bottom margin.
-        .padding(.bottom, self.spacing.bottom(cell) - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
+        .padding(.bottom, bottom - (workingSlot ? ChatTypingIndicatorBubble.inspectionPadding : 0))
         .background(ChatReadingRowMarker(
             key: key,
             owner: self.readingPosition,

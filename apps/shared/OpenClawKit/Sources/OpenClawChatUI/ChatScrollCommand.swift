@@ -118,12 +118,10 @@ struct ChatScrollFollowAnchorModifier: ViewModifier {
     func body(content: Content) -> some View {
         #if os(iOS)
         content
-            .transaction(value: self.viewModel.timelineRevision) { transaction in
-                // Replacing a tool with its receipt below the finger isn't navigation.
-                // Older history still gets its normal compensation when prepended above it.
-                if self.scroll.isUserScrolling, self.viewModel.hasBlockingRunActivity,
-                   !self.viewModel.isLoadingOlderHistory
-                {
+            .transaction { transaction in
+                // Tool telemetry and its durable receipt update in separate transactions, not
+                // all of which change the timeline revision. Neither may move a held transcript.
+                if self.scroll.isUserScrolling, !self.viewModel.isLoadingOlderHistory {
                     transaction.scrollContentOffsetAdjustmentBehavior = .disabled
                 }
             }

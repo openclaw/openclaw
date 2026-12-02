@@ -698,13 +698,10 @@ final class ChatReadingPosition {
 
     private func startSendClock() {
         guard self.sendClock == nil, self.policy.glide != nil || self.entrance != nil else { return }
-        // Do not replay a missed layout frame as a large jump on the next visible frame.
-        var previous: TimeInterval = 0
-        var presented: TimeInterval = 0
-        self.sendClock = JumpClock { [weak self] elapsed in
-            presented += min(elapsed - previous, 1.0 / 30.0)
-            previous = elapsed
-            return self?.sendFrame(presented) ?? false
+        // Start at the presentation of the cell. Waiting for the first display-link callback
+        // to start the clock left the bubble parked during the keyboard's first layout passes.
+        self.sendClock = JumpClock(start: CACurrentMediaTime()) { [weak self] elapsed in
+            self?.sendFrame(elapsed) ?? false
         }
     }
 
@@ -1138,7 +1135,8 @@ final class ChatReadingPosition {
         private var start: CFTimeInterval?
         private let frame: @MainActor (TimeInterval) -> Bool
 
-        init(frame: @escaping @MainActor (TimeInterval) -> Bool) {
+        init(start: CFTimeInterval? = nil, frame: @escaping @MainActor (TimeInterval) -> Bool) {
+            self.start = start
             self.frame = frame
             super.init()
             let link = CADisplayLink(target: self, selector: #selector(self.tick(_:)))
