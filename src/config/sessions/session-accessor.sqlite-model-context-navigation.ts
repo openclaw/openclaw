@@ -216,12 +216,22 @@ export function readCompactedModelContextNavigation(
       } else if (reset) {
         // The indexed lookup below answers "no older thinking change" only when every older
         // current-path row has its identity; a missing one (including a duplicate imported id,
-        // whose identity points at the first row) keeps the canonical reader.
+        // whose identity points at the first row) keeps the canonical reader. A fenced read also
+        // cannot reach past a row written after the admitted message; one in the omitted prefix
+        // (a forward-linked import) can hide the inherited thinking change from the canonical
+        // fenced tree. One pass over the older rows answers both.
         const gap = executeSqliteQueryTakeFirstSync(
           database.db,
           activeRows
             .where("active.active_position", "<", start)
-            .where("identity.seq", "is", null)
+            .where((eb) =>
+              fence
+                ? eb.or([
+                    eb("identity.seq", "is", null),
+                    eb("active.event_seq", ">=", fence.beforeRawSeq),
+                  ])
+                : eb("identity.seq", "is", null),
+            )
             .limit(1),
         );
         if (gap) {

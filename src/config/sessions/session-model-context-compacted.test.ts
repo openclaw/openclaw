@@ -92,6 +92,7 @@ const cases = [
   "reset-identity-gap",
   "reset-side-thinking",
   "fenced-forward-side",
+  "fenced-prefix-forward",
   "anchor",
   "no-boundary",
 ] as const;
@@ -234,6 +235,21 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 add("later-thinking", { type: "thinking_level_change", thinkingLevel: "medium" });
                 parentId = "side-thinking";
               }
+              if (turn === 77 && kind === "fenced-prefix-forward") {
+                // Before the kept line, a side entry names a parent written only after admission:
+                // the canonical fenced tree stops there and never reaches the older thinking change.
+                append({
+                  type: "message",
+                  id: "side-p",
+                  parentId: "forward-p",
+                  appendMode: "side",
+                  timestamp,
+                  message: { role: "assistant", content: "Side note", timestamp: 77 },
+                });
+                // An off-path row moves the append parent, so the kept line really hangs off side-p.
+                message("ordinary-p", { role: "user", content: "Ordinary", timestamp: 77 });
+                parentId = "side-p";
+              }
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
@@ -271,6 +287,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   "reset-identity-gap",
                   "reset-side-thinking",
                   "fenced-forward-side",
+                  "fenced-prefix-forward",
                 ].includes(kind)
                   ? "reset"
                   : "compaction",
@@ -308,6 +325,16 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 type: "message",
                 id: "forward-f",
                 parentId: "assistant-78",
+                appendMode: "side",
+                timestamp,
+                message: { role: "assistant", content: "Forward parent", timestamp: 101 },
+              });
+            }
+            if (kind === "fenced-prefix-forward") {
+              append({
+                type: "message",
+                id: "forward-p",
+                parentId: "result-77",
                 appendMode: "side",
                 timestamp,
                 message: { role: "assistant", content: "Forward parent", timestamp: 101 },
@@ -406,7 +433,15 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       }
     });
     expect(actual.map((result) => result.json)).toEqual(expected);
-    if (["fence", "fenced-branch", "fenced-forward-side", "reset-identity-gap"].includes(kind)) {
+    if (
+      [
+        "fence",
+        "fenced-branch",
+        "fenced-forward-side",
+        "fenced-prefix-forward",
+        "reset-identity-gap",
+      ].includes(kind)
+    ) {
       expect(actual[0]!.navigationRows).toBeGreaterThan(200);
     }
     if (kind === "prefix-rewrite") {
