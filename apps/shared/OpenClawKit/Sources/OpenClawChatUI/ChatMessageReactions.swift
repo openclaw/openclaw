@@ -83,8 +83,7 @@ struct ChatReactionSummary: Equatable {
     static let faceLimit = 3
 
     let faces: [String]
-    /// Each person once, however many emoji they used. The Gateway may cap the identity list, so the
-    /// count never drops below the busiest emoji's own count.
+    /// Each person once across emoji. Capped identity lists still contribute their unnamed reactors.
     let people: Int
 
     init?(_ reactions: [OpenClawChatReactionSummary]) {
@@ -95,8 +94,20 @@ struct ChatReactionSummary: Equatable {
                 $0.element.count != $1.element.count ? $0.element.count > $1.element.count : $0.offset < $1.offset
             }
         self.faces = ranked.prefix(Self.faceLimit).map(\.element.emoji)
-        let reactors = Set(reactions.flatMap { $0.identities.map(\.id) })
-        self.people = max(reactors.count, reactions.map(\.count).max() ?? 0)
+        var peopleIDs = Set<String>()
+        var peopleFloor = 0
+        for reaction in reactions {
+            var knownAgents = 0
+            for identity in reaction.identities {
+                if identity.id.hasPrefix("agent:") {
+                    knownAgents += 1
+                } else {
+                    peopleIDs.insert(identity.id)
+                }
+            }
+            peopleFloor = max(peopleFloor, reaction.count - knownAgents)
+        }
+        self.people = max(peopleIDs.count, peopleFloor)
     }
 }
 
