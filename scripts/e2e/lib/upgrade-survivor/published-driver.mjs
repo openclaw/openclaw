@@ -31,6 +31,7 @@ import {
 } from "./published-driver-sqlite.mjs";
 import {
   publishedDriverFixtureVersion,
+  verifyPublishedDriverUpdate,
   withPublishedDriverUpdate,
 } from "./published-driver-update.mjs";
 
@@ -345,10 +346,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         : {}),
     });
 
+    let updateSource = packageRoot;
     const updateTo = async (name, tarball, extra = []) => {
       await run(name + "-target", "tar", ["-xOf", tarball, "package/dist/build-info.json"]);
       return withPublishedDriverUpdate({
-        fromVersion: readJson(path.join(packageRoot, "package.json")).version,
+        fromVersion: readJson(path.join(updateSource, "package.json")).version,
         toVersion: output(name + "-target").version,
         tarball,
         env,
@@ -551,8 +553,18 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
     const result = output("update");
     const recorded = output("recorded-run").lastRun;
-    assert(recorded, "Update omitted its durable run");
-    for (const record of [result.run, recorded].filter(Boolean)) {
+    assert.equal(update.status, 0, "Published updater failed");
+    const servingRoot = verifyPublishedDriverUpdate({
+      result,
+      recorded,
+      version: build.version,
+      packageRoot,
+      state,
+    });
+    if (result.status === "succeeded") {
+      updateSource = path.join(state, "git-install/openclaw");
+    }
+    for (const record of [result.run ?? result, recorded]) {
       assert(
         !/candidate-startup-failed|authority-check-failed/i.test(JSON.stringify(record)),
         "Update recorded startup or authority failure",
@@ -566,19 +578,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         }
       }
     }
-    assert.equal(update.status, 0, "Published updater failed");
-    assert.equal(result.status, "ok");
-    assert.equal(recorded.runId, result.run?.runId, "Status read a different update run");
-    assert.equal(recorded.phase, "finished");
-    assert.equal(recorded.status, "succeeded");
-    assert.equal(result.after?.version, build.version);
-    assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), build);
+    assert.equal(readJson(path.join(servingRoot, "package.json")).version, build.version);
+    assert.deepEqual(readJson(path.join(servingRoot, "dist/build-info.json")), build);
     // This driver degrades past the walk cap that 2026.9.x updaters enforce, so check the tree
-    // it installed against the release budget those updaters still need. The budget refuses a
-    // link, so the linked mode measures the link's target.
-    const installedTree = await measureInstalledPackageTree(
-      linkedRoot ? fs.realpathSync(packageRoot) : packageRoot,
-    );
+    // it installed against the release budget those updaters still need.
+    const installedTree = await measureInstalledPackageTree(servingRoot);
     writeJson("installed-tree", {
       entries: installedTree.entries,
       bytes: installedTree.bytes,
@@ -647,7 +651,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "openclaw-gateway.service",
       ]);
       await provePublishedDriverScopedRestore({
-        packageRoot,
+        servingRoot,
         state,
         env,
         artifacts,
