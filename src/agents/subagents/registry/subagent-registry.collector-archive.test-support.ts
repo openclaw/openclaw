@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { GatewayClientRequestError } from "../../../../packages/gateway-client/src/request-error.js";
+import { resolveRequestedSessionAgentId } from "../../../gateway/session-request-agent.js";
 import { getActiveGatewayRootWorkCount } from "../../../process/gateway-work-admission.js";
 import {
   createSessionEntry,
@@ -21,7 +23,10 @@ export function registerCollectorArchiveTests({
     SubagentRegistryHarness,
     "addSubagentRunForTests" | "getSubagentRunByRunId" | "testing"
   >;
-  mocks: Pick<ReturnType<typeof createSubagentRegistryMockState>, "entries" | "callGateway">;
+  mocks: Pick<
+    ReturnType<typeof createSubagentRegistryMockState>,
+    "entries" | "callGateway" | "getRuntimeConfig"
+  >;
 }): void {
   const fixture = () => {
     const mod = getRegistry();
@@ -63,12 +68,76 @@ export function registerCollectorArchiveTests({
         });
       }
 
-      await mod.testing.sweepOnceForTests();
+      await mocks.getRuntimeConfig.withImplementation(
+        () => ({ agents: { entries: { one: {}, two: {} } } }),
+        () => mod.testing.sweepOnceForTests(),
+      );
 
       expect(mod.getSubagentRunByRunId("run-one")).toBeUndefined();
       expect(mod.getSubagentRunByRunId("run-two")).toBeDefined();
     },
   );
+
+  it("retains an expired collector group until its retired child agent is configured again", async () => {
+    const { mod, completed } = fixture();
+    const siblingKey = "agent:main:subagent:sibling";
+    const retiredKey = "agent:retired:subagent:retired";
+    const unrelatedKey = "agent:main:subagent:unrelated";
+    await completed("sibling", { childSessionKey: siblingKey, groupId: "mixed" });
+    await completed("retired", {
+      childSessionKey: retiredKey,
+      groupId: "mixed",
+      collectorCompletion: { status: "done", structured: { result: "retained" } },
+    });
+    await completed("unrelated", { childSessionKey: unrelatedKey, groupId: "unrelated" });
+    mocks.entries[siblingKey] = createSessionEntry(identity("sibling"));
+    mocks.entries[retiredKey] = createSessionEntry(identity("retired"));
+    mocks.entries[unrelatedKey] = createSessionEntry(identity("unrelated"));
+    mocks.callGateway.mockImplementation(async ({ method, params }) => {
+      if (
+        method === "sessions.delete" &&
+        typeof params?.key === "string" &&
+        typeof params.agentId === "string"
+      ) {
+        const route = resolveRequestedSessionAgentId(
+          mocks.getRuntimeConfig(),
+          params.key,
+          params.agentId,
+        );
+        if (!route.ok) {
+          throw new GatewayClientRequestError(route.error);
+        }
+        delete mocks.entries[params.key];
+      }
+      return {};
+    });
+    const deleteKeys = () =>
+      mocks.callGateway.mock.calls.flatMap(([request]) =>
+        request.method === "sessions.delete" ? [request.params?.key] : [],
+      );
+    const readMixedGroup = () =>
+      ["run-sibling", "run-retired"].map((runId) => mod.getSubagentRunByRunId(runId));
+    const before = readMixedGroup();
+
+    await mod.testing.sweepOnceForTests();
+
+    expect(deleteKeys()).toEqual([unrelatedKey]);
+    expect(mod.getSubagentRunByRunId("run-unrelated")).toBeUndefined();
+    expect(readMixedGroup()).toEqual(before);
+    expect(mocks.entries[siblingKey]?.sessionId).toBe("session-sibling");
+    expect(mocks.entries[retiredKey]?.sessionId).toBe("session-retired");
+
+    const config = mocks.getRuntimeConfig();
+    mocks.getRuntimeConfig.mockReturnValue({
+      ...config,
+      agents: { ...config.agents, entries: { main: {}, retired: {} } },
+    });
+    await mod.testing.sweepOnceForTests();
+    expect(readMixedGroup()).toEqual([undefined, undefined]);
+
+    await mod.testing.sweepOnceForTests();
+    expect(deleteKeys()).toEqual([unrelatedKey, siblingKey, retiredKey]);
+  });
 
   it.each(["sweep", "collector cleanup", "collector replacement"] as const)(
     "revalidates collector ownership after awaited %s work",

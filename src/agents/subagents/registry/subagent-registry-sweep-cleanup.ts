@@ -1,9 +1,14 @@
+import { getRuntimeConfig } from "../../../config/config.js";
 import type { callGateway } from "../../../gateway/call.js";
+import { resolveRequestedSessionAgentId } from "../../../gateway/session-request-agent.js";
 import {
   getAgentEventLifecycleGeneration,
   isAgentEventLifecycleGenerationCurrent,
 } from "../../../infra/agent-events.js";
-import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import {
+  getCanonicalGatewayContextResolver,
+  getGatewayContextResolver,
+} from "../../../plugins/runtime/gateway-request-scope.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { assertionSucceeds } from "../../../shared/assertion.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
@@ -304,6 +309,34 @@ export function createSubagentSweepContext(
               !cleanupIdentities.get(getSubagentRunRuntimeKey(candidate))) ||
             !isCleanupCurrent(candidate, candidate),
         )
+      ) {
+        continue;
+      }
+      // Check every required route before deleting any member's session or attachments.
+      if (
+        groupEntries.some(([, candidate]) => {
+          if (shouldSuppressSubagentSessionCleanup(candidate)) {
+            return false;
+          }
+          try {
+            const resolver = getGatewayContextResolver(candidate) ?? gatewayResolver;
+            const cfg = resolver
+              ? getCanonicalGatewayContextResolver(resolver)?.()?.getRuntimeConfig()
+              : getRuntimeConfig();
+            if (!cfg) {
+              return false;
+            }
+            const route = resolveRequestedSessionAgentId(
+              cfg,
+              candidate.childSessionKey,
+              resolveSubagentChildAgentId(candidate),
+            );
+            return !route.ok && route.reason === "unconfigured-agent";
+          } catch {
+            // Leave route lookup failures to the ordinary cleanup and retry path.
+            return false;
+          }
+        })
       ) {
         continue;
       }

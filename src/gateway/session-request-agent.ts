@@ -26,7 +26,7 @@ import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
 
 type RequestedSessionAgentIdResolution =
   | { ok: true; agentId: string }
-  | { ok: false; error: ErrorShape };
+  | { ok: false; error: ErrorShape; reason?: "unconfigured-agent" };
 
 /** The shipped chat-send global alias selects main outside configured global scope. */
 export function resolveChatSendSessionKey(
@@ -155,7 +155,10 @@ export function resolveRequestedSessionAgentId(
   const configuredAgentIds = listAgentIds(cfg);
   const normalizedRequestedAgentId = input.value;
   if (normalizedRequestedAgentId && !configuredAgentIds.includes(normalizedRequestedAgentId)) {
-    return invalidSessionRequest(`Unknown agent id "${explicitAgentId}"`);
+    return {
+      ...invalidSessionRequest(`Unknown agent id "${explicitAgentId}"`),
+      reason: "unconfigured-agent",
+    };
   }
   let ownerKey = key;
   if (parsed?.agentId) {

@@ -76,6 +76,16 @@ it.each(["", "агент✨"])(
   },
 );
 
+it("classifies a valid explicit agent id missing from the roster", () => {
+  const key = "agent:retired:subagent:child";
+  expect(resolve(explicitConfig, key, "retired")).toMatchObject({
+    ...invalidRequest,
+    reason: "unconfigured-agent",
+  });
+  expect(resolve(explicitConfig, key, "")).not.toHaveProperty("reason");
+  expect(resolve(explicitConfig, key, "research")).not.toHaveProperty("reason");
+});
+
 it("keeps retired agent-qualified history readable outside global scope", () => {
   expect(resolve(explicitConfig, "agent:retired:main")).toEqual({ ok: true, agentId: "retired" });
   expect(
