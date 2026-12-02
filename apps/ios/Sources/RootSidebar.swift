@@ -71,9 +71,15 @@ struct RootSidebar: View {
 
     private var agentHeader: some View {
         HStack(spacing: 8) {
-            // Until the first roster answer there is no agent to name; a placeholder word would swap.
             if let selectedAgent = self.selectedAgent {
                 RootSidebarAgentIdentity(selectedAgent: selectedAgent)
+            } else {
+                Image("OpenClawHorizontal")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 112)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .accessibilityLabel(Text(verbatim: "OpenClaw"))
             }
             Spacer(minLength: 0)
             self.headerIconButton(
