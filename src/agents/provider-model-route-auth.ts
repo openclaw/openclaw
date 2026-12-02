@@ -528,14 +528,9 @@ export function selectProviderModelRouteAuth(params: {
   const directSourceRoute = directSource
     ? routeForMode(params.resolution, directSource.mode)
     : undefined;
-  const selectedRequirement =
-    sourceRequirement ??
-    (keepAuthRequirement
-      ? (winner?.route.authRequirement ?? directSourceRoute?.authRequirement)
-      : undefined);
   const directRoute =
     directSourceRoute &&
-    (!selectedRequirement || directSourceRoute.authRequirement === selectedRequirement)
+    (!sourceRequirement || directSourceRoute.authRequirement === sourceRequirement)
       ? directSourceRoute
       : undefined;
   if (directSource && directSource.mode && !directRoute && !winner) {
@@ -607,7 +602,14 @@ export function selectProviderModelRouteAuth(params: {
         .map((candidate) => candidate.source.profileId),
     }),
   );
-  if (directSource && directRoute) {
+  // A direct key may follow an ordered key profile, but cannot add a billing class to the order.
+  if (
+    directSource &&
+    directRoute &&
+    (!params.resolution.keepAuthRequirement ||
+      attempts.length === 0 ||
+      attempts.some(({ route }) => route.authRequirement === directRoute.authRequirement))
+  ) {
     attempts.push({
       kind: "direct",
       source: directSource,
