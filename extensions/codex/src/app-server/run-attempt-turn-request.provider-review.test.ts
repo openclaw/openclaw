@@ -176,6 +176,7 @@ async function prepare(
         runtime: {
           runtimeParams: { model: { api: "openai-chatgpt-responses" } },
           connection: {
+            options: {},
             params: {
               runId: "run",
               sessionId: "session",

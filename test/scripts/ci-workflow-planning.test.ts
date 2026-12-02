@@ -4869,6 +4869,26 @@ describe("ci workflow guards", () => {
         },
       },
       {
+        expected: "blacksmith",
+        name: "the older workflow uses its existing runner when the repository selects boat",
+        options: {
+          configuredProfile: "boat",
+          eventName: "pull_request" as const,
+          targetSupportsContract: true,
+        },
+      },
+      {
+        expected: "github",
+        name: "boat compatibility preserves hosted fork isolation on retry",
+        options: {
+          configuredProfile: "boat",
+          eventName: "pull_request" as const,
+          headRepository: "fork/openclaw",
+          runAttempt: 2,
+          targetSupportsContract: true,
+        },
+      },
+      {
         expected: "github",
         name: "canonical trusted push keeps configured GitHub",
         options: {
@@ -5058,7 +5078,7 @@ describe("ci workflow guards", () => {
     });
     expect(invalid.status).toBe(1);
     expect(invalid.output).toContain(
-      "OPENCLAW_CI_RUNNER_BACKEND must be github, hybrid, blacksmith, or runson",
+      "OPENCLAW_CI_RUNNER_BACKEND must be github, hybrid, blacksmith, runson, or boat",
     );
 
     const workflow = readCiWorkflow();

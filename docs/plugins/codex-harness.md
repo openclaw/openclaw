@@ -32,6 +32,10 @@ The shared settlement owner preserves callback order and joins pending
 presentation work before terminal delivery. Projection draining stays under the
 attempt cancellation and settlement deadline.
 
+When Codex reports a terminal cyber policy block, the reply identifies the
+block even if a previous shell command failed. Check earlier actions before
+retrying: the block stops the next step, but doesn't undo work already done.
+
 The Codex adapter retains native item identities, protocol parsing, approvals,
 hook handling, and transcript provenance. Constructed messages are persisted
 through the existing scoped transcript APIs; the shared projection helpers do

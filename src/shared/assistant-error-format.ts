@@ -67,6 +67,11 @@ export function formatProviderRefusalText(message: {
   if (safeCategory === "misalignment") {
     return "Chat stopped as a precaution. Review the findings in chat before continuing.";
   }
+  if (safeCategory === "cyber") {
+    // Only the structured denial is authoritative. It says nothing about side effects
+    // of earlier actions; the upstream text can contain request-specific details.
+    return "Cyber policy blocked the next step before it ran. Earlier commands may already have run.";
+  }
   return `The provider refused this request${safeCategory ? ` (category: ${safeCategory})` : ""}. Revise the request and try again.`;
 }
 

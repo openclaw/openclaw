@@ -9,6 +9,18 @@ import {
 } from "./assistant-error-format.js";
 
 describe("formatProviderRefusalText", () => {
+  it("explains a cyber block without exposing raw provider details or implying a rollback", () => {
+    expect(
+      formatProviderRefusalText({
+        diagnostics: [
+          { type: "provider_refusal", details: { category: "cyber", reason: "sensitive text" } },
+        ],
+      }),
+    ).toBe(
+      "Cyber policy blocked the next step before it ran. Earlier commands may already have run.",
+    );
+  });
+
   it("directs a misalignment stop to review instead of another ordinary retry", () => {
     expect(
       formatProviderRefusalText({

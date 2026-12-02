@@ -268,6 +268,14 @@ export abstract class CodexTurnProjection {
       turnTainted,
     });
     const turnFailed = completedTurn?.status === "failed";
+    // No assistant text is required for a terminal cyber refusal. The reply renderer
+    // otherwise falls back to an earlier tool error (for example, "Bash failed").
+    // Never promote partial commentary, a cancellation or a prior turn's answer.
+    const completedCyberRefusal =
+      providerRefusal?.category === "cyber" &&
+      !aborted &&
+      !this.options.runAbortSignal?.aborted &&
+      (!completedTurn || turnFailed);
     const promptError = providerRefusal
       ? null
       : (initialPromptError ??
@@ -314,6 +322,9 @@ export abstract class CodexTurnProjection {
       toolMetas,
       lastAssistant,
       currentAttemptAssistant,
+      ...(completedCyberRefusal
+        ? { currentAttemptCompletedAssistant: currentAttemptAssistant }
+        : {}),
       ...(this.toolProgressProjection.lastToolError
         ? { lastToolError: this.toolProgressProjection.lastToolError }
         : {}),
