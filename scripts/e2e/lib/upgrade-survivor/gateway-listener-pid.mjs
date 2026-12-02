@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
+// Linux may hide a live worker's descriptors while its children remain visible.
+function readDescriptor(read) {
+  try {
+    return read();
+  } catch (error) {
+    if (["ENOENT", "ESRCH", "EACCES", "EPERM"].includes(error.code)) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 // The socket owner is authoritative even if a launcher or CLI respawn adds a wrapper.
 export function gatewayListenerPid(supervisorPid, port = 18789) {
   const listeningSockets = new Set(
@@ -29,16 +41,11 @@ export function gatewayListenerPid(supervisorPid, port = 18789) {
         .filter(Boolean)
         .map(Number);
       descendants.push(...children);
-      const ownsListener = fs.readdirSync(`/proc/${pid}/fd`).some((fd) => {
-        try {
-          return listeningSockets.has(fs.readlinkSync(`/proc/${pid}/fd/${fd}`));
-        } catch (error) {
-          if (error.code === "ENOENT" || error.code === "ESRCH") {
-            return false;
-          }
-          throw error;
-        }
-      });
+      const fdDir = `/proc/${pid}/fd`;
+      const fds = readDescriptor(() => fs.readdirSync(fdDir)) ?? [];
+      const ownsListener = fds.some((fd) =>
+        listeningSockets.has(readDescriptor(() => fs.readlinkSync(`${fdDir}/${fd}`))),
+      );
       if (ownsListener) {
         listeners.push(pid);
       }
