@@ -45,9 +45,13 @@ extension OpenClawChatViewModel {
             !Self.isSlashCommandDraft(self.input.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    var effectiveFollowUpMode: String? {
+        self.defaultFollowUpMode?.rawValue ?? self.currentSessionEntry()?.effectiveQueueMode
+    }
+
     var sendModeChoices: [OpenClawChatQueueMode] {
         guard self.canChooseSendMode else { return [] }
-        switch defaultFollowUpMode?.rawValue ?? currentSessionEntry()?.effectiveQueueMode {
+        switch self.effectiveFollowUpMode {
         case "steer": return [.followup]
         case "followup": return [.steer]
         // Other Gateway modes and older Gateways do not have a single opposite.
