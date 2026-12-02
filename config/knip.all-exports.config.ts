@@ -158,7 +158,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts!",
   // QA scenario YAML dispatches these scripts/tests by path rather than import.
   ...QA_SCENARIO_EXECUTION_ENTRIES,
-  // The Voice Call QA scenario loads this fixture through a generated plugin directory.
+  // The QA Gateway loads these fixture plugins by directory.
+  "test/e2e/qa-lab/runtime/fixtures/channel-video-ingress/index.ts!",
   "test/e2e/qa-lab/runtime/fixtures/voice-call-runtime-plugin/index.js!",
   // The topology analyzer owns these as an intentionally self-contained graph.
   "test/fixtures/ts-topology/basic/**/*.{js,mjs,cjs,ts,tsx,mts,cts}!",
