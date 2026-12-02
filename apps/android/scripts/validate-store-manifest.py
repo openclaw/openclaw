@@ -30,16 +30,16 @@ SIDELOAD_PERMISSIONS = {
 }
 
 
-def validate(path, form_factor):
-    manifest = ET.parse(path).getroot()
+def validate_manifest(manifest, form_factor, require_target=True):
     if manifest.tag != "manifest":
         raise ValueError("Expected a merged Android manifest")
     sdk = manifest.find("uses-sdk")
     target = sdk.get(ANDROID + "targetSdkVersion", "") if sdk is not None else ""
-    if not target.isascii() or not target.isdecimal():
+    # Feature modules may inherit the base target SDK.
+    if (target or require_target) and (not target.isascii() or not target.isdecimal()):
         raise ValueError("Merged manifest must declare a numeric targetSdkVersion")
     minimum = MIN_TARGET_SDK[form_factor]
-    if int(target) < minimum:
+    if target and int(target) < minimum:
         raise ValueError(f"{form_factor} targetSdkVersion {target} is below {minimum}")
 
     forbidden = {"android.permission." + name for name in SIDELOAD_PERMISSIONS}
@@ -52,6 +52,10 @@ def validate(path, form_factor):
     for service in manifest.findall("application/service"):
         if service.get(ANDROID + "permission") == "android.permission.BIND_ACCESSIBILITY_SERVICE":
             raise ValueError(f"Sideload-only accessibility service in {form_factor} release")
+
+
+def validate(path, form_factor):
+    validate_manifest(ET.parse(path).getroot(), form_factor)
 
 
 def main():
