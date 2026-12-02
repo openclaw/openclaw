@@ -1,6 +1,8 @@
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Context, Model, SimpleStreamOptions } from "../../llm/types.js";
+import { attachModelProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
+import type { ProviderPlugin } from "../../plugins/provider-plugin.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { AuthStorage } from "./auth-storage.js";
 import { ModelRegistry } from "./model-registry.js";
@@ -116,6 +118,36 @@ it("rechecks the admitted owner after lazy transport preparation", async () => {
     "Synthetic owner closed during preparation",
   );
   expect(providerIo).not.toHaveBeenCalled();
+});
+
+it("correlates the actual registry key, not the caller key or an overridden header", async () => {
+  const { registry, authStorage, providerIo } = createRegistry();
+  const observe = vi.fn<NonNullable<ProviderPlugin["observeSessionStreamResult"]>>(
+    ({ response }) => response,
+  );
+  const route = attachModelProviderRuntimePluginHandle(model, {
+    provider: model.provider,
+    modelId: "public-model-id",
+    plugin: { id: model.provider, label: "Fixture", auth: [], observeSessionStreamResult: observe },
+  });
+  const send = createSessionStreamFn(registry, SettingsManager.inMemory(), undefined);
+  await send(route, context, { apiKey: "stale-caller-key" });
+  await send(route, context, { apiKey: "different-caller-key" });
+  authStorage.setRuntimeApiKey(model.provider, "rotated-registry-key");
+  await send(route, context, { apiKey: "stale-caller-key" });
+  await send(route, context, { headers: { "X-Goog-Api-Key": "header-override" } });
+  expect(providerIo.mock.calls.map((call) => call[2]?.apiKey)).toEqual([
+    "synthetic-registry-key",
+    "synthetic-registry-key",
+    "rotated-registry-key",
+    "rotated-registry-key",
+  ]);
+  expect(observe).toHaveBeenCalledTimes(3);
+  const [first, same, rotated] = observe.mock.calls.map(([receipt]) => receipt.credentialDigest);
+  expect(first).toMatch(/^[a-f0-9]{64}$/u);
+  expect(same).toBe(first);
+  expect(rotated).not.toBe(first);
+  expect(observe.mock.calls[0]?.[0].modelId).toBe("public-model-id");
 });
 
 it("refuses a retained stream before resolving credentials after its owner closes", async () => {

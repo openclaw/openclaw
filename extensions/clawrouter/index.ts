@@ -30,6 +30,7 @@ import { buildClawRouterDecisionProvider } from "./decision-provider.js";
 import { clawrouterEmbeddingProvider } from "./embedding-provider.js";
 import { buildClawRouterImageGenerationProvider } from "./image-generation-provider.js";
 import { listClawRouterImageModelCatalog } from "./image-model-catalog.js";
+import { CLAWROUTER_MODEL_ACCESS_DENIED_CODE } from "./model-access-denied-code.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { parseClawRouterPool, type ClawRouterPoolResult } from "./pool.js";
 import {
@@ -46,7 +47,11 @@ import {
   resolveServiceTiers,
 } from "./provider-policy-api.js";
 import { buildClawRouterSpeechProvider } from "./speech-provider.js";
-import type { resolveOpenCodeProxyTurnState, wrapClawRouterStream } from "./stream-runtime.js";
+import type {
+  observeClawRouterResponse,
+  resolveOpenCodeProxyTurnState,
+  wrapClawRouterStream,
+} from "./stream-runtime.js";
 import { fetchClawRouterUsage } from "./usage.js";
 import { createClawRouterWebSearchProvider } from "./web-search-provider.js";
 
@@ -358,6 +363,9 @@ export default defineSingleProviderPluginEntry({
       label: "ClawRouter",
       docsPath: "/providers/clawrouter",
       classifyFailoverReason: ({ provider, status, code, errorMessage }) => {
+        if (status === 403 && code === CLAWROUTER_MODEL_ACCESS_DENIED_CODE) {
+          return "model_access_denied";
+        }
         // The key's catalog can't serve this model; other models and fallbacks still can.
         if (code === CLAWROUTER_MODEL_NOT_OFFERED_CODE) {
           return "model_not_found";
@@ -485,6 +493,11 @@ export default defineSingleProviderPluginEntry({
         // Isolated completions share routing/auth but must remain tool-free.
         wrapClawRouterProviderStream({ ...ctx, nativeWebSearchAllowedByToolPolicy: false }),
       wrapStreamFn: wrapClawRouterProviderStream,
+      observeSessionStreamResult: (ctx) =>
+        loadBundledEntryExportSync<typeof observeClawRouterResponse>(import.meta.url, {
+          specifier: "./stream-runtime.js",
+          exportName: "observeClawRouterResponse",
+        })(ctx),
       resolveTransportTurnState: (ctx) => {
         if (!ctx.model || ctx.transport !== "stream") {
           return undefined;

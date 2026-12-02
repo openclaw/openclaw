@@ -329,6 +329,7 @@ Cancelled preparation must reject after cleanup, not report a missing login.
 | `refreshOAuth`                    | Custom OAuth refresh                                                                        |
 | `buildAuthDoctorHint`             | Auth repair guidance                                                                        |
 | `matchesContextOverflowError`     | Provider-owned overflow detection                                                           |
+| `observeSessionStreamResult`      | Observe session model responses without changing request credentials                        |
 | `classifyFailoverReason`          | Provider-owned rate-limit/overload classification                                           |
 | `formatUserFacingError`           | Safe display text for a recognized provider error                                           |
 | `isCacheTtlEligible`              | Prompt cache TTL gating                                                                     |

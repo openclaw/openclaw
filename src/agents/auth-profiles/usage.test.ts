@@ -895,6 +895,49 @@ describe("markAuthProfileFailure — per-model cooldown metadata", () => {
     });
   });
 
+  it("preserves a sibling model's active rate-limit deadline after an access denial", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const store = makeStore({ [anthropicId]: activeStats("rate_limit") });
+    mockLockedUpdateForStore(store);
+    await markAuthProfileFailure({
+      store,
+      profileId: anthropicId,
+      reason: "model_access_denied",
+      modelId: "denied-model",
+    });
+    expect(store.usageStats?.[anthropicId]).toMatchObject({
+      cooldownReason: "rate_limit",
+      cooldownModel: sonnet,
+      cooldownUntil: now + 30_000,
+    });
+    expect(isProfileInCooldown(store, anthropicId, now, "healthy-fallback")).toBe(false);
+  });
+
+  it("scopes model access denials without weakening a later auth failure", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const store = makeStore(undefined);
+    mockLockedUpdateForStore(store);
+    for (const modelId of ["denied-primary", "denied-fallback"]) {
+      await markAuthProfileFailure({
+        store,
+        profileId: anthropicId,
+        reason: "model_access_denied",
+        modelId,
+      });
+      expect(isProfileInCooldown(store, anthropicId, now, modelId)).toBe(true);
+      expect(isProfileInCooldown(store, anthropicId, now, "healthy-fallback")).toBe(false);
+    }
+    await markAuthProfileFailure({
+      store,
+      profileId: anthropicId,
+      reason: "auth",
+      modelId: "healthy-fallback",
+    });
+    expect(isProfileInCooldown(store, anthropicId, now, "any-model")).toBe(true);
+  });
+
   it.each(["auth", "rate_limit", "model_not_found"] as const)(
     "does not narrow an active profile-wide %s window after a model miss",
     async (cooldownReason) => {

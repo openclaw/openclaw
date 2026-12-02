@@ -101,6 +101,7 @@ const ASSISTANT_REQUEST_FAILURE_COPY = {
   context_overflow: CONTEXT_OVERFLOW_ERROR_MESSAGE,
   model_not_found:
     "This model was not found. Choose another model in the OpenClaw app or run `openclaw configure`.",
+  model_access_denied: "The provider denied access to this model. Choose another model.",
   session_expired:
     "Your AI session expired. Start a new conversation with /new. If it happens again, sign in under Models in the OpenClaw app.",
   empty_response: "The AI service returned an empty reply. Please try again.",

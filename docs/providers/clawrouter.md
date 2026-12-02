@@ -707,8 +707,14 @@ keeps that key available to other requests and immediately tries the next config
 fallback model without retrying the depleted route. Ask the ClawRouter operator to repair the upstream account, or retry
 with another available model. An explicit chat model pin still prevents silent
 model switching; a cron job's own model and fallback list remain independent of
-that pin. Router-key authentication failures and router budget denials retain
-their normal credential cooldown behavior.
+that pin.
+
+If a model returns a `403` with no error details and the same key successfully
+used a different model on the same ClawRouter endpoint in the last 15 minutes,
+other models on that key can still answer. If no fallback is available, chat
+asks you to choose another model instead of signing in again. A `401`, a `403`
+with error details, and a `403` without that recent success keep their existing
+handling. Router-key authentication failures and router budget denials are unchanged.
 
 ClawRouter owns account rotation and per-model capacity, so a ClawRouter failure
 classified as a rate limit or overload never puts the ClawRouter key into a local

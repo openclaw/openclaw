@@ -72,6 +72,10 @@ function resolveNextCooldownModel(
     return modelId;
   }
   const previousModel = existing.cooldownModel;
+  // A route denial never widens a model-scoped window to the whole credential.
+  if (reason === "model_access_denied" || existing.cooldownReason === "model_access_denied") {
+    return modelId;
+  }
   // Missing models do not establish shared profile failure. This single-model
   // window retains the latest miss rather than blocking unrelated fallbacks.
   if (
@@ -129,6 +133,19 @@ export function computeNextProfileUsageStats(params: {
   modelId?: string;
   retryAfterMs?: number;
 }): ProfileUsageStats {
+  if (params.reason === "model_access_denied") {
+    const { cooldownModel, cooldownReason, cooldownUntil } = params.existing;
+    // A denial cannot shorten another model's retry deadline or narrow a profile-wide block.
+    // Like model_not_found, two denials share the existing slot: only the latest is cached.
+    if (
+      !params.modelId ||
+      (isActiveUnusableWindow(cooldownUntil, params.now) &&
+        (!cooldownModel ||
+          (cooldownModel !== params.modelId && cooldownReason !== "model_access_denied")))
+    ) {
+      return params.existing;
+    }
+  }
   if (params.reason === "rate_limit") {
     // The provider quota writer already recorded this failure and its retry deadline.
     return params.existing.blockedReason === "subscription_limit" &&
@@ -176,7 +193,10 @@ export function computeNextProfileUsageStats(params: {
     : calculateAuthProfileCooldownMs(nextErrorCount);
   const window = disabledFailureReason ? "disabledUntil" : "cooldownUntil";
   // Retries within either active window cannot push recovery further out.
-  const existingUntil = params.existing[window];
+  const existingUntil =
+    params.reason === "model_access_denied" && params.existing.cooldownModel !== params.modelId
+      ? undefined
+      : params.existing[window];
   const recomputedUntil = resolveUsageWindowUntil(params.now, backoffMs);
   updatedStats[window] =
     typeof existingUntil === "number" && existingUntil > params.now

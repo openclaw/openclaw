@@ -348,6 +348,15 @@ export type ProviderPlugin = {
    * wrapper-local state and reads per-request options on each invocation.
    */
   wrapSimpleCompletionStreamFn?: (ctx: ProviderWrapStreamFnContext) => StreamFn | null | undefined;
+  /** Observe a session-owned response under its resolved API key, without changing request auth. */
+  observeSessionStreamResult?: (ctx: {
+    api: Parameters<StreamFn>[0]["api"];
+    baseUrl: string;
+    modelId: string;
+    /** SHA-256 of [provider, key]; in-process correlation only, never log or persist. */
+    credentialDigest: string;
+    response: Awaited<ReturnType<StreamFn>>;
+  }) => Awaited<ReturnType<StreamFn>>;
   /** Cheap, idempotent provider repair after local-service health and before each request. */
   reconcileLocalService?: (ctx: ProviderReconcileLocalServiceContext) => Promise<void>;
   /**

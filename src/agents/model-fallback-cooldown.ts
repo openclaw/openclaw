@@ -73,6 +73,13 @@ export function resolveCooldownDecision(params: {
       error: `Provider ${params.candidate.provider} has ${inferredReason} issue (skipping all models)`,
     };
   }
+  if (inferredReason === "model_access_denied") {
+    return {
+      type: "skip",
+      reason: inferredReason,
+      error: "The provider denied access to this model. Choose another model.",
+    };
+  }
 
   // Billing can recover after a balance change; permit primary probes while
   // preserving the throttle and preference for available fallback candidates.

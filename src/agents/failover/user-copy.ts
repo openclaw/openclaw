@@ -709,6 +709,8 @@ const AUTH_PROFILE_COOLDOWN_COPY = {
   tls_certificate: authProfileUnavailableCopy,
   context_overflow: authProfileUnavailableCopy,
   model_not_found: (provider: string) => `${provider} can't find the model you're using right now.`,
+  model_access_denied: (provider: string) =>
+    `${provider} denied access to this model. Choose another model.`,
   session_expired: (provider: string) =>
     `Couldn't sign in to ${provider}. Your saved login looks expired or no longer works.`,
   empty_response: authProfileUnavailableCopy,

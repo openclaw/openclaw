@@ -457,7 +457,11 @@ export function buildExternalRunFailureReply(
   const classifiedFailure =
     failoverFacts.requestFailureText ?? renderAssistantRequestFailureCopy(failoverFacts);
   if (classifiedFailure) {
-    return { text: classifiedFailure, isGenericRunnerFailure: false };
+    return {
+      text: classifiedFailure,
+      isGenericRunnerFailure: false,
+      ...(failoverFacts.reason === "model_access_denied" && { summaryAsTitle: true }),
+    };
   }
   // Only unclassified thrown text reaches this branch. Verbose mode is the
   // explicit opt-in because sanitization does not make raw provider bodies safe.

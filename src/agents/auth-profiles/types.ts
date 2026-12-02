@@ -95,6 +95,7 @@ export type AuthProfileFailureReason =
   | "billing"
   | "timeout"
   | "model_not_found"
+  | "model_access_denied"
   | "session_expired"
   | "empty_response"
   | "no_error_details"

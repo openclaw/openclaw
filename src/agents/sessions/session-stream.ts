@@ -1,7 +1,9 @@
 import { bindStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import type { Model } from "../../llm/types.js";
+import { getModelProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { applyLocalNoAuthHeaders } from "../model-auth-markers.js";
 import { resolveProviderRequestPolicy } from "../provider-attribution.js";
+import { getProviderRequestCredentialDigest } from "../provider-request-credential-digest.js";
 import type { AgentOptions } from "../runtime/index.js";
 import { getModelRegistryRuntime } from "./model-registry-runtime.js";
 import type { ModelRegistry } from "./model-registry.js";
@@ -86,7 +88,32 @@ export function createSessionStreamFn(
       ),
     };
     assertCurrent?.();
-    return modelRegistryRuntime.llmRuntime.streamSimple(modelResult, context, providerOptions);
+    const response = modelRegistryRuntime.llmRuntime.streamSimple(
+      modelResult,
+      context,
+      providerOptions,
+    );
+    const owner = getModelProviderRuntimePluginHandle(modelResult);
+    const observe =
+      owner?.provider === modelResult.provider && owner.plugin?.observeSessionStreamResult;
+    if (!observe) {
+      return response;
+    }
+    const credentialDigest = getProviderRequestCredentialDigest(
+      modelResult,
+      auth.apiKey,
+      providerOptions.headers,
+    );
+    if (!credentialDigest) {
+      return response;
+    }
+    return observe({
+      api: modelResult.api,
+      baseUrl: modelResult.baseUrl,
+      modelId: owner.modelId ?? modelResult.id,
+      credentialDigest,
+      response,
+    });
   };
   bindStreamLlmRuntime(streamFn, modelRegistryRuntime.llmRuntime);
   return streamFn;

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { ModelRequestHeaders } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
+import { getProviderRequestCredentialDigest } from "openclaw/plugin-sdk/provider-http";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   createAnthropicThinkingPrefillPayloadWrapper,
@@ -15,6 +16,7 @@ import {
   normalizeFastMode,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { observeClawRouterModelAccess } from "./model-access-denied.js";
 import {
   bridgeOpenCodeProxySession,
   restoreClawRouterResponseModel,
@@ -23,6 +25,7 @@ import {
 import { prepareClawRouterRequestModel } from "./provider-catalog.js";
 import { resolveClawRouterServiceTiers, resolveNativeWebSearch } from "./provider-policy-api.js";
 
+export { observeClawRouterResponse } from "./model-access-denied.js";
 export { resolveOpenCodeProxyTurnState } from "./opencode-session.js";
 
 const ENV_API_KEY_MARKER = "CLAWROUTER_API_KEY";
@@ -217,7 +220,22 @@ export function wrapClawRouterStream(
       headers,
       options,
     });
-    const response = stream({ ...preparedModel, headers }, context, requestOptions);
+    const requestModel = { ...preparedModel, headers };
+    const credentialDigest = getProviderRequestCredentialDigest(
+      requestModel,
+      dispatchKey,
+      requestOptions?.headers,
+    );
+    const response = credentialDigest
+      ? observeClawRouterModelAccess({
+          stream,
+          model: requestModel,
+          modelId: model.id,
+          context,
+          options: requestOptions,
+          credentialDigest,
+        })
+      : stream(requestModel, context, requestOptions);
     if (preparedModel.id === model.id) {
       return response;
     }

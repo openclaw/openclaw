@@ -114,6 +114,7 @@ function providerErrorPayloadReason(failoverReason: FailoverReason | null) {
     case "rate_limit":
     case "server_error":
     case "route_unavailable":
+    case "model_access_denied":
     case "overloaded":
     case "timeout":
       return failoverReason;

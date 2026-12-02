@@ -193,6 +193,7 @@ const FAILOVER_STATUS = new Map<FailoverReason, number>([
   ["overloaded", 503],
   ["auth", 401],
   ["auth_permanent", 403],
+  ["model_access_denied", 403],
   ["timeout", 408],
   ["tls_certificate", 502],
   ["context_overflow", 413],

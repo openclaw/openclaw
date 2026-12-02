@@ -11,6 +11,7 @@ const FAILURE_REASON_PRIORITY: AuthProfileFailureReason[] = [
   "billing",
   "format",
   "model_not_found",
+  "model_access_denied",
   "overloaded",
   "timeout",
   "rate_limit",
@@ -118,7 +119,12 @@ export function readInlineProviderApiKeyUsage(store: AuthProfileStore, provider:
 // server_error) remain profile-wide.
 /** Returns true when a failure should only cool down the failing model. */
 export function isModelScopedCooldownReason(reason: AuthProfileFailureReason | undefined): boolean {
-  return reason === "rate_limit" || reason === "timeout" || reason === "model_not_found";
+  return (
+    reason === "rate_limit" ||
+    reason === "timeout" ||
+    reason === "model_not_found" ||
+    reason === "model_access_denied"
+  );
 }
 
 /** Resolves the latest active blocked/cooldown/disabled timestamp for a profile. */

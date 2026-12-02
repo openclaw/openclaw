@@ -18,6 +18,35 @@ import { runWithModelFallback } from "./model-fallback-runner.js";
 import * as sessionSuspension from "./session-suspension.js";
 import { createModelFallbackConfig } from "./test-helpers/model-fallback-config-fixture.js";
 
+it("skips a denied model but runs a sibling with the same auth profile", async () => {
+  await withOpenClawTestState({ layout: "home", prefix: "model-access-" }, async (state) => {
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: { "router:default": { type: "api_key", provider: "router", key: "fixture-key" } },
+      usageStats: {
+        "router:default": {
+          cooldownUntil: Date.now() + 30_000,
+          cooldownReason: "model_access_denied",
+          cooldownModel: "model-a",
+        },
+      },
+    });
+    const run = vi.fn(async () => "sibling reply");
+    const result = await runWithModelFallback({
+      cfg: { plugins: { enabled: false } },
+      provider: "router",
+      model: "model-a",
+      fallbacksOverride: ["router/model-b"],
+      agentDir: state.agentDir(),
+      manifestPlugins: [],
+      run,
+    });
+    expect(result.result).toBe("sibling reply");
+    expect(result.attempts).toMatchObject([{ reason: "model_access_denied" }]);
+    expect(run).toHaveBeenCalledExactlyOnceWith("router", "model-b", expect.any(Object));
+  });
+});
+
 describe("personal account fallback cooldown summaries", () => {
   it.each([
     { next: "subscription reset", mixed: false },
