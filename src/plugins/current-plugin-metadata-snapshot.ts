@@ -1,5 +1,11 @@
+import fs from "node:fs";
+import path from "node:path";
+import { safeStatSync } from "@openclaw/fs-safe/path";
 import { listAgentWorkspaceDirs } from "../agents/workspace-dirs.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasErrnoCode } from "../infra/errno.js";
+import { isPathInside } from "../infra/path-guards.js";
+import { resolveUserPath } from "../utils.js";
 import { resolveImmutableInstallIdentity } from "./candidate-install-owner.js";
 import type {
   PluginMetadataSnapshotCandidate,
@@ -12,12 +18,16 @@ import {
   setCurrentPluginMetadataSnapshotState,
   selectCurrentPluginMetadataCache,
 } from "./current-plugin-metadata-state.js";
+import { hashStableJson } from "./installed-plugin-index-hash.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import { resolveInstalledPluginIndexPolicyHash } from "./installed-plugin-index-policy.js";
+import { inspectPersistedInstalledPluginIndexInstallRecords } from "./installed-plugin-index-record-state.js";
+import { resolveInstalledPluginIndexStorePath } from "./installed-plugin-index-store-path.js";
 import { resolveInstalledManifestRegistryIndexFingerprint } from "./manifest-registry-installed.js";
 import { safeRealpathSync } from "./path-safety.js";
 import type { InspectionNativeEsmPolicy } from "./plugin-cache-artifacts.js";
 import {
+  getPluginCache,
   getPluginMetadataSnapshotCache,
   getScopedPluginCaches,
   invalidatePluginCacheMetadata,
@@ -88,11 +98,6 @@ export type PluginMetadataSnapshotScopeRunner = <T>(
   },
   run: () => T,
 ) => T;
-
-function resolveAgentWorkspaceFingerprint(config: OpenClawConfig, env?: NodeJS.ProcessEnv): string {
-  // Discovery order determines schema precedence; retain the canonical resolver's order.
-  return JSON.stringify(listAgentWorkspaceDirs(config, env));
-}
 
 function prepareInspectionNativeEsmPolicy(
   snapshot: PluginMetadataSnapshot,
@@ -457,18 +462,136 @@ function resolveCompatiblePluginMetadataSnapshot(
   return snapshot;
 }
 
+function parseAgentWorkspaceFingerprint(fingerprint: string | undefined): string[] | undefined {
+  if (!fingerprint) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(fingerprint);
+    return Array.isArray(parsed) && parsed.every((entry) => typeof entry === "string")
+      ? parsed
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function hasRelativePluginLoadPaths(config: OpenClawConfig): boolean {
+  const loadPaths = config.plugins?.load?.paths;
+  if (!Array.isArray(loadPaths)) {
+    return false;
+  }
+  return loadPaths.some((entry) => {
+    if (typeof entry !== "string") {
+      return false;
+    }
+    const trimmed = entry.trim();
+    return Boolean(trimmed) && !trimmed.startsWith("~") && !path.isAbsolute(trimmed);
+  });
+}
+
+function hasWorkspaceScopedSnapshotEntries(
+  snapshot: PluginMetadataSnapshot,
+  publishedWorkspaceDirs: readonly string[],
+  env: NodeJS.ProcessEnv,
+): boolean {
+  if (
+    snapshot.plugins.some((plugin) => plugin.origin === "workspace") ||
+    snapshot.index.plugins.some((plugin) => plugin.origin === "workspace") ||
+    snapshot.discovery?.candidates.some((candidate) => candidate.origin === "workspace")
+  ) {
+    return true;
+  }
+  const diagnostics = [...snapshot.diagnostics, ...(snapshot.discovery?.diagnostics ?? [])];
+  if (diagnostics.length === 0) {
+    return false;
+  }
+  const resolvedWorkspaces = publishedWorkspaceDirs.map((dir) => resolveUserPath(dir, env));
+  return diagnostics.some(
+    (diagnostic) =>
+      typeof diagnostic.source === "string" &&
+      diagnostic.source.length > 0 &&
+      resolvedWorkspaces.some((root) => isPathInside(root, diagnostic.source!)),
+  );
+}
+
+function areGatewayAgentWorkspacesMetadataCompatible(params: {
+  snapshot: PluginMetadataSnapshot;
+  publishedFingerprint: string | undefined;
+  config: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+}): boolean {
+  const nextWorkspaceDirs = listAgentWorkspaceDirs(params.config, params.env);
+  if (params.publishedFingerprint === JSON.stringify(nextWorkspaceDirs)) {
+    return true;
+  }
+  const publishedWorkspaceDirs = parseAgentWorkspaceFingerprint(params.publishedFingerprint);
+  if (!publishedWorkspaceDirs || hasRelativePluginLoadPaths(params.config)) {
+    return false;
+  }
+  if (hasWorkspaceScopedSnapshotEntries(params.snapshot, publishedWorkspaceDirs, params.env)) {
+    return false;
+  }
+  const publishedSet = new Set(publishedWorkspaceDirs);
+  for (const workspaceDir of nextWorkspaceDirs) {
+    if (publishedSet.has(workspaceDir)) {
+      continue;
+    }
+    const workspaceRoot = resolveUserPath(workspaceDir, params.env);
+    if (!safeStatSync(workspaceRoot)?.isDirectory()) {
+      return false;
+    }
+    try {
+      fs.lstatSync(path.join(workspaceRoot, ".openclaw", "extensions"));
+      return false;
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function persistedInstallRecordsMatchGatewaySnapshot(
+  snapshot: PluginMetadataSnapshot,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  const storePath = path.resolve(resolveInstalledPluginIndexStorePath({ env }));
+  const cached = getPluginCache().persistedInstalledIndex.get(storePath);
+  if (!cached || !("value" in cached)) {
+    return true;
+  }
+  const records = inspectPersistedInstalledPluginIndexInstallRecords(cached.value);
+  if (records.status === "missing") {
+    return true;
+  }
+  if (records.status !== "valid") {
+    return false;
+  }
+  return hashStableJson(records.records) === hashStableJson(snapshot.index.installRecords ?? {});
+}
+
 /** Reads Gateway-owned metadata from an operation cache only when its inputs still match. */
 export function getCompatibleProcessGatewayPluginMetadataSnapshot(
   params: CurrentPluginMetadataSnapshotParams = {},
 ): PluginMetadataSnapshot | undefined {
   const state = getCurrentPluginMetadataSnapshotState();
-  if (state.owner !== "gateway") {
+  if (state.owner !== "gateway" || !state.snapshot || !params.config) {
     return undefined;
   }
+  const env = params.env ?? process.env;
   if (
-    !params.config ||
-    state.agentWorkspaceFingerprint !== resolveAgentWorkspaceFingerprint(params.config, params.env)
+    !areGatewayAgentWorkspacesMetadataCompatible({
+      snapshot: state.snapshot,
+      publishedFingerprint: state.agentWorkspaceFingerprint,
+      config: params.config,
+      env,
+    })
   ) {
+    return undefined;
+  }
+  if (!persistedInstallRecordsMatchGatewaySnapshot(state.snapshot, env)) {
     return undefined;
   }
   const compatible = resolveCompatiblePluginMetadataSnapshot(
