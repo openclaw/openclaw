@@ -190,6 +190,45 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun reconnectRestoresTheWatchChatOnlyOnTheSamePhone() =
+    withFlow { flow ->
+      val chatB = "agent:main:chat-b"
+      flow.sessionList = """[{"key":"agent:main:proof","displayName":"Chat A"},{"key":"$chatB","displayName":"Chat B"}]"""
+      flow.vm.refresh()
+      flow.idle()
+      flow.vm.openSession(flow.state.sessions.single { it.key == chatB })
+      flow.idle()
+
+      flow.changeReachablePhone(null)
+      assertNull(flow.state.selectedSession)
+      flow.changeReachablePhone("phone-a")
+      assertEquals(chatB, flow.state.selectedSession?.key)
+
+      // The other phone lists both keys too, but has Chat A open.
+      flow.changeReachablePhone(null)
+      flow.changeReachablePhone("phone-b")
+      assertEquals("agent:main:proof", flow.state.selectedSession?.key)
+    }
+
+  @Test
+  fun reconnectToLegacyPhoneUsesItsActiveChatWhenGatewayKeysOverlap() =
+    withFlow { flow ->
+      flow.gatewayRoute = null
+      val chatB = "agent:main:chat-b"
+      flow.sessionList = """[{"key":"$chatB","displayName":"Original chat"}]"""
+      flow.vm.refresh()
+      flow.idle()
+      flow.vm.openSession(flow.state.sessions.single { it.key == chatB })
+      flow.idle()
+
+      flow.changeReachablePhone(null)
+      flow.sessionList = """[{"key":"$chatB","displayName":"Unrelated chat on another Gateway"}]"""
+      flow.changeReachablePhone("phone-a")
+      flow.send()
+      assertEquals(listOf("agent:main:proof"), flow.sentSessionKeys)
+    }
+
+  @Test
   fun watchChatSurvivesFailedAndOfflineRefreshesUntilAConnectedListRejectsIt() =
     withFlow { flow ->
       flow.sessionList = """[{"key":"agent:main:proof","displayName":"Chat A"},{"key":"agent:main:chat-b","displayName":"Chat B"}]"""
@@ -383,7 +422,7 @@ class WearChatEventFlowTest {
       assertNull(newRun.replyTerminal)
       val anonymous = flow.transcript(activeRunId = null, text = "anonymous text")
       assertNull(ended.copy(streamText = anonymous.activeText).reconcileReplyHistory(anonymous).replyTerminal)
-      assertNull(ended.resetForPhoneChange().replyTerminal)
+      assertNull(ended.resetForPhoneChange("phone-b").replyTerminal)
       assertNull(ended.switchSessionContext(checkNotNull(ended.selectedSession).copy(key = "other")).replyTerminal)
       assertNull(ended.switchAgentContext("other").replyTerminal)
     }
@@ -3158,10 +3197,11 @@ class WearChatEventFlowTest {
     val completedReplies = mutableListOf<WearChatMessage?>()
     val abortRuns = mutableListOf<String?>()
     private var replyObserver: ActivityController<out ComponentActivity>? = null
+    private var reachablePhone: String? = "phone-a"
     private val client =
       WearProxyClient(
-        nodeResolver = WearNodeResolver { "phone-a" },
-        transport = WearMessageTransport { _, _, bytes -> respond(bytes) },
+        nodeResolver = WearNodeResolver { reachablePhone },
+        transport = WearMessageTransport { nodeId, _, bytes -> respond(nodeId, bytes) },
       )
     var vm: WearViewModel
       private set
@@ -3420,7 +3460,16 @@ class WearChatEventFlowTest {
       eventStreamId = "epoch-a",
     )
 
-    private suspend fun respond(bytes: ByteArray) {
+    fun changeReachablePhone(nodeId: String?) {
+      reachablePhone = nodeId
+      client.updatePreferredPhoneNodeId(nodeId)
+      idle()
+    }
+
+    private suspend fun respond(
+      nodeId: String,
+      bytes: ByteArray,
+    ) {
       val request = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Request
       rpcs += request.method
       val responseSequence = sequence
@@ -3512,7 +3561,7 @@ class WearChatEventFlowTest {
           }
         }
       client.handleMessage(
-        "phone-a",
+        nodeId,
         WearProtocol.RESPONSE_PATH,
         WearProtocolCodec.encode(
           WearMessage.Response(
