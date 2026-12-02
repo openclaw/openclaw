@@ -4,9 +4,13 @@ import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.i18n.nativeText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -20,9 +24,50 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.URL
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProviderAuthControllerTest {
+  @Test
+  fun onlyALoopbackRedirectWithAPortIsCaughtByThePhone() {
+    fun loopback(
+      redirect: String,
+      type: String = "text",
+    ): ProviderLoopbackRedirect? {
+      val page = "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=$redirect&state=made-up"
+      val step = """{"id":"paste","type":"$type","executor":"client","externalUrl":"$page"}"""
+      return providerLoopbackRedirect(Json.parseToJsonElement(step).jsonObject)
+    }
+    assertEquals(
+      ProviderLoopbackRedirect("paste", 8787, "/oauth2callback"),
+      loopback("http%3A%2F%2F127.0.0.1%3A8787%2Foauth2callback"),
+    )
+    assertNull(loopback("http%3A%2F%2F127.0.0.1%2Foauth2callback"))
+    assertNull(loopback("https%3A%2F%2Fgateway.example%2Foauth%2Fprovider%2Fcallback"))
+    assertNull(loopback("com.googleusercontent.apps.1-x%3A%2Foauth2redirect"))
+    assertNull(loopback("http%3A%2F%2F127.0.0.1%3A8787%2Foauth2callback", type = "note"))
+  }
+
+  @Test
+  fun loopbackListenerAnswersWithTheRedirectAndClosesTheAuthTab() =
+    runBlocking {
+      val socket = bindLoopbackRedirect(0)!!
+      val redirect = async { socket.awaitLoopbackRedirect("/oauth2callback", closeAuthTab = true) }
+
+      suspend fun get(target: String) =
+        withContext(Dispatchers.IO) {
+          (URL("http://127.0.0.1:${socket.localPort}$target").openConnection() as HttpURLConnection).run {
+            instanceFollowRedirects = false
+            responseCode to getHeaderField("Location")
+          }
+        }
+      assertEquals(404 to null, get("/favicon.ico"))
+      assertEquals(302 to "ai.openclaw.signin://done", get("/oauth2callback?code=made-up&state=s1"))
+      assertEquals("http://127.0.0.1:${socket.localPort}/oauth2callback?code=made-up&state=s1", redirect.await())
+      assertTrue(socket.isClosed)
+    }
+
   @Test
   fun advertisedApiKeyWriteWaitsForAcknowledgementAndReadsPublishedState() =
     runTest {

@@ -263,6 +263,26 @@ final class ChatModelSignInModel {
         }
     }
 
+    /// A sign-in page that returns to `http://127.0.0.1:<port>` can return to this device, wherever the
+    /// Gateway runs, so the app listens there while the page is open.
+    static func loopbackRedirect(of step: WizardStep) -> (url: URL, port: UInt16, path: String)? {
+        guard wizardStepType(step) == "text", wizardStepExecutor(step) != "gateway",
+              let url = step.externalurl.flatMap(URL.init(string:)), url.scheme == "https" || url.scheme == "http",
+              let redirect = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                  .queryItems?.first(where: { $0.name == "redirect_uri" })?.value.flatMap(URLComponents.init(string:)),
+                  redirect.scheme == "http", redirect.host == "127.0.0.1",
+                  let port = redirect.port.flatMap(UInt16.init(exactly:)), port > 0
+        else { return nil }
+        return (url, port, redirect.path.isEmpty ? "/" : redirect.path)
+    }
+
+    /// The redirect answers only the step whose page produced it, as a paste would.
+    func answerRedirect(_ redirect: String, stepID: String) async {
+        guard self.step?.id == stepID else { return }
+        self.text = redirect
+        await self.answer()
+    }
+
     func cancel() async {
         guard let id = self.sessionID, !self.cancelling else { return }
         self.cancelRequested = true

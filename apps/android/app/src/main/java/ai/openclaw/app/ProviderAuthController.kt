@@ -173,6 +173,21 @@ internal class ProviderAuthController(
     }
   }
 
+  /** The redirect answers only the step whose page produced it. */
+  fun answerAppRedirect(
+    stepId: String,
+    redirect: String,
+  ) {
+    val current =
+      state.value.wizard
+        ?.get("step")
+        ?.jsonObject
+        ?.get("id")
+        ?.jsonPrimitive
+        ?.content
+    if (current == stepId) answer(JsonPrimitive(redirect))
+  }
+
   fun cancel() {
     val id = sessionId ?: return
     if (closed || state.value.cancelling) return

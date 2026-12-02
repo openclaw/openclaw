@@ -57,6 +57,45 @@ struct ChatModelSignInTests {
         #expect(catalogRefreshes == 0)
     }
 
+    @Test func `only a 127.0.0.1 redirect with a port is caught on the device`() {
+        func caught(_ redirect: String, type: String = "text") -> String? {
+            let page = "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=\(redirect)&state=made-up"
+            return ChatModelSignInModel.loopbackRedirect(of: WizardStep(
+                id: "paste", type: AnyCodable(type), executor: AnyCodable("client"), externalurl: page))
+                .map { "\($0.port)\($0.path)" }
+        }
+        #expect(caught("http%3A%2F%2F127.0.0.1%3A8787%2Foauth2callback") == "8787/oauth2callback")
+        #expect(caught("http%3A%2F%2F127.0.0.1%2Foauth2callback") == nil)
+        #expect(caught("https%3A%2F%2Fgateway.example%2Foauth%2Fprovider%2Fcallback") == nil)
+        #expect(caught("com.googleusercontent.apps.1-x%3A%2Foauth2redirect") == nil)
+        #expect(caught("http%3A%2F%2F127.0.0.1%3A8787%2Foauth2callback", type: "note") == nil)
+    }
+
+    @Test func `the loopback listener keeps the redirect and sends the page back to the app`() async throws {
+        final class NoRedirects: NSObject, URLSessionTaskDelegate {
+            func urlSession(
+                _: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
+                newRequest _: URLRequest) async -> URLRequest?
+            {
+                nil
+            }
+        }
+        let loopback = try ChatModelSignInLoopback(port: 18787, path: "/oauth2callback")
+        try await loopback.start()
+        defer { loopback.stop() }
+        let base = "http://127.0.0.1:18787"
+        let (_, missing) = try await URLSession.shared.data(from: #require(URL(string: base + "/favicon.ico")))
+        #expect((missing as? HTTPURLResponse)?.statusCode == 404)
+        #expect(loopback.redirect == nil)
+        let target = base + "/oauth2callback?code=made-up&state=made-up"
+        let (_, response) = try await URLSession.shared.data(
+            from: #require(URL(string: target)), delegate: NoRedirects())
+        let http = try #require(response as? HTTPURLResponse)
+        #expect(http.statusCode == 302)
+        #expect(http.value(forHTTPHeaderField: "Location") == "ai.openclaw.signin://done")
+        #expect(loopback.redirect == target)
+    }
+
     @Test func `closing during admission cancels the old wizard without publishing into the new session`() async throws {
         let started = AsyncStream<Void>.makeStream()
         var pendingLogin: CheckedContinuation<Data, Never>?

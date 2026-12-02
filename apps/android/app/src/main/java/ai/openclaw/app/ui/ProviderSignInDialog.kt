@@ -1,10 +1,17 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.AUTH_TAB_DONE_SCHEME
 import ai.openclaw.app.ProviderAuthController
+import ai.openclaw.app.authTabBrowser
+import ai.openclaw.app.awaitLoopbackRedirect
+import ai.openclaw.app.bindLoopbackRedirect
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.providerDisplayName
+import ai.openclaw.app.providerLoopbackRedirect
 import ai.openclaw.app.ui.design.ClawTheme
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,8 +34,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,6 +45,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -43,6 +54,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.net.ServerSocket
 
 @Composable
 internal fun ProviderSignInDialog(
@@ -51,6 +63,18 @@ internal fun ProviderSignInDialog(
 ) {
   val state by controller.state.collectAsState()
   val uriHandler = LocalUriHandler.current
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val step = state.wizard?.get("step")?.jsonObject
+  var listener by remember(controller, step?.get("id")) { mutableStateOf<ServerSocket?>(null) }
+  DisposableEffect(listener) {
+    val socket = listener
+    onDispose { socket?.close() }
+  }
+  val authTab =
+    rememberLauncherForActivityResult(AuthTabIntent.AuthenticateUserResultContract()) { result ->
+      if (result.resultCode != AuthTabIntent.RESULT_OK) listener = null
+    }
   var apiKeyProvider by remember(controller) { mutableStateOf<String?>(null) }
   var apiKey by remember(controller) { mutableStateOf("") }
   var search by remember(controller) { mutableStateOf("") }
@@ -69,7 +93,6 @@ internal fun ProviderSignInDialog(
   }
   LaunchedEffect(controller) { controller.refresh() }
   DisposableEffect(controller) { onDispose { controller.close() } }
-  val step = state.wizard?.get("step")?.jsonObject
   val done =
     state.wizard?.let { wizard ->
       wizard["status"]?.jsonPrimitive?.content == "done" && wizard["done"]?.jsonPrimitive?.booleanOrNull == true
@@ -141,8 +164,34 @@ internal fun ProviderSignInDialog(
           it["deviceCode"]?.jsonObject?.get("code")?.jsonPrimitive?.content?.let { code ->
             SelectionContainer { Text(code, style = ClawTheme.type.title) }
           }
+          val loopback = providerLoopbackRedirect(it)
           it["externalUrl"]?.jsonPrimitive?.content?.let { url ->
-            TextButton(onClick = { uriHandler.openUri(url) }) { Text(nativeString("Open sign-in page")) }
+            TextButton(onClick = {
+              if (loopback == null) {
+                uriHandler.openUri(url)
+              } else {
+                scope.launch {
+                  listener?.close()
+                  val browser = authTabBrowser(context)
+                  val socket = bindLoopbackRedirect(loopback.port)
+                  listener = socket
+                  if (socket != null) {
+                    launch {
+                      socket.awaitLoopbackRedirect(loopback.path, closeAuthTab = browser != null)?.let { redirect ->
+                        controller.answerAppRedirect(loopback.stepId, redirect)
+                      }
+                    }
+                  }
+                  if (socket == null || browser == null) {
+                    uriHandler.openUri(url)
+                  } else {
+                    val tab = AuthTabIntent.Builder().build()
+                    tab.intent.setPackage(browser)
+                    tab.launch(authTab, url.toUri(), AUTH_TAB_DONE_SCHEME)
+                  }
+                }
+              }
+            }) { Text(nativeString("Open sign-in page")) }
           }
           if (it["executor"]?.jsonPrimitive?.content == "gateway") {
             CircularProgressIndicator()
