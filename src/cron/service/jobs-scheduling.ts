@@ -137,8 +137,8 @@ export function isRecurringTimeSchedule(schedule: CronSchedule): boolean {
 }
 
 function lastRunAtMsForSchedule(job: CronJob): number | undefined {
-  // Recovery retains the edit marker until the next launch. The interrupted run is
-  // still visible in history, but it cannot anchor or delay the replacement cadence.
+  // A failed or interrupted run stays in history. The edit marker keeps its
+  // timestamps out of the replacement schedule until that schedule launches.
   return isRecurringTimeSchedule(job.schedule) &&
     job.state.runningAtMs === undefined &&
     job.state.runningScheduleChangeId

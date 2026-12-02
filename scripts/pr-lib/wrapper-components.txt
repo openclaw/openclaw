@@ -470,6 +470,7 @@ src/infra/database-engine/postgres-store-metadata.ts
 src/infra/database-engine/postgres-vector.ts
 src/infra/database-engine/registry.ts
 src/infra/database-engine/scalar.ts
+src/infra/database-engine/schema-floor.ts
 src/infra/database-engine/search-admission.ts
 src/infra/database-engine/search-extension.ts
 src/infra/database-engine/search.ts
@@ -1035,6 +1036,7 @@ src/infra/acquire-with-wait.ts
 src/infra/agent-database-readers.ts
 src/infra/agent-event-execution-context.ts
 src/infra/agent-event-lifecycle.ts
+src/infra/agent-event-routing.ts
 src/infra/agent-events.ts
 src/infra/agent-lifecycle-error.ts
 src/infra/agent-run-approval-leases.ts

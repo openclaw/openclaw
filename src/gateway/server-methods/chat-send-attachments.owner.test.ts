@@ -60,7 +60,14 @@ async function createUpload(
 ) {
   await state.writeConfig(cfg);
   const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-  const setup = await prepareAndAdmitChatSend({ client: null, context, respond, params });
+  const setup = await prepareAndAdmitChatSend({
+    client: null,
+    context,
+    respond,
+    params,
+    req: { type: "req", id: "upload", method: "chat.send" },
+    isWebchatConnect: () => false,
+  });
   assert(setup, "chat admission failed");
   const { admission } = setup;
   let prepared: Awaited<ReturnType<typeof prepareChatSendAttachments>> | undefined;

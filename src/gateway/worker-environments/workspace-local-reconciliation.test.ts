@@ -38,7 +38,6 @@ function prepare(root: string, baseManifestRef: string, options: RequestOptions)
 type CapturedManifest = Awaited<ReturnType<typeof captureWorkspaceManifest>>;
 function manifestPair(base: CapturedManifest, current = base) {
   return {
-    base: base.manifest,
     current: current.manifest,
     baseRaw: serializeWorkerWorkspaceManifest(base.manifest),
     currentRaw: serializeWorkerWorkspaceManifest(current.manifest),

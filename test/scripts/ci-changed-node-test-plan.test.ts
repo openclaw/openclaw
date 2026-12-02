@@ -300,6 +300,30 @@ it.each(
   expect(hasUiE2eAffectingChange(paths)).toBe(true);
 });
 
+it("keeps shared native resources and mixed Swift changes in UI ownership", () => {
+  const cwd = argvTempDirs.make("openclaw-ui-native-inputs-");
+  const swift = "apps/macos/Example.swift";
+  const resource = "apps/shared/fixture.json";
+  const nativeScript = "apps/shared/runtime.ts";
+  const source = "src/shared.ts";
+  writeFiles(cwd, {
+    [swift]: "struct Example {}",
+    [resource]: "{}",
+    [nativeScript]: "export {};",
+    [source]: "export {};",
+    "ui/src/entry.ts": `import "../../${resource}" with { type: "json" };
+      import "../../${nativeScript}";
+      import "../../${source}";`,
+  });
+  execFileSync("git", ["init", "-q"], { cwd });
+  execFileSync("git", ["add", "."], { cwd });
+
+  expect(hasUiE2eAffectingChange([swift, "apps/macos/Package.swift"], { cwd })).toBe(false);
+  for (const paths of [[resource], [nativeScript], [swift, source]]) {
+    expect(hasUiE2eAffectingChange(paths, { cwd }), paths.join(", ")).toBe(true);
+  }
+});
+
 it.each([
   ["ui/src/e2e/page.e2e.test.ts", true],
   ["ui/src/pages/page.ts", false],
