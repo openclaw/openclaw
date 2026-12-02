@@ -161,6 +161,8 @@ const toolingOnlyUnitFiles = new Set([
   "test/scripts/ci-changed-node-test-plan.integration.test.ts",
   "test/scripts/ci-failed-tests.test.ts",
   "test/scripts/ci-workflow-cost.test.ts",
+  "test/scripts/ci-workflow-complete.test.ts",
+  "test/scripts/ci-test-runtime-trial.test.ts",
   "test/scripts/ci-test-timings.test.ts",
   "test/scripts/ci-ui-e2e-selection.test.ts",
   "test/scripts/database-worker-compat.test.ts",
