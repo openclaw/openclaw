@@ -16,7 +16,7 @@ Before adding test, answer:
 1. Protected observable behavior, invariant, or independent contract?
 2. Credible regression that makes it fail?
 3. Can the existing suite catch this defect? If a helper still passes with the
-   caller broken, test through the caller (#205573). Extend rather than duplicate.
+   caller broken, test through the caller. Extend rather than duplicate.
 4. Export, flag, wrapper, injection hook with no production caller needed?
    Move proof to real boundary instead.
 
