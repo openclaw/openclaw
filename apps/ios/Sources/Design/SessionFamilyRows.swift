@@ -106,6 +106,7 @@ struct SessionFamilyDisclosure: View {
         .buttonStyle(.plain)
         .accessibilityLabel(self.isExpanded
             ? String(localized: "Hide Sub-sessions") : String(localized: "Show Sub-sessions"))
+        .accessibilityValue(self.isExpanded ? "" : self.childCount.formatted())
         .accessibilityIdentifier("SessionFamily.Disclosure.\(self.parentID)")
     }
 }
