@@ -14,6 +14,12 @@ retains its historical profiles and timing keys: 4/8/16/32 profiles select
 Windows, ARM, hosted routing, coverage, and concurrency remain unchanged.
 See [runner allocation evidence](/ci/routing-costs#blacksmith-physical-allocation).
 
+The five core lint stripes assign UI to stripe 4 so the Gateway and UI checks do
+not share the same row. All other targets keep their existing stripe assignment.
+The planner and executor use the same selector; three-stripe and seven-stripe
+layouts keep their existing assignment rules. Runner sizes and worker limits are
+unchanged.
+
 CI continues during Full Release Validation; the legacy release-priority variable
 does not pause workflow admission. See [deferred CI recovery](https://github.com/openclaw/openclaw/blob/main/.agents/skills/release-openclaw-ci/SKILL.md#deferred-ci-recovery)
 for runs already deferred by older workflow revisions.

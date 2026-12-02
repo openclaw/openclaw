@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { detectChangedLanes } from "./changed-lanes.mts";
 import { createChangedCheckPlan } from "./check-changed.mts";
+import { createOxlintShards, selectCoreOxlintStripe } from "./run-oxlint-shards.mts";
 
 const paths = ["src/utils.ts", "test/scripts/ci-changed-lint.test.ts"];
 const result = detectChangedLanes(paths);
@@ -37,6 +38,14 @@ try {
 }
 const elapsedMs = performance.now() - started;
 const used = process.cpuUsage(cpu);
+const coreShards = createOxlintShards({ splitCore: true, only: new Set(["core"]) });
+const coreStripes = Array.from({ length: 5 }, (_, index) =>
+  selectCoreOxlintStripe(
+    coreShards,
+    { index: index + 1, total: 5 },
+    { isolateLargeTargets: true },
+  ).map(({ args }) => args),
+);
 console.log(
   JSON.stringify({
     elapsedMs,
@@ -44,5 +53,6 @@ console.log(
     reads,
     rssBytes: process.memoryUsage().rss,
     planSha256: createHash("sha256").update(JSON.stringify(plan)).digest("hex"),
+    coreStripes,
   }),
 );
