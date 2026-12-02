@@ -128,6 +128,40 @@ describe("resolveAgentToolSurfacePlan", () => {
     },
   );
 
+  it("keeps profile defaults below the compact model and authored Tool Search branches", () => {
+    const config: OpenClawConfig = {};
+    const params = {
+      ...basePlanParams,
+      config,
+      modelProvider: "synthetic",
+      modelId: "model",
+      model: { id: "scoped/Model" },
+    };
+    const baseline = resolveAgentToolSurfacePlan(params);
+    expect(baseline.toolSearchConfig).toMatchObject({ searchDefaultLimit: 8, maxSearchLimit: 20 });
+    expect(baseline.toolSearchOrigins.searchDefaultLimit).toMatchObject({
+      kind: "base",
+      profileId: "openclaw/base",
+    });
+    expect(baseline.toolSearchRuntimeConfig).toBe(config);
+
+    const model = { ...params.model, toolSearchMode: "tools" as const };
+    const compact = resolveAgentToolSurfacePlan({ ...params, model });
+    expect(compact.toolSearchConfig).toMatchObject({ searchDefaultLimit: 5, maxSearchLimit: 10 });
+    expect(compact.toolSearchOrigins.searchDefaultLimit).toEqual({ kind: "model-default" });
+
+    const authored = { tools: { toolSearch: {} } };
+    const disabled = resolveAgentToolSurfacePlan({ ...params, config: authored, model });
+    expect(disabled.toolSearchControlsEnabled).toBe(false);
+    expect(disabled.toolSearchOrigins.enabled).toEqual({ kind: "configuration" });
+    expect(disabled.toolSearchOrigins.searchDefaultLimit?.kind).toBe("base");
+    expect(disabled.toolSearchRuntimeConfig).toBe(authored);
+
+    const memory = resolveAgentToolSurfacePlan({ ...params, model, trigger: "memory" });
+    expect(memory.toolSearchControlsEnabled).toBe(false);
+    expect(memory.toolSearchOrigins.enabled).toEqual({ kind: "runtime-override" });
+  });
+
   it("keeps structured search across sibling agents and fallback models without changing config", () => {
     const config: OpenClawConfig = {
       agents: { ownership: "explicit", entries: { local: {}, hosted: {} } },

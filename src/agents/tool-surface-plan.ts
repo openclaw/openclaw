@@ -8,6 +8,7 @@ import {
   resolveCodeModeConfig,
 } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
+import { resolveBuiltInModelProfile } from "./model-profile.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
 import type { ToolSearchConfig } from "./tool-search-protocol.js";
@@ -22,7 +23,7 @@ export type AgentToolSurfacePlanParams = {
   agentId?: string;
   sessionKey?: string;
   forceDirectMessageTool: boolean;
-  model?: { api?: string; compat?: unknown; toolSearchMode?: "tools" | false };
+  model?: { id?: string; api?: string; compat?: unknown; toolSearchMode?: "tools" | false };
   modelProvider?: string;
   modelId?: string;
   codeModeOverride?: boolean | "auto";
@@ -72,14 +73,40 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   // Apply restrictions after snapshot selection so config rebinding cannot
   // restore discovery for direct-tool or persistence-only turns.
   const isMemoryFlushRun = params.trigger === "memory";
-  const toolSearchRuntimeConfig =
-    params.disableToolSearch || isMemoryFlushRun
-      ? {
-          ...selectedToolConfig,
-          tools: { ...selectedToolConfig?.tools, toolSearch: false as const },
-        }
-      : selectedToolConfig;
-  const toolSearchConfig = resolveToolSearchConfig(toolSearchRuntimeConfig);
+  const disablesToolSearch = params.disableToolSearch || isMemoryFlushRun;
+  const toolSearchRuntimeConfig = disablesToolSearch
+    ? {
+        ...selectedToolConfig,
+        tools: { ...selectedToolConfig?.tools, toolSearch: false as const },
+      }
+    : selectedToolConfig;
+  const { toolSearch } = resolveBuiltInModelProfile({
+    providerId: params.modelProvider,
+    canonicalModelId: params.modelId,
+    wireModelId: params.model?.id,
+    runtime: "embedded",
+    task: "chat",
+  });
+  const toolSearchConfig = resolveToolSearchConfig(toolSearchRuntimeConfig, toolSearch.defaults);
+  const setting = toolSearchRuntimeConfig?.tools?.toolSearch;
+  const authored = typeof setting === "object" ? setting : undefined;
+  const settingOrigin = {
+    kind: disablesToolSearch
+      ? "runtime-override"
+      : selectedToolConfig !== runtimeConfig
+        ? "model-default"
+        : "configuration",
+  } as const;
+  const toolSearchOrigins = {
+    enabled: setting === undefined ? toolSearch.origins.enabled : settingOrigin,
+    mode: authored?.mode === undefined ? toolSearch.origins.mode : settingOrigin,
+    searchDefaultLimit:
+      authored?.searchDefaultLimit === undefined
+        ? toolSearch.origins.searchDefaultLimit
+        : settingOrigin,
+    maxSearchLimit:
+      authored?.maxSearchLimit === undefined ? toolSearch.origins.maxSearchLimit : settingOrigin,
+  };
   const toolsAvailable =
     params.toolsEnabled &&
     !isMemoryFlushRun &&
@@ -98,6 +125,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     toolSearchControlsEnabled,
     toolSearchConfig,
     toolSearchRuntimeConfig,
+    toolSearchOrigins,
   };
 }
 
