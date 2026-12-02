@@ -42,12 +42,8 @@ function fixture() {
     bun,
     `#!/bin/bash
 set -eu
-archive_manifest() {
-  tar -xOzf "$1" package/package.json 2>/dev/null || tar -xOzf "$1" ./package.json
-}
 case "$1" in
   --revision) echo '${revision}' ;;
-  info) exit 1 ;; # Synthetic registry uses Bun's scriptless resolution fallback.
   pm)
     if [[ "$2" == bin ]]; then echo "$HOME/.bun/bin"; exit 0; fi
     if [[ "$2" == ls ]]; then
@@ -55,30 +51,23 @@ case "$1" in
       echo "$HOME/bun-global node_modules (1 installed)"
       exit 0
     fi
-    [[ "$2" == pack && "$3" == --ignore-scripts ]] || exit 78
-    pack="$(mktemp -d "$FIXTURE_ROOT/archive.XXXXXXXX")"
-    cp -R "$7" "$pack/package"
-    tar -czf "$9" -C "$pack" package
+    exit 78
     ;;
   -e) exec "$REAL_NODE" "$@" ;;
   add)
     if [[ "$3" == --ignore-scripts ]]; then
       pkg="$BUN_INSTALL_GLOBAL_DIR/node_modules/openclaw"
       mkdir -p "$pkg"
-      if [[ -f "$4" ]]; then
-        archive_manifest "$4" > "$pkg/package.json" || exit 86
-      else
-        cp "$FIXTURE_ROOT/target-manifest.json" "$pkg/package.json"
-        echo '{"name":"openclaw","version":"0.0.0"}' > "$FIXTURE_ROOT/target-manifest.json"
-        # Package metadata must be readable even when a module is invalid JavaScript.
-        printf 'not a JavaScript module!\\n' > "$pkg/node-sqlite-capabilities.mjs"
-      fi
+      cp "$FIXTURE_ROOT/target-manifest.json" "$pkg/package.json"
+      echo '{"name":"openclaw","version":"0.0.0"}' > "$FIXTURE_ROOT/target-manifest.json"
+      printf 'not a JavaScript module!\\n' > "$pkg/node-sqlite-capabilities.mjs"
       exit 0
     fi
     if [[ "\${LIVE_ADD_FAIL:-0}" == 1 ]]; then exit 79; fi
-    if [[ -f "$4" ]]; then
-      printf '%s' "$4" > "$FIXTURE_ROOT/live-archive"
-      archive_manifest "$4" > "$FIXTURE_ROOT/live-manifest.json"
+    if [[ "$4" == file:* ]]; then
+      pkg="\${4#file:}"
+      printf '%s' "$pkg" > "$FIXTURE_ROOT/live-package"
+      cp "$pkg/package.json" "$FIXTURE_ROOT/live-manifest.json"
       printf '{"dependencies":{"openclaw":"%s"}}' "$4" > "$HOME/bun-global/package.json"
     else
       printf '{"dependencies":{"openclaw":"2026.10.1"}}' > "$HOME/bun-global/package.json"
@@ -519,8 +508,8 @@ describe("install.sh Bun runtime", () => {
       );
       expect(result.status, output(result)).toBe(accepted ? 0 : 1);
       if (accepted) {
-        const file = readFileSync(join(f.root, "live-archive"), "utf8");
-        const store = join(f.home, "bun-global/.openclaw-archives");
+        const file = readFileSync(join(f.root, "live-package"), "utf8");
+        const store = join(f.home, "bun-global/.openclaw-packages");
         expect(readdirSync(store).map((name) => join(store, name))).toEqual([file]);
         expect(readFileSync(join(f.root, "live-manifest.json"), "utf8")).toBe(
           JSON.stringify(manifest),

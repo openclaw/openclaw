@@ -165,6 +165,13 @@ Remove the Gateway service **before** deleting a checkout, launcher, or prefix. 
 | `install-cli.sh` (npm or Git)                     | Inspect `<prefix>/bin/openclaw`. The prefix defaults to `~/.openclaw`; `--prefix` / `OPENCLAW_PREFIX` overrides it. Remove a dedicated prefix only after preserving data; Git mode also needs its separate checkout removed.                                                                                                        |
 | Direct source checkout                            | Remove only your own wrapper/symlink, then the checkout. Keep shims owned by other installations.                                                                                                                                                                                                                                   |
 
+For a Bun install that checked the target's SQLite requirement, run `bun pm ls -g`
+to locate the global project. Before removing OpenClaw, record its
+`dependencies.openclaw` path in that project's `package.json`. If it points
+inside `.openclaw-packages/`, remove that specific directory after
+`bun remove -g openclaw` succeeds and the global manifest no longer references
+it.
+
 Git checkouts default to `~/openclaw` (`%USERPROFILE%\openclaw` on Windows); use the actual target of the launcher, including custom `--git-dir` / `-GitDir` or `OPENCLAW_GIT_DIR`. On POSIX, `OPENCLAW_HOME` can change the default checkout. Remove state/workspaces only as selected above.
 
 Before deleting a prefix, move any state, configuration, and workspaces you want to keep outside it. **Never delete a shared prefix wholesale**: remove only verified OpenClaw files, preserving shared Node runtimes, packages, and tools.
