@@ -235,10 +235,7 @@ export type CronServiceDeps = {
    * Requeues this job's saved notices that are due, retaining their records until a run starts
    * with them. Settlement waits for cleanup without changing the started run's outcome.
    */
-  restoreDeferredSessionEvents?: (
-    job: CronStoredJob,
-    runAtMs: number | undefined,
-  ) => Promise<(() => Promise<void>) | undefined>;
+  restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
   discardDeferredSessionEvents?: (jobId: string) => Promise<void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {

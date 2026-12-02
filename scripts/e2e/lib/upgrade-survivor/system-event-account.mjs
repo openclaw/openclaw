@@ -9,6 +9,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { assertCompletedUpdate } from "../../../lib/update-receipt.mjs";
+import { readMockUserText } from "../mock-inference-facts.ts";
+import { waitForUpdateActivation } from "./first-hop-activation.mjs";
 import { readDatabase } from "./observations.mjs";
 
 // Disposable published-driver prefix, fresh state root, packed candidate, full expected commit.
@@ -293,21 +295,7 @@ try {
     // owns the next Gateway start and the terminal update receipt.
     residentLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
     updatedGateway = await gateway("new-gateway");
-    const deadline = Date.now() + 12 * 60_000;
-    let receipt;
-    while (Date.now() < deadline) {
-      receipt = readDatabase(path.join(state, "state/openclaw.sqlite"), (db) =>
-        db
-          .prepare("SELECT run_id AS runId, phase, status FROM update_runs WHERE run_id = ?")
-          .get(update.runId),
-      );
-      if (receipt && receipt.status !== "running") {
-        break;
-      }
-      await delay(250);
-    }
-    assert.equal(receipt?.runId, update.runId);
-    assertCompletedUpdate(receipt);
+    await waitForUpdateActivation(state, update.runId);
     pkg = path.join(state, "git-install/openclaw");
     cli = path.join(pkg, "openclaw.mjs");
   } else {
@@ -478,12 +466,21 @@ try {
       await delay(2000);
     }
     assert.equal(finished?.status, "ok", "upgraded reminder did not complete");
-    assert(
-      (await fs.readFile(requestLog, "utf8"))
-        .split("\n")
-        .some((line) => line.includes(text) && line.includes(notice)),
-      "the reminder ran without its accepted notice after restart",
-    );
+    const modelRequests = (await fs.readFile(requestLog, "utf8"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.method === "POST" && entry.path === "/v1/chat/completions");
+    assert.equal(modelRequests.length, 1, "expected one inference request after restart");
+    const { messages } = JSON.parse(modelRequests[0].body);
+    const input = messages
+      .slice(messages.findLastIndex((message) => message.role === "assistant") + 1)
+      .map(readMockUserText)
+      .findLast((value) => value !== undefined);
+    assert(input?.includes(text), "new input did not contain the reminder");
+    assert.equal(input.split(notice).length - 1, 1, "expected exactly one notice in the new input");
+    console.log(`Restarted reminder ${finished.runId}: one notice in its new input`);
   }
 } finally {
   for (const child of [...children].toReversed()) {
