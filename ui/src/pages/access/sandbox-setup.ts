@@ -37,7 +37,7 @@ function sandboxSetupPrompt(roles: readonly Role[]): string {
 
 /**
  * Starts a new conversation with the default agent, sends the setup request, and docks it
- * beside the page (or opens it when the host has no dock). Resolves once the request is sent.
+ * beside the page. Resolves once the request is sent.
  */
 export async function askAgentToSetUpSandbox(host: SetupHost, roles: readonly Role[]) {
   const agentId = host.agents.defaultId ?? host.agents.selectedId;
@@ -47,7 +47,7 @@ export async function askAgentToSetUpSandbox(host: SetupHost, roles: readonly Ro
   const sessionKey = await host.sessions.create({
     agentId,
     displayName: "Sandbox setup",
-    ...(host.dock ? { surface: "plugin-dock" as const } : {}),
+    surface: "plugin-dock",
   });
   if (!sessionKey) {
     throw new Error("The setup conversation could not be created.");
@@ -58,14 +58,10 @@ export async function askAgentToSetUpSandbox(host: SetupHost, roles: readonly Ro
     message: sandboxSetupPrompt(roles),
     idempotencyKey: `access-sandbox-setup:${sessionKey}`,
   });
-  if (host.dock) {
-    host.dock.openSession({
-      sessionKey,
-      agentId,
-      label: "Sandbox setup",
-      context: { page: "access" },
-    });
-  } else {
-    host.sessions.open({ sessionKey, agentId });
-  }
+  host.dock.openSession({
+    sessionKey,
+    agentId,
+    label: "Sandbox setup",
+    context: { page: "access" },
+  });
 }

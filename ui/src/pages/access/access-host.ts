@@ -2,7 +2,6 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
-import { openPreferredApplicationSession } from "../../lib/sessions/route-navigation.ts";
 import { normalizeSessionKeyForUiComparison } from "../../lib/sessions/session-key.ts";
 import { accessPageHref, type AccessParams } from "./access-location.ts";
 
@@ -29,12 +28,11 @@ export type AccessHost = {
     create: (params: {
       agentId: string;
       displayName: string;
-      surface?: "plugin-dock";
+      surface: "plugin-dock";
     }) => Promise<string | null>;
-    open: (session: { sessionKey: string; agentId: string }) => void;
   };
   agents: { readonly defaultId: string | null; readonly selectedId: string | null };
-  dock?: {
+  dock: {
     openSession: (params: {
       sessionKey: string;
       agentId: string;
@@ -80,8 +78,6 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
       },
       normalizeKey: normalizeSessionKeyForUiComparison,
       create: (params) => context.sessions.create(params, { signal }),
-      open: ({ sessionKey, agentId }) =>
-        openPreferredApplicationSession(context, sessionKey, agentId),
     },
     agents: {
       get defaultId() {
