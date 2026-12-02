@@ -223,6 +223,9 @@ export type OpenClawPluginNodeInvokeTransportResult =
 type OpenClawPluginNodeInvokeApprovalDecision = "allow-once" | "allow-always" | "deny";
 
 export type OpenClawPluginNodeInvokePolicyContext = {
+  /** Host-bound turn and tool identifiers, when present. Never authorize with these IDs. */
+  runId?: string;
+  toolCallId?: string;
   nodeId: string;
   command: string;
   params: unknown;
@@ -262,6 +265,8 @@ export type OpenClawPluginNodeInvokePolicyContext = {
     }) => Promise<{
       id?: string;
       decision?: OpenClawPluginNodeInvokeApprovalDecision | null;
+      /** Verified human identity, absent on device, shared-token, and automated decisions. */
+      reviewerId?: string;
     }>;
   };
   /** Full covers only the selected harness's declared node commands; undefined requires a human decision. */

@@ -201,7 +201,7 @@ describe("AppSidebar agent chip", () => {
       avatarAgents("data:image/png;base64,eA=="),
     );
     const onNavigate = vi.fn();
-    Object.assign(sidebar, { connected: true, canPairDevice: true, onNavigate });
+    Object.assign(sidebar, { connected: true, onNavigate });
     await sidebar.updateComplete;
 
     expect(dom.text(".sidebar-agent-card__name")?.trim()).toBe("Molty");
@@ -211,13 +211,12 @@ describe("AppSidebar agent chip", () => {
     const menuDom = domProbe(menu!);
     expect(
       menuDom.present(
-        ".sidebar-pair-mobile",
         "openclaw-sidebar-build-chip",
         "openclaw-theme-mode-toggle",
         "[aria-checked], .session-menu__check",
         '[data-value="scope:all"]',
       ),
-    ).toEqual([false, false, false, false, true]);
+    ).toEqual([false, false, false, true]);
     expect(menuDom.all('[role="separator"]')).toHaveLength(0);
     expect(
       [...menuDom.all('[role^="menuitem"]')].map((element) => element.getAttribute("data-value")),

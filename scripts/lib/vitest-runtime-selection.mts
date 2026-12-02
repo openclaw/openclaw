@@ -27,6 +27,7 @@ const runtimeOnlyE2eFiles = new Set([
 
 // These selections need no compiled test-only fixtures.
 const runtimeOnlyUnitFiles = new Set([
+  "extensions/google-meet/src/transports/chrome-startup.test.ts",
   "src/agents/agent-tools.delegated-authority.test.ts",
   "src/agents/provider-auth-websocket.test.ts",
   "src/agents/session-placement-computer.test.ts",
@@ -43,10 +44,12 @@ const runtimeOnlyUnitFiles = new Set([
   "src/auto-reply/reply/dispatch-from-config.test.ts",
   "src/auto-reply/reply/followup-runner.test.ts",
   "src/auto-reply/reply/groups.test.ts",
+  "src/commands/agent.test.ts",
   "src/commands/doctor-config-preflight.container-upgrade.test.ts",
   "src/commands/doctor-maintenance.schema-preflight.test.ts",
   "src/commands/doctor-maintenance.stopped-systemd.test.ts",
   "src/commands/doctor-plugin-package-consent.test.ts",
+  "src/commands/doctor/shared/missing-configured-plugin-install.version-drift.test.ts",
   "src/config/io.load-async.test.ts",
   "src/cron/session-run.session-model-strictness.integration.test.ts",
   "src/flows/doctor-health.managed-admission.test.ts",
@@ -99,6 +102,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/plugins/loader.runtime-registry.test.ts",
   "src/plugins/plugin-generation-source-inspection.worker.test.ts",
   "src/plugins/plugin-generation-worker.test.ts",
+  "src/plugins/update.test.ts",
   "src/state/dreaming-startup-admission.test.ts",
   "src/status/status-text.test.ts",
   "src/update/prepare-failure.test.ts",
@@ -294,6 +298,7 @@ export function shouldUseRuntimeOnlyVitestWorkers(
       config === "test/vitest/vitest.auto-reply.config.ts" ||
       config === "test/vitest/vitest.auto-reply-reply.config.ts" ||
       config === "test/vitest/vitest.commands.config.ts" ||
+      config === "test/vitest/vitest.extensions.config.ts" ||
       config === "test/vitest/vitest.cron.config.ts" ||
       config === "test/vitest/vitest.infra.config.ts" ||
       config === "test/vitest/vitest.runtime-config.config.ts" ||
