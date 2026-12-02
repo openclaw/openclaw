@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -511,6 +512,9 @@ class MainViewModel internal constructor(
     prefs.notificationForwardingMaxEventsPerMinute
 
   val isConnected: StateFlow<Boolean> = runtimeState(initial = false) { it.gatewayConnectionDisplay.map { display -> display.isConnected } }
+  val desktopCommands: Flow<NodeRuntime.DesktopCommandPresentation> =
+    runtimeRef.flatMapLatest { it?.desktopCommands ?: emptyFlow() }
+
   val gatewayControlPage: StateFlow<NodeRuntime.GatewayControlPage?> =
     runtimeState(initial = null) { it.gatewayControlPage }
   val desktopObserveAvailable: StateFlow<Boolean> =

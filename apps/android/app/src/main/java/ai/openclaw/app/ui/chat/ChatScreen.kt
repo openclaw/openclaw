@@ -5,6 +5,7 @@ import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
+import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.R
@@ -41,6 +42,7 @@ import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
+import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.resolveChatComposerOwner
@@ -357,6 +359,7 @@ internal fun ChatScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
+  allowDesktopHandoffPresentation: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
 ) {
@@ -524,6 +527,65 @@ internal fun ChatScreen(
   val gatewayHandoff by viewModel.gatewayConnectionHandoff.collectAsState()
   // Keep stale rendered owners disabled until all presentation flows catch up to the runtime.
   val composerOwnerReady = !gatewayHandoff.pending && viewModel.isCurrentChatComposerOwner(composerOwner)
+  val sessionQuestions = questionsForSession(questions, sessionKey, mainSessionKey, activeAgentId)
+  var presentedDesktopCommand by remember(composerOwner, controlPage) { mutableStateOf<NodeRuntime.DesktopCommandPresentation?>(null) }
+  val desktopQuestions = sessionQuestions.filter { it.desktopHandoffQuestion() != null }
+  var desktopPromptOwner by remember(composerOwner, controlPage) { mutableStateOf<Any?>(null) }
+  var dismissedDesktopOwners by remember(composerOwner, controlPage) { mutableStateOf<Set<Any>>(emptySet()) }
+  val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+  LaunchedEffect(composerOwner, controlPage, desktopQuestions, foreground, composerOwnerReady, allowDesktopHandoffPresentation) {
+    val owners = desktopQuestions.map { it.promptOwner }.toSet()
+    dismissedDesktopOwners = dismissedDesktopOwners.intersect(owners)
+    if (desktopPromptOwner !in owners) desktopPromptOwner = null
+    if (foreground && composerOwnerReady && allowDesktopHandoffPresentation && desktopPromptOwner == null && presentedDesktopCommand == null) {
+      desktopPromptOwner = desktopQuestions.firstOrNull { it.promptOwner !in dismissedDesktopOwners }?.promptOwner
+    }
+  }
+  LaunchedEffect(composerOwner, controlPage, foreground, composerOwnerReady, allowDesktopHandoffPresentation) {
+    viewModel.desktopCommands.collect { intent ->
+      if (foreground && composerOwnerReady && allowDesktopHandoffPresentation && intent.page === controlPage && intent.selectionGeneration == selectionGeneration) {
+        presentedDesktopCommand = intent.takeIf { it.open }
+        if (!intent.open) desktopPromptOwner?.let { dismissedDesktopOwners = dismissedDesktopOwners + it }
+        desktopPromptOwner = null
+      }
+    }
+  }
+  presentedDesktopCommand?.takeIf { composerOwnerReady && allowDesktopHandoffPresentation }?.let { intent ->
+    key(intent.id) {
+      ChatDesktopCommand(
+        sourceID = intent.sourceID ?: return@let,
+        page = controlPage,
+        connected = gatewayConnectionDisplay.isConnected,
+        foreground = foreground,
+        onDismiss = { presentedDesktopCommand = null },
+      )
+    }
+  }
+  desktopQuestions.firstOrNull { it.promptOwner === desktopPromptOwner }?.takeIf { composerOwnerReady }?.let { prompt ->
+    key(prompt.promptOwner) {
+      ChatDesktopHandoff(
+        prompt = prompt,
+        page = controlPage,
+        connected = gatewayConnectionDisplay.isConnected,
+        foreground = foreground,
+        onDismiss = {
+          dismissedDesktopOwners = dismissedDesktopOwners + prompt.promptOwner
+          desktopPromptOwner = null
+        },
+        onDraftChanged = viewModel::updateChatQuestionDraft,
+        onSubmit = { expected, answers ->
+          if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && viewModel.isCurrentChatComposerOwner(composerOwner)) {
+            viewModel.resolveChatQuestion(expected, answers)
+          }
+        },
+        onSkip = { expected ->
+          if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && viewModel.isCurrentChatComposerOwner(composerOwner)) {
+            viewModel.skipChatQuestion(expected)
+          }
+        },
+      )
+    }
+  }
   val composerState = remember(viewModel) { viewModel.chatComposerState }
   val inputDrafts = composerState.textDrafts
   val imagePickerOwnerCheckpoint =
@@ -1009,7 +1071,7 @@ internal fun ChatScreen(
     activeRunClockKey = selectedActiveRun.clockKey,
     activeRunOutputTokens = selectedActiveRun.outputTokens,
     pendingToolCalls = pendingToolCalls,
-    questions = questionsForSession(questions, sessionKey, mainSessionKey, activeAgentId),
+    questions = sessionQuestions,
     streamingAssistant = streamingAssistant,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
@@ -1023,6 +1085,7 @@ internal fun ChatScreen(
     onResolveQuestion = viewModel::resolveChatQuestion,
     onQuestionDraftChanged = viewModel::updateChatQuestionDraft,
     onSkipQuestion = viewModel::skipChatQuestion,
+    onOpenDesktop = { prompt -> if (composerOwnerReady && foreground && allowDesktopHandoffPresentation) desktopPromptOwner = prompt.promptOwner },
     onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
     onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
     sessionActionsEnabled =
@@ -1757,6 +1820,7 @@ private fun ChatMessageList(
   onResolveQuestion: (ChatQuestionPrompt, Map<String, List<String>>) -> Unit,
   onQuestionDraftChanged: (ChatQuestionPrompt, (ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
+  onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   onStarterPrompt: (String) -> Unit,
   onReplyMessage: (String) -> Unit,
   sessionActionsEnabled: Boolean,
@@ -1965,7 +2029,7 @@ private fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {
-                      ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion)
+                      ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion, onOpenDesktop = onOpenDesktop)
                     }
 
                     is ChatTimelineItem.WorkedSummary -> {
