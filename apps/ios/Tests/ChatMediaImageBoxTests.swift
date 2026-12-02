@@ -187,6 +187,44 @@ struct ChatMediaImageBoxTests {
         #expect(ChatImageViewerFilmstrip.accessibilityLabel(index: 1, count: 5) == "Image 2 of 5")
     }
 
+    @Test func `the gallery requests and keeps thumbnails near the visible end`() async throws {
+        let items = (0..<60).map {
+            ChatImageViewerItem(artifactId: "gallery-window-\($0)", label: "Photo", title: nil, pixelSize: nil)
+        }
+        let picture = try #require(UIImage(data: Self.png))
+        var requests: [String] = []
+        let viewer = ChatImageViewerController(
+            items: items, index: 0, thumbnail: picture,
+            stripLoad: { id in
+                requests.append(id)
+                return picture
+            },
+            load: { _ in nil })
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = viewer
+        window.makeKeyAndVisible()
+        viewer.loadViewIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func waitForThumbnail(_ index: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while viewer.chrome.strip[index] == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(viewer.chrome.strip[index] != nil)
+        }
+        try await waitForThumbnail(3)
+        #expect(!requests.contains(items[59].artifactId))
+        viewer.showPage(59)
+        try await waitForThumbnail(57)
+        #expect(viewer.chrome.strip[3] == nil)
+    }
+
     @Test func `the row's selection follows a tap and a swipe`() throws {
         let viewer = Self.viewer(count: 5)
         viewer.showPage(3)
