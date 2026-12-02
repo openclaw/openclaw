@@ -142,6 +142,7 @@ export type QaSuiteCommandOptions = QaScenarioRunCommandOptions & {
   preflight?: boolean;
   runtimePair?: string;
   runtimePairLane?: string[];
+  tokenEfficiency?: boolean;
   sutAccountId?: string;
   credentialFile?: string;
   credentialSource?: string;
@@ -724,7 +725,12 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   const repoRoot = path.resolve(opts.repoRoot ?? process.cwd());
   const transportId = normalizeQaTransportId(opts.transportId);
   const runner = (opts.runner ?? "host").trim().toLowerCase();
-  const runtimePair = parseQaRuntimePair(opts.runtimePair);
+  if (opts.tokenEfficiency && opts.preflight) {
+    throw new Error("--token-efficiency requires a suite run, not a bootstrap preflight.");
+  }
+  const runtimePair = parseQaRuntimePair(
+    opts.runtimePair ?? (opts.tokenEfficiency ? "openclaw,codex" : undefined),
+  );
   const providerMode = normalizeQaProviderMode(opts.providerMode);
   const claudeCliAuthMode = parseQaCliBackendAuthMode(opts.cliAuthMode);
   const primaryModel = opts.primaryModel?.trim() || undefined;
@@ -850,6 +856,7 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
         ? { concurrency: parseQaPositiveIntegerOption("--concurrency", opts.concurrency) }
         : {}),
       ...(runtimePair ? { runtimePair } : {}),
+      tokenEfficiency: opts.tokenEfficiency,
       ...(channelDriver && channelId ? { channelDriver, channelId } : {}),
       ...(opts.enabledPluginIds !== undefined ? { enabledPluginIds: opts.enabledPluginIds } : {}),
       image: opts.image,
@@ -957,6 +964,7 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
         ? { concurrency: parseQaPositiveIntegerOption("--concurrency", opts.concurrency) }
         : {}),
     ...(runtimePair ? { runtimePair } : {}),
+    ...(opts.tokenEfficiency ? { runtimeSelection: "configured" } : {}),
     ...(sutOpenClawCommand ? { sutOpenClawCommand } : {}),
   });
   const result = runtimeResult.result;

@@ -341,6 +341,7 @@ export async function runQaFlowSuiteStandard(
       runtimeParityCellTiming
         ? await captureRuntimeParityCell({
             runtime: params.forcedRuntime,
+            runtimeSelection: params.runtimeSelection,
             gateway: activeGateway,
             scenarioResult: runtimeParityScenario,
             ...runtimeParityCellTiming,

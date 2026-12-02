@@ -1023,7 +1023,7 @@ async function runUnifiedQaSuite(params: {
               fastMode,
               forcedRuntime: scenarioRuntimeRoute?.runtime ?? params.runParams?.forcedRuntime,
               runtimeSelection:
-                scenarioRuntimeRoute?.runtimeSelection ?? params.runParams?.runtimeSelection,
+                params.runParams?.runtimeSelection ?? scenarioRuntimeRoute?.runtimeSelection,
               concurrency: partition.concurrency,
               channelId: channelGroup.channel,
               workerStartStaggerMs: isolatedPartition

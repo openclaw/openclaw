@@ -411,6 +411,13 @@ function evaluateTokenEfficiencySummary(
   const mismatched = rows.filter(
     (row) => !isRecord(row) || row.usageSource !== expectedTokenUsageSource,
   );
+  if (
+    !mismatched.length &&
+    expectedTokenUsageSource === "live-usage" &&
+    payload.runtimeSelection !== "configured"
+  ) {
+    return { passed: false, details: "live token summary lacks configured runtime selection" };
+  }
   return {
     passed: mismatched.length === 0,
     details:

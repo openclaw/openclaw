@@ -395,6 +395,14 @@ describe("qa confidence report", () => {
       "summary pass=true",
     ],
     ["live", "skipped", [], "live-usage", false, "token summary has no live-usage rows"],
+    [
+      "legacy",
+      "evaluated",
+      [{ usageSource: "live-usage" }],
+      "live-usage",
+      false,
+      "live token summary lacks configured runtime selection",
+    ],
   ] as const)(
     "evaluates %s token evidence",
     async (_name, status, rows, expectedSource, passed, details) => {

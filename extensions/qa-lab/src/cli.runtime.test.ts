@@ -984,11 +984,15 @@ describe("qa cli", () => {
     summary.run.providerMode = "live-frontier";
     const cells = summary.scenarios[0].runtimeParity.cells;
     Object.assign(cells.openclaw, {
+      runtimeSelection: "configured",
+      usageRuntimes: ["openclaw"],
       toolCalls: [{ tool: "fs.read", argsHash: "a", resultHash: "r" }],
       usage: { inputTokens: 72_000, outputTokens: 381, totalTokens: 72_381 },
       wallClockMs: 10,
     });
     Object.assign(cells.codex, {
+      runtimeSelection: "configured",
+      usageRuntimes: ["codex"],
       toolCalls: Array.from({ length: 40 }, (_, index) => ({
         tool: "fs.read",
         argsHash: `a-${index}`,
