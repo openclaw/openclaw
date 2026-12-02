@@ -48,7 +48,11 @@ enum OpenClawType {
     }
 
     static var subheadSemiBold: Font {
-        scaledVariable(.display, weight: Display.opticalSemiBold, size: 15, relativeTo: .subheadline)
+        self.subheadSemiBold(size: 15)
+    }
+
+    static func subheadSemiBold(size: CGFloat) -> Font {
+        self.scaledVariable(.display, weight: Display.opticalSemiBold, size: size, relativeTo: .subheadline)
     }
 
     static var subheadBold: Font {
