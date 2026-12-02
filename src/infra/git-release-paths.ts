@@ -130,7 +130,7 @@ export function resolveGitReleaseEntrypointForLauncher(entrypoint: string): stri
 /**
  * The release entry that a converted Git checkout's `openclaw.mjs` or `dist/index.js` forwards
  * to. Git conversions keep a service written for the checkout; the update's forwarding marker
- * (`markForwarding` in `src/update/run.ts`) sends that entry to the launcher, and
+ * (`markForwarding` in `src/update/attach-launcher.ts`) sends that entry to the launcher, and
  * `release-launcher-forward.mjs` follows the marker with the rules read here. Package trees
  * are left to their own service staging.
  */
