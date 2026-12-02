@@ -22,18 +22,26 @@ if (process.argv.length > 2) {
   const targets = stripes.flatMap((index) =>
     selectExtensionOxlintStripe(shards, { index, total: 6 }).flatMap(({ args }) => args.slice(2)),
   );
-  console.log(JSON.stringify({
-    row,
-    stripes,
-    targets: targets.length,
-    targetsSha256: createHash("sha256").update(JSON.stringify(targets)).digest("hex"),
-  }));
-  const results = stripes.map((stripe) => spawnSync(process.execPath, [
-    "scripts/run-oxlint-shards.mjs",
-    "--only=extensions",
-    `--extension-stripe=${stripe}/6`,
-    "--threads=1",
-  ], { env: process.env, stdio: "inherit" }));
+  console.log(
+    JSON.stringify({
+      row,
+      stripes,
+      targets: targets.length,
+      targetsSha256: createHash("sha256").update(JSON.stringify(targets)).digest("hex"),
+    }),
+  );
+  const results = stripes.map((stripe) =>
+    spawnSync(
+      process.execPath,
+      [
+        "scripts/run-oxlint-shards.mjs",
+        "--only=extensions",
+        `--extension-stripe=${stripe}/6`,
+        "--threads=1",
+      ],
+      { env: process.env, stdio: "inherit" },
+    ),
+  );
   process.exit(results.every(({ status }) => status === 0) ? 0 : 1);
 }
 

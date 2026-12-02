@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  coalesceExtensionOxlintShards,
   createOxlintShards,
   filterOxlintShards,
   parseShardRunnerArgs,
@@ -566,6 +567,87 @@ describe("run-oxlint", () => {
       }),
     ).toThrow("--extension-stripe requires an extension-only shard selection");
   });
+
+  it("combines full extension Programs without changing their stripe ownership", () => {
+    const first = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index}`);
+    const second = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index + 48}`);
+    const third = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index + 96}`);
+    const root = oxlintShard("extensions:root", "extensions", "extensions/root.test.ts");
+    const combined = coalesceExtensionOxlintShards(
+      [
+        root,
+        oxlintShard("extensions:06", "extensions", ...first),
+        oxlintShard("extensions:12", "extensions", ...second),
+        oxlintShard("extensions:18", "extensions", ...third),
+      ],
+      {
+        env: { CI: "true" },
+        platform: "linux",
+        hostResources: {
+          totalMemoryBytes: 16 * 1024 ** 3,
+          memoryCapacityBytes: 16 * 1024 ** 3,
+          logicalCpuCount: 4,
+        },
+      },
+    );
+    expect(combined.map(({ args }) => args.slice(2))).toEqual([
+      ["extensions/root.test.ts"],
+      [...first, ...second],
+      third,
+    ]);
+  });
+
+  it.each([
+    {
+      name: "unknown capacity",
+      hostResources: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        memoryCapacityBytes: null,
+        logicalCpuCount: 4,
+      },
+    },
+    { name: "small host", hostResources: CONSTRAINED_HOST },
+    {
+      name: "two CPUs",
+      hostResources: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        memoryCapacityBytes: 16 * 1024 ** 3,
+        logicalCpuCount: 2,
+      },
+    },
+    { name: "Windows", platform: "win32" as const },
+    { name: "local", env: {} },
+    { name: "explicit serial", env: { CI: "true", OPENCLAW_OXLINT_SHARDS_SERIAL: "1" } },
+    { name: "file projection", projected: true },
+  ])(
+    "keeps existing extension Programs for $name",
+    ({
+      name: _name,
+      projected,
+      ...overrides
+    }: { name: string; projected?: boolean } & NonNullable<
+      Parameters<typeof coalesceExtensionOxlintShards>[1]
+    >) => {
+      const shards = ["01", "07"].map((name) => {
+        const shard = oxlintShard(`extensions:${name}`, "extensions", `extensions/plugin-${name}`);
+        return projected
+          ? Object.assign(shard, { canonicalTargets: [`extensions/plugin-${name}`] })
+          : shard;
+      });
+      expect(
+        coalesceExtensionOxlintShards(shards, {
+          env: { CI: "true" },
+          platform: "linux",
+          hostResources: {
+            totalMemoryBytes: 16 * 1024 ** 3,
+            memoryCapacityBytes: 16 * 1024 ** 3,
+            logicalCpuCount: 4,
+          },
+          ...overrides,
+        }),
+      ).toBe(shards);
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "partitions explicit extension stripes through the CLI on nonserial hosts",

@@ -206,13 +206,7 @@ export function createOxlintShards({
   // Larger serial Programs amortize type-graph startup on the measured Linux CI
   // class. Unknown/ancestor-constrained memory and explicit stripes retain eight.
   const extensionChunkSize =
-    platform === "linux" &&
-    (env.CI === "true" || env.GITHUB_ACTIONS === "true") &&
-    constrainedSerial &&
-    !splitExtensions &&
-    !env.OPENCLAW_OXLINT_SHARDS_SERIAL?.trim() &&
-    hostResources.logicalCpuCount >= 4 &&
-    (hostResources.memoryCapacityBytes ?? 0) >= LARGE_CI_EXTENSION_MIN_MEMORY_BYTES
+    !splitExtensions && useLargeExtensionPrograms({ env, platform, hostResources })
       ? LARGE_CI_EXTENSION_CHUNK_SIZE
       : DEFAULT_EXTENSION_CHUNK_SIZE;
   const extensionShards = chunkExtensions
@@ -397,11 +391,18 @@ export async function main(
     }),
     shardArgs.extensionStripe,
   );
-  const selectedShards = shardArgs.extensionRoots
+  const scopedShards = shardArgs.extensionRoots
     ? createOxlintExtensionRootScope(shardArgs.extensionRoots).selectShards(stripedShards)
     : shardArgs.files
       ? createOxlintFileScope(shardArgs.files).selectShards(stripedShards)
       : stripedShards;
+  const selectedShards = shardArgs.extensionStripe
+    ? coalesceExtensionOxlintShards(scopedShards, {
+        env,
+        platform: process.platform,
+        hostResources,
+      })
+    : scopedShards;
 
   const needsArtifacts = shouldPrepareExtensionPackageBoundaryArtifactsForShards(
     selectedShards,
@@ -680,6 +681,53 @@ export function selectExtensionOxlintStripe(
     throw new Error("--extension-stripe requires an extension-only shard selection");
   }
   return shards.filter((_, index) => index % stripe.total === stripe.index - 1);
+}
+
+function useLargeExtensionPrograms({ env, platform, hostResources }: Required<ResourceOptions>) {
+  return (
+    platform === "linux" &&
+    (env.CI === "true" || env.GITHUB_ACTIONS === "true") &&
+    !env.OPENCLAW_OXLINT_SHARDS_SERIAL?.trim() &&
+    resolveCheckMemoryCapacityBytes(hostResources) < CI_PARALLEL_MIN_MEMORY_BYTES &&
+    shouldRunOxlintShardsSerial({ env, platform, hostResources }) &&
+    hostResources.logicalCpuCount >= 4 &&
+    (hostResources.memoryCapacityBytes ?? 0) >= LARGE_CI_EXTENSION_MIN_MEMORY_BYTES
+  );
+}
+
+/** Combine full Programs only after canonical stripe and file selection. */
+export function coalesceExtensionOxlintShards(
+  shards: OxlintShard[],
+  {
+    env = process.env,
+    platform = process.platform,
+    hostResources = resolveHostResources(),
+  }: ResourceOptions = {},
+) {
+  if (
+    !useLargeExtensionPrograms({ env, platform, hostResources }) ||
+    shards.some((shard) => !shard.name.startsWith("extensions:") || shard.canonicalTargets)
+  ) {
+    return shards;
+  }
+  const result: OxlintShard[] = [];
+  for (const shard of shards) {
+    const previous = result.at(-1);
+    if (
+      previous &&
+      previous.name !== "extensions:root" &&
+      shard.name !== "extensions:root" &&
+      previous.args.length + shard.args.length - 4 <= LARGE_CI_EXTENSION_CHUNK_SIZE
+    ) {
+      result[result.length - 1] = {
+        name: `${previous.name}+${shard.name.slice("extensions:".length)}`,
+        args: [...previous.args, ...shard.args.slice(2)],
+      };
+    } else {
+      result.push(shard);
+    }
+  }
+  return result;
 }
 
 export function shouldPrepareExtensionPackageBoundaryArtifactsForShards(
