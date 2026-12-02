@@ -27,6 +27,7 @@ const runtimeOnlyE2eFiles = new Set([
 
 // These selections need no compiled test-only fixtures.
 const runtimeOnlyUnitFiles = new Set([
+  "extensions/google-meet/src/transports/chrome-startup.test.ts",
   "src/agents/agent-tools.delegated-authority.test.ts",
   "src/agents/provider-auth-websocket.test.ts",
   "src/agents/session-placement-computer.test.ts",
@@ -297,6 +298,7 @@ export function shouldUseRuntimeOnlyVitestWorkers(
       config === "test/vitest/vitest.auto-reply.config.ts" ||
       config === "test/vitest/vitest.auto-reply-reply.config.ts" ||
       config === "test/vitest/vitest.commands.config.ts" ||
+      config === "test/vitest/vitest.extensions.config.ts" ||
       config === "test/vitest/vitest.cron.config.ts" ||
       config === "test/vitest/vitest.infra.config.ts" ||
       config === "test/vitest/vitest.runtime-config.config.ts" ||
