@@ -135,6 +135,15 @@ describe("update command admission with fresh state", () => {
     expect(fs.readlinkSync(slot)).toBe(selected);
     expect(fs.readFileSync(manifest)).toEqual(bytes);
     expect(fs.existsSync(path.join(prefix, "releases", ".trial"))).toBe(false);
+    writeFreshJson(manifest, { name: "openclaw", version: "2026.9.2" });
+    await updateCommand({ dryRun: true, json: true });
+    expectJson({
+      actions: [
+        expect.stringMatching(/already current.*plugin/i),
+        expect.stringMatching(/restart.*only if plugins change/i),
+      ],
+    });
+
     fs.unlinkSync(path.join(frontend, ".openclaw-launcher"));
     await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });
     expectJson({ status: "skipped", mode: "unknown" });
