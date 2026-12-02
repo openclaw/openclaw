@@ -24,6 +24,11 @@ import type {
   WorkerGatewayToolCancelResponseFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import {
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+  type WorkerToolAdmissionParams,
+  type WorkerToolAdmissionResponseFrame,
+} from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { computeBackoff, sleepWithAbort, type BackoffPolicy } from "../infra/backoff.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
@@ -63,6 +68,7 @@ const DEFAULT_RECONNECT_BACKOFF: BackoffPolicy = {
 };
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const WORKER_TOOL_ADMISSION_TIMEOUT_MS = 10 * 60_000;
 
 export class WorkerConnection {
   readonly rpc: Pick<
@@ -75,6 +81,7 @@ export class WorkerConnection {
   private readonly stateListeners = new Set<(state: WorkerConnectionState) => void>();
   private readonly frames: WorkerConnectionFrameDispatcher;
   private readonly gatewayToolSlots = pLimit(WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS);
+  private readonly toolAdmissionSlots = pLimit(WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS);
   private readonly reconnectAbort = new AbortController();
   private readonly exit = createDeferredCore<WorkerConnectionExit>();
   private generation = 0;
@@ -250,6 +257,44 @@ export class WorkerConnection {
       params,
       undefined,
       Math.max(this.requestTimeoutMs, DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000),
+    );
+  }
+
+  captureToolAdmissionAuthority(): () => void {
+    const generation = this.generation;
+    const assertCurrent = () => {
+      if (
+        this.stateValue.kind !== "ready" ||
+        this.generation !== generation ||
+        !this.stateValue.hello.protocolFeatures.includes(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE)
+      ) {
+        throw new WorkerConnectionInterruptedError(
+          "Worker tool admission lost Gateway admission. Reconnect to an updated Gateway and retry.",
+        );
+      }
+    };
+    assertCurrent();
+    return assertCurrent;
+  }
+
+  admitToolCall(
+    params: WorkerToolAdmissionParams,
+    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<WorkerToolAdmissionResponseFrame> {
+    // Tool admission is non-replayable across connection replacement to avoid duplicate hooks.
+    const assertAuthority = this.captureToolAdmissionAuthority();
+    return racePromiseWithAbortSignal(
+      this.toolAdmissionSlots(() => {
+        options.signal?.throwIfAborted();
+        assertAuthority();
+        return this.frames.request(
+          "tool-admission",
+          params,
+          undefined,
+          Math.max(this.requestTimeoutMs, options.timeoutMs ?? WORKER_TOOL_ADMISSION_TIMEOUT_MS),
+        );
+      }),
+      options.signal,
     );
   }
 

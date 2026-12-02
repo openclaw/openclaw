@@ -39,11 +39,17 @@ import {
   validateWorkerModelObservationResponse,
 } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import {
+  WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
+  WORKER_TOOL_ADMISSION_METHOD,
+  type WorkerToolAdmissionParams,
+} from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
+import {
   type WorkerTurnAdmissionParams,
   WORKER_TURN_ADMISSION_METHOD,
 } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import {
   validateWorkerTurnAdmissionResponseFrame,
+  validateWorkerToolAdmissionResponseFrame,
   validateWorkerExecApprovalResponseFrame,
   validateWorkerGatewayToolResponseFrame,
   validateWorkerGatewayToolCancelResponseFrame,
@@ -66,6 +72,10 @@ const WORKER_REQUEST_SPECS = {
   "exec-approval": {
     method: WORKER_EXEC_APPROVAL_METHOD,
     validateResponse: validateWorkerExecApprovalResponseFrame,
+  },
+  "tool-admission": {
+    method: WORKER_TOOL_ADMISSION_METHOD,
+    validateResponse: validateWorkerToolAdmissionResponseFrame,
   },
   "turn-admission": {
     method: WORKER_TURN_ADMISSION_METHOD,
@@ -108,6 +118,7 @@ const WORKER_REQUEST_SPECS = {
 type WorkerRequestKind = keyof typeof WORKER_REQUEST_SPECS;
 type WorkerRequestParams = {
   "exec-approval": WorkerExecApprovalParams;
+  "tool-admission": WorkerToolAdmissionParams;
   "turn-admission": WorkerTurnAdmissionParams;
   "gateway-tool": WorkerGatewayToolInvokeParams;
   "gateway-tool-cancel": WorkerGatewayToolCancelParams;
@@ -309,7 +320,9 @@ export class WorkerConnectionFrameDispatcher {
     const payloadLimit =
       kind === "inference-start" || kind === "transcript" || kind === "turn-admission"
         ? WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES
-        : WORKER_PROTOCOL_MAX_PAYLOAD_BYTES;
+        : kind === "tool-admission"
+          ? WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES
+          : WORKER_PROTOCOL_MAX_PAYLOAD_BYTES;
     if (Buffer.byteLength(encoded, "utf8") > payloadLimit) {
       return Promise.reject(new Error("worker request exceeds the protocol payload limit"));
     }

@@ -7,6 +7,7 @@ import type { WorkerTurnAdmissionParams } from "../../packages/gateway-protocol/
 import { toToolDefinitions } from "../agents/agent-tool-definition-adapter.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { wrapToolWithAbortSignal } from "../agents/agent-tools.abort.js";
+import type { HookContext } from "../agents/agent-tools.before-tool-call.types.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.wrapper.js";
 import { projectMemoryFlushTools } from "../agents/agent-tools.memory-flush.js";
 import { listRunningSessions } from "../agents/bash-process-registry.js";
@@ -83,6 +84,7 @@ type RunWorkerEmbeddedTurnParams = Omit<
   sessionId: string;
   sessionKey: string;
   observeToolAttempts?: boolean;
+  admitToolCall?: HookContext["admitToolCall"];
   inference: { stream: ReturnType<typeof createWorkerInferenceStreamAdapter> };
   nativeInference?: NativeRuntimeResolved;
   observeModel?: WorkerModelObserver;
@@ -348,6 +350,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
                 ...(params.observeToolAttempts
                   ? { reportToolAttempt: liveRuntime.reportToolAttempt }
                   : {}),
+                ...(params.admitToolCall ? { admitToolCall: params.admitToolCall } : {}),
               }),
               toolSignal,
             ),

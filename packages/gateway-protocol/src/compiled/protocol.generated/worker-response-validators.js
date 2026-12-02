@@ -12,4 +12,5 @@ export {
   isWorkerInferenceStartResponseFrame,
   isWorkerInferenceCancelResponseFrame,
   isWorkerExecApprovalResponseFrame,
+  isWorkerToolAdmissionResponseFrame,
 } from "./predicates.js";

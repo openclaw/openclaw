@@ -32,6 +32,12 @@ import {
   validateWorkerInferenceTerminalFrame as validateInferenceTerminal,
 } from "./worker-inference.js";
 import { WORKER_PROTOCOL_MAX_PAYLOAD_BYTES as MAX_PAYLOAD_BYTES } from "./worker-protocol-primitives.js";
+import {
+  WORKER_TOOL_ADMISSION_METHOD,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+  WorkerToolAdmissionResponseFrameSchema as ToolAdmissionResponse,
+  validateWorkerToolAdmissionParams as validateToolAdmission,
+} from "./worker-tool-admission.js";
 
 const bundleHash = "a".repeat(64);
 const handshake: WorkerAdmissionHandshake = {
@@ -444,6 +450,96 @@ describe("worker protocol schemas", () => {
     const validate = (value: string) => Value.Check(CloseReason, value);
     checkAll(validate, ["admission-rejected", "credential-replaced", "placement-mismatch"]);
     check(validate, "not-a-worker-reason", false);
+  });
+
+  it("validates the additive worker tool admission contract", () => {
+    expect(WORKER_PROTOCOL_FEATURES).toContain(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE);
+    expect(WORKER_TOOL_ADMISSION_METHOD).toBe("worker.tool.admit");
+    const hello = {
+      type: "worker-hello-ok" as const,
+      environmentId: "worker-1",
+      sessionId: "session-1",
+      ownerEpoch: 1,
+      rpcSetVersion: WORKER_RPC_SET_VERSION,
+      protocolFeatures: [WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE],
+      credentialExpiresAtMs: 1_000,
+      policy: { heartbeatIntervalMs: 15_000, maxPayload: MAX_PAYLOAD_BYTES },
+    };
+    const helloFrame = (extra: Record<string, unknown>) => ({
+      type: "res" as const,
+      id: "req-1",
+      ok: true as const,
+      payload: { ...hello, ...extra },
+    });
+    check((value) => Value.Check(AdmissionResponse, value), helloFrame({ admitToolCalls: true }));
+    check(
+      (value) => Value.Check(AdmissionResponse, value),
+      helloFrame({ admitToolCalls: true, admitToolCallNames: ["exec", "read"] }),
+    );
+    checkAll(
+      (value) => Value.Check(AdmissionResponse, value),
+      [
+        helloFrame({ admitToolCalls: false }),
+        helloFrame({ admitToolCalls: true, admitToolCallNames: [] }),
+        helloFrame({ admitToolCalls: true, admitToolCallNames: ["exec", "exec"] }),
+      ],
+      false,
+    );
+    check(validateToolAdmission, {
+      runId: "run-1",
+      toolName: "exec",
+      toolCallId: "call-1",
+      attemptId: "attempt-1",
+      params: { command: "echo ok" },
+    });
+    check(validateToolAdmission, { runId: "run-1", toolName: "read", toolCallId: "call-2" });
+    let deep: unknown = "leaf";
+    for (let i = 0; i <= WORKER_TRANSCRIPT_MAX_JSON_DEPTH; i += 1) {
+      deep = { deep };
+    }
+    checkAll(
+      validateToolAdmission,
+      [
+        { toolName: "exec", toolCallId: "call-1" },
+        { runId: "run-1", toolName: "exec", toolCallId: "call-1", extra: true },
+        { runId: "run-1", toolName: "exec", toolCallId: "call-1", params: { deep } },
+        { runId: "run-1", toolName: "exec", toolCallId: "call-1", params: { bad: Infinity } },
+      ],
+      false,
+    );
+    const toolRes = (payload: unknown) => ({
+      type: "res" as const,
+      id: "req-2",
+      ok: true as const,
+      payload,
+    });
+    checkAll(
+      (value) => Value.Check(ToolAdmissionResponse, value),
+      [
+        toolRes({ outcome: "allow" }),
+        toolRes({ outcome: "allow", params: { command: "echo safe" } }),
+        toolRes({
+          outcome: "veto",
+          reason: "denied by audit",
+          deniedReason: "plugin-before-tool-call",
+        }),
+        toolRes({
+          outcome: "failure",
+          reason: "hook timed out",
+          disposition: "timed_out",
+        }),
+      ],
+    );
+    checkAll(
+      (value) => Value.Check(ToolAdmissionResponse, value),
+      [
+        toolRes({ outcome: "allow", extra: true }),
+        toolRes({ outcome: "veto", reason: "" }),
+        toolRes({ outcome: "failure", reason: "boom" }),
+        toolRes({ outcome: "failure", reason: "boom", disposition: "unknown" }),
+      ],
+      false,
+    );
   });
 });
 

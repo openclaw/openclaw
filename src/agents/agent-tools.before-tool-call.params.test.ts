@@ -8,7 +8,10 @@ import { addTestHook } from "../plugins/hooks.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { PluginHookBeforeToolCallEvent } from "../plugins/types.js";
 import { mergeParamsWithApprovalOverrides } from "./agent-tools.before-tool-call.approval.js";
-import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
+import {
+  rewrapToolWithBeforeToolCallHook,
+  wrapToolWithBeforeToolCallHook,
+} from "./agent-tools.before-tool-call.js";
 import { resetAdjustedParamsByToolCallIdForTests } from "./agent-tools.before-tool-call.state.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
@@ -215,4 +218,100 @@ it("classifies timeouts, unknown outcomes, cancellations, and exec states accura
       .filter(({ data }) => data.phase === "attempt_completed")
       .map(({ data }) => [data.toolCallId, data.outcome]),
   ).toEqual(rows.map((entry) => [entry[0], entry[3]]));
+});
+
+it("gates wrapped worker tools via admitToolCall with matching attemptId and survives rewrap", async () => {
+  const reported: Array<{ phase: string; toolCallId: string; attemptId: string }> = [];
+  const admitted: Array<{ toolName: string; toolCallId?: string; attemptId?: string }> = [];
+  const executed: unknown[] = [];
+  const baseTool: AnyAgentTool = {
+    name: "read",
+    label: "Read",
+    description: "Read fixture",
+    parameters: Type.Object({}),
+    async execute(_id, params) {
+      executed.push(params);
+      return { content: [], details: { status: "ok" } };
+    },
+  };
+  let mode: "allow" | "veto" | "failure" = "allow";
+  const wrapped = wrapToolWithBeforeToolCallHook(baseTool, {
+    runId: "run-worker-admit",
+    sessionId: "sess-worker-admit",
+    reportToolAttempt: (event) =>
+      reported.push({
+        phase: event.phase,
+        toolCallId: event.toolCallId,
+        attemptId: event.attemptId,
+      }),
+    admitToolCall: async (req) => {
+      admitted.push({
+        toolName: req.toolName,
+        toolCallId: req.toolCallId,
+        attemptId: req.attemptId,
+      });
+      if (mode === "veto") {
+        return {
+          blocked: true,
+          kind: "veto",
+          deniedReason: "plugin-before-tool-call",
+          reason: "blocked by gateway",
+          params: req.params,
+        };
+      }
+      if (mode === "failure") {
+        return {
+          blocked: true,
+          kind: "failure",
+          deniedReason: "plugin-before-tool-call",
+          disposition: "timed_out",
+          reason: "gateway admission timed out",
+          params: req.params,
+        };
+      }
+      return {
+        blocked: false,
+        params: { ...(req.params as Record<string, unknown>), rewritten: true },
+      };
+    },
+  });
+  // Simulate Code Mode's catalog rewrap, which must preserve ctx.admitToolCall.
+  const rewrapped = rewrapToolWithBeforeToolCallHook(wrapped, undefined, {
+    protectNetworkErrors: false,
+  });
+
+  await rewrapped.execute("tc-allow", { path: "a.txt" });
+  expect(executed).toEqual([{ path: "a.txt", rewritten: true }]);
+  expect(admitted[0]?.attemptId).toBeTruthy();
+  expect(reported).toEqual([
+    { phase: "attempt_started", toolCallId: "tc-allow", attemptId: admitted[0]?.attemptId },
+    { phase: "attempt_completed", toolCallId: "tc-allow", attemptId: admitted[0]?.attemptId },
+  ]);
+
+  mode = "veto";
+  const vetoed = await rewrapped.execute("tc-veto", { path: "b.txt" });
+  expect(vetoed.details).toMatchObject({ status: "blocked", reason: "blocked by gateway" });
+  expect(executed).toHaveLength(1);
+  expect(reported).toHaveLength(2);
+
+  mode = "failure";
+  await expect(rewrapped.execute("tc-fail", { path: "c.txt" })).rejects.toMatchObject({
+    name: "BeforeToolCallFailureError",
+    disposition: "timed_out",
+  });
+  expect(executed).toHaveLength(1);
+  expect(reported).toHaveLength(2);
+
+  // Without reportToolAttempt, admitToolCall still receives a generated attemptId and emits nothing.
+  let seenAttemptId: string | undefined;
+  const admitOnly = wrapToolWithBeforeToolCallHook(baseTool, {
+    runId: "run-worker-admit-only",
+    sessionId: "sess-worker-admit-only",
+    admitToolCall: async (req) => {
+      seenAttemptId = req.attemptId;
+      return { blocked: false, params: req.params };
+    },
+  });
+  await admitOnly.execute("tc-only", { path: "d.txt" });
+  expect(seenAttemptId).toBeTruthy();
 });

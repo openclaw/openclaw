@@ -109,6 +109,8 @@ export function toDisplayPath(resolved: string, cwd: string): string {
 export type ApplyPatchPathExtractionOptions = {
   /** Tool execution cwd. Defaults to process.cwd(), matching createApplyPatchTool. */
   cwd?: string;
+  /** True when cwd belongs to a remote worker/sandbox and must not be probed on this host. */
+  remoteCwd?: boolean;
   /** Run cancellation propagated to remote path disambiguation. */
   signal?: AbortSignal;
   /** Sandbox bridge used by apply_patch execution, when the tool runs in a sandbox. */
@@ -124,6 +126,9 @@ export async function resolveApplyPatchInputPath(
   options: ApplyPatchPathExtractionOptions = {},
 ): Promise<string> {
   const cwd = options.cwd ?? options.sandbox?.root ?? process.cwd();
+  if (options.remoteCwd && !options.sandbox) {
+    return normalizeFileReferencePrefix(raw);
+  }
   const preserved = await preserveAtPrefixedRelativePath(
     raw,
     cwd,
@@ -148,7 +153,10 @@ function normalizePatchPath(
   }
   const cwd = options.cwd ?? options.sandbox?.root ?? process.cwd();
   try {
-    const filePath = preserveAtPrefixedRelativePath(raw, cwd);
+    const filePath =
+      options.remoteCwd && !options.sandbox
+        ? normalizeFileReferencePrefix(raw)
+        : preserveAtPrefixedRelativePath(raw, cwd);
     const resolved = options.sandbox
       ? options.sandbox.bridge.resolvePath({
           filePath,
