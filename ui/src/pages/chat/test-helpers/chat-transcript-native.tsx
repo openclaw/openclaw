@@ -204,7 +204,8 @@ export async function mountTestTranscript(
   // Fake-timer callers advance this zero-delay task right after starting the mount.
   const pruned = flushDeferredRowPrune();
   const { session } = mounted;
-  if (session instanceof ChatSessionVirtualizerHost) {
+  // Without rows, placement starts with the first rendered row instead.
+  if (initialRows.length && session instanceof ChatSessionVirtualizerHost) {
     // A cold tail fills the viewport one posted task at a time; timers do not order with them.
     while (session.initialRange.pending) {
       await yieldChatTask();
