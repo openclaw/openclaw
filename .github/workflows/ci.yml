@@ -1068,8 +1068,11 @@ jobs:
           set -euo pipefail
           runner_profile="${CONFIGURED_RUNNER_PROFILE:-blacksmith}"
           case "$runner_profile" in
+            # This branch predates Boat. Its runs-on expressions already use
+            # Blacksmith for this value; keep the planner on the same backend.
+            boat) runner_profile=blacksmith ;;
             github | hybrid | blacksmith | runson) ;;
-            *) echo "OPENCLAW_CI_RUNNER_BACKEND must be github, hybrid, blacksmith, or runson" >&2; exit 1 ;;
+            *) echo "OPENCLAW_CI_RUNNER_BACKEND must be github, hybrid, blacksmith, runson, or boat" >&2; exit 1 ;;
           esac
           ci_qualification=false
           ci_shape=default
