@@ -70,10 +70,6 @@ function createSharedStateWorkerOwner() {
       hasUnclaimedSharedStateSqliteCleanup(entry.context.admission.databasePath));
   const retire = (entry: Entry, closeLeases = false): Promise<void> => {
     clearIdleRetirement(entry);
-    if (!closeLeases && entry.activeOperations !== 0 && !retiring.has(entry)) {
-      retireWhenReleased.add(entry);
-      return Promise.resolve();
-    }
     retireWhenReleased.delete(entry);
     stores.delete(entry);
     let attempt = retiring.get(entry);
@@ -148,6 +144,11 @@ function createSharedStateWorkerOwner() {
     error: unknown,
     stage: "admission" | "binding",
   ): Promise<never> => {
+    if (stores.has(entry) && entry.activeOperations !== 0) {
+      // A failed open cannot close the client holding another caller's accepted scope.
+      retireWhenReleased.add(entry);
+      throw error;
+    }
     try {
       await retire(entry);
     } catch (cleanupError) {
@@ -187,17 +188,18 @@ function createSharedStateWorkerOwner() {
         activeEntries.delete(entry);
       }
       refreshPressureSubscription();
+      if (!stores.has(entry)) {
+        return undefined;
+      }
+      const unavailable = !isSqliteWorkerStoreAvailable(store);
       if (
-        stores.has(entry) &&
-        ((!isSqliteWorkerStoreAvailable(store) && !hasActiveActorOperations(entry)) ||
-          (entry.activeOperations === 0 && retireWhenReleased.has(entry)))
+        unavailable
+          ? !hasActiveActorOperations(entry)
+          : entry.activeOperations === 0 && retireWhenReleased.has(entry)
       ) {
         // Co-users may await each other's callbacks across maintenance scopes.
         // Only their final release can join actor-wide client closure.
-        const pending =
-          !isSqliteWorkerStoreAvailable(store) && entry.actor
-            ? retireActor(entry.actor)
-            : retire(entry);
+        const pending = unavailable && entry.actor ? retireActor(entry.actor) : retire(entry);
         void pending.catch((error: unknown) => {
           log.warn("Shared-state worker retirement failed", {
             path: entry.context.admission.databasePath,
