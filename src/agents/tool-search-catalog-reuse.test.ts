@@ -28,91 +28,101 @@ import {
 describe("catalog reuse across run lifetimes", () => {
   afterEach(resetCodeModeTestState);
 
-  it("keeps the prepared executor when Code Mode compacts an already bound tool", async () => {
-    const config = { tools: { codeMode: { enabled: true } } };
-    const identity = { agentId: "main", sessionKey: "agent:main:admitted" };
-    const hookContext = { ...identity, config, runId: "catalog-run" };
-    const abort = new AbortController();
-    const seen: unknown[] = [];
-    const target = fakeTool("catalog_identity", "Read the identity of the admitted run.");
-    const registry = createEmptyPluginRegistry();
-    for (const hook of [
-      {
-        pluginId: "first",
-        priority: 10,
-        handler: vi.fn(async () => {
-          seen.push(["first", getGatewayToolCallerIdentity()]);
-        }),
-      },
-      {
-        pluginId: "second",
-        handler: vi.fn(async () => {
-          seen.push(["second", getGatewayToolCallerIdentity()]);
-        }),
-      },
-    ]) {
-      addTestHook({ ...hook, registry, hookName: "before_tool_call" });
-    }
-    initializeGlobalHookRunner(registry);
-    target.execute = async (_id, _args, signal) => {
-      seen.push(["target", getGatewayToolCallerIdentity()]);
-      expect(signal).toBe(abort.signal);
-      return { content: [], details: {} };
-    };
-    const prepared = wrapToolWithAbortSignal(
-      wrapToolWithGatewayCallerIdentity(
-        wrapToolWithBeforeToolCallHook(target, hookContext),
-        identity,
-      ),
-      abort.signal,
-    );
-    const surface = createAgentHarnessToolSurfaceRuntimeCore({ config, modelToolsEnabled: true });
-    try {
-      const ref = expectDefined(surface.toolSearchCatalogRef, "Code Mode catalog ref");
-      const modelBytes = (tools: AnyAgentTool[]) =>
-        JSON.stringify({
-          tools: tools.map(({ name, description, parameters }) => ({
-            name,
-            description,
-            parameters,
-          })),
-          prompt: buildCodeModeCatalogPrompt({ config, catalogRef: ref }, ref.current!.entries),
-        });
-      const expected = modelBytes(surface.compactTools([target], { hookContext }).tools);
-      const compacted = surface.compactTools([prepared], { hookContext: { ...hookContext } });
-      expect(modelBytes(compacted.tools)).toBe(expected);
-      const entry = expectDefined(ref.current?.entries[0], "Code Mode target");
-      const prepare = expectDefined(
-        getInternalToolExecutionPreparer(entry.tool),
-        "catalog preparer",
+  it.each([false, true])(
+    "keeps the prepared executor when Code Mode compacts an already bound tool (deployment policy: %s)",
+    async (gatewayPolicy) => {
+      const config = {
+        tools: {
+          codeMode: { enabled: true },
+          ...(gatewayPolicy ? { gatewayPolicy: { allow: ["catalog_identity"] } } : {}),
+        },
+      };
+      const identity = { agentId: "main", sessionKey: "agent:main:admitted" };
+      const hookContext = { ...identity, config, runId: "catalog-run" };
+      const abort = new AbortController();
+      const seen: unknown[] = [];
+      const target = fakeTool("catalog_identity", "Read the identity of the admitted run.");
+      const registry = createEmptyPluginRegistry();
+      for (const hook of [
+        {
+          pluginId: "first",
+          priority: 10,
+          handler: vi.fn(async () => {
+            seen.push(["first", getGatewayToolCallerIdentity()]);
+          }),
+        },
+        {
+          pluginId: "second",
+          handler: vi.fn(async () => {
+            seen.push(["second", getGatewayToolCallerIdentity()]);
+          }),
+        },
+      ]) {
+        addTestHook({ ...hook, registry, hookName: "before_tool_call" });
+      }
+      initializeGlobalHookRunner(registry);
+      target.execute = async (_id, _args, signal) => {
+        seen.push(["target", getGatewayToolCallerIdentity()]);
+        expect(signal).toBe(abort.signal);
+        return { content: [], details: {} };
+      };
+      const prepared = wrapToolWithAbortSignal(
+        wrapToolWithGatewayCallerIdentity(
+          wrapToolWithBeforeToolCallHook(target, hookContext),
+          identity,
+        ),
+        abort.signal,
       );
-      const call = await prepare({
-        toolCallId: "catalog-first",
-        args: { sessionKey: "untrusted" },
-      });
-      if (call.kind !== "ready") {
-        throw new Error("expected the catalog tool to reach execution preparation");
-      }
+      const surface = createAgentHarnessToolSurfaceRuntimeCore({ config, modelToolsEnabled: true });
       try {
-        await call.execute();
+        const ref = expectDefined(surface.toolSearchCatalogRef, "Code Mode catalog ref");
+        const modelBytes = (tools: AnyAgentTool[]) =>
+          JSON.stringify({
+            tools: tools.map(({ name, description, parameters }) => ({
+              name,
+              description,
+              parameters,
+            })),
+            prompt: buildCodeModeCatalogPrompt({ config, catalogRef: ref }, ref.current!.entries),
+          });
+        const expected = modelBytes(surface.compactTools([target], { hookContext }).tools);
+        const compacted = surface.compactTools([prepared], { hookContext: { ...hookContext } });
+        expect(modelBytes(compacted.tools)).toBe(expected);
+        const entry = expectDefined(ref.current?.entries[0], "Code Mode target");
+        const prepare = expectDefined(
+          getInternalToolExecutionPreparer(entry.tool),
+          "catalog preparer",
+        );
+        const call = await prepare({
+          toolCallId: "catalog-first",
+          args: { sessionKey: "untrusted" },
+        });
+        if (call.kind !== "ready") {
+          throw new Error("expected the catalog tool to reach execution preparation");
+        }
+        try {
+          await call.execute();
+        } finally {
+          call.dispose();
+        }
+        expect(seen).toEqual([
+          ["first", identity],
+          ["second", identity],
+          ["target", identity],
+        ]);
+        expect(getGatewayToolCallerIdentity()).toBeUndefined();
+        abort.abort();
+        await expect(prepare({ toolCallId: "catalog-aborted", args: {} })).rejects.toThrow(
+          "Aborted",
+        );
+        expect(seen).toHaveLength(3);
+        expect(entry.tool.execute).toBe(prepared.execute);
       } finally {
-        call.dispose();
+        surface.cleanup();
+        resetGlobalHookRunner();
       }
-      expect(seen).toEqual([
-        ["first", identity],
-        ["second", identity],
-        ["target", identity],
-      ]);
-      expect(getGatewayToolCallerIdentity()).toBeUndefined();
-      abort.abort();
-      await expect(prepare({ toolCallId: "catalog-aborted", args: {} })).rejects.toThrow("Aborted");
-      expect(seen).toHaveLength(3);
-      expect(entry.tool.execute).toBe(prepared.execute);
-    } finally {
-      surface.cleanup();
-      resetGlobalHookRunner();
-    }
-  });
+    },
+  );
 
   it("preserves deep MCP output validation when schema publication would truncate it", () => {
     let childSchema: Record<string, unknown> = { type: "string" };

@@ -220,12 +220,14 @@ suite.define(() => {
         const composer = pane.locator(".agent-chat__composer-combobox textarea");
         const streaming = action === "close while streaming";
         const liveText = "The field report is still coming in.";
-        if (streaming) {
-          const sent = await sendChat(page, gateway, "Start the report");
-          await gateway.emitGatewayEvent(
-            "chat",
-            chatDelta(requireString(sent.idempotencyKey, "run id"), liveText, "main"),
-          );
+        const runId = streaming
+          ? requireString(
+              (await sendChat(page, gateway, "Start the report")).idempotencyKey,
+              "run id",
+            )
+          : undefined;
+        if (runId) {
+          await gateway.emitGatewayEvent("chat", chatDelta(runId, liveText, "main"));
           await thread.locator(".chat-bubble.streaming").getByText(liveText).waitFor();
         }
         await composer.fill("Unsent field notes");
@@ -262,9 +264,16 @@ suite.define(() => {
         if (matching) {
           await thread.getByText("Folio 3 · orchard", { exact: true }).waitFor();
           await waitForTranscriptScrollIdle(thread);
-        } else if (streaming) {
+        } else if (runId) {
           await expect.poll(() => thread.locator('[data-entry-id^="folio-"]').count()).toBe(0);
-          await thread.locator(".chat-bubble.streaming").getByText(liveText).waitFor();
+          const reply = thread.locator(".chat-bubble.streaming");
+          await reply.getByText(liveText).waitFor();
+          const notice = thread.getByText("No matches in the messages loaded so far.");
+          await notice.waitFor();
+          const query = await search.inputValue();
+          await gateway.emitGatewayEvent("chat", chatDelta(runId, `${liveText} ${query}`, "main"));
+          await reply.getByText(query).waitFor();
+          await notice.waitFor({ state: "hidden" });
         } else {
           await thread.getByText("No matches in the messages loaded so far.").waitFor();
         }
