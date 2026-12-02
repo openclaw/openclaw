@@ -1164,20 +1164,24 @@ describe("combined security review entry point", () => {
 
     it.each([
       { name: "missing rows", total_count: 2, listed: [] },
-      { name: "duplicate rows", total_count: 3, listed: [{ ...run, id: 9 }, { ...run, id: 9 }] },
-    ])(
-      "keeps reported but unobserved runs unsettled with $name",
-      ({ listed, total_count }) => {
-        const result = reconcile({
-          [runsPath]: { total_count, workflow_runs: listed },
-        });
-        expectReview(result, "failure", 1);
-        expect(result.stderr).toContain("remains incomplete after reconciliation");
-        expect(
-          result.requests.some((entry) => entry.method === "GET" && entry.path.endsWith("/jobs")),
-        ).toBe(false);
+      {
+        name: "duplicate rows",
+        total_count: 3,
+        listed: [
+          { ...run, id: 9 },
+          { ...run, id: 9 },
+        ],
       },
-    );
+    ])("keeps reported but unobserved runs unsettled with $name", ({ listed, total_count }) => {
+      const result = reconcile({
+        [runsPath]: { total_count, workflow_runs: listed },
+      });
+      expectReview(result, "failure", 1);
+      expect(result.stderr).toContain("remains incomplete after reconciliation");
+      expect(
+        result.requests.some((entry) => entry.method === "GET" && entry.path.endsWith("/jobs")),
+      ).toBe(false);
+    });
 
     it("recovers when an omitted completed run is temporarily missing by ID", () => {
       const result = reconcile({
