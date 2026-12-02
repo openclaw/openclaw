@@ -170,6 +170,7 @@ function writeFormattedConsoleOutput(params: {
   formatted: string;
   write: (...args: unknown[]) => void;
   caller?: (...args: unknown[]) => void;
+  present?: (redacted: string) => string;
 }) {
   const consoleStyle = getConsoleSettings().style;
   const trimmed =
@@ -191,7 +192,8 @@ function writeFormattedConsoleOutput(params: {
             meta: stack === undefined ? undefined : { stack: stripAnsi(stack) },
           })
         : redactSensitiveText(stack ?? params.formatted);
-    const line = timestamp ? `${timestamp} ${rendered}` : rendered;
+    const presented = params.present ? params.present(rendered) : rendered;
+    const line = timestamp ? `${timestamp} ${presented}` : presented;
     clearActiveProgressLine();
     if (loggingState.forceConsoleToStderr) {
       process.stderr.write(`${line}\n`);
@@ -211,6 +213,41 @@ function writeFormattedConsoleOutput(params: {
     }
     throw err;
   }
+}
+
+function writeLoggedConsoleOutput(
+  params: Parameters<typeof writeFormattedConsoleOutput>[0] & {
+    level: Exclude<LogLevel, "fatal" | "silent">;
+  },
+) {
+  if (shouldSuppressConsoleMessage(params.formatted)) {
+    return;
+  }
+  try {
+    getLogger()[params.level](params.formatted);
+  } catch {
+    // Never block console output on logging failures.
+  }
+  writeFormattedConsoleOutput(params);
+}
+
+/** Preserve file capture and routing when a report needs presentation after final redaction. */
+export function writeCapturedConsoleReport(
+  message: string,
+  present: (redacted: string) => string,
+): boolean {
+  const original = loggingState.rawConsole;
+  if (!original) {
+    return false;
+  }
+  writeLoggedConsoleOutput({
+    level: "info",
+    args: [message],
+    formatted: message,
+    write: original.log,
+    present,
+  });
+  return true;
 }
 
 /** Writes a root logger line to the pre-capture console sink without re-entering file capture. */
@@ -295,15 +332,7 @@ export function enableConsoleCapture(): void {
           routedLevel = "warn";
         }
       }
-      if (shouldSuppressConsoleMessage(formatted)) {
-        return;
-      }
-      try {
-        getLogger()[routedLevel](formatted);
-      } catch {
-        // never block console output on logging failures
-      }
-      writeFormattedConsoleOutput({
+      writeLoggedConsoleOutput({
         level: routedLevel,
         args,
         formatted,

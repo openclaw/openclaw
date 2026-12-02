@@ -18,7 +18,7 @@ import { defaultRuntime } from "../runtime.js";
 import { displayPath, shortenHomeInString } from "../utils.js";
 import { formatMissingPluginMessage } from "./error-format.js";
 import { formatCliJsonFailure } from "./failure-output.js";
-import { formatPluginDiagnosticText } from "./plugins-diagnostic-report.js";
+import { writePluginDiagnosticReport } from "./plugins-diagnostic-report.js";
 import { quietPluginJsonLogger } from "./plugins-json-logger.js";
 import { formatPluginBundleFormat, formatPluginStatus } from "./plugins-list-format.js";
 
@@ -408,7 +408,7 @@ export async function runPluginsInspectCommand(
           inspect.plugin.status === "error" ? theme.error("Error:") : theme.muted("Reason:");
         lines.push("", `${label} ${terminalText`${inspect.plugin.error}`}`);
       }
-      return formatPluginDiagnosticText(lines.join("\n"));
+      return lines.join("\n");
     }
     return undefined;
   };
@@ -432,6 +432,6 @@ export async function runPluginsInspectCommand(
   } else if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    defaultRuntime.log(output);
+    writePluginDiagnosticReport(output);
   }
 }

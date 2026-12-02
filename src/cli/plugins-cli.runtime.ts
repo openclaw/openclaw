@@ -35,7 +35,7 @@ import type {
 } from "./plugins-cli.js";
 // Runtime implementations for `openclaw plugins` subcommands. Heavy plugin modules stay
 // lazy-loaded so the base CLI can start without activating the plugin registry.
-import { formatPluginDiagnosticText } from "./plugins-diagnostic-report.js";
+import { writePluginDiagnosticReport } from "./plugins-diagnostic-report.js";
 import type { RunPluginInstallCommandParams } from "./plugins-install-preflight.js";
 import { runWithLocalPluginState } from "./plugins-local-state.js";
 
@@ -484,14 +484,14 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
       const docs = formatDocsLink("/plugin", "docs.openclaw.ai/plugin");
       lines.push("");
       lines.push(`${theme.muted("Docs:")} ${docs}`);
-      return formatPluginDiagnosticText(lines.join("\n"));
+      return lines.join("\n");
     },
   );
   process.exitCode = exitCode;
   if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    defaultRuntime.log(output);
+    writePluginDiagnosticReport(output);
   }
 }
 
