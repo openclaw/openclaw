@@ -338,7 +338,8 @@ describe("ClawHub chat recommendations", () => {
         { pluginId: "whatsapp" },
         expect.anything(),
       );
-      expect(part(card, "status")?.textContent).toContain("Installed · Sign in needed");
+      expect(part(card, "status")?.textContent?.trim()).toBe("Installed");
+      expect(part(card, "installed svg")).not.toBeNull();
       expect(part(card, "status .btn__spinner")).toBeNull();
       part(card, "sign-in")!.click();
       await waitForSolid(() =>
