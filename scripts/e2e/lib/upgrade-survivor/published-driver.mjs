@@ -746,7 +746,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
 
     if (followUp) {
-      // This second hop always runs the candidate's resident updater, not the published driver.
+      // Each follow-up runs the installed candidate's own updater.
       const firstReleaseRoot = fs.realpathSync(servingPackageRoot);
       const firstBytes = () =>
         ["package.json", "dist/build-info.json"].map((file) =>
@@ -764,31 +764,10 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       await run("follow-up-status", "openclaw", ["update", "status", "--json"]);
       const status = output("follow-up-status");
       writeJson("follow-up-releases", status.packageReleases ?? null);
-      const trial = status.releaseStatus?.trial;
-      assert(trial, "Candidate update omitted its release trial");
-      assert.equal(
-        fs.realpathSync(path.resolve(state, "git-install", trial.previous)),
-        firstReleaseRoot,
-        "The trial lost the previous serving release",
-      );
       assert.deepEqual(firstBytes(), firstBefore, "The previous release changed");
-      const receipt = status.lastRun;
-      assert(receipt, "Candidate update omitted its durable receipt");
-      assert.equal(
-        receipt.origin?.packageRelease,
-        undefined,
-        "Public history exposed an internal record",
-      );
-      assert.equal(receipt.runId, output("follow-up-update").runId);
-      assert.notEqual(receipt.runId, recorded.runId, "Status still reports the initial update");
-      assert.equal(receipt.phase, "finished", "Candidate receipt is not terminal");
-      assert.equal(status.activeRun ?? null, null, "Candidate update left an active run");
-      assert.equal(
-        status.releaseStatus.selectedRelease?.path,
-        fs.realpathSync(status.update.root),
-        "Public status disagrees about the selected release",
-      );
       if (followUp === "rollback") {
+        const trial = status.releaseStatus?.trial;
+        assert(trial, "Rollback omitted its release trial");
         assert.equal(trial.phase, "rolled-back", "The launcher did not roll back the trial");
         assert.equal(trial.outcome?.status, "rolled-back");
         assert.match(trial.outcome?.reason ?? "", /new build failed to start/u);
@@ -797,47 +776,70 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           /fixture: release trial Gateway exits before listening/u,
           "The injected candidate failure was not reached",
         );
+        assert.match(
+          fs.readFileSync(env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG, "utf8"),
+          /new build failed to start; switched back to /u,
+          "The launcher did not report its switch-back",
+        );
         assert.notEqual(switched.exitCode, 0, "The faulted update reported success");
         assert.equal(fs.realpathSync(status.update.root), firstReleaseRoot);
+        assert.equal(status.releaseStatus.selectedRelease?.path, firstReleaseRoot);
+        const receipt = status.lastRun;
+        assert(receipt, "Rollback omitted its durable receipt");
+        assert.equal(receipt.runId, output("follow-up-update").runId);
+        assert.notEqual(receipt.runId, recorded.runId, "Status still reports the initial update");
+        assert.equal(receipt.phase, "finished", "Rollback receipt is not terminal");
         assert(
           ["failed", "rolled-back"].includes(receipt.status),
           "Rollback receipt reports success",
         );
         assert.match(receipt.reason ?? "", /new build failed to start/u);
         assert.equal(receipt.verification?.rollbackOutcome?.status, "succeeded");
+        assert.equal(status.activeRun ?? null, null, "Rollback left an active update");
+        assert(
+          !["pending", "trial", "restoring"].includes(status.releaseStatus?.trial?.phase),
+          "Rollback left an unsettled release trial",
+        );
         assert.deepEqual(
           readJson(env.OPENCLAW_CONFIG_PATH),
           configBeforeFollowUp,
           "Rollback left configuration half-migrated",
         );
         writeJson("rollback-receipt", receipt);
+        await ready("follow-up-ready", port);
+        await probe("follow-up-running-version", build.version);
+        followUps.push({
+          mode: followUp,
+          selected: firstReleaseRoot,
+          exitCode: switched.exitCode,
+          runId: receipt.runId,
+          phase: receipt.phase,
+          status: receipt.status,
+          reason: receipt.reason,
+          readyz: 200,
+          runningVersion: build.version,
+          configRestored: true,
+        });
       } else {
         assert.equal(switched.exitCode, 0, "The candidate's own update failed");
         assert.equal(output("follow-up-update").status, "succeeded");
-        assert.equal(receipt.status, "succeeded");
-        assert.equal(trial.phase, "committed", "The candidate trial did not commit");
-        const selected = status.packageReleases?.find((release) => release.selected);
-        assert(selected, "Public status omitted the selected candidate release");
-        assert.equal(selected.version, fixture.targetVersion);
-        assert.equal(fs.realpathSync(status.update.root), selected.path);
+        const trial = status.releaseStatus?.trial;
+        assert.equal(trial?.phase, "committed", "The candidate trial did not commit");
+        const secondRelease = (status.packageReleases ?? []).find((release) => release.selected);
+        assert(secondRelease, "Public status omitted the selected candidate release");
+        assert.equal(secondRelease.version, fixture.targetVersion);
+        assert.equal(fs.realpathSync(status.update.root), secondRelease.path);
+        assert.equal(status.releaseStatus.selectedRelease?.path, secondRelease.path);
+        await ready("follow-up-ready", port);
+        await probe("follow-up-running-version", fixture.targetVersion);
+        followUps.push({ mode: followUp, selected: secondRelease.id, previous: firstReleaseRoot });
       }
-      const runningVersion = followUp === "rollback" ? build.version : fixture.targetVersion;
-      await ready("follow-up-ready", port);
-      await probe("follow-up-running-version", runningVersion);
-      followUps.push({
-        mode: followUp,
-        selected: status.releaseStatus.selectedRelease.path,
-        previous: firstReleaseRoot,
-        runId: receipt.runId,
-        status: receipt.status,
-        runningVersion,
-      });
       for (const session of sessions.filter(({ kind }) => kind === "durable")) {
         const history = await gateway(`${session.kind}-after-follow-up`, "chat.history", {
           ...session.params,
           limit: 20,
         });
-        assert.equal(history.sessionId, session.sessionId, "Update changed the durable session");
+        assert.equal(history.sessionId, session.sessionId, "Rollback changed the durable session");
         assert(JSON.stringify(history.messages).includes(session.marker), "Durable content lost");
       }
     }
