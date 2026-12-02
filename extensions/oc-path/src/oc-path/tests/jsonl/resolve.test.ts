@@ -17,6 +17,22 @@ function rs(ocPath: string) {
 }
 
 describe("resolveJsonlOcPath", () => {
+  it("resolves a numbered line without inspecting the preceding records", () => {
+    const ast = parseJsonl(log);
+    let reads = 0;
+    const lines = ast.lines.map((entry) => ({
+      ...entry,
+      get line() {
+        reads++;
+        return entry.line;
+      },
+    }));
+
+    const result = resolveJsonlOcPath({ ...ast, lines }, parseOcPath("oc://events.jsonl/L4/event"));
+    expect(result).toMatchObject({ kind: "object-entry", line: 4 });
+    expect(reads).toBeLessThanOrEqual(2);
+  });
+
   it("returns root when no segments are given", () => {
     expect(rs("oc://session-events")?.kind).toBe("root");
   });
