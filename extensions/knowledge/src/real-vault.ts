@@ -138,7 +138,6 @@ export class RealVault {
         cache,
       ),
     );
-    access.assertCurrent();
     const after = await this.identity();
     if (
       JSON.stringify(after) !== JSON.stringify(before) ||
@@ -147,6 +146,7 @@ export class RealVault {
     ) {
       throw unavailable();
     }
+    access.assertCurrent();
     return result;
   }
 }

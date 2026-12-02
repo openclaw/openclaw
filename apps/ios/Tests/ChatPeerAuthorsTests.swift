@@ -15,7 +15,7 @@ struct ChatPeerAuthorsTests {
         return try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
     }
 
-    @Test func `other people's runs show the name on top and the initials on the last message`() throws {
+    @Test func `other people's runs show the avatar and name over the first message only`() throws {
         let rows = try [
             Self.message("a", sender: ("obviyus", "obviyus")),
             Self.message("b", sender: ("obviyus", "obviyus")),
@@ -29,10 +29,9 @@ struct ChatPeerAuthorsTests {
             guard case let .message(message) = rows[index] else { return nil }
             return placements[message.presentationID]
         }
-        #expect(placement(0)?.showsName == true)
-        #expect(placement(0)?.showsInitials == false)
-        #expect(placement(1)?.showsName == false)
-        #expect(placement(1)?.showsInitials == true)
+        #expect(placement(0)?.showsAuthor == true)
+        #expect(placement(1)?.showsAuthor == false)
+        #expect(placement(4)?.showsAuthor == true)
         // Yours, the agent's, and a message with no recorded sender stay where they were.
         #expect(placement(2) == nil)
         #expect(placement(3) == nil)

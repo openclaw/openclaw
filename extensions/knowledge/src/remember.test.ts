@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-runtime";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
+import { SqliteIdentityStore } from "./identity-store.js";
+import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import type { RememberInput } from "./remember-contract.js";
 import { claimPayload } from "./remember.js";
 import { createKnowledgeService } from "./service.js";
@@ -17,6 +21,12 @@ import {
 import { digest } from "./vault.js";
 
 const tempDirs = useTestTempDirs();
+type SavedRevision = { id: string; revision: number; hash: string };
+const fence = ({ id, revision, hash }: SavedRevision) => ({
+  id,
+  expectedRevision: revision,
+  expectedHash: hash,
+});
 
 async function fixture() {
   const f = await storeFixture(tempDirs.make("knowledge-remember-"), {
@@ -42,7 +52,27 @@ async function fixture() {
     );
   const record = (id: string) =>
     service.record_detail({ id, includeMetadata: true, includeEvidence: true }, owner);
-  return { ...f, service, owner, page, remember, record };
+  const withdraw = (saved: SavedRevision, reason: string) =>
+    service.withdraw({ requestId: randomUUID(), ...fence(saved), reason }, owner);
+  let reader: ReturnType<typeof createKnowledgeService> | undefined;
+  const reopen = () => (reader ??= createKnowledgeService(f.api));
+  const retry = (input: RememberInput, flushId?: string) =>
+    reopen().remember(
+      input,
+      flushId ? { ...owner, tool: { ...owner.tool, memoryFlush: { flushId } } } : owner,
+    );
+  const resume = (requestId: string) => reopen().resume({ requestId }, owner);
+  const stopAt = (stage: string) =>
+    new KnowledgeStorage(f.config, undefined, (reached) => {
+      if (reached === stage) {
+        throw new Error("interrupted");
+      }
+    });
+  const files = () =>
+    listDirectoryTreeStrictSync(path.join(f.root, "private", "artifacts")).map(
+      (e) => e.relativePath,
+    );
+  return { ...f, service, owner, page, remember, record, withdraw, retry, resume, stopAt, files };
 }
 
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
@@ -169,37 +199,29 @@ it("remember replays an accepted request once and rejects changed payloads", asy
   const f = await fixture();
   await f.page("Garden Pilot");
   const requestId = randomUUID();
-  const items: RememberInput["items"] = [
+  const items: RememberItems = [
     { text: "Prefers short replies.", kind: "preference", subject: "Garden Pilot" },
   ];
-  const storage = new KnowledgeStorage(f.config, undefined, (where) => {
-    if (where === "after-accept") {
-      throw new Error("interrupted");
-    }
-  });
-  const input: RememberInput = {
-    requestId,
-    attribution: "Synthetic user",
-    excerpt: "I prefer short replies.",
-    items,
-  };
+  const storage = f.stopAt("after-accept");
+  const input = archiveRequest("\uFEFFI prefer short replies.", items, requestId);
   await expect(storage.remember(input, accessFor(f.owner, true), "agent")).rejects.toThrow(
     "interrupted",
   );
-  const before = (await f.service.mutation({ requestId, includeFiles: false }, f.owner)).receipt!;
+  const receipt = async () =>
+    (await f.service.mutation({ requestId, includeFiles: false }, f.owner)).receipt!;
+  const before = await receipt();
   expect(before.state).toBe("accepted");
   const changed = () => f.remember([{ text: "Changed.", kind: "fact" }], { requestId });
-  await expect(changed()).rejects.toThrow();
-  expect(
-    (await f.service.mutation({ requestId, includeFiles: false }, f.owner)).receipt,
-  ).toStrictEqual(before);
+  await expect(changed()).rejects.toThrow(/different payload/);
+  expect(await receipt()).toStrictEqual(before);
   const replay = await createKnowledgeService(f.api).remember(input, f.owner);
   expect(replay.receipt!.state).toBe("published");
   expect(replay.receipt!.requestId).toBe(requestId);
   const { evidence } = await f.record(replay.items[0]!.id);
   expect(evidence!.map((e) => e.verified)).toStrictEqual([true]);
-  expect((await f.service.remember(input, f.owner)).items).toStrictEqual(replay.items);
+  expect((await f.retry(input)).items).toStrictEqual(replay.items);
   for (const change of [
+    { items: [...items, { text: "Ships Friday.", kind: "commitment" as const }] },
     { excerpt: "A different supporting excerpt." },
     { attribution: "Another synthetic speaker" },
     { items: [{ ...items[0]!, text: "  PREFERS short replies. " }] },
@@ -207,19 +229,9 @@ it("remember replays an accepted request once and rejects changed payloads", asy
     { items: [{ ...items[0]!, occurred_at: "2026-10-18" }] },
     { items: [{ ...items[0]!, about: "Different context" }] },
   ]) {
-    await expect(f.service.remember({ ...input, ...change }, f.owner)).rejects.toThrow(
-      /different payload/,
-    );
+    await expect(f.retry({ ...input, ...change })).rejects.toThrow(/different payload/);
   }
-  expect(
-    (await f.service.mutation({ requestId, includeFiles: false }, f.owner)).receipt,
-  ).toStrictEqual(replay.receipt);
-  await expect(
-    f.service.remember(
-      { ...input, items: [...items, { text: "Ships Friday.", kind: "commitment" }] },
-      f.owner,
-    ),
-  ).rejects.toThrow(/different payload/);
+  expect(await receipt()).toStrictEqual(replay.receipt);
   expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(1);
   await expect(changed()).rejects.toThrow(/different payload/);
   const again = await f.remember([
@@ -252,7 +264,7 @@ it("remember preserves different assertion dates and origins within calls and ag
     ["unknown occurrence", {}, { occurred_at: "2026-11-01" }],
     ["unknown due", {}, { due_at: "2026-11-02" }],
   ];
-  const items: RememberInput["items"] = pairs.flatMap(([name, left, right]) =>
+  const items: RememberItems = pairs.flatMap(([name, left, right]) =>
     [left, right].map((fields) =>
       Object.assign({ text: "Historical " + name + ".", kind: "commitment" as const }, fields),
     ),
@@ -282,7 +294,7 @@ it("remember preserves different assertion dates and origins within calls and ag
   expect(repeated.items.map((i) => i.id)).toStrictEqual(saved.items.map((i) => i.id));
 });
 
-it("remember rejects agent inference, oversized excerpts and missing request IDs outside a flush", async () => {
+it("remember rejects agent inference and oversized excerpts and replays a host flush", async () => {
   const f = await fixture();
   await expect(
     f.remember([{ text: "Seems tired.", kind: "belief", origin: "agent_inference" }]),
@@ -290,15 +302,19 @@ it("remember rejects agent inference, oversized excerpts and missing request IDs
   await expect(
     f.remember([{ text: "Big.", kind: "fact" }], { excerpt: "x".repeat(17 * 1024) }),
   ).rejects.toThrow();
-  await expect(
-    f.remember([{ text: "No id.", kind: "fact" }], { requestId: undefined }),
-  ).rejects.toThrow(/requires requestId/);
   const flush = { ...f.owner, tool: { ...f.owner.tool, memoryFlush: { flushId: "flush-1" } } };
   const input: RememberInput = {
     attribution: "flush",
     excerpt: "User: keep it.",
     items: [{ text: "Keep it.", kind: "preference" }],
   };
+  const readOnly = createKnowledgeService({
+    ...f.api,
+    pluginConfig: { ...f.api.pluginConfig, writesEnabled: false },
+  });
+  await expect(readOnly.remember(input, f.owner)).rejects.toThrow(
+    "Knowledge writes are disabled. This call used request ID",
+  );
   const saved = await f.service.remember(input, flush),
     retried = await f.service.remember(input, flush);
   expect(saved.items[0]!.status).toBe("inserted");
@@ -348,62 +364,139 @@ it("named and omitted subjects never guess competing names or create pages", asy
   expect(out.message).toMatch(/4 linked by inference/);
 });
 
-it("replays a legacy collapsed date batch without publishing the suppressed assertion", async () => {
+type RememberItems = RememberInput["items"];
+function archiveRequest(excerpt: string, items: RememberItems, requestId: string = randomUUID()) {
+  return { requestId, attribution: "Workshop", excerpt, items };
+}
+
+it("requires explicit receipt recovery when a legacy batch omitted an assertion", async () => {
   const f = await fixture();
-  const input: RememberInput & { requestId: string } = {
-    requestId: randomUUID(),
-    attribution: "Synthetic legacy user",
-    excerpt: "Ships Friday, first on November 1 then on November 2.",
-    items: [
-      { text: "Ships Friday.", kind: "commitment", occurred_at: "2026-11-01" },
-      { text: "Ships Friday.", kind: "commitment", occurred_at: "2026-11-02" },
+  const flushId = "released-remember-flush";
+  const claim = { text: "Ships Friday.", kind: "commitment" as const };
+  const input = archiveRequest(
+    "Ships Friday, first on November 1 then on November 2.",
+    [
+      { ...claim, occurred_at: "2026-11-01" },
+      { ...claim, occurred_at: "2026-11-02" },
     ],
-  };
+    deriveMemoryFlushRequestId(flushId, "Ships Friday.\nShips Friday."),
+  );
   // The original writer collapsed equal text/kind/subjects before attach + batch.
   const receipt = await retainedRememberBatch(f, input);
-  const restarted = createKnowledgeService(f.api);
-  const replay = await restarted.remember(input, f.owner);
-  expect(replay.receipt).toStrictEqual(receipt);
-  expect(replay.items.map(({ status, id }) => [status, id])).toStrictEqual([
-    ["inserted", receipt.items![0]!.id],
-    ["duplicate", receipt.items![0]!.id],
-  ]);
-  expect((await restarted.records_detail({ kind: "claim" }, f.owner)).total).toBe(1);
-  expect((await f.record(receipt.items![0]!.id)).record!.metadata!.occurred_at).toBe("2026-11-01");
-  await expect(
-    restarted.remember(
-      {
-        ...input,
-        items: [...input.items, { text: "Unrelated new claim.", kind: "fact" }],
-      },
-      f.owner,
-    ),
-  ).rejects.toThrow(/different payload/);
-  const fresh = await restarted.remember({ ...input, requestId: randomUUID() }, f.owner);
-  expect(fresh.items.map((item) => item.status)).toStrictEqual(["duplicate", "inserted"]);
-  expect((await restarted.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
-  expect((await restarted.remember(input, f.owner)).items).toStrictEqual(replay.items);
+  const changedDates = [input.items[0]!, { ...input.items[1]!, occurred_at: "2026-11-03" }];
+  await expect(f.retry({ ...input, requestId: undefined }, flushId)).rejects.toThrow(
+    receipt.requestId,
+  );
+  const fresh = await f.retry({ ...input, requestId: randomUUID(), items: changedDates });
+  expect(fresh.items.map((item) => item.status)).toEqual(["duplicate", "inserted"]);
+  expect((await f.record(fresh.items[1]!.id)).record?.metadata?.occurred_at).toBe("2026-11-03");
+  await f.withdraw(receipt, "Original withdrawn.");
+  await expect(f.retry({ ...input, items: changedDates })).rejects.toThrow(/knowledge_resume/);
+  expect(await f.resume(receipt.requestId)).toEqual(receipt);
 });
+
+it("does not substitute a replacement for an unrecorded external duplicate in a legacy flush", async () => {
+  const f = await fixture();
+  const a = await f.page("Atlas A"),
+    b = await f.page("Atlas B", { aliases: ["Shoreline"] });
+  const existing = { kind: "fact" as const, text: "The banner is green.", subject: "Shoreline" };
+  const first = await f.remember([existing], { excerpt: existing.text });
+  const flushId = "old-mixed-save";
+  const newClaim = { ...existing, subject: a.id };
+  const input = archiveRequest(
+    newClaim.text + " " + existing.text,
+    [newClaim, existing],
+    deriveMemoryFlushRequestId(flushId, [newClaim.text, existing.text].join("\n")),
+  );
+  const old = await retainedRememberBatch(f, input, rememberIntent(input), a.id);
+  await f.withdraw(first.receipt!, "Banner removed.");
+  const replaced = await f.remember([existing], { excerpt: existing.text });
+  expect(replaced.items[0]!.id).not.toBe(first.receipt!.id);
+  expect(await f.retry({ ...input, requestId: undefined }, flushId)).toMatchObject({
+    receipt: old,
+    items: [],
+  });
+  expect(await f.retry(input)).toMatchObject({ receipt: old, items: [] });
+  await f.withdraw(old, "Original insert withdrawn.");
+  await f.page("Atlas B", { ...fence(b), aliases: [] });
+  await f.page("Atlas A", { ...fence(a), aliases: ["Shoreline"] });
+  expect(await f.retry(input)).toMatchObject({ receipt: old, items: [] });
+  expect(await f.resume(old.requestId)).toEqual(old);
+});
+
+const rememberIntent = (input: RememberInput) =>
+  digest(canonical({ operation: "remember", input }));
+
+function archiveUpload(input: RememberInput & { requestId: string }) {
+  return {
+    requestId: input.requestId,
+    filename: "excerpt.txt",
+    mediaType: "text/plain",
+    attribution: input.attribution,
+    offset: 0,
+    data: Buffer.from(input.excerpt).toString("base64"),
+    final: true,
+  };
+}
+
+it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush", "duplicate only"])(
+  "recovers the original upload interrupted at %s before the claim batch",
+  async (stop) => {
+    const f = await fixture();
+    const flushId = stop === "implicit flush" ? "interrupted-flush" : undefined;
+    const text = "Blue door.";
+    const input = archiveRequest(
+      "The door is blue.",
+      [{ kind: "fact", text }],
+      flushId && deriveMemoryFlushRequestId(flushId, text),
+    );
+    const duplicate = stop === "duplicate only";
+    if (duplicate) {
+      await f.remember(input.items);
+    }
+    const barrier = duplicate
+      ? "attachment-after-chunk"
+      : flushId
+        ? "attachment-after-receipt"
+        : stop;
+    const writer = f.stopAt(barrier);
+    await expect(writer.attach(archiveUpload(input), accessFor(f.owner, true))).rejects.toThrow(
+      "interrupted",
+    );
+    const before = duplicate ? f.files() : undefined;
+    const retry = (changes = {}) => f.retry({ ...input, ...changes });
+    await expect(retry({ attribution: "Another speaker" })).rejects.toThrow(/different metadata/);
+    await expect(retry({ excerpt: "Other bytes." })).rejects.toThrow(/differs/);
+    const saved = flushId
+      ? await f.retry({ ...input, requestId: undefined }, flushId)
+      : await retry();
+    if (duplicate) {
+      expect(saved.items[0]?.status).toBe("duplicate");
+      expect(f.files()).toEqual(before);
+      return;
+    }
+    expect((await f.record(saved.items[0]!.id)).evidence?.[0]).toMatchObject({
+      verified: true,
+      path: `artifacts/${input.requestId}/excerpt.txt`,
+    });
+  },
+);
 
 async function retainedRememberBatch(
   f: Awaited<ReturnType<typeof fixture>>,
   input: RememberInput & { requestId: string },
   intent?: string,
+  subjectId?: string,
+  storage = new KnowledgeStorage(f.config),
 ) {
-  const storage = new KnowledgeStorage(f.config);
   const access = accessFor(f.owner, true);
-  const upload = await storage.attach(
-    {
-      requestId: input.requestId,
-      expectedVaultId: f.config.vaultId,
-      filename: "excerpt.txt",
-      mediaType: "text/plain",
-      attribution: input.attribution,
-      offset: 0,
-      data: Buffer.from(input.excerpt).toString("base64"),
-      final: true,
-    },
-    access,
+  const upload = await storage.attach(archiveUpload(input), access);
+  const evidence = { ...upload.evidence!, start_line: 1, end_line: 1 };
+  const payload = claimPayload(
+    input.items[0]!,
+    { subject: subjectId ? "attached" : "none", subjectId },
+    evidence,
+    input.attribution,
   );
   const vaultStatus = await f.service.status({}, f.owner);
   return storage.batch(
@@ -411,54 +504,174 @@ async function retainedRememberBatch(
       requestId: input.requestId,
       expectedVaultId: f.config.vaultId,
       expectedOntologyFingerprint: vaultStatus.ontologyFingerprint,
-      items: [
-        {
-          key: "i0",
-          kind: "claim",
-          input: claimPayload(
-            input.items[0]!,
-            { subject: "none" },
-            {
-              ...upload.evidence!,
-              start_line: 1,
-              end_line: 1,
-            },
-            input.attribution,
-          ),
-        },
-      ],
+      items: [{ key: "i0", kind: "claim", input: payload }],
     },
     access,
     "agent",
-    intent,
+    intent ? { intent } : undefined,
   );
 }
 
+it("requires explicit resume before publishing a legacy batch with unverifiable subjects", async () => {
+  const f = await fixture();
+  const atlas = await f.page("Atlas");
+  const beacon = await f.page("Beacon");
+  const item = { kind: "fact" as const, text: "The workshop opens.", subject: atlas.id };
+  const input = archiveRequest(item.text, [item]);
+  await expect(
+    retainedRememberBatch(f, input, undefined, atlas.id, f.stopAt("after-accept")),
+  ).rejects.toThrow("interrupted");
+  const read = async () =>
+    (await f.service.mutation({ requestId: input.requestId, includeFiles: false }, f.owner))
+      .receipt;
+  const accepted = await read();
+  expect(accepted?.state).toBe("accepted");
+  await expect(f.retry({ ...input, items: [{ ...item, subject: beacon.id }] })).rejects.toThrow(
+    /accepted.*knowledge_resume/,
+  );
+  expect(await read()).toEqual(accepted);
+  const published = await f.resume(input.requestId);
+  expect(published.state).toBe("published");
+  expect(await f.retry(input)).toMatchObject({ receipt: published, items: [] });
+});
+
+it.each([false, true])(
+  "recovers only the archived batch receipt (originally linked: %s)",
+  async (linked) => {
+    const f = await fixture();
+    const page = linked ? await f.page("Atlas") : undefined;
+    const item = { kind: "fact" as const, text: "The window opens.", subject: page?.id ?? "Atlas" };
+    const input = archiveRequest(item.text, [item]);
+    const receipt = await retainedRememberBatch(f, input, undefined, page?.id);
+    await f.page("Atlas");
+    const retry = (items: RememberItems) => f.retry({ ...input, items });
+    const archived = { receipt, items: [] };
+    expect(await retry([{ kind: "fact", text: item.text, infer_subject: false }])).toMatchObject(
+      archived,
+    );
+    expect(await retry([item])).toMatchObject(archived);
+    await expect(retry([item, { kind: "fact", text: "An unrelated claim." }])).rejects.toThrow(
+      /knowledge_resume/,
+    );
+    await expect(retry([{ ...item, text: "Another fact." }])).rejects.toThrow(/different payload/);
+  },
+);
+
+it("replays normalized duplicates from a full-intent legacy receipt", async () => {
+  const f = await fixture();
+  const input = archiveRequest("Ships Friday.", [
+    { kind: "fact", text: "Ships Friday." },
+    { kind: "fact", text: "  SHIPS Friday. " },
+    { kind: "fact", text: "ships friday.", infer_subject: false },
+  ]);
+  const receipt = await retainedRememberBatch(f, input, rememberIntent(input));
+  expect((await f.retry(input)).items).toEqual([
+    { status: "inserted", id: receipt.id, subject: "none" },
+    { status: "duplicate", id: receipt.id, subject: "none" },
+    { status: "duplicate", id: receipt.id, subject: "none" },
+  ]);
+});
+
 it("replays shipped prefixed remember receipts without relaxing changed retries", async () => {
   const f = await fixture();
-  const input: RememberInput & { requestId: string } = {
-    requestId: randomUUID(),
-    attribution: "Synthetic released user",
-    excerpt: "Ships Friday.",
-    items: [{ text: "Ships Friday.", kind: "commitment", occurred_at: "2026-11-01" }],
-  };
-  const receipt = await retainedRememberBatch(
-    f,
-    input,
-    "remember:" + digest(canonical({ operation: "remember", input })),
+  const subject = await f.page("Cedar project");
+  const flushId = "accepted-flush";
+  const input = archiveRequest(
+    "Ships Friday.",
+    [{ text: "Ships Friday.", kind: "commitment", subject: subject.id, occurred_at: "2026-11-01" }],
+    deriveMemoryFlushRequestId(flushId, "Ships Friday."),
   );
-  const restarted = createKnowledgeService(f.api);
-  const replay = await restarted.remember(input, f.owner);
+  const prefixed = "remember:" + rememberIntent(input);
+  const receipt = await retainedRememberBatch(f, input, prefixed, subject.id);
+  const replay = await f.retry(input);
   expect(replay.receipt).toStrictEqual(receipt);
-  expect(replay.items[0]!.id).toBe(receipt.items![0]!.id);
+  await f.withdraw(receipt, "Superseded.");
+  expect(await f.retry(input)).toEqual(replay);
+  await f.withdraw(subject, "Project withdrawn.");
+  expect(await f.retry({ ...input, requestId: undefined }, flushId)).toEqual(replay);
+  expect(replay.items[0]).toMatchObject({
+    id: receipt.id,
+    subject: "attached",
+    subjectId: subject.id,
+  });
+  expect(await f.resume(receipt.requestId)).toEqual(receipt);
+
+  const changed = [{ ...input.items[0]!, occurred_at: "2026-11-02" }];
   for (const change of [
-    { excerpt: "A different excerpt." },
-    { attribution: "A different speaker" },
-    { items: [{ ...input.items[0]!, occurred_at: "2026-11-02" }] },
+    { excerpt: "Other bytes" },
+    { attribution: "Other speaker" },
+    { items: changed },
   ]) {
-    await expect(restarted.remember({ ...input, ...change }, f.owner)).rejects.toThrow(
-      /different payload/,
-    );
+    await expect(f.retry({ ...input, ...change })).rejects.toThrow(/different payload/);
   }
-  expect((await restarted.records_detail({ kind: "claim" }, f.owner)).total).toBe(1);
+  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(0);
+});
+
+it("does not accept a duplicate-only remember canceled after its vault scan", async () => {
+  const f = await fixture();
+  const item = { kind: "fact" as const, text: "The Maple report is due." };
+  await f.remember([item]);
+  const checkpoints = new SqliteIdentityStore(f.config.statePath);
+  const storage = new KnowledgeStorage(f.config, checkpoints);
+  const controller = new AbortController();
+  const access = accessFor({ ...f.owner, signal: controller.signal }, true);
+  const run = storage.run.bind(storage);
+  const lookup = checkpoints.lookup.bind(checkpoints);
+  storage.run = (current, operation) =>
+    run(current, async (vault) => {
+      const result = await operation(vault);
+      checkpoints.lookup = async (key) => {
+        const manifest = await lookup(key);
+        controller.abort(new Error("Canceled before duplicate journal acceptance."));
+        return manifest;
+      };
+      return result;
+    });
+  const input = archiveRequest(item.text, [item]);
+  await expect(storage.remember(input, access, "agent")).rejects.toThrow(
+    "Canceled before duplicate journal acceptance.",
+  );
+  const history = await f.service.history({ limit: 25 }, f.owner);
+  expect(history.mutations.map((row) => row.requestId)).not.toContain(input.requestId);
+});
+
+it("recovers the original legacy flush receipt when its named subject was unlinked", async () => {
+  const f = await fixture();
+  const flushId = "unlinked-legacy-flush";
+  const text = "The ledger is blue.";
+  const input = archiveRequest(
+    text,
+    [{ kind: "fact", text, subject: "Atlas", about: "Atlas" }],
+    deriveMemoryFlushRequestId(flushId, text),
+  );
+  const old = await retainedRememberBatch(f, input, rememberIntent(input));
+  const retry = () => f.retry({ ...input, requestId: undefined }, flushId);
+  const north = await f.page("Atlas North", { aliases: ["Atlas"] });
+  await f.service.relink({}, f.owner);
+  expect((await f.record(old.id)).record?.metadata?.entities).toEqual([north.id]);
+  expect(await retry()).toMatchObject({ receipt: old, items: [] });
+  await f.page("Atlas South", { aliases: ["Atlas"] });
+  expect(await retry()).toMatchObject({ receipt: old, items: [] });
+  expect(await f.resume(old.requestId)).toEqual(old);
+});
+
+it("returns the winning duplicate when another writer accepts a planned insert", async () => {
+  const f = await fixture();
+  const text = "The workshop opens Tuesday.";
+  const input = archiveRequest(text, [{ kind: "fact", text }]);
+  const writer = new KnowledgeStorage(f.config);
+  const scan = writer.run.bind(writer);
+  let winner: Awaited<ReturnType<typeof writer.remember>> | undefined;
+  let originalFiles: string[] = [];
+  writer.run = async (access, operation) => {
+    const planned = await scan(access, operation);
+    await f.service.remember({ ...input, requestId: randomUUID() }, f.owner);
+    winner = await f.retry(input);
+    originalFiles = f.files();
+    return planned;
+  };
+  const result = await writer.remember(input, accessFor(f.owner, true), "agent");
+  expect(result.items[0]?.status).toBe("duplicate");
+  expect(result).toEqual(winner);
+  expect(f.files()).toEqual(originalFiles);
 });
