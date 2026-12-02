@@ -378,6 +378,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       agentId: params.setup.sessionAgentId,
       config: attempt.config,
       spawnDepth: preparedSessionEntry?.spawnDepth,
+      spawnMode: preparedSessionEntry?.subagentSpawnMode,
       cleanupBundleMcpOnRunEnd: attempt.cleanupBundleMcpOnRunEnd,
     }),
   });

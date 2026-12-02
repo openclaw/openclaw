@@ -23,6 +23,7 @@ export async function resolveCliSessionPromptFacts(
         agentId: options.agentId,
         config: params.config,
         spawnDepth: params.sessionEntry?.spawnDepth,
+        spawnMode: params.sessionEntry?.subagentSpawnMode,
         cleanupBundleMcpOnRunEnd: params.cleanupBundleMcpOnRunEnd,
       });
   const subagentPrompt = subagentInstructions
@@ -32,8 +33,8 @@ export async function resolveCliSessionPromptFacts(
     ? {
         ...params,
         runtimeContextFragments: [
-          ...(params.runtimeContextFragments ?? []),
           ...subagentPrompt.turnInstructions,
+          ...(params.runtimeContextFragments ?? []),
         ],
       }
     : params;

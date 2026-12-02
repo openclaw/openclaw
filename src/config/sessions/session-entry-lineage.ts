@@ -162,6 +162,7 @@ export function preserveSessionLineage(
     | "forkSource"
     | "forkedFromParent"
     | "spawnDepth"
+    | "subagentSpawnMode"
     | "subagentRole"
     | "subagentControlScope"
     | "blindPrompt"
@@ -179,6 +180,7 @@ export function preserveSessionLineage(
     forkSource: entry?.forkSource,
     forkedFromParent: sessionEntryForkedFromParent(entry) ? true : undefined,
     spawnDepth: entry?.spawnDepth,
+    subagentSpawnMode: entry?.subagentSpawnMode,
     subagentRole: entry?.subagentRole,
     subagentControlScope: entry?.subagentControlScope,
     blindPrompt: entry?.blindPrompt,

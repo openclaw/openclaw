@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../../../routing/session-key.js";
-import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import {
   splitExtraSystemPrompt,
   type RuntimeContextFragment,
@@ -17,6 +16,7 @@ export async function resolveSubagentStandingInstructions(params: {
   agentId: string;
   config?: OpenClawConfig;
   spawnDepth?: number;
+  spawnMode?: "run" | "session";
   cleanupBundleMcpOnRunEnd?: boolean;
 }): Promise<string | undefined> {
   const sessionKey = params.sessionKey;
@@ -34,21 +34,25 @@ export async function resolveSubagentStandingInstructions(params: {
         cfg: params.config,
         agentId: params.agentId,
       }),
-    getLatestSubagentRunByChildSessionKey(sessionKey, params.agentId),
+    params.spawnMode ? undefined : getLatestSubagentRunByChildSessionKey(sessionKey, params.agentId),
   ]);
-  // Ordinary launches precede registry registration; their cleanup flag carries
-  // the producer's mode until the retained child record is available.
+  // The session records its mode at spawn. Children spawned before that fall back to the run
+  // record, then to the launch's cleanup flag (ordinary launches precede registry registration).
   return buildSubagentStandingInstructions({
     childDepth,
     maxSpawnDepth: params.config?.agents?.defaults?.subagents?.maxSpawnDepth,
     spawnMode:
-      recordedRun?.spawnMode ?? (params.cleanupBundleMcpOnRunEnd === false ? "session" : "run"),
+      params.spawnMode ??
+      recordedRun?.spawnMode ??
+      (params.cleanupBundleMcpOnRunEnd === false ? "session" : "run"),
   });
 }
 
 /**
- * Splits a turn's extra prompt into its session part, led by any standing policy (the spawn
- * envelope's own copy dropped), and the producer-marked turn part as a turn instruction.
+ * Splits a turn's extra prompt into its session part and turn instructions. A subagent's session
+ * part is only its standing policy: whatever else its waking turn brings (spawn-time profile,
+ * output-schema and attachment notes, a producer's turn context) goes with that turn, so the
+ * system prompt doesn't depend on which turn woke the child.
  */
 export function splitSessionExtraSystemPrompt(params: {
   extraSystemPrompt?: string;
@@ -57,19 +61,25 @@ export function splitSessionExtraSystemPrompt(params: {
 }): { persistent?: string; turnInstructions: RuntimeContextFragment[] } {
   const split = splitExtraSystemPrompt(params);
   const standing = params.standingInstructions;
-  const persistent =
+  const launchNotes =
     standing && (split.persistent === standing || split.persistent?.startsWith(`${standing}\n\n`))
-      ? split.persistent.slice(standing.length).trimStart()
+      ? split.persistent.slice(standing.length).trim()
       : split.persistent;
+  const turnInstructions: RuntimeContextFragment[] = [];
+  if (standing && launchNotes) {
+    turnInstructions.push({
+      kind: "runtime-instruction",
+      text: `Additional subagent instructions:\n\n${launchNotes}`,
+    });
+  }
+  if (split.turn) {
+    turnInstructions.push({
+      kind: "runtime-instruction",
+      text: `Current turn instructions (apply only to this turn):\n\n${split.turn}`,
+    });
+  }
   return {
-    persistent: joinPresentTextSegments([standing, persistent]),
-    turnInstructions: split.turn
-      ? [
-          {
-            kind: "runtime-instruction",
-            text: `Current turn instructions (apply only to this turn):\n\n${split.turn}`,
-          },
-        ]
-      : [],
+    persistent: standing ?? split.persistent,
+    turnInstructions,
   };
 }

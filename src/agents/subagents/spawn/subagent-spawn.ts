@@ -255,6 +255,7 @@ export async function spawnSubagentDirect(
         modelPatch: plan.initialSessionPatch,
         swarmGroupId,
         collect: params.collect === true,
+        spawnMode,
         blind,
         outputSchema: params.outputSchema,
         firstAdmission: childPlan.resolved.firstAdmission,
