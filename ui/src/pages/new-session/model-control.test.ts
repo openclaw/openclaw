@@ -100,10 +100,14 @@ it("does not borrow a provider for an ambiguous draft target", async () => {
   });
   const agent = { id: "main", model: { primary: "model" } };
   control.load(context, "main", true, { agent });
-  const { find: agentOption } = controlQueries(control, context, "main", agent);
-  await vi.waitFor(() => expect(agentOption("model-option", "openai/model")).not.toBeNull());
-  expect(agentOption("thinking-option", "high")).toBeNull();
-  expect(agentOption("thinking-slider")).toBeNull();
+  await control.metadataRead;
+  const container = renderControl(control, context, "main", agent);
+  // Opening the picker starts a lazy panel import, independent of catalog readiness.
+  await vi.dynamicImportSettled();
+  flush();
+  expect(controlElement(container, "model-option", "openai/model")).not.toBeNull();
+  expect(controlElement(container, "thinking-option", "high")).toBeNull();
+  expect(controlElement(container, "thinking-slider")).toBeNull();
   expect(changed).not.toHaveBeenCalled();
 });
 
