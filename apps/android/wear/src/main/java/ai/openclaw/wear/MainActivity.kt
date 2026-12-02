@@ -424,12 +424,13 @@ internal fun OpenClawWearApp(
   val inputEnabled = state.connected && snapshot?.activeSessionId != null && state.canSubmitReply
   val editor = state.copyEditor?.takeIf { it.target == target }
   val original = editor?.original ?: retryAttempt
+  val draftText = draft?.text.orEmpty()
   val recoveryActions: (@Composable () -> Unit)? =
     if (original != null && target != null) {
       {
         WearMessageRecoveryActions(
           original = original.message,
-          draft = draft?.text.orEmpty(),
+          draft = draftText,
           editing = editor != null,
           originalUnconfirmed = original === retryAttempt,
           enabled = inputEnabled && !actionBusy,
@@ -581,7 +582,7 @@ internal fun OpenClawWearApp(
       )
       if (dialogActions != null) {
         WearMessageRecoveryDialog(
-          edited = editor != null && (retryAttempt == null || draft.text.trim() != editor.original.message),
+          edited = editor != null && (retryAttempt == null || draftText.trim() != editor.original.message),
           onDismiss = if (editor == null) viewModel::dismissDraftNotice else viewModel::closeDraftCopy,
           content = dialogActions,
         )

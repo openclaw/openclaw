@@ -30,6 +30,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.platform.compositionContext
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -37,6 +39,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -3397,9 +3400,17 @@ class WearChatEventFlowTest {
       idle()
       val controller = Robolectric.buildActivity(MainActivity::class.java, Intent().putExtra(extraWearLaunchTarget, target.rawValue))
       replyObserver = controller
-      controller.setup().visible()
-      vm = ViewModelProvider(controller.get())[WearViewModel::class.java]
+      controller.create()
       val root = controller.get().window.decorView
+      // The recognizer preview delay runs on the same main Looper the fixture advances.
+      root.compositionContext = root.createLifecycleAwareWindowRecomposer(Dispatchers.Main.immediate, controller.get().lifecycle)
+      controller
+        .start()
+        .postCreate(null)
+        .resume()
+        .visible()
+        .topActivityResumed(true)
+      vm = ViewModelProvider(controller.get())[WearViewModel::class.java]
       val metrics = app.resources.displayMetrics
       root.measure(View.MeasureSpec.makeMeasureSpec(metrics.widthPixels, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, View.MeasureSpec.EXACTLY))
       root.layout(0, 0, metrics.widthPixels, metrics.heightPixels)
@@ -3421,11 +3432,6 @@ class WearChatEventFlowTest {
       }
       clickAppAction(if (dictate) "Dictate" else "Type")
       settleApp()
-      if (dictate) {
-        // The production preview uses the coroutine default executor's real delay.
-        Thread.sleep(350L)
-        settleApp()
-      }
     }
 
     fun completeInput(
