@@ -204,6 +204,77 @@ extension ChatViewModelOutboxTests {
         #expect(model.outboxState(for: retained.id)?.isFailed == true)
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func uncertainVideoCannotBecomeANewDraft(permissionChangedOffline: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(
+            healthy: false,
+            sessions: [outboxSessionEntry(key: "main", thinkingLevels: ["off"], sessionID: "s", permissionMode: .full)],
+            supportsSessionSettingsCAS: true,
+            composerCapabilityCatalog: OpenClawChatComposerCapabilityCatalog(
+                sessionSettingsAvailable: true, permissionMutationAvailable: true, sessionSettingsCASAvailable: true))
+        let video = fileAttachment("clip.mp4", bytes: 12)
+        let command = queuedCommand(id: "video", text: "one clip", attachments: [video])
+        #expect(await store.enqueueCommand(command))
+        let vm = try await loadedModel(store, transport: transport)
+        defer { vm.detachTransport() }
+        let messageID = try outboxMessageID(vm, text: command.text)
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.socketLossesRemaining = 1
+            $0.sendGate = gate
+        }
+        await transport.goOnline()
+        await gate.waitUntilStarted()
+        let flush = try #require(vm.outboxFlushTask)
+        await gate.release()
+        await flush.value
+        #expect(await transport.state.socketLossKeys == [command.id])
+
+        if permissionChangedOffline {
+            vm.sessions = [outboxSessionEntry(key: "main", thinkingLevels: ["off"], sessionID: "s", permissionMode: .full)]
+            vm.sessionId = "s"
+            await vm.loadComposerCapabilities()
+            let target = vm.currentModelPatchTarget()
+            vm.selectComposerPermissionMode(.guarded)
+            await vm.waitForPendingSessionSettings(for: target)
+        } else {
+            await transport.state.update { $0.sendSettingsChanged = true }
+            await transport.goOnline()
+        }
+        try await waitForOutboxState { vm.outboxState(for: messageID)?.isFailed == true }
+        await settleOutboxFlushes(vm)
+        let unconfirmed = OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
+        #expect(await store.loadCommands().first?.lastError == unconfirmed)
+        #expect(!vm.canEditOutboxMessage(messageID))
+        vm.editOutboxMessage(messageID)
+        await settleOutboxMoves(vm)
+        #expect(vm.input.isEmpty && vm.attachments.isEmpty)
+        let retained = try #require(await store.loadCommands().first)
+        #expect(retained.id == command.id && retained.attachments == [video])
+
+        // Even an explicit retry's refusal describes that attempt, not the lost first reply.
+        await transport.state.update { $0.sendSettingsChanged = false; $0.sendRejects = true }
+        vm.retryOutboxMessage(messageID)
+        await transport.goOnline()
+        try await waitForOutboxState { vm.outboxState(for: messageID)?.isFailed == true &&
+            vm.outboxFailuresByMessageID[messageID]?.version.attemptVersion != retained.attemptVersion }
+        await settleOutboxFlushes(vm)
+        #expect(await store.loadCommands().first?.lastError == unconfirmed)
+        #expect(!vm.canEditOutboxMessage(messageID))
+        vm.editOutboxMessage(messageID)
+        await settleOutboxMoves(vm)
+        #expect(vm.input.isEmpty && vm.attachments.isEmpty)
+        #expect(await store.loadCommands().map(\.id) == [command.id])
+
+        await transport.state.update { $0.staleHistoryRows = [canonicalRow("one clip", idempotencyKey: "video:user")] }
+        await reloadHistory(vm)
+        #expect(await store.loadCommands().isEmpty)
+        #expect(vm.messages.filter { $0.idempotencyKey == "video:user" }.count == 1)
+    }
+
     @Test @MainActor func `edit moves a queued message into the composer and drops both bubbles`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
