@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
+  beginGatewayRestartSignalAdmission,
   getActiveGatewayRootWorkCount,
+  markGatewayRestartDraining,
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
@@ -45,6 +47,9 @@ beforeEach(() => {
   resetGatewayWorkAdmission();
   mocks.coreDrainPendingDeliveries.mockReset().mockResolvedValue(undefined);
   mocks.deliverOutboundPayloads.mockReset().mockResolvedValue([]);
+  log.info.mockReset();
+  log.warn.mockReset();
+  log.error.mockReset();
 });
 
 afterEach(resetGatewayWorkAdmission);
@@ -109,6 +114,41 @@ describe("plugin-sdk delivery queue drainPendingDeliveries", () => {
       expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
     });
 
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it.each(["restart", "stop (SIGTERM)"] as const)(
+    "skips quietly when gateway %s drain is active",
+    async (reason) => {
+      const loadsBefore = mocks.deliverRuntimeModuleLoads;
+      markGatewayRestartDraining(reason);
+
+      await expect(drain()).resolves.toBeUndefined();
+
+      expect(mocks.deliverRuntimeModuleLoads).toBe(loadsBefore);
+      expect(mocks.coreDrainPendingDeliveries).not.toHaveBeenCalled();
+      expect(log.info).toHaveBeenCalledWith(expect.stringContaining("Demo reconnect drain"));
+      expect(log.warn).not.toHaveBeenCalled();
+      expect(log.error).not.toHaveBeenCalled();
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+    },
+  );
+
+  it("skips quietly when a pending restart signal commits while waiting for admission", async () => {
+    expect(beginGatewayRestartSignalAdmission()).not.toBeNull();
+
+    const pending = drain();
+    await Promise.resolve();
+
+    expect(mocks.coreDrainPendingDeliveries).not.toHaveBeenCalled();
+
+    markGatewayRestartDraining("restart");
+    await expect(pending).resolves.toBeUndefined();
+
+    expect(mocks.coreDrainPendingDeliveries).not.toHaveBeenCalled();
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining("Demo reconnect drain"));
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(log.error).not.toHaveBeenCalled();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 

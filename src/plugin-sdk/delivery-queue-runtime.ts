@@ -4,7 +4,10 @@ import {
   drainPendingDeliveriesCore,
   type DeliverFn,
 } from "../infra/outbound/delivery-queue-recovery.js";
-import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import {
+  isGatewayRestartDrainError,
+  runWithGatewayIndependentRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 
 type DrainPendingDeliveriesOptions = Omit<
@@ -26,23 +29,32 @@ const loadOutboundDeliverRuntime = createLazyRuntimeModule(
  */
 export async function drainPendingDeliveries(opts: DrainPendingDeliveriesOptions): Promise<void> {
   const capturedState = captureDeliveryQueueStateContext(opts.stateDir);
-  await runWithGatewayIndependentRootWorkAdmission(async () => {
-    // Keep lazy resolution and draining in one lease so suspension cannot split the handoff.
-    const deliver =
-      opts.deliver ?? (await loadOutboundDeliverRuntime()).deliverOutboundPayloadsInternal;
-    await drainPendingDeliveriesCore(
-      {
-        ...opts,
-        deliver,
-        // Conversation records belong to the Gateway recovery loop, which reconstructs current
-        // route authority before delivery. Plugin reconnect drains cannot safely consume them.
-        selectEntry: (entry, now) =>
-          entry.deliveryCompletion?.kind === "conversation"
-            ? { match: false, bypassBackoff: false }
-            : opts.selectEntry(entry, now),
-      },
-      opts.deliver ? undefined : deliver,
-      capturedState,
-    );
-  }, "delivery-queue:drain");
+  try {
+    await runWithGatewayIndependentRootWorkAdmission(async () => {
+      // Keep lazy resolution and draining in one lease so suspension cannot split the handoff.
+      const deliver =
+        opts.deliver ?? (await loadOutboundDeliverRuntime()).deliverOutboundPayloadsInternal;
+      await drainPendingDeliveriesCore(
+        {
+          ...opts,
+          deliver,
+          // Conversation records belong to the Gateway recovery loop, which reconstructs current
+          // route authority before delivery. Plugin reconnect drains cannot safely consume them.
+          selectEntry: (entry, now) =>
+            entry.deliveryCompletion?.kind === "conversation"
+              ? { match: false, bypassBackoff: false }
+              : opts.selectEntry(entry, now),
+        },
+        opts.deliver ? undefined : deliver,
+        capturedState,
+      );
+    }, "delivery-queue:drain");
+  } catch (err) {
+    // Restart/stop admission refusals leave queued entries for startup recovery.
+    if (isGatewayRestartDrainError(err)) {
+      opts.log.info(`${opts.logLabel}: skipped while gateway is draining`);
+      return;
+    }
+    throw err;
+  }
 }
