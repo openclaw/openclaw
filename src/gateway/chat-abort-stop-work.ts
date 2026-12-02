@@ -1,9 +1,18 @@
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
+import { isSessionDeliveryGenerationRevokedError } from "../config/sessions/session-delivery-generation-errors.js";
+import type { TranscriptPin } from "../config/sessions/session-delivery-generation.types.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../config/sessions/transcript-lease.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
+import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
+import { trackSessionControllerSourceWork } from "../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceIdentity,
-  isRpcSourceQueued,
+  isEnqueuedRpcSource,
   listRpcSourceEntries,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
@@ -15,19 +24,16 @@ import {
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { accessLossStopText } from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
-import {
-  captureAbortedPartial,
-  deferAbortedPartialPersistence,
-  prepareChatAbortSessionSnapshot,
-  type AbortedPartialSnapshot,
-} from "./server-methods/chat-aborted-partial.js";
+import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
-import { persistAbortedPartials } from "./server-methods/chat-transcript-persistence.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 
 /** Stop labels on the aborted run; its partial output shows as interrupted. */
 type AccessLossStopReason = "access-removed" | "access-reduced";
+
+/** The conversation a stopped run belonged to: its key and the incarnation reset retires. */
+type StoppedConversation = { chat: ChatRef; pin: TranscriptPin };
 
 /**
  * Stops the work one person started, because a permission writer removed or lowered that
@@ -40,18 +46,24 @@ type AccessLossStopReason = "access-removed" | "access-reduced";
  */
 export async function stopWorkStartedBy(
   context: GatewayRequestContext,
-  params: { profileId: string; sessionKey?: string; stopReason: AccessLossStopReason },
+  params: {
+    profileId: string;
+    sessionKey?: string;
+    stopReason: AccessLossStopReason;
+    lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
+  },
 ): Promise<void> {
   const { profileId, sessionKey } = params;
-  const startedBy = (identity: { sessionKey?: string }, initiator?: { profileId?: string }) =>
+  const startedBy = (identity: { sessionKey?: string }, initiator?: AdmittedRunOperatorAuthority) =>
     initiator?.profileId === profileId &&
-    (sessionKey === undefined || identity.sessionKey === sessionKey);
+    (sessionKey === undefined || identity.sessionKey === sessionKey) &&
+    (params.lostWriteAccess?.(initiator) ?? true);
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
-  // Queued input is not started work; its own start is admitted again.
+  // Only an enqueued follow-up is admitted again. A preparing direct send keeps its grant.
   const runs = listRpcSourceEntries().filter(
     ([, entry]) =>
       matchesGateway(entry.input) &&
-      !isRpcSourceQueued(entry) &&
+      !isEnqueuedRpcSource(entry) &&
       startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
   );
   const commands = captureExecRequestCancellation(sessionKey ? { sessionKey } : {}, (identity) =>
@@ -71,7 +83,15 @@ export async function stopWorkStartedBy(
   await commands.settle().catch((error: unknown) => {
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
-  const bySession = new Map<string, { agentId?: string; runs: number; saves: Promise<void>[] }>();
+  const bySession = new Map<
+    string,
+    {
+      agentId?: string;
+      runs: number;
+      saves: Promise<unknown>[];
+      conversation?: StoppedConversation;
+    }
+  >();
   for (const session of stopped) {
     if (!session) {
       continue;
@@ -81,25 +101,59 @@ export async function stopWorkStartedBy(
       group = { agentId: session.agentId, runs: 0, saves: [] };
       bySession.set(session.sessionKey, group);
     }
+    // Runs in one session share its conversation; keep the first snapshot that resolved it.
+    group.conversation ??= session.conversation;
     group.runs++;
     if (session.deferredSave) {
       group.saves.push(session.deferredSave);
     }
   }
-  for (const [stoppedKey, { agentId, runs: count, saves }] of bySession) {
+  for (const [stoppedKey, { agentId, runs: count, saves, conversation }] of bySession) {
     // A stopped run recorded this profile when it started, so its display entry exists.
     const name = getResidentUserProfileDisplay(profileId).displayName ?? "a former member";
     const warn = (message: string) =>
       context.logGateway.warn(`Could not record stopped runs in ${stoppedKey}: ${message}`);
+    if (!conversation) {
+      warn("the stopped conversation could not be identified");
+      continue;
+    }
     const recordNotice = async () => {
-      const notice = await injectGatewayAssistantMessage(context, {
-        sessionKey: stoppedKey,
-        agentId,
-        message: accessLossStopText(count, name),
-        literal: true,
-      });
-      if (!notice.ok) {
-        warn(notice.error.message);
+      // Reset keeps the transcript id and starts a new conversation; the notice belongs to the
+      // one these runs were stopped in, so it holds that conversation's incarnation.
+      // Accepted edges: an incognito session's lease checks only at acquire, so a reset (a
+      // delete) after it logs a warning instead of the info line, and a re-created incognito
+      // session under the same key is not fenced. A reset racing an unrelated inject failure
+      // is logged as a reset.
+      let lease: TranscriptLease | undefined;
+      try {
+        lease = await acquireTranscriptLease(conversation.chat, conversation.pin, {
+          exact: "lifecycle",
+        });
+        const notice = await injectGatewayAssistantMessage(
+          context,
+          {
+            sessionKey: stoppedKey,
+            agentId,
+            message: accessLossStopText(count, name),
+            literal: true,
+          },
+          lease.assertCurrent,
+        );
+        if (!notice.ok) {
+          // The inject reports a revoked hold as an ordinary failure; ask the hold itself.
+          lease.assertCurrent();
+          warn(notice.error.message);
+        }
+      } catch (error) {
+        if (!isSessionDeliveryGenerationRevokedError(error)) {
+          warn(formatErrorMessage(error));
+          return;
+        }
+        context.logGateway.info(
+          `Access-loss notice not recorded in ${stoppedKey}: the conversation was reset or deleted.`,
+        );
+      } finally {
+        lease?.release();
       }
     };
     // A producer can retain execution after cancellation. Only its session notice waits for it,
@@ -127,41 +181,24 @@ async function stopRun(
   active: RpcSourceRef,
   stopReason: AccessLossStopReason,
 ) {
-  const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
+  const { sessionKey, agentId } = getRpcSourceIdentity(active);
   const cfg = context.getRuntimeConfig();
-  const session = await prepareChatAbortSessionSnapshot({ cfg, key: sessionKey, agentId });
-  let snapshot: AbortedPartialSnapshot | undefined;
+  // Reset joins this source's work before rotating its lifecycle revision. Keep the
+  // snapshot under that fence, but never wait for transcript I/O before cancelling.
+  const snapshot = prepareChatAbortSessionSnapshot({ cfg, key: sessionKey, agentId });
+  trackSessionControllerSourceWork(active.input, snapshot);
   const { aborted, descendants, failure } = await stopExactClientRun({
     ops: createChatAbortOps(context),
     cfg,
     runId,
     active,
     stopReason,
+    diagnosticReason: "authority-revoked",
     hookContext: {},
     stoppedSession: { agentId, sessionKey },
-    onAbortPrepared: () => {
-      const text = context.chatRunState.resolveBuffer(runId, { final: true }).text;
-      if (active.adapter.controlUiVisible === false || !text?.trim()) {
-        return undefined;
-      }
-      snapshot = captureAbortedPartial({
-        runId,
-        sessionKey,
-        sessionId,
-        agentId,
-        text,
-        abortOrigin: "rpc",
-        resolveTerminalProducer: active.adapter.resolveTerminalProducer,
-        session,
-      });
-      return deferAbortedPartialPersistence(snapshot, context);
-    },
   });
   if (aborted) {
-    await Promise.all([
-      snapshot && persistAbortedPartials({ context, snapshots: [snapshot] }),
-      waitForChatAbortTerminalPersistence(active),
-    ]);
+    await waitForChatAbortTerminalPersistence(active);
   }
   if (failure) {
     throw failure.error;
@@ -169,7 +206,24 @@ async function stopRun(
   if (descendants?.status === "error") {
     throw new Error(descendants.error);
   }
+  const session = await snapshot;
+  const stoppedIn = session.ok ? session.value : undefined;
+  const conversation: StoppedConversation | undefined =
+    stoppedIn?.storePath && stoppedIn.entry?.sessionId
+      ? {
+          chat: chatRef({
+            agentId: stoppedIn.agentId,
+            storePath: stoppedIn.storePath,
+            sessionKey: stoppedIn.canonicalKey,
+          }),
+          pin: {
+            sessionId: stoppedIn.entry.sessionId,
+            lifecycleRevision: stoppedIn.entry.lifecycleRevision,
+          },
+        }
+      : undefined;
+  // The run's producer saves its partial; the notice orders after that save.
   return aborted
-    ? { sessionKey, agentId, deferredSave: snapshot?.ok ? snapshot.settlement.deferred : undefined }
+    ? { sessionKey, agentId, conversation, deferredSave: active.adapter.abortedPartialSave }
     : undefined;
 }

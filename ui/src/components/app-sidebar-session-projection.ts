@@ -54,6 +54,7 @@ type SidebarProjectionInput = {
   sections?: SidebarSessionSection<SidebarRecentSession>[];
   /** Personal pins render in the Pinned section above these sections, never twice. */
   pinnedKeys?: ReadonlySet<string>;
+  personalPins?: readonly SidebarRecentSession[];
   pinTime?: number;
   grouping: SidebarSessionsGrouping;
   knownGroups: string[] | undefined;
@@ -566,7 +567,7 @@ export class SidebarSessionProjection {
       this.#heldSubtitles.delete(key);
     }
 
-    const { grouping, knownGroups, selfOwnerId, sectionOrder, catalogIds } = input;
+    const { grouping } = input;
     const hideEmptyGroups =
       input.listLoaded &&
       (input.emptyGroupsMode === "always" ||
@@ -580,13 +581,7 @@ export class SidebarSessionProjection {
               (row) => !isListedInPinnedSection(row, pinnedKeys, input.pinTime ?? Date.now()),
             )
           : input.rows,
-        {
-          grouping,
-          knownGroups,
-          selfOwnerId,
-          sectionOrder,
-          catalogIds,
-        },
+        input,
       ).filter(
         (section) =>
           section.id !== "pinned" &&

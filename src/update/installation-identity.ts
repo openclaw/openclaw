@@ -25,6 +25,21 @@ import { resolvePrefix } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
+/** Where the checkout lives: a Git install runs from a checkout or from a release worktree of one. */
+export async function detectUpdateInstall(
+  runningRoot: string,
+): Promise<{ kind: "git"; checkout: string } | { kind: "package" }> {
+  const common = await runCommandWithTimeout(
+    ["git", "-C", runningRoot, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { timeoutMs: 10_000 },
+  ).catch(() => null);
+  const dir = common?.code === 0 ? common.stdout.trim() : "";
+  if (!dir) {
+    return { kind: "package" };
+  }
+  return { kind: "git", checkout: path.basename(dir) === ".git" ? path.dirname(dir) : runningRoot };
+}
+
 export class UnverifiedForegroundUpdateOwnerError extends Error {
   override name = "UnverifiedForegroundUpdateOwnerError";
 

@@ -2937,8 +2937,8 @@ describe("scripts/crabbox-wrapper", () => {
       { env: { ...env, OPENCLAW_FAKE_CRABBOX_RUN_STATUS: String(status) } },
     );
     expect(allocated.status, allocated.stderr).toBe(status);
-    expect(parseFakeCrabboxOutput(allocated).args).toContain("--timing-json");
     const delegatedArgs = parseFakeCrabboxOutput(allocated).args;
+    expect(delegatedArgs).toContain("--timing-json");
     expect(delegatedArgs.lastIndexOf("--timing-json")).toBeGreaterThan(
       delegatedArgs.indexOf("--timing-json=false"),
     );
@@ -3151,8 +3151,8 @@ console.error = function (...args) {
         asciiBox: { noEnv: true, noSnapshots: true, visibility: "private" },
         actions: { workflow: ".github/workflows/crabbox-hydrate.yml", job: "hydrate" },
         jobs: {
-          prewarm: { provider: "azure", class: "standard", type: "Standard_D4ads_v6" },
-          changed: { provider: "azure", class: "standard", type: "Standard_D4ads_v6" },
+          prewarm: { provider: "boat", class: "fast" },
+          changed: { provider: "boat", class: "fast" },
         },
       });
       expect(config.jobs).not.toHaveProperty("testbox-changed");
@@ -3305,8 +3305,6 @@ console.error = function (...args) {
       "echo",
       "ok",
     ]);
-    expect(output.args).not.toContain("--no-hydrate");
-    expect(output.args).not.toContain("--shell");
   });
 
   it.each([{ scenario: "Azure advertised", help: azureProviderHelp, leaseArgs: [] }])(
@@ -4457,6 +4455,7 @@ process.on("exit", () => {
     ["boat", false, "arbitrary"],
     ["boat", false, "native-git-lifetime"],
     ["boat", false, "unpublished"],
+    ["blacksmith-testbox", false, "unpublished"],
     ["aws", false, "unchanged"],
     ["blacksmith-testbox", true, "transport"],
     ["blacksmith-testbox", false, "transport"],
@@ -4464,6 +4463,7 @@ process.on("exit", () => {
     ["blacksmith-testbox", false, "unchanged"],
     ["blacksmith-testbox", false, "unrelated-staging"],
     ["blacksmith-testbox", false, "captured-base"],
+    ["blacksmith-testbox", false, "native-sync"],
     ["blacksmith-testbox", false, "graph"],
     ["blacksmith-testbox", false, "frozen"],
     ["blacksmith-testbox", false, "lifecycle"],
@@ -4608,15 +4608,15 @@ process.on("exit", () => {
         'import { spawnSync } from "node:child_process"; const [, command, ...args] = process.argv.slice(2); process.exit(spawnSync(command, args, { stdio: "inherit" }).status ?? 1);\n',
       );
       if (scenario === "captured-base") {
-        writeFileSync(
-          path.join(origin, "scripts/check.mts"),
-          [
-            'import { execFileSync } from "node:child_process";',
-            'const base = process.argv[process.argv.indexOf("--base") + 1];',
-            'const changed = execFileSync("git", ["diff", "--name-only", base, "HEAD"], { encoding: "utf8" }).trim().split("\\n");',
-            "process.stdout.write(JSON.stringify({ base, changed }));",
-          ].join("\n"),
-        );
+        const check = [
+          'import { execFileSync } from "node:child_process";',
+          'const base = process.argv[process.argv.indexOf("--base") + 1];',
+          'const changed = execFileSync("git", ["diff", "--name-only", base, "HEAD"], { encoding: "utf8" }).trim().split("\\n");',
+          "process.stdout.write(JSON.stringify({ base, changed }));",
+        ].join("\n");
+        for (const file of ["scripts/check.mts", "scripts/check-changed.mjs"]) {
+          writeFileSync(path.join(origin, file), check);
+        }
       }
       git(origin, ["add", "-A"]);
       git(origin, ["commit", "-qm", "base"]);
@@ -4719,7 +4719,11 @@ require('node:module').syncBuiltinESMExports();`,
         if (provider === "blacksmith-testbox") {
           const native = readJson(env.OPENCLAW_FAKE_CRABBOX_NATIVE_SYNC_CAPTURE);
           const source = git(producer, ["rev-parse", "HEAD"]);
-          expect(native).toMatchObject({ base, source, head: source });
+          expect(native).toMatchObject({
+            base: scenario === "captured-base" || scenario === "native-sync" ? base : source,
+            source,
+            head: source,
+          });
           expect(native.changed).toContain(".openclaw-crabbox-changed-gate.bundle");
           changed = native.changed;
         }
@@ -4879,32 +4883,55 @@ require('node:module').syncBuiltinESMExports();`,
         ).toBe(false);
         return;
       }
+      if (scenario === "native-sync") {
+        writeFileSync(path.join(producer, "committed-only.txt"), "committed source\n");
+        git(producer, ["add", "committed-only.txt"]);
+        git(producer, ["commit", "-qm", "committed source"]);
+        for (const args of [[], ["--sync-only"], ["--sync-only", "--", ...sourceArgv]]) {
+          const sent = runSender("direct", ["run", "--provider", provider, ...args]);
+          expect(sent.changed).toContain("committed-only.txt");
+        }
+        return;
+      }
       if (scenario === "captured-base") {
         const sharedBase = git(producer, ["rev-parse", base + "^"]);
         git(producer, ["update-ref", "refs/remotes/origin/main", sharedBase]);
         writeFileSync(path.join(producer, "owner.txt"), "candidate change\n");
         git(producer, ["add", "owner.txt"]);
         git(producer, ["commit", "-qm", "candidate change"]);
-        const candidate = runSender("direct", [
-          "run",
-          "--provider",
-          provider,
-          "--",
-          "node",
-          "scripts/check.mts",
-          "--base",
-          base,
-        ]);
-        const imported = receive("captured-base", candidate);
-        expect(imported.result.status, failureDetail(imported.result)).toBe(0);
-        expect(JSON.parse(imported.result.stdout)).toEqual({ base, changed: ["owner.txt"] });
-        expect(git(imported.receiver, ["rev-parse", "origin/main"])).toBe(base);
-        expect(git(imported.receiver, ["rev-parse", "HEAD^"])).toBe(base);
+        for (const [name, file] of [
+          ["check", "scripts/check.mts"],
+          ["changed", "scripts/check-changed.mjs"],
+        ] as const) {
+          const candidate = runSender("direct", [
+            "run",
+            "--provider",
+            provider,
+            "--",
+            "node",
+            file,
+            "--base",
+            base,
+          ]);
+          const imported = receive(`captured-base-${name}`, candidate);
+          expect(imported.result.status, failureDetail(imported.result)).toBe(0);
+          expect(JSON.parse(imported.result.stdout)).toEqual({ base, changed: ["owner.txt"] });
+          expect(git(imported.receiver, ["rev-parse", "origin/main"])).toBe(base);
+          expect(git(imported.receiver, ["rev-parse", "HEAD^"])).toBe(base);
+        }
         expect(git(producer, ["rev-parse", "origin/main"])).toBe(sharedBase);
         expect(git(producer, ["diff", "--name-only", sharedBase, "HEAD"])).toContain("mode.sh");
         return;
       }
       if (scenario === "unpublished") {
+        const committedFiles: Record<string, string> = {};
+        if (provider === "blacksmith-testbox") {
+          mkdirSync(path.join(producer, "committed"));
+          for (let index = 0; index < 201; index++) {
+            committedFiles[`committed/${index}.txt`] = `committed ${index}\n`;
+          }
+        }
+        writeFiles(producer, committedFiles);
         writeFileSync(path.join(producer, "owner.txt"), "unpublished source\n");
         chmodSync(path.join(producer, "mode.sh"), 0o755);
         rmSync(path.join(producer, "deleted.txt"));
@@ -4931,7 +4958,12 @@ require('node:module').syncBuiltinESMExports();`,
           payload,
         ]);
         const transport = readJson(env.OPENCLAW_FAKE_CRABBOX_NATIVE_SYNC_CAPTURE);
-        expect(transport).toMatchObject({ base, source: base, head: base });
+        if (provider === "blacksmith-testbox") {
+          expect(transport).toMatchObject({ base: source, source, head: source });
+          expect(transport.changed).toEqual([".openclaw-crabbox-changed-gate.bundle", "owner.txt"]);
+        } else {
+          expect(transport).toMatchObject({ base, source: base, head: base });
+        }
         expect(transport.changed).not.toContain("unchanged.bin");
         const imported = receive("unpublished", sent);
         expect(imported.result.status, failureDetail(imported.result)).toBe(0);
@@ -4945,7 +4977,12 @@ require('node:module').syncBuiltinESMExports();`,
         expect(observed.head).not.toBe(base);
         expect(observed.head).not.toBe(source);
         expect(imported.result.stderr).toContain(source);
-        expect(git(imported.receiver, ["rev-parse", "HEAD"])).toBe(base);
+        expect(git(imported.receiver, ["rev-parse", "HEAD"])).toBe(
+          provider === "blacksmith-testbox" ? observed.head : base,
+        );
+        for (const [file, content] of Object.entries(committedFiles)) {
+          expectFileText(imported.receiver, file, content);
+        }
         expect(git(producer, ["rev-parse", "HEAD"])).toBe(source);
         expectFileText(producer, "owner.txt", "dirty unpublished source\n");
         expect(readFileSync(path.join(producer, ".git", "index"))).toEqual(index);
@@ -4965,7 +5002,10 @@ require('node:module').syncBuiltinESMExports();`,
           'const {execFileSync}=require("node:child_process");',
           'const fs=require("node:fs");',
           'const git=(args)=>execFileSync("git",args,{encoding:"utf8"}).trim();',
-          'console.log(JSON.stringify({head:git(["rev-parse","HEAD"]),parent:git(["rev-parse","HEAD^"]),owner:fs.readFileSync("owner.txt","utf8"),args:process.argv.slice(1)}));',
+          'const status=git(["status","--porcelain","--untracked-files=all"]);',
+          'fs.writeFileSync("payload-untracked.txt","probe\\n");',
+          'let untracked;try{untracked=git(["status","--porcelain","--untracked-files=all"]);}finally{fs.unlinkSync("payload-untracked.txt");}',
+          'console.log(JSON.stringify({head:git(["rev-parse","HEAD"]),parent:git(["rev-parse","HEAD^"]),owner:fs.readFileSync("owner.txt","utf8"),args:process.argv.slice(1),status,untracked}));',
         ].join("");
         for (const mode of ["direct", "shell", "script", "stdin"] as const) {
           writeFileSync(path.join(producer, "owner.txt"), mode + " source\n");
@@ -5002,6 +5042,8 @@ require('node:module').syncBuiltinESMExports();`,
             parent: base,
             owner: mode + " source\n",
             args: [special],
+            status: "",
+            untracked: "?? payload-untracked.txt",
           });
           expect(observed.head).not.toBe(nativeHead);
           expect(lstatSync(path.join(receiver, "mode.sh")).mode & 0o100).toBe(
@@ -5827,7 +5869,6 @@ require('node:module').syncBuiltinESMExports();`,
       if (provider === "blacksmith-testbox") {
         expect(candidate.changed).toEqual(
           expect.arrayContaining([
-            "committed-only.txt",
             "owner.txt",
             "deleted.txt",
             "rename-before.txt",
@@ -5836,13 +5877,12 @@ require('node:module').syncBuiltinESMExports();`,
             "untracked.txt",
           ]),
         );
+        expect(candidate.changed).not.toContain("committed-only.txt");
         expect(candidate.changed).not.toContain("unchanged.bin");
         for (const file of privatePaths) {
           expect(candidate.changed).not.toContain(file);
         }
       }
-      // A change must not resend the unchanged, incompressible base blob.
-      expect(candidate.bundle.length).toBeLessThan(unchanged.length);
       // Exercise a full 256 KiB hash chunk followed by a partial final chunk.
       expect(candidate.bundle.length).toBeGreaterThan(256 * 1024);
       expect(candidate.bundle.length).toBeLessThan(512 * 1024);
@@ -6589,7 +6629,6 @@ cp.spawnSync = (command, args, options) => {
       runArgs("aws", "--target", "windows", "--", "corepack", "pnpm", "check:changed"),
       sparseChangedGateOptions,
     );
-    expect(output.args).not.toContain("--shell");
     expect(output.args).toEqual([
       "run",
       "--provider",

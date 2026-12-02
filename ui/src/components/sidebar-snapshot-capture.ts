@@ -5,6 +5,7 @@ import { loadSettings } from "../app/settings.ts";
 import type { AuthenticatedUser } from "../app/user-profile.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { presenceViewerLastActivity, profilePresenceViewer } from "../lib/presence-users.ts";
+import { navigationDestination } from "../plugins/navigation-sections.ts";
 import { readSidebarBrandPresentation, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
@@ -97,6 +98,7 @@ export function captureSidebarSnapshotModel(
     return null;
   }
   const zone = host.reconciledSidebarZone(rows);
+  const ownerId = host.sessionOwnerFilterId;
   const roster = rosterActivityStore(context).snapshot;
   if (
     host.sidebarSnapshot ||
@@ -109,16 +111,10 @@ export function captureSidebarSnapshotModel(
     return null;
   }
   const online = sidebarOnlineOrder(host);
-  const plugins = [...zone.pluginTabs].map(([key, tab]) => ({
-    key,
-    pluginId: tab.pluginId,
-    id: tab.id,
-    label: tab.label,
-    icon: tab.icon,
-  }));
-  for (const { key, pluginId, value } of host.pluginNavigation()) {
-    plugins.push({ key, pluginId, id: value.page.id, label: value.label, icon: value.icon });
-  }
+  const plugins = [
+    ...Array.from(zone.pluginTabs, ([key, tab]) => ({ ...tab, key })),
+    ...host.pluginNavigation().map(navigationDestination),
+  ];
   const presentation = (row: SidebarRecentSession) => ({
     childrenDisplayMode: host.sessionProjection.children.capture(row.key),
     snapshotSubtitle: row.snapshot
@@ -144,6 +140,13 @@ export function captureSidebarSnapshotModel(
       }),
       presentation,
     ),
+    ...(ownerId && {
+      ownerScopedPinKeys: zone.entries.flatMap((entry) =>
+        entry.type === "session" && !entry.rail && !isIncognitoSessionKey(entry.key)
+          ? [entry.key]
+          : [],
+      ),
+    }),
     entries: zone.sidebarEntries.filter((value) => {
       const entry = parseSidebarEntry(value);
       return (
@@ -172,7 +175,7 @@ export function captureSidebarSnapshotModel(
     offlineUsers: (host.peopleView?.directory()?.result?.profiles ?? [])
       .filter((profile) => !profile.mergedInto)
       .map(profilePresenceViewer),
-    ownerId: host.sessionOwnerFilterId,
+    ownerId,
     involvingMe: host.sessionInvolvingMeFilterActive,
     windowKeys: windowKeys.filter((key) => !isIncognitoSessionKey(key)),
     rowFloor: host.scroll?.rowFloor() ?? 32,

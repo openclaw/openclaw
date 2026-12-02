@@ -109,5 +109,8 @@ failed attempts. Current-message and explicit-reply media keep their separate li
 
 Set `historyLimit: 0` to disable automatic room history, including initial room
 thread history. Explicit reply and thread-starter context remain separate.
+On the first reply in a room thread the bot started, the assistant receives its
+full opening message as its own words, even if `historyLimit` or
+`thread.initialHistoryLimit` is `0`.
 The existing `message(action="read")` tool can page through older Slack messages
 after restarts or session resets, subject to Slack access and retention.

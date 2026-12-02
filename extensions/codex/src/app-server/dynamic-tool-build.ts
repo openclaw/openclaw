@@ -84,6 +84,7 @@ type CodexDynamicToolBuildEvent = Parameters<
 const CODEX_MEMORY_FLUSH_DYNAMIC_TOOL_ALLOW = new Set(["read", "write"]);
 
 type DynamicToolBuildParams = {
+  getToolResultMaxBytes?: OpenClawCodingToolsOptions["getToolResultMaxBytes"];
   params: EmbeddedRunAttemptParams;
   resolvedWorkspace: string;
   effectiveWorkspace: string;
@@ -253,7 +254,8 @@ export async function buildDynamicTools(
       modelId: params.modelId,
       modelCompat: params.model.compat,
       modelApi: params.model.api,
-      modelContextWindowTokens: params.model.contextWindow,
+      modelContextWindowTokens: params.contextTokenBudget ?? params.model.contextWindow,
+      getToolResultMaxBytes: input.getToolResultMaxBytes,
       delegationCapability: params.delegationCapability,
       suppressManagedWebSearch: false,
       webFetchHostnameAllowlistRef,

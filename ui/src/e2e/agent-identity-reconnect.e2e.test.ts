@@ -65,6 +65,10 @@ suite.define(() => {
         "agents.list",
         "agent.identity.get",
       ];
+      // Keep the normal one-minute Processes poll outside the config-change measurement.
+      const processReads = (await gateway.getRequests("sessions.processes.list")).length;
+      await page.clock.fastForward(60_000);
+      await gateway.waitForRequest("sessions.processes.list", { after: processReads });
       const beforeProfiles = await Promise.all(
         unaffected.map(async (method) => (await gateway.getRequests(method)).length),
       );

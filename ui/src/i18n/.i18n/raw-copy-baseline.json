@@ -418,6 +418,13 @@
       "count": 1,
       "kind": "html-text",
       "name": "text",
+      "path": "ui/src/pages/profile/channel-accounts.tsx",
+      "text": "link"
+    },
+    {
+      "count": 1,
+      "kind": "html-text",
+      "name": "text",
       "path": "ui/src/pages/roles/role-editor.tsx",
       "text": "agents"
     },
@@ -450,7 +457,7 @@
       "text": "sessions.invitedTools"
     },
     {
-      "count": 1,
+      "count": 2,
       "kind": "html-text",
       "name": "text",
       "path": "ui/src/pages/roles/role-editor.tsx",

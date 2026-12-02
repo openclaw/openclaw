@@ -40,12 +40,12 @@ function cardsIn(groups: ReturnType<typeof messageGroups>) {
 }
 
 describe("distinct tool invocations", () => {
-  const call = (id: string, name = "exec", runId: string | undefined = "run-a") =>
-    assistant([{ type: "toolCall", id, name, arguments: { command: "echo ready" } }], 10, {
-      runId,
+  const call = (id: string) =>
+    assistant([{ type: "toolCall", id, name: "exec", arguments: { command: "echo ready" } }], 10, {
+      runId: "run-a",
     });
-  const result = (id: string, text = "ready", runId: string | undefined = "run-a") =>
-    resultMessage(id, "exec", [textBlock(text)], 20, { runId });
+  const result = (id: string, text = "ready") =>
+    resultMessage(id, "exec", [textBlock(text)], 20, { runId: "run-a" });
   const snapshot = (id: string, completed = true) =>
     assistant(
       [

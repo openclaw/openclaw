@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -68,6 +69,31 @@ export function isProviderRefusalNoticeText(text: string): boolean {
 /** User-facing copy for the exact provider code; never use it for retry decisions. */
 export function formatProviderCyberPolicyText(errorCode: unknown): string | undefined {
   return errorCode === "cyber_policy" ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
+}
+
+/** Public lifecycle projections must not replace a sender-facing title with its private diagnostic. */
+export function resolvePublicLifecycleErrorNotice(
+  data:
+    | {
+        errorNotice?: unknown;
+        errorObservation?: unknown;
+        summaryAsTitle?: unknown;
+        providerAuthoredErrorNotice?: unknown;
+      }
+    | undefined,
+): { text: string; source: "policy" | "provider" | "host" } | undefined {
+  const policy = formatProviderCyberPolicyText(
+    asOptionalRecord(data?.errorObservation)?.providerErrorCode,
+  );
+  if (policy) {
+    return { text: policy, source: "policy" };
+  }
+  return data?.summaryAsTitle === true && typeof data.errorNotice === "string" && data.errorNotice
+    ? {
+        text: data.errorNotice,
+        source: data.providerAuthoredErrorNotice === true ? "provider" : "host",
+      }
+    : undefined;
 }
 
 export function formatProviderRefusalText(message: {
@@ -196,6 +222,32 @@ export function isGenericProviderInternalError(raw: string): boolean {
     GENERIC_PROVIDER_INTERNAL_ERROR_RE.test(trimmed) &&
     (/help\.openai\.com/i.test(trimmed) || SUPPORT_REQUEST_ID_RE.test(trimmed))
   );
+}
+
+/** Reads a direct bad-request envelope only, not proxy attempts or diagnostic details. */
+export function readPrimaryApiErrorCode(raw?: string): string | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const response = extractErrorHttpStatus(raw);
+  if (response && response.code !== 400) {
+    return undefined;
+  }
+  const candidate = response?.rest ?? raw.trim();
+  // The transport may append this presentation suffix after projecting the body.
+  const body = candidate.replace(
+    /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i,
+    "",
+  );
+  if (!body.startsWith("{") || !body.endsWith("}")) {
+    return undefined;
+  }
+  const code = asOptionalRecord(safeParseJsonRecord(body)?.error)?.code;
+  return typeof code === "number" && Number.isSafeInteger(code)
+    ? String(code)
+    : typeof code === "string"
+      ? code
+      : undefined;
 }
 
 export function parseApiErrorInfo(raw?: string) {

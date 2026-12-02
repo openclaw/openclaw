@@ -98,17 +98,20 @@ if (args[0] === "--") {
 }
 if (args[0] === "staging") {
   const { runStagingCommand } = await import("./crabbox-staging.mts");
-  process.exit(
-    await runStagingCommand(args.slice(1), fullCheckoutSyncRoot(false), {
-      cwd: repoRoot,
-      binary:
-        findCrabboxBinary({
-          openclawRoot:
-            process.env.OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY === "1" ? undefined : repoRoot,
-          pathEnv: process.env[resolvePathEnvKey(process.env)],
-        }) ?? "crabbox",
-    }),
-  );
+  const status = await runStagingCommand(args.slice(1), fullCheckoutSyncRoot(false), {
+    cwd: repoRoot,
+    binary:
+      findCrabboxBinary({
+        openclawRoot:
+          process.env.OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY === "1" ? undefined : repoRoot,
+        pathEnv: process.env[resolvePathEnvKey(process.env)],
+      }) ?? "crabbox",
+  });
+  // The explicit exit must not discard JSON still queued for a pipe reader.
+  await new Promise<void>((done, reject) => {
+    process.stdout.write("", (error) => (error ? reject(error) : done()));
+  });
+  process.exit(status);
 }
 const CRABBOX_METADATA_PROBE_TIMEOUT_MS = 5_000;
 const MAX_TIMING_JSON_LINE_CHARS = 1024 * 1024;
@@ -2506,6 +2509,7 @@ function skipUntilNewline(command: string | string[], index: number) {
 
 function changedGateBaseForCommand(commandArgs: string[]) {
   const requestedBases = [...new Set(changedGateBases(commandArgs))];
+  const hasCheckGate = requestedBases.length > 0;
   if (requestedBases.length > 1) {
     throw new Error(
       `remote changed-gate sync requires one base; received: ${requestedBases.join(", ")}`,
@@ -2530,12 +2534,13 @@ function changedGateBaseForCommand(commandArgs: string[]) {
     return {
       remoteAlias,
       resolvedBase: base.stdout,
+      hasCheckGate,
     };
   }
   if (requestedBase !== "origin/main") {
     throw new Error(`could not resolve explicit changed-gate base: ${requestedBase}`);
   }
-  return { remoteAlias: "", resolvedBase: "origin/main" };
+  return { remoteAlias: "", resolvedBase: "origin/main", hasCheckGate };
 }
 
 function remoteAliasForChangedGateBase(base: string) {
@@ -4095,6 +4100,11 @@ try {
         syncRoot,
         reuseMirror: canonicalProvider === "blacksmith-testbox",
         seedFromBase: canonicalProvider === "ascii-box",
+        syncMainFromSource:
+          canonicalProvider === "blacksmith-testbox" &&
+          !checkGate.hasCheckGate &&
+          !hasOption(normalizedArgs, "--sync-only") &&
+          (invocation.start >= 0 || Boolean(invocation.script)),
         syncPlan: spawnInvocation(
           binary,
           ["sync-plan", "--json", "--limit", "2147483647"],

@@ -65,6 +65,7 @@ export async function prepareCurrentSessionEntry(params: {
 }
 
 export { compactEmbeddedAgentSession } from "../../agents/embedded-agent.js";
+export { resolveManualCompactionRunTarget } from "../../agents/sessions/manual-compaction-run-target.js";
 export {
   captureSessionTarget,
   runSessionMutation,

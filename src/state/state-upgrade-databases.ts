@@ -24,6 +24,8 @@ import { readEngineAnchorIdentity } from "../infra/database-engine/physical-stor
 import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
+import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
@@ -77,9 +79,10 @@ import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
+import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
-  readStateSchemaContentVersionRow,
+  readStateSchemaVersionMetadata,
   readStateSchemaMinReader,
 } from "./openclaw-state-db-schema-version.js";
 import { resolveOpenClawRegisteredAgentDatabasePath } from "./openclaw-state-db.paths.js";
@@ -97,18 +100,25 @@ export type DatabaseTarget = {
 export type StateUpgradeInventory = {
   targets: DatabaseTarget[];
   metadataRows: PluginMetadataStateRow[];
+  stateAppVersion?: string;
 };
 
-function readVersion(db: DatabaseSync, kind: DatabaseTarget["kind"]): number {
+function readVersion(
+  db: DatabaseSync,
+  kind: DatabaseTarget["kind"],
+): { version: number; appVersion?: string } {
   const user = readSqliteUserVersion(db);
   if (kind !== "state") {
-    return user;
+    return { version: user };
   }
   try {
-    const row = readStateSchemaContentVersionRow(db);
-    return Math.max(user, Number(row?.value_json ?? 0) || 0);
+    const row = readStateSchemaVersionMetadata(db);
+    return {
+      version: Math.max(user, Number(row?.value_json ?? 0) || 0),
+      appVersion: row?.app_version ?? undefined,
+    };
   } catch {
-    return user;
+    return { version: user };
   }
 }
 
@@ -119,6 +129,7 @@ export async function discoverDatabases(
 ): Promise<StateUpgradeInventory> {
   const targets: DatabaseTarget[] = [];
   let metadataRows: PluginMetadataStateRow[] = [];
+  let stateAppVersion: string | undefined;
   let retainedAgentIds = new Set<string>();
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
   const add = async (kind: DatabaseTarget["kind"], inputPath: string, agentId?: string) => {
@@ -141,16 +152,12 @@ export async function discoverDatabases(
       targets.push({ kind, agentId, path: pathname, version: 0, minReader: 0, engine: "sqlite" });
       return;
     }
-    if (!isSqliteFile(pathname)) {
-      throw new Error(
-        `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
-      );
-    }
     const inspect = (readable: string) => {
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
+      const version = readVersion(db, kind);
       return {
         engine: readEngineAnchorIdentity(db, pathname).engine,
-        version: readVersion(db, kind),
+        version: version.version,
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -158,6 +165,7 @@ export async function discoverDatabases(
         state:
           kind === "state"
             ? {
+                appVersion: version.appVersion,
                 metadataRows: readPluginMetadataStateRowsInDatabase(db, [
                   "plugins.installedIndex",
                   "plugins.bundledDiscovery",
@@ -169,23 +177,36 @@ export async function discoverDatabases(
       };
     };
     let image;
-    if (
-      isArtifactPreservingStateRead() ||
-      (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
-    ) {
-      const prepared = await prepareSqliteReadOnlyLocation(pathname, {
-        preserveSourceArtifacts: true,
-      });
-      try {
-        image = inspect(prepared.location);
-      } finally {
-        await prepared.cleanupAsync();
+    try {
+      if (
+        isArtifactPreservingStateRead() ||
+        (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
+      ) {
+        const prepared = await prepareSqliteReadOnlyLocation(pathname, {
+          preserveSourceArtifacts: true,
+        });
+        try {
+          image = inspect(prepared.location);
+        } finally {
+          await prepared.cleanupAsync();
+        }
+      } else {
+        image = inspect(pathname);
       }
-    } else {
-      image = inspect(pathname);
+    } catch (error) {
+      // SQLite checks the header on first read. A raw header probe here would close a
+      // descriptor of a live database and release this process's POSIX locks on it.
+      if (isSqliteNotADatabaseError(error)) {
+        throw new Error(
+          `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
+          { cause: error },
+        );
+      }
+      throw error;
     }
     if (image.state) {
       metadataRows = image.state.metadataRows;
+      stateAppVersion = image.state.appVersion;
       retainedAgentIds = image.state.retainedIds;
       registeredAgents = image.state.registered;
     }
@@ -193,6 +214,7 @@ export async function discoverDatabases(
     if (engine === "postgres") {
       const physical = await inspectPostgresUpgrade(pathname, config);
       if (kind === "state") {
+        stateAppVersion = physical.appVersion;
         retainedAgentIds = new Set(physical.retainedAgentIds);
         registeredAgents = physical.registeredAgentDatabases.map((entry) => ({
           ...entry,
@@ -247,7 +269,7 @@ export async function discoverDatabases(
     }
   }
   if (!targets.some((target) => target.version === 0)) {
-    return { targets, metadataRows };
+    return { targets, metadataRows, stateAppVersion };
   }
 
   // Fresh catalogs belong to bootstrap, not schema rollback. Only retained
@@ -258,6 +280,7 @@ export async function discoverDatabases(
       ? targets
       : targets.filter((target) => target.version !== 0),
     metadataRows,
+    stateAppVersion,
   };
 }
 
@@ -268,6 +291,15 @@ export async function hasLegacyStateSources(
   env: NodeJS.ProcessEnv,
   targets: readonly DatabaseTarget[],
 ): Promise<boolean> {
+  using scanResources = new DisposableStack();
+  const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
+  if (state && getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
+    // Short-lived readers share schema admission only for this stopped-owner scan.
+    const admission = retainSqliteDatabaseAdmissionForPath(state.path);
+    if (admission) {
+      scanResources.defer(admission.release);
+    }
+  }
   const doctorSources = { stateDir, env, doctorOnlyStateMigrations: true };
   let hasLegacySource = await withArtifactPreservingStateReads(
     async () =>
@@ -466,17 +498,6 @@ export async function preflightStateUpgrade(
     );
   }
   return inventory;
-}
-
-function isSqliteFile(pathname: string): boolean {
-  const header = Buffer.from("SQLite format 3\0", "latin1");
-  const fd = fs.openSync(pathname, "r");
-  try {
-    const actual = Buffer.alloc(header.length);
-    return fs.readSync(fd, actual, 0, actual.length, 0) === actual.length && actual.equals(header);
-  } finally {
-    fs.closeSync(fd);
-  }
 }
 
 /** Paths whose build-named image the frozen launcher can discover and rename. */

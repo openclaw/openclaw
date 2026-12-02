@@ -101,13 +101,7 @@ placement. A conflicting current explicit host setting or required sandbox
 isolation blocks the command instead of moving it to another host. Current tool
 and approval policies still apply.
 
-With `message` in the tool cap, scheduled agent turns can read messages and channel
-information on supported channel plugins without an inbound chat. Operator-created
-jobs use the current operator read policy. Agent-created jobs retain their recorded
-creator origin and account, and the channel's delegated read restrictions still
-apply. Delivery settings do not grant read access. Script payloads and condition triggers
-use the same recorded creator origin at message-action admission; the channel
-still enforces its own restrictions on reads and mutations.
+With `message` in the tool cap, scheduled turns can read supported channels. Operator jobs use operator read policy; channel-created jobs keep their creator account. For Discord history, Control UI watches use the selected agent’s bot binding, then Discord’s configured default. No personal Discord link is needed. Delivery settings grant no read access. The channel still enforces its policies for agent turns, scripts and conditions.
 
 Scheduled agent turns can inspect their own job and remove it when finished,
 even without an interactive sender. This self-scoped `automations` tool does not
@@ -193,8 +187,9 @@ a terminal failure instead of repeatedly retrying the same authority error.
 While an `at` agent-turn continuation in an explicitly named conversation waits
 for a result, it can call `automations` with `action: "next_check"` and `in: "3m"`
 to rearm that same job. It does not create a new job or change its task, target,
-or permissions. Without a next-check proposal, ordinary one-shot completion and
-`deleteAfterRun` behavior are unchanged.
+or permissions. If you pause the job after that run finishes, resuming the same
+schedule restores the pending check at its original time. Without a next-check
+proposal, ordinary one-shot completion and `deleteAfterRun` behavior are unchanged.
 
 Manual runs use the same scheduled execution context as timer-fired runs after
 the request passes admission. Ending the chat turn or tool call that started a
@@ -422,7 +417,17 @@ automation turn, the `automations` tool exposes self-scoped `scratch_get`,
 `scratch_set`, and `record_result` actions. They do not grant access to another
 job's scratch or settings.
 
-`scratch_get` returns content and the current revision. `scratch_set` replaces
+`scratch_get` returns content and the current revision. When a direct tool read is too
+large to return whole, it returns the first page in `scratch.content` with a `nextOffset`.
+If even a one-character page cannot fit, a complete reply may omit the length field.
+When `totalChars` is present, check that `scratch.content.length` matches
+`(nextOffset ?? totalChars) - (offset ?? 0)` (UTF-16 units). If the page is unparseable, contains a native
+truncation notice, or has the wrong length, discard it and retry the same offset and revision with a smaller
+`maxChars`. The returned `nextRead` retains that size until `nextOffset` is null. Each page contains whole Unicode code points: a one-unit target can return a two-unit character, but never exceeds the output budget. An explicit Codex
+`tool_output_token_limit` is accounted for before a page is returned. Codex does not
+report every custom model catalog's default history limit. If the
+revision changes, discard the pages and start again. An OpenClaw Code Mode call without
+`offset` or `maxChars` still receives the complete value. `scratch_set` replaces
 the complete content, or clears it with `null`, and requires `expectedRevision`
 from that read. If the prompt says scratch was shortened, reread the complete
 content before replacing it. On a revision conflict, read again and reconcile
@@ -512,7 +517,7 @@ The script may return an object with these optional fields:
 
 - `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text becomes a system event.
 - `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value assigns the notice to an eligible scheduled automation; a missing target is reported.
-- `state`: JSON state, capped at 16 KB and persisted only after a successful run. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
+- `state`: JSON state, capped at 16 KB and persisted only after a successful run. If required delivery fails or is unconfirmed, the previous state is kept. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
 - `nextCheck`: A duration such as `"15m"`. It is valid only for jobs with pacing enabled and uses the same pacing clamp as agent-turn proposals.
 
 Throws, timeouts, exhausted tool budgets, invalid results, and `nextCheck` without pacing are normal automation run errors: they enter run history, backoff, and failure-alert handling without persisting returned state.

@@ -257,6 +257,100 @@ it("fetches deep composer code with the root import without evaluating or route-
   expect(html).not.toContain(frameChunk.fileName);
 });
 
+it("groups catalog cards without eagerly loading the skill reader or Markdown", async () => {
+  const config = createConfig();
+  const discovery = uiPath("pages/skills/discovery-view.tsx");
+  const reader = uiPath("pages/skills/clawhub-skill-page.tsx");
+  const grid = uiPath("pages/plugins/catalog-grid.tsx");
+  const card = uiPath("pages/plugins/plugin-card.tsx");
+  const skeleton = uiPath("pages/plugins/catalog-skeleton.tsx");
+  const truncation = uiPath("components/solid/middle-truncated.tsx");
+  const controls = uiPath("components/solid/catalog-discovery.tsx");
+  const settings = uiPath("components/solid/settings-ui.tsx");
+  const workshop = uiPath("pages/skill-workshop/start-page.tsx");
+  const markdown = uiPath("../node_modules/markdown-it/dist/markdown-it.mjs");
+  addModules(
+    config,
+    new Map([
+      [
+        discovery,
+        `import { grid } from ${JSON.stringify(grid)}; import { card } from ${JSON.stringify(card)}; import { skeleton } from ${JSON.stringify(skeleton)}; import { controls } from ${JSON.stringify(controls)}; import { truncation } from ${JSON.stringify(truncation)}; export const render = () => grid + card + skeleton + controls + truncation; export const read = () => import(${JSON.stringify(reader)});`,
+      ],
+      [grid, "export const grid = 'catalog grid';"],
+      [card, "export const card = 'catalog card';"],
+      [skeleton, "export const skeleton = 'catalog skeleton';"],
+      [truncation, "export const truncation = 'middle truncation';"],
+      [controls, "export const controls = 'discovery controls';"],
+      [settings, "export const settings = 'settings controls';"],
+      [
+        workshop,
+        `import { controls } from ${JSON.stringify(controls)}; import { settings } from ${JSON.stringify(settings)}; export const render = () => controls + settings;`,
+      ],
+      [
+        reader,
+        `import { card } from ${JSON.stringify(card)}; import { markdown } from ${JSON.stringify(markdown)}; export const read = () => card + markdown;`,
+      ],
+      [markdown, "export const markdown = 'reader Markdown';"],
+    ]),
+  );
+  await writeRoot(
+    "main.js",
+    `globalThis.open = () => import(${JSON.stringify(discovery)}); globalThis.workshop = () => import(${JSON.stringify(workshop)});`,
+  );
+  setOutput(config, { codeSplitting: controlUiCodeSplitting });
+  const { output } = await buildOutput(config);
+  const chunks = output.filter((chunk) => chunk.type === "chunk");
+  const chunkFor = (id: string) => {
+    const chunk = chunks.find((candidate) => id in candidate.modules);
+    assert.ok(chunk, `Missing emitted module: ${id}`);
+    return chunk;
+  };
+  const reachable = (fileName: string) => {
+    const visited = new Set<string>();
+    const pending = [fileName];
+    while (pending.length > 0) {
+      const next = pending.pop()!;
+      if (visited.has(next)) {
+        continue;
+      }
+      visited.add(next);
+      const chunk = chunks.find((candidate) => candidate.fileName === next);
+      assert.ok(chunk, `Missing emitted chunk: ${next}`);
+      pending.push(...chunk.imports);
+    }
+    return visited;
+  };
+  const catalogChunk = chunkFor(grid);
+  expect(catalogChunk.fileName).toContain("plugin-catalog-runtime");
+  for (const id of [card, skeleton, truncation]) {
+    expect(chunkFor(id)).toBe(catalogChunk);
+  }
+  const settingsChunk = chunkFor(settings);
+  expect(settingsChunk.fileName).toContain("settings-controls-runtime");
+  expect(chunkFor(controls)).toBe(settingsChunk);
+  const workshopImports = reachable(chunkFor(workshop).fileName);
+  expect(workshopImports.has(settingsChunk.fileName)).toBe(true);
+  for (const chunk of [catalogChunk, chunkFor(reader), chunkFor(markdown)]) {
+    expect(workshopImports.has(chunk.fileName)).toBe(false);
+  }
+  const discoveryChunk = chunkFor(discovery);
+  const readerChunk = chunkFor(reader);
+  expect(discoveryChunk.dynamicImports).toContain(readerChunk.fileName);
+  const discoveryImports = reachable(discoveryChunk.fileName);
+  const readerImports = reachable(readerChunk.fileName);
+  expect(discoveryImports.has(catalogChunk.fileName)).toBe(true);
+  for (const chunk of [readerChunk, chunkFor(markdown)]) {
+    expect(discoveryImports.has(chunk.fileName)).toBe(false);
+    expect(readerImports.has(chunk.fileName)).toBe(true);
+  }
+  const entry = chunks.find((chunk) => chunk.isEntry);
+  assert.ok(entry);
+  const startup = reachable(entry.fileName);
+  for (const chunk of [catalogChunk, readerChunk, chunkFor(markdown)]) {
+    expect(startup.has(chunk.fileName)).toBe(false);
+  }
+});
+
 it("fetches a locale's co-registered error catalogs in one lazy request", async () => {
   const config = createConfig();
   const prefix = "\0virtual:openclaw-control-ui-locale-namespace/";

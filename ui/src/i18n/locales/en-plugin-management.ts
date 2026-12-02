@@ -422,8 +422,6 @@ const enPluginManagement = {
     detailCategories: "Categories",
     detailInstalledVersion: "Installed version",
     detailSettings: "Settings",
-    detailEnable: "Enable",
-    detailDisable: "Disable",
     detailTools: "Tools",
     toolBlockUnavailable: "The global tool block list is unavailable.",
     toolBlockHint:
@@ -487,6 +485,8 @@ const enPluginManagement = {
     optionalCapability: "Optional OpenClaw capability.",
     enabled: "Enabled",
     disabled: "Disabled",
+    enabling: "Enabling",
+    disabling: "Disabling",
     needsAttention: "Needs attention",
     needsSetup: "Needs setup",
     included: "Included",

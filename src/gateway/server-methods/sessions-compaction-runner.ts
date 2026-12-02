@@ -1,14 +1,13 @@
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveAgentRunCwd, resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { resolveCompactionTimeoutMs } from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
 import type { PreparedCompactionSession } from "../../agents/embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { compactEmbeddedAgentSession } from "../../agents/embedded-agent.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
-import { isOwnedSessionSandboxed } from "../../agents/sandbox/runtime-status.js";
 import { resolveManualCompactionCliTarget } from "../../agents/session-runtime-compat.js";
 import { preflightManualSessionCompaction } from "../../agents/sessions/manual-compaction-preflight.js";
+import { resolveManualCompactionRunTarget } from "../../agents/sessions/manual-compaction-run-target.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import { normalizeReasoningLevel, normalizeThinkLevel } from "../../auto-reply/thinking.js";
@@ -21,7 +20,6 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import { readTranscriptStatsAsync } from "../../config/sessions/session-transcript-stats.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { resolveGatewaySessionModelForRun } from "../session-model-for-run.js";
 
 type GatewaySessionCompactionParams = {
@@ -181,21 +179,10 @@ export async function runGatewaySessionCompaction(
       workspaceDir: params.entry.spawnedWorkspaceDir,
       cwd: params.entry.spawnedCwd,
     }) ?? resolveAgentWorkspaceDir(params.cfg, params.agentId);
-  const compactionCliTarget = resolveManualCompactionCliTarget({
+  const runTarget = resolveManualCompactionRunTarget({
+    ...params,
     provider: resolvedModel.provider,
-    entry: params.entry,
-    cfg: params.cfg,
   });
-  let cwd = normalizeOptionalString(params.entry.spawnedCwd);
-  if (
-    !cwd &&
-    compactionCliTarget.cliSessionId &&
-    params.entry.execHost !== "node" &&
-    resolveSessionDispatchKind(params.sessionKey, params.entry) === "agent" &&
-    !isOwnedSessionSandboxed({ ...params, preparedSessionEntry: params.entry })
-  ) {
-    cwd = resolveAgentRunCwd(params.cfg, params.agentId);
-  }
   const primaryConversation = host?.preparedSession
     ? host.preparedSession.primaryConversation
     : await resolveCurrentSessionPrimaryConversation(transcriptTarget);
@@ -212,7 +199,6 @@ export async function runGatewaySessionCompaction(
       allowGatewaySubagentBinding: true,
       sessionFile: transcriptTarget.sessionKey,
       workspaceDir,
-      cwd,
       config: params.cfg,
       // Current delivery owns the account; origin can retain historical identity.
       // Group session keys do not carry an account themselves.
@@ -228,12 +214,9 @@ export async function runGatewaySessionCompaction(
       provider: resolvedModel.provider,
       model: resolvedModel.model,
       contextTokenBudget,
-      authProfileId:
-        compactionCliTarget.cliSessionBinding?.authProfileId ?? params.entry.authProfileOverride,
+      authProfileId: params.entry.authProfileOverride,
       authProfileIdSource: resolveCollapsedSessionAuthPinSource(params.entry),
-      agentHarnessId: compactionCliTarget.agentHarnessId,
-      cliSessionId: compactionCliTarget.cliSessionId,
-      cliSessionBinding: compactionCliTarget.cliSessionBinding,
+      ...runTarget,
       sessionEntry: params.entry,
       modelSelectionLocked: params.entry.modelSelectionLocked === true,
       thinkLevel: normalizeThinkLevel(params.entry.thinkingLevel),

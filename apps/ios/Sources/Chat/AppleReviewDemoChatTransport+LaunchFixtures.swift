@@ -61,6 +61,30 @@ enum ScreenshotFixtureMode {
         ProcessInfo.processInfo.arguments.contains("--openclaw-composer-model-layout-fixture")
     }
 
+    /// Catalog rows shaped like a real Gateway's: a ClawRouter-routed Gemini, a direct Anthropic model and a
+    /// direct OpenAI model, each with the effort levels the Gateway reports for it.
+    static var providerMarksModels: [OpenClawChatModelChoice]? {
+        guard ProcessInfo.processInfo.arguments.contains("--openclaw-provider-marks-fixture") else { return nil }
+        return try? OpenClawChatGatewayPayloadCodec.decodeModelChoices(Data(#"""
+        {"models":[
+          {"id":"google/gemini-4-neon","name":"Gemini 4 Neon","provider":"clawrouter","available":true,
+           "reasoning":true,"contextWindow":1048576,"thinkingDefault":"high","thinkingLevels":[
+             {"id":"off","label":"off"},{"id":"minimal","label":"minimal"},{"id":"low","label":"low"},
+             {"id":"medium","label":"medium"},{"id":"high","label":"high"},{"id":"ultra","label":"ultra"}]},
+          {"id":"claude-opus-5-5","name":"Claude Opus 5.5","provider":"anthropic","available":true,
+           "reasoning":true,"contextWindow":1000000,"thinkingDefault":"high","thinkingLevels":[
+             {"id":"low","label":"low"},{"id":"medium","label":"medium"},{"id":"high","label":"high"},
+             {"id":"xhigh","label":"xhigh"},{"id":"max","label":"max"},{"id":"ultra","label":"ultra"}]},
+          {"id":"gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai","available":true,
+           "reasoning":true,"contextWindow":1050000,"supportsFastMode":true,"thinkingDefault":"high",
+           "thinkingLevels":[
+             {"id":"minimal","label":"minimal"},{"id":"low","label":"low"},{"id":"medium","label":"medium"},
+             {"id":"high","label":"high"},{"id":"xhigh","label":"xhigh"},{"id":"max","label":"max"},
+             {"id":"ultra","label":"ultra"}]}
+        ]}
+        """#.utf8))
+    }
+
     static let gatewayName = "OpenClaw Gateway"
     static let gatewayAddress = "Gateway on local network"
     static let gatewayID = "screenshot-fixture-gateway"
@@ -114,9 +138,9 @@ enum ScreenshotFixtureMode {
                 lastRunStatus: "ok"),
             .init(
                 id: "brief",
-                name: "Morning brief",
+                name: "Weekly partner update from meeting notes, closed tasks and open decisions",
                 enabled: true,
-                schedule: .init(kind: "cron", expr: "0 17 * * MON-FRI"),
+                schedule: .init(kind: "cron", expr: "30 8 * * 1"),
                 lastRunStatus: "ok"),
         ]
         return .loaded(Array(jobs.prefix(query.limit ?? 0)))

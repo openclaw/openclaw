@@ -1,4 +1,5 @@
 /** @jsxImportSource @solidjs/web */
+/// <reference lib="es2024.collection" />
 import type { WorkboardBoardSummary, WorkboardSessionFacts } from "@openclaw/workboard-contract";
 import { dynamic, type JSX } from "@solidjs/web";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
@@ -12,6 +13,7 @@ import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
 import { agentDisplayName } from "./agent-filter.ts";
 import type { SessionsBoardController } from "./sessions-board-controller.ts";
 import { RelativeTime } from "./view-card-time.tsx";
+import { workboardLinkedSessionTitle } from "./view-helpers.tsx";
 import { closeWorkboardPopoverOnAction, workboardPopoverRef } from "./view-popover.ts";
 import { boardScrollEdgesRef } from "./view-scroll-fade.ts";
 import { SessionStatusBadge, type SessionStatusPresentation } from "./view-session-status.tsx";
@@ -105,7 +107,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
           reason: session.reason,
           headline: session.observerDigest?.headline,
           lastActivityAt: session.lastActivityAt,
-          title: session.label || session.derivedTitle || session.key,
+          title: workboardLinkedSessionTitle(session),
           agentName: agentDisplayName(
             agents.find((agent) => agent.id === session.agentId),
             session.agentId,
@@ -124,6 +126,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
           ),
         };
       });
+    const sessionsByColumn = Map.groupBy(sessions, (session) => session.columnId);
     const scope = snapshot?.board.sessions?.scope ?? props.board.sessions?.scope;
     const filtered = hasSessionsScopeFilters(scope);
     const scopedEmpty =
@@ -163,7 +166,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
         label: column.label,
         description: column.description,
         color: host.components.resolveAppearanceColor(column.color) || "var(--muted)",
-        sessions: sessions.filter((session) => session.columnId === column.id),
+        sessions: sessionsByColumn.get(column.id) ?? [],
       })),
     };
   });

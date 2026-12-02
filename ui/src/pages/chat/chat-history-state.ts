@@ -228,7 +228,9 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   const requests = chatHistoryRequests(state);
   const wasLoading = isChatHistoryLoading(requests.historyLoad);
   requests.historyLoad = load;
-  if (load.phase === "committed") {
+  if (load.phase === "failed") {
+    state.resetChatInputHistoryNavigation?.();
+  } else if (load.phase === "committed") {
     requests.acceptedHistory = load;
   }
   if (wasLoading !== isChatHistoryLoading(load)) {

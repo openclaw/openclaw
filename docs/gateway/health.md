@@ -313,9 +313,13 @@ recovery `deadlineAtMs` and actionable `reason`. These owner-reported facts bypa
 the channel readiness cache, so a failed replacement cannot appear as only a
 generic channel outage or stale healthy result.
 
-The health monitor does not spend channel restart attempts while replacement
-holds channel admission paused. After successful rollback, the previous plugin
-configuration restarts its channels and ordinary readiness checks resume. If
+After publishing the replacement registry, the Gateway starts the affected
+channels concurrently and waits for every start to settle. The health monitor
+and crash-loop recovery leave each affected account to the reload until its
+own start finishes. A disconnected account can recover while another account
+on the same channel is still starting.
+After successful rollback, the previous plugin configuration restarts its
+channels and ordinary readiness checks resume. If
 automatic recovery reaches its deadline, `phase: "failed"` retains the failure
 reason and next action. Admission pauses are released, allowing the monitor to
 restart callable channels; a plugin whose admitted work or cleanup still owns
@@ -409,8 +413,8 @@ stopping the sampler. At most two windows are retained; no profile files are
 written. Symbols and locations use the same redaction policy as on-demand
 diagnostic profiles. Inclusive counts overlap when a sampled stack contains
 several listed frames; they are not independent durations.
-The `deepest` stacks preserve the sampled leaf and nearest available OpenClaw
-caller, including across dependency frames. `[...]` marks omitted intermediate
+The `deepest` stacks preserve the sampled leaf and up to three OpenClaw frames,
+including across dependency frames. `[...]` marks omitted intermediate
 frames. If a continuation has no recorded OpenClaw frame, its captured task
 appears as `[async task:...]`, distinct from a sampled call frame. Unnamed work
 remains unattributed. Lower-ranked entries are dropped first to keep each report within 2 KiB;

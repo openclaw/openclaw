@@ -54,6 +54,11 @@ struct ChatReadingGeometry: Equatable {
         max(self.topOffset, self.contentHeight - self.viewportHeight + self.insetBottom)
     }
 
+    /// Use the same half-point tolerance as offset writes, including the composer's adjusted inset.
+    var isAtBottom: Bool {
+        self.offsetY >= self.bottomOffset - 0.5
+    }
+
     /// The bottom offset without the reply's room.
     var naturalBottomOffset: CGFloat {
         max(self.topOffset, self.contentHeight - self.viewportHeight + self.baseInsetBottom)
@@ -82,6 +87,7 @@ struct ChatReadingRow: Equatable {
     var key: ChatReadingRowKey
     var frame: CGRect
     var answerTop: CGFloat?
+    var liveAnswerWidth: CGFloat?
 }
 
 /// Where a sent turn rests while its reply begins.
@@ -154,6 +160,7 @@ struct ChatReadingPolicy {
         /// Row top in content coordinates.
         var top: CGFloat
         var answerTop: CGFloat?
+        var liveAnswerWidth: CGFloat?
         /// Offset when `top` was measured: `top - offsetY` is the row's screen Y.
         var offsetY: CGFloat
 
@@ -161,6 +168,7 @@ struct ChatReadingPolicy {
             self.key = row.key
             self.top = row.frame.minY
             self.answerTop = row.answerTop
+            self.liveAnswerWidth = row.liveAnswerWidth
             self.offsetY = offsetY
         }
     }
@@ -313,11 +321,15 @@ struct ChatReadingPolicy {
         return self.layout(geometry, interacting: interacting, row: row, topRow: { nil })
     }
 
-    /// The reader's scroll ended away from the live edge: hold the row now at the top.
-    mutating func readerSettled(_ geometry: ChatReadingGeometry, topRow: ChatReadingRow?) {
-        self.mode = nil
-        self.disclosure = nil
-        self.anchor = topRow.map { Anchor($0, offsetY: geometry.offsetY) }
+    /// Only reaching the actual bottom resumes following. A short drag away is still a reading position.
+    mutating func readerSettled(_ geometry: ChatReadingGeometry, topRow: @autoclosure () -> ChatReadingRow?) {
+        if geometry.isAtBottom {
+            self.setMode(.latest)
+        } else {
+            self.mode = nil
+            self.disclosure = nil
+            self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
+        }
     }
 
     /// A disclosure is a user content edit: the rows above the tapped header, and so the header,
@@ -334,7 +346,7 @@ struct ChatReadingPolicy {
     mutating func disclosureDidSettle(_ geometry: ChatReadingGeometry) {
         guard let disclosure, self.mode == nil else { return }
         self.disclosure = nil
-        if disclosure.resumesFollowing, geometry.offsetY >= geometry.bottomOffset - 0.5 {
+        if disclosure.resumesFollowing, geometry.isAtBottom {
             self.mode = .latest
             self.anchor = nil
         }
@@ -472,6 +484,13 @@ struct ChatReadingPolicy {
             self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
             return nil
         }
+        // A live paragraph's intermediate layout can move as more text arrives below it. Hold the
+        // answer cell instead, retaining the paragraph's original position for a rewrap or final row.
+        if let width = anchor.liveAnswerWidth, current.liveAnswerWidth == width, self.disclosure == nil,
+           let before = anchor.answerTop, let now = current.answerTop
+        {
+            return Self.write(geometry.clamped(now - (before - anchor.offsetY)), .anchor, from: geometry)
+        }
         // Screen space: the held row returns to where the reader last saw it.
         let target = current.frame.minY - (anchor.top - anchor.offsetY)
         // A collapsing disclosure keeps its header even if blank space opens below the content;
@@ -605,6 +624,23 @@ final class ChatReadingPosition {
             to: collection)
         guard self.policy.jump != nil else { return }
         self.jumpClock = JumpClock { [weak self] elapsed in self?.jumpFrame(elapsed) ?? false }
+    }
+
+    /// Shows a loaded message just under the top inset, for a reply line's original. False when
+    /// its cell is not realized; the list then scrolls to it by identity.
+    func reveal(_ id: UUID) -> Bool {
+        guard let collection = self.scroller, let geometry = self.geometry(collection),
+              let row = self.row(.cell(.row(id)), in: collection) else { return false }
+        self.jumpClock?.stop()
+        self.jumpClock = nil
+        self.policy.setMode(nil)
+        let top = -geometry.insetTop
+        let bottom = max(top, geometry.contentHeight + geometry.insetBottom - geometry.viewportHeight)
+        let y = min(max(row.frame.minY - geometry.insetTop - 8, top), bottom)
+        collection.setContentOffset(
+            CGPoint(x: collection.contentOffset.x, y: y),
+            animated: !UIAccessibility.isReduceMotionEnabled)
+        return true
     }
 
     /// Returns false once the glide has landed or the reader took the scroll back.
@@ -977,7 +1013,11 @@ final class ChatReadingPosition {
             let frame = view.convert(view.bounds, to: collection)
             guard !frame.isEmpty, frame.minY.isFinite, answer.frame.insetBy(dx: -1, dy: -1).contains(frame.origin)
             else { return nil }
-            return ChatReadingRow(key: key, frame: frame, answerTop: answer.frame.minY)
+            return ChatReadingRow(
+                key: key,
+                frame: frame,
+                answerTop: answer.frame.minY,
+                liveAnswerWidth: marker.isLiveAnswer ? answer.frame.width : nil)
         }
     }
 
@@ -1148,6 +1188,7 @@ final class ChatReadingPosition {
     final class Marker: UIView {
         weak var owner: ChatReadingPosition?
         fileprivate(set) var key: ChatReadingRowKey?
+        fileprivate var isLiveAnswer = false
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -1205,6 +1246,7 @@ struct ChatReadingBubbleMarker: UIViewRepresentable {
 struct ChatReadingRowMarker: UIViewRepresentable {
     let key: ChatReadingRowKey
     let owner: ChatReadingPosition
+    var isLiveAnswer = false
 
     func makeUIView(context: Context) -> ChatReadingPosition.Marker {
         let marker = ChatReadingPosition.Marker()
@@ -1216,6 +1258,7 @@ struct ChatReadingRowMarker: UIViewRepresentable {
 
     func updateUIView(_ marker: ChatReadingPosition.Marker, context: Context) {
         marker.owner = self.owner
+        marker.isLiveAnswer = self.isLiveAnswer
         self.owner.register(marker, key: self.key)
     }
 

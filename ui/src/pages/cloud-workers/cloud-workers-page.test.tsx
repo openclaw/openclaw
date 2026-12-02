@@ -1,6 +1,7 @@
-/* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+/* @vitest-environment jsdom */
+import { createRouter } from "@openclaw/uirouter";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   validateConfigPatchParams,
@@ -61,7 +62,7 @@ function mountProfiles(client: GatewayBrowserClient) {
   const context = {
     gateway,
     runtimeConfig,
-    router: { subscribe: () => () => {} },
+    router: createRouter({ routes: [] }),
     navigate: vi.fn(),
   } as unknown as ApplicationContext;
   const view = mountSolid(() => (

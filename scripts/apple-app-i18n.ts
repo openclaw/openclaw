@@ -167,7 +167,6 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
     'format: String(localized: "Agent: %@")',
   ],
   "apps/ios/Sources/Design/SettingsProTabSections.swift": [
-    "func settingsListRow(\n        icon: String,\n        title: LocalizedStringKey",
     "func aboutLinkRow(title: LocalizedStringKey",
     "func gatewaySecureField(\n        _ title: LocalizedStringKey",
     "func settingsToggle(\n        _ title: LocalizedStringKey",
@@ -228,7 +227,6 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
 };
 const RAW_LOCALIZATION_BYPASSES: Record<string, readonly string[]> = {
   "apps/ios/Sources/Design/SettingsProTabSections.swift": [
-    "func settingsListRow(\n        icon: String,\n        title: String",
     "func aboutLinkRow(title: String",
     "func gatewayActionButton(\n        title: String",
     "func gatewaySecureField(\n        _ title: String",
@@ -890,7 +888,15 @@ export async function verifyAppleAppI18n() {
     }
   }
 
-  const macosBuild = await readAppleCatalogBuild(MACOS_CATALOG_PATH, buildMacosCatalog);
+  const [existingCatalogSource, nativeInventorySource] = await Promise.all([
+    readFile(path.join(ROOT, MACOS_CATALOG_PATH), "utf8"),
+    readFile(path.join(ROOT, NATIVE_SOURCE_PATH), "utf8"),
+  ]);
+  const macosBuild = buildMacosCatalog(
+    JSON.parse(existingCatalogSource) as Catalog,
+    parseNativeI18nInventory(nativeInventorySource),
+    [],
+  );
   const macosKeys = validateAppleCatalog(MACOS_CATALOG_PATH, macosBuild.catalog);
 
   process.stdout.write(`apple-app-i18n: sourceMacosKeys=${macosKeys}\n`);
@@ -927,6 +933,7 @@ export async function compileMacosLocalizations(outputDir: string) {
   // cannot ship stale localization coverage before that refresh lands.
   await verifyAppleAppI18n();
   const catalog = (await readAppleCatalogBuild(MACOS_CATALOG_PATH, buildMacosCatalog)).catalog;
+  validateAppleCatalog(MACOS_CATALOG_PATH, catalog);
   if (!catalog.strings) {
     throw new Error(`invalid Apple string catalog: ${MACOS_CATALOG_PATH}`);
   }
