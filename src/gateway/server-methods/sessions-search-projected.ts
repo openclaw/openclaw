@@ -1,3 +1,7 @@
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import type {
   SessionsSearchParams,
   SessionsSearchResult,
@@ -22,6 +26,7 @@ export async function searchProjectedSessionTranscripts(params: {
   query: string;
   limit?: number;
   scope: NonNullable<SessionsSearchParams["scope"]>;
+  personalPins?: ReadonlyMap<string, number> | null;
   context: GatewayRequestContext;
   client: GatewayClient | null;
   onResult: (result: SessionsSearchResult) => void;
@@ -32,6 +37,7 @@ export async function searchProjectedSessionTranscripts(params: {
     const { prepared, presentation, filters } = prepareProjectedSessionList({
       projection,
       opts: params.scope,
+      personalPins: params.personalPins,
       context: params.context,
       client: params.client,
       now: Date.now(),
@@ -110,6 +116,10 @@ export async function searchProjectedSessionTranscripts(params: {
             sessionKeys: [...rows.keys()],
             query: params.query,
             match: "prefix",
+            includeMatchLines: hasGatewayClientCap(
+              params.client?.connect.caps,
+              GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
+            ),
             limit,
           },
           { agentId: target.agentId, path: target.storePath },
@@ -160,7 +170,8 @@ export async function searchProjectedSessionTranscripts(params: {
             ...target,
             storePath: target.storeTarget.storePath,
           });
-          const row = record && refreshed.presentation.present(record);
+          const row =
+            record && refreshed.presentation.present(record, { personalPins: params.personalPins });
           return row ? [row] : [];
         });
         const archivedTranscriptsExcluded = pages.reduce(

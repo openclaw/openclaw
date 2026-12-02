@@ -297,6 +297,19 @@ private func detectedSetupResponse(
     )
 }
 
+private func knownSetupOptionsResponse(id: String) -> Data {
+    Data(
+        """
+        {"type":"res","id":"\(id)","ok":true,"payload":{
+          "candidates":[],"unavailableCandidates":[],"recommendedInstalls":[],
+          "manualProviders":[{"id":"openai-api-key","brandId":"openai","label":"OpenAI API key","hint":null}],
+          "authOptions":[{"id":"provider-login","brandId":"openai","label":"Provider sign-in",
+            "kind":"oauth","featured":true}],
+          "workspace":"/tmp/openclaw-workspace","configuredModel":null,"setupComplete":false}}
+        """.utf8
+    )
+}
+
 private func successfulEmptyResponse(id: String) -> Data {
     Data(#"{"type":"res","id":"\#(id)","ok":true,"payload":{}}"#.utf8)
 }
@@ -855,7 +868,9 @@ private func pressOnboardingEntryButton(_ title: String, in root: NSView) async 
             .compactMap(\.self)
         if element.accessibilityRole?() == .button,
            element.isAccessibilityEnabled?() == true,
-           text.contains(where: { $0 == title || (title == "API Keys" && $0.contains(title)) })
+           // Choice rows combine their title and subtitle into one label.
+           text.contains(where: { $0 == title || $0.hasPrefix("\(title),") ||
+               (title == "API Keys" && $0.contains(title)) })
         {
             matches.append(element)
         }
@@ -2128,6 +2143,72 @@ struct OnboardingAISetupTests {
         }
     }
 
+    @Test func `known choices stay usable during discovery and keep a started sign-in`() async throws {
+        let recorder = AISetupRequestRecorder()
+        let discovery = AISetupRequestGate()
+        let session = makeAISetupRequestSession(
+            recorder: recorder,
+            handler: { task, request in
+                switch request.method {
+                case "openclaw.setup.options":
+                    task.emitReceiveSuccess(.data(knownSetupOptionsResponse(id: request.id)))
+                case "openclaw.setup.detect":
+                    // Slow local discovery answers only after the person has chosen.
+                    await discovery.wait()
+                    task.emitReceiveSuccess(.data(detectedSetupResponse(id: request.id, credentials: true)))
+                case "openclaw.setup.auth.start":
+                    let sessionID = request.params["sessionId"] as? String ?? "auth-session"
+                    task.emitReceiveSuccess(.data(wizardStartResponse(id: request.id, sessionID: sessionID)))
+                default:
+                    break
+                }
+            },
+            receiveHook: { task, receiveIndex in
+                if receiveIndex == 0 {
+                    return .data(GatewayWebSocketTestSupport.connectChallengeData())
+                }
+                let id = task.snapshotConnectRequestID() ?? "connect"
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: id,
+                    methods: ["openclaw.setup.options", "openclaw.setup.auth.start"]
+                ))
+            }
+        )
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let gateway = makeAISetupGateway(url: url, session: session)
+        let model = makeAISetupModel(gateway: gateway)
+
+        let detection = Task { await model.detectConnections() }
+        do {
+            try await TestWait.observed("known setup choices") { model.discovering }
+            #expect(model.phase == .ready)
+            #expect(!model.isBusy)
+            #expect(model.candidates.isEmpty)
+            #expect(model.manualProviderID == "openai-api-key")
+            let option = try #require(model.authOptions.first)
+            model.startProviderWizard(option, kind: .auth)
+            try await TestWait.observed("started sign-in") { model.activeAuthOption != nil }
+
+            await discovery.release()
+            await detection.value
+            #expect(!model.discovering)
+            #expect(model.candidates.map(\.kind) == ["claude-cli"])
+            #expect(model.activeAuthOption?.id == option.id)
+            #expect(model.phase == .ready)
+            #expect(model.manualProviderID == "openai-api-key")
+            let methods = await recorder.snapshot().methods
+            #expect(methods.filter { $0 == "openclaw.setup.auth.start" }.count == 1)
+            #expect(!methods.contains("wizard.cancel"))
+        } catch {
+            await discovery.release()
+            model.resetForGatewayChange()
+            await gateway.shutdown()
+            throw error
+        }
+        model.resetForGatewayChange()
+        await gateway.shutdown()
+    }
+
     @Test func `prepare without a model handoff falls back to detection`() async throws {
         let recorder = AISetupRequestRecorder()
         let detections = AISetupSocketGeneration()
@@ -2950,10 +3031,9 @@ struct OnboardingAISetupTests {
         }
 
         #expect(model.connected)
-        let expected: OnboardingDashboardHandoff = utility || kind != "existing-model"
-            ? .custodianOnboarding : .dashboard
+        let expected: OnboardingDashboardHandoff = utility
+            ? .custodianOnboarding : kind == "existing-model" ? .dashboard : .chat
         #expect(model.phase == .connected(expected))
-        #expect(model.verifiedExistingInference == (expected == .dashboard))
         #expect(handedOff)
         #expect(pendingState(defaults) == .completed)
         let receipt = OnboardingSystemAgentResumeStore.activationModel(
@@ -3035,7 +3115,7 @@ struct OnboardingAISetupTests {
         #expect(storedActivationOwner(defaults) == activationOwner)
         #expect(pendingState(defaults) == .completed)
         #expect(view.finish())
-        #expect(handoffs == [.custodianOnboarding])
+        #expect(handoffs == [.chat])
     }
 
     @Test func `managed Gateway restart rejects mismatched persisted transition`() async throws {
@@ -3448,26 +3528,27 @@ struct OnboardingAISetupTests {
                 try #require(await harness.recorder.snapshot().methods.allSatisfy { $0 == "agents.list" })
                 try #require(!isPending(defaults))
                 try #require(!model.connected && model.phase == .idle)
-                try await pressOnboardingEntryButton("Next", in: hosting)
-                try await TestWait.state("connection page buttons") {
-                    let ax = try await inspectAISetupAccessibility(hosting)
-                    return ax.actions["Back"] == true && ax.actions["Next"] == true
-                }
-                try #require(events.persistenceCalls == 3)
-                try #require(await harness.recorder.snapshot().methods.allSatisfy { $0 == "agents.list" })
-                try await pressOnboardingEntryButton("Next", in: hosting)
+                // The welcome page's one action leaves the choice for setup.
+                try await pressOnboardingEntryButton("Use this Mac", in: hosting)
                 if blocked {
-                    try await TestWait.state("unreadable ownership CLI gate") {
+                    func preparationFailureShown() async throws -> Bool {
                         let ax = try await inspectAISetupAccessibility(hosting)
-                        return ax.actions["Next"] == false && ax.actions["Finish"] == nil &&
+                        return ax.actions["Next"] == false && ax.actions["Use this Mac"] == nil &&
+                            ax.actions["Try again"] == true &&
                             ax.labels.contains(GatewayProcessManager.Installation.ownershipFailure)
                     }
+                    try await TestWait.state("unreadable ownership CLI gate") { try await preparationFailureShown() }
+                    // Retry runs the preparation step again in place.
+                    try await pressOnboardingEntryButton("Try again", in: hosting)
+                    try await TestWait.state("retried CLI gate") { try await preparationFailureShown() }
                     #expect(events.persistenceCalls == 3)
                 } else {
                     try await harness.recorder.waitForMethod("openclaw.setup.detect")
+                    // AI setup is the last page, but a verified test finishes onboarding itself,
+                    // so its blocked button never promises a "Finish" click.
                     try await TestWait.state("manual AI setup controls") {
                         let ax = try await inspectAISetupAccessibility(hosting)
-                        return ax.actions["Next"] == false &&
+                        return ax.actions["Next"] == false && ax.actions["Finish"] == nil &&
                             ax.actions.contains { $0.key.contains("API Keys") && $0.value }
                     }
                     try await pressOnboardingEntryButton("API Keys", in: hosting)
@@ -3485,6 +3566,82 @@ struct OnboardingAISetupTests {
                 #expect(!model.connected)
                 #expect(!finishState.didFinish)
                 #expect(!isPending(defaults))
+            } catch {
+                await cleanup()
+                throw error
+            }
+            await cleanup()
+        }
+    }
+
+    @Test func `first mounted remote choice opens the finder without starting local setup`() async throws {
+        try #require(!AppProfile.current.isActive, "Run this fixture in an unprofiled disposable test process")
+        let root = try makeTempDirForTests().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await TestIsolation.withIsolatedState(launchAgentHomeDirectory: root, env: [
+            "OPENCLAW_STATE_DIR": root.appendingPathComponent("state").path,
+            "OPENCLAW_CONFIG_PATH": root.appendingPathComponent("openclaw.json").path,
+        ]) {
+            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingRemoteEntry"))
+            GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
+            GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true)
+            defer {
+                GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(false)
+                GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
+            }
+            let url = try #require(URL(string: "ws://127.0.0.1:49152"))
+            let harness = AISetupHarness(url: url) { _, request, _ in
+                request.method == "agents.list"
+                    ? missingConfiguredModelResponse(id: request.id)
+                    : unavailableGatewayResponse(id: request.id)
+            }
+            let state = AppState(preview: true)
+            state.onboardingSeen = false
+            state.connectionMode = .unconfigured
+            let view = harness.view(
+                state: state, defaults: defaults, routeIdentityProvider: { nil }, gatewaySelectionPersister: { true })
+            let model = view.aiSetup
+            let probe = view.configuredGatewayProbe
+            let discovery = view.gatewayDiscovery
+            _ = AppKitTestSupport.application
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: 630, height: 900)
+            let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            @MainActor
+            func cleanup() async {
+                probe.invalidate()
+                model.resetForGatewayChange(clearPendingHandoff: false)
+                window.orderOut(nil)
+                window.contentView = nil
+                window.close()
+                discovery.stop()
+                await harness.gateway.shutdown()
+            }
+            do {
+                window.contentView = hosting
+                window.orderFront(nil)
+                hosting.layoutSubtreeIfNeeded()
+                try await TestWait.state("welcome hosting choice") {
+                    try await inspectAISetupAccessibility(hosting).actions["Use this Mac"] == true
+                }
+                try await pressOnboardingEntryButton("On another computer", in: hosting)
+                try await TestWait.state("remote choice navigation") {
+                    let ax = try await inspectAISetupAccessibility(hosting)
+                    return ax.actions["Next"] == true && ax.actions["Use this Mac"] == nil
+                }
+                try await pressOnboardingEntryButton("Next", in: hosting)
+                // The finder needs a verified remote Gateway before Next unlocks.
+                try await TestWait.state("remote finder") {
+                    let ax = try await inspectAISetupAccessibility(hosting)
+                    return ax.actions["Back"] == true && ax.actions["Next"] == false &&
+                        ax.labels.contains("Find your OpenClaw")
+                }
+                #expect(state.connectionMode == .unconfigured)
+                #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().allSatisfy {
+                    $0.first == "status"
+                })
+                #expect(!view.finishState.didFinish)
             } catch {
                 await cleanup()
                 throw error
@@ -3622,9 +3779,7 @@ struct OnboardingAISetupTests {
         #expect(await recorder.snapshot().methods == [
             "agents.list", "openclaw.setup.detect", "agents.list", "openclaw.setup.activate",
         ])
-        #expect(view.aiSetup.verifiedExistingInference)
-        #expect(handoffs.isEmpty)
-        #expect(view.finish())
+        try await TestWait.observed("verified route finishes onboarding") { view.finishState.didFinish }
         #expect(handoffs == [.dashboard])
     }
 
@@ -4326,10 +4481,10 @@ struct OnboardingAISetupTests {
             connectionMode: appState.connectionMode,
             authIssue: view.aiSetup.configuredGatewayAuthIssue,
             pageOrder: view.pageOrder,
-            connectionPageIndex: view.connectionPageIndex,
+            connectionPageIndex: view.findPageIndex,
             probeInput: view.remoteGatewayProbeInput
         ))
-        #expect(decision.connectionPage == view.pageOrder.firstIndex(of: view.connectionPageIndex))
+        #expect(decision.connectionPage == view.pageOrder.firstIndex(of: view.findPageIndex))
         #expect(decision.authIssue == .tokenRequired)
         #expect(decision.probeState == .failed(
             view.remoteGatewayProbeInput,

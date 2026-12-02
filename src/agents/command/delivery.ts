@@ -451,7 +451,7 @@ export async function deliverAgentCommandResult(
       ? sentTexts
       : decision.routeSentTexts;
     const routeSentTexts = normalizeSentTexts(rawRouteSentTexts);
-    const exactRouteSentTexts = new Set(routeSentTexts.filter((text) => Boolean(text.trim())));
+    const exactRouteSentTexts = new Set(routeSentTexts.map((text) => text.trim()).filter(Boolean));
     const normalizedSentMediaUrls = await normalizeSentMediaUrlsForDelivery({
       sentMediaUrls: routeSentMediaUrls,
       normalizeMediaPaths,
@@ -467,7 +467,7 @@ export async function deliverAgentCommandResult(
       }
       const effectiveCandidateText =
         formatBtwTextForExternalDelivery(candidate) ?? candidate.text ?? "";
-      if (!effectiveCandidateText.trim() || !exactRouteSentTexts.has(effectiveCandidateText)) {
+      if (!exactRouteSentTexts.has(effectiveCandidateText.trim())) {
         return [candidate];
       }
       const withoutDuplicateText = copyReplyPayloadMetadata(candidate, {

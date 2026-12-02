@@ -205,7 +205,7 @@ suite.define(() => {
         }
         await navigate(shared.key);
         await expectChatAuthority(false);
-        const create = page.locator(".sidebar-rail .sidebar-new-session");
+        const create = page.locator(".sidebar-session-toolbar .sidebar-new-session");
         expect(await create.isDisabled()).toBe(!canOrganize);
         if (!canOrganize) {
           await create.click({ force: true });
@@ -350,6 +350,7 @@ suite.define(() => {
           "sessions.fork",
           "sessions.catalog.continue",
           "sessions.catalog.startTerminal",
+          "sessions.groups.create",
           "sessions.groups.put",
           "sessions.assignOwner",
           // Narrow session scopes retain pins locally, without broader profile/config writes.

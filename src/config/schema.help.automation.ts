@@ -82,11 +82,11 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "session.maintenance":
     "Automatic session-store maintenance controls for app-session archiving, pruning age, entry caps, reset archive retention, and disk budget cleanup. Start in warn mode to observe impact, then enforce once thresholds are tuned.",
   "session.maintenance.mode":
-    'Determines whether pruning and disk-budget policies are only reported ("warn") or actively applied ("enforce"). Keep "warn" during rollout and switch to "enforce" after validating safe thresholds. Cold storage has its own explicit enabled setting.',
+    'Determines whether pruning and disk-budget policies are only reported ("warn") or actively applied ("enforce"). Keep "warn" during rollout and switch to "enforce" after validating safe thresholds. Cold storage is enabled by default and has its own opt-out setting.',
   "session.maintenance.coldStorage":
     "Moves inactive chats into compressed JSONL archives while retaining session metadata. Archive files become required history and must be included in backups. Changes apply without restarting the Gateway.",
   "session.maintenance.coldStorage.enabled":
-    "Enables background chat archival (default false). A worker checks for eligible chats every minute. This explicit archive policy is separate from deletion and disk-budget cleanup.",
+    "Enables background chat archival (default true). Set false to disable future extraction. A worker checks for eligible chats every minute. This archive policy is separate from deletion and disk-budget cleanup.",
   "session.maintenance.coldStorage.afterDays":
     "Archive chats after this many inactive days (positive integer, default 30). Active work is protected; changing the cutoff takes effect on the next worker pass without a Gateway restart.",
   "session.maintenance.pruneAfter":
@@ -321,9 +321,9 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "messages.queue.debounceMsByChannel":
     "Per-channel debounce overrides for queue behavior keyed by channel ID, including plugin channels. Use this to tune burst handling independently for chat surfaces with different pacing.",
   "messages.queue.cap":
-    "Maximum number of queued inbound items retained before drop policy applies. Default is 20; keep caps bounded in noisy channels so memory usage remains predictable.",
+    "Maximum number of queued inbound items before drop policy applies. Default is 20.",
   "messages.queue.drop":
-    'Drop strategy when queue cap is exceeded. "summarize" drops oldest entries but preserves compact summaries; "old" drops oldest without summaries; "new" rejects the newest item. Use "summarize" for long-running chats where context matters.',
+    'Drop strategy when queue cap is exceeded. "summarize" moves the oldest entries into one combined turn that keeps every message whole; "old" drops oldest entries; "new" rejects the newest item. Use "summarize" so no message is lost.',
   "messages.inbound":
     "Direct inbound debounce settings used before queue/turn processing starts. Configure this for provider-specific rapid message bursts from the same sender.",
   "messages.inbound.byChannel":

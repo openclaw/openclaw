@@ -163,8 +163,17 @@ export function resolveConfigObjectFields(params: ConfigNodeRenderParams) {
       : key === onlyGroup
         ? ("only-group" as const)
         : undefined;
+  const hideForwardingTargets =
+    path.length === 2 &&
+    path[0] === "approvals" &&
+    (path[1] === "exec" || path[1] === "plugin") &&
+    objectValue.mode !== "targets" &&
+    objectValue.mode !== "both";
+  const visibleEntries = hideForwardingTargets
+    ? entries.filter(([key]) => key !== "targets")
+    : entries;
   // Prepare each field once; sorting otherwise repeats schema and translated-label work.
-  const sorted = entries
+  const sorted = visibleEntries
     .map(([key, node]) => {
       const inline = inlineMode([key, node]);
       return {

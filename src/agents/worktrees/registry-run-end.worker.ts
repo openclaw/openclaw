@@ -32,6 +32,7 @@ import {
   findLiveRegistryWorktreeByOwnerInDatabase,
   getRegistryWorktreeInDatabase,
   rowToRecord,
+  WORKTREE_RECORD_COLUMNS,
 } from "./registry-read.kernel.js";
 import {
   assertRegistryMutationCustody,
@@ -108,7 +109,7 @@ export function insertRegistryWorktreeInDatabase(
         run_end_cleanup_json:
           record.runEndCleanup === undefined ? null : JSON.stringify(record.runEndCleanup),
       })
-      .returningAll(),
+      .returning(WORKTREE_RECORD_COLUMNS),
   ).rows;
   worktreeRegistryPublication.rows(db, inserted);
 }
@@ -121,9 +122,23 @@ export function updateRegistryWorktreeInDatabase(
     onlyIfLive?: boolean;
     onlyIfActiveAt?: number;
     removalToken?: string;
+    pendingId?: string;
   },
+  leases?: readonly OpenClawStateLeaseIdentity[],
 ): void {
   const { id, patch } = input;
+  if (input.pendingId !== undefined) {
+    const record = getRegistryWorktreeInDatabase(db, id);
+    if (
+      !record ||
+      input.pendingId !== id ||
+      !("removedAt" in patch) ||
+      patch.removedAt !== undefined
+    ) {
+      throw new Error("Pending restore must publish its original worktree");
+    }
+    publishPendingWorktreeInDatabase(db, id, record, leases);
+  }
   const values: Partial<Selectable<DB["worktrees"]>> = {};
   if (patch.lastActiveAt !== undefined) {
     values.last_active_at = patch.lastActiveAt;
@@ -176,7 +191,8 @@ export function updateRegistryWorktreeInDatabase(
   if (input.onlyIfActiveAt !== undefined) {
     update = update.where("last_active_at", "=", input.onlyIfActiveAt);
   }
-  worktreeRegistryPublication.rows(db, executeSqliteQuerySync(db, update.returningAll()).rows);
+  const rows = executeSqliteQuerySync(db, update.returning(WORKTREE_RECORD_COLUMNS)).rows;
+  worktreeRegistryPublication.rows(db, rows);
 }
 
 export type WorktreeRunEndInput<T> = Pick<
@@ -250,7 +266,7 @@ function assertPredicate(db: EngineConnection, predicate: WorktreeRegistryPredic
         )
       ) {
         throw new SessionWorktreeLifecycleError(
-          "Managed worktree binding authority changed.",
+          "Managed worktree binding changed.",
           "owner-mismatch",
         );
       }

@@ -7,16 +7,15 @@ import {
   createSolidPngBuffer,
   createTinyJpegBuffer,
 } from "../../test/helpers/image-fixtures.js";
-import { getImageMetadata } from "../media/image-ops.js";
-import { resizeToJpeg } from "../media/media-services.js";
+import { getImageMetadata, resizeToJpeg } from "../media/image-ops.js";
 import {
   sanitizeContentBlocksImages,
   sanitizeImageBlocks,
   sanitizeToolResultImages,
 } from "./tool-images.js";
 
-vi.mock("../media/media-services.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../media/media-services.js")>();
+vi.mock("../media/image-ops.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../media/image-ops.js")>();
   return { ...actual, resizeToJpeg: vi.fn(actual.resizeToJpeg) };
 });
 
@@ -25,11 +24,11 @@ vi.mock("@openclaw/media-core/base64", async (importOriginal) => {
   return { ...actual, canonicalizeBase64: vi.fn(actual.canonicalizeBase64) };
 });
 
-function imageBlock(data: Buffer | string, mimeType = "image/png") {
+function imageBlock(data: Buffer | string) {
   return {
     type: "image" as const,
     data: typeof data === "string" ? data : data.toString("base64"),
-    mimeType,
+    mimeType: "image/png",
   };
 }
 function omitted(text: string) {

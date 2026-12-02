@@ -1,18 +1,19 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { isAgentToolRepeatGuardEnabled } from "./agent-scope.js";
-import type { OpenClawCodingToolsOptions } from "./agent-tools.options.js";
-import type { AnyAgentTool } from "./agent-tools.types.js";
+import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { ApplyPatchContainmentSource } from "./apply-patch-containment-hint.js";
 import { resolveImageSanitizationLimits } from "./image-sanitization.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
+import { participationPermission } from "./participation-ceiling.js";
 import { resolveSessionPermissionCoreToolPolicy } from "./session-permission-exec-mode.js";
 import { resolveToolFsConfig } from "./tool-fs-policy.js";
 
 type CoreToolPolicyOptions = Pick<
-  OpenClawCodingToolsOptions,
+  InternalCodingToolsOptions,
   | "config"
   | "agentId"
   | "sessionPermissionPolicy"
+  | "pluginExecutionAuthority"
   | "requireWorkspaceOnly"
   | "trigger"
   | "memoryFlushWritePath"
@@ -27,24 +28,32 @@ export function prepareCoreToolPolicy(
   options: CoreToolPolicyOptions,
   execConfig = resolveExecToolConfig({ cfg: options.config, agentId: options.agentId }),
 ) {
+  const participationCeiling = options.pluginExecutionAuthority?.participationCeiling;
   const sessionPolicy = options.sessionPermissionPolicy
     ? resolveSessionPermissionCoreToolPolicy(options.sessionPermissionPolicy)
     : undefined;
   const workspaceOnly =
+    participationCeiling !== undefined ||
     options.requireWorkspaceOnly === true ||
     options.trigger === "memory" ||
     (sessionPolicy?.workspaceOnly ??
       resolveToolFsConfig({ cfg: options.config, agentId: options.agentId }).workspaceOnly ===
         true);
-  const readOnly = sessionPolicy?.readOnly ?? false;
+  const readOnly =
+    sessionPolicy?.readOnly === true ||
+    (participationCeiling !== undefined &&
+      participationPermission(participationCeiling) === "read-only");
   const patch = execConfig.applyPatch;
-  const applyPatchContainmentSource: ApplyPatchContainmentSource = options.requireWorkspaceOnly
-    ? "required-root"
-    : sessionPolicy
-      ? "session"
-      : "config";
+  const applyPatchContainmentSource: ApplyPatchContainmentSource =
+    participationCeiling || options.requireWorkspaceOnly
+      ? "required-root"
+      : sessionPolicy
+        ? "session"
+        : "config";
   return {
     workspaceOnly,
+    // Participation is Gateway-local; ordinary worker policies retain their wire shape.
+    ...(participationCeiling ? { strictWorkspaceRoot: true } : {}),
     readOnly,
     applyPatchEnabled:
       !readOnly &&
@@ -88,19 +97,4 @@ function isApplyPatchAllowedForModel(
       normalized && (normalized === normalizedModelId || normalized === normalizedFull),
     );
   });
-}
-
-export function projectAgentToolDefinition(tool: AnyAgentTool) {
-  const name = tool.name || "tool";
-  return {
-    name,
-    label: tool.label ?? name,
-    ...(tool.hideFromChannelProgress === true ? { hideFromChannelProgress: true as const } : {}),
-    ...(tool.resultContentSource ? { resultContentSource: tool.resultContentSource } : {}),
-    description: tool.description ?? "",
-    parameters: tool.parameters,
-    executionMode: tool.executionMode,
-    ...(tool.async === false ? { async: false as const } : {}),
-    ...(tool.repeatable ? { repeatable: tool.repeatable } : {}),
-  };
 }
