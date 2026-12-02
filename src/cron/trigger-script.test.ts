@@ -274,6 +274,54 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it("returns an explicit background exec before the command exits", async () => {
+  const hold = `${JSON.stringify(process.execPath)} -e ${JSON.stringify("setTimeout(() => {}, 20000)")}`;
+  const started = Date.now();
+  const evaluated = await execEvaluator("gateway")({
+    ...INPUT,
+    toolsAllow: ["exec", "process"],
+    scheduledToolPolicy: { version: 1, mode: "trusted" },
+    script: `
+          const started = Date.now();
+          const result = await exec({
+            command: ${JSON.stringify(hold)},
+            background: true,
+            yieldMs: 1000,
+            timeoutSeconds: 0,
+          });
+          if (result.sessionId) {
+            await process({ action: "kill", sessionId: result.sessionId });
+          }
+          return {
+            fire: false,
+            state: {
+              status: result.status,
+              sessionId: result.sessionId ?? null,
+              ms: Date.now() - started,
+            },
+          };
+        `,
+  });
+  expect(evaluated).toMatchObject({
+    kind: "evaluated",
+    fire: false,
+    state: {
+      status: "running",
+      sessionId: expect.any(String),
+    },
+  });
+  const scriptMs =
+    evaluated.kind === "evaluated" &&
+    evaluated.state !== null &&
+    typeof evaluated.state === "object" &&
+    "ms" in evaluated.state &&
+    typeof evaluated.state.ms === "number"
+      ? evaluated.state.ms
+      : Number.POSITIVE_INFINITY;
+  expect(scriptMs).toBeLessThan(10_000);
+  expect(Date.now() - started).toBeLessThan(45_000);
+});
+
 it.skipIf(process.platform === "win32")(
   "gives a trigger only the command's output when the command leaves a process running",
   async () => {

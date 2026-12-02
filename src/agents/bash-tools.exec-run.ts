@@ -211,9 +211,14 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         return reviewCommand(transcript ? { ...input, transcript } : input);
       };
       let params = requestPreparation.normalizeParams(args);
+      const host = resolveExecHost(params, defaults);
       // A required command remains an owned tool call until its terminal result is collected.
-      // Explicit detached services retain their existing independent process lifetime.
-      const allowBackground = backgroundAvailable && params.awaitResults !== true;
+      // A short yieldMs still waits when this owner has no later turn to collect a handle.
+      // Explicit background: true is a detached process on gateway and sandbox, and it
+      // survives that owner's abort. host=node stays synchronous.
+      const explicitDetachedBackground = params.background === true && host !== "node";
+      const allowBackground =
+        (backgroundAvailable || explicitDetachedBackground) && params.awaitResults !== true;
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
@@ -272,14 +277,13 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             .join("\n"),
         );
       }
-      const host = resolveExecHost(params, defaults);
       assertDurableExecAvailable(params, host, allowBackground);
       // host=node ignores background and runs synchronously: it keeps ordinary timeouts.
       const startsService = allowBackground && params.background === true && host !== "node";
       // Hold a service slot through approval and startup; a running session then counts itself.
       using _ = reserveServiceSlot(defaults?.scopeKey, startsService);
       const foregroundFallbackWarning =
-        (host === "node" || !backgroundAvailable) &&
+        (host === "node" || (!backgroundAvailable && !explicitDetachedBackground)) &&
         (params.background === true || typeof params.yieldMs === "number")
           ? host === "node"
             ? "Warning: continuation options are unavailable for host=node; running synchronously via remote system.run without a process session."
