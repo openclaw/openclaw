@@ -310,6 +310,7 @@ final class RootSidebarModel {
             // Empty headers are move targets while browsing, not search results.
             includeEmptyGroups: !isSearching,
             query: query,
+            rosterWideTree: !isSearching,
             sessionRoutingContract: sessionRoutingContract)
     }
 

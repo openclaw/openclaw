@@ -9,6 +9,7 @@ struct RootSidebar: View {
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     @State private var pullToSearch = RootSidebarPullTracker()
     @State private var collapsedParents: Set<String> = []
+    @State private var fullyShownParents: Set<String> = []
     @State private var presentedAttention: OpenClawChatAttentionPresentation?
     @State private var hasShownStartupSkeleton = false
     @AppStorage("sidebar.pinnedSessionsCollapsed") private var pinnedSessionsCollapsed = false
@@ -188,8 +189,8 @@ struct RootSidebar: View {
                         isCollapsed: self.$pinnedSessionsCollapsed,
                         id: "RootTabs.Sidebar.PinnedSection")
                     if !self.pinnedSessionsCollapsed {
-                        ForEach(self.displayRows(sessionLayout.pinnedNodes)) { row in
-                            self.sessionTreeRow(row, rowPass: rowPass)
+                        ForEach(self.displayRows(sessionLayout.pinnedNodes, rowPass: rowPass)) { row in
+                            self.expansionRow(row, rowPass: rowPass)
                         }
                     }
                 }
@@ -268,7 +269,12 @@ struct RootSidebar: View {
                     targetID: "section:recent")
             }
             if !self.sessionsCollapsed {
-                let rows = Self.sessionRows(in: sections, collapsedParents: self.collapsedParents)
+                let rows = Self.recentExpansionRows(
+                    in: sections,
+                    collapsedParents: self.collapsedParents,
+                    fullyShown: self.fullyShownParents,
+                    selectedSessionKey: rowPass.selectedSessionKey,
+                    needsAttention: { self.childNeedsAttention($0, rowPass: rowPass) })
                 if self.model.isRefreshing, self.model.sessions.isEmpty {
                     self.loadingSessionsRow
                 } else if rows.isEmpty, !hasPinnedSessions {
@@ -279,7 +285,7 @@ struct RootSidebar: View {
                         .padding(.horizontal, 10)
                 } else {
                     ForEach(rows) { row in
-                        self.sessionTreeRow(row, rowPass: rowPass)
+                        self.expansionRow(row, rowPass: rowPass)
                     }
                 }
 
@@ -501,10 +507,31 @@ struct RootSidebar: View {
     static func sessionRows(
         in sections: [ChatSessionSidebarModel.Section], collapsedParents: Set<String>) -> [ChatSessionSidebarModel.Row]
     {
-        let rows = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) {
-            !collapsedParents.contains($0.id)
+        Self.recentExpansionRows(in: sections, collapsedParents: collapsedParents).compactMap { entry in
+            guard case let .session(row) = entry else { return nil }
+            return row
         }
-        return Array(rows.prefix(Self.recentSessionCap))
+    }
+
+    static func recentExpansionRows(
+        in sections: [ChatSessionSidebarModel.Section],
+        collapsedParents: Set<String>,
+        fullyShown: Set<String> = [],
+        selectedSessionKey: String? = nil,
+        needsAttention: (OpenClawChatSessionEntry) -> Bool = { _ in false }) -> [ChatSessionSidebarModel.ExpansionRow]
+    {
+        ChatSessionSidebarModel.expansionRows(
+            Self.recentRoots(in: sections),
+            fullyShown: fullyShown,
+            sortChildrenByActivity: true,
+            selectedSessionKey: selectedSessionKey,
+            needsAttention: needsAttention,
+            showsChildren: { !collapsedParents.contains($0.id) })
+    }
+
+    private static func recentRoots(in sections: [ChatSessionSidebarModel.Section]) -> [ChatSessionSidebarModel.Node] {
+        let roots = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) { _ in false }
+        return roots.prefix(Self.recentSessionCap).map(\.node)
     }
 
     static let recentSessionCap = 15
@@ -517,9 +544,48 @@ struct RootSidebar: View {
         let approvals: [OpenClawChatAttentionRequest]
     }
 
-    private func displayRows(_ nodes: [ChatSessionSidebarModel.Node]) -> [ChatSessionSidebarModel.Row] {
-        ChatSessionSidebarModel.rows(nodes) { node in
-            !self.collapsedParents.contains(node.id)
+    private func displayRows(
+        _ nodes: [ChatSessionSidebarModel.Node], rowPass: SessionRowPass) -> [ChatSessionSidebarModel.ExpansionRow]
+    {
+        ChatSessionSidebarModel.expansionRows(
+            nodes,
+            fullyShown: self.fullyShownParents,
+            selectedSessionKey: rowPass.selectedSessionKey,
+            needsAttention: { self.childNeedsAttention($0, rowPass: rowPass) },
+            showsChildren: { !self.collapsedParents.contains($0.id) })
+    }
+
+    private func childNeedsAttention(_ session: OpenClawChatSessionEntry, rowPass: SessionRowPass) -> Bool {
+        if self.needsApproval(session.key, agentID: session.agentId ?? self.appModel.chatAgentId, in: rowPass.approvals) {
+            return true
+        }
+        let questions = self.appModel.chatPresentation.isCurrent(appModel: self.appModel)
+            ? self.appModel.chatPresentation.viewModel?.pendingQuestionAttentionRequests ?? []
+            : []
+        return ChatSessionSidebarModel.attentionSummary(
+            requests: questions,
+            sessions: [session],
+            mainSessionKey: rowPass.mainSessionKey,
+            activeAgentID: self.appModel.chatAgentId,
+            sessionRoutingContract: self.appModel.chatSessionRoutingContract) != nil
+    }
+
+    @ViewBuilder
+    private func expansionRow(_ entry: ChatSessionSidebarModel.ExpansionRow, rowPass: SessionRowPass) -> some View {
+        switch entry {
+        case let .session(row): self.sessionTreeRow(row, rowPass: rowPass)
+        case let .showMore(parentID, count, depth):
+            Button {
+                self.fullyShownParents.insert(parentID)
+            } label: {
+                Text(String(format: String(localized: "Show %@ more"), count.formatted()))
+                    .font(OpenClawType.captionMedium)
+                    .padding(.leading, 10 + CGFloat(depth) * 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("Sidebar.ShowMore.\(parentID)")
         }
     }
 
@@ -533,15 +599,24 @@ struct RootSidebar: View {
                 Button {
                     if !self.collapsedParents.insert(row.id).inserted {
                         self.collapsedParents.remove(row.id)
+                    } else {
+                        self.fullyShownParents.remove(row.id)
                     }
                 } label: {
-                    Image(systemName: self.collapsedParents.contains(row.id) ? "chevron.right" : "chevron.down")
-                        .font(OpenClawType.captionSemiBold)
-                        .frame(width: 32, height: 44)
+                    HStack(spacing: 4) {
+                        Text(row.node.children.count, format: .number)
+                            .font(OpenClawType.captionMedium)
+                        Image(systemName: self.collapsedParents.contains(row.id) ? "chevron.right" : "chevron.down")
+                            .font(OpenClawType.captionSemiBold)
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(self.collapsedParents.contains(row.id)
                     ? String(localized: "Show Sub-sessions") : String(localized: "Hide Sub-sessions"))
+                .accessibilityValue(Text(row.node.children.count, format: .number))
+                .accessibilityIdentifier("Sidebar.Children.\(row.id)")
             }
         }
         .padding(.leading, CGFloat(row.depth) * 12)

@@ -7,6 +7,27 @@ import UIKit
 
 @MainActor
 struct RootSidebarStabilityTests {
+    @Test func `categorized sidebar parent shows uncategorized dashboard children only when expanded`() {
+        var parent = OpenClawChatSessionEntry(key: "agent:main:dashboard:parent", updatedAt: 3)
+        parent.category = "iOS app!"
+        let first = OpenClawChatSessionEntry(key: "agent:main:dashboard:first", updatedAt: 2)
+        let second = OpenClawChatSessionEntry(key: "agent:main:dashboard:second", updatedAt: 1)
+        parent.childSessions = [first.key, second.key]
+        let sections = RootSidebarModel.sections(
+            sessions: [first, parent, second],
+            query: "",
+            currentSessionKey: parent.key,
+            mainSessionKey: "agent:main:main",
+            activeAgentID: "main",
+            groups: [.init(name: "iOS app!", position: 0)])
+        #expect(sections.map(\.id) == ["group:iOS app!"])
+        #expect(sections.flatMap(\.nodes).map(\.id) == [parent.key])
+        #expect(RootSidebar.sessionRows(in: sections, collapsedParents: [parent.key]).map(\.id) == [parent.key])
+        let expanded = RootSidebar.sessionRows(in: sections, collapsedParents: [])
+        #expect(expanded.map(\.id) == [parent.key, first.key, second.key])
+        #expect(expanded.map(\.depth) == [0, 1, 1])
+    }
+
     @Test func `roster insertion above viewport preserves the visible rows`() async {
         let appModel = NodeAppModel()
         let gatewayController = GatewayConnectionController(appModel: appModel, startDiscovery: false)

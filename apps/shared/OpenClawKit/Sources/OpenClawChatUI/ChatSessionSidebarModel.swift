@@ -275,6 +275,7 @@ public enum ChatSessionSidebarModel {
         includeEmptyGroups: Bool = false,
         query: String,
         rankedSearch: Bool = false,
+        rosterWideTree: Bool = false,
         sessionRoutingContract: String? = nil,
         viewOptions: ViewOptions? = nil,
         observedOrder: ObservedOrder = .init(),
@@ -365,16 +366,24 @@ public enum ChatSessionSidebarModel {
             return sections
             #endif
         }
+        let roots = rosterWideTree ? self.rosterTree(from: visible) : nil
+        let rootsByKey = roots.map { Dictionary($0.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
+        let rootRows = roots?.map(\.session) ?? visible
+        func project(_ rows: [OpenClawChatSessionEntry]) -> [Node] {
+            if let rootsByKey { return rows.compactMap { rootsByKey[$0.key] } }
+            return Self.tree(from: rows, identity: identity)
+        }
+
         // Explicit pin and category placement takes precedence over ancestry.
-        let pinnedRows = visible.filter { $0.pinned == true }
+        let pinnedRows = rootRows.filter { $0.pinned == true }
         // A personal pin is an independent shortcut even when both parent and child are pinned.
         let pinned = if let pinnedOrder {
             pinnedRows.sorted { (pinnedOrder[$0.key] ?? .max) < (pinnedOrder[$1.key] ?? .max) }
-                .map { self.node(session: $0, children: []) }
+                .map { rootsByKey?[$0.key] ?? Self.node(session: $0, children: []) }
         } else {
-            self.tree(from: OpenClawChatSessionListOrganizer.organize(pinnedRows), identity: identity)
+            project(OpenClawChatSessionListOrganizer.organize(pinnedRows))
         }
-        let unpinned = visible.filter { $0.pinned != true }
+        let unpinned = rootRows.filter { $0.pinned != true }
         let orderedGroups = groups.sorted { lhs, rhs in
             lhs.position == rhs.position ? lhs.name < rhs.name : lhs.position < rhs.position
         }
@@ -391,8 +400,7 @@ public enum ChatSessionSidebarModel {
             result.append(Section(id: "pinned", title: "Pinned", nodes: pinned))
         }
         for group in orderedGroups {
-            let nodes = self.tree(
-                from: byCategory[group.name] ?? [], identity: identity)
+            let nodes = project(byCategory[group.name] ?? [])
             if !nodes.isEmpty || includeEmptyGroups {
                 result.append(Section(id: "group:\(group.name)", title: group.name, nodes: nodes))
             }
@@ -401,7 +409,7 @@ public enum ChatSessionSidebarModel {
             result.append(Section(
                 id: "recent",
                 title: result.isEmpty ? nil : "Recent",
-                nodes: self.tree(from: recent, identity: identity)))
+                nodes: project(recent)))
         }
         return result
     }
