@@ -93,7 +93,8 @@ struct ChatSessionSidebarFamiliesTests {
             self.entry("agent:ops:dashboard:b", at: 3, parent: "agent:ops:main"),
         ], homeKeys: ["agent:main:main"])
         #expect(roots.map(\.id) == ["agent:main:main", "agent:main:dashboard:a", "agent:ops:dashboard:b"])
-        #expect(roots.allSatisfy(\.children.isEmpty))
+        let allRootsAreChildless = roots.allSatisfy(\.children.isEmpty)
+        #expect(allRootsAreChildless)
     }
 
     @Test func `a child whose parent is not listed stays top level`() {
