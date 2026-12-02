@@ -194,9 +194,9 @@ it.each(["refused", "remaining", "exhausted"])(
             if (!paused && id === run.runId && phase === "validating") {
               paused = true;
               const remainingMs = budget === "remaining" ? 2_000 : -100;
-              await new Promise((resolve) =>
-                setTimeout(resolve, Math.max(0, began + timeoutMs - remainingMs - Date.now())),
-              );
+              await new Promise((resolve) => {
+                setTimeout(resolve, Math.max(0, began + timeoutMs - remainingMs - Date.now()));
+              });
             }
             return result;
           },

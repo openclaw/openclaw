@@ -74,13 +74,18 @@ it.each([
   { args: ["--timeout", "1"], elapsedMs: 1_000, expires: true },
 ])("applies the release-check deadline for $args", async ({ args, elapsedMs, expires }) => {
   const result = { ok: true, surfaces: [] };
+  const started = Promise.withResolvers<void>();
   const completion = Promise.withResolvers<typeof result>();
-  mocks.checkRelease.mockReturnValueOnce(completion.promise);
+  mocks.checkRelease.mockImplementationOnce(() => {
+    started.resolve();
+    return completion.promise;
+  });
   const exitCode = process.exitCode;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const running = run([...args, "check-release", "--json"]);
   try {
-    await vi.waitFor(() => expect(mocks.checkRelease).toHaveBeenCalledOnce());
+    await Promise.race([started.promise, running]);
+    expect(mocks.checkRelease).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(elapsedMs);
     if (expires) {
       expect(mocks.defaultRuntime.exit).toHaveBeenCalledWith(1);
