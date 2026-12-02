@@ -4,6 +4,48 @@ import Testing
 @testable import OpenClawChatUI
 
 extension ChatSessionsCodingTests {
+    #if os(iOS)
+    @Test @MainActor func completedToolKeepsItsResultAcrossTerminalEvents() async throws {
+        let call = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "toolCall", id: "display", name: "exec")],
+            timestamp: 1, transcriptRunID: "run", stopReason: "toolUse")
+        let receipt = OpenClawChatMessage(
+            role: "toolResult", content: [.init(type: "text", text: "Display checked")],
+            timestamp: 2, transcriptRunID: "run", toolCallId: "display", toolName: "exec", isError: false)
+        let history = try [call, receipt]
+            .map { try JSONDecoder().decode(AnyCodable.self, from: JSONEncoder().encode($0)) }
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: ToolResultIngestionTransport(historyMessages: history))
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("run")
+        model.handleTransportEvent(.sessionMessage(.init(
+            sessionKey: "main", message: call, messageId: "call", messageSeq: 1)))
+        model.handleTransportEvent(.agent(.init(runId: "run", seq: 2, stream: "item", ts: 2, data: [
+            "itemId": .init("tool:display"), "toolCallId": .init("display"), "kind": .init("tool"),
+            "phase": .init("end"), "status": .init("completed"), "title": .init("Ran display check"),
+        ])))
+        func toolRow() throws -> ChatToolActivityItem {
+            let rows = ChatTranscriptRow.mergeToolResults(in: model.transcriptMessages)
+            let row = try #require(rows.first { $0.content.first?.id == "display" })
+            return try #require(ChatToolActivity.items(message: row, liveTools: model.toolActivities).first)
+        }
+        #expect(try toolRow().displayState == .finished)
+        // These two events arrive back to back, before the next history read can deliver the tool receipt.
+        let lifecycle = model.handleTransportEvent(.agent(.init(
+            runId: "run", seq: 3, stream: "lifecycle", ts: 3, data: ["phase": .init("end")])))
+        #expect(try toolRow().displayState == .finished)
+        let final = model.handleTransportEvent(.chat(.init(
+            runId: "run", sessionKey: "main", state: "final", message: nil, errorMessage: nil)))
+        #expect(try toolRow().displayState == .finished)
+        await lifecycle?.value
+        await final?.value
+        #expect(model.toolActivities.isEmpty)
+        #expect(try toolRow().displayState == .finished)
+        #expect(try toolRow().resultText == "Display checked")
+    }
+    #endif
+
     @Test @MainActor func commentaryKeepsItsPlaceWhenTheToolReceiptArrives() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }

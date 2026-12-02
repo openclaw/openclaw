@@ -1,8 +1,11 @@
+import OpenClawKit
 @testable import OpenClawChatUI
 
 struct ToolResultIngestionTransport: OpenClawChatTransport {
+    var historyMessages: [AnyCodable] = []
+
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-        .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
+        .init(sessionKey: sessionKey, sessionId: nil, messages: self.historyMessages, thinkingLevel: nil)
     }
 
     func sendMessage(

@@ -635,22 +635,17 @@ extension OpenClawChatViewModel {
         }
         self.invalidateRunSnapshots()
 
+        guard isTerminal else { return nil }
         guard isOurRun || ownsTerminalRun else {
-            // Another client's completion refreshes durable history, but cannot
-            // erase singleton activity owned by this client's selected run.
-            if isTerminal {
-                if self.liveLocalRunIDs.isEmpty {
-                    self.updateStreamingAssistantText(nil)
-                    self.turnToolCallsById = [:]
-                }
-                self.appendFinalChatMessageIfPresent(chat)
-                let context = self.beginHistoryRequest()
-                return Task { _ = await self.refreshHistoryAfterRun(historyRequest: context) }
-            }
-            return nil
+            self.appendFinalChatMessageIfPresent(chat)
+            let context = self.beginHistoryRequest()
+            // lifecycle.end may already have retired this run. Its live result still owns the
+            // tool row until history arrives. A different active run keeps its own live state.
+            if self.liveLocalRunIDs.isEmpty { return self.clearStreamingActivityAfterHistory(context) }
+            return Task { _ = await self.refreshHistoryAfterRun(historyRequest: context) }
         }
 
-        guard isTerminal, let terminalRunID else { return nil }
+        guard let terminalRunID else { return nil }
         if chat.state == "error" {
             chatUILogger.error("chat run failed: \(chat.errorMessage ?? "no message", privacy: .public)")
             self.errorText = String(localized: "Couldn’t finish the reply.")
@@ -972,9 +967,10 @@ extension OpenClawChatViewModel {
             self.clearStreamingActivity()
         }
         return Task {
-            _ = await self.refreshHistoryAfterRun(historyRequest: context)
-            // A run started meanwhile owns the live text now.
-            guard self.isCurrentSession(context.session), !self.hasBlockingRunActivity else { return }
+            let history = await self.refreshHistoryAfterRun(historyRequest: context)
+            // A failed or superseded read supplied no receipts. A new run owns its own live state.
+            guard !waitingForToolReceipts || history.applied,
+                  self.isCurrentSession(context.session), !self.hasBlockingRunActivity else { return }
             self.clearStreamingActivity()
         }
     }
