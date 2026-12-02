@@ -48,10 +48,7 @@ export function renderTuiToolEvent(params: {
   const { chatLog } = params;
   const data = params.event.data ?? {};
   // The sign-in address is for the human only: show it at every verbose level.
-  const connect = data.phase === "result" ? readMcpConnectAction(data.result) : undefined;
-  if (connect) {
-    chatLog.addSystem(`Sign in to ${connect.serverName}: ${connect.authorizationUrl}`);
-  }
+  const connect = data.phase === "result" ? addTuiSignInLine(chatLog, data.result) : undefined;
   const verbose = params.verboseLevel ?? "off";
   const allowToolOutput = verbose === "full";
   const phase = formatPrimitiveString(data.phase, "");
@@ -79,13 +76,37 @@ export function renderTuiToolEvent(params: {
   return true;
 }
 
+/** A sign-in line for a result that carries one; the address never reaches model text. */
+function addTuiSignInLine(chatLog: Pick<ChatLogOperations, "addSystem">, result: unknown) {
+  const connect = readMcpConnectAction(result);
+  if (connect) {
+    chatLog.addSystem(`Sign in to ${connect.serverName}: ${connect.authorizationUrl}`);
+  }
+  return connect;
+}
+
+/** History keeps tool results for verbose views, and sign-in results at every level. */
+export function includeTuiHistoryMessage(message: unknown, verboseLevel: string | undefined) {
+  const record = asOptionalObjectRecord(message);
+  return (
+    record !== undefined &&
+    (record.role !== "toolResult" ||
+      (verboseLevel ?? "off") !== "off" ||
+      readMcpConnectAction(record) !== undefined)
+  );
+}
+
 export function renderTuiHistoryToolResult(params: {
-  chatLog: Pick<ChatLog, "startTool">;
+  chatLog: Pick<ChatLog, "startTool" | "addSystem">;
   message: Record<string, unknown>;
   items: AgentActivityItem[] | undefined;
   verboseLevel: string | undefined;
 }): void {
   const { chatLog, message, items, verboseLevel } = params;
+  addTuiSignInLine(chatLog, message);
+  if ((verboseLevel ?? "off") === "off") {
+    return;
+  }
   const toolCallId = formatPrimitiveString(message.toolCallId, "");
   const toolName = formatPrimitiveString(message.toolName, "tool");
   const activity =
