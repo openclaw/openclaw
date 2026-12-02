@@ -20,7 +20,7 @@ import {
 } from "../cli-auth-epoch.js";
 import { resolveCliExecutableIdentity } from "../cli-executable-identity.js";
 import { hashCliImageTurnEntryId } from "../cli-image-turn-correlation.js";
-import type { CliOutput } from "../cli-output-contracts.js";
+import type { CliNativeReplyCallbacks, CliOutput } from "../cli-output-contracts.js";
 import {
   detectImageReferences,
   hasHydratableMediaImages,
@@ -79,7 +79,7 @@ function exactToolAvailabilityError(params: {
   });
 }
 
-type ExecutePreparedCliRunOptions = {
+type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;

@@ -443,6 +443,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const missingReplyNoticeAllowed =
     queueCapRejected ||
     shouldDeliverMissingReplyNotice({
+      replyOperation: state.getDispatchReplyOperation(),
       terminalReplyExpectation: state.replyOperationRunState.replyCompletion?.expectation,
       config: cfg,
       sessionKey,

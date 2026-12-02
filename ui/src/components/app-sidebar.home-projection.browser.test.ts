@@ -11,7 +11,7 @@ import {
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import { catalogPage } from "../test-helpers/app-sidebar.ts";
 import "../test-helpers/load-styles.ts";
-import "./app-sidebar.tsx";
+import { getAppSidebarOwner } from "./app-sidebar.tsx";
 
 setupSidebarTest();
 
@@ -341,6 +341,53 @@ it("loads and opens a child named by a saved parent outside the sidebar list", a
 function pinRow(key: string, fields: Partial<GatewaySessionRow> = {}): GatewaySessionRow {
   return { key, sessionId: key, agentId: "main", kind: "direct", ...fields };
 }
+
+it("reuses unchanged off-page pin trees but refreshes their descendants when the roster changes", async () => {
+  const roots = Array.from({ length: 10 }, (_, i) => pinRow(`agent:main:saved-${i}`));
+  const child = pinRow("agent:main:child", { spawnedBy: roots[0]!.key, label: "Before" });
+  const roster = [
+    child,
+    ...Array.from({ length: 199 }, (_, i) => pinRow(`agent:main:listed-${i}`)),
+  ];
+  const { sidebar, sessions, result } = await mountRoster(undefined, roster, undefined, roots);
+  sidebar.sidebarEntries = roots.map((r) => `session:${r.key}`);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const read = () => owner.reconciledSidebarZone().sessionRows;
+  await vi.waitFor(() => expect(read().get(roots[0]!.key)?.children[0]?.label).toBe("Before"));
+  await settleRoster(sidebar);
+  const warm = read();
+  const project = vi.spyOn(owner.getSessionNavigationState(), "toSidebarSession");
+  owner.shouldPublishSessionData();
+  const next = read();
+  expect(
+    project.mock.calls.filter(([row]) => row.sidebarRoot && roots.some((r) => r.key === row.key)),
+  ).toHaveLength(0);
+  for (const root of roots) {
+    expect(next.get(root.key)).toBe(warm.get(root.key));
+  }
+  sessions.publishList({
+    result: { ...result, sessions: [{ ...child, label: "After" }, ...roster.slice(1)] },
+  });
+  await vi.waitFor(() => expect(read().get(roots[0]!.key)?.children[0]?.label).toBe("After"));
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const later = pinRow("agent:main:snoozed-child", {
+      spawnedBy: roots[0]!.key,
+      snoozedUntil: now + 100,
+    });
+    owner.sessionData.childSessionRowsByParent = { [roots[0]!.key]: [later] };
+    const childKeys = () =>
+      read()
+        .get(roots[0]!.key)
+        ?.children.map((c) => c.key);
+    expect(childKeys()).not.toContain(later.key);
+    clock.mockReturnValue(now + 101);
+    expect(childKeys()).toContain(later.key);
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 it("recovers an off-window pinned child using Gateway involvement membership", async () => {
   const parent = "agent:main:saved-parent";

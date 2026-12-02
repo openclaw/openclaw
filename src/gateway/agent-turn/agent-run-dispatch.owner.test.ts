@@ -363,7 +363,11 @@ describe("Gateway dispatch run ownership", () => {
       releaseAfterTest(completion, finishCommand);
       if (replacement === "removed-by-abort") {
         expect(
-          abortChatRunById(createChatAbortOps(context), { runId, sessionKey, stopReason: "rpc" }),
+          abortChatRunById(createChatAbortOps(context), {
+            diagnosticReason: "rpc",
+            runId,
+            stopReason: "rpc",
+          }),
         ).toEqual({ aborted: true });
         expect(rpcSourceTesting.has(runId)).toBe(false);
       } else if (replacement === "mutated-entry") {

@@ -1,6 +1,9 @@
 import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { createServer } from "node:net";
 import type { OpenClawPluginApi, ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
+import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerGooglePlanChatPaste } from "./plan-chat-paste.js";
 import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.js";
@@ -120,6 +123,7 @@ describe("Google AI Ultra plan refresh", () => {
 describe("Sign in with Google (AI Ultra)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it.each([false, true])(
@@ -240,4 +244,153 @@ describe("Sign in with Google (AI Ultra)", () => {
       ]);
     },
   );
+
+  function signInContext(
+    onPrompt: (authorizeUrl: URL, signal?: AbortSignal) => Promise<string>,
+    isRemote = true,
+  ) {
+    let authorizeUrl: URL | undefined;
+    return {
+      config: {},
+      isRemote,
+      openUrl: async () => {},
+      runtime: { log: () => {} },
+      prompter: {
+        note: async () => {},
+        progress: () => ({ update: () => {}, stop: () => {} }),
+      },
+      existingProfiles: [],
+      oauth: {
+        createVpsAwareHandlers: () => ({
+          onAuth: async ({ url }: { url: string }) => {
+            authorizeUrl = new URL(url);
+          },
+          onPrompt: (_prompt: unknown, signal?: AbortSignal) => onPrompt(authorizeUrl!, signal),
+        }),
+      },
+    } as unknown as ProviderAuthContext;
+  }
+
+  function stubPlanToken(nonce: () => string | null) {
+    const codes: Array<string | null> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        codes.push(formBody(init).get("code"));
+        return Response.json({
+          access_token: "access",
+          expires_in: 3599,
+          refresh_token: "refresh",
+          scope: "openid https://www.googleapis.com/auth/generative-language.peruserquota",
+          id_token: `e30.${Buffer.from(
+            JSON.stringify({
+              iss: "https://accounts.google.com",
+              aud: CLIENT_ID,
+              sub: "1076915035",
+              email: "user@example.com",
+              nonce: nonce(),
+              exp: Math.floor(Date.now() / 1000) + 3600,
+            }),
+          ).toString("base64url")}.sig`,
+        });
+      }),
+    );
+    return codes;
+  }
+
+  it.each(["paste", "listener"] as const)(
+    "finishes local sign-in via %s with the paste prompt open",
+    async (winner) => {
+      const callback = Promise.withResolvers<{
+        type: "authorization_code";
+        code: string;
+        state: string;
+        parameters: URLSearchParams;
+      }>();
+      const close = vi.fn(async () => {});
+      const waitForCallback = vi.fn(() => callback.promise);
+      vi.spyOn(providerAuthRuntime, "startProviderOAuthLoopbackCallbackServer").mockResolvedValue({
+        redirectUrl: "http://127.0.0.1:8787/oauth2callback",
+        waitForCallback,
+        close,
+        complete: async () => {},
+      });
+      let nonce: string | null = null;
+      let pasteSignal: AbortSignal | undefined;
+      const codes = stubPlanToken(() => nonce);
+      const prompt = vi.fn(async (url: URL, signal?: AbortSignal) => {
+        nonce = url.searchParams.get("nonce");
+        pasteSignal = signal;
+        const state = url.searchParams.get("state")!;
+        if (winner === "listener") {
+          callback.resolve({
+            type: "authorization_code",
+            code: "auth-code",
+            state,
+            parameters: new URLSearchParams({ code: "auth-code", state }),
+          });
+          return await new Promise<string>(() => {});
+        }
+        return `${url.searchParams.get("redirect_uri")}?code=auth-code&state=${state}`;
+      });
+      const ctx = signInContext(prompt, false);
+      const note = vi.spyOn(ctx.prompter, "note");
+
+      const result = await googlePlanAuthMethod.run(ctx);
+
+      expect(prompt).toHaveBeenCalledOnce();
+      expect(waitForCallback).toHaveBeenCalledOnce();
+      expect(pasteSignal?.aborted).toBe(true);
+      expect(close).toHaveBeenCalled();
+      expect(codes).toEqual(["auth-code"]);
+      expect(result.profiles[0]?.profileId).toBe("google:1076915035");
+      expect(note.mock.calls[0]?.[0]).toContain("copy that page's full address and paste it here.");
+      expect(note.mock.calls[0]?.[0]).not.toContain("ssh -L");
+    },
+  );
+
+  it("ends a remote sign-in and frees its port when the paste prompt is cancelled", async () => {
+    const cancelled = new WizardCancelledError();
+    const ctx = signInContext(async () => {
+      throw cancelled;
+    });
+
+    // Before the fix the sign-in waited for the loopback listener's 10-minute timeout.
+    await expect(googlePlanAuthMethod.run(ctx)).rejects.toBe(cancelled);
+    const server = createServer();
+    const listening = Promise.withResolvers<void>();
+    server.once("error", listening.reject).listen(8787, "127.0.0.1", listening.resolve);
+    await listening.promise;
+    const closed = Promise.withResolvers<void>();
+    server.close(() => closed.resolve());
+    await closed.promise;
+  });
+});
+
+describe("signing in again to a Google AI Ultra plan account", () => {
+  const planCredential = (
+    accountId: string,
+    displayName?: string,
+  ): OAuthCredential & {
+    type: "oauth";
+    provider: string;
+  } => ({
+    type: "oauth",
+    provider: "google",
+    access: "access",
+    refresh: "refresh",
+    expires: 2_100_000_000_000,
+    accountId,
+    ...(displayName ? { displayName } : {}),
+  });
+
+  it("recognizes the same Google account so its saved name is kept", () => {
+    const matches = googlePlanAuthMethod.matchesSharedAccount;
+    expect(matches?.(planCredential("1076915035"), planCredential("1076915035", "Work"))).toBe(
+      true,
+    );
+    expect(matches?.(planCredential("1076915035"), planCredential("2000000000", "Work"))).toBe(
+      false,
+    );
+  });
 });

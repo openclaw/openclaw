@@ -357,6 +357,8 @@ const TalkCatalogTranscriptionGroupSchema = closedObject({
   // Readiness of the media-understanding audio providers (voice notes) when
   // Talk uses another path; on that path they are `providers` already.
   mediaProviders: Type.Optional(Type.Array(TalkCatalogProviderSchema)),
+  // Streaming choices remain available while Talk uses media-understanding.
+  streamingProviders: Type.Optional(Type.Array(TalkCatalogProviderSchema)),
 });
 
 export const TalkCatalogResultSchema = closedObject({

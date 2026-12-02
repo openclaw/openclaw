@@ -4,7 +4,7 @@ import UIKit
 #endif
 
 /// What the composer says about a live voice conversation: one phrase, one live mark, one announcement.
-/// The main button reads the same phrase as its value, so the two never disagree. The transcript keeps
+/// End Talk reads the same phrase as its value, so the two never disagree. The transcript keeps
 /// its own turn status; nothing here describes the agent's work.
 struct ChatTalkPresentation: Equatable {
     enum Mark: Equatable {
@@ -19,7 +19,7 @@ struct ChatTalkPresentation: Equatable {
 
     /// What the row shows: the state, or the person's words while they speak.
     let text: String
-    /// The state alone. VoiceOver announces it when it changes and reads it as the main button's value.
+    /// The state alone. VoiceOver announces it when it changes and reads it as the End Talk button's value.
     let status: String
     let mark: Mark
     /// The shown text is what the recognizer heard, so a long phrase keeps its end in view.
@@ -86,11 +86,11 @@ extension OpenClawChatTalkControl {
 
 #if os(iOS)
 /// The composer card while Talk is on: it takes the place of the draft's row, in the same height.
-/// Mute leads where "+" sits; the state and its live mark fill the field's place; the camera,
-/// End Talk and, while a reply can be canceled, Stop keep their slots on the trailing side.
+/// The call controls lead and stay in place when Stop appears on the trailing side.
 @MainActor
 struct ChatTalkComposerRow<Trailing: View>: View {
     let control: OpenClawChatTalkControl
+    let sessionKey: String
     let controlHeight: CGFloat
     @ViewBuilder let trailing: () -> Trailing
 
@@ -100,13 +100,12 @@ struct ChatTalkComposerRow<Trailing: View>: View {
     var body: some View {
         let presentation = ChatTalkPresentation(control: self.control)
         HStack(spacing: 0) {
+            self.endButton(presentation)
             // Mute does nothing while an issue keeps the microphone closed; the issue's action takes the room.
-            let showsMute = self.control.toggleMicrophone != nil && presentation.mark != .issue
-            if showsMute, let toggleMicrophone = self.control.toggleMicrophone {
+            if presentation.mark != .issue, let toggleMicrophone = self.control.toggleMicrophone {
                 self.muteButton(toggleMicrophone)
             }
             self.state(presentation)
-                .padding(.leading, showsMute ? 0 : CleanChatComposerMetrics.editorInlineInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
             self.trailing()
         }
@@ -118,6 +117,29 @@ struct ChatTalkComposerRow<Trailing: View>: View {
             // Once per change of state; the heard words are never announced over the person's voice.
             guard self.voiceOverEnabled else { return }
             AccessibilityNotification.Announcement(status).post()
+        }
+    }
+
+    private func endButton(_ presentation: ChatTalkPresentation) -> some View {
+        let accessibility = ChatComposerPrimaryAccessibility.talk(
+            isActive: true,
+            isConnected: self.control.isGatewayConnected,
+            liveStatus: presentation.status)
+        return Button {
+            self.control.toggle(self.sessionKey)
+        } label: {
+            Image(systemName: "phone.down")
+                .font(OpenClawChatTypography.composerGlyph)
+                .foregroundStyle(OpenClawChatTheme.danger)
+                .frame(width: self.controlHeight, height: self.controlHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(accessibility.label))
+        .accessibilityValue(Text(accessibility.value))
+        .accessibilityIdentifier("chat-end-talk")
+        .chatActionContextMenu {
+            ChatTalkInputDeviceMenu(control: self.control)
         }
     }
 
@@ -223,8 +245,11 @@ extension OpenClawChatComposer {
     }
 
     func talkRow(_ control: OpenClawChatTalkControl) -> some View {
-        // The trailing slots are the composer's own: the camera when Talk offers it, then End Talk and Stop.
-        ChatTalkComposerRow(control: control, controlHeight: self.cleanControlHeight) {
+        ChatTalkComposerRow(
+            control: control,
+            sessionKey: self.viewModel.sessionKey,
+            controlHeight: self.cleanControlHeight)
+        {
             self.cleanCaptureAndPrimaryControls
         }
         .transition(.opacity)

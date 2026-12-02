@@ -196,7 +196,7 @@ it("windows skill discovery while preserving keyboard traversal, notices, detail
   await expectEndVisible();
   setNotice(null);
   await expectEndVisible();
-  await page.getByRole("button", { name: "Open Window skill 0999 details", exact: true }).click();
+  await page.getByRole("link", { name: "Open Window skill 0999 details", exact: true }).click();
   expect(onDetailOpen).toHaveBeenLastCalledWith("window-skill-999");
 
   const search = container.querySelector<HTMLInputElement>('input[name="skills-search"]')!;

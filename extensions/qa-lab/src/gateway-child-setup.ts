@@ -406,9 +406,7 @@ export async function prepareQaGatewayChild(
       if (params.forcedRuntime) {
         forcedRuntimeEnvPatch = {
           OPENCLAW_BUILD_PRIVATE_QA: "1",
-          ...(params.runtimeSelection === "configured"
-            ? {}
-            : { OPENCLAW_QA_FORCE_RUNTIME: params.forcedRuntime }),
+          OPENCLAW_QA_FORCE_RUNTIME: params.forcedRuntime,
         };
         if (params.forcedRuntime === "codex") {
           if (providerMode !== "mock-openai") {
@@ -478,6 +476,9 @@ export async function prepareQaGatewayChild(
       delete env.OPENCLAW_SKIP_PROVIDERS;
       delete env.OPENCLAW_SKIP_CRON;
       Object.assign(env, params.runtimeEnvPatch, forcedRuntimeEnvPatch);
+      if (params.runtimeSelection === "configured") {
+        delete env.OPENCLAW_QA_FORCE_RUNTIME;
+      }
       const codexApiKeyHandoff =
         providerMode === "live-frontier"
           ? env[OPENCLAW_QA_CODEX_API_KEY_HANDOFF]?.trim()

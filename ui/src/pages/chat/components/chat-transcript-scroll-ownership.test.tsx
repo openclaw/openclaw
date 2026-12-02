@@ -146,6 +146,13 @@ afterEach(() => {
   resetTranscriptTestDom();
 });
 
+it("renders the first row delivered to an initially empty transcript", async () => {
+  const { mount } = createPolicyTranscript("empty-first-row");
+  const { container, renderRows } = await mount([]);
+  renderRows([contentRow("first", "First reply")]);
+  expect(container.querySelector(".chat-virtual-row")?.textContent).toBe("First reply");
+});
+
 it.each(["resize clamp", "native return"] as const)(
   "distinguishes a %s after same-range reader scrolling before composer layout",
   async (movement) => {

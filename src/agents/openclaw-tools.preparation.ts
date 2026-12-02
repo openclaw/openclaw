@@ -17,8 +17,8 @@ import {
 import { ensureAuthProfileStoreWithoutExternalProfilesAsync } from "./auth-profiles/store-runtime.js";
 import { resolveCapturedOpenClawToolsFsPolicy } from "./openclaw-tools.fs-policy.js";
 import { resolveOptionalMediaToolFactoryPlan } from "./openclaw-tools.media-factory-plan.js";
+import type { ListedFactoryOptions } from "./openclaw-tools.plugin-context.js";
 import { prepareProgressCardToolForOpenClawTools } from "./openclaw-tools.registration.js";
-import type { OpenClawToolsWithListing } from "./openclaw-tools.types.js";
 import { getPreparedModelRuntimeAuthStore } from "./prepared-model-runtime-auth.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
 import { hasGenerationToolAvailabilityAsync } from "./tools/media-tool-shared.js";
@@ -26,10 +26,10 @@ import { createOpenClawDelegateToolsForRunAsync } from "./tools/openclaw-delegat
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export async function prepareOpenClawTools(
-  options: OpenClawToolsWithListing,
+  options: ListedFactoryOptions,
   shared: PreparedToolConstruction,
 ) {
-  const captured: OpenClawToolsWithListing = { ...options, config: shared.config };
+  const captured: ListedFactoryOptions = { ...options, config: shared.config };
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey: captured.runSessionKey ?? captured.agentSessionKey,
     config: captured.config,
