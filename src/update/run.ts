@@ -114,6 +114,7 @@ export async function prepareUpdate(params: {
       root: params.runningRoot,
       node,
       env,
+      maintenanceParent: "updater",
       channel: params.channel,
       timeoutMs: Math.max(1, deadline - Date.now()),
       acceptCapabilities: params.acceptCapabilities,
@@ -617,6 +618,8 @@ export async function runPluginMaintenance(params: {
   channel: UpdateChannel;
   timeoutMs: number;
   acceptCapabilities?: boolean;
+  /** An older downgrade target must receive only its original CLI options. */
+  maintenanceParent?: "gateway" | "updater";
 }): Promise<{
   plugins: PostCorePluginUpdateResult | undefined;
   step: UpdateRunStep;
@@ -631,6 +634,7 @@ export async function runPluginMaintenance(params: {
     "--timeout",
     String(Math.max(1, Math.ceil(params.timeoutMs / 1000))),
     ...(params.acceptCapabilities ? ["--accept-capabilities"] : []),
+    ...(params.maintenanceParent ? ["--maintenance-parent", params.maintenanceParent] : []),
   ];
   const result = await runReleaseCommand(
     params.root,
@@ -711,9 +715,6 @@ async function runReleaseCommand(
   const childEnv = { ...env };
   delete childEnv.OPENCLAW_LAUNCHER_IPC;
   const stopOnEof = process.platform === "win32" && args[0] === "plugins";
-  if (stopOnEof) {
-    childEnv.OPENCLAW_PLUGIN_MAINTENANCE_STDIN = "1";
-  }
   // The process owner ends the whole tree (npm and its children too) and waits for it at timeout.
   const result = await runCommandWithTimeout(
     [node, path.join(root, "openclaw.mjs"), "update", ...args],

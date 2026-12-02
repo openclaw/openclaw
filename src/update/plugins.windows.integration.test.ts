@@ -18,11 +18,11 @@ it.runIf(process.platform === "win32")(
         new URL("./plugins.windows.child.test-support.ts", import.meta.url),
       );
       const launcher = new URL("../../node-runtime-recovery.mjs", import.meta.url).href;
-      const args = ["--import", import.meta.resolve("tsx/esm"), fixture, "update", "plugins"];
+      const args = ["--import", import.meta.resolve("tsx/esm"), fixture];
       await fs.writeFile(
         state.path("openclaw.mjs"),
         `import { runRespawnedChild } from ${JSON.stringify(launcher)};
-await runRespawnedChild({ command: process.execPath, args: ${JSON.stringify(args)}, env: process.env });`,
+await runRespawnedChild({ command: process.execPath, args: [...${JSON.stringify(args)}, ...process.argv.slice(2)], env: process.env });`,
       );
       const stop = new AbortController();
       const maintenance = withCommandProcessScope(
@@ -30,6 +30,7 @@ await runRespawnedChild({ command: process.execPath, args: ${JSON.stringify(args
           runPluginMaintenance({
             root: state.root,
             node: process.execPath,
+            maintenanceParent: "gateway",
             env: {
               ...state.env,
               TSX_TSCONFIG_PATH: fileURLToPath(new URL("../../tsconfig.json", import.meta.url)),

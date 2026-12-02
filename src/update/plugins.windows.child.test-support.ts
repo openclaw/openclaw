@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { Command } from "commander";
 import { buildCliRespawnPlan, runCliRespawnPlan } from "../entry.respawn.js";
 
 const plan = buildCliRespawnPlan();
@@ -27,9 +28,11 @@ if (plan) {
         : next(specifier, context);
     },
   });
-  const { maintainPlugins } = await import("./plugins.js");
+  const { registerUpdateCli } = await import("../cli/update-cli.js");
+  const program = new Command();
+  registerUpdateCli(program);
   try {
-    await maintainPlugins({ channel: "stable", timeoutMs: 90_000, acceptCapabilities: false });
+    await program.parseAsync(process.argv);
   } finally {
     writeFileSync("unwound", "stopped");
   }

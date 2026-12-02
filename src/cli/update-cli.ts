@@ -257,28 +257,42 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
   update
     .command("plugins")
     .description("Update installed plugins for this release (run by openclaw update)")
+    .addOption(
+      update
+        .createOption("--maintenance-parent <parent>")
+        .choices(["gateway", "updater"])
+        .hideHelp(),
+    )
     .requiredOption("--channel <channel>", "Update channel the plugins follow")
     .requiredOption("--timeout <seconds>", "Budget for plugin maintenance in seconds")
     .option("--accept-capabilities", "Accept widened plugin capabilities", false)
     .option("--json", "Output result as JSON", false)
-    .action(async (opts: { channel: string; timeout: string; acceptCapabilities: boolean }) => {
-      const [{ maintainPlugins }, { normalizeUpdateChannel }, { parseUpdateTimeoutMs }] =
-        await Promise.all([
-          import("../update/plugins.js"),
-          import("../infra/update-channels.js"),
-          import("./update-cli/shared.js"),
-        ]);
-      const channel = normalizeUpdateChannel(opts.channel);
-      if (!channel) {
-        throw new Error(`Unknown update channel: ${opts.channel}`);
-      }
-      const result = await maintainPlugins({
-        channel,
-        timeoutMs: parseUpdateTimeoutMs(opts.timeout)!,
-        acceptCapabilities: opts.acceptCapabilities,
-      });
-      defaultRuntime.writeJson(result, 0);
-    });
+    .action(
+      async (opts: {
+        channel: string;
+        timeout: string;
+        acceptCapabilities: boolean;
+        maintenanceParent?: "gateway" | "updater";
+      }) => {
+        const [{ maintainPlugins }, { normalizeUpdateChannel }, { parseUpdateTimeoutMs }] =
+          await Promise.all([
+            import("../update/plugins.js"),
+            import("../infra/update-channels.js"),
+            import("./update-cli/shared.js"),
+          ]);
+        const channel = normalizeUpdateChannel(opts.channel);
+        if (!channel) {
+          throw new Error(`Unknown update channel: ${opts.channel}`);
+        }
+        const result = await maintainPlugins({
+          channel,
+          timeoutMs: parseUpdateTimeoutMs(opts.timeout)!,
+          acceptCapabilities: opts.acceptCapabilities,
+          maintenanceParent: opts.maintenanceParent,
+        });
+        defaultRuntime.writeJson(result, 0);
+      },
+    );
 
   update
     .command("adopt-immutable")

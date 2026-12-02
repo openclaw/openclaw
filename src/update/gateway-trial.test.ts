@@ -184,10 +184,8 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
     } else {
       expect(runCommandWithTimeout).toHaveBeenCalledOnce();
       expect(runCommandWithTimeout).toHaveBeenCalledWith(
-        expect.arrayContaining(["update", "plugins", "--json"]),
-        expect.objectContaining({
-          baseEnv: expect.objectContaining({ OPENCLAW_PLUGIN_MAINTENANCE_BOOT: "1" }),
-        }),
+        expect.arrayContaining(["update", "plugins", "--json", "--maintenance-parent", "gateway"]),
+        expect.anything(),
       );
       expect(await readTrial()).toBeNull();
       expect(await getUpdateRunStatusAsync()).toEqual({});
