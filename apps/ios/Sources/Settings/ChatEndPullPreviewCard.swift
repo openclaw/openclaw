@@ -2,8 +2,8 @@ import OpenClawChatUI
 import SwiftUI
 
 /// The swipe-up preview at the top of Settings > Chat: a small chat whose transcript a finger pulls up
-/// past the last message, the ring above the composer filling, then the destination opening.
-/// With several destinations it moves to the next one on every loop.
+/// past the last message, the ring above the composer filling, then the destination rising into place
+/// the way it does in the app. With several destinations it moves to the next one on every loop.
 struct ChatEndPullPreview: View {
     static let period: TimeInterval = 4.2
     /// The Reduce Motion frame: pulled past the threshold, the ring full and the destination named.
@@ -39,12 +39,14 @@ struct ChatEndPullPreview: View {
 }
 
 /// Where one loop is: the pull, the release and the destination, each as a 0…1 value.
+/// `exit` is the chat lifting and fading after the release; `reveal` is the destination coming in.
 struct ChatEndPullPreviewPhase: Equatable {
     var pull: CGFloat = 0
     var showsRing = false
     var reachedThreshold = false
     var finger: CGFloat = 0
     var fingerTravel: CGFloat = 0
+    var exit: CGFloat = 0
     var reveal: CGFloat = 0
 
     init(time t: TimeInterval) {
@@ -61,7 +63,9 @@ struct ChatEndPullPreviewPhase: Equatable {
         self.reachedThreshold = t >= 1.6 && t < 1.9
         self.finger = t < 1.9 ? ease(progress(0.35, 0.55)) : 1 - ease(progress(1.9, 2.05))
         self.fingerTravel = pullIn
-        self.reveal = t < 3.6 ? ease(progress(1.9, 2.3)) : 1 - ease(progress(3.6, 4.0))
+        // The same beats as the app: the chat leaves first, then the destination rises in.
+        self.exit = t < 3.6 ? ease(progress(1.9, 2.0)) : 1 - ease(progress(3.6, 3.95))
+        self.reveal = t < 3.6 ? ease(progress(1.96, 2.24)) : 1 - ease(progress(3.6, 3.95))
     }
 }
 
@@ -74,21 +78,27 @@ private struct ChatEndPullPreviewScreen: View {
 
     private static let size = CGSize(width: 176, height: 196)
     private static let ringDiameter: CGFloat = 24
+    /// A little larger than the app's 8 and 14 points so the direction reads on a small screen.
+    private static let exitLift: CGFloat = -10
+    private static let entryRise: CGFloat = 18
 
     var body: some View {
         let size = Self.size
         ZStack(alignment: .top) {
-            self.chat
-                .offset(x: self.pushesPage ? -size.width * 0.25 * self.phase.reveal : 0)
-            if self.pushesPage {
+            if self.destination.opensInPlace {
+                // Everything moves up, with the finger: the chat lifts as it fades, the page rises in.
+                self.chat
+                    .offset(y: Self.exitLift * self.phase.exit)
+                    .opacity(1 - self.phase.exit)
                 self.page
-                    .offset(x: size.width * (1 - self.phase.reveal))
-                    .shadow(color: .black.opacity(0.12 * self.phase.reveal), radius: 6)
+                    .offset(y: Self.entryRise * (1 - self.phase.reveal))
+                    .opacity(self.phase.reveal)
             } else {
+                self.chat
                 Color.black.opacity(0.18 * self.phase.reveal)
                 self.sheet
                     .frame(maxHeight: .infinity, alignment: .bottom)
-                    .offset(y: 120 * (1 - self.phase.reveal))
+                    .offset(y: size.height * (1 - self.phase.reveal))
                     .opacity(self.phase.reveal > 0 ? 1 : 0)
             }
         }
@@ -100,13 +110,6 @@ private struct ChatEndPullPreviewScreen: View {
                 .strokeBorder(OpenClawBrand.border, lineWidth: 1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var pushesPage: Bool {
-        switch self.destination {
-        case .switchAgent, .switchConnection: false
-        case .sessions, .mainChat, .chatInfo: true
-        }
     }
 
     private var screenColor: Color {
@@ -223,25 +226,8 @@ private struct ChatEndPullPreviewScreen: View {
                     .padding(.top, 14)
                 }
                 .frame(maxWidth: .infinity)
-            default:
-                VStack(spacing: 8) {
-                    self.avatarBadge(size: 44).padding(.top, 18)
-                    self.bar(width: 64, height: 7)
-                    VStack(spacing: 0) {
-                        ForEach(0..<3, id: \.self) { row in
-                            HStack {
-                                self.bar(width: [70, 54, 82][row])
-                                Spacer()
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(height: 24)
-                        }
-                    }
-                    .background(OpenClawBrand.surfaceMuted, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
-                }
-                .frame(maxWidth: .infinity)
+            case .chatInfo, .switchConnection:
+                EmptyView()
             }
             Spacer(minLength: 0)
             if self.destination == .mainChat {
@@ -252,28 +238,55 @@ private struct ChatEndPullPreviewScreen: View {
         .background(self.screenColor)
     }
 
+    /// Chat info opens as a tall sheet with the agent's portrait centered; Switch connection as a short list.
     private var sheet: some View {
-        let isAgent = self.destination == .switchAgent
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             Capsule().fill(OpenClawBrand.textTertiary.opacity(0.5)).frame(width: 24, height: 3)
                 .padding(.top, 6)
-            Text(isAgent ? String(localized: "Agents") : String(localized: "Connections"))
+            if self.destination == .chatInfo {
+                self.infoSheetContent
+            } else {
+                self.connectionSheetContent
+            }
+            Spacer(minLength: 10)
+        }
+        .frame(width: Self.size.width, height: self.destination == .chatInfo ? Self.size.height - 16 : 128)
+        .background(self.sheetColor, in: UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16))
+    }
+
+    private var infoSheetContent: some View {
+        VStack(spacing: 8) {
+            self.avatarBadge(size: 40).padding(.top, 10)
+            self.bar(width: 64, height: 7)
+            VStack(spacing: 0) {
+                ForEach(0..<3, id: \.self) { row in
+                    HStack {
+                        self.bar(width: [70, 54, 82][row])
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                }
+            }
+            .background(self.groupColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var connectionSheetContent: some View {
+        VStack(spacing: 0) {
+            Text(String(localized: "Connections"))
                 .font(OpenClawType.caption2SemiBold)
                 .foregroundStyle(OpenClawBrand.textStrong)
                 .padding(.top, 6)
                 .padding(.bottom, 4)
             ForEach(0..<3, id: \.self) { row in
                 HStack(spacing: 8) {
-                    if isAgent {
-                        if row == 0 { self.avatarBadge(size: 16) } else {
-                            Circle().fill(OpenClawBrand.selection).frame(width: 16, height: 16)
-                        }
-                        self.bar(width: [56, 44, 62][row])
-                    } else {
-                        VStack(alignment: .leading, spacing: 3) {
-                            self.bar(width: [72, 58, 80][row])
-                            self.bar(width: [44, 52, 38][row], opacity: 0.25)
-                        }
+                    VStack(alignment: .leading, spacing: 3) {
+                        self.bar(width: [72, 58, 80][row])
+                        self.bar(width: [44, 52, 38][row], opacity: 0.25)
                     }
                     Spacer()
                     if row == 0 {
@@ -285,10 +298,11 @@ private struct ChatEndPullPreviewScreen: View {
                 .padding(.horizontal, 14)
                 .frame(height: 26)
             }
-            Spacer(minLength: 10)
         }
-        .frame(width: Self.size.width, height: 128)
-        .background(self.sheetColor, in: UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16))
+    }
+
+    private var groupColor: Color {
+        self.colorScheme == .dark ? OpenClawBrand.surfaceMuted : Color(uiColor: .systemBackground)
     }
 
     private var sheetColor: Color {

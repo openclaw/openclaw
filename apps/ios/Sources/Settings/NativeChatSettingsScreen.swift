@@ -201,20 +201,15 @@ struct NativeChatSettingsScreen: View {
         }
     }
 
-    /// Switching shows up only with a second agent or a second saved connection.
+    /// Switch connection shows up only with a second saved connection.
     private var endPullChoices: [ChatEndPullShortcut] {
-        ChatEndPullShortcut.choices(
-            agentCount: self.appModel.displayAgents.count,
-            connectionCount: self.savedConnectionCount)
+        ChatEndPullShortcut.choices(connectionCount: self.savedConnectionCount)
     }
 
     /// A saved choice that no longer applies reads as Sessions, which is also what the gesture does.
     private var endPullShortcutBinding: Binding<ChatEndPullShortcut> {
         Binding {
-            ChatEndPullShortcut.resolved(
-                stored: self.endPullShortcut,
-                agentCount: self.appModel.displayAgents.count,
-                connectionCount: self.savedConnectionCount)
+            ChatEndPullShortcut.resolved(stored: self.endPullShortcut, connectionCount: self.savedConnectionCount)
         } set: { self.endPullShortcut = $0.rawValue }
     }
 

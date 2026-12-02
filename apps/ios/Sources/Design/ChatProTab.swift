@@ -22,6 +22,7 @@ struct ChatProTab: View {
     @AppStorage(ChatEndPullShortcut.enabledKey) private var endPullEnabled = false
     /// RootTabs provides the Sessions pull; nil in a subagent's chat, which keeps the pull off.
     @Environment(\.openClawChatEndPull) private var sessionsEndPull
+    @Environment(ChatEndPullHandoff.self) private var endPullHandoff: ChatEndPullHandoff?
     private var chatTraceDisplayOptions: OpenClawChatDisplayOptions {
         ChatPreferences.displayOptions(
             reasoning: self.showsReasoning,
@@ -40,7 +41,7 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
-    @State private var quickSwitch: ChatQuickSwitch?
+    @State private var showsConnectionSwitch = false
     @State private var savedConnectionCount = 0
     @State private var linkedAutomation: AutomationLinkTarget?
     @State private var linkedSession: OpenClawChatSessionLink?
@@ -226,8 +227,8 @@ struct ChatProTab: View {
                     .presentationDragIndicator(.visible)
                 }
             }
-            .sheet(item: self.$quickSwitch) { kind in
-                ChatQuickSwitchSheet(kind: kind)
+            .sheet(isPresented: self.$showsConnectionSwitch) {
+                ChatConnectionSwitchSheet()
             }
             .onAppear { self.refreshSavedConnectionCount() }
             .onReceive(NotificationCenter.default.publisher(for: GatewaySettingsStore.gatewayRegistryDidChange)
@@ -266,7 +267,6 @@ struct ChatProTab: View {
         guard self.endPullEnabled, let sessions = self.sessionsEndPull else { return nil }
         let shortcut = ChatEndPullShortcut.destination(
             stored: self.endPullShortcut,
-            agentCount: self.appModel.displayAgents.count,
             connectionCount: self.savedConnectionCount,
             isMainChat: self.isMainChat,
             hasInfoPage: self.canOpenInfo)
@@ -275,15 +275,16 @@ struct ChatProTab: View {
             return sessions
         case .mainChat:
             return OpenClawChatEndPull(title: shortcut.title, systemImage: shortcut.systemImage) {
-                self.appModel.openChat(sessionKey: nil)
-            }
-        case .switchAgent:
-            return OpenClawChatEndPull(title: shortcut.title, systemImage: shortcut.systemImage) {
-                self.quickSwitch = .agent
+                let openMain = { self.appModel.openChat(sessionKey: nil) }
+                if let handoff = self.endPullHandoff {
+                    handoff.open(reduceMotion: self.reduceMotion, openMain)
+                } else {
+                    openMain()
+                }
             }
         case .switchConnection:
             return OpenClawChatEndPull(title: shortcut.title, systemImage: shortcut.systemImage) {
-                self.quickSwitch = .connection
+                self.showsConnectionSwitch = true
             }
         case .chatInfo:
             // The main chat's page is the agent's profile.

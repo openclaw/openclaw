@@ -65,6 +65,7 @@ struct RootTabs: View {
     @AppStorage("gateway.manual.host") private var manualGatewayHost: String = ""
     @AppStorage("onboarding.quickSetupDismissed") private var quickSetupDismissed: Bool = false
     @State private var selectedSidebarDestination: SidebarDestination = Self.initialSidebarDestination
+    @State private var endPullHandoff = ChatEndPullHandoff()
     @State private var sidebarModel = RootSidebarModel()
     @State private var isSearchPresented = false
     /// What a search result opens once the cover is gone, so a Settings sheet never races its dismissal.
@@ -372,7 +373,9 @@ struct RootTabs: View {
                             title: SidebarDestination.sessions.title,
                             systemImage: SidebarDestination.sessions.systemImage)
                         {
-                            self.selectSidebarDestination(.sessions)
+                            self.endPullHandoff.open(reduceMotion: self.reduceMotion) {
+                                self.selectSidebarDestination(.sessions)
+                            }
                         })
                     .environment(\.openClawOpenChildChat) { key, name in
                         guard let chat = self.appModel.chatPresentation.viewModel else { return }
@@ -456,6 +459,9 @@ struct RootTabs: View {
         // Screens that choose their own edge style (Chat, Sessions) keep it; the nearer modifier wins.
         .scrollEdgeEffectStyle(.soft, for: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // The swipe-up shortcut lifts the chat out and brings Sessions or the main chat in, bars included.
+        .modifier(ChatEndPullHandoffEffect(handoff: self.endPullHandoff))
+        .environment(self.endPullHandoff)
     }
 
     private var hasApprovalInAnotherSession: Bool {

@@ -148,7 +148,7 @@ struct ChatEndPullTracking: ViewModifier {
 }
 
 /// Progress ring above the composer, with the destination's symbol inside and its title below.
-/// One haptic tap when the pull crosses the threshold. With Reduce Motion the ring keeps a fixed
+/// One light haptic tap when the pull crosses the threshold. With Reduce Motion the ring keeps a fixed
 /// size; the fill, the threshold and the haptic stay.
 struct ChatEndPullIndicator: View {
     let tracker: ChatEndPullTracker
@@ -195,7 +195,7 @@ struct ChatEndPullIndicator: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .sensoryFeedback(.impact(weight: .medium), trigger: reached) { old, new in
+        .sensoryFeedback(.impact(weight: .light), trigger: reached) { old, new in
             !old && new
         }
     }
