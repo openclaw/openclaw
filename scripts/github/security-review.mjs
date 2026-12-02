@@ -97,16 +97,15 @@ async function ciState(review) {
   }
   // A same-named status alone must never stand in for absent or unfinished CI.
   // Use the latest real CI run, not arbitrary checks posted under its job name.
-  const candidates = response.workflow_runs.filter(
-    (candidate) =>
-      (candidate.event === "pull_request" ||
-        (candidate.event === "workflow_dispatch" &&
-          candidate.display_title === `CI release gate ${pullRequest.head.sha}`)) &&
-      candidate.path === ".github/workflows/ci.yml" &&
-      candidate.head_sha === pullRequest.head.sha &&
-      candidate.head_branch === pullRequest.head.ref &&
-      candidate.repository?.id === pullRequest.base.repo.id,
-  );
+  const matchesPullRequest = (candidate) =>
+    (candidate.event === "pull_request" ||
+      (candidate.event === "workflow_dispatch" &&
+        candidate.display_title === `CI release gate ${pullRequest.head.sha}`)) &&
+    candidate.path === ".github/workflows/ci.yml" &&
+    candidate.head_sha === pullRequest.head.sha &&
+    candidate.head_branch === pullRequest.head.ref &&
+    candidate.repository?.id === pullRequest.base.repo.id;
+  const candidates = response.workflow_runs.filter(matchesPullRequest);
   // Invalid IDs make latest-run ordering untrustworthy, even if an older run passed.
   for (const candidate of candidates) {
     ciRunState(candidate);
@@ -134,6 +133,29 @@ async function ciState(review) {
       run = current;
       break;
     }
+  }
+  if (completedRunId && (!run || run.id < completedRunId)) {
+    // Listings can omit a completed run even when its exact endpoint is current.
+    // Reconcile only after selecting listed CI so newer runs retain precedence.
+    const completed = await api.request(`${root}/runs/${completedRunId}`);
+    const workflow = await api.request(`${root}/workflows/ci.yml`);
+    ciRunState(completed);
+    if (
+      completed.id !== completedRunId ||
+      !matchesPullRequest(completed) ||
+      completed.head_repository?.id !== pullRequest.head.repo.id ||
+      !Number.isSafeInteger(workflow.id) ||
+      workflow.id <= 0 ||
+      completed.workflow_id !== workflow.id ||
+      workflow.path !== ".github/workflows/ci.yml"
+    ) {
+      throw new Error("The completed CI run does not match the pull request's CI workflow.");
+    }
+    assertCompletedRunObserved(completed);
+    if (completed.event === "pull_request" && completed.conclusion === "skipped") {
+      throw new GitHubDiffDataError("The completed CI run was skipped.");
+    }
+    run = completed;
   }
   assertCompletedRunObserved(run);
   if (!run || run.status !== "completed") {
