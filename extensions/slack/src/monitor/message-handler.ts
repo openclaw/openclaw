@@ -156,7 +156,11 @@ export function createSlackMessageHandler(params: {
                 const replayKey = buildSlackMessageDispatchReplayKey({
                   accountId: ctx.accountId,
                   channelId: entry.message.channel,
-                  ts: entry.message.ts,
+                  // A tap reuses its button's message ts; Slack's action_ts names the tap.
+                  ts:
+                    entry.opts.source === "block_action"
+                      ? entry.message.event_ts
+                      : entry.message.ts,
                   teamId: entry.opts.eventScope?.teamId,
                 });
                 if (!replayKey) {

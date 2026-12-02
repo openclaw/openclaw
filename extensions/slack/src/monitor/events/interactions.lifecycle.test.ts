@@ -121,7 +121,8 @@ describe("Slack interaction lifecycle", () => {
         channel: "C1",
         user: "U123",
         text: "callback_data: /pick a",
-        ts: "1700000000.000100",
+        ts: "100.200",
+        event_ts: "1700000000.000100",
       }),
       expect.objectContaining({ source: "block_action", wasMentioned: true, awaitDispatch: true }),
     );

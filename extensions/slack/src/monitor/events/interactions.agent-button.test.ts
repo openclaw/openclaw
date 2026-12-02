@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 let tapId = 0;
-function setup({ debounceMs = 0 } = {}) {
+function setup({ debounceMs = 0, agentView = false } = {}) {
   const cfg: OpenClawConfig = {
     session: { store: store.makeTmpStorePath().storePath },
     messages: { inbound: { debounceMs } },
@@ -84,7 +84,12 @@ function setup({ debounceMs = 0 } = {}) {
   ctx.isRuntimePolicyCurrent = () => true;
   ctx.resolveUserName = async (id) => ({ name: `name-${id}` });
   ctx.resolveChannelName = async (id) => ({ name: id.toLowerCase(), type: "channel" });
-  registerSlackInteractionEvents({ ctx, handleSlackMessage: createSlackMessageHandler({ ctx }) });
+  ctx.isSlackAgentView = async () => agentView;
+  const account = new AbortController();
+  registerSlackInteractionEvents({
+    ctx,
+    handleSlackMessage: createSlackMessageHandler({ ctx, abortSignal: account.signal }),
+  });
   const actionTs = `1700000000.${String(++tapId).padStart(6, "0")}`;
   const tap = (userId: string, channelId: string, tapTs = actionTs) =>
     handler!({
@@ -117,7 +122,12 @@ function setup({ debounceMs = 0 } = {}) {
         text: { type: "plain_text", text: "A" },
       },
     } as unknown as SlackBlockActionHandlerArgs);
-  return { tap, respond, update: vi.mocked(app.client.chat.update) };
+  return {
+    tap,
+    respond,
+    update: vi.mocked(app.client.chat.update),
+    stopAccount: () => account.abort(),
+  };
 }
 
 it("acknowledges every tap when inbound debouncing would batch them", async () => {
@@ -153,18 +163,29 @@ it("runs an allowed non-owner's channel tap as theirs, without owner authority",
 });
 
 it.each([
-  ["off", "C0OPEN", undefined],
-  ["all", "C0THREADS", "1699999999.000001"],
+  ["a room in reply mode off", "C0OPEN", false, undefined],
+  ["a room in reply mode all", "C0THREADS", false, "1699999999.000001"],
+  ["an Agent View DM", "D0OWNER", true, "1699999999.000001"],
 ] as const)(
-  "anchors a top-level tap where the room's %s reply mode replies",
-  async (_mode, channelId, threadTs) => {
-    const { tap } = setup();
-    await tap("U0OTHER", channelId);
+  "anchors a top-level tap in %s on the button's real message",
+  async (_place, channelId, agentView, replyThreadTs) => {
+    const { tap } = setup({ agentView });
+    await tap(OWNER, channelId);
     expect(dispatched).toHaveBeenCalledOnce();
-    expect(dispatched.mock.calls[0]?.[0].message.thread_ts).toBe(threadTs);
-    expect(dispatched.mock.calls[0]?.[0].ctxPayload.MessageThreadId).toBe(threadTs);
+    const prepared = dispatched.mock.calls[0]![0];
+    expect(prepared.message.ts).toBe("1699999999.000001");
+    expect(prepared.forcedReplyThreadTs ?? prepared.ctxPayload.MessageThreadId).toBe(replyThreadTs);
   },
 );
+
+it("cancels a running tap turn when its Slack account stops", async () => {
+  const { tap, stopAccount } = setup();
+  await tap("U0OTHER", "C0OPEN");
+  const turnSignal = dispatched.mock.calls[0]![0].turnAdoptionLifecycle?.abortSignal;
+  expect(turnSignal?.aborted).toBe(false);
+  stopAccount();
+  expect(turnSignal?.aborted).toBe(true);
+});
 
 it("changes the button once the tap is admitted, while the turn still runs", async () => {
   const { tap, update } = setup();
