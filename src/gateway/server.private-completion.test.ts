@@ -613,6 +613,67 @@ describe("private subagent completion processing receipts", () => {
     },
   );
 
+  it("does not adopt a newer paused task when retrying an already registered settle input", async () => {
+    runId = "announce:requester-settle:main:" + sessionKey + ":synthetic-child:yield-1";
+    const settleRequest = {
+      ...request(),
+      inputProvenance: { ...request().inputProvenance, sourceTool: "subagent_settle" },
+    };
+    const pausedRunId = "newer-paused-" + runId;
+    const identity = expectDefined((await loadSessionEntryAsync(sessionKey)).entry, "session");
+    const previousAttempt = createCanonicalSubagentRunFixture({
+      runId,
+      childSessionKey: sessionKey,
+      childSessionIdentity: { sessionId, lifecycleRevision: identity.lifecycleRevision },
+      requesterSessionKey: "agent:main:main",
+      task: settleRequest.message,
+      cleanup: "keep",
+      createdAt: 1,
+      startedAt: 1,
+      endedAt: 2,
+      expectsCompletionMessage: true,
+    });
+    const paused = createCanonicalSubagentRunFixture({
+      runId: pausedRunId,
+      childSessionKey: sessionKey,
+      childSessionIdentity: previousAttempt.childSessionIdentity,
+      requesterSessionKey: "agent:main:main",
+      task: "A different paused task",
+      cleanup: "keep",
+      generation: 2,
+      createdAt: 3,
+      startedAt: 3,
+      endedAt: 4,
+      pauseReason: "sessions_yield",
+      expectsCompletionMessage: true,
+    });
+    await addSubagentRunForTests(previousAttempt);
+    await addSubagentRunForTests(paused);
+    try {
+      agentCommandMock.mockImplementationOnce(async (input) => {
+        expect(await recorder(input).persistApproved()).toMatchObject({ appended: true });
+        return agentResult();
+      });
+      const settle = () =>
+        announce({
+          agentParams: settleRequest,
+          settleWakeSourceSessionKeys: [settleRequest.inputProvenance.sourceSessionKey],
+        });
+      expect(await settle()).toMatchObject(processed);
+      expect(await settle()).toMatchObject(processed);
+      expect(agentCommandMock).toHaveBeenCalledOnce();
+      expect(await getSubagentRunByChildSessionKey(sessionKey)).toMatchObject({
+        runId: pausedRunId,
+        pauseReason: "sessions_yield",
+      });
+      expect(hasFailureNotice()).toBe(false);
+    } finally {
+      await releaseSubagentRun(pausedRunId);
+      await releaseSubagentRun(runId);
+      await settleSubagentRegistryPersistenceWork();
+    }
+  });
+
   it("preserves a paused owner when replaying a completed private settle input", async () => {
     const settleRequest = {
       ...request(),

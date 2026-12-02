@@ -415,7 +415,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
           return false;
         }
       }
-      return isRequesterRunCurrent(getRequesterRun(), directIdempotencyKey);
+      // Results are owed to the requester session, not whichever task was
+      // latest when we prepared delivery. Only a pause notice describes that turn.
+      return !pauseNotice || isRequesterRunCurrent(getRequesterRun(), directIdempotencyKey);
     };
     const areCompletionRowsCurrent = () => {
       const currentRows = currentCompletionRows(readCurrentBatch() ?? []);
