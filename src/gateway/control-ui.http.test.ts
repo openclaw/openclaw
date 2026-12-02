@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingMessage } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { brotliCompressSync, gzipSync, gunzipSync } from "node:zlib";
@@ -34,17 +34,24 @@ import {
   AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
   createGatewayAuthRateLimiter,
 } from "./auth-rate-limit.js";
-import type { ResolvedGatewayAuth } from "./auth.js";
 import { handleControlUiAssistantMediaRequest } from "./control-ui-assistant-media-http.js";
 import {
   CONTROL_UI_BOOTSTRAP_CONFIG_PATH,
   type ControlUiBootstrapConfig,
 } from "./control-ui-contract.js";
 import {
-  createTrustedProxyHeaders,
-  setupTrustedProxyAuth,
+  type AuthParams,
+  createAvatarConfig,
+  expectNotFoundResponse,
+  expectStatus,
+  type HttpReply,
+  REAL_PNG,
+  type RequestParams,
+  runAvatarRequest,
+  runRequest,
+  trustedProxyRequest,
 } from "./control-ui.http.test-support.js";
-import { handleControlUiAvatarRequest, handleControlUiHttpRequest } from "./control-ui.js";
+import { handleControlUiHttpRequest } from "./control-ui.js";
 import { ANIMATED_GIF_BYTES, APNG_BYTES } from "./http-image.test-support.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { createAuthRateLimiterSpy, makeMockHttpResponse } from "./test-http-response.js";
@@ -71,10 +78,6 @@ vi.mock("../media/playback-transcode.js", async (importOriginal) => {
   return { ...actual, resolvePlaybackTranscode: resolvePlaybackTranscodeMock };
 });
 
-const REAL_PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-  "base64",
-);
 const testTempDirs = useAutoCleanupTempDirTracker(afterEach);
 const tokenAuth = { mode: "token", token: "test-token", allowTailscale: false } as const;
 const sharedAuth = { ...tokenAuth, token: "shared-token" };
@@ -89,10 +92,6 @@ afterEach(() => {
   resolvePlaybackTranscodeMock.mockReset();
   resolvePlaybackTranscodeMock.mockResolvedValue({ kind: "passthrough" });
 });
-
-function createAvatarConfig(workspace: string, avatar: string): OpenClawConfig {
-  return { agents: { entries: { main: { workspace, identity: { avatar } } } } };
-}
 
 async function createControlUiRoot(indexHtml = "<html></html>\n") {
   const tmp = testTempDirs.make("openclaw-ui-");
@@ -110,69 +109,6 @@ function responseJson(end: ReturnType<typeof makeMockHttpResponse>["end"]) {
 
 function parseBootstrapPayload(end: ReturnType<typeof makeMockHttpResponse>["end"]) {
   return JSON.parse(responseBody(end)) as ControlUiBootstrapConfig;
-}
-
-function expectStatus(result: { handled: boolean; res: ServerResponse }, code = 200) {
-  expect(result).toMatchObject({ handled: true, res: { statusCode: code } });
-}
-
-type HttpReply = Awaited<ReturnType<typeof runRequest>>;
-
-function expectNotFoundResponse(params: HttpReply) {
-  expectStatus(params, 404);
-  expect(params.end).toHaveBeenCalledWith("Not Found");
-}
-
-type RequestParams = {
-  url: string;
-  method?: "GET" | "HEAD" | "POST";
-  headers?: IncomingMessage["headers"];
-  distinctHeaders?: IncomingMessage["headersDistinct"];
-  remoteAddress?: string;
-};
-type AuthParams = {
-  auth?: ResolvedGatewayAuth;
-  trustedProxies?: string[];
-  basePath?: string;
-};
-
-function makeRequest(params: RequestParams): IncomingMessage {
-  const headers = params.headers ?? {};
-  return {
-    url: params.url,
-    method: params.method ?? "GET",
-    headers,
-    headersDistinct:
-      params.distinctHeaders ??
-      Object.fromEntries(
-        Object.entries(headers).map(([name, value]) => [
-          name,
-          Array.isArray(value) ? value : [String(value)],
-        ]),
-      ),
-    socket: { remoteAddress: params.remoteAddress ?? "127.0.0.1" },
-  } as IncomingMessage;
-}
-
-async function runRequest<Options>(
-  handler: (req: IncomingMessage, res: ServerResponse, options: Options) => Promise<boolean>,
-  params: RequestParams,
-  options: Options,
-) {
-  const response = makeMockHttpResponse();
-  const handled = await handler(makeRequest(params), response.res, options);
-  return {
-    ...response,
-    handled,
-    headers: Object.fromEntries(
-      response.setHeader.mock.calls.map(([name, value]): [string, unknown] => [
-        String(name),
-        value,
-      ]),
-    ),
-    body: response.end.mock.calls[0]?.[0],
-    text: String(response.end.mock.calls[0]?.[0] ?? ""),
-  };
 }
 
 type ControlRequestParams = RequestParams &
@@ -207,11 +143,6 @@ async function runBootstrapConfigRequest({
   );
 }
 
-function runAvatarRequest(params: RequestParams & AuthParams & { config: OpenClawConfig }) {
-  setRuntimeConfigSnapshot(params.config);
-  return runRequest(handleControlUiAvatarRequest, params, params);
-}
-
 function readMedia(
   source: string,
   query = "token=test-token",
@@ -225,15 +156,6 @@ function readMedia(
     },
     { ...params, auth: params.auth ?? tokenAuth },
   );
-}
-
-function trustedProxyRequest(headers?: IncomingMessage["headers"]) {
-  return {
-    auth: setupTrustedProxyAuth(),
-    trustedProxies: ["10.0.0.1"],
-    remoteAddress: "10.0.0.1",
-    headers: createTrustedProxyHeaders(headers),
-  };
 }
 
 function expectMissingOperatorReadResponse(params: HttpReply) {
@@ -1078,28 +1000,6 @@ it("serves configured avatar metadata without waiting for workspace identity", a
     await pending;
     read.mockRestore();
   }
-});
-
-it("preserves authenticated avatar HEAD metadata under a base path", async () => {
-  const tmp = testTempDirs.make("openclaw-avatar-head-");
-  const body = Buffer.from("avatar 東京 avatar.svg\n", "utf8");
-  await fs.writeFile(path.join(tmp, "avatar.svg"), body);
-  const params = {
-    url: "/openclaw/avatar/main",
-    basePath: "/openclaw",
-    config: createAvatarConfig(tmp, "avatar.svg"),
-    ...authenticated,
-  };
-  const head = await runAvatarRequest({ ...params, method: "HEAD" });
-  expectStatus(head);
-  const headers = { "Content-Type": "image/svg+xml", "Cache-Control": "no-cache" };
-  expect(head.headers).toMatchObject({ ...headers, "Content-Length": String(body.byteLength) });
-  expect(head.end).toHaveBeenCalledWith();
-  const get = await runAvatarRequest(params);
-  expect(get.res.statusCode).toBe(200);
-  expect(get.end).toHaveBeenCalledWith(body);
-  expect(get.headers).toMatchObject(headers);
-  expect(get.setHeader).not.toHaveBeenCalledWith("Content-Length", expect.anything());
 });
 
 it("does not expose avatar HEAD representation length before authentication", async () => {
