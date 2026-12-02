@@ -1,7 +1,15 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, describe, expect, it } from "vitest";
-import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src/index.js";
-import { clearMcpOAuthCredentials, readMcpOAuthCredentialsStatus } from "../agents/mcp-oauth.js";
+import type {
+  McpAuthLoginLinkResult,
+  McpAuthStatusResult,
+} from "../../packages/gateway-protocol/src/index.js";
+import {
+  clearMcpOAuthCredentials,
+  readMcpOAuthCredentialsStatus,
+  resolveMcpOAuthAccessToken,
+} from "../agents/mcp-oauth.js";
+import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
 import { installMcpAuthLoginSuite } from "./server.mcp-auth-login.test-support.js";
 import { connectOk, rpcReq } from "./test-helpers.server.js";
 
@@ -15,7 +23,7 @@ describe("registered mcp.authLogin shared links", () => {
     ({ gateway, owner, readOnly } = suite);
   });
 
-  it("returns a shared sign-in link without a browser and authorizes through the running Gateway callback", async () => {
+  it("authorizes a shared link without a browser and reports only matching saved sign-ins to readers", async () => {
     await clearMcpOAuthCredentials(identity());
     const cli = await gateway.openWs();
     try {
@@ -50,14 +58,61 @@ describe("registered mcp.authLogin shared links", () => {
       redirect.searchParams.set("code", "fixture-code");
       const response = await fetch(redirect);
       expect(response.status).toBe(200);
-      expect(await response.text()).toContain("Return to the chat.");
-      expect(await readMcpOAuthCredentialsStatus(identity())).toMatchObject({
-        state: "authorized",
-      });
-      expect((await store()).tokens?.access_token).toBe("fixture-access");
+      expect(await response.text()).toContain("You can close this tab and return to the chat.");
+      const saved = await store();
+      expect(saved.tokens?.access_token).toBe("fixture-access");
       expect((await fetch(redirect)).status).toBe(404);
+      const requestCount = suite.requests.length;
+      expect((await rpcReq(readOnly, "mcp.authStatus", {})).payload).toEqual({
+        servers: [{ serverName: "docs", state: "authorized" }],
+      });
+      expect((await rpcReq(readOnly, "mcp.authStatus", { probe: true })).error?.code).toBe(
+        "INVALID_REQUEST",
+      );
+      expect(suite.requests).toHaveLength(requestCount);
     } finally {
       cli.close();
+    }
+  });
+
+  it("schedules a relative recheck when requests will stop accepting a nonrenewable grant", async () => {
+    const expiresAt = Date.now() + 600_000;
+    seedMcpOAuthStoreForTest(identity().storeKey, {
+      tokens: { access_token: "fixture-access", token_type: "Bearer" },
+      tokenExpiresAt: expiresAt,
+    });
+    try {
+      const before = Date.now();
+      const result = await rpcReq<McpAuthStatusResult>(readOnly, "mcp.authStatus", {});
+      expect(result.ok, JSON.stringify(result.error)).toBe(true);
+      const delay = result.payload?.recheckAfterMs;
+      expect(delay).toBeGreaterThanOrEqual(expiresAt - 30_000 - Date.now());
+      expect(delay).toBeLessThanOrEqual(expiresAt - 30_000 - before);
+    } finally {
+      await clearMcpOAuthCredentials(identity());
+    }
+  });
+
+  it("can sign in again while a nonrenewable bearer is inside the request safety window", async () => {
+    const tokens = { access_token: "old-access", token_type: "Bearer", expires_in: 3600 };
+    const tokenExpiresAt = Date.now() + 15_000;
+    seedMcpOAuthStoreForTest(identity().storeKey, { tokens, tokenExpiresAt });
+    await expect(resolveMcpOAuthAccessToken({ identity: identity() })).rejects.toThrow(
+      "expired OAuth credentials",
+    );
+    expect((await rpcReq(readOnly, "mcp.authStatus", {})).payload).toEqual({
+      servers: [{ serverName: "docs", state: "requires-authorization" }],
+    });
+    const started = await begin();
+    try {
+      expect((await callback(started.state, "error=access_denied")).status).toBe(400);
+      const pending = await store();
+      expect([pending.tokens, pending.tokenExpiresAt]).toEqual([tokens, tokenExpiresAt]);
+      expect((await callback(started.state)).status).toBe(200);
+      expect(await terminal(started.sessionId)).toMatchObject({ status: "done" });
+      expect((await store()).tokens?.access_token).toBe("fixture-access");
+    } finally {
+      await rpcReq(owner, "wizard.cancel", { sessionId: started.sessionId });
     }
   });
 

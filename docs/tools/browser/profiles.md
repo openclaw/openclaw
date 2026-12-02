@@ -62,6 +62,9 @@ the stream: navigating to a blocked address stops it and clears the view.
 
 ## Browser handoff
 
+When you click a native dropdown in managed Chrome on macOS, the panel shows the
+page’s options. Click an option to select it or press Escape to close the list.
+
 The Browser panel and the agent can view the same browser at the same time. When
 a workflow hits a step you want to handle yourself, use **Take control** to
 pause agent input on that browser profile without losing the session or closing

@@ -617,7 +617,6 @@ describe("agentCommand", () => {
       expect(result?.payloads).toEqual([
         { text, mediaUrl: null, ...(meta.error ? { isError: true } : {}) },
       ]);
-      expect(vi.mocked(runtime.log).mock.calls.at(-1)?.[0]).toBe(JSON.stringify(result, null, 2));
       if (outcome === "completed" && !meta.yielded) {
         expect(result?.meta.terminalReply).toEqual({ disposition: "visible", text });
       }

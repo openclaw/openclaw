@@ -396,7 +396,7 @@ export const contract = defineFeatureContract({
     withdraw: {
       kind: "action",
       description:
-        "Agent-only withdrawal of one exact page, claim, or explicit relationship by ID, observed revision/hash, and reason. Preserves original/evidence/history; not physical erasure. A durable tombstone prevents stale restores from resurrecting the record. Active retrieval excludes known dependents without rewriting them. Withdraw an edge by its record ID, never by endpoint pair. Reuse identical request/payload for retries.",
+        "Agent-only withdrawal of one exact page, claim, or explicit relationship by ID, observed revision/hash, and reason. Copy expectedHash from the matching record or write receipt. Preserves original/evidence/history; not physical erasure. A durable tombstone prevents stale restores from resurrecting the record. Active retrieval excludes known dependents without rewriting them. Withdraw an edge by its record ID, never by endpoint pair. Reuse identical request/payload for retries.",
       input: WithdrawInput,
       output: receipt,
       tool: { name: "knowledge_withdraw", label: "Withdraw knowledge" },

@@ -52,6 +52,7 @@ extension OpenClawChatViewModel {
         case let .chat(chat):
             return self.handleChatEvent(chat)
         case let .sessionMessage(message):
+            self.clearTypist(sentBy: message.message)
             self.handleSessionMessageEvent(message)
         case let .agent(agent):
             return self.handleAgentEvent(agent)
@@ -61,8 +62,12 @@ extension OpenClawChatViewModel {
             return self.handleActivityEvent(evt)
         case .questionRequested, .questionResolved:
             return self.handleQuestionEvent(evt)
+        case .presence, .sessionTyping, .sessionParticipantApproval, .sessionSuggestion:
+            self.handlePeopleEvent(evt)
         case .routeChanged, .reconnected, .seqGap:
             self.forgetActivityChildrenOnRouteChange(evt)
+            self.resetSessionPresence()
+            self.resetSessionParticipation()
             self.resetSessionReactions()
             self.invalidateSessionMetadataReadiness()
             self.syncSessionReactions(refreshMetadata: true)
@@ -72,6 +77,7 @@ extension OpenClawChatViewModel {
             self.invalidateAgentCatalog(clear: true)
             switch evt {
             case .routeChanged, .reconnected:
+                self.resetSessionPullRequests()
                 self.questionAttentionOwnerID = UUID()
                 self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID
                 self.applyProgressCard(nil)
@@ -81,7 +87,7 @@ extension OpenClawChatViewModel {
             // Old known-absent state must not authorize legacy plans on the new Gateway.
             self.progressCardStoreAvailable = nil
             self.invalidateProgressCardTarget()
-            // A new connection watches nothing yet; the last snapshot stays until the next push replaces it.
+            // A sequence gap also needs a fresh watch, but does not change the owner.
             self.pullRequestWatch.key = nil
             self.modelAvailabilityIsSessionScoped = false
             self.invalidateComposerCapabilities()
