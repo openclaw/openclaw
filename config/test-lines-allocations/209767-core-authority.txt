@@ -8,4 +8,5 @@
 # Includes the hosted-CI requester wire-identity regression.
 # Includes current-grant, physical-store, and grant-settlement fixture repairs from hosted CI.
 # Includes both real RPC and channel Stop generation-replacement regressions.
-1635
+# Includes real HTTP stream regressions for retained read access after membership changes.
+1708

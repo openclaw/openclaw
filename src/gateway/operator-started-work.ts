@@ -2,6 +2,7 @@ import { matchesSessionTranscriptAddress } from "../config/sessions/transcript-s
 import {
   matchesOperatorStartedWork,
   type OperatorStartedWorkSelector,
+  type SessionWriteStartFacts,
 } from "../infra/exec-request-context.js";
 import { GatewayRequestAuthorityExpiredError } from "../infra/operator-authority-error.js";
 import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
@@ -11,10 +12,13 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 
+export type SessionReadStartFacts = Pick<SessionWriteStartFacts, "scopes" | "principalKind">;
+
 type StartedWork = {
   profileId: string;
   gatewayAccessGrant?: GatewayAccessGrantRef | null;
   session?: ChatRef & { sessionId: string };
+  sessionRead?: SessionReadStartFacts;
   controller: AbortController;
 };
 const active = resolveGlobalSingleton(
@@ -28,6 +32,7 @@ export function registerOperatorStartedWork(params: {
   profileId: string;
   gatewayAccessGrant?: GatewayAccessGrantRef | null;
   session?: ChatRef & { sessionId: string };
+  sessionRead?: SessionReadStartFacts;
 }) {
   const work: StartedWork = { ...params, controller: new AbortController() };
   bindGatewayContextResolver(work, params.resolveGatewayContext);
@@ -45,6 +50,7 @@ export function cancelOperatorStartedWork(
   params: OperatorStartedWorkSelector & {
     resolveGatewayContext?: GatewayContextResolver;
     session?: ChatRef & { sessionId: string };
+    lostReadAccess?: (facts: SessionReadStartFacts) => boolean;
   },
 ): void {
   const matchesGateway = captureGatewayScopeMatcher(params.resolveGatewayContext);
@@ -54,6 +60,9 @@ export function cancelOperatorStartedWork(
     }
     const target = params.session;
     if (target && !matchesSessionTranscriptAddress(work.session, target)) {
+      continue;
+    }
+    if (work.sessionRead && params.lostReadAccess?.(work.sessionRead) === false) {
       continue;
     }
     active.delete(work);

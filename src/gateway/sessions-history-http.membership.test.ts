@@ -275,6 +275,79 @@ it("ends only the removed member's exact history stream", async () => {
   ).toBe(404);
 });
 
+it.each(["invited", "view"] as const)(
+  "preserves an authorized %s history stream after membership loses send access",
+  async (others) => {
+    setMemberAccess(others);
+    cfg = {
+      ...cfg,
+      gateway: {
+        ...cfg.gateway,
+        roles: {
+          default: "viewer",
+          definitions: {
+            ...cfg.gateway?.roles?.definitions,
+            viewer: {
+              scopes: ["operator.read", "operator.write"],
+              agents: "*",
+              sessions: { others, maxInvitedAccess: "send" },
+            },
+          },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const sessionId = `history-send-reduction-${others}`;
+    const scope = { agentId: "main", sessionId, sessionKey: `agent:main:${sessionId}` };
+    await upsertSessionEntryCore(scope, {
+      sessionId,
+      updatedAt: 1,
+      visibility: "read-only",
+      createdActor: { type: "human", source: "profile", id: foreignId },
+    });
+    await addSessionMember(scope, {
+      identityId: memberId,
+      addedBy: foreignId,
+      access: "send",
+    });
+    const headers = {
+      "x-forwarded-for": "192.0.2.10",
+      "x-forwarded-proto": "https",
+      "x-forwarded-user": email,
+    };
+    const endpoint = `${url}/sessions/${encodeURIComponent(scope.sessionKey)}/history`;
+    const stream = historyStream(
+      await fetch(endpoint, { headers: { ...headers, accept: "text/event-stream" } }),
+    );
+    try {
+      await stream.next();
+      const admin = identifiedClient(adminId);
+      admin.connect.scopes = ["operator.admin"];
+      const response = await callSessionSharingHandler(
+        others === "invited" ? "session.members.setAccess" : "session.members.remove",
+        {
+          agentId: "main",
+          sessionKey: scope.sessionKey,
+          identityId: memberId,
+          ...(others === "invited" ? { access: "suggest" } : {}),
+        },
+        context,
+        admin,
+      );
+      expect(response[0]?.[0]).toBe(true);
+      expect((await fetch(endpoint, { headers })).status).toBe(200);
+      await appendHistoryMessage({
+        ...scope,
+        updateMode: "inline",
+        message: makeTranscriptAssistantMessage({ text: "after reduction marker" }),
+      });
+      expect(JSON.stringify(await stream.next("message"))).toContain("after reduction marker");
+    } finally {
+      await stream.reader.cancel().catch(() => {});
+    }
+  },
+);
+
 it.each([false, true])(
   "keeps the canonical profile ceiling for HTTP history (SSE: %s)",
   async (sse) => {

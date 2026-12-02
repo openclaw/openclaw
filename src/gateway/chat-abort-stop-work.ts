@@ -41,7 +41,7 @@ import {
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { createChatAbortSignalReason } from "./chat-abort.js";
 import { accessLossStopText } from "./operator-refusal.js";
-import { cancelOperatorStartedWork } from "./operator-started-work.js";
+import { cancelOperatorStartedWork, type SessionReadStartFacts } from "./operator-started-work.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
 import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
@@ -70,6 +70,7 @@ export async function stopWorkStartedBy(
     session?: ChatRef & { sessionId: string };
     stopReason: AccessLossStopReason;
     settlement?: "required";
+    lostReadAccess?: (facts: SessionReadStartFacts) => boolean;
     lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
     lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
   },

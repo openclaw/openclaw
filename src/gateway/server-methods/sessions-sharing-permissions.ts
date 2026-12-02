@@ -23,6 +23,7 @@ import {
   resolveOperatorRolePolicyForAssignment,
   resolveOperatorRolePolicyForProfile,
 } from "../operator-role-policy.js";
+import type { SessionReadStartFacts } from "../operator-started-work.js";
 import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "../session-creator.js";
 import {
   resolveSessionMemberAccess,
@@ -63,6 +64,27 @@ export function stopWorkLosingSessionWrite(
     creator: isSessionCreatorProfile(target.entry.createdActor, identityId),
     incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
   };
+  const remaining = ({ scopes, principalKind }: SessionReadStartFacts) => {
+    if (principalKind !== "owner" && current?.profileId !== identityId) {
+      return undefined;
+    }
+    const policy = openclawIdSubjectRolePolicy(
+      principalKind ? { kind: principalKind } : undefined,
+      () => current?.policy,
+    );
+    const effectiveScopes = policy ? intersectOperatorScopes(scopes, policy.scopes) : scopes;
+    return {
+      policy,
+      access: resolveSessionMemberAccess({
+        ...facts,
+        visibility: currentVisibility,
+        policy,
+        scopes: effectiveScopes,
+        admin: effectiveScopes.includes("operator.admin"),
+        member: { present: remainingAccess !== undefined, access: remainingAccess },
+      }),
+    };
+  };
   const losesWrite = ({
     scopes,
     sessions,
@@ -95,25 +117,18 @@ export function stopWorkLosingSessionWrite(
     ) {
       return false;
     }
-    if (principalKind !== "owner" && current?.profileId !== identityId) {
-      return true;
-    }
-    const policy = openclawIdSubjectRolePolicy(
-      principalKind ? { kind: principalKind } : undefined,
-      () => current?.policy,
-    );
+    const next = remaining({ scopes, principalKind });
     return (
-      !canSend(
-        { present: remainingAccess !== undefined, access: remainingAccess },
-        policy,
-        policy ? intersectOperatorScopes(scopes, policy.scopes) : scopes,
-      ) || authorizeSessionAgentRun({ cfg, client: null, target }, { policy }) !== null
+      !next?.access.canRead ||
+      (next.access.level !== "send" && next.access.access !== "send") ||
+      authorizeSessionAgentRun({ cfg, client: null, target }, { policy: next.policy }) !== null
     );
   };
   return stopWorkStartedBy(context, {
     profileId: identityId,
     session: sharingStopTarget(target),
     stopReason: remainingAccess === undefined ? "access-removed" : "access-reduced",
+    lostReadAccess: (reader) => remaining(reader)?.access.canRead !== true,
     lostWriteAccess: (initiator) =>
       losesWrite({
         scopes: initiator.scopes,

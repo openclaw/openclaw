@@ -364,6 +364,10 @@ async function serveAuthorizedSessionHistory(
       resolveGatewayContext: opts.resolveGatewayContext,
       profileId,
       gatewayAccessGrant: requestAuth.operatorAccessAuthority?.gatewayAccessGrant,
+      sessionRead: {
+        scopes: operatorScopes,
+        principalKind: requestAuth.openclawIdPrincipal?.kind,
+      },
       session: {
         ...chatRef({
           agentId: target.agentId,

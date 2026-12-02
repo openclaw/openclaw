@@ -152,6 +152,10 @@ export async function retainSessionScopedRead(
         resolveGatewayContext: options.context.resolveGatewayContext,
         profileId,
         gatewayAccessGrant: options.client?.internal?.operatorAccessAuthority?.gatewayAccessGrant,
+        sessionRead: {
+          scopes: options.client?.connect.scopes ?? [],
+          principalKind: options.client?.internal?.openclawIdPrincipal?.kind,
+        },
         session: {
           ...chatRef({
             agentId: read.agentId,
