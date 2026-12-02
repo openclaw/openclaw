@@ -239,7 +239,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     super(params.maintenanceSource?.automaticRebuildNotice);
     this.managerRegistry = params.managerRegistry;
     const effectiveSettings = resolveEffectiveMemorySearchSettings(params.settings);
-    const dbPath = params.databaseOptions.path;
     this.cacheKey = params.cacheKey;
     this.acquireLocalService = params.acquireLocalService;
     this.backgroundRunner = params.runInBackgroundContext;
@@ -250,7 +249,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     this.memoryFiles = params.memoryFiles;
     this.settings = {
       ...effectiveSettings,
-      store: { ...effectiveSettings.store, databasePath: dbPath },
+      store: { ...effectiveSettings.store, databasePath: params.databaseOptions.path },
     };
     this.providerRequirement = params.providerRequirement;
     this.providerLifecycle = { mode: "pending", requestedProvider: this.settings.provider };
@@ -338,7 +337,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   protected async syncPublishedIndexInBackground(params: { reason: string }): Promise<void> {
     await this.syncing?.catch(() => undefined);
     if (this.reindexProgress) {
-      return await this.syncAdmitted(params);
+      return await this.syncBackground(params);
     }
     await this.syncOutcomes.track(() =>
       searchMaintenance.runMemorySearchMaintenance({
