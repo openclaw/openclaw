@@ -160,8 +160,11 @@ run("xcrun", [
   "-AppleLocale",
   "en_US",
 ]);
-waitFor(["--label", "Continue", "--role", "button"]);
-tap(/\|Continue\|/);
+const intro = waitFor(["--label", "Continue", "--role", "button", "--style", "minimal"]);
+if (!intro.includes("|tap|button|Continue|")) {
+  ui(["gesture", "--preset", "scroll-up"]);
+}
+tap(/\|tap\|button\|Continue\|/);
 tap(/\|Connect Manually\|/);
 ui(["type-text", "--element-ref", ref(/Enter setup code/), "--text", setupCode], { quiet: true });
 tap(/\|Apply\|/);
