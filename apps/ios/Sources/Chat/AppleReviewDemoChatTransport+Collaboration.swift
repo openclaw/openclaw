@@ -14,6 +14,7 @@ extension LocalFixtureChatStore {
             "sessions.viewers.set": { _ in Data(#"{"sessionKeys":["agent:main:main"]}"#.utf8) },
             "session.typing": { _ in Data(#"{"ok":true,"broadcast":true}"#.utf8) },
             "session.suggestions.list": Self.suggestionsList,
+            "session.suggestions.resolve": Self.resolveSuggestion,
         ]
     }
 

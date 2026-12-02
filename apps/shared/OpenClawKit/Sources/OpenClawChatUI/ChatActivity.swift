@@ -181,6 +181,11 @@ struct ChatActivityPill: Equatable, Identifiable {
         case approvalWaiting
         /// Someone's suggestion waits for the owner.
         case suggestion(String)
+
+        var isSuggestion: Bool {
+            if case .suggestion = self { return true }
+            return false
+        }
     }
 
     /// Neutral ink everywhere; color only marks a problem that needs the person.
@@ -220,12 +225,7 @@ struct ChatActivityPill: Equatable, Identifiable {
     var personInitial: String?
 
     /// Notices read as status: no button, nothing to open.
-    var isPassive: Bool {
-        switch self.kind {
-        case .approvalWaiting, .suggestion: true
-        default: false
-        }
-    }
+    var isPassive = false
 
     var id: Kind {
         self.kind
@@ -241,6 +241,7 @@ struct ChatActivityInput {
     var pullRequests: OpenClawSessionPullRequestSnapshot?
     var waitsForCreatorApproval = false
     var suggestions: [OpenClawSessionSuggestion] = []
+    var canResolveSuggestions = false
 }
 
 enum ChatActivityRules {
@@ -252,7 +253,7 @@ enum ChatActivityRules {
             pills.append(self.approvalWaiting())
         }
         if let suggestion = input.suggestions.first {
-            pills.append(self.suggestion(suggestion))
+            pills.append(self.suggestion(suggestion, opens: input.canResolveSuggestions))
         }
         let working = input.children.filter(\.isWorking)
         if !input.approvalPending, !working.isEmpty {
@@ -307,7 +308,7 @@ enum ChatActivityRules {
     /// Your turn is waiting for the session creator (ui/src/pages/chat/session-approval-notice.tsx).
     static func approvalWaiting() -> ChatActivityPill {
         let label = String(localized: "Waiting for the session creator’s approval")
-        return ChatActivityPill(
+        var pill = ChatActivityPill(
             kind: .approvalWaiting,
             symbol: "hourglass",
             label: label,
@@ -315,10 +316,12 @@ enum ChatActivityRules {
             badge: nil,
             labelTone: .muted,
             accessibilityLabel: label)
+        pill.isPassive = true
+        return pill
     }
 
-    /// The oldest pending suggestion, with who sent it.
-    static func suggestion(_ suggestion: OpenClawSessionSuggestion) -> ChatActivityPill {
+    /// The oldest pending suggestion, with who sent it. It opens the decision only for an owner.
+    static func suggestion(_ suggestion: OpenClawSessionSuggestion, opens: Bool) -> ChatActivityPill {
         let name = suggestion.author.displayName
         let label = String(format: String(localized: "%@’s suggestion"), name)
         let status = String(localized: "Awaiting approval")
@@ -331,6 +334,7 @@ enum ChatActivityRules {
             labelTone: .neutral,
             accessibilityLabel: label + ", " + status)
         pill.personInitial = String(name.prefix(1)).uppercased()
+        pill.isPassive = !opens
         return pill
     }
 

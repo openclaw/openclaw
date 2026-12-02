@@ -7,6 +7,7 @@ enum ChatActivitySheet: Identifiable, Hashable {
     case progress
     case subagents
     case pullRequest(String)
+    case suggestion(String)
 
     var id: Self {
         self

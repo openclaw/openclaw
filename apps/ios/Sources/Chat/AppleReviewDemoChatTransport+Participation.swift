@@ -49,4 +49,10 @@ extension LocalFixtureChatStore {
         let suggestions = Self.suggestionFixture ? "[" + pending + "]" : "[]"
         return Data(#"{"suggestions":\#(suggestions),"role":"owner"}"#.utf8)
     }
+
+    static func resolveSuggestion(_ request: OpenClawChatGatewayRequest) throws -> Data {
+        let sessionKey = request.params["sessionKey"]?.value as? String ?? "main"
+        let state = request.params["resolution"]?.value as? String == "dismiss" ? "dismissed" : "accepted"
+        return Data(#"{"suggestion":\#(self.suggestion(sessionKey: sessionKey, state: state))}"#.utf8)
+    }
 }
