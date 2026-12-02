@@ -269,6 +269,8 @@ extension IOSGatewayChatTransport {
             thinking: thinking,
             idempotencyKey: idempotencyKey,
             attachments: attachments,
+            replyToId: target.replyToId,
+            mentions: target.mentions,
             ifCurrentRoute: route,
             distinguishPreDispatchRouteChange: true)
     }
@@ -283,6 +285,8 @@ extension IOSGatewayChatTransport {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
+        replyToId: String? = nil,
+        mentions: [OpenClawChatHumanMention] = [],
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
@@ -307,13 +311,26 @@ extension IOSGatewayChatTransport {
             message: message,
             thinking: thinking,
             idempotencyKey: idempotencyKey,
-            attachments: attachments)
+            attachments: attachments,
+            replyToId: replyToId,
+            mentions: mentions)
         do {
             let res = try await gateway.request(
                 request,
                 ifCurrentRoute: expectedRoute,
                 distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
-            return try JSONDecoder().decode(OpenClawChatSendResponse.self, from: res)
+            let response = try JSONDecoder().decode(OpenClawChatSendResponse.self, from: res)
+            // Only a newly admitted user send to Home represents a new interaction. Queueing a draft,
+            // opening Chat, and replaying an idempotent response must not seed the system suggestions.
+            if response.status == "started", let expectedRoute, let outboxGatewayID,
+               await self.gateway.currentRoute(ifGatewayID: outboxGatewayID) == expectedRoute,
+               let config = ShareGatewayRelaySettings.loadConfig(),
+               GatewayStableIdentifier.matches(config.gatewayStableID, outboxGatewayID),
+               let suggestion = IOSShareSuggestion(config), suggestion.contact.sessionKey == target.sessionKey
+            {
+                suggestion.donate()
+            }
+            return response
         } catch is GatewayNodeSessionRequestError {
             Self.logger.info("chat.send skipped because the captured route changed before dispatch")
             GatewayDiagnostics.log("chat.send skipped before dispatch: route changed")

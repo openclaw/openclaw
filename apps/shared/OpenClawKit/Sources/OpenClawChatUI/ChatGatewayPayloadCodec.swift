@@ -333,6 +333,7 @@ public enum OpenClawChatGatewayPayloadCodec {
         case presence
         case sessionTyping = "session.typing"
         case sessionApproval = "session.approval"
+        case sessionSuggestion = "session.suggestion"
     }
 
     /// Checks only the name, before a transport buffers or decodes the payload.
@@ -392,12 +393,12 @@ public enum OpenClawChatGatewayPayloadCodec {
             return decode(QuestionRecord.self).map(OpenClawChatTransportEvent.questionRequested)
         case .questionResolved:
             return decode(OpenClawQuestionResolvedEvent.self).map(OpenClawChatTransportEvent.questionResolved)
-        case .presence, .sessionTyping, .sessionApproval:
+        case .presence, .sessionTyping, .sessionApproval, .sessionSuggestion:
             return self.peopleEvent(kind, frame)
         }
     }
 
-    /// Presence, typing, and participant approval updates for shared chats.
+    /// Presence, typing, approvals, and suggestions for shared chats.
     private static func peopleEvent(_ kind: EventKind, _ frame: EventFrame) -> OpenClawChatTransportEvent? {
         guard let payload = frame.payload else { return nil }
         func decode<T: Decodable>(_ type: T.Type) -> T? {
@@ -411,6 +412,8 @@ public enum OpenClawChatGatewayPayloadCodec {
             guard decode(ApprovalPhase.self)?.phase == "participant" else { return nil }
             return decode(OpenClawSessionParticipantApproval.self)
                 .map(OpenClawChatTransportEvent.sessionParticipantApproval)
+        case .sessionSuggestion:
+            return decode(OpenClawSessionSuggestionEvent.self).map(OpenClawChatTransportEvent.sessionSuggestion)
         default:
             return (try? JSONEncoder().encode(payload)).map(OpenClawChatTransportEvent.presence)
         }

@@ -1,37 +1,23 @@
 import { readRemoteModelCatalogReceipt } from "../state/config-machine-state-row.js";
-import { readConfigMachineState } from "../state/config-machine-state.js";
-import { isArtifactPreservingStateRead } from "../state/openclaw-state-db-readonly.js";
+import {
+  executeExistingOpenClawStateRead,
+  isArtifactPreservingStateRead,
+  withArtifactPreservingStateReads,
+  withExistingOpenClawStateDatabaseReadOnly,
+} from "../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import {
+  readRemoteModelCatalogInDatabase,
+  type RemoteModelCatalogSnapshot,
+  type RemoteModelCatalogStoreRow,
+} from "./remote-store.read.worker.js";
 
-type RemoteModelCatalogStoreRow = {
-  id: number;
-  bundle_json: string;
-  generated_at: number;
-  min_version: string | null;
-  source_url: string;
-  etag: string | null;
-  last_modified: string | null;
-  checked_at: number;
-};
-
-export type RemoteModelCatalogSnapshot = Omit<RemoteModelCatalogStoreRow, "id">;
+export type { RemoteModelCatalogSnapshot } from "./remote-store.read.worker.js";
 
 export type RemoteModelCatalogWriteResult =
   | { status: "written" }
   | { status: "retained-newer"; row: RemoteModelCatalogStoreRow };
-
-// Slot name predates the v2 wire; renaming it would discard cached catalogs.
-// It stores whichever wire the configured URL serves. Builds before the v3 default
-// (2026.11.5-beta.1 included) already write v2 bytes here; readers pick the parser from
-// the stored schemaVersion, so those bytes stay v2 after an upgrade. Those builds cannot
-// parse v3 bytes, but they refuse this build's newer state schema before reading them.
-// It must never replace the slot read by released v2 clients.
-export const REMOTE_MODEL_CATALOG_STATE_KEY = "modelCatalog.remote.v3";
-export const PREVIOUS_REMOTE_MODEL_CATALOG_STATE_KEY = "modelCatalog.remote.v2";
-// Released v1/v2 snapshots remain readable until this client stores its own.
-// Activation still checks source and age; downgrades keep their original slot.
-export const LEGACY_REMOTE_MODEL_CATALOG_STATE_KEY = "modelCatalog.remote";
 
 const snapshots = new WeakMap<
   object,
@@ -45,17 +31,10 @@ const snapshots = new WeakMap<
 export function readRemoteModelCatalog(
   options: OpenClawStateDatabaseOptions = {},
 ): RemoteModelCatalogStoreRow | undefined {
-  const snapshot =
-    readConfigMachineState<RemoteModelCatalogSnapshot>(REMOTE_MODEL_CATALOG_STATE_KEY, options) ??
-    readConfigMachineState<RemoteModelCatalogSnapshot>(
-      PREVIOUS_REMOTE_MODEL_CATALOG_STATE_KEY,
-      options,
-    ) ??
-    readConfigMachineState<RemoteModelCatalogSnapshot>(
-      LEGACY_REMOTE_MODEL_CATALOG_STATE_KEY,
-      options,
-    );
-  return snapshot ? { id: 1, ...snapshot } : undefined;
+  return withExistingOpenClawStateDatabaseReadOnly(
+    ({ db }) => readRemoteModelCatalogInDatabase(db),
+    options,
+  );
 }
 
 /** Read through the existing shared-state owner, retaining the originally selected store. */
@@ -75,17 +54,16 @@ export async function readRemoteModelCatalogAsync(
     context.admission.assertCurrent();
     return cached.row && { ...cached.row };
   }
-  const { runOpenClawStateWorkerOperation } =
-    await import("../state/openclaw-state-worker-store.js");
-  const row = await runOpenClawStateWorkerOperation(
-    context,
-    (scope) =>
-      scope.execute({
-        type: "modelCatalog.remote.read",
-        input: { artifactPreservingReadOnly },
-      }),
-    { existingOnly: true },
-  );
+  const read = () =>
+    executeExistingOpenClawStateRead(
+      { path: context.admission.databasePath, env: context.environment },
+      { type: "modelCatalog.remote.read", input: undefined },
+      { context, current: true },
+    );
+  const result = await (context.artifactPreservingReads && !artifactPreservingReadOnly
+    ? withArtifactPreservingStateReads(read)
+    : read());
+  const row = result?.row;
   if (receipt) {
     // An overtaking write retires this captured receipt; the next read reloads.
     const selected = snapshots.get(receipt) ?? new Map();
