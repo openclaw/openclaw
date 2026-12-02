@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
@@ -14,7 +15,9 @@ import {
   getSubagentRunByRunId,
   resetSubagentRegistryForTests,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import {
+  findSessionControllerEntry,
   getAttachedBackend,
   getSessionControllerOperation,
 } from "../sessions/session-controller.state.js";
@@ -121,6 +124,7 @@ async function startModel(markerPath: string, ending: Revocation) {
   const leafSpawned = createDeferred<SpawnReceipt[]>();
   const leaves: SpawnReceipt[] = [];
   const followupStarted = createDeferred();
+  const secondFollowupReceipt = createDeferred<unknown>();
   const allowFollowupReply = createDeferred();
   const releaseLeaf = createDeferred();
   const firstSettleQueued = createDeferred();
@@ -155,6 +159,9 @@ async function startModel(markerPath: string, ending: Revocation) {
       if (calls(body, "sessions_spawn") === 0) {
         writeToolCall(response, "sessions_spawn", { task: RUNNER, context: "isolated" });
         return;
+      }
+      if (calls(body, "sessions_send") === 2) {
+        secondFollowupReceipt.resolve(JSON.parse(toolOutput(body, "sessions_send") ?? "null"));
       }
       const receipt = findSubagentSpawnReceipt(toolOutput(body, "sessions_spawn"));
       if (receipt) {
@@ -254,6 +261,7 @@ async function startModel(markerPath: string, ending: Revocation) {
     runnerSpawned: runnerSpawned.promise,
     leafSpawned: leafSpawned.promise,
     followupStarted: followupStarted.promise,
+    secondFollowupReceipt: secondFollowupReceipt.promise,
     allowFollowupReply: allowFollowupReply.resolve,
     releaseLeaf: releaseLeaf.resolve,
     firstSettleQueued: firstSettleQueued.resolve,
@@ -347,6 +355,10 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
 
       const followup = await send(ROOT_FOLLOWUP);
       await within(model.followupStarted);
+      const target = expectDefined(
+        findSessionControllerEntry(runner.childSessionKey)?.target,
+        "busy runner session",
+      );
       model.releaseLeaf();
       // The settle wake replaces the yielded run while the follow-up still runs.
       const settleRun = await within(
@@ -360,7 +372,11 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
       );
       model.firstSettleQueued();
       // A second follow-up queues behind the settle wake as the runner's newest run.
-      await wait((await send(ROOT_FOLLOWUP)).runId);
+      await send(ROOT_FOLLOWUP);
+      expect(await within(model.secondFollowupReceipt)).toMatchObject({
+        status: "accepted",
+        targetDisposition: "queued",
+      });
       // Only the first wake's leaves can already name its blocker. Other results
       // may be delivered in a later wake, after the busy requester replies.
       model.control.firstWake = await within(
@@ -395,6 +411,7 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
       );
       expect(["ok", "error"]).toContain((await wait(settleRun.runId)).status);
       const requiresDelivery = revocation === "none" || revocation === "model error";
+      const expectedAnswers: typeof model.receivedAnswers = [];
       for (const [index, leaf] of leaves.entries()) {
         const row = await within(
           untilPublished(() => {
@@ -414,15 +431,19 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
               runId: expect.stringMatching(/^announce:requester-settle:/),
             },
           });
-          const answer = LEAF_ANSWERS[index]!;
           if (revocation === "none" && index === leaves.length - 1) {
             expect(delivery?.runId).not.toBe(settleRun.runId);
           }
-          expect(
-            model.receivedAnswers.filter((entry) => entry.answer === answer),
-            `provider delivery for ${answer}`,
-          ).toEqual([{ answer, runId: delivery?.runId }]);
+          expectedAnswers.push({ answer: LEAF_ANSWERS[index]!, runId: delivery?.runId });
         }
+      }
+      // Once the leaves have settled, join any remaining runner work before reading its full trace.
+      await within(captureSessionControllerSettlement({ target }) ?? Promise.resolve());
+      if (requiresDelivery) {
+        expect(
+          model.receivedAnswers.toSorted((a, b) => a.answer.localeCompare(b.answer)),
+          "complete provider deliveries after runner settlement",
+        ).toEqual(expectedAnswers);
       }
       const history = await gateway.client.request<{ messages: Array<{ customType?: string }> }>(
         "chat.history",
