@@ -70,6 +70,15 @@ export const UserProfileSchema = closedObject({
   emails: Type.Array(NonEmptyString),
   // Display primary only; null does not disable profile-wide consent or host-selected credit.
   githubIdentity: Type.Union([UserProfileGitHubIdentitySchema, Type.Null()]),
+  // users.self only: verified GitHub credit for the configured host, independent of supplied pairs/consent.
+  gitCoauthorAvailable: Type.Optional(Type.Boolean()),
+  // users.self only: public-GitHub credit details; never an Enterprise commit address.
+  gitCoauthorIdentity: Type.Optional(
+    closedObject({
+      name: Type.String({ minLength: 1, maxLength: 256 }),
+      email: Type.String({ minLength: 1, maxLength: 254 }),
+    }),
+  ),
   hasAvatar: Type.Boolean(),
   role: Type.Optional(UserProfileRoleSchema),
   effectiveRole: Type.Optional(UserProfileRoleSchema),
@@ -465,7 +474,11 @@ const ChannelIdentityTarget = {
   accountId: Type.String({ minLength: 1, maxLength: 128 }),
 };
 export const UsersChannelIdentityParamsSchema = Type.Union([
-  closedObject({ action: Type.Literal("status"), channelId: ChannelIdentityTarget.channelId }),
+  // Without a channel, status covers every configured channel.
+  closedObject({
+    action: Type.Literal("status"),
+    channelId: Type.Optional(ChannelIdentityTarget.channelId),
+  }),
   closedObject({
     action: Type.Literal("start"),
     ...ChannelIdentityTarget,
@@ -484,6 +497,8 @@ export const UsersChannelIdentityParamsSchema = Type.Union([
     requestId: NonEmptyString,
   }),
   closedObject({ action: Type.Literal("disconnect"), ...ChannelIdentityTarget }),
+  // A short-lived code the member sends to the bot in a direct message.
+  closedObject({ action: Type.Literal("code"), ...ChannelIdentityTarget }),
 ]);
 export const UsersChannelIdentityResultSchema = closedObject({
   status: Type.Union([
@@ -496,14 +511,22 @@ export const UsersChannelIdentityResultSchema = closedObject({
   accounts: Type.Optional(
     Type.Array(
       closedObject({
+        channelId: NonEmptyString,
+        label: NonEmptyString,
         accountId: NonEmptyString,
         available: Type.Boolean(),
         senderIds: Type.Array(NonEmptyString),
+        /** Linked senders notifications cannot reach, with the reason shown to the person. */
+        unreachable: Type.Optional(
+          Type.Array(closedObject({ senderId: NonEmptyString, reason: NonEmptyString })),
+        ),
       }),
     ),
   ),
   requestId: Type.Optional(NonEmptyString),
   authorizationUrl: Type.Optional(NonEmptyString),
+  code: Type.Optional(NonEmptyString),
+  expiresAt: Type.Optional(Type.Integer({ minimum: 0 })),
   message: Type.Optional(NonEmptyString),
 });
 export type UsersChannelIdentityParams = Static<typeof UsersChannelIdentityParamsSchema>;

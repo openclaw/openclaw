@@ -158,3 +158,66 @@ it.each([
     expect(didActiveSharedGatewayAuthChange({ fallbackPrev, next, fallbackSource })).toBe(expected);
   },
 );
+
+const writeSnapshot = (sourceConfig: OpenClawConfig) =>
+  ({ path: "/tmp/openclaw.json", exists: true, raw: "{}", hash: "h", sourceConfig }) as never;
+
+it("adds the commit's billing-route warnings only to a successful reply", async () => {
+  configMocks.replaceConfigFile.mockResolvedValueOnce({
+    nextConfig: {},
+    persistedHash: "persisted-hash",
+    billingRouteWarnings: ["route moved"],
+  } as never);
+  const respond = vi.fn();
+  const result = await commitGatewayConfigWrite({
+    snapshot: writeSnapshot({}),
+    writeOptions: {},
+    nextConfig: {},
+    respond,
+  });
+  expect(result.billingRouteWarnings).toEqual(["route moved"]);
+  result.reply(false, undefined, { code: "UNAVAILABLE", message: "not applied" });
+  expect(respond).toHaveBeenLastCalledWith(false, undefined, {
+    code: "UNAVAILABLE",
+    message: "not applied",
+  });
+  result.reply(true, { ok: true });
+  expect(respond).toHaveBeenLastCalledWith(true, {
+    ok: true,
+    billingRouteWarnings: ["route moved"],
+  });
+});
+
+it.each([
+  { deny: ["openclaw-id-access"] },
+  { entries: { "openclaw-id-access": { enabled: false } } },
+  { enabled: false },
+])(
+  "reports explicit Access plugin opposition without changing plugin policy: %j",
+  async (policy) => {
+    const respond = vi.fn();
+    const plugins = { allow: ["browser"], ...policy };
+    configMocks.replaceConfigFile.mockResolvedValueOnce({
+      nextConfig: { plugins, gateway: { openclawId: { enabled: true } } },
+      persistedHash: "persisted-hash",
+    });
+    const { reply } = await commitGatewayConfigWrite({
+      snapshot: writeSnapshot({ plugins }),
+      writeOptions: {},
+      nextConfig: { plugins, gateway: { openclawId: { enabled: true } } },
+      respond,
+    });
+    reply(true, { ok: true });
+    expect(respond).toHaveBeenLastCalledWith(
+      true,
+      expect.objectContaining({
+        warnings: [expect.stringMatching(/Access page stays off/)],
+      }),
+    );
+    expect(configMocks.replaceConfigFile).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sourceConfig: expect.objectContaining({ plugins }),
+      }),
+    );
+  },
+);

@@ -11,6 +11,9 @@ export function transformCliResultText(
   return {
     ...output,
     rawText: output.text,
+    ...(output.pendingNativeText
+      ? { pendingNativeText: applyPluginTextReplacements(output.pendingNativeText, replacements) }
+      : {}),
     text: applyPluginTextReplacements(output.text, replacements),
     ...(output.textParts
       ? {

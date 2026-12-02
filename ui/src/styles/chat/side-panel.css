@@ -76,6 +76,12 @@
     color 120ms ease;
 }
 
+/* Desktop tabs keep their full chip shape with the smaller control radius,
+   so they read as tabs rather than pills. */
+.side-panel__header .tabstrip.tabstrip--desktop .tabstrip-tab {
+  border-radius: var(--radius-sm);
+}
+
 .side-panel__header .tabstrip-tab:not(:first-of-type) {
   margin-left: 0;
 }
@@ -520,10 +526,6 @@ openclaw-chat-detail-panel,
   .side-panel-launcher__card .side-panel-type-option__shortcut {
     grid-column: 3;
   }
-}
-
-.sidebar-region--desktop .side-panel__header {
-  background: transparent;
 }
 
 .sidebar-region--desktop .side-panel__header--occupied {

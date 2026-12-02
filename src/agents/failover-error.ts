@@ -4,7 +4,6 @@ import {
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { isChannelRunAuthorizationError } from "../channels/message-access/run-authorization-error.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { isSqliteTranscriptMutationConflict } from "../config/sessions/session-mutation-conflict-error.js";
@@ -32,14 +31,17 @@ import {
 } from "./failover/error.js";
 import { findLocalWorkerTaskFailure } from "./failover/local-preparation-error.js";
 import { resolveExecutionApprovalFailureMessage } from "./failover/message-patterns.js";
+import { resolveRetryAfterMs } from "./failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./failover/signal.js";
 import { renderRateLimitRetryExhaustion } from "./failover/user-copy.js";
 import {
+  AgentHarnessModelRequestPolicyError,
   AgentHarnessSessionSupersededError,
   isAgentHarnessPreflightError,
 } from "./harness/errors.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
+import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   isSessionPlacementSettlementClosedError,
   isAgentRunSupersededAbortReason,
@@ -70,7 +72,11 @@ const RUNTIME_COORDINATION_ERROR_NAMES = new Set([
   "SessionEntryChangedDuringReadError",
   "SessionTranscriptReadFenceError",
   "SqliteWorkerError",
+  "SqliteSessionMutationConflictError",
+  "SessionEntryLifecycleUpsertConflictError",
   "SessionCapabilityMetadataChangedError",
+  "SessionDeliveryGenerationUnavailableError",
+  "SessionDeliveryGenerationRevokedError",
 ]);
 
 export { recordModelFallbackStop } from "./model-fallback-stop.js";
@@ -490,7 +496,13 @@ export function resolveFailoverClassificationFromError(
 ): FailoverClassification | null {
   // A direct preflight owns the refusal; its cause is diagnostic, not a failed
   // provider attempt that may rotate credentials or replay the turn.
-  if (isAgentHarnessPreflightError(err) || findLocalWorkerTaskFailure(err)) {
+  if (
+    isAgentHarnessPreflightError(err) ||
+    findLocalWorkerTaskFailure(err) ||
+    collectErrorGraphCandidates(err, resolveNestedErrors).some(
+      (candidate) => candidate instanceof AgentHarnessModelRequestPolicyError,
+    )
+  ) {
     return null;
   }
   // Local coordination codes such as SQLite "overloaded" are not provider signals.
@@ -528,28 +540,11 @@ export function buildFailoverRemediationHint(err: unknown): string | undefined {
   return command ? `Re-authenticate with: ${command}` : undefined;
 }
 
-function quotePosixShellArg(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-export function buildProviderReauthCommand(
-  provider: string,
-  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>,
-): string | undefined {
-  const trimmed = provider.trim();
-  if (!trimmed || containsAsciiControlCharacter(trimmed)) {
-    return undefined;
-  }
-  return formatCliCommand(
-    `openclaw models auth login --provider ${quotePosixShellArg(trimmed)} --force`,
-    env,
-  );
-}
-
 export function describeFailoverError(err: unknown): {
   message: string;
   rawError?: string;
   rateLimitRetriesExhausted?: number;
+  rateLimitResetAt?: number;
   reason?: FailoverReason;
   status?: number;
   code?: string;
@@ -572,6 +567,7 @@ export function describeFailoverError(err: unknown): {
       message: err.message,
       rawError: err.rawError,
       rateLimitRetriesExhausted: err.rateLimitRetriesExhausted,
+      rateLimitResetAt: err.rateLimitResetAt,
       reason: err.reason,
       status: normalizeFailoverStatus(err.status, err.code),
       code: err.code,
@@ -638,6 +634,8 @@ export function coerceToFailoverError(
           authMode: err.authMode ?? context?.authMode,
           status,
           code: err.code,
+          userMessage: err.userMessage,
+          providerAuthoredUserMessage: err.providerAuthoredUserMessage,
           rawError:
             err.rawError ??
             (context?.rateLimitRetriesExhausted !== undefined ? message : undefined),
@@ -651,7 +649,9 @@ export function coerceToFailoverError(
           cliTimeout: err.cliTimeout,
           timeout: err.timeout ?? context?.timeout,
           attempts: err.attempts,
+          requested: err.requested,
           soonestCooldownExpiry: err.soonestCooldownExpiry,
+          rateLimitResetAt: err.rateLimitResetAt,
         },
       );
       copyErrorDiagnostic(err, enriched);
@@ -668,6 +668,8 @@ export function coerceToFailoverError(
   const message = signal.message ?? String(err);
   const code = signal.code;
   const status = signal.status ?? resolveFailoverStatus(reason, code);
+  const retryAfterMs =
+    reason === "rate_limit" ? resolveRetryAfterMs(message, Date.now(), err) : undefined;
 
   // Suspend when hitting rate limits or billing issues in an attributed session
   const shouldSuspend =
@@ -679,6 +681,7 @@ export function coerceToFailoverError(
       {
         reason,
         rateLimitRetriesExhausted: context?.rateLimitRetriesExhausted,
+        rateLimitResetAt: retryAfterMs === undefined ? undefined : Date.now() + retryAfterMs,
         provider: context?.provider ?? signal.provider,
         model: context?.model,
         profileId: context?.profileId,

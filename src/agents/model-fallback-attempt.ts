@@ -34,11 +34,13 @@ import {
   type ModelFallbackChainStopReason,
   type ModelFallbackStepFields,
 } from "./model-fallback-observation.js";
-import type {
-  FallbackAttempt,
-  ModelCandidate,
-  ModelFallbackAttemptProvenance,
-  ModelFallbackResultClassification,
+import {
+  MODEL_FALLBACK_SKIPPED_CODE,
+  type FallbackAttempt,
+  type ModelCandidate,
+  type ModelFallbackCandidate,
+  type ModelFallbackAttemptProvenance,
+  type ModelFallbackResultClassification,
 } from "./model-fallback.types.js";
 import { modelKey } from "./model-ref-shared.js";
 import { isCliRuntimeAlias } from "./model-runtime-aliases.js";
@@ -77,6 +79,7 @@ export function isFallbackSummaryError(err: unknown): err is FallbackSummaryErro
 export type ModelFallbackRunOptions = {
   allowTransientCooldownProbe?: boolean;
   isFinalFallbackAttempt?: boolean;
+  configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
 };
 
@@ -518,6 +521,7 @@ function buildFailedCandidateAttempt(
         : described.message,
     reason: described.reason ?? "unknown",
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
+    rateLimitResetAt: described.rateLimitResetAt,
     authMode: described.authMode,
     status: described.status,
     code: described.code,
@@ -596,7 +600,7 @@ export function hasDifferentLiveSessionRuntimeSelection(params: {
 
 export function throwFallbackFailureSummary(params: {
   attempts: FallbackAttempt[];
-  candidates: ModelCandidate[];
+  candidates: ModelFallbackCandidate[];
   lastError: unknown;
   label: string;
   formatAttempt: (attempt: FallbackAttempt) => string;
@@ -629,6 +633,17 @@ export function throwFallbackFailureSummary(params: {
     reason: attempt.reason ?? "unknown",
   }));
   const lastAttempt = attempts.at(-1);
+  const requested = params.candidates.find((candidate) => candidate.routeOrigin === "requested");
+  // Reply copy describes the requested route, so a fallback leg's public copy stays off it.
+  const lastPublicError =
+    params.lastError instanceof FailoverError &&
+    lastAttempt &&
+    lastAttempt.provider === params.lastError.provider &&
+    lastAttempt.code !== MODEL_FALLBACK_SKIPPED_CODE &&
+    (!requested ||
+      (lastAttempt.provider === requested.provider && lastAttempt.model === requested.model))
+      ? params.lastError
+      : undefined;
   throw withAgentTerminalSnapshot(
     new FailoverError(message, {
       reason: lastAttempt?.reason ?? "unknown",
@@ -638,11 +653,15 @@ export function throwFallbackFailureSummary(params: {
       authMode: lastAttempt?.authMode,
       status: lastAttempt?.status,
       rateLimitRetriesExhausted: lastAttempt?.rateLimitRetriesExhausted,
+      rateLimitResetAt: lastAttempt?.rateLimitResetAt,
       code: lastAttempt?.code,
+      userMessage: lastPublicError?.userMessage,
+      providerAuthoredUserMessage: lastPublicError?.providerAuthoredUserMessage,
       cause: params.lastError instanceof Error ? params.lastError : undefined,
       sessionId: params.attribution?.sessionId,
       lane: params.attribution?.lane,
       attempts,
+      requested: requested && { provider: requested.provider, model: requested.model },
       soonestCooldownExpiry: params.soonestCooldownExpiry ?? null,
     }),
     readAgentTerminalSnapshot(params.lastError),

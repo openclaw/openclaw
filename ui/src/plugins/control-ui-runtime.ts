@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "@openclaw/retry";
 import type {
   PluginControlUiActivation,
@@ -35,6 +36,7 @@ import type {
   ControlUiContributions,
   ControlUiPluginCapability,
   ControlUiRegistration,
+  LoadedSettingsView,
 } from "./control-ui-capability.ts";
 
 export type ControlUiPluginOwner = {
@@ -116,11 +118,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   loadSettingsView(
     placement: ControlUiSettingsView["placement"],
     signal: AbortSignal,
-  ): Promise<{ view: ControlUiSettingsView; signal: AbortSignal; dispose: () => void }>;
+  ): Promise<LoadedSettingsView<ControlUiSettingsView>>;
   loadSettingsView(
     placement: ControlUiChannelSettingsView["placement"],
     signal: AbortSignal,
-  ): Promise<{ view: ControlUiChannelSettingsView; signal: AbortSignal; dispose: () => void }>;
+  ): Promise<LoadedSettingsView<ControlUiChannelSettingsView>>;
   async loadSettingsView(placement: ControlUiSettingsPlacement, signal: AbortSignal) {
     const { loadPackagedSettingsView } = await import("./control-ui-settings-view.ts");
     if (this.disposed) {
@@ -306,7 +308,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
             continue;
           }
           const grantError = !sameOrigin
-            ? `Native plugin UI requires the Control UI served by the connected Gateway. Open ${gatewayUrl.origin} and reconnect there.`
+            ? `Native plugin UI requires the web app served by the connected Gateway. Open ${gatewayUrl.origin} and reconnect there.`
             : !bootstrap
               ? "Couldn’t authenticate native plugin assets. Reconnect and try again."
               : controlUiPluginAssetGrantError(descriptor, bootstrap, context.resourceBasePath);
@@ -318,7 +320,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
               pluginId: descriptor.pluginId,
               revision: descriptor.revision,
               status: "failed",
-              error: grantError.slice(0, 512),
+              error: truncateUtf16Safe(grantError, 512),
             });
           }
         }
@@ -506,7 +508,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           pluginId: descriptor.pluginId,
           revision: descriptor.revision,
           status: "failed",
-          error: formatUiError(error, "Plugin UI activation failed.").slice(0, 512),
+          error: truncateUtf16Safe(formatUiError(error, "Plugin UI activation failed."), 512),
         };
       }
     } finally {
@@ -576,9 +578,13 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         values.push({
           key: `${owner.descriptor.pluginId}/${id}`,
           pluginId: owner.descriptor.pluginId,
+          pluginName: owner.descriptor.name,
           value: entry.value,
           ...(kind === "panels" && owner.descriptor.panelIcon
             ? { panelIcon: owner.descriptor.panelIcon }
+            : {}),
+          ...(kind === "navigation" && owner.descriptor.navigationIcon
+            ? { navigationIcon: owner.descriptor.navigationIcon }
             : {}),
           host: owner.host,
           signal: entry.signal,

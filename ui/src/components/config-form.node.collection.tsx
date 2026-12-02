@@ -1,9 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { copyWithPathPatch } from "../lib/config-form-utils.ts";
+import { configSettingId, configSettingTitleId } from "../lib/config-setting-id.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
 import {
   ConfigCollectionDraft,
+  createCollectionDraftSource,
   type ConfigCollectionDraftHandle,
   type ConfigFormCollectionDraftCommit,
   type ConfigFormCollectionDraftProps,
@@ -161,9 +163,13 @@ export function ConfigObject(props: CollectionProps): JSX.Element {
             }
           }}
         >
-          <summary class="settings-row settings-row--nav cfg-object__summary">
+          <summary
+            id={configSettingId(props.params.path)}
+            data-settings-info={configSettingId(props.params.path) ? undefined : ""}
+            class="settings-row settings-row--nav cfg-object__summary"
+          >
             <div class="settings-row__text">
-              <span class="settings-row__title">
+              <span class="settings-row__title" id={configSettingTitleId(props.params.path)}>
                 {configLabelInContext(meta().label, props.params.contextLabel)}
                 <Show when={copy().hasHelp}>
                   <ConfigFieldHelp
@@ -194,7 +200,11 @@ export function ConfigObject(props: CollectionProps): JSX.Element {
   );
 }
 
-function resolveArrayContent(params: ConfigNodeRenderParams, rows: ConfigFormArrayIdentity) {
+function resolveArrayContent(
+  params: ConfigNodeRenderParams,
+  rows: ConfigFormArrayIdentity,
+  editEntry: (expected: unknown[], dispatch: () => boolean) => boolean,
+) {
   const { schema, value, path, hints, disabled, onPatch, searchCriteria } = params;
   const showLabel = params.showLabel ?? true;
   const showHeaderMeta = params.showHeaderMeta ?? showLabel;
@@ -318,7 +328,7 @@ function resolveArrayContent(params: ConfigNodeRenderParams, rows: ConfigFormArr
       nextValue[itemIndex] = nextItem.value;
     }
     if (canApplyArrayCandidate(schema, arrayValue, nextValue, true)) {
-      return patch(nextValue, rowIdentities);
+      return editEntry(nextValue, () => patch(nextValue, rowIdentities));
     }
     return false;
   };
@@ -418,7 +428,7 @@ function ConfigArrayRow(
       when={props.params.compact || !isObjectItem()}
       fallback={
         <>
-          <div class="settings-row cfg-collection-row">
+          <div class="settings-row cfg-collection-row" data-settings-info>
             <div class="settings-row__text">
               <span class="settings-row__title">#{props.index + 1}</span>
             </div>
@@ -449,8 +459,11 @@ export function ConfigArray(props: CollectionProps): JSX.Element {
   });
   const content = createMemo(() => {
     getLocale();
-    return resolveArrayContent(props.params, identity());
+    return resolveArrayContent(props.params, identity(), (expected, dispatch) =>
+      draftSource.editEntry(expected, dispatch),
+    );
   });
+  const draftSource = createCollectionDraftSource(() => content()?.draftProps.sourceIdentity);
   const entries = createMemo(
     () =>
       content()?.arrayValue.map((item, index) => ({
@@ -465,6 +478,7 @@ export function ConfigArray(props: CollectionProps): JSX.Element {
       fallback={
         <FieldRow
           label={resolveFieldMeta(props.params.path, props.params.schema, props.params.hints).label}
+          path={props.params.path}
           showLabel={true}
           control={undefined}
           unsupported={t("configForm.unsupportedArray")}
@@ -474,10 +488,16 @@ export function ConfigArray(props: CollectionProps): JSX.Element {
     >
       {(current) => (
         <div class="cfg-block cfg-array">
-          <div class="settings-row cfg-collection-row">
+          <div
+            id={current().showLabel ? configSettingId(props.params.path) : undefined}
+            data-settings-info={
+              current().showLabel && configSettingId(props.params.path) ? undefined : ""
+            }
+            class="settings-row cfg-collection-row"
+          >
             <div class="settings-row__text">
               <Show when={current().showLabel}>
-                <span class="settings-row__title">
+                <span class="settings-row__title" id={configSettingTitleId(props.params.path)}>
                   {configLabelInContext(current().label, props.params.contextLabel)}
                   <Show when={current().showHeaderMeta && current().copy.hasHelp}>
                     <ConfigFieldHelp
@@ -536,6 +556,7 @@ export function ConfigArray(props: CollectionProps): JSX.Element {
           </div>
           <ConfigCollectionDraft
             {...current().draftProps}
+            sourceIdentity={draftSource.draftSource()}
             id={current().draftId}
             ref={(handle) => (draft = handle)}
             onCommit={(value) => current().commitDraft(value)}

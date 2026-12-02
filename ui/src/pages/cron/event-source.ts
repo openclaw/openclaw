@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import {
   isJsonSchemaValueValid,
   type JsonSchemaValue,
@@ -26,7 +27,8 @@ export type McpEventSubscription = {
 };
 export type CronEventSourceView = {
   available: boolean;
-  servers: string[];
+  servers: string[] | null;
+  serversError: string | null;
   loading: boolean;
   error: string | null;
   events: McpEventDefinition[];
@@ -68,10 +70,11 @@ export function createCronEventSource(notify: () => void) {
     state.statusError = null;
   }
   async function load(scope: Scope) {
-    reset();
-    const request = generation;
+    const request = ++generation;
     const current = () => generation === request && scope.isCurrent();
     state.loading = true;
+    state.error = null;
+    state.statusError = null;
     notify();
     const catalog = async () => {
       if (!scope.serverName) {
@@ -115,7 +118,15 @@ export function createCronEventSource(notify: () => void) {
         await catalog();
       } catch (error) {
         if (current()) {
-          state.error = formatUiError(error);
+          state.events = [];
+          const message = formatUiError(error);
+          state.error =
+            error instanceof GatewayProtocolRequestError && error.gatewayCode === "UNAVAILABLE"
+              ? t("cron.events.catalogUnavailable", {
+                  action: t("cron.events.refresh"),
+                  error: message,
+                })
+              : message;
         }
       }
     };
@@ -135,6 +146,7 @@ export function createCronEventSource(notify: () => void) {
         }
       } catch (error) {
         if (current()) {
+          state.subscriptions = [];
           state.statusError = formatUiError(error);
         }
       }
@@ -174,13 +186,13 @@ export function validateCronEventSelection(
   if (!view.available) {
     return { eventName: "cron.events.unavailable" };
   }
-  if (view.loading) {
+  const definition = view.events.find((event) => event.name === form.eventName);
+  if (view.loading && !definition) {
     return { eventName: "cron.events.loading" };
   }
   if (view.error) {
     return { eventName: "cron.events.discoveryFailed" };
   }
-  const definition = view.events.find((event) => event.name === form.eventName);
   if (!definition) {
     return { eventName: "cron.events.eventNameRequired" };
   }

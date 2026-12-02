@@ -39,7 +39,10 @@ export function unscaledBorderBox(element: HTMLElement, style = getComputedStyle
 
 /** The native scroll range changes only at these viewport and content writes. */
 export class TranscriptLayoutOwner {
+  // Latest native row sizes, shared by reader anchoring and deferred virtual measurements.
+  readonly rowHeights = new WeakMap<Element, number>();
   ready = false;
+  private initialSubmission = false;
   /** Row-column offset held back from scrollTop while native scrolling is running. */
   rowShift = 0;
   private rowGeometry: readonly TranscriptRowGeometry[] = [];
@@ -61,8 +64,14 @@ export class TranscriptLayoutOwner {
     );
   }
 
+  get canYieldInitialPlacement(): boolean {
+    // Place the submitted turn and working row before paint during the handoff.
+    return !this.initialSubmission && this.rows.length > 1;
+  }
+
   configureRows(props: ChatThreadProps, avatarPlacement: string, transient: boolean): void {
     this.ready = !props.loading;
+    this.initialSubmission = props.initialSubmission === true;
     // Expanded and filtered rows are transient; the snapshot cannot restore them.
     this.rowLayout = transient ? undefined : props.widgetLayout;
     const theme = props.applicationContext?.theme;
@@ -82,6 +91,7 @@ export class TranscriptLayoutOwner {
       font?.customTheme,
       props.showThinking,
       props.showToolCalls,
+      props.inlineCommands,
       props.persistCommentary,
       typeof window === "undefined" ? 1 : window.devicePixelRatio,
       ...getExpandedToolCards(props.sessionKey),
@@ -90,19 +100,15 @@ export class TranscriptLayoutOwner {
     this.rowPresentation = `${presentation.length}:${fnv1aUtf16(presentation)}`;
   }
 
-  private rowLayoutKey(index: number, width = this.rowWidth): string | undefined {
+  private rowLayoutKey(index: number): string | undefined {
     const row = this.rows[index];
-    return width > 0 && this.paneWidth > 0 && row?.revision
-      ? `row:v1:${width}:${this.paneWidth}:${window.innerHeight}:${this.rowGutter}:${this.rowPresentation}:${row.revision}:${JSON.stringify(row.key)}`
+    return this.rowWidth > 0 && this.paneWidth > 0 && row?.revision
+      ? `row:v1:${this.rowWidth}:${this.paneWidth}:${window.innerHeight}:${this.rowGutter}:${this.rowPresentation}:${row.revision}:${JSON.stringify(row.key)}`
       : undefined;
   }
 
-  readonly rowMinimum = (index: number): number => {
-    const heights = this.rowLayout?.readRows();
-    if (!heights) {
-      return 0;
-    }
-    const key = this.rowLayoutKey(index);
+  readonly rowMinimum = (index: number, heights = this.rowLayout?.readRows()): number => {
+    const key = heights && this.rowLayoutKey(index);
     return key ? (heights[key] ?? 0) : 0;
   };
 
@@ -120,8 +126,7 @@ export class TranscriptLayoutOwner {
       return;
     }
     this.rows.forEach((row, index) => {
-      const key = this.rowLayoutKey(index);
-      const minimum = key ? (heights[key] ?? 0) : 0;
+      const minimum = this.rowMinimum(index, heights);
       if (minimum > (instance.itemSizeCache.get(row.key) ?? 0)) {
         instance.resizeItem(index, minimum);
       }
@@ -129,7 +134,7 @@ export class TranscriptLayoutOwner {
   }
 
   readonly measureRow: typeof measureTranscriptRow = (element, entry, instance) => {
-    const size = measureTranscriptRow(element, entry, instance);
+    const size = measureTranscriptRow(element, entry, instance, this.rowHeights);
     return Math.max(size, this.rowMinimum(instance.indexFromElement(element)));
   };
 
@@ -146,31 +151,32 @@ export class TranscriptLayoutOwner {
         return;
       }
       this.cancelRowWrite = null;
-      if (!this.viewport?.isConnected || !this.ready || instance.scrollElement !== this.viewport) {
+      if (
+        !this.viewport?.isConnected ||
+        !this.ready ||
+        !this.rowLayout ||
+        instance.scrollElement !== this.viewport
+      ) {
         return;
       }
-      this.rowLayout?.writeRows(
-        Object.fromEntries(
-          [...instance.elementsCache].flatMap(([id, element]) => {
-            if (!element.isConnected) {
-              return [];
-            }
-            const key = this.rowLayoutKey(instance.indexFromElement(element));
-            const size = instance.itemSizeCache.get(id) ?? 0;
-            // Local disclosure state is not restored on reload.
-            if (
-              !key ||
-              !(size > 0 && size <= 8000) ||
-              element.matches(
-                ":has(details[open], .chat-tool-card__raw-toggle[aria-expanded='true'], .code-block-wrapper:is(.is-expanded, .is-wrapped, .is-json-raw))",
-              )
-            ) {
-              return [];
-            }
-            return [[key, size]];
-          }),
-        ),
-      );
+      const heights: Record<string, number> = {};
+      for (const [id, element] of instance.elementsCache) {
+        const size = instance.itemSizeCache.get(id) ?? 0;
+        if (!element.isConnected || !(size > 0 && size <= 8000)) {
+          continue;
+        }
+        const key = this.rowLayoutKey(instance.indexFromElement(element));
+        // Local disclosure state is not restored on reload.
+        if (
+          key &&
+          !element.matches(
+            ":has(details[open], .chat-tool-card__raw-toggle[aria-expanded='true'], .code-block-wrapper:is(.is-expanded, .is-wrapped, .is-json-raw))",
+          )
+        ) {
+          heights[key] = size;
+        }
+      }
+      this.rowLayout.writeRows(heights);
     };
     // The reveal owner admits this work; reuse measured sizes after paint.
     let frame = requestAnimationFrame(() => {
@@ -390,9 +396,9 @@ export class TranscriptLayoutOwner {
       return false;
     }
     const shrinking =
-      element.parentElement === this.viewport && previous !== undefined && height < previous;
+      this.viewport?.contains(element) && previous !== undefined && height < previous;
     const before = shrinking ? this.viewport?.scrollTop : undefined;
-    // The direct child's height alone keeps an interior viewport in range.
+    // The range height alone keeps an interior viewport in range.
     // Read before writing; only a possible native clamp needs a second layout.
     const staysInRange =
       before !== undefined && before >= 0 && height - this.viewport!.clientHeight > before + 1;

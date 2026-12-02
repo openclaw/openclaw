@@ -243,6 +243,18 @@ final class AppState {
         didSet { self.persistTalkRealtimeRelayPreference(previousValue: oldValue) }
     }
 
+    var talkStartChimeEnabled: Bool {
+        didSet { self.persistPreference(self.talkStartChimeEnabled, key: TalkChimePlayer.startPreferenceKey) }
+    }
+
+    var talkEndChimeEnabled: Bool {
+        didSet { self.persistPreference(self.talkEndChimeEnabled, key: TalkChimePlayer.endPreferenceKey) }
+    }
+
+    var talkReplyChimeEnabled: Bool {
+        didSet { self.persistPreference(self.talkReplyChimeEnabled, key: TalkChimePlayer.replyPreferenceKey) }
+    }
+
     var talkPhaseSoundsEnabled: Bool {
         didSet {
             self.persistPreference(self.talkPhaseSoundsEnabled, key: talkPhaseSoundsEnabledKey)
@@ -506,6 +518,9 @@ final class AppState {
         self.voiceWakeTriggersTalkMode = AppDefaults.standard
             .object(forKey: voiceWakeTriggersTalkModeKey) as? Bool ?? false
         self.talkEnabled = AppDefaults.standard.bool(forKey: talkEnabledKey)
+        self.talkStartChimeEnabled = Self.loadTalkChimePreference(key: TalkChimePlayer.startPreferenceKey)
+        self.talkEndChimeEnabled = Self.loadTalkChimePreference(key: TalkChimePlayer.endPreferenceKey)
+        self.talkReplyChimeEnabled = Self.loadTalkChimePreference(key: TalkChimePlayer.replyPreferenceKey)
         self.talkPhaseSoundsEnabled = Self.loadEnabledPreference(key: talkPhaseSoundsEnabledKey)
         self.talkShiftToStopEnabled = Self.loadEnabledPreference(key: talkShiftToStopEnabledKey)
         self.heartbeatsEnabled = Self.loadEnabledPreference(key: heartbeatsEnabledKey)
@@ -628,6 +643,15 @@ final class AppState {
         if let stored = AppDefaults.standard.object(forKey: key) as? Bool { return stored }
         AppDefaults.standard.set(true, forKey: key)
         return true
+    }
+
+    private static func loadTalkChimePreference(key: String) -> Bool {
+        if let stored = AppDefaults.standard.object(forKey: key) as? Bool { return stored }
+        let enabled = TalkChimePlayer.isEnabled(
+            key, in: AppDefaults.standard, inheritingOptOutFrom: talkPhaseSoundsEnabledKey)
+        // Pin the inherited value once so later Phase sounds edits affect only Tink.
+        AppDefaults.standard.set(enabled, forKey: key)
+        return enabled
     }
 
     private static func remoteHost(from urlString: String?) -> String? {
@@ -1405,6 +1429,9 @@ extension AppState {
                 }
             }
         }
+        if self.connectionMode != .unconfigured {
+            self.ifNotPreview { MacOpenClawIDDeviceStore.shared.clearRemoval() }
+        }
         self.onboardingSeen = self.connectionMode != .unconfigured
         if self.onboardingSeen {
             self.ifNotPreview {
@@ -1445,6 +1472,9 @@ extension AppState {
             return false
         }
         self.acknowledgeGatewayConfigPersistence(draft, root: synced.root)
+        if draft.connectionMode != .unconfigured {
+            self.ifNotPreview { MacOpenClawIDDeviceStore.shared.clearRemoval() }
+        }
         if draft.clearsPrimaryGateway {
             // The cleared selection is recorded in the app's defaults; the file is untouched.
             if !self.isPreview {

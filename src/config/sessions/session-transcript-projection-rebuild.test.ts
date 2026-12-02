@@ -260,23 +260,9 @@ it("binds interleaved session payloads in the reused single-row facts writer", (
     ["target", messageEvent("next", "first", { role: "assistant", content: "longer second" })],
   ] as const;
   for (const [index, [sessionId, event]] of inputs.entries()) {
-    runSqliteImmediateTransactionSync(db, () => {
-      const seq = index === 2 ? 1 : 0;
-      const eventJson = JSON.stringify(event);
-      const insert = createTranscriptEventInserter(db, sessionId);
-      const preparedPayload = insert.prepare({ seq, eventJson, createdAt: 1 });
-      insert({ seq, eventJson, createdAt: 1, preparedPayload });
-      const append = createIndexAppender(db, sessionId);
-      append.append({
-        seq,
-        event,
-        eventId: event.id,
-        createdAt: 1,
-        preparedPayload,
-        serializedBytes: transcriptSerializedBytes(db, eventJson),
-      });
-      append.flush();
-    });
+    runSqliteImmediateTransactionSync(db, () =>
+      appendIndexedEvent(db, sessionId, index === 2 ? 1 : 0, event),
+    );
   }
   const facts = rows(
     db,
@@ -293,6 +279,28 @@ it("binds interleaved session payloads in the reused single-row facts writer", (
   expect(facts.slice(1).map((row) => row.dependency_navigation_json)).toEqual(["{}", "{}"]);
 });
 
+function appendIndexedEvent(
+  db: DatabaseSync,
+  sessionId: string,
+  seq: number,
+  event: { id: string },
+) {
+  const eventJson = JSON.stringify(event);
+  const insert = createTranscriptEventInserter(db, sessionId);
+  const preparedPayload = insert.prepare({ seq, eventJson, createdAt: 1 });
+  insert({ seq, eventJson, createdAt: 1, preparedPayload });
+  const append = createIndexAppender(db, sessionId);
+  append.append({
+    seq,
+    event,
+    eventId: event.id,
+    createdAt: 1,
+    preparedPayload,
+    serializedBytes: transcriptSerializedBytes(db, eventJson),
+  });
+  append.flush();
+}
+
 it("leaves unprojectable legacy placement facts unknown on append and rebuild", () => {
   const db = projectionFixture(false);
   const event = {
@@ -303,29 +311,15 @@ it("leaves unprojectable legacy placement facts unknown on append and rebuild", 
     data: "not-json",
   };
   const eventJson = JSON.stringify(event);
-  runSqliteImmediateTransactionSync(db, () => {
-    const insert = createTranscriptEventInserter(db, "target");
-    const preparedPayload = insert.prepare({ seq: 0, eventJson, createdAt: 1 });
-    insert({ seq: 0, eventJson, createdAt: 1, preparedPayload });
-    const append = createIndexAppender(db, "target");
-    append.append({
-      seq: 0,
-      event,
-      eventId: event.id,
-      createdAt: 1,
-      preparedPayload,
-      serializedBytes: transcriptSerializedBytes(db, eventJson),
-    });
-    append.flush();
-  });
+  runSqliteImmediateTransactionSync(db, () => appendIndexedEvent(db, "target", 0, event));
   expect(rows(db, "SELECT * FROM session_transcript_active_event_facts")).toEqual([]);
   const plan = prepareProjection(db, "target")!;
   expect(plan.activeRows).toHaveLength(1);
   expect(plan.activeRows[0]?.facts).toBeUndefined();
   runSqliteImmediateTransactionSync(db, () => {
     expect(claimProjection(db, plan, -1)).toBe(true);
-    deleteProjectionChunk(db, { sessionId: "target", maxRowsPerTable: 512 });
-    appendProjectionChunk(db, { sessionId: "target", activeRows: plan.activeRows });
+    deleteProjectionChunk(db, { sessionId: "target", claimId: -1, maxRowsPerTable: 512 });
+    appendProjectionChunk(db, { sessionId: "target", claimId: -1, activeRows: plan.activeRows });
     expect(finalizeProjection(db, plan, -1)).toBe(true);
   });
   expect(rows(db, "SELECT * FROM session_transcript_active_event_facts")).toEqual([]);
@@ -403,6 +397,24 @@ it("deletes projections without changing interleaved siblings", () => {
   expectMapped(db, 4);
 });
 
+it("preserves the replacement projection when an older rebuild resumes", () => {
+  const db = projectionFixture();
+  const plan = prepareProjection(db, "target")!;
+  const claim = { sessionId: plan.sessionId, claimId: -1 };
+  expect(claimProjection(db, plan, claim.claimId)).toBe(true);
+  expect(reconcileIndex(db, plan.sessionId)).toBe(true);
+  const before = hits(db);
+
+  runSqliteImmediateTransactionSync(db, () => {
+    deleteProjectionChunk(db, { ...claim, maxRowsPerTable: 2 });
+    expect(hits(db)).toEqual(before);
+    appendProjectionChunk(db, { ...claim, activeRows: plan.activeRows });
+    appendProjectionChunk(db, { ...claim, ftsRows: plan.ftsRows });
+    expect(finalizeProjection(db, plan, claim.claimId)).toBe(false);
+  });
+  expect(hits(db)).toEqual(before);
+});
+
 it("keeps worker chunks and interrupted rebuilds mapped with missing content", () => {
   const db = projectionFixture();
   const expected = hits(db);
@@ -417,9 +429,13 @@ it("keeps worker chunks and interrupted rebuilds mapped with missing content", (
     while (more) {
       db.exec("BEGIN");
       const result = deleteProjectionChunk(db, {
+        claimId,
         sessionId: "target",
         maxRowsPerTable: 2,
       });
+      if (!result) {
+        throw new Error("projection rebuild lost its claim");
+      }
       more = result.hasMore;
       db.exec("COMMIT");
       expectMapped(
@@ -429,6 +445,7 @@ it("keeps worker chunks and interrupted rebuilds mapped with missing content", (
     }
     db.exec("BEGIN");
     appendProjectionChunk(db, {
+      claimId,
       sessionId: "target",
       activeRows: claimId === -1 ? [] : plan.activeRows,
       ftsRows: claimId === -1 ? plan.ftsRows.slice(0, 1) : plan.ftsRows,

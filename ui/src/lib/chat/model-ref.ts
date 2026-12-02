@@ -146,17 +146,26 @@ function resolveCatalogDisplayName(entry: ModelCatalogEntry): string {
   if (!name || !alias) {
     return name || alias || "";
   }
-  if (alias.toLowerCase() === name.toLowerCase()) {
+  const normalizedName = name.toLowerCase();
+  const normalizedAlias = alias.toLowerCase();
+  // Only omit a whole family name immediately before a trailing numeric version.
+  // Substrings and custom route/configuration labels still add information.
+  const family = normalizedName.replace(/[\s-]+\d+(?:\.\d+)*$/u, "");
+  if (
+    normalizedAlias === normalizedName ||
+    (family !== normalizedName &&
+      (family === normalizedAlias || family.endsWith(` ${normalizedAlias}`)))
+  ) {
     return name;
   }
   // Aliases are selectable metadata, not a replacement for model identity.
   // Preserve richer custom labels only when they already contain the full name.
-  return alias.toLowerCase().includes(name.toLowerCase()) ? alias : `${name} · ${alias}`;
+  return normalizedAlias.includes(normalizedName) ? alias : `${name} · ${alias}`;
 }
 
-type ChatModelDisplayLookup = ReadonlyMap<string, string>;
+type ChatModelDisplayLookup = ReadonlyMap<string, { label: string; brandedLabel?: string }>;
 
-export function buildCatalogDisplayLookup(catalog: ModelCatalogEntry[]): Map<string, string> {
+export function buildCatalogDisplayLookup(catalog: ModelCatalogEntry[]): ChatModelDisplayLookup {
   const nameToValues = new Map<string, Set<string>>();
   const nameProviderToValues = new Map<string, Set<string>>();
   const entries = catalog.map((entry) => {
@@ -187,15 +196,16 @@ export function buildCatalogDisplayLookup(catalog: ModelCatalogEntry[]): Map<str
 
   return new Map(
     entries.map(({ entry, name, qualifiedKey, nameKey, providerKey }) => {
-      let label = name || formatRawCatalogLabel(entry);
-      if (name && (nameToValues.get(nameKey)?.size ?? 0) > 1) {
-        const detail =
-          (nameProviderToValues.get(providerKey)?.size ?? 0) <= 1
-            ? entry.provider?.trim() || entry.id
-            : formatRawCatalogLabel(entry);
-        label = `${name} · ${detail}`;
+      if (!name || (nameToValues.get(nameKey)?.size ?? 0) <= 1) {
+        return [qualifiedKey, { label: name || formatRawCatalogLabel(entry) }];
       }
-      return [qualifiedKey, label];
+      const provider = entry.provider?.trim();
+      if (!provider) {
+        return [qualifiedKey, { label: `${name} · ${entry.id}` }];
+      }
+      const brandedLabel =
+        (nameProviderToValues.get(providerKey)?.size ?? 0) > 1 ? `${name} · ${entry.id}` : name;
+      return [qualifiedKey, { label: `${brandedLabel} · ${provider}`, brandedLabel }];
     }),
   );
 }
@@ -210,7 +220,8 @@ export function formatCatalogChatModelDisplayFromLookup(
   }
 
   return (
-    displayLookup.get(normalizeAgentModelRefForConfig(trimmed)) ?? formatChatModelDisplay(trimmed)
+    displayLookup.get(normalizeAgentModelRefForConfig(trimmed))?.label ??
+    formatChatModelDisplay(trimmed)
   );
 }
 
@@ -222,6 +233,7 @@ export function buildChatModelOptionFromLookup(
   return {
     value,
     label:
-      displayLookup.get(normalizeAgentModelRefForConfig(value)) ?? formatRawCatalogLabel(entry),
+      displayLookup.get(normalizeAgentModelRefForConfig(value))?.label ??
+      formatRawCatalogLabel(entry),
   };
 }

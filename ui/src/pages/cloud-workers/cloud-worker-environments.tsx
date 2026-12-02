@@ -27,12 +27,12 @@ import {
   SettingsPage,
   SettingsSection,
   SettingsRow,
+  SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
 import { i18n } from "../../i18n/index.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
-import { formatRelativeTimestamp } from "../../lib/format.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -44,7 +44,6 @@ import { showToast } from "../../lib/toast.ts";
 import { CloudEnvironmentsAdminRequired } from "./cloud-worker-admin-required.tsx";
 import {
   cloudEnvironments,
-  environmentState,
   isUnassignedPreparation,
   showPreparationRow,
   type SnapshotImage,
@@ -52,6 +51,7 @@ import {
 } from "./cloud-worker-environment-model.ts";
 import { CloudWorkerMachinePool } from "./cloud-worker-machine-pool.tsx";
 import { readCloudWorkerRepositories } from "./cloud-worker-repositories-config.ts";
+import { CloudWorkerRepositoryList } from "./cloud-worker-repository-list.tsx";
 import { CloudWorkerSnapshotPolicy } from "./cloud-worker-snapshot-policy.tsx";
 import "./cloud-worker-environments.css";
 import {
@@ -545,6 +545,8 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     return settled;
   }
 
+  const snapshotsKnown = () =>
+    view.result !== null || (gateway.connected && !canCall("crabbox.images.list"));
   const environments = createMemo(() =>
     cloudEnvironments(
       view.result?.images ?? [],
@@ -567,9 +569,10 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         showPreparationRow(environment),
     ),
   );
-  const current = createMemo(
-    () => environments().find((environment) => environment.key === selected()) ?? environments()[0],
-  );
+  const current = createMemo(() => {
+    const key = selected();
+    return key === null ? environments()[0] : environments().find((entry) => entry.key === key);
+  });
   // First-load readiness survives credential changes; scoped inventory still clears.
   return (
     <Show
@@ -615,53 +618,31 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
             }
           >
             <div class="cloud-environments">
-              <div
-                class="cloud-environments__list"
-                aria-label={t("cloudWorkersPage.environments.repositories")}
+              <CloudWorkerRepositoryList
+                environments={environments()}
+                currentKey={current()?.key}
+                snapshotsKnown={snapshotsKnown()}
+                onSelect={setSelected}
+              />
+              <Show
+                when={current()}
+                fallback={
+                  <Show when={selected()}>
+                    {(key) => (
+                      <SettingsUnavailable
+                        message={t("cloudWorkersPage.environments.repositoryUnavailable", {
+                          repository: key(),
+                        })}
+                      />
+                    )}
+                  </Show>
+                }
               >
-                <For each={environments()} keyed={(environment) => environment.key}>
-                  {(entry) => {
-                    const state = () => environmentState(entry());
-                    const age = () => {
-                      const builtAt = entry()
-                        .images.filter((image) => image.state === "available")
-                        .toSorted(
-                          (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0),
-                        )[0]?.createdAtMs;
-                      const worker = entry().workers.find(
-                        (w) => w.worker?.state === "ready",
-                      )?.worker;
-                      return builtAt ?? (worker ? Date.now() - worker.ageMs : undefined);
-                    };
-                    return (
-                      <button
-                        type="button"
-                        class={[
-                          "cloud-environments__row",
-                          {
-                            "cloud-environments__row--selected": current()?.key === entry().key,
-                          },
-                        ]}
-                        aria-pressed={current()?.key === entry().key ? "true" : "false"}
-                        onClick={() => setSelected(entry().key)}
-                      >
-                        <span>{entry().label}</span>
-                        <span class="cloud-environments__status">
-                          {t(`cloudWorkersPage.environments.${state()}`)}
-                          {state() === "ready" && age() !== undefined
-                            ? ` · ${formatRelativeTimestamp(age())}`
-                            : ""}
-                        </span>
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
-              <Show when={current()}>
                 {(environment) => (
                   <CloudWorkerEnvironmentSheet
                     environment={environment()}
                     profiles={view.result?.profiles ?? []}
+                    snapshotsKnown={snapshotsKnown()}
                     busy={
                       presentation().image.read() || presentation().preparing.read() || loading()
                     }
@@ -680,7 +661,11 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         </Show>
       </SettingsPage>
       <SettingsPage>
-        <SettingsDisclosure sections title={t("cloudWorkersPage.environments.advanced")}>
+        <SettingsDisclosure
+          sections
+          setting="cloudWorkersPage.advanced"
+          title={t("cloudWorkersPage.environments.advanced")}
+        >
           {props.machines()}
           <CloudWorkerMachinePool inventory={view.inventory} />
           <CloudWorkerSnapshotPolicy />
@@ -719,7 +704,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
               </For>
               <For each={view.result?.legacyLeases ?? []} keyed={(lease) => lease.leaseId}>
                 {(lease) => (
-                  <SettingsRow title={lease().leaseId} description={lease().recoveryHint} />
+                  <SettingsRow info title={lease().leaseId} description={lease().recoveryHint} />
                 )}
               </For>
             </SettingsSection>

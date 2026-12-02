@@ -11,7 +11,11 @@ import {
   type WorkerWorkspaceManifestEntry,
 } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
-import { isDerivedWorkspacePath, buildCacheInputPaths } from "./workspace-path-exclusions.js";
+import {
+  isDerivedWorkspacePath,
+  buildCacheInputPaths,
+  workspaceToolCacheHint,
+} from "./workspace-path-exclusions.js";
 
 type ManifestNode = WorkerWorkspaceManifestEntry | { path: string; type: "directory" };
 const OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX = "Cloud workspace result is too large: ";
@@ -21,7 +25,11 @@ const RECOVERY_CANDIDATES_PREFIX = "Largest new files: ";
 /** Worker errors preserve messages, not custom fields; these paths are advice, never authority. */
 export function workspaceSizeRecoveryPaths(error: Error): string[] {
   if (error.message.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX)) {
-    return [error.message.slice(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX.length)];
+    return [
+      error.message
+        .slice(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX.length)
+        .split("\nCache guidance: ")[0]!,
+    ];
   }
   if (!error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX)) {
     return [];
@@ -139,22 +147,12 @@ export function diffNodePaths(baseNodes: ManifestNodes, currentNodes: ManifestNo
 export function prepareWorkspaceReconciliation(
   base: WorkerWorkspaceManifest,
   current: WorkerWorkspaceManifest,
-  { baseNodes, currentNodes }: ComparisonNodes = {
-    baseNodes: manifestNodes(base),
-    currentNodes: manifestNodes(current),
-  },
+  nodes?: ComparisonNodes,
 ) {
-  const changed = diffNodePaths(baseNodes, currentNodes);
-  const inspected = new Set(changed);
-  for (const entryPath of changed) {
-    for (const ancestor of workspacePathAncestors(entryPath)) {
-      inspected.add(ancestor);
-    }
-  }
   const preflight: WorkspacePreflightInput = {
     baseNodes: [],
     currentNodes: [],
-    changedPaths: [...changed],
+    changedPaths: [],
     buildCacheInputs:
       base.buildCacheInputs === undefined && current.buildCacheInputs === undefined
         ? undefined
@@ -165,6 +163,24 @@ export function prepareWorkspaceReconciliation(
             ]),
           ],
   };
+  if (!nodes && base === current) {
+    return {
+      preflight,
+      includePaths: current.baseCommit ? new Set(manifestNodes(current).keys()) : undefined,
+    };
+  }
+  const { baseNodes, currentNodes } = nodes ?? {
+    baseNodes: manifestNodes(base),
+    currentNodes: manifestNodes(current),
+  };
+  const changed = diffNodePaths(baseNodes, currentNodes);
+  preflight.changedPaths = [...changed];
+  const inspected = new Set(changed);
+  for (const entryPath of changed) {
+    for (const ancestor of workspacePathAncestors(entryPath)) {
+      inspected.add(ancestor);
+    }
+  }
   for (const entryPath of inspected) {
     const previous = baseNodes.get(entryPath);
     const next = currentNodes.get(entryPath);
@@ -187,11 +203,15 @@ export function parseChangedWorkspaceResult(
   base: WorkerWorkspaceManifest,
   current: WorkerWorkspaceManifest,
   enforceChangeLimit = true,
-  { baseNodes, currentNodes }: ComparisonNodes = {
+  nodes?: ComparisonNodes,
+): { changed: boolean; entries: WorkerWorkspaceManifestEntry[] } {
+  if (!nodes && base === current) {
+    return { changed: false, entries: [] };
+  }
+  const { baseNodes, currentNodes } = nodes ?? {
     baseNodes: manifestNodes(base),
     currentNodes: manifestNodes(current),
-  },
-): { changed: boolean; entries: WorkerWorkspaceManifestEntry[] } {
+  };
   let changedPathCount = 0;
   const entries: WorkerWorkspaceManifestEntry[] = [];
   const newFiles: Array<Extract<WorkerWorkspaceManifestEntry, { type: "file" }>> = [];
@@ -220,7 +240,9 @@ export function parseChangedWorkspaceResult(
   let totalBytes = 0;
   for (const entry of entries) {
     if (entry.type === "file" && entry.size > MAX_RECONCILIATION_FILE_BYTES) {
-      throw new Error(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX + entry.path);
+      throw new Error(
+        OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX + entry.path + workspaceToolCacheHint(entry.path),
+      );
     }
     totalBytes += entry.type === "file" ? entry.size : Buffer.byteLength(entry.target);
   }

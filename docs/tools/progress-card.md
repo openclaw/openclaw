@@ -57,26 +57,29 @@ Every call is a replacement, not a patch. Omitting `markdown` removes the previo
 
 The tool returns a short receipt such as `Progress card updated (rev 4, 1/3 done)` or `Progress card updated (rev 4)` when there is no plan. Its structured result contains the revision and completed/total step counts, or `null` without a plan. Successful writes also update channel previews from the complete plan state. Failed or blocked writes leave the previous plan in place. Active channel previews retain a safe failure notice.
 
-## Before an active run ends
+## After an answer with unfinished steps
 
-When a run still owes a visible reply, the built-in agent runtime performs at most
-one completion self-check if that run successfully saves an unfinished checklist
-and then produces a normal final answer. The agent rechecks the latest user instructions: continue feasible,
+When a chat turn that owes a visible reply successfully saves an unfinished
+checklist and then ends with a normal final answer, that answer is delivered as
+usual. The built-in agent runtime then queues one follow-up turn in the same
+session. In it, the agent rechecks the latest user instructions: continue feasible,
 already-authorized work, reconcile completed steps, or explain the concrete reason
-it cannot continue. When its previous reply already explained that reason, the check
-ends silently and that reply remains the answer. This may add one model response; it
-does not guarantee that the model finishes every task.
+it cannot continue. When its previous reply already explained that reason, or
+nothing can advance, the follow-up ends silently and the person sees nothing more.
+When it does work or reports something new, that is its own reply after the
+answer. This may add one model turn; it does not guarantee that the model finishes
+every task.
 
-The check continues the same active run with its existing transcript, permissions,
-time limit, and completed tool results. It does not replay earlier actions or
-restart the original request. A checkpoint already shown in chat stays in the
-conversation while work continues. A genuine blocker can leave steps pending after
-the check.
+The follow-up reads the existing transcript and completed tool results. It does not
+replay earlier actions or restart the original request, and it checks its
+authority again when it starts. A follow-up turn never queues another one.
 
-Old cards do not restart idle work. Completed, cleared, and note-only replacements
-do not request a check. Cancellation, approval waits, accepted child/media completion handoffs,
-status-only refreshes, and explicit plugin finalization retain their
-existing behavior. Other agent harnesses retain their own finalization policies.
+The follow-up is skipped when the person sends a new message first, stops the
+session, or resets it, and when the session has an active Goal (the Goal's own
+continuation takes the next turn). Scheduled and cron turns, `openclaw agent`,
+session forks, Talk, and subagent runs do not queue a follow-up. Old cards do not
+restart idle work. Completed, cleared, and note-only replacements do not request a
+follow-up. Other agent harnesses retain their own finalization policies.
 
 ## Pause without marking work complete
 
@@ -92,26 +95,24 @@ Do not mark blocked steps completed or imply that the request is finished.
 ```
 
 Omitting `plan` removes the checklist, not the note or the task’s unresolved work.
-A note-only replacement does not request a completion self-check. Re-saving an
-unfinished checklist during a later ordinary turn can request another check, even
+A note-only replacement does not request a follow-up. Re-saving an
+unfinished checklist during a later ordinary turn can request another follow-up, even
 when the same blocker remains. Restore a checklist when authorized work can
 proceed; keep any other unresolved dependencies in the note.
 
 ## Format the note
 
-For eligible multi-step work with a known total, prefer a leading progress bar using observed completed/total counts: PRs reviewed, tests finished, files processed, or other meaningful work units. Prefer those counts over coarse phase counts such as "1 of 3 steps." Label exactly what the count measures: reviewed PRs are not merged PRs, and finished tests are not necessarily passing tests. Never invent percentages or infer completion from elapsed time. When the total is unknown, use a compact status note or table instead.
+For eligible multi-step work with a known total, prefer a leading progress bar using observed completed/total counts: PRs reviewed, tests finished, files processed, or other meaningful work units. Prefer those counts over coarse phase counts such as "1 of 3 steps." Label exactly what the count measures: reviewed PRs are not merged PRs, and finished tests are not necessarily passing tests. Never invent percentages or infer completion from elapsed time. When the total is unknown, use a compact status note instead.
 
-Follow the bar with a short result, blocker, or next action. Use tables for comparisons and a checklist only when the work is genuinely sequential. Omit the checklist when a table, bar, or sentence says it better, and do not repeat the same facts across the plan and Markdown. Update after meaningful batches or state changes, keeping the bar and its label current in every replacement. Markdown accepts ordinary formatting, links, and progress bars:
+Follow the bar with a short result, blocker, or next action. Use a checklist only when the work is genuinely sequential. Omit the checklist when a bar or sentence says it better, and do not repeat the same facts across the plan and Markdown. Update after meaningful batches or state changes, keeping the bar and its label current in every replacement. Markdown accepts ordinary formatting, links, and progress bars:
 
 ```md
 <progress aria-label="Checks finished · 3/7" value="3" max="7"></progress>
 
 Tests are running.
 
-| check      | state   |
-| ---------- | ------- |
-| unit tests | passed  |
-| live flow  | running |
+- Unit tests: passed.
+- Live flow: running.
 ```
 
 Put one progress bar first and give it a short `aria-label` with its purpose and current/total values. The session hovercard shows a compact note and the current step; it omits progress bars. Other raw HTML is stripped by the Markdown sanitizer.
@@ -139,7 +140,7 @@ In the Control UI, **Dismiss progress card** (×) hides the card only in the cha
 
 The click does not write to the Gateway or change the saved card, other clients, dashboard widgets, the conversation, or the active run. Updates to the same card stay hidden in that pane, including when switching away and back between sessions. A newly created card appears again after the Gateway confirms the previous card was cleared. Reloading the page or changing Gateway connections restores the saved card.
 
-Users with write access can instead select **Clear saved progress for everyone** in the task progress options menu in Details, or use the trash action in an embedded composer. This retains the revision-checked shared clear: if a newer card revision has arrived, it is kept rather than erased. Agents can also clear saved progress with the `progress_card` tool and both fields empty.
+Users with write access can instead select **Clear saved progress for everyone** in the task progress options menu in Details, or use the trash action in an embedded composer. The selected revision disappears immediately in that browser. Other clients see the clear after the Gateway confirms it. If the write fails, the browser shows the saved card again unless access was lost. A newer revision is kept rather than erased. Agents can also clear saved progress with the `progress_card` tool and both fields empty.
 
 A full in-place conversation reset (`/reset` without `soft`, or `sessions.reset`) also clears the previous task’s card. The clear commits with the reset boundary and refreshes subscribed clients; a fresh page load also sees no old card. Writes admitted before that reset cannot restore it. Reset preserves transcript history and dashboard layout. Automatic continuity resets that preserve prior context do not clear the card.
 

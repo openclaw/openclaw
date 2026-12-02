@@ -1,12 +1,19 @@
-/** Validation helpers for cron schedules, targets, payloads, and delivery. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+/** Validation helpers for cron schedules, targets, payloads, and delivery. */
+import { Value } from "typebox/value";
+import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { parseCodeModeScriptSyntax } from "../../agents/code-mode-script-syntax.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { compileSafeRegexDetailed } from "../../security/safe-regex.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import { assertCronActiveHours } from "../active-hours.js";
-import { resolveCronDeliveryMode } from "../delivery-defaults.js";
+import {
+  type CronDeliveryDefaultsScope,
+  cronDeliveryUsesDefaultDestination,
+  resolveCronDefaultDeliveryDestination,
+  resolveCronDeliveryMode,
+} from "../delivery-defaults.js";
 import { parseCronPacingBounds } from "../pacing.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
 import { assertSafeCronSessionTargetId } from "../session-target.js";
@@ -18,7 +25,17 @@ import { normalizeHttpWebhookUrl } from "../webhook-url.js";
 import { computeJobNextRunAtMs } from "./jobs-scheduling.js";
 import type { CronServiceState } from "./state.js";
 
-export function assertExecutionPolicy(job: Pick<CronJob, "activeHours" | "idleOnly" | "delivery">) {
+export function assertExecutionPolicy(
+  job: Pick<CronJob, "activeHours" | "idleOnly" | "delivery" | "cyberAccessProgram" | "payload">,
+) {
+  if (job.cyberAccessProgram !== undefined) {
+    if (!Value.Check(CyberAccessProgramSchema, job.cyberAccessProgram)) {
+      throw new Error("cron cyberAccessProgram must be standard, daybreak_blue, or daybreak_red");
+    }
+    if (job.payload.kind !== "agentTurn") {
+      throw new Error("cron cyberAccessProgram requires an agentTurn payload");
+    }
+  }
   if (job.activeHours !== undefined) {
     assertCronActiveHours(job.activeHours);
   }
@@ -309,10 +326,20 @@ export function assertDeliverySupport(
   }
 }
 
+// Provider-prefix recognition is plugin-backed and may not be loaded at this
+// seam. A prefixed target can still select its channel at runtime, so accept.
+function routeMaySelectChannel(channel: string | undefined, to: string | undefined): boolean {
+  const normalized = normalizeMessageChannel(channel);
+  return (
+    (normalized !== undefined && normalized !== "last") || /^[a-z][a-z0-9_-]*:/i.test(to ?? "")
+  );
+}
+
 export function assertAnnounceDeliveryChannelSupport(
   job: CronJob,
   configuredChannels?: readonly string[],
   patch?: CronJobPatch,
+  defaults?: CronDeliveryDefaultsScope,
 ) {
   if (patch && !cronPatchTouchesDeliveryResolution(patch)) {
     return;
@@ -321,9 +348,7 @@ export function assertAnnounceDeliveryChannelSupport(
   const channel = normalizeMessageChannel(job.delivery?.channel);
   const to = normalizeOptionalString(job.delivery?.to);
   const channels = [...new Set(configuredChannels ?? [])].toSorted();
-  // Provider-prefix recognition is plugin-backed and may not be loaded at this
-  // seam. A prefixed target can still select its channel at runtime, so accept.
-  const targetMaySelectChannel = /^[a-z][a-z0-9_-]*:/i.test(to ?? "");
+  const targetMaySelectChannel = routeMaySelectChannel(undefined, to);
   if (
     job.sessionTarget !== "isolated" ||
     job.sessionKey?.trim() ||
@@ -334,6 +359,15 @@ export function assertAnnounceDeliveryChannelSupport(
     job.delivery?.target === "owner" ||
     channels.length < 2
   ) {
+    return;
+  }
+  // A configured default destination (creator, agent, or Gateway) replaces this
+  // job's route at run time. Demanding --channel here would make callers name a
+  // route, which opts the job out of that default.
+  const fallback = cronDeliveryUsesDefaultDestination(job, mode)
+    ? resolveCronDefaultDeliveryDestination(defaults)
+    : undefined;
+  if (fallback && routeMaySelectChannel(fallback.channel, normalizeOptionalString(fallback.to))) {
     return;
   }
   throw new Error(

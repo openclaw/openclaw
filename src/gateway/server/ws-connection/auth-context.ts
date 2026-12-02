@@ -18,6 +18,7 @@ import {
 } from "../../auth.js";
 import { PROXY_ATTRIBUTION_REQUIRED_REASON } from "../../ingress-attribution.js";
 import { withSerializedRateLimitAttempt } from "../../rate-limit-attempt-serialization.js";
+import { GATEWAY_DELEGATION_DENIED } from "../../trusted-proxy-delegation.js";
 
 type DeviceTokenCandidateSource = "explicit-device-token" | "shared-token-fallback";
 
@@ -30,6 +31,8 @@ type ConnectAuthState = {
   bootstrapTokenCandidate?: string;
   deviceTokenCandidate?: string;
   deviceTokenCandidateSource?: DeviceTokenCandidateSource;
+  /** Verifies the Tailscale Serve person that `auth.token` kept out of the primary result. */
+  verifyTailscaleIdentity?: () => Promise<GatewayAuthResult | undefined>;
 };
 
 type ConnectAuthDecision = {
@@ -110,6 +113,21 @@ export async function resolveConnectAuthState(params: {
     deferRateLimitFailure &&
     (authResult.reason === "token_mismatch" || authResult.reason === "password_mismatch");
 
+  // Native Apple clients present a stored device token as `auth.token`, which
+  // skips ambient Tailscale auth above. A verified device token keeps the person.
+  const verifyTailscaleIdentity =
+    sharedConnectAuth && deviceCredential && params.resolvedAuth.allowTailscale
+      ? async () => {
+          const result = await authorizeWsControlUiGatewayConnect({
+            auth: params.resolvedAuth,
+            req: params.req,
+            trustedProxies: params.trustedProxies,
+            allowRealIpFallback: params.allowRealIpFallback,
+          });
+          return result.ok && result.method === "tailscale" ? result : undefined;
+        }
+      : undefined;
+
   return {
     authResult,
     authOk: authResult.ok,
@@ -124,6 +142,7 @@ export async function resolveConnectAuthState(params: {
       : deviceCredential
         ? "shared-token-fallback"
         : undefined,
+    verifyTailscaleIdentity,
   };
 }
 
@@ -178,6 +197,8 @@ async function resolveConnectAuthDecisionCore(
   // denied admission. Invalid ingress/config also forbids credential fallbacks.
   if (
     authResult.openclawId ||
+    authResult.delegation ||
+    authResult.reason === GATEWAY_DELEGATION_DENIED ||
     authResult.reason === "openclaw_id_not_admitted" ||
     authResult.reason === PROXY_ATTRIBUTION_REQUIRED_REASON ||
     authResult.reason === "token_redacted_config" ||
@@ -263,6 +284,7 @@ async function resolveConnectAuthDecisionCore(
   if (tokenCheck.ok) {
     authOk = true;
     authMethod = "device-token";
+    authResult = (await params.state.verifyTailscaleIdentity?.()) ?? authResult;
     if (tokenCheck.issuer?.kind === "shared-gateway-auth") {
       deviceTokenSharedGatewaySessionGeneration = tokenCheck.issuer.generation;
     }
