@@ -3439,10 +3439,10 @@ struct OnboardingAISetupTests {
             window.displayIfNeeded()
 
             try await harness.recorder.waitForMethod("openclaw.setup.detect")
-            let connectionPageTitle = "Where should your assistant run?"
+            let welcomePageTitle = "Welcome to OpenClaw"
             try await TestWait.state("picker navigation is available") {
                 let actions = try await inspectAISetupAccessibility(hosting).actions
-                return actions["Back"] == true && actions[connectionPageTitle] == true
+                return actions["Back"] == true && actions[welcomePageTitle] == true
             }
             try await pressOnboardingEntryButton("onboarding-ai-row-chatgpt", in: hosting)
             try await TestWait.state("provider wizard accepts input") {
@@ -3450,14 +3450,14 @@ struct OnboardingAISetupTests {
             }
             let wizard = try await inspectAISetupAccessibility(hosting).actions
             #expect(wizard["Back"] == false)
-            #expect(wizard[connectionPageTitle] == false)
+            #expect(wizard[welcomePageTitle] == false)
             #expect(wizard["Choose another AI"] == true)
 
             try await pressOnboardingEntryButton("Cancel", in: hosting)
             try await harness.recorder.waitForMethod("wizard.cancel")
             try await TestWait.state("navigation is available after cancellation") {
                 let actions = try await inspectAISetupAccessibility(hosting).actions
-                return actions["Back"] == true && actions[connectionPageTitle] == true
+                return actions["Back"] == true && actions[welcomePageTitle] == true
             }
             await harness.gateway.shutdown()
         }
