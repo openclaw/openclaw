@@ -84,6 +84,10 @@ const googleMeetStartup = "extensions/google-meet/src/transports/chrome-startup.
 const extensions = "test/vitest/vitest.extensions.config.ts";
 const lifecycleCheck = "test/scripts/check-runtime-process-lifecycle.test.ts";
 const ciGitChecks = ["test/scripts/ci-git-owner.test.ts", "test/scripts/ci-linux-git.test.ts"];
+const toolingDiscovery = [
+  "test/scripts/test-projects-routing.test.ts",
+  "test/scripts/native-glob-coordinates.test.ts",
+];
 
 it.each([
   { name: "Google Meet startup", config: extensions, files: [googleMeetStartup], runtime: true },
@@ -394,6 +398,12 @@ it.each([
     preset: "tooling",
   },
   {
+    name: "test routing and native discovery",
+    targets: toolingDiscovery,
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
     name: "worker lifecycle source checker",
     targets: [lifecycleCheck],
     config: "test/vitest/vitest.tooling.config.ts",
@@ -458,6 +468,9 @@ it.each([
   { targets: ciGitChecks, extraArgs: false, preset: "tooling" },
   { targets: [...ciGitChecks, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: ciGitChecks, extraArgs: true, preset: "full" },
+  { targets: toolingDiscovery, extraArgs: false, preset: "tooling" },
+  { targets: [...toolingDiscovery, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: toolingDiscovery, extraArgs: true, preset: "full" },
   { targets: [lifecycleCheck], extraArgs: false, preset: "tooling" },
   { targets: [lifecycleCheck, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [lifecycleCheck], extraArgs: true, preset: "full" },
