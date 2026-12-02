@@ -397,6 +397,10 @@ it.each([
       { trigger: "cli", origin: { releaseAdmission } },
       options,
     );
+    // An earlier healthy receipt must not qualify an unknown current registry.
+    if (plugins === "unknown") {
+      await updateWrites.recordUpdateRunVerificationAsync(run.runId, { pluginErrors: [] }, options);
+    }
     const trial: Trial = {
       ...trialFor(run.runId, status === "succeeded" ? "committed" : "rolled-back"),
       outcome: {

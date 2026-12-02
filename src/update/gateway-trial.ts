@@ -185,7 +185,7 @@ async function settleRunFromTrial(trial: Trial | null, coreReady?: boolean): Pro
       serviceRunning: true,
       coreReady,
       settled: coreReady,
-      ...(pluginErrors ? { pluginErrors } : {}),
+      pluginErrors,
       ...(outcome.status === "succeeded"
         ? { versionMatch: true }
         : {
