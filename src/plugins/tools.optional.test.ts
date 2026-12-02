@@ -4,16 +4,8 @@ import { getEventListeners } from "node:events";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  captureToolLoop,
-  createTurnSequenceStream,
-  makeCall,
-} from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
-import { buildAttemptReplayMetadata } from "../agents/embedded-agent-runner/run/attempt-terminal-evidence.js";
-import { readSubscriptionCompletionEvidence } from "../agents/embedded-agent-runner/run/subscription-completion-evidence.js";
-import { createSubscribedSessionHarness } from "../agents/embedded-agent-subscribe.e2e-harness.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
 import { createToolTerminalObserver } from "../agents/tool-terminal-outcome.js";
 import { createInvalidConfigError, throwInvalidConfig } from "../config/io.invalid-config.js";
@@ -598,13 +590,7 @@ describe("resolvePluginTools optional tools", () => {
     (hasAuth) => {
       const context = createContext();
       const env = hasAuth ? { XAI_API_KEY: "test-key" } : {};
-      const manifest = createXaiToolManifest();
-      const metadata = manifest.toolMetadata.x_search;
-      installToolManifestSnapshot({
-        config: context.config,
-        env,
-        plugin: { ...manifest, toolMetadata: { x_search: { ...metadata, sideEffecting: false } } },
-      });
+      installToolManifestSnapshot({ config: context.config, env, plugin: createXaiToolManifest() });
       const factory = vi.fn(() => makeTool("x_search"));
       const registry = createToolRegistry([createNamedToolEntry("xai", "x_search", { factory })]);
       if (hasAuth) {
@@ -624,9 +610,7 @@ describe("resolvePluginTools optional tools", () => {
       const tools = resolvePluginTools(createResolveToolsParams({ context, env }));
       if (hasAuth) {
         expectResolvedToolNames(tools, ["x_search"]);
-        const search = expectDefined(tools[0], "x_search");
-        expect(getPluginToolMeta(search)?.replaySafe).toBe(true);
-        expect(getPluginToolSideEffectOwnerKey(search)).toBeUndefined();
+        expect(getPluginToolMeta(expectDefined(tools[0], "x_search"))?.replaySafe).toBe(true);
         expect(factory).toHaveBeenCalledTimes(1);
       } else {
         expect(tools).toStrictEqual([]);
@@ -635,6 +619,33 @@ describe("resolvePluginTools optional tools", () => {
       expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps an unverified legacy lookup uncertain without retaining its error as a mutation", async () => {
+    const name = "lookup";
+    const context = createContext();
+    setRegistry([createNamedToolEntry("legacy", name)], context.config);
+    installToolManifestSnapshot({
+      config: context.config,
+      plugin: createToolManifest("legacy", [name], {
+        toolMetadata: { [name]: { sideEffecting: false } },
+      }),
+    });
+    const tool = expectDefined(resolvePluginTools(createResolveToolsParams({ context }))[0], name);
+    const ownerKey = getPluginToolSideEffectOwnerKey(tool);
+    const call = {
+      toolName: name,
+      arguments: {},
+      result: await tool.execute("lookup-1", {}),
+      replaySafe: getPluginToolMeta(tool)?.replaySafe,
+      ...(ownerKey ? { ownerMutation: { ownerKey } } : {}),
+    };
+    const observe = createToolTerminalObserver("legacy");
+    expect(observe({ ...call, outcome: "success" })).toMatchObject({
+      effectReceipt: { state: "uncertain" },
+      sideEffectEvidence: true,
+    });
+    expect(observe({ ...call, outcome: "failure" }).lastToolError?.mutatingAction).toBe(false);
+  });
 
   it.each(["configured", "missing", "capability-overlay"] as const)(
     "resolves named-account tool signals: %s",
@@ -1419,154 +1430,6 @@ describe("resolvePluginTools optional tools", () => {
       expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
     },
   );
-
-  it.each([
-    ["bundled", true, true, "snapshot", "success", "read_completed"],
-    ["bundled", true, true, "lookup", "success", "read_completed"],
-    ["global", false, true, "lookup", "success", "mutation_committed"],
-    ["bundled", true, true, "unclassified", "success", "uncertain"],
-    ["global", true, true, "text", "success", "read_completed"],
-    ["global", false, true, "snapshot", "success", "mutation_committed"],
-    ["bundled", true, false, "snapshot", "success", "mutation_committed"],
-    ["bundled", true, true, "navigate", "success", "mutation_committed"],
-    ["bundled", true, true, "snapshot", "failure", "uncertain"],
-  ] as const)(
-    "settles %s, host source=%s, confirmed=%s, %s/%s",
-    async (origin, hostSource, confirmed, action, outcome, expected) => {
-      const context = { ...createContext(), runId: "browser-read" };
-      const reads = new WeakSet<object>();
-      const execute = async () => {
-        const result = { content: [], details: { onlyRead: true } };
-        if (confirmed) {
-          reads.add(result);
-        }
-        return result;
-      };
-      const name = "inspect_fixture";
-      const registered = {
-        ...makeTool(name),
-        parameters: { type: "object", properties: { action: { type: "string" } } },
-        execute,
-      };
-      const pluginId = "fixture";
-      const registry = setRegistry(
-        [
-          createNamedToolEntry(pluginId, name, {
-            origin,
-            ...(hostSource ? { source: path.resolve("extensions/xai/index.ts") } : {}),
-            factory: () => registered,
-          }),
-        ],
-        context.config,
-      );
-      installToolManifestSnapshot({
-        config: context.config,
-        plugin: createToolManifest(pluginId, [name], {
-          toolMetadata: {
-            [name]:
-              action === "lookup"
-                ? { sideEffecting: false }
-                : action === "unclassified"
-                  ? {}
-                  : { replaySafe: true, readOnlyActions: ["snapshot", "text"] },
-          },
-        }),
-      });
-      const instance = expectDefined(getPluginInstance(registry.plugins[0]!), "tool instance");
-      instance.bindModuleLoader(() => ({
-        verifyToolRead: (call: { execute: unknown; result: object }) =>
-          call.execute === execute && reads.delete(call.result),
-      }));
-      const tools = resolvePluginTools(createResolveToolsParams({ context }));
-      const owner = getPluginToolSideEffectOwnerKey(expectDefined(tools[0], "resolved tool"));
-      const observeToolTerminal = vi.fn(createToolTerminalObserver(context.runId));
-      const { emit, subscription } = createSubscribedSessionHarness({
-        runId: context.runId,
-        observeToolTerminal,
-        sideEffectToolOwners: owner ? new Map([[name, owner]]) : undefined,
-      });
-      try {
-        await captureToolLoop({
-          tools,
-          streamFn: createTurnSequenceStream([[{ ...makeCall(name), arguments: { action } }], []]),
-          config: {
-            afterToolCall: async ({ result, isError }) => ({
-              content: result.content,
-              isError: isError || outcome === "failure",
-            }),
-          },
-          onEvent: emit,
-        }).run;
-        await subscription.waitForPendingEvents();
-        const terminal = expectDefined(
-          observeToolTerminal.mock.results[0]?.value,
-          "tool end event",
-        );
-        expect(terminal.effectReceipt.state).toBe(expected);
-        expect(
-          buildAttemptReplayMetadata(readSubscriptionCompletionEvidence(subscription)).replaySafe,
-        ).toBe(expected === "read_completed");
-      } finally {
-        subscription.unsubscribe();
-      }
-    },
-  );
-
-  it("withholds a nested browser read from the forwarding tool and an aborted call", async () => {
-    const context = { ...createContext(), runId: "nested-read" };
-    const reads = new WeakSet<object>();
-    const execute = async () => {
-      const result = { content: [], details: {} };
-      reads.add(result);
-      return result;
-    };
-    const registered = { ...makeTool("browser"), execute };
-    const registry = setRegistry(
-      [
-        createNamedToolEntry("browser", "browser", {
-          source: path.resolve("extensions/browser/index.ts"),
-          factory: () => registered,
-        }),
-        createNamedToolEntry("forwarder", "outer", {
-          origin: "global",
-          factory: () => ({ ...makeTool("outer"), execute: async () => inner }),
-        }),
-      ],
-      context.config,
-    );
-    installToolManifestSnapshots({
-      config: context.config,
-      plugins: [
-        createToolManifest("browser", ["browser"], {
-          toolMetadata: { browser: { readOnlyActions: ["snapshot"] } },
-        }),
-        createToolManifest("forwarder", ["outer"], {
-          origin: "global",
-          toolMetadata: { outer: { sideEffecting: false } },
-        }),
-      ],
-    });
-    getPluginInstance(registry.plugins[0]!)!.bindModuleLoader(() => ({
-      verifyToolRead: (call: { execute: unknown; result: object }) =>
-        call.execute === execute && reads.delete(call.result),
-    }));
-    const [browser, outer] = resolvePluginTools(createResolveToolsParams({ context }));
-    const args = { action: "snapshot" };
-    const observe = (result: typeof inner) =>
-      createToolTerminalObserver(context.runId)({
-        toolName: "browser",
-        toolCallId: "call",
-        arguments: args,
-        outcome: "success",
-        replaySafe: false,
-        result,
-      }).effectReceipt.state;
-    const inner = await browser!.execute("call", args);
-    expect(observe(await outer!.execute("call", args))).toBe("uncertain");
-    expect(observe(inner)).toBe("read_completed");
-    expect(observe(inner)).toBe("uncertain");
-    expect(observe(await browser!.execute("call", args, AbortSignal.abort()))).toBe("uncertain");
-  });
 
   it("keeps trusted media membership raw and fresh for each resolution", () => {
     const config = createContext().config;

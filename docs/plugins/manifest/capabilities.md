@@ -247,7 +247,7 @@ model descriptor.
 - `sideEffecting`: use `true` for a tool that can change durable or external state and `false` for a tool that only reads. Omission leaves the effect unknown.
 - `readOnlyActions`: for a mixed tool, list the exact values of its `action` argument that can complete as reads. The browser declares `["snapshot", "text"]`. Opening a tab while taking a snapshot still changes browser state.
 
-These read declarations identify candidates. To allow fallback, the host must verify the actual successful call. It consults the loaded entry of the host-distributed plugin for `verifyToolRead({ execute, toolCallId, result })`, using the executor it invoked, the call ID, and the result it received. A verifier consumes its own backend's evidence for that invocation. A mixed tool with `readOnlyActions` needs per-call confirmation. Whole tools that declare `replaySafe: true` retain their independent repeatability behavior, including when they also declare `sideEffecting: false`. External plugins can describe their tools in the same manifest fields. Without a host-verified implementation, their declarations grant no read receipt.
+For these candidates, the host accepts `registerTool`’s `verifyRead(result)` only from the host-distributed tool registration. It checks the result of that execution, not a field in its JSON. Without confirmation, `sideEffecting: false` alone neither permits replay nor marks a failed lookup as mutating. Whole-tool `replaySafe` behavior is unchanged.
 
 These fields supplement the shared `configSignals` and `authSignals` fields above.
 

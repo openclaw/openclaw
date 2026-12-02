@@ -88,6 +88,30 @@ function createTools(expectScope: () => void) {
   return { names, payloads, tools: names.map((_, index) => new Tool(index)) };
 }
 
+it.each([true, false])(
+  "only admits a verifier from the registered host tool: %s",
+  (distributed) => {
+    const { builder, api, expectScope } = createOwner();
+    const rootDir = path.resolve(distributed ? "extensions/browser" : "src/plugins");
+    bindPluginRuntimeArtifactSelection(builder.registry.plugins[0]!, {
+      runtimeEntry: {
+        rootDir,
+        source: path.join(rootDir, distributed ? "index.ts" : "registry.ts"),
+      },
+    });
+    const { tools, payloads } = createTools(expectScope);
+    const options = { verifyRead: (result: object) => result === payloads[0] };
+    api.registerTool(tools[0]!, options);
+    const verifier = builder.registry.tools[0]?.verifyRead;
+    if (distributed) {
+      expect(verifier?.(payloads[0]!)).toBe(true);
+      expect(verifier?.({ ...payloads[0] })).toBe(false);
+    } else {
+      expect(verifier).toBeUndefined();
+    }
+  },
+);
+
 it("keeps provider-normalized tool data native and execution bound to its owner", async () => {
   const { builder, api, instance, expectScope } = createOwner();
   const { payloads, tools } = createTools(expectScope);

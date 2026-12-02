@@ -80,43 +80,23 @@ type BrowserToolOptions = NonNullable<
   Parameters<typeof import("./src/browser-tool.js").createBrowserTool>[0]
 >;
 
-const completedReads = new WeakMap<
-  object,
-  { execute: AnyAgentTool["execute"]; toolCallId: string }
->();
-
-export function verifyToolRead(call: {
-  execute: object;
-  toolCallId: string;
-  result: object;
-}): boolean {
-  const read = completedReads.get(call.result);
-  return (
-    read?.execute === call.execute &&
-    read.toolCallId === call.toolCallId &&
-    completedReads.delete(call.result)
-  );
-}
-
 function createLazyBrowserTool(
-  opts: BrowserToolOptions,
-  config: OpenClawPluginToolContext["runtimeConfig"],
+  opts?: BrowserToolOptions,
+  config?: OpenClawPluginToolContext["runtimeConfig"],
 ): AnyAgentTool {
   const { binding, capabilities, metadata } = createBrowserToolDefinition(opts, () => config);
-  const execute: AnyAgentTool["execute"] = async (toolCallId, args, signal, onUpdate) => {
-    const { createBrowserTool } = await loadBrowserRegistrationRuntimeModule();
-    const tool = createBrowserTool({
-      ...opts,
-      ...(binding ? { runToolBinding: binding } : {}),
-      toolCapabilities: capabilities,
-    });
-    const result = await tool.execute(toolCallId, args, signal, onUpdate);
-    if (isConfirmedBrowserRead(result)) {
-      completedReads.set(result, { execute, toolCallId });
-    }
-    return result;
+  return {
+    ...metadata,
+    execute: async (toolCallId, args, signal, onUpdate) => {
+      const { createBrowserTool } = await loadBrowserRegistrationRuntimeModule();
+      const tool = createBrowserTool({
+        ...opts,
+        ...(binding ? { runToolBinding: binding } : {}),
+        toolCapabilities: capabilities,
+      });
+      return await tool.execute(toolCallId, args, signal, onUpdate);
+    },
   };
-  return { ...metadata, execute };
 }
 
 function createBrowserToolOptions(ctx: OpenClawPluginToolContext): BrowserToolOptions {
@@ -475,7 +455,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
         config,
       );
     },
-    { name: "browser", workspaceAccess: false },
+    { name: "browser", workspaceAccess: false, verifyRead: isConfirmedBrowserRead },
   );
   registerBrowserCliMetadata(api);
   api.registerGatewayMethod(

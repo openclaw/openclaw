@@ -17,7 +17,6 @@ import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
 import { copyPluginToolMeta } from "./tool-metadata.js";
-import { bindPluginToolReadVerifier } from "./tool-read-verifier.js";
 import type { OpenClawPluginToolContext } from "./types.js";
 
 type PluginToolFactoryTiming = {
@@ -75,8 +74,8 @@ export function bindPluginToolCallbacks(
   };
   const readActions = metadata?.readOnlyActions;
   const readCandidate = metadata?.sideEffecting === false || Boolean(readActions?.length);
-  const executor = runId && readCandidate ? tool.execute : undefined;
-  const verifyRead = executor && bindPluginToolReadVerifier(record, executor);
+  const verifyRead = readCandidate ? entry.verifyRead : undefined;
+  const executor = verifyRead ? tool.execute : undefined;
   const prepare = tool.prepareArguments;
   const executeBound = async (...args: Parameters<AnyAgentTool["execute"]>) => {
     const [toolCallId, params, signal, onUpdate] = args;
@@ -101,8 +100,8 @@ export function bindPluginToolCallbacks(
       () =>
         invoke(() => {
           const execute = (executionSignal?: AbortSignal) =>
-            executor && verifyRead
-              ? executor(toolCallId, params, executionSignal, onUpdate)
+            executor
+              ? executor.call(tool, toolCallId, params, executionSignal, onUpdate)
               : tool.execute(toolCallId, params, executionSignal, onUpdate);
           return signal ? runWithTrackedCancellation(signal, execute) : execute();
         }),
@@ -114,10 +113,7 @@ export function bindPluginToolCallbacks(
       tool.name,
       toolCallId,
     );
-    return issue &&
-      verifyRead?.(toolCallId, result) &&
-      !signal?.aborted &&
-      !isToolResultError(result)
+    return issue && !signal?.aborted && !isToolResultError(result) && verifyRead?.(result) === true
       ? issue(bound)
       : bound;
   };
