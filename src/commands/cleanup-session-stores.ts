@@ -1,11 +1,13 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import { shortenHomePath } from "../utils.js";
 
 export async function removeAgentSessionStores(
   cfg: OpenClawConfig,
   runtime: RuntimeEnv,
   dryRun: boolean,
+  skippedPaths: readonly string[] = [],
 ): Promise<void> {
   const { previewSessionStoreReset, resetSessionStore } =
     await import("../config/sessions/session-accessor.sqlite-reset.js");
@@ -47,6 +49,9 @@ export async function removeAgentSessionStores(
   ];
   const previouslyReset: string[] = [];
   for (const target of targets) {
+    if (skippedPaths.some((db) => isSameOpenClawAgentDatabasePath(db, target.database.path))) {
+      continue;
+    }
     try {
       const preview = previewSessionStoreReset(target, { configured, previouslyReset });
       const label = shortenHomePath(preview.databasePath);
