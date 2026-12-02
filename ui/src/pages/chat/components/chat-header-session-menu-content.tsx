@@ -15,9 +15,9 @@ import { compactSessionMenuViewForValue } from "../../../components/session-menu
 import { sessionMenuDataFromRow } from "../../../components/session-menu-data.ts";
 import { useSessionMenuEntries } from "../../../components/session-menu-view.tsx";
 import { createSessionOwnerMenu } from "../../../components/session-owner-menu.ts";
-import { sessionPlacementAction } from "../../../components/session-placement-action.ts";
+import { sessionMenuPlacementAction } from "../../../components/session-placement-action.ts";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
-import type { MenuControls, MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
+import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -42,7 +42,10 @@ import { ChatPaneNativeSessionActions } from "../chat-pane-native-session-action
 import { runChatHeaderSessionAction } from "../chat-pane-session-menu-actions.ts";
 import type { HeaderMenuAction, HeaderMenuActionKind } from "../chat-pane-session-menu-contract.ts";
 import { buildContinueInTerminalCommand } from "../continue-in-terminal-command.ts";
-import { createMobileHeaderSessionMenu } from "./chat-header-session-menu-mobile.tsx";
+import {
+  createMobileHeaderSessionMenu,
+  createHeaderMenuPresentation,
+} from "./chat-header-session-menu-mobile.tsx";
 import type {
   HeaderMenuContentProps,
   HeaderMenuProps,
@@ -86,37 +89,36 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       "main",
       parseAgentSessionKey(row.key)?.agentId ?? row.agentId,
     ).sessionKey;
-    const label = menu.session.label;
-    const isChild =
-      !isSubagentSessionKey(row.key) &&
-      Boolean(resolveSidebarSessionParentKey(row, new Set([mainSessionKey])));
-    const archiving = owner.context.sessions.archiveVisibility(row.key) === "pending";
-    const pinned = owner.context.navigation.snapshot.sidebarEntries.includes(
-      serializeSidebarEntry({ type: "session", key: row.key }),
-    );
     const pinnable = isPinnableUiSessionRow(row);
+    const presentation = {
+      label: menu.session.label,
+      placementAction: sessionMenuPlacementAction(row, agentsList),
+      isChild:
+        !isSubagentSessionKey(row.key) &&
+        Boolean(resolveSidebarSessionParentKey(row, new Set([mainSessionKey]))),
+      archiving: owner.context.sessions.archiveVisibility(row.key) === "pending",
+      pinned: owner.context.navigation.snapshot.sidebarEntries.includes(
+        serializeSidebarEntry({ type: "session", key: row.key }),
+      ),
+      pinnable,
+    };
     const session = sessionDataMemo.read(
       [
-        label,
-        sessionPlacementAction(row),
+        ...Object.values(presentation),
         row.key,
         row.agentId,
         row.sessionId,
-        isChild,
-        pinned,
-        pinnable,
         row.snoozedUntil,
         row.unread,
         row.hiddenFromInvolvingMe,
         row.communication,
         row.effectiveCommunication,
         row.archived,
-        archiving,
         row.category,
         row.icon,
         row.color,
       ],
-      () => sessionMenuDataFromRow(row, { label, isChild, pinned, pinnable, archiving }),
+      () => sessionMenuDataFromRow(row, presentation),
     );
     const sessionReasons = sessionMenuReasons({
       snapshot,
@@ -126,6 +128,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     });
     const assignment = readSessionMethodAccess(snapshot, {
       method: "sessions.assignOwner",
+      missingScopeReasonKey: "sessionsView.assignPermissionDenied",
       params: { key: row.key, owner: { type: "human", id: snapshot.selfUser?.id ?? "profile" } },
       requiredScope: "operator.write",
     });
@@ -169,13 +172,9 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         !isNativeCatalogAdoptionSessionKey(row.key) && canDeleteSessionRows([row], mainKey),
     };
   });
-  const props = merge(() => inputs.menuProps, panePresentation);
-  const controls: MenuControls = {
-    get elements() {
-      return inputs.controls.elements;
-    },
-    ref: () => inputs.controls.ref(),
-  };
+  const header = createHeaderMenuPresentation(() => inputs.menuProps.readPresentationActions?.());
+  const props = merge(() => inputs.menuProps, panePresentation, header.props);
+  const controls = inputs.controls;
   const presented = () => inputs.presented;
   const onAction = (action: HeaderMenuAction) => {
     if (props.onAction && props.onAction(action) !== false) {
@@ -192,18 +191,17 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
   const nativeActions = new ChatPaneNativeSessionActions();
   const sessionActions = createMemo(() => {
     const source = props.actionSource;
-    const actions = source
-      ? [
-          ...nativeActions.read(
+    const native =
+      source && presented()
+        ? nativeActions.read(
             source.readOwner().context,
             source.readRow(),
             source.stopDisabledReason,
             onAction,
-          ),
-          ...props.sessionActions,
-        ]
-      : props.sessionActions;
-    return props.composeSessionActions?.(actions) ?? actions;
+          )
+        : [];
+    const actions = native.length ? [...native, ...props.sessionActions] : props.sessionActions;
+    return header.sessionActions(actions);
   });
   const quickActions = useChatQuickActionEntries(sessionActions, false, "quick:");
   const viewActions = useChatQuickActionEntries(() => props.viewActions ?? [], true, "layout:");

@@ -397,3 +397,8 @@ export function isSqliteCorruptionError(error: unknown): boolean {
   const primaryCode = sqlitePrimaryResultCode(error);
   return primaryCode === SQLITE_CORRUPT_RESULT_CODE || primaryCode === SQLITE_NOTADB_RESULT_CODE;
 }
+
+/** SQLite read a file whose header is not a database header. */
+export function isSqliteNotADatabaseError(error: unknown): boolean {
+  return sqlitePrimaryResultCode(error) === SQLITE_NOTADB_RESULT_CODE;
+}

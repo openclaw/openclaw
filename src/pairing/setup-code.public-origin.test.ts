@@ -3,6 +3,7 @@ import { classifyGatewaySecret } from "../../ui/src/lib/gateway-secret-shape.ts"
 import { issueDevicePairSetupBootstrapToken } from "../infra/device-bootstrap.js";
 import {
   FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE as FULL_ACCESS,
+  NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   PAIRING_SETUP_BOOTSTRAP_PROFILE as LIMITED_ACCESS,
 } from "../shared/device-bootstrap-profile.js";
 import { makeNetworkInterfacesSnapshot } from "../test-helpers/network-interfaces.js";
@@ -60,6 +61,40 @@ it.each<OriginCase>([
     ),
   ).resolves.toEqual(source ? { url: expected, source } : { error: expected });
 });
+
+const nodeUrl = "wss://nodes.test/join";
+type SetupOptions = NonNullable<Parameters<typeof resolvePairingSetupFromConfig>[1]>;
+type SetupRoutes = { publicOrigin: string; publicUrl?: string };
+it.each<[string | undefined, SetupOptions, string, SetupRoutes?]>([
+  [undefined, {}, nodeUrl],
+  ["member", {}, "wss://gw.test"],
+  ["member", { bootstrapProfile: LIMITED_ACCESS }, "wss://gw.test"],
+  ["member", { bootstrapProfile: NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE }, nodeUrl],
+  ["member", { publicUrl: "wss://manual.test" }, "wss://manual.test"],
+  ["member", { preferRemoteUrl: true }, "wss://remote.test"],
+  ["member", {}, nodeUrl, { publicOrigin: "http://127.0.0.1:18789", publicUrl: nodeUrl }],
+  ["member", {}, "wss://remote.test", { publicOrigin: "https://phone.localhost." }],
+])(
+  "advertises the setup route with default role %s and options %j: %s",
+  async (defaultRole, options, url, routes = { publicOrigin, publicUrl: nodeUrl }) => {
+    const result = await resolvePairingSetupFromConfig(
+      {
+        gateway: {
+          auth: { mode: "trusted-proxy", trustedProxy: { userHeader: "x-forwarded-user" } },
+          publicOrigin: routes.publicOrigin,
+          remote: { url: "wss://remote.test" },
+          roles: {
+            default: defaultRole,
+            definitions: { member: { sessions: { others: "none" }, agents: ["main"], scopes: [] } },
+          },
+        },
+        plugins: { entries: { "device-pair": { config: { publicUrl: routes.publicUrl } } } },
+      },
+      options,
+    );
+    expect(result).toMatchObject({ ok: true, payload: { url } });
+  },
+);
 
 it.each<[string, NodeJS.ProcessEnv, string | undefined, boolean]>([
   ["TLS without shared secret", {}, undefined, false],

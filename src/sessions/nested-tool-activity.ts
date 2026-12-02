@@ -1,17 +1,26 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
 import { unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
+import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
+import {
+  automationCreationCall,
+  automationCreationFromToolDetails,
+} from "../chat/automation-job-result.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import {
   readCollectedSubagentCompletions,
   readCollectionErrorCount,
+  SUBAGENT_COMPLETION_OUTCOMES,
 } from "../shared/subagent-completion.js";
+import { TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS } from "../trajectory/paths.js";
 
 export const NESTED_TOOL_ACTIVITY_CUSTOM_TYPE = "openclaw.nested-tool.v1";
 
 const omittedResultText = "[Nested tool output omitted: exceeds display limit]";
 
-const correlationId = z.string().min(1).max(1024);
+// Provider tool-call ids can carry encoded thought signatures (thousands of chars); keep them
+// whole for correlation, under the same string bound the trajectory recorder applies.
+const correlationId = z.string().min(1).max(TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS);
 const activityDetails = z
   .object({
     runId: correlationId,
@@ -28,7 +37,7 @@ const activityDetails = z
           runId: correlationId,
           sessionKey: correlationId,
           label: z.string().optional(),
-          outcome: z.enum(["failed", "killed", "timeout"]).optional(),
+          outcome: z.enum(SUBAGENT_COMPLETION_OUTCOMES).optional(),
         }),
       )
       .optional(),
@@ -86,12 +95,21 @@ export function createNestedToolActivity(
   const errors = collection ? readCollectionErrorCount(details.result) : 0;
   const input = boundedJsonUtf8Bytes(details.input, 8_192).complete
     ? structuredClone(details.input)
-    : "[Nested tool input omitted: exceeds display limit]";
-  const result = boundedJsonUtf8Bytes(details.result, 32_768).complete
-    ? details.result
-    : {
-        content: [{ type: "text", text: omittedResultText }],
-      };
+    : (isAutomationsToolName(details.toolName) && automationCreationCall(details.input)) ||
+      "[Nested tool input omitted: exceeds display limit]";
+  let result = details.result;
+  if (!boundedJsonUtf8Bytes(result, 32_768).complete) {
+    const automationCreation =
+      !details.isError && isAutomationsToolName(details.toolName)
+        ? automationCreationFromToolDetails(asOptionalRecord(result)?.details)
+        : undefined;
+    result = {
+      content: [{ type: "text", text: omittedResultText }],
+      ...(automationCreation && boundedJsonUtf8Bytes(automationCreation, 8_192).complete
+        ? { details: { automationCreation } }
+        : {}),
+    };
+  }
   return getActivitySchema().parse({
     role: "custom",
     customType: NESTED_TOOL_ACTIVITY_CUSTOM_TYPE,

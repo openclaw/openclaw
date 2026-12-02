@@ -16,7 +16,8 @@ export type PreparedCompactionSafeguardFacts = {
     | "identifiers"
     | "requiredAskContext"
     | "preservedTurnsSection"
+    | "reconcile"
   >;
-  reconciliationCount: number;
+  historyCount: number;
   turnPrefixCount: number;
 };

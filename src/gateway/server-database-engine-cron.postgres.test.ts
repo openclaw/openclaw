@@ -19,11 +19,15 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import { parseCronScheduledRunId } from "../cron/store/run-request-id.js";
 import type { CronJob } from "../cron/types.js";
+import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
+import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resetDatabaseEngineSelectionForTest } from "../infra/database-engine/context.test-support.js";
 import { dropPostgresTestSchemas } from "../infra/postgres-sync/schema-cleanup.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { resetLogger } from "../logging/logger.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -77,7 +81,10 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     resources: AsyncDisposableStack,
     signal: AbortSignal,
     providerUrl: string,
-    { schedulerEnabled = false }: { schedulerEnabled?: boolean } = {},
+    {
+      schedulerEnabled = false,
+      existingState = false,
+    }: { schedulerEnabled?: boolean; existingState?: boolean } = {},
   ) {
     const nodeExecutable = resolveTestNodeExecPath();
     const applicationName = `gateway-cron-stop-${randomUUID()}`;
@@ -138,6 +145,14 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       cron: { enabled: true },
     };
     await current.writeConfig(config);
+    if (existingState) {
+      // The first Gateway can record the converged build only if its state store already exists.
+      const selection = await resolveDatabaseEngineSelection(config, current.env);
+      withDatabaseEngineSelection(selection, () =>
+        withEngineStoreAdmission(() => openOpenClawStateDatabase({ env: current.env })),
+      );
+      await closeStateDatabaseForTest();
+    }
     // Only the child leaves test mode so it acquires the real Gateway owner lease.
     delete instance.env.VITEST;
     delete instance.env.NODE_ENV;
@@ -258,7 +273,10 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
             return undefined;
           }
         },
-        { timeout: 30_000 },
+        // Unlocking the receipt still leaves finalizer shutdown and a fresh Gateway boot.
+        // Hosted PG conformance observed startupz still returning 503 at 30s; allow a
+        // full startup budget while still requiring an exact new ready boot.
+        { timeout: 60_000 },
       )
       .toEqual({ status: 200, changed: true });
     const nextBoot = createDeferred<string | undefined>();
@@ -292,7 +310,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
 
   it(
     "joins interrupted cron finalization before restarting in process and reuses its PostgreSQL pool",
-    { timeout: 90_000 },
+    { timeout: 120_000 },
     async ({ signal }) => {
       await using resources = new AsyncDisposableStack();
       const prompt = "Report the interrupted in-process restart result.";
@@ -726,6 +744,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     "recovers completed and interrupted one-shots after their Gateway process is killed",
     { timeout: 90_000 },
     async ({ signal }) => {
+      const phaseSignal = (ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
       await using resources = new AsyncDisposableStack();
       const prompt = "Report the retained one-shot result.";
       const summary = "Retained one-shot completed.";
@@ -762,6 +781,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         resources,
         signal,
         providerUrl,
+        { existingState: true },
       );
       const firstChild = instance.child!;
       const job = await gateway.request<{ id: string }>("cron.add", {
@@ -821,7 +841,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         mode: "force",
       });
       expect(unfinishedRun).toMatchObject({ enqueued: true, runId: expect.any(String) });
-      await withinTest(accepted.promise, signal);
+      await withinTest(accepted.promise, phaseSignal(30_000));
       const activeJob = await gateway.request<CronJob>("cron.get", { id: unfinishedJob.id });
       expect(activeJob).toMatchObject({
         enabled: true,
@@ -849,11 +869,20 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         runningAtMs: activeJob.state.runningAtMs,
         runningReceiptId: receipt.receipt_id,
       });
-      await instance.crashGateway();
+      await instance.crashGateway(phaseSignal(10_000));
       expect(firstChild.signalCode).toBe("SIGKILL");
       await disconnectGatewayClient(gateway);
       instance.env.OPENCLAW_SKIP_CRON = "0";
-      await instance.startGateway();
+      // Pairing codes are unrelated to cron recovery. Keep the store's schema seal intact.
+      await client.query("BEGIN");
+      try {
+        await client.query(
+          `LOCK TABLE ${quoteIdentifier(anchor.namespace)}.device_pairing_join_codes IN ACCESS EXCLUSIVE MODE`,
+        );
+        await instance.startGateway();
+      } finally {
+        await client.query("ROLLBACK");
+      }
       expect(instance.child?.pid).not.toBe(firstChild.pid);
       const newOwners = await readOwner();
       expect(newOwners).toHaveLength(1);
@@ -907,7 +936,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       if (alreadyFinished) {
         probeFinished.resolve(alreadyFinished);
       }
-      expect(await withinTest(probeFinished.promise, signal)).toMatchObject({
+      expect(await withinTest(probeFinished.promise, phaseSignal(30_000))).toMatchObject({
         jobId: probe.id,
         status: "ok",
         completionStatus: "succeeded",

@@ -299,6 +299,7 @@ it("reduces exact raw summary policy with selected audits and an uncapped ask", 
   });
   expect(result.plan.facts.summary.latestUserAsk).toBe(ask);
   expect(result.plan.facts.summary).toEqual({
+    reconcile: summary.reconcile,
     latestUserAsk: summary.latestUserAsk,
     latestAskInRetainedTurn: summary.latestAskInRetainedTurn,
     identifiers: summary.identifiers,
@@ -318,7 +319,7 @@ it("reduces exact raw summary policy with selected audits and an uncapped ask", 
   expect(deterministic.ok && deterministic.value).toEqual(result.plan.deterministic);
   expect(result.plan.selections.history).toEqual(
     collectConversationRangeDescriptors(
-      summary.reconciliationMessages.flatMap((message) =>
+      summary.oracleMessages.flatMap((message) =>
         convertToLlm(sanitizeCompactionMessages([message])).map((projected) =>
           collectConversationMessageFact(projected, messages.indexOf(message)),
         ),
@@ -465,9 +466,10 @@ it.each(
       hasRealConversation: history.hasRealConversation,
       usedPreparationRange: history.usedPreparationRange,
     });
-    expect(native.plan.facts.reconciliationCount).toBe(summary.reconciliationMessages.length);
+    expect(native.plan.facts.summary.reconcile).toBe(summary.reconcile);
+    expect(native.plan.facts.historyCount).toBe(summary.oracleMessages.length);
     expect(native.plan.facts.summary.preservedTurnsSection).toEqual(summary.preservedTurnsSection);
-    const expected = convertToLlm(sanitizeCompactionMessages(summary.reconciliationMessages));
+    const expected = convertToLlm(sanitizeCompactionMessages(summary.oracleMessages));
     for (const maxChars of [40, 4000]) {
       const rendered = renderConversationEntriesWithinBudget(
         native.plan.selections.history,
@@ -575,10 +577,37 @@ it.each(["active", "empty-tools", "no-tools", "model-change"])(
         array.preparation.summaryTokenBudget,
       );
       if (maxSummaryChars === 20000) {
-        expect(native.plan.requestBudget?.fixedTokens).toBe(variant === "active" ? 10640 : 32);
+        expect(native.plan.requestBudget?.fixedTokens).toBe(variant === "active" ? 7992 : 32);
       } else {
-        expect(native.plan.summaryReplayTokenBudget).toBe(variant === "active" ? 3577 : 12417);
+        expect(native.plan.summaryReplayTokenBudget).toBe(variant === "active" ? 5784 : 12417);
       }
     }
   },
 );
+
+it("leaves prompt updates out of the summary; the restart after compaction re-renders them", () => {
+  const ids = ["u1", "p1", "u2", "p2", "u3", "u4", "u5", "u6"];
+  const parentId = (id: string) => ids[ids.indexOf(id) - 1] ?? null;
+  const entry = (id: string, fields: object) =>
+    ({
+      id,
+      parentId: parentId(id),
+      timestamp: "2026-01-01T00:00:00.000Z",
+      ...fields,
+    }) as SessionEntry;
+  const update = (id: string) =>
+    entry(id, {
+      type: "custom_message",
+      customType: "openclaw.system-update",
+      content: "System prompt update.\n\n## AGENTS.md\n" + "rule ".repeat(500),
+      display: false,
+      details: { kind: "prompt-update", turnScoped: false },
+    });
+  const user = (id: string) =>
+    entry(id, { type: "message", message: { role: "user", content: id } });
+  const entries = ids.map((id) => (id.startsWith("p") ? update(id) : user(id)));
+  const result = prepareCompactionPlan(entries, new Map(entries.map((e, i) => [e.id, i])), options);
+  expect(
+    result.status === "prepared" && result.plan.selections.history.map((r) => r.source),
+  ).toEqual([0, 2, 4, 5, 6]);
+});

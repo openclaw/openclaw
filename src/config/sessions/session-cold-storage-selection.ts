@@ -4,7 +4,9 @@ import {
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import { compareValidSemver } from "../../infra/semver.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { captureSqliteNativeRuntimeAdmission } from "../../infra/sqlite-native-runtime.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -52,7 +54,20 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
             return archive ? [archive] : [];
           });
           let candidates: { session_id: string }[] = [];
-          if (externalizations.length < input.maxTranscripts) {
+          // A window has to be old by both clocks before protection can affect selection.
+          // Check the indexed window age before reading every logical session on an idle tick.
+          if (
+            externalizations.length < input.maxTranscripts &&
+            executeSqliteQuerySync(
+              database.db,
+              db
+                .selectFrom("session_windows")
+                .select("session_id")
+                .where("updated_at", "<", input.beforeMs)
+                .where("transcript_updated_at", "<", input.beforeMs)
+                .limit(1),
+            ).rows.length > 0
+          ) {
             const excluded = readSessionColdStorageProtection(
               database,
               input.beforeMs,
@@ -139,6 +154,13 @@ function selectSessionColdCleanupSessions(
   cursor?: SessionColdCleanupCursor,
 ): { cleanupSessionIds: string[]; cleanupCursor?: SessionColdCleanupCursor } {
   const db = getNodeSqliteKysely<DB>(database.db);
+  const sqliteVersion = isPostgresSqlConnection(database.db)
+    ? undefined
+    : captureSqliteNativeRuntimeAdmission()?.version;
+  // Before SQLite 3.47 the outer ORDER BY can sort the full page before the first hit.
+  // PostgreSQL already buffers the page in one bridge request, including its physical row count.
+  const filterStrippedEvents =
+    sqliteVersion !== undefined && (compareValidSemver(sqliteVersion, "3.47.0") ?? -1) >= 0;
   const pending: string[] = [];
   let remainingRows = 65_536;
   let cleanupCursor: SessionColdCleanupCursor | undefined;
@@ -182,18 +204,28 @@ function selectSessionColdCleanupSessions(
     cleanupCursor = { sessionId: cold.session_id };
     let needsCleanup = Boolean(cold.hasCleanup);
     if (!needsCleanup) {
-      for (const row of iterateSqliteQuerySync(
-        database.db,
-        db
-          .selectFrom("transcript_events")
-          .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
-          .select((eb) => eb("navigation_json", "is not", null).as("hasNavigation"))
-          .where("session_id", "=", cold.session_id)
-          .where("seq", ">", cursor?.sessionId === cold.session_id ? (cursor.afterSeq ?? -1) : -1)
-          .orderBy("seq")
-          .limit(remainingRows),
-      )) {
-        remainingRows--;
+      const events = db
+        .selectFrom("transcript_events")
+        .where("session_id", "=", cold.session_id)
+        .where("seq", ">", cursor?.sessionId === cold.session_id ? (cursor.afterSeq ?? -1) : -1)
+        .orderBy("seq")
+        .limit(remainingRows);
+      // Apply the row budget before filtering so stripped events still advance discovery.
+      const page = events
+        .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
+        .select((eb) => eb("navigation_json", "is not", null).as("hasNavigation"));
+      const rows = filterStrippedEvents
+        ? db
+            .selectFrom(page.as("page"))
+            .selectAll()
+            .where((eb) =>
+              eb.or([eb("event_json", "is not", null), eb("event_zstd", "is not", null)]),
+            )
+            .orderBy("seq")
+        : page;
+      let scannedRows = 0;
+      for (const row of iterateSqliteQuerySync(database.db, rows)) {
+        scannedRows++;
         cleanupCursor.afterSeq = row.seq;
         if (
           (row.event_json !== null || row.event_zstd !== null) &&
@@ -205,6 +237,27 @@ function selectSessionColdCleanupSessions(
           break;
         }
       }
+      if (filterStrippedEvents) {
+        // Sequence gaps do not count. Charge physical rows through the hit or the end of the page.
+        const through = needsCleanup ? cleanupCursor.afterSeq : undefined;
+        const scanned = (through === undefined ? events : events.where("seq", "<=", through))
+          .select("seq")
+          .as("scanned");
+        const span = executeSqliteQuerySync(
+          database.db,
+          db
+            .selectFrom(scanned)
+            .select(({ fn }) => [
+              fn.countAll<number | bigint>().as("count"),
+              fn.max<number | null>("seq").as("lastSeq"),
+            ]),
+        ).rows[0]!;
+        scannedRows = Number(span.count);
+        if (span.lastSeq !== null) {
+          cleanupCursor.afterSeq = span.lastSeq;
+        }
+      }
+      remainingRows -= scannedRows;
     }
     if (needsCleanup) {
       pending.push(cold.session_id);
