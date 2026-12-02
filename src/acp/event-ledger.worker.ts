@@ -19,6 +19,7 @@ import {
   normalizeAcpLedgerEvent,
   type AcpEventLedgerEntry,
   type AcpEventLedgerReplay,
+  type AcpReplayBoundary,
 } from "./event-ledger.types.js";
 import type {
   AcpReplayAppendInput,
@@ -262,7 +263,7 @@ const getSqliteLedgerQueries = createSqliteQueryCache(createSqliteLedgerQueries)
 
 function readLedgerRecord(row: {
   [Key in keyof AcpReplayEventRow]: AcpReplayEventRow[Key] | null;
-}): AcpEventLedgerEntry | { gatewayHistoryThrough: string | null } | undefined {
+}): AcpEventLedgerEntry | AcpReplayBoundary | undefined {
   let update: unknown;
   try {
     update = JSON.parse(row.update_json ?? "") as unknown;
@@ -273,7 +274,15 @@ function readLedgerRecord(row: {
     isRecord(update) &&
     (typeof update.gatewayHistoryThrough === "string" || update.gatewayHistoryThrough === null)
   ) {
-    return { gatewayHistoryThrough: update.gatewayHistoryThrough };
+    return {
+      gatewayHistoryThrough: update.gatewayHistoryThrough,
+      ...(typeof update.gatewaySessionId === "string"
+        ? { gatewaySessionId: update.gatewaySessionId }
+        : {}),
+      ...(typeof update.gatewayLifecycleRevision === "string"
+        ? { gatewayLifecycleRevision: update.gatewayLifecycleRevision }
+        : {}),
+    };
   }
   return normalizeAcpLedgerEvent({
     seq: normalizeSqliteInteger(row.seq),
@@ -304,11 +313,15 @@ function upsertSqliteSession(
     cwd: string;
     complete: boolean;
     reset?: boolean;
+    ifMissing?: boolean;
   },
   append?: { eventBytes: number; at: number },
 ): number {
   const existing = params.reset ? undefined : readSqliteSessionById(db, params.sessionId);
   if (existing) {
+    if (params.ifMissing) {
+      return 0;
+    }
     const cwd = params.cwd || existing.cwd;
     const complete = normalizeSqliteInteger(existing.complete) === 1 || params.complete ? 1 : 0;
     const metadataDelta =
@@ -426,9 +439,7 @@ function trimSqliteLedger(db: EngineConnection): void {
 function appendSqliteUpdate(
   db: EngineConnection,
   params: {
-    update:
-      | AcpReplayAppendInput["events"][number]["update"]
-      | { gatewayHistoryThrough: string | null };
+    update: AcpReplayAppendInput["events"][number]["update"] | AcpReplayBoundary;
     at: number;
     createdAt: number;
     sessionId: string;
@@ -515,7 +526,7 @@ function readSqliteReplay(db: EngineConnection, input: AcpReplayReadInput): AcpE
   for (const row of rows) {
     const record = readLedgerRecord(row);
     if (record && "gatewayHistoryThrough" in record) {
-      replay.gatewayHistoryThrough = record.gatewayHistoryThrough;
+      replay.boundary = { ...record, seq: normalizeSqliteInteger(row.seq) };
     } else if (record) {
       replay.events.push(record);
     }
@@ -527,15 +538,17 @@ export const acpReplayOperations = {
   "acpReplay.start": (input: AcpReplayStartInput, { write }) =>
     write(
       (database) => {
-        upsertSqliteSession(database.db, input.now, input.session);
-        const { sessionId, sessionKey, gatewayHistoryThrough } = input.session;
-        if (gatewayHistoryThrough !== undefined) {
+        if (!upsertSqliteSession(database.db, input.now, input.session)) {
+          return;
+        }
+        const { sessionId, sessionKey, boundary } = input.session;
+        if (boundary) {
           // Older bridges skip ledger records without a sessionUpdate. Keep this
           // boundary in the same transaction and retention budget as its session.
           appendSqliteUpdate(database.db, {
             sessionId,
             sessionKey,
-            update: { gatewayHistoryThrough },
+            update: boundary,
             createdAt: input.now,
             at: input.now,
           });

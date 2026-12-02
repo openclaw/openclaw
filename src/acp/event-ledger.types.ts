@@ -10,11 +10,17 @@ export type AcpEventLedgerEntry = {
   update: SessionUpdate;
 };
 
+export type AcpReplayBoundary = {
+  gatewayHistoryThrough: string | null;
+  gatewaySessionId?: string;
+  gatewayLifecycleRevision?: string;
+};
+
 export type AcpEventLedgerReplay = {
   complete: boolean;
   sessionId?: string;
   sessionKey?: string;
-  gatewayHistoryThrough?: string | null;
+  boundary?: AcpReplayBoundary & { seq: number };
   events: AcpEventLedgerEntry[];
 };
 
@@ -26,7 +32,8 @@ export type AcpEventLedger = {
     cwd: string;
     complete: boolean;
     reset?: boolean;
-    gatewayHistoryThrough?: string | null;
+    ifMissing?: boolean;
+    boundary?: AcpReplayBoundary;
   }) => Promise<void>;
   recordUserPrompt: (params: {
     sessionId: string;

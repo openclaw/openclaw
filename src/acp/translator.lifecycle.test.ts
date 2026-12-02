@@ -93,9 +93,7 @@ it.each<Route>([
       ...(lookup ? [["sessions.resolve", lookup]] : []),
       ...(reset ? [["sessions.reset", { key: selectedKey }]] : []),
       ...(expected === undefined ? [["sessions.create", { key: selectedKey, cwd }]] : []),
-      ...(expected !== undefined && !reset
-        ? [["sessions.get", { key: selectedKey, limit: 1 }]]
-        : []),
+      ...(expected !== undefined ? [["chat.history", { sessionKey: selectedKey, limit: 1 }]] : []),
       ["sessions.list", { limit: 200, search: selectedKey, includeDerivedTitles: true }],
     ]);
   },
@@ -236,31 +234,75 @@ it("rejects relative cwd filters for session/list", async () => {
   );
 });
 
-it("restores the chat up to attachment, then the ACP events, by either handle", async () => {
-  const messages = [{ role: "user", content: "Before", __openclaw: { id: "before" } }];
+it("loads the current chat and its ACP events by either handle across detach and reset", async () => {
+  let lifecycleRevision = "original";
+  const messages: Array<{
+    role: string;
+    content: string;
+    __openclaw: { id: string; runId?: string; kind?: string };
+  }> = [{ role: "user", content: "Before", __openclaw: { id: "before", runId: "r1" } }];
   const { agent, sessionUpdate } = fixture(
     [],
-    async (method) => (method === "sessions.get" ? { messages } : sessions([])),
+    async (method, params) => {
+      if (method === "sessions.get" || method === "chat.history") {
+        const page =
+          method === "chat.history" && messages.length > 1
+            ? params?.cursor === "older"
+              ? { messages: messages.slice(0, -1) }
+              : { messages: messages.slice(-1), olderCursor: "older" }
+            : { messages };
+        return { ...page, sessionId: "gateway-chat", sessionInfo: { lifecycleRevision } };
+      }
+      if (method === "chat.send") {
+        const runId = String(params?.idempotencyKey);
+        messages.push(
+          { role: "user", content: "Flattened Gateway prompt", __openclaw: { id: "q2", runId } },
+          { role: "assistant", content: "Committed answer", __openclaw: { id: "a2", runId } },
+        );
+        return { runId, status: "ok" };
+      }
+      return sessions([]);
+    },
     { defaultSessionKey: sessionKey },
   );
   const { sessionId } = await agent.newSession(createNewSessionRequest(cwd));
   await agent.setSessionMode({ sessionId, modeId: "off" });
-  messages.push({ role: "user", content: "After", __openclaw: { id: "after" } });
-  for (const handle of [sessionId, sessionKey]) {
+  await agent.prompt(createPromptRequest(sessionId, "Exact editor prompt"));
+  messages.push({ role: "user", content: "After", __openclaw: { id: "after", runId: "r3" } });
+  const load = async (handle: string) => {
     sessionUpdate.mockClear();
     await agent.loadSession(createLoadSessionRequest(handle, cwd));
-    const updates = sessionUpdate.mock.calls
-      .map(([{ update }]) => update)
-      .filter(
-        (update) =>
-          update.sessionUpdate === "user_message_chunk" ||
-          update.sessionUpdate === "current_mode_update",
-      );
-    expect(updates).toMatchObject([
-      { sessionUpdate: "user_message_chunk", content: { text: "Before" } },
-      { sessionUpdate: "current_mode_update", currentModeId: "off" },
+    return sessionUpdate.mock.calls.flatMap(([{ update }]) => {
+      if (update.sessionUpdate === "current_mode_update") {
+        return [update.currentModeId];
+      }
+      if (
+        (update.sessionUpdate === "user_message_chunk" ||
+          update.sessionUpdate === "agent_message_chunk") &&
+        update.content.type === "text"
+      ) {
+        return [update.content.text];
+      }
+      return [];
+    });
+  };
+  for (const handle of [sessionId, sessionKey]) {
+    expect(await load(handle)).toEqual([
+      "Before",
+      "off",
+      "Exact editor prompt",
+      "Committed answer",
+      "After",
     ]);
   }
+  lifecycleRevision = "after-reset";
+  messages.push(
+    { role: "system", content: "Reset", __openclaw: { kind: "reset", id: "reset-boundary" } },
+    { role: "user", content: "New chat", __openclaw: { id: "new", runId: "r4" } },
+  );
+  expect(await load(sessionKey)).toEqual(["New chat"]);
+  await agent.setSessionMode({ sessionId: sessionKey, modeId: "high" });
+  expect(await load(sessionId)).toEqual(["New chat", "high"]);
 });
 
 it("rejects resume for a missing Gateway session without creating bridge state", async () => {
@@ -349,7 +391,7 @@ it.each(["resume", "load"] as const)(
     expectConfigOption(result.configOptions, "thought_level", { currentValue: "adaptive" });
     expect(sessionStore.getSession(sessionId)?.sessionKey).toBe(sessionKey);
     if (resume) {
-      expect(request.mock.calls.map(([method]) => method)).not.toContain("sessions.get");
+      expect(request.mock.calls.map(([method]) => method)).not.toContain("chat.history");
     }
     expect(sessionUpdate).toHaveBeenCalledWith({
       sessionId,

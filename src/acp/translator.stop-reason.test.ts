@@ -9,6 +9,17 @@ import { createPromptScenario } from "./translator.scenario.test-support.js";
 
 const sessionId = "session-1";
 const sessionKey = "agent:main:main";
+const ledgerSession = {
+  sessionId,
+  sessionKey,
+  cwd: "/tmp",
+  complete: true,
+  boundary: {
+    gatewayHistoryThrough: null,
+    gatewaySessionId: "gateway-chat",
+    gatewayLifecycleRevision: "original",
+  },
+};
 const closeError = () => new Error("gateway closed (1006): connection lost");
 const throwClose = () => {
   throw closeError();
@@ -110,7 +121,7 @@ it.each([true, false])(
   "makes disconnect notices durable at the grace deadline (accepted=%s)",
   async (accepted) => {
     const h = timedHarness({ send: accepted ? () => ({}) : throwClose, wait: throwClose });
-    await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    await h.eventLedger.startSession(ledgerSession);
     const prompt = await start(h);
     if (accepted) {
       await h.recorded;
@@ -375,7 +386,7 @@ async function recoveryHarness(
             ],
     }),
   });
-  await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+  await h.eventLedger.startSession(ledgerSession);
   const pending = await start(h);
   const runId = pending.runId;
   return {
@@ -394,8 +405,15 @@ async function recoveryHarness(
   };
 }
 
-async function reloadMessages(h: ReturnType<typeof harness>) {
-  const fresh = createPromptScenario({ sessions: [], eventLedger: h.eventLedger });
+async function reloadMessages(h: ReturnType<typeof harness>, messages: unknown[] = []) {
+  const fresh = createPromptScenario({
+    sessions: [],
+    eventLedger: h.eventLedger,
+    request: (method) =>
+      method === "chat.history"
+        ? { messages, sessionId: "gateway-chat", sessionInfo: { lifecycleRevision: "original" } }
+        : {},
+  });
   await fresh.agent.loadSession(createLoadSessionRequest(sessionId));
   return fresh.sessionUpdate.mock.calls.flatMap(([{ update }]) =>
     (update.sessionUpdate === "user_message_chunk" ||
@@ -425,7 +443,7 @@ it.each([
         messages: [{ role: "assistant", content: "A1", __openclaw: { runId: h.runIds[0] } }],
       }),
     });
-    await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    await h.eventLedger.startSession(ledgerSession);
     const release = createDeferred();
     const record = h.eventLedger.recordUserPrompt.bind(h.eventLedger);
     vi.spyOn(h.eventLedger, "recordUserPrompt").mockImplementationOnce(async (params) => {
@@ -456,7 +474,7 @@ it.each([
   },
 );
 
-it("replays only the confirmed question when Stop wins during reconnect history lookup", async () => {
+it("replays the committed answer without reviving a prompt stopped during recovery", async () => {
   const reading = createDeferred();
   const release = createDeferred();
   const h = harness({
@@ -470,7 +488,7 @@ it("replays only the confirmed question when Stop wins during reconnect history 
       };
     },
   });
-  await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+  await h.eventLedger.startSession(ledgerSession);
   const first = await h.active(sessionId, "Q1");
   reconnect(h.agent);
   try {
@@ -481,7 +499,11 @@ it("replays only the confirmed question when Stop wins during reconnect history 
     release.resolve();
   }
   await h.agent.shutdown();
-  expect(await reloadMessages(h)).toEqual([["user_message_chunk", "Q1"]]);
+  const committed = { role: "assistant", content: "A1", __openclaw: { runId: first.runId } };
+  expect(await reloadMessages(h, [committed])).toEqual([
+    ["user_message_chunk", "Q1"],
+    ["agent_message_chunk", "A1"],
+  ]);
 });
 
 it.each(["reconciled", "live final", "history unavailable"] as const)(
@@ -500,7 +522,7 @@ it.each(["reconciled", "live final", "history unavailable"] as const)(
         };
       },
     });
-    await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    await h.eventLedger.startSession(ledgerSession);
     const prompt = await start(h);
     reconnect(h.agent);
     if (completion === "live final") {

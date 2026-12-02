@@ -84,7 +84,7 @@ export class AcpTranslatorSessionUpdates {
     session: AcpTranslatorLedgerSessionRef,
     options: Pick<
       Parameters<AcpEventLedger["startSession"]>[0],
-      "complete" | "reset" | "gatewayHistoryThrough"
+      "complete" | "reset" | "ifMissing" | "boundary"
     >,
   ): Promise<void> {
     if (this.stopped) {

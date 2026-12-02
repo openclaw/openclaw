@@ -335,10 +335,15 @@ replay history. Their `estimated_bytes` columns count the UTF-8 bytes of each
 persisted text field, plus 32 bytes per row. Session totals include their events.
 This is a retained-content estimate, not a limit on SQLite file, page, or WAL size.
 
-Attaching to a Gateway chat records its last message ID (or `null` for an empty
-chat) in the first ledger event row. This boundary is not an ACP update and
-contains no transcript text. Older readers skip it; pre-existing ledgers have no
-boundary to recover. Both use the same tables, pruning and byte accounting.
+An ACP attachment records the Gateway session ID, lifecycle revision (when
+present), and last visible message ID (or `null` for an empty chat) in a private
+ledger event. A reset can preserve the Gateway session ID but changes its
+lifecycle revision. Reload replaces a stale binding and its events in the
+existing ledger start transaction. Older ledgers without a verifiable boundary
+can still contribute run-matched events; the next bound marker identifies where
+exact recording for the verified conversation starts. Markers contain no
+transcript text. Older readers skip non-update records. Tables, pruning, schema
+version, and byte accounting are unchanged.
 
 Older releases counted characters inconsistently, undercounting Unicode and
 allowing unchanged metadata writes to drift. Explicit Doctor shared-state

@@ -49,7 +49,7 @@ function harness(
       if (method === "sessions.list" && options.row) {
         return { sessions: [options.row] };
       }
-      if (method === "sessions.get" && options.transcript) {
+      if (method === "chat.history" && options.transcript) {
         return options.transcript();
       }
       return { ok: true };
@@ -141,11 +141,11 @@ it("replays transcript text and thinking with current session controls and usage
   });
 });
 
-it("loads controls with an empty transcript when sessions.get fails", async () => {
+it("loads controls with an empty transcript when chat.history fails", async () => {
   const { agent, sessionUpdate } = harness({
     row: { ...row, derivedTitle: undefined, thinkingLevel: "adaptive" },
     transcript: () => {
-      throw new Error("sessions.get unavailable");
+      throw new Error("chat.history unavailable");
     },
   });
   const result = await agent.loadSession(createLoadSessionRequest(sessionId));
