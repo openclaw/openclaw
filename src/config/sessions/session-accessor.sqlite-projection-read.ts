@@ -40,7 +40,7 @@ import type {
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import {
   readTranscriptPayload,
-  transcriptEventJsonSql,
+  transcriptEventDependencyNavigationSql,
   transcriptPredicateSql,
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
@@ -186,18 +186,30 @@ export function selectActiveTranscriptMetadataRows(database: Pick<TranscriptRead
     ]);
 }
 
-/** Reset navigation omits placement data; the active-facts owner (else the full row) supplies it. */
+/** Reset navigation omits placement data; the active-facts owner (else its bodiless projection) supplies it. */
 export function selectResetPlacementFactsSql(database: Pick<TranscriptReadDatabase, "db">) {
   const facts = getActiveTranscriptKysely(database)
     .selectFrom("session_transcript_active_event_facts as facts")
     .select("facts.dependency_navigation_json")
     .where("facts.session_id", "=", sql.ref<string>("transcript_events.session_id")) // kysely-allow-raw: fixed outer column
     .where("facts.seq", "=", sql.ref<number>("transcript_events.seq")); // kysely-allow-raw: fixed outer column
+  const eligible = getActiveTranscriptKysely(database)
+    .selectFrom("session_transcript_active_events as active")
+    .select("active.context_eligible")
+    .where("active.session_id", "=", sql.ref<string>("transcript_events.session_id")) // kysely-allow-raw: fixed outer column
+    .where("active.event_seq", "=", sql.ref<number>("transcript_events.seq")); // kysely-allow-raw: fixed outer column
+  const fallback = transcriptEventDependencyNavigationSql(
+    database.db,
+    sql.lit(0),
+    "transcript_events",
+  );
   const type = transcriptPredicateSql(database.db, "navigation_type");
-  return /* kysely-allow-raw: only custom rows and assistant messages can carry placement facts. */ sql<
+  // Placement lives on custom rows and on results kept out of context (or not yet classified).
+  return /* kysely-allow-raw: facts row first, else the same bodiless projection the facts owner stores. */ sql<
     string | null
-  >`CASE WHEN ${type} = 'custom' OR (${type} = 'message' AND ${transcriptPredicateSql(database.db, "message_role")} = 'assistant')
-    THEN coalesce((${facts}), ${transcriptEventJsonSql(database.db)}) END`;
+  >`CASE WHEN ${type} = 'custom'
+      OR (${type} = 'message' AND ${transcriptPredicateSql(database.db, "message_role")} = 'assistant' AND coalesce((${eligible}), 0) = 0)
+    THEN coalesce((${facts}), ${fallback}) END`;
 }
 
 /** Materialize only physical events already selected in the caller's admitted snapshot. */
