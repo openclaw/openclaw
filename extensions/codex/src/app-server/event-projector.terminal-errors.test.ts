@@ -249,6 +249,73 @@ describe("CodexAppServerEventProjector terminal errors", () => {
     },
   );
 
+  it.each([0, 2])(
+    "carries the terminal cyber refusal past an earlier shell exit %i",
+    async (exitCode) => {
+      const projector = await createProjector();
+      const command = {
+        type: "commandExecution",
+        id: "read-guide",
+        command: "cat README.md",
+        cwd: "/workspace",
+        source: "agent",
+        commandActions: [],
+        processId: null,
+      };
+      await projector.handleNotification(
+        forCurrentTurn("item/started", { item: { ...command, status: "inProgress" } }),
+      );
+      await projector.handleNotification(
+        forCurrentTurn("item/completed", {
+          item: { ...command, status: exitCode ? "failed" : "completed", exitCode, durationMs: 1 },
+        }),
+      );
+      // No assistant text arrives when a provider blocks the next request.
+      // The reply renderer reads only the completed assistant for THIS attempt.
+      await projector.handleNotification(
+        terminalError(
+          { message: "request denied", codexErrorInfo: "cyberPolicy" },
+          "turn/completed",
+        ),
+      );
+      const result = snapshot(projector);
+      expect(result.currentAttemptCompletedAssistant).toBe(result.currentAttemptAssistant);
+      expect(result.currentAttemptCompletedAssistant?.diagnostics?.[0]).toMatchObject({
+        type: "provider_refusal",
+        details: { category: "cyber" },
+      });
+      if (exitCode) {
+        expect(result.lastToolError?.toolName).toBe("bash"); // Still available in diagnostics.
+      } else {
+        expect(result.lastToolError).toBeUndefined();
+      }
+    },
+  );
+
+  it("does not invent a terminal refusal for a retry notice followed by a real answer", async () => {
+    const projector = await createProjector();
+    await projector.handleNotification(
+      appServerError({ message: "request denied", codexErrorInfo: "cyberPolicy", willRetry: true }),
+    );
+    await projector.handleNotification(
+      turnCompleted([{ type: "agentMessage", id: "ok", text: "final answer" }]),
+    );
+    const result = snapshot(projector);
+    expect(result.assistantTexts).toEqual(["final answer"]);
+    expect(result.currentAttemptCompletedAssistant).toBeUndefined();
+  });
+
+  it("accepts a non-retrying refusal on its own, unless the user cancels", async () => {
+    const abort = new AbortController();
+    const projector = await createProjector(undefined, { runAbortSignal: abort.signal });
+    await projector.handleNotification(
+      terminalError({ message: "request denied", codexErrorInfo: "cyberPolicy" }),
+    );
+    expect(snapshot(projector).currentAttemptCompletedAssistant?.stopReason).toBe("error");
+    abort.abort();
+    expect(snapshot(projector).currentAttemptCompletedAssistant).toBeUndefined();
+  });
+
   it("upgrades same-turn misalignment findings at exact UTF-8 limits without borrowing another turn's continuation", async () => {
     const projector = await createProjector();
     const error = {

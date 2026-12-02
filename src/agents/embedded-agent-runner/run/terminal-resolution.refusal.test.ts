@@ -60,7 +60,7 @@ describe("terminal refusal resolution", () => {
             payloads: [
               {
                 isError: true,
-                text: "The provider refused this request (category: cyber). Revise the request and try again.",
+                text: "Cyber policy blocked the next step before it ran. Earlier commands may already have run.",
               },
             ],
           },

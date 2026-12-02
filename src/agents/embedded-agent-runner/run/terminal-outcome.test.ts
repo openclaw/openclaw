@@ -48,7 +48,7 @@ describe("embedded run attempt terminal outcome", () => {
       refusal: true,
       category: "cyber",
       expected:
-        "The provider refused this request (category: cyber). Revise the request and try again.",
+        "Cyber policy blocked the next step before it ran. Earlier commands may already have run.",
     },
     {
       name: "untrusted refusal category",

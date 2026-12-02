@@ -35,6 +35,32 @@ function prepareRequest(
 }
 
 describe("prepared provider errors after settled tools", () => {
+  it.each([false, true])(
+    "reports a cyber stop once without replaying earlier actions (shell failed: %s)",
+    (shellFailed) => {
+      const attempt = createSettledProviderFailureAttempt({
+        lastToolError: shellFailed ? { toolName: "bash", error: "exit 2" } : undefined,
+      });
+      const assistant = attempt.currentAttemptCompletedAssistant!;
+      assistant.errorMessage = "private upstream error details";
+      assistant.diagnostics = [
+        {
+          type: "provider_refusal",
+          timestamp: 0,
+          details: { provider: "openai", category: "cyber" },
+        },
+      ];
+      const request = prepareRequest(attempt);
+      expect(request.payloadsWithToolMedia).toEqual([
+        expect.objectContaining({
+          isError: true,
+          text: "Cyber policy blocked the next step before it ran. Earlier commands may already have run.",
+        }),
+      ]);
+      expect(resolveSettledTurnFinalizationRequest(request)).toBeNull();
+    },
+  );
+
   it.each([
     { name: "no prior text", assistantTexts: [] },
     { name: "prior NO_REPLY", assistantTexts: ["NO_REPLY"] },
