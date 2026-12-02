@@ -339,7 +339,7 @@ export interface Usage {
    * Omitted on older transcripts and adapters that do not report completeness.
    */
   usageReport?: { state: "available" | "unavailable" };
-  /** Provider-measured output generation rate for this call, excluding prompt processing. */
+  /** Measured output generation rate for a local model call, excluding prompt processing. */
   generationTokensPerSecond?: number;
   /** Exact context snapshot for the final provider iteration. */
   contextUsage?:
@@ -874,6 +874,8 @@ export interface Model<TApi extends Api = Api> {
   api: TApi;
   provider: Provider;
   baseUrl: string;
+  /** This provider is configured as a relay for hosted inference. */
+  remote?: true;
   reasoning: boolean;
   /**
    * Maps OpenClaw thinking levels to provider/model-specific values.

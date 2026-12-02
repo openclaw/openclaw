@@ -504,7 +504,9 @@ describe("OpenAI-compatible provider processing timing", () => {
   it.each([false, true])(
     "preserves final timing in both transports (direct=%s)",
     async (direct) => {
-      const { output, run } = streamFixture();
+      const { output, run } = streamFixture(
+        makeCompletionsModel({ provider: "llama-cpp", baseUrl: "http://192.168.1.8:8080/v1" }),
+      );
       const previousDiagnostic = { type: "previous", timestamp: 1 };
       output.diagnostics = [previousDiagnostic];
       await run(
@@ -539,6 +541,44 @@ describe("OpenAI-compatible provider processing timing", () => {
     ]);
     expect(output.diagnostics).toBeUndefined();
   });
+
+  it("omits generation speed when a local alias returns a cloud model", async () => {
+    const { output } = await runChunks(
+      [
+        makeCompletionsChunk({ content: "ok" }, "stop", {
+          model: "upstream:cloud",
+          timings: { predicted_per_second: 24.5 },
+        }),
+        usageChunk(2),
+      ],
+      makeCompletionsModel({ provider: "ollama", baseUrl: "http://localhost:11434/v1" }),
+    );
+    expect(output.usage.output).toBe(2);
+    expect(output.usage.generationTokensPerSecond).toBeUndefined();
+  });
+
+  it.each([
+    ["openrouter", "https://openrouter.ai/api/v1", "test-model", false],
+    ["llama-cpp", "https://hosted.example/v1", "test-model", false],
+    ["openrouter", "http://localhost:8080/v1", "test-model", false],
+    ["llama-cpp", "http://localhost:8080/v1", "test-model", true],
+    ["ollama", "http://localhost:11434/v1", "test-model:cloud", false],
+  ] as const)(
+    "omits generation speed on a hosted route (%s, %s, %s, remote=%s)",
+    async (provider, baseUrl, id, remote) => {
+      const { output } = await runChunks(
+        [
+          makeCompletionsChunk({ content: "ok" }, "stop", {
+            timings: { predicted_per_second: 24.5 },
+          }),
+          usageChunk(2),
+        ],
+        makeCompletionsModel({ provider, baseUrl, id, ...(remote ? { remote } : {}) }),
+      );
+      expect(output.usage.output).toBe(2);
+      expect(output.usage.generationTokensPerSecond).toBeUndefined();
+    },
+  );
 
   it.each([false, true])(
     "keeps the reply when the terminal timing is null (direct=%s)",

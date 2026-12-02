@@ -14,6 +14,7 @@ import {
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonEmptyStringPreservingWhitespace } from "@openclaw/normalization-core/string-coerce";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
+import { getAiTransportHost } from "../host.js";
 import type { OpenAICompletionsOptions } from "../provider-options.js";
 import {
   createOpenAICompletionsToolCallDeltaNormalizer,
@@ -683,7 +684,10 @@ export async function processCompletionsStream(
       details: { processingMs: providerProcessingMs },
     });
   }
-  if (generationTokensPerSecond !== undefined) {
+  if (
+    generationTokensPerSecond !== undefined &&
+    getAiTransportHost().isLocalGenerationModel?.(model, output.responseModel)
+  ) {
     output.usage.generationTokensPerSecond = generationTokensPerSecond;
   }
   if (suppressedReasoning) {
