@@ -116,9 +116,9 @@ describe("Doctor same-version required dependency repair", () => {
             };
             const first = await install(installParams);
             // Corrupt a same-version generation, not just the original legacy project.
-            const installed = await install({ ...installParams, mode: "update" });
-            expect(installed.targetDir).not.toBe(first.targetDir);
-            return installed;
+            const generation = await install({ ...installParams, mode: "update" });
+            expect(generation.targetDir).not.toBe(first.targetDir);
+            return generation;
           });
           const packageInfo = managedPackage(installed.targetDir)!;
           const dependencyDir = path.join(packageInfo.projectRoot, "node_modules", dependency);
