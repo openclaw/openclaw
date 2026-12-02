@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
 import { runReplyAgent } from "./agent-runner-run.js";
 import { runPreparedReply } from "./get-reply-run.js";
@@ -37,4 +38,40 @@ describe("runPreparedReply owner decision", () => {
       operation.complete();
     }
   });
+
+  it.each([
+    { kind: "session event", turnSource: "event", expectedOwners: ["1001"] },
+    { kind: "WebChat message", turnSource: undefined, expectedOwners: undefined },
+  ] as const)(
+    "takes the owner line from the session route only for a session event ($kind)",
+    async ({ turnSource, expectedOwners }) => {
+      // An exec started in a parent's sessions_send turn completes on that turn's WebChat route,
+      // whose owner list holds no telegram owner; the prompt keeps the session's owners.
+      const params = baseParams({
+        isNewSession: false,
+        sessionId: "session-event-owner",
+        cfg: { session: {}, channels: {}, agents: { defaults: {} }, commands: { ownerAllowFrom: ["telegram:1001"] } },
+        sessionEntry: {
+          sessionId: "session-event-owner",
+          updatedAt: Date.now(),
+          delivery: normalizeSessionDeliveryState({
+            context: { channel: "telegram", to: "1001" },
+            origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
+          }),
+        },
+      });
+      Object.assign(params.ctx, {
+        InternalTurnSource: turnSource,
+        OriginatingChannel: "webchat",
+        Surface: "webchat",
+        Provider: "webchat",
+      });
+      params.command = { ...params.command, surface: "webchat", channel: "webchat", ownerList: [] };
+
+      await runPreparedReply(params);
+      const call = expectDefined(vi.mocked(runReplyAgent).mock.calls.at(-1)?.[0], "run call");
+      expect(call.followupRun.run.ownerNumbers).toEqual(expectedOwners);
+      expect(call.followupRun.run.senderIsOwner).not.toBe(true);
+    },
+  );
 });

@@ -13,6 +13,7 @@ import {
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
+import { resolveSessionOwnerPromptNumbers } from "../../agents/command/attempt-tool-context.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
@@ -627,11 +628,19 @@ export async function executePreparedReplyRun(
           ? timeoutMs
           : undefined,
       blockReplyBreak: resolvedBlockStreamingBreak,
-      ownerNumbers: resolveOwnerPromptNumbers({
-        ownerNumbers: command.ownerList,
-        senderId: command.senderId,
-        senderIsOwner: command.senderIsOwner,
-      }),
+      // A session event has no sender: its prompt names the session's owners, as agent turns do,
+      // not those of the route the event arrived on (an exec started in a sessions_send turn).
+      ownerNumbers:
+        (ctx.InternalTurnSource ?? sessionCtx.InternalTurnSource) === "event"
+          ? resolveSessionOwnerPromptNumbers(cfg, preparedSessionState.sessionEntry?.delivery, {
+              channel: replyRoute.channel,
+              accountId: replyRoute.accountId,
+            })
+          : resolveOwnerPromptNumbers({
+              ownerNumbers: command.ownerList,
+              senderId: command.senderId,
+              senderIsOwner: command.senderIsOwner,
+            }),
       inputProvenance,
       ...(opts?.suppressNextUserMessagePersistence
         ? { suppressNextUserMessagePersistence: true }

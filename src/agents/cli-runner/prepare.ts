@@ -89,6 +89,10 @@ import {
 import { createUnrecordedScheduledAccountRefusal } from "../scheduled-unrecorded-account.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
+import {
+  resolveSubagentStandingInstructions,
+  splitSessionExtraSystemPrompt,
+} from "../subagents/spawn/subagent-standing-instructions.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { assertNativeCronCreatorCapabilities } from "../tools/cron-tool-creator-cap.js";
@@ -501,10 +505,35 @@ async function prepareCliRunContextWithinReadFence(
       }
     }
   }
-  const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
+  // A subagent's system prompt carries its standing policy on every turn, whichever turn woke
+  // it; the context of the waking turn goes with that turn, as in embedded runs.
+  const subagentInstructions =
+    isSideQuestion || params.isolatedCompletion
+      ? undefined
+      : await resolveSubagentStandingInstructions({
+          sessionKey: params.sessionKey,
+          agentId: sessionAgentId,
+          config: params.config,
+          spawnDepth: params.sessionEntry?.spawnDepth,
+          cleanupBundleMcpOnRunEnd: params.cleanupBundleMcpOnRunEnd,
+        });
+  const subagentPrompt = subagentInstructions
+    ? splitSessionExtraSystemPrompt({ ...params, standingInstructions: subagentInstructions })
+    : undefined;
+  if (subagentPrompt?.turnInstructions.length) {
+    params = {
+      ...params,
+      runtimeContextFragments: [
+        ...(params.runtimeContextFragments ?? []),
+        ...subagentPrompt.turnInstructions,
+      ],
+    };
+  }
+  const extraSystemPrompt = (subagentPrompt?.persistent ?? params.extraSystemPrompt)?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
-  const bindingExtraSystemPromptStatic =
-    bindingFacts?.extraSystemPromptStatic ?? params.extraSystemPromptStatic;
+  const bindingExtraSystemPromptStatic = subagentPrompt
+    ? undefined
+    : (bindingFacts?.extraSystemPromptStatic ?? params.extraSystemPromptStatic);
   const baseExtraSystemPromptHash =
     bindingExtraSystemPromptStatic !== undefined
       ? hashCliSessionText(bindingExtraSystemPromptStatic.trim() || undefined)
