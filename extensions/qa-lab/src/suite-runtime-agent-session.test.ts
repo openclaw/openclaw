@@ -635,7 +635,8 @@ describe("qa suite runtime agent session helpers", () => {
         stopReason: "stop",
       });
     };
-    const channel = createQaChannelTransport(createQaBusState());
+    const state = createQaBusState();
+    const channel = createQaChannelTransport(state);
     const transport = {
       ...channel,
       waitForCondition: async <T>(check: () => Promise<T | undefined>) => {
@@ -644,11 +645,28 @@ describe("qa suite runtime agent session helpers", () => {
           return first;
         }
         await finishBetweenReads();
-        return channel.waitForCondition(check, 1, 0);
+        if (mode === "partial") {
+          return vi.fn<() => Promise<never>>().mockRejectedValue("private non-error rejection")();
+        }
+        return channel.waitForCondition(
+          async () => {
+            if (mode === "nested only") {
+              state.addOutboundMessage({
+                accountId: channel.accountId,
+                to: "dm:synthetic",
+                text: "status: failed private outbound error",
+              });
+            }
+            return check();
+          },
+          1,
+          0,
+        );
       },
     };
     const primaryModel = "openai/gpt-5.4";
     const result = await runLoadedScenarioFlow(scenario.id, {
+      state,
       api: {
         ...sessionApi,
         fs,
@@ -690,11 +708,12 @@ describe("qa suite runtime agent session helpers", () => {
       startedAt: new Date(0),
       finishedAt: new Date(1),
     });
-    const trace = `checkpoint=2 nativeWait=${expected}`;
+    const trace = `Pending restart checkpoint not observed; checkpoint=2 nativeWait=${expected}`;
+    expect(result.details).toBe(trace);
     for (const file of [artifacts.reportPath, artifacts.summaryPath, artifacts.evidencePath]) {
       const report = await fs.readFile(file, "utf8");
       expect(report).toContain(trace);
-      expect(report).not.toContain("private final text");
+      expect(report).not.toMatch(/private (?:final text|outbound error|non-error rejection)/u);
     }
   });
 
