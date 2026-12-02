@@ -447,7 +447,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
             details.push(terminalText`  active: ${displayPath(active.source)} (${active.origin})`);
             if (active.status === "error") {
               details.push(
-                terminalText`  active status: error${active.error ? `: ${active.error}` : ""}`,
+                terminalText`  active status: error${active.error ? `: ${formatPluginDiagnosticText(active.error)}` : ""}`,
               );
             }
           }
