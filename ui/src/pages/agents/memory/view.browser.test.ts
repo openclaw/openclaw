@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page as browserPage } from "vitest/browser";
 import "../../../styles.css";
 import "../../../styles/settings.css";
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
@@ -23,7 +23,7 @@ afterEach(() => {
 
 describe.skipIf(!hasBrowserLayout)("dream diary browser layout", () => {
   it("keeps both Knowledge action labels inside their buttons on a phone", async () => {
-    await page.viewport(390, 844);
+    await browserPage.viewport(390, 844);
     host = document.body.appendChild(document.createElement("div"));
     host.className = "shell--settings";
     const state = createDreamingViewState();
