@@ -7,7 +7,7 @@ import UIKit
 @MainActor
 struct ChatReadingPositionSendTests {
     private final class Source: NSObject, UICollectionViewDataSource {
-        let count: Int
+        var count: Int
         let marker: ChatReadingPosition.Marker
 
         init(count: Int, marker: ChatReadingPosition.Marker) {
@@ -24,6 +24,55 @@ struct ChatReadingPositionSendTests {
             if index.item == self.count - 1 { cell.contentView.addSubview(self.marker) }
             return cell
         }
+    }
+
+    private final class RecordingCollection: UICollectionView {
+        var largestForwardStep: CGFloat = 0
+
+        override func setContentOffset(_ offset: CGPoint, animated: Bool) {
+            self.largestForwardStep = max(self.largestForwardStep, offset.y - self.contentOffset.y)
+            super.setContentOffset(offset, animated: animated)
+        }
+    }
+
+    @Test func replyGrowthDoesNotSnapToTheBottomInOneLayoutPass() async throws {
+        let layout = UICollectionViewFlowLayout()
+        layout.itemSize = CGSize(width: 390, height: 80)
+        layout.minimumLineSpacing = 0
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        let collection = RecordingCollection(frame: window.bounds, collectionViewLayout: layout)
+        collection.contentInsetAdjustmentBehavior = .never
+        collection.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+        let position = ChatReadingPosition()
+        let marker = ChatReadingPosition.Marker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.owner = position
+        let source = Source(count: 12, marker: marker)
+        collection.dataSource = source
+        window.addSubview(collection)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        collection.layoutIfNeeded()
+        collection.contentOffset.y = collection.contentSize.height - collection.bounds.height
+        collection.layoutIfNeeded()
+        position.attach(from: marker)
+        position.workingRowOnly = true
+        collection.layoutIfNeeded()
+        collection.largestForwardStep = 0
+        let start = collection.contentOffset.y
+        source.count += 5
+        collection.insertItems(at: (12..<17).map { IndexPath(item: $0, section: 0) })
+        collection.layoutIfNeeded()
+        #expect(collection.contentSize.height - collection.bounds.height >= start + 390)
+        // The first layout must make room for the live row before the display link can fire.
+        #expect(collection.contentOffset.y > start + 1)
+        #expect(collection.contentOffset.y - start <= collection.bounds.height / 30 + 1)
+        let bottom = collection.contentSize.height - collection.bounds.height
+        let deadline = ContinuousClock.now + .seconds(3)
+        while collection.contentOffset.y < bottom - 1, deadline > .now {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(abs(collection.contentOffset.y - bottom) <= 1)
+        #expect(collection.largestForwardStep <= collection.bounds.height / 30 + 1)
     }
 
     @Test func `a sent turn whose row registers after the layout pass is placed in the next pass`() {

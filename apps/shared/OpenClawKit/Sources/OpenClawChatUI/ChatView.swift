@@ -411,7 +411,7 @@ extension OpenClawChatView {
         guard self.scroll.isAtLiveEdge != isAtLiveEdge else { return }
         self.scroll.isAtLiveEdge = isAtLiveEdge
         #if os(iOS)
-        self.scroll.hasNewerContentBelow = !isAtLiveEdge
+        self.scroll.hasNewerContentBelow = !isAtLiveEdge && self.scroll.followTarget != .latest
         #endif
         #if !os(iOS)
         guard self.hasPerformedInitialScroll else { return }
@@ -454,7 +454,6 @@ extension OpenClawChatView {
             .environment(\.defaultMinListRowHeight, 0)
             .environment(\.openClawCompletedMarkdownCache, self.completedMarkdown)
             .environment(\.openClawReadingPosition, self.scroll.readingPosition)
-            .modifier(ChatWorkingLineExit(self.showsWorkingIndicator, answer: self.hasVisibleStreamingAssistantText))
             .chatOlderHistoryTrigger(
                 self.olderHistory,
                 viewModel: self.viewModel,
@@ -894,7 +893,7 @@ extension OpenClawChatView {
         }
         // Below the words, where the finished turn's recap appears: above them, its removal
         // shifted the whole reply up as the final row replaced the live bubble.
-        ChatRunStatusContent {
+        ChatRunStatusContent(working: self.showsWorkingIndicator, answer: self.hasVisibleStreamingAssistantText) {
             if self.showsWorkingIndicator {
                 #if os(iOS)
                 let run = self.viewModel.liveUsageRunID

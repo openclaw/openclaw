@@ -823,12 +823,14 @@ extension OpenClawChatViewModel {
         }
 
         let isSelectedPendingRun = isPendingRun && self.liveUsageRunID == evt.runId
-        if evt.stream == "item", evt.data["kind"]?.value as? String == "preamble" {
-            if self.ownsLiveTelemetryRun(evt.runId), let startup = self.startupState(for: evt) {
-                self.reconcileRunStartup(startup)
-            }
+        if evt.stream == "item" {
             self.handleAgentNarration(evt)
-            return nil
+            if evt.data["kind"]?.stringValue == "preamble" {
+                if self.ownsLiveTelemetryRun(evt.runId), let startup = self.startupState(for: evt) {
+                    self.reconcileRunStartup(startup)
+                }
+                return nil
+            }
         }
         guard isSelectedPendingRun || isLegacySessionStream else { return nil }
         #if os(iOS)

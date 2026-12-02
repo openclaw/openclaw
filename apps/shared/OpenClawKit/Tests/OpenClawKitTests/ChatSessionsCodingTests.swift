@@ -4,6 +4,35 @@ import Testing
 @testable import OpenClawChatUI
 
 extension ChatSessionsCodingTests {
+    @Test @MainActor func commentaryKeepsItsPlaceWhenTheToolReceiptArrives() {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("run")
+        var expected: [String] = []
+        for (index, id) in ["display", "cable"].enumerated() {
+            let seq = 10 + index * 19
+            let ts = 3000 + index * 4500
+            model.handleTransportEvent(.agent(.init(runId: "run", seq: seq, stream: "item", ts: ts, data: [
+                "kind": .init("preamble"), "phase": .init("end"), "itemId": .init("comment-" + id),
+                "progressText": .init("Checking " + id),
+            ])))
+            model.handleTransportEvent(.agent(.init(runId: "run", seq: seq + 3, stream: "item", ts: ts + 16, data: [
+                "kind": .init("tool"), "phase": .init("start"), "itemId": .init("tool:" + id),
+                "toolCallId": .init(id), "title": .init("Check"),
+            ])))
+            // session.message contains just the tool block, dated to the start of the provider message.
+            model.handleTransportEvent(.sessionMessage(.init(
+                sessionKey: "main",
+                message: .init(
+                    role: "assistant", content: [.init(type: "toolCall", id: id, name: "exec")],
+                    timestamp: Double(ts - 2400), transcriptRunID: "run", stopReason: "toolUse"),
+                messageId: "receipt-" + id,
+                messageSeq: index + 1)))
+            expected += ["Checking " + id, id]
+            #expect(model.transcriptMessages.map { $0.content.first?.id ?? $0.rawText } == expected)
+        }
+    }
+
     @Test @MainActor func `CLI assistant text keeps its place before each live tool`() {
         let model = OpenClawChatViewModel(
             sessionKey: "main", transport: ToolResultIngestionTransport())

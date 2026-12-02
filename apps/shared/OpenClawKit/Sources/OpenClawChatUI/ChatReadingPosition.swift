@@ -540,6 +540,8 @@ final class ChatReadingPosition {
     private var blocks: [ObjectIdentifier: WeakMarker] = [:]
     private var reconciling = false
     private var jumpClock: JumpClock?
+    private var replyClock: JumpClock?
+    private var previousLayout: (geometry: ChatReadingGeometry, working: Bool)?
     private var prependSignpost = ChatScrollSignpostInterval("OlderPagePrepend")
     /// Space owned by the sent turn. SwiftUI owns the rest of each inset (header, keyboard and dock).
     private var room = UIEdgeInsets.zero
@@ -654,6 +656,9 @@ final class ChatReadingPosition {
     }
 
     func reset() {
+        self.replyClock?.stop()
+        self.replyClock = nil
+        self.previousLayout = nil
         self.jumpClock?.stop()
         self.jumpClock = nil
         self.finishEntrance()
@@ -1023,6 +1028,7 @@ final class ChatReadingPosition {
         self.setRoom(.zero)
         ChatScrollWriter.watch(collection)
         self.scroller = collection
+        self.previousLayout = nil
         // A horizontal-dominant swipe (drawer, back-swipe, sideways) must not scroll the transcript vertically.
         collection.isDirectionalLockEnabled = true
         self.sentinel?.removeFromSuperview()
@@ -1093,14 +1099,64 @@ final class ChatReadingPosition {
             }
             let interacting = collection.isTracking || collection.isDragging || collection.isDecelerating ||
                 self.follow?.isUserScrolling == true
+            let previous = self.previousLayout
+            self.previousLayout = (geometry, self.workingRowOnly)
             guard let write = self.policy.layout(
                 geometry,
                 interacting: interacting,
                 row: { self.row($0, in: collection) },
                 topRow: { self.topRow(in: collection, geometry) }) else { return }
+            if write.reason == .follow, self.policy.glide == nil, self.follow?.isKeyboardTransitioning != true,
+               let previous, previous.geometry.viewportHeight == geometry.viewportHeight,
+               previous.geometry.baseInsetBottom == geometry.baseInsetBottom, !UIAccessibility.isReduceMotionEnabled
+            {
+                if self.replyClock != nil { return }
+                // A whole paragraph can arrive in one layout pass. Keep following, but distribute
+                // its travel across frames. Opening history and keyboard avoidance still settle now.
+                if self.workingRowOnly || previous.working || self.policy.sentTurn != nil,
+                   geometry.contentHeight > previous.geometry.contentHeight, write.y - geometry.offsetY > Self.replyRoom
+                {
+                    // Make room for the activity row in this commit. The next display-link tick
+                    // can be delayed by layout of the incoming text, leaving the row under the composer.
+                    guard self.advanceReply(by: 1.0 / 30) else { return }
+                    var priorElapsed: TimeInterval = 0
+                    self.replyClock = JumpClock { [weak self] elapsed in
+                        defer { priorElapsed = elapsed }
+                        return self?.advanceReply(by: elapsed - priorElapsed) ?? false
+                    }
+                    return
+                }
+            }
             self.apply(write, to: collection)
             collection.layoutIfNeeded()
         }
+    }
+
+    /// Follow the remaining distance, not the original target: a second block or a List sizing
+    /// compensation can move the end again between display frames.
+    private func advanceReply(by interval: TimeInterval) -> Bool {
+        guard let collection = self.scroller, var geometry = self.geometry(collection), self.mode == .latest,
+              self.policy.jump == nil, self.policy.glide == nil, !collection.isTracking, !collection.isDragging,
+              !collection.isDecelerating, self.follow?.isUserScrolling != true,
+              self.follow?.isKeyboardTransitioning != true, !UIAccessibility.isReduceMotionEnabled
+        else {
+            self.replyClock = nil
+            self.sentinel?.setNeedsLayout()
+            return false
+        }
+        geometry.contentHeight -= self.settlingTail(in: collection)
+        let gap = geometry.bottomOffset - geometry.offsetY
+        // A late frame must not catch up in a single jump, even for a multi-screen reply.
+        let dt = min(interval, 1.0 / 30)
+        let visibleHeight = geometry.viewportHeight - geometry.insetTop - geometry.baseInsetBottom
+        let limit = max(1, visibleHeight) * dt
+        let step = min(limit, max(-limit, gap * (1 - exp(-12 * dt))))
+        let settled = abs(gap) <= 1
+        self.apply(ChatReadingWrite(
+            y: settled ? geometry.bottomOffset : geometry.offsetY + step,
+            reason: .follow), to: collection)
+        if settled { self.replyClock = nil }
+        return !settled
     }
 
     private func apply(_ write: ChatReadingWrite?, to scroll: UIScrollView) {
