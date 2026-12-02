@@ -31,10 +31,9 @@ before the session can continue. Queued messages stay held; review and retry eac
 message separately after continuation is accepted. A session stopped without
 reviewable findings cannot continue.
 
-When chat switches to a temporary model, the transcript shows a single line with
-the model name. If a reason was recorded, expand that line to see it. Chat shows
-another line when it switches to a different temporary model or returns to the
-selected one.
+Chat shows a system notice when it switches to a fallback model or returns to
+the selected model. The notice names both models and shows the reason, if one was
+recorded. It doesn't repeat while chat keeps using the same fallback model.
 
 An existing session with an empty transcript shows **No messages yet** and keeps
 the composer available. The agent welcome and recent sessions appear only on the

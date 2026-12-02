@@ -67,7 +67,7 @@ describe("model fallback transcript dividers", () => {
     const items = buildItems({ messages: history });
     expect(items.filter((item) => item.kind === "divider")).toEqual([
       expect.objectContaining({
-        label: "Using model-b temporarily",
+        label: "Model fallback: primary/model-a → secondary/model-b",
         description: "Reason: empty response",
         timestamp: 2000,
       }),
@@ -109,16 +109,16 @@ describe("model fallback transcript dividers", () => {
     const history = [notice, other, restored, again];
     const items = buildItems({ messages: structuredClone(history) });
     expect(items.filter((item) => item.kind === "divider")).toEqual([
-      expect.objectContaining({ label: "Using model-b temporarily" }),
-      expect.objectContaining({ label: "Using model-c temporarily" }),
+      expect.objectContaining({ label: "Model fallback: primary/model-a → secondary/model-b" }),
+      expect.objectContaining({ label: "Model fallback: primary/model-a → secondary/model-c" }),
       expect.objectContaining({
         key: expect.stringContaining("restore-1"),
-        label: "Back to model-a",
+        label: "Returned to selected model: secondary/model-c → primary/model-a",
         timestamp: 4000,
       }),
       expect.objectContaining({
         key: expect.stringContaining("switch-3"),
-        label: "Using model-b temporarily",
+        label: "Model fallback: primary/model-a → secondary/model-b",
       }),
     ]);
     expect(items.filter((item) => item.kind === "group")).toHaveLength(0);

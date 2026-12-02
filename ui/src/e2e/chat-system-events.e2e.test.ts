@@ -60,7 +60,7 @@ suite.define(() => {
           const gateway = await installMockGateway(page, { historyMessages: initial });
           await page.goto(suite.server.baseUrl + "chat");
           const disclosure = page.locator(".chat-system-events");
-          const summary = disclosure.locator(":scope > summary");
+          const summary = disclosure.locator("summary");
           const warning = page.locator(".chat-thread").getByText(warningText, { exact: true });
           if (grouped) {
             await summary.click();
@@ -132,18 +132,10 @@ suite.define(() => {
       "git diff --check",
       "git log -1 --oneline",
     ];
-    const switchToBackup = (id: string) => ({
-      ...fallback(id),
-      openclawDeliveryMirror: {
-        ...fallback(id).openclawDeliveryMirror,
-        toModel: "demo/orchard-mini",
-        reason: "rate_limit",
-      },
-    });
     const trail = commands.flatMap((command, i) => {
       const id = "check-" + i;
       return [
-        switchToBackup("receipt-" + i),
+        fallback("receipt-" + i),
         {
           ...message("assistant", "", "call-" + i),
           content: [{ type: "toolCall", id, name: "exec", arguments: { command } }],
@@ -158,27 +150,23 @@ suite.define(() => {
     });
     await suite.withPage(pageOptions, async ({ page }) => {
       await installMockGateway(page, {
-        models: [{ id: "orchard-mini", name: "Orchard Mini", provider: "demo" }],
-        historyMessages: [history[0]!, ...trail, switchToBackup("last"), history.at(-1)!],
+        historyMessages: [history[0]!, ...trail, fallback("last"), history.at(-1)!],
       });
       await page.goto(suite.server.baseUrl + "chat");
       const thread = page.locator(".chat-thread");
-      const label = thread.locator("summary").filter({ hasText: "Using Orchard Mini temporarily" });
-      const reason = thread.getByText("Reason: rate limit", { exact: true });
+      const notice = thread.locator(".chat-divider").filter({
+        has: page.getByRole("separator", { name: "Model fallback: Primary → Backup", exact: true }),
+      });
       for (const reload of [false, true]) {
         if (reload) {
           await page.reload();
         }
         await thread.getByText(answerText, { exact: true }).waitFor();
-        await label.waitFor();
-        expect(await label.count()).toBe(1);
-        expect(await reason.isVisible()).toBe(false);
+        expect(await notice.count()).toBe(1);
+        expect(await notice.getByText("Reason: capacity", { exact: true }).isVisible()).toBe(true);
         for (const command of commands) {
           expect(await thread.getByText(command, { exact: true }).isVisible()).toBe(true);
         }
-        await label.focus();
-        await page.keyboard.press("Enter");
-        await reason.waitFor();
       }
     });
   });
@@ -188,7 +176,7 @@ suite.define(() => {
       await installMockGateway(page, { historyMessages: history });
       await page.goto(suite.server.baseUrl + "chat");
       const disclosure = page.locator(".chat-system-events");
-      const summary = disclosure.locator(":scope > summary");
+      const summary = disclosure.locator("summary");
       await summary.waitFor();
       expect(await summary.textContent()).toContain("6 system events");
       expect(await disclosure.getAttribute("open")).toBeNull();
@@ -223,10 +211,10 @@ suite.define(() => {
         .allTextContents();
       expect(contents.map((text) => text.replace(/\s+/gu, " ").trim())).toEqual([
         "System · Gateway restartedGateway restarted. The conversation has been restored.",
-        "Using Backup temporarilyReason: capacity",
+        "Model fallback: Primary → BackupReason: capacity",
         "System · Gateway restarted" + warningText,
         "System · Gateway restartedThe workspace connection is available again.",
-        "Back to Primary",
+        "Returned to selected model: Backup → Primary",
         "System · Gateway restartedRecovery checks finished. Your conversation is ready.",
       ]);
       await summary.focus();

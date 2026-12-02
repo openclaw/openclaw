@@ -28,7 +28,6 @@ export function sameChatItemsStructuralInput(
     previous.runId === next.runId &&
     previous.compactionStatus === next.compactionStatus &&
     previous.locale === next.locale &&
-    previous.modelCatalog === next.modelCatalog &&
     previous.projectAutomations === next.projectAutomations &&
     previous.messages === next.messages &&
     previous.toolMessages === next.toolMessages &&
