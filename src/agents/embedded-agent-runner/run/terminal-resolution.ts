@@ -435,8 +435,7 @@ async function completeEmbeddedRun(
   const errorCode =
     extractErrorCode(terminalFailure) ?? resolveCurrentAttemptAssistant(input.attempt)?.errorCode;
   // Classify the typed error object here; once rendered, its message is display text only.
-  const promptFailoverReason =
-    promptError === undefined ? null : resolveFailoverReasonFromError(promptError, input.provider);
+  const promptFailoverReason = resolveFailoverReasonFromError(promptError, input.provider);
   // Warning suppression is presentation only: an unrecovered terminal failure
   // must retain error metadata and must not enter successful auth/trace bookkeeping.
   // Parent runs and lifecycle readers get the same user copy as the person, when one exists.
