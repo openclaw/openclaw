@@ -213,3 +213,13 @@ function normalizeDiscordBold(markdown: string): string {
 export function renderDiscordMarkdown(markdown: string, tableMode: MarkdownTableMode): string {
   return normalizeDiscordBold(convertMarkdownTables(markdown, tableMode));
 }
+
+/** Render a local draft and split it into preview chunks without sending it. */
+export function previewDiscordMarkdown(
+  draft: string,
+  tableMode: MarkdownTableMode,
+  limit: number,
+  split: (rendered: string, limit: number) => string[],
+): string[] {
+  return split(renderDiscordMarkdown(draft, tableMode), limit);
+}
