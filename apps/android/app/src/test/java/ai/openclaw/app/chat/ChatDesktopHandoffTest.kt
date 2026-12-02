@@ -49,9 +49,7 @@ class ChatDesktopHandoffTest {
       "desktop-proof",
       prompt
         .desktopHandoffQuestion()
-        ?.desktop
-        ?.source
-        ?.environmentId,
+        ?.desktopSourceID(),
     )
     assertNotNull(prompt.copy(submitting = true).desktopHandoffQuestion())
     for (status in listOf("answered", "cancelled", "expired")) {
@@ -62,6 +60,35 @@ class ChatDesktopHandoffTest {
     }
     assertNull(prompt.copy(recoveryUnavailable = true).desktopHandoffQuestion())
     assertNull(ChatQuestionPrompt(record.copy(questions = listOf(question.copy(desktop = null)))).desktopHandoffQuestion())
+  }
+
+  @Test
+  fun routesEverySupportedSourceWithoutChangingQuestionIdentity() {
+    for ((source, expected) in listOf(
+      """{"kind":"host"}""" to "gateway",
+      """{"kind":"node","nodeId":"exact-node"}""" to "node:exact-node",
+      """{"kind":"environment","environmentId":"exact-environment"}""" to "exact-environment",
+    )) {
+      val target = Json.decodeFromString<Question>(questionJson.replace("""{"kind":"environment","environmentId":"desktop-proof"}""", source))
+      val prompt = ChatQuestionPrompt(record.copy(questions = listOf(target)))
+      assertEquals(expected, prompt.desktopHandoffQuestion()?.desktopSourceID())
+      assertEquals("original-run", prompt.record.runId)
+      assertEquals("handoff-request", prompt.record.id)
+    }
+  }
+
+  @Test
+  fun rejectsUnknownIncompleteAndBlankSources() {
+    for (source in listOf(
+      """{"kind":"other"}""",
+      """{"kind":"node"}""",
+      """{"kind":"node","nodeId":" "}""",
+      """{"kind":"environment","environmentId":""}""",
+      """{"kind":"host","nodeId":"unexpected"}""",
+    )) {
+      val target = Json.decodeFromString<Question>(questionJson.replace("""{"kind":"environment","environmentId":"desktop-proof"}""", source))
+      assertNull(ChatQuestionPrompt(record.copy(questions = listOf(target))).desktopHandoffQuestion())
+    }
   }
 
   @Test
@@ -88,9 +115,7 @@ class ChatDesktopHandoffTest {
         "replacement-proof",
         current
           .desktopHandoffQuestion()
-          ?.desktop
-          ?.source
-          ?.environmentId,
+          ?.desktopSourceID(),
       )
       controller.resolveQuestion(current, mapOf("required_action" to listOf("Ready to recheck")))
       runCurrent()

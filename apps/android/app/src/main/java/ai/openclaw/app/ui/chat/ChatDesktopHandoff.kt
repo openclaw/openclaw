@@ -4,6 +4,7 @@ import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.desktopHandoffQuestion
+import ai.openclaw.app.chat.desktopSourceID
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.AppDialog
 import ai.openclaw.app.ui.ControlUiScreenFrame
@@ -40,7 +41,7 @@ internal fun ChatDesktopHandoff(
   onSkip: (ChatQuestionPrompt) -> Unit,
 ) {
   val question = prompt.desktopHandoffQuestion() ?: return
-  val desktop = question.desktop ?: return
+  val sourceID = question.desktopSourceID() ?: return
   AppDialog(
     onDismissRequest = onDismiss,
     properties =
@@ -75,7 +76,7 @@ internal fun ChatDesktopHandoff(
               DesktopViewer(
                 page = page,
                 isConnected = connected,
-                source = desktop.source.environmentId,
+                source = sourceID,
                 interactive = foreground,
               )
             }
@@ -104,6 +105,35 @@ internal fun ChatDesktopHandoff(
             card.placeRelative(if (compact) viewerWidth + gap else 0, if (compact) 0 else viewerHeight)
           }
         }
+      }
+    }
+  }
+}
+
+/** An explicit viewer request has no question or task-completion side effect. */
+@Composable
+internal fun ChatDesktopCommand(
+  sourceID: String,
+  page: NodeRuntime.GatewayControlPage?,
+  connected: Boolean,
+  foreground: Boolean,
+  onDismiss: () -> Unit,
+) {
+  AppDialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false),
+  ) {
+    BoxWithConstraints(
+      Modifier.fillMaxSize().background(ClawTheme.colors.surface).windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+      ControlUiScreenFrame(
+        title = nativeString("Desktop"),
+        icon = SettingsRoute.Desktop.icon,
+        onBack = onDismiss,
+        modifier = Modifier.imePadding(),
+        compact = maxHeight < 240.dp,
+      ) {
+        DesktopViewer(page = page, isConnected = connected, source = sourceID, interactive = foreground)
       }
     }
   }

@@ -111,9 +111,28 @@ it("represents a required manual step through the existing attributed question c
 });
 
 it.each([
+  { kind: "host" },
+  { kind: "node", nodeId: "exact-node" },
+  { kind: "environment", environmentId: "exact-environment" },
+])("preserves the exact selected desktop source: %j", (source) => {
+  const result = normalizeAskUserParams({
+    requiredAction: {
+      reason: "Blocked",
+      instructions: "Complete the visible manual step",
+      desktop: { source },
+    },
+  });
+  expect(result.questions[0]?.desktop?.source).toEqual(source);
+});
+
+it.each([
   ...[
-    { kind: "host" },
-    { kind: "node", nodeId: "node:other" },
+    { kind: "other" },
+    { kind: "host", nodeId: "unexpected" },
+    { kind: "node", nodeId: "" },
+    { kind: "node", nodeId: " " },
+    { kind: "node" },
+    { kind: "environment", environmentId: " " },
     { kind: "environment", environmentId: "" },
   ].map((source) => ({
     requiredAction: {

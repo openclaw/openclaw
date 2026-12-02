@@ -23,6 +23,14 @@ import {
 import type { GatewayNodeInvokeStream, GatewayRequestHandlerOptions } from "./shared-types.js";
 
 const mocks = vi.hoisted(() => ({
+  getNodeDesktopService: vi.fn<
+    () =>
+      | {
+          takeControl(nodeId: string, key: string): void;
+          assertComputerInputAllowed(nodeId: string): void;
+        }
+      | undefined
+  >(() => undefined),
   captureNodePairingGeneration: vi.fn(async (nodeId: string) => ({
     nodeId,
     key: `generation:${nodeId}:1`,
@@ -34,6 +42,10 @@ const mocks = vi.hoisted(() => ({
   sanitizeNodeInvokeParamsForForwarding: vi.fn<typeof sanitizeNodeInvokeParamsForForwarding>(
     async ({ rawParams }) => ({ ok: true, params: rawParams }),
   ),
+}));
+
+vi.mock("../desktop/node-source-context.js", () => ({
+  getNodeDesktopService: mocks.getNodeDesktopService,
 }));
 
 vi.mock("../../infra/device-pairing-node-state.js", () => ({
@@ -100,6 +112,7 @@ function streamingInvoke(
 beforeEach(() => {
   resetNodeWakeStateForTest();
   vi.clearAllMocks();
+  mocks.getNodeDesktopService.mockReturnValue(undefined);
 });
 
 afterEach(() => {
@@ -400,3 +413,60 @@ it.each([true, false])(
     });
   },
 );
+
+describe("node.invoke desktop arbitration", () => {
+  const executionId = "123e4567-e89b-42d3-a456-426614174000";
+  it("handles the private takeover at the source owner without forwarding it to a provider", async () => {
+    const takeControl = vi.fn();
+    mocks.getNodeDesktopService.mockReturnValue({
+      takeControl,
+      assertComputerInputAllowed: vi.fn(),
+    });
+    const invoke = vi.fn<NodeRegistry["invoke"]>();
+    const f = startNodeInvoke({
+      invoke,
+      command: "computer.act",
+      commands: ["computer.act"],
+      client: { connId: "operator-fixture", connect },
+      requestParams: { params: { action: "__take_control", executionId } },
+    });
+    await f.invocation;
+    expect(takeControl).toHaveBeenCalledWith(
+      "paired-node",
+      JSON.stringify(["operator-fixture", executionId, "paired-inference-idempotency-key"]),
+    );
+    expect(invoke).not.toHaveBeenCalled();
+    expect(mocks.applyPluginNodeInvokePolicy).not.toHaveBeenCalled();
+    expectNodeReply(f.respond, expect.objectContaining({ payload: { ok: true } }));
+  });
+  it.each(["left_click", "screenshot"])(
+    "gates input but permits observation (%s)",
+    async (action) => {
+      const assertComputerInputAllowed = vi.fn(() => {
+        throw new Error("Computer input paused");
+      });
+      mocks.getNodeDesktopService.mockReturnValue({
+        takeControl: vi.fn(),
+        assertComputerInputAllowed,
+      });
+      const invoke = vi.fn<NodeRegistry["invoke"]>(async () => ({
+        ok: true,
+        payload: { ok: true },
+      }));
+      const f = startNodeInvoke({
+        invoke,
+        command: "computer.act",
+        commands: ["computer.act"],
+        requestParams: { params: { action, executionId, x: 1, y: 2 } },
+      });
+      await f.invocation;
+      if (action === "left_click") {
+        expectFailure(f.respond, { message: expect.stringContaining("Computer input paused") });
+        expect(invoke).not.toHaveBeenCalled();
+      } else {
+        expect(assertComputerInputAllowed).not.toHaveBeenCalled();
+        expect(invoke).toHaveBeenCalledOnce();
+      }
+    },
+  );
+});

@@ -919,3 +919,28 @@ it.each([
     }
   },
 );
+
+it.each([{ kind: "host" as const }, { kind: "node" as const, nodeId: "mac-1" }])(
+  "preserves the selected $kind desktop through explicit recheck",
+  async (source) => {
+    const gateway = registeredGateway({
+      "question.waitAnswer": async () => ({
+        status: "answered",
+        answers: { answers: { required_action: ["Ready to recheck"] } },
+      }),
+    });
+    const args = {
+      requiredAction: {
+        reason: "Visible test blocker",
+        instructions: "Complete the manual test",
+        desktop: { source },
+      },
+    };
+    const tool = createAskUserTool({ sessionKey: SESSION_KEY });
+    const result = await tool.execute("observed", args);
+    expect(result.details).toMatchObject({ status: "ready_to_verify", desktop: { source } });
+    expect(
+      gateway.mock.mock.calls.find(([method]) => method === "question.request")?.[2],
+    ).toMatchObject({ questions: [{ desktop: { source } }] });
+  },
+);

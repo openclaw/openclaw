@@ -15,7 +15,7 @@ struct RootEventSubscriptionTests {
         }
         let expectedEvents = operatorEvents
             ? [
-                "config.changed", "users.prefs.changed", "voicewake.changed", "talk.mode",
+                "ui.command", "config.changed", "users.prefs.changed", "voicewake.changed", "talk.mode",
                 "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested",
                 "exec.approval.resolved", "plugin.approval.resolved", "openclaw.approval.resolved",
             ]

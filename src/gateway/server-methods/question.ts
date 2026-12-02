@@ -13,7 +13,6 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../../agents/embedded-agent-runner/run-state.js";
-import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import {
   handleQuestionChannelRequested,
@@ -46,6 +45,7 @@ import { questionShapeError } from "../question-validation.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { isGatewayAdmin } from "../session-sharing.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
+import { assertQuestionDesktopSource } from "./question.desktop.js";
 import { managerError, QuestionRequestValidationError } from "./question.errors.js";
 import { respondError } from "./response.js";
 import type { SecretStoreWriteService } from "./secrets.js";
@@ -262,50 +262,14 @@ export function createQuestionHandlers(
           if (!requester || isRequesterActive?.() !== true) {
             throw new QuestionRequestValidationError("Desktop handoffs require a live agent task.");
           }
-          const service = context.workerEnvironmentService;
-          const environmentId = desktop.source.environmentId;
-          const attachment = service?.findSessionAttachment(requester);
-          let ownerEpoch: number | undefined;
-          if (attachment?.environmentId === environmentId) {
-            service?.assertSessionAttachment(attachment);
-            ownerEpoch = attachment.ownerEpoch;
-          } else if (
-            requester.delegatedAuthority.kind === "worker" &&
-            requester.delegatedAuthority.turnClaim.owner.environmentId === environmentId
-          ) {
-            ownerEpoch = requester.delegatedAuthority.turnClaim.owner.ownerEpoch;
-          } else {
-            const run = getAgentRunContext(requester.operationalRunInstance.runId);
-            if (
-              run?.agentId === requester.agentId &&
-              run.sessionKey === requester.sessionKey &&
-              run.sessionId
-            ) {
-              const placements = await context.workerSessionPlacementService?.getManyAsync?.([
-                run.sessionId,
-              ]);
-              const placement = placements?.get(run.sessionId);
-              if (
-                placement?.state === "active" &&
-                placement.agentId === requester.agentId &&
-                placement.sessionKey === sessionKey &&
-                placement.environmentId === environmentId
-              ) {
-                ownerEpoch = placement.activeOwnerEpoch;
-              }
-            }
-          }
+          await assertQuestionDesktopSource({
+            desktop,
+            requester,
+            sessionKey,
+            context,
+            assertCurrent: authority.assertCurrent,
+          });
           authority.assertCurrent();
-          const environment = service?.get(environmentId);
-          if (
-            ownerEpoch === undefined ||
-            environment?.ownerEpoch !== ownerEpoch ||
-            !environment.desktopAvailable
-          ) {
-            throw new QuestionRequestValidationError(
-              "The required desktop must be attached to or running this task.",
-            );
-          }
         }
         const create = (prepared?: PreparedQuestionSession) => {
           if (sessionKey && requiresSharing()) {
