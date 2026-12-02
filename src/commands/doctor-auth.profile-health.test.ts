@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
+  createOAuthRefreshCredential,
 } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import { SHARED_AUTH_STORE_STATE_KEY } from "../agents/auth-profiles/path-resolve.js";
 import { writePersistedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
@@ -147,6 +148,17 @@ describe("inspectAuthProfileHealth", () => {
       "anthropic:custom-cli",
       "anthropic:static-cli",
     ]);
+  });
+
+  it("does not recommend signing in again for a refreshable access token", async () => {
+    useLocalStore(
+      createAuthProfileStoreFixture({
+        "xai:work": createOAuthRefreshCredential({ provider: "xai", expires: now + 3_600_000 }),
+      }),
+    );
+    const [finding] = await collectAuthProfileHealthFindings({ cfg: configForAgents("main") });
+    expect(finding?.message).toContain("Access token expires in 1h (auto-refresh configured).");
+    expect(finding?.fixHint).toBe("No sign-in needed for token expiry.");
   });
 
   it("maps disabled auth profiles to structured findings", async () => {
