@@ -156,7 +156,7 @@ export async function prepareUpdate(params: {
       if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {
         return await fail(
           "update-running",
-          "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, start it with `openclaw gateway run`; then update again.",
+          "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
         );
       }
       await checkUpdateInstallationSlot(params.runningRoot, env);
