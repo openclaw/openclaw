@@ -73,7 +73,7 @@ export function projectWebhookMigrationIncludeWrite(
 
 export function stampConfigWriteMetadata(
   cfg: OpenClawConfig,
-  version: string = VERSION,
+  version?: string,
   previousConfig?: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): OpenClawConfig {
@@ -105,11 +105,13 @@ export function stampConfigWriteMetadata(
     ...migrationStamped,
     meta: {
       ...migrationStamped.meta,
-      lastTouchedVersion: resolveConfigWriteTouchedVersion(
-        migrationStamped,
-        previousConfig === undefined ? cfg : previousConfig,
-        version,
-      ),
+      lastTouchedVersion:
+        version ??
+        resolveConfigWriteTouchedVersion(
+          migrationStamped,
+          previousConfig === undefined ? cfg : previousConfig,
+          VERSION,
+        ),
     },
   };
 }
