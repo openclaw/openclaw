@@ -290,6 +290,16 @@ describe("web outbound", () => {
       expect(sendMessage).toHaveBeenCalledTimes(1);
     });
 
+    it("does not make a typing indicator wait for the listener", async () => {
+      const error = await sendTypingWhatsApp("+1555", { cfg: WHATSAPP_TEST_CFG }).catch(
+        (err: unknown) => err,
+      );
+
+      expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(sendComposingTo).not.toHaveBeenCalled();
+    });
+
     it("fails with the not-dispatched error when the listener never returns", async () => {
       const pending = sendText("hi").catch((err: unknown) => err);
       await vi.advanceTimersByTimeAsync(15_000);

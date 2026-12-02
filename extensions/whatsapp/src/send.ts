@@ -46,12 +46,13 @@ const OUTBOUND_LISTENER_POLL_MS = 100;
 async function requireOutboundActiveWebListener(params: {
   cfg: OpenClawConfig;
   accountId?: string;
+  waitForReconnect?: boolean;
 }): Promise<{
   accountId: string;
   listener: ActiveWebListener;
 }> {
   const resolvedAccountId = params.accountId?.trim() || resolveDefaultWhatsAppAccountId(params.cfg);
-  const deadline = Date.now() + OUTBOUND_LISTENER_WAIT_MS;
+  const deadline = Date.now() + (params.waitForReconnect === false ? 0 : OUTBOUND_LISTENER_WAIT_MS);
   for (;;) {
     const controller = getWhatsAppConnectionController(resolvedAccountId);
     const listener = controller?.getActiveListener() ?? null;
@@ -325,6 +326,7 @@ export async function sendTypingWhatsApp(
   const { listener: active } = await requireOutboundActiveWebListener({
     cfg,
     accountId: options.accountId,
+    waitForReconnect: false,
   });
   if (!isWhatsAppNewsletterJid(toWhatsappJid(to))) {
     await active.assertSendReady?.(to);
