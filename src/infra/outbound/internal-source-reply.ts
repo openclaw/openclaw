@@ -17,14 +17,35 @@ type InternalSourceReplySinkInput = {
   action: string;
   toolContext?: ChannelThreadingToolContext;
   sessionKey?: string;
+  sourceReplySessionKey?: string;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
 };
 
-function hasExplicitRouteParam(params: Record<string, unknown>): boolean {
+function hasExternalRouteParam(
+  input: InternalSourceReplySinkInput,
+  params: Record<string, unknown>,
+): boolean {
+  if (
+    Array.isArray(params.targets) &&
+    params.targets.some((value) => normalizeOptionalString(value))
+  ) {
+    return true;
+  }
+  const channel = normalizeOptionalString(params.channel);
+  const targets = [params.target, params.to, params.channelId]
+    .map(normalizeOptionalString)
+    .filter(Boolean);
+  if (!channel && targets.length === 0) {
+    return false;
+  }
+  // Route hints may restate the admitted WebChat source, never select a new one.
+  const sourceKey = input.sourceReplySessionKey ?? input.sessionKey;
   return (
-    readTrimmedStringAlias(params, ["channel", "target", "to", "channelId"]) !== undefined ||
-    (Array.isArray(params.targets) &&
-      params.targets.some((value) => normalizeOptionalString(value)))
+    normalizeMessageChannel(input.toolContext?.currentChannelProvider) !==
+      INTERNAL_MESSAGE_CHANNEL ||
+    (channel !== undefined && normalizeMessageChannel(channel) !== INTERNAL_MESSAGE_CHANNEL) ||
+    targets.some((target) => target !== sourceKey) ||
+    readTrimmedStringAlias(params, ["accountId", "threadId", "replyTo"]) !== undefined
   );
 }
 
@@ -55,13 +76,13 @@ export async function shouldUseInternalSourceReplySink(
   input: InternalSourceReplySinkInput,
   params: Record<string, unknown>,
 ): Promise<boolean> {
-  const hasImplicitCurrentSourceRoute =
+  const hasCurrentSourceRoute =
     input.action === "send" &&
     input.sourceReplyDeliveryMode === "message_tool_only" &&
     hasCurrentSourceReplyContext(input) &&
     Boolean(input.sessionKey?.trim()) &&
-    !hasExplicitRouteParam(params);
-  if (!hasImplicitCurrentSourceRoute) {
+    !hasExternalRouteParam(input, params);
+  if (!hasCurrentSourceRoute) {
     return false;
   }
   if (
