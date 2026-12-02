@@ -5,6 +5,7 @@ import { createDeferred as deferred } from "../../../../test/helpers/promise.js"
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { formatCompactMs } from "../../lib/format.ts";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import {
   createApplicationGateway,
@@ -229,12 +230,21 @@ describe("WorktreesPage lifecycle", () => {
 
   it("retains a rejected creation draft and releases its pending presentation", async () => {
     const created = deferred<unknown>();
-    const request = pendingRequest("worktrees.create", created.promise);
+    const request = vi.fn((method: string) =>
+      method === "worktrees.create"
+        ? created.promise
+        : Promise.resolve({ worktrees: [worktree()] }),
+    );
     const page = await createWorktreesPage(request, {
       createOpen: true,
       createRepoRoot: "/tmp/repo",
-      createName: "retained draft",
     }).ready();
+    const name = page.query<HTMLInputElement>('input[aria-label="Name"]')!;
+    const access = vi.spyOn(page.model, "operatorAccess", "get");
+    name.value = "retained draft";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(access).not.toHaveBeenCalled();
     page.button("Create").click();
     await waitForCall(request, "worktrees.create", {
       repoRoot: "/tmp/repo",
@@ -309,6 +319,23 @@ describe("WorktreesPage lifecycle", () => {
     expect(newWorktreeButton?.getAttribute("aria-expanded")).toBe("false");
     newWorktreeButton?.click();
     expect(request.mock.calls.map(([method]) => method)).not.toContain("worktrees.create");
+  });
+
+  it("distinguishes scheduled cleanup from a stopped cleanup that can be retried safely", async () => {
+    const receipt = { reason: "Save the inner repository first.", attempts: 1 };
+    const retryAt = Date.UTC(2032, 0, 2, 12);
+    const request = listRequest([
+      worktree("kept", { cleanup: { ...receipt, state: "preserved", nextAttemptAt: null } }),
+      worktree("scheduled", { cleanup: { ...receipt, state: "retrying", nextAttemptAt: retryAt } }),
+    ]);
+    const page = await createWorktreesPage(request).ready();
+    expect(page.element.textContent).toContain("Cleanup stopped");
+    expect(page.element.textContent).toContain(receipt.reason);
+    expect(page.element.textContent).toContain(`Will retry after ${formatCompactMs(retryAt)}`);
+    vi.mocked(showConfirmDialog).mockResolvedValue(true);
+    page.button("Retry cleanup").click();
+    await waitForCall(request, "worktrees.remove", { id: "kept", retryPreserved: true });
+    expect(showConfirmDialog).toHaveBeenCalledOnce();
   });
 
   it("serializes list refreshes and row mutations", async () => {
@@ -583,6 +610,39 @@ describe("WorktreesPage lifecycle", () => {
     expect(page.button("Retry")).toBeUndefined();
     expect(page.query('button[aria-label="Delete: worktree-1"]')).not.toBeNull();
     expect(request.mock.calls.map(([method]) => method)).not.toContain("worktrees.remove");
+  });
+
+  it("reads repository paths again only when the displayed inventory changes", async () => {
+    const readRoot = vi.fn(() => "/repos/first");
+    const request = listRequest([
+      {
+        ...worktree(),
+        get repoRoot() {
+          return readRoot();
+        },
+      },
+    ]);
+    const { source, page } = mutablePage(request, { createOpen: true });
+    await page.ready();
+    await waitForSolid(() => expect(page.query('summary[title="/repos/first"]')).not.toBeNull());
+    readRoot.mockClear();
+    source.emit(true);
+    await settle();
+    expect(readRoot).not.toHaveBeenCalled();
+
+    request.mockResolvedValueOnce({
+      worktrees: [worktree("replacement", { repoRoot: "/repos/next" })],
+    });
+    await page.model.load();
+    await waitForSolid(() => expect(page.query('summary[title="/repos/next"]')).not.toBeNull());
+    page.query<HTMLButtonElement>("#worktrees-create-repo")!.click();
+    await waitForSolid(() => {
+      const choices = [...document.querySelectorAll('[role="option"]')].map(
+        (node) => node.textContent,
+      );
+      expect(choices.some((choice) => choice?.includes("/repos/next"))).toBe(true);
+      expect(choices.some((choice) => choice?.includes("/repos/first"))).toBe(false);
+    });
   });
 
   it("keeps an in-progress repository draft when the list refresh completes", async () => {

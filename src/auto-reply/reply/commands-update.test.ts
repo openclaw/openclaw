@@ -26,7 +26,7 @@ vi.mock("../../gateway/server-plugin-in-process-dispatch.js", () => ({
 vi.mock("../../globals.js", () => ({ logVerbose: vi.fn() }));
 
 const runId = "6631ecee-adbf-41e8-a0e3-1b88b28b0a59";
-function startedHandoff(overrides: Record<string, unknown> = {}) {
+function startedHandoff(overrides: Record<string, unknown>) {
   return {
     ok: true,
     runId,

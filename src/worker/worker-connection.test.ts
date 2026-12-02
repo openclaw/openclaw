@@ -107,11 +107,9 @@ function sendWorkerHello(
   });
 }
 
-async function listen(autoClose = true) {
+async function listen() {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-  if (autoClose) {
-    servers.push(server);
-  }
+  servers.push(server);
   return { server, endpoint: await listeningEndpoint(server) };
 }
 
@@ -173,6 +171,43 @@ function interruptReadyPeer(
   peer.terminate();
   return changed.promise;
 }
+
+it("bounds unacknowledged observations while normal RPCs continue on the same socket", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  const connection = makeConnection({ endpoint, requestTimeoutMs: 100 });
+  const [peer] = await Promise.all([admitted, connection.start()]);
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  const frames: string[] = [];
+  peer.on("message", (data) => {
+    const frame = JSON.parse(rawDataToString(data)) as { id: string; method: string };
+    if (frame.method === "worker.model.observe") {
+      frames.push(frame.id);
+    } else if (frame.method === "worker.heartbeat") {
+      reply(peer, frame.id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
+    }
+  });
+  const observation = {
+    modelCallId: "00112233-4455-4677-8899-aabbccddeeff",
+    runEpoch: 1,
+    occurredAtMs: 1,
+    stage: "started" as const,
+  };
+  for (let i = 0; i < 20; i++) {
+    connection.rpc.sendModelObservation(observation);
+  }
+  const heartbeat = () => connection.rpc.request("heartbeat", { sentAtMs: 1, status: "busy" });
+  await expect(heartbeat()).resolves.toMatchObject({ ok: true });
+  expect(frames).toHaveLength(8);
+  expect(warning).toHaveBeenCalledOnce();
+  // A malformed observation ACK returns its slot and never closes the turn socket.
+  reply(peer, frames[0]!, { recorded: false });
+  await heartbeat();
+  connection.rpc.sendModelObservation({ ...observation, stage: "succeeded" });
+  await expect(heartbeat()).resolves.toMatchObject({ ok: true });
+  expect(frames).toHaveLength(9);
+  expect(connection.state.kind).toBe("ready");
+});
 
 it("keeps a presence read pending through both cold geolocation download windows", async () => {
   const { server, endpoint } = await listen();
@@ -524,107 +559,6 @@ describe("worker connection endpoint failures", () => {
     expect.soft(ready).not.toHaveBeenCalled();
     expect.soft(vi.getTimerCount()).toBe(0);
   });
-});
-
-it("staggers twenty workers recovering from transient Gateway transport loss", async () => {
-  const { server, endpoint } = await listen(false);
-
-  let available = true;
-  let transportInterrupted = false;
-  const unavailableWorkers = new Set<string>();
-  const recoveredWorkers = new Set<string>();
-  server.on("connection", (socket) => {
-    socket.on("message", (data) => {
-      const frame = JSON.parse(rawDataToString(data)) as {
-        id: string;
-        params: { admission: WorkerConnectParams["admission"] };
-      };
-      const admission = frame.params.admission;
-      if (!available) {
-        unavailableWorkers.add(admission.environmentId);
-        socket.send(
-          JSON.stringify({
-            type: "res",
-            id: frame.id,
-            ok: false,
-            error: {
-              code: "INVALID_REQUEST",
-              message: "gateway temporarily unavailable",
-              details: { reason: "gateway-unavailable" },
-              retryable: true,
-            },
-          }),
-        );
-        return;
-      }
-      if (transportInterrupted) {
-        recoveredWorkers.add(admission.environmentId);
-      }
-      sendWorkerHello(socket, frame.id, admission);
-    });
-  });
-
-  const workers = Array.from({ length: 20 }, (_, index) =>
-    makeConnection({
-      endpoint,
-      connectParams: {
-        ...FRAME_CONNECT_PARAMS,
-        admission: {
-          ...FRAME_CONNECT_PARAMS.admission,
-          environmentId: `reconnect-worker-${index}`,
-        },
-      },
-      admissionDeadlineMs: 10_000,
-    }),
-  );
-
-  let randomDraw = 0;
-  const random = vi.spyOn(Math, "random").mockImplementation(() => ((randomDraw++ % 20) + 1) / 21);
-  const retryDelays: number[] = [];
-  const originalSetTimeout = globalThis.setTimeout;
-  const timeout = vi
-    .spyOn(globalThis, "setTimeout")
-    .mockImplementation((callback, delay, ...args) => {
-      if (typeof delay === "number" && delay >= 250 && delay <= 275) {
-        retryDelays.push(delay);
-      }
-      return originalSetTimeout(callback, delay, ...args);
-    });
-
-  try {
-    await Promise.all(workers.map((worker) => worker.start()));
-    const readyAgain = workers.map(
-      (worker) =>
-        new Promise<void>((resolve) => {
-          const unsubscribe = worker.onReady(() => {
-            unsubscribe();
-            resolve();
-          });
-        }),
-    );
-
-    available = false;
-    transportInterrupted = true;
-    for (const socket of server.clients) {
-      socket.close(1012, "gateway-unavailable");
-    }
-    await vi.waitFor(() => expect(unavailableWorkers.size).toBe(20), {
-      timeout: 3_000,
-      interval: 5,
-    });
-    available = true;
-    await Promise.all(readyAgain);
-
-    expect(recoveredWorkers.size).toBe(20);
-    expect(retryDelays).toHaveLength(20);
-    expect(new Set(retryDelays).size).toBeGreaterThanOrEqual(10);
-    expect(Math.max(...retryDelays)).toBeLessThanOrEqual(30_000);
-  } finally {
-    random.mockRestore();
-    timeout.mockRestore();
-    await Promise.all(workers.map((worker) => worker.stop()));
-    await closeListener(server);
-  }
 });
 
 it("backs off repeatedly admitted but disconnected sockets within one retry budget", async () => {

@@ -46,6 +46,11 @@ function rolesConfig() {
             agents: ["main"],
             scopes: ["operator.sessions.read", "operator.sessions.write"],
           },
+          reviewer: {
+            sessions: { others: "view" },
+            agents: ["main"],
+            scopes: ["operator.sessions.read"],
+          },
         },
       },
     },
@@ -174,6 +179,51 @@ suite.define(() => {
         "operator.sessions.write",
         "operator.approvals",
       ]);
+    });
+  });
+
+  it("lets a read-all role raise access in sessions it is invited to", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await openRoles(page, undefined, "?role=operator");
+      const invitedHeading = page.getByText("When invited to a session", { exact: true });
+      await invitedHeading.evaluate((heading) => heading.scrollIntoView({ block: "start" }));
+      await expect
+        .poll(() => page.getByText("These settings apply when", { exact: false }).count())
+        .toBe(1);
+      await proof(page, "roles-editor-invitations-unused");
+      await page.evaluate(() => {
+        history.pushState(null, "", "/settings/roles?role=reviewer");
+        dispatchEvent(new PopStateEvent("popstate"));
+      });
+      await expect
+        .poll(() => page.locator(".content-header .page-title").textContent())
+        .toBe("reviewer");
+      await page.getByText("What this role allows").scrollIntoViewIfNeeded();
+      const summary = page.locator(".roles-summary");
+      await expect.poll(() => summary.textContent()).toContain("Read every session, never send");
+      await proof(page, "roles-editor-view-invitations-off");
+      await page.locator('[id="role.sessions.invitations"] input').check();
+      await page
+        .getByRole("radiogroup", { name: "Most an invitation can give them" })
+        .getByRole("radio", { name: "Send" })
+        .click();
+      await expect
+        .poll(() => summary.textContent())
+        .toContain("Each invitation can give them up to Send");
+      expect(await summary.textContent()).not.toContain("never send");
+      await invitedHeading.evaluate((heading) => heading.scrollIntoView({ block: "start" }));
+      await proof(page, "roles-editor-view-invitations-on");
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect.poll(async () => (await gateway.getRequests("config.patch")).length).toBe(1);
+      const [request] = await gateway.getRequests("config.patch");
+      assert(request && isRecord(request.params) && typeof request.params.raw === "string");
+      const raw = JSON.parse(request.params.raw) as {
+        gateway: { roles: { definitions: { reviewer: { sessions: unknown } } } };
+      };
+      expect(raw.gateway.roles.definitions.reviewer.sessions).toEqual({
+        others: "view",
+        maxInvitedAccess: "send",
+      });
     });
   });
 

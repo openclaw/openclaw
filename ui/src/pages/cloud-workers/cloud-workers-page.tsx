@@ -45,6 +45,7 @@ import {
 } from "./cloud-worker-config.ts";
 import { CloudWorkerEnvironments } from "./cloud-worker-environments.tsx";
 import { CloudWorkerMachineClass } from "./cloud-worker-machine-class.tsx";
+import { createCloudWorkerProfileLink } from "./cloud-worker-profile-link.ts";
 import { useCloudWorkerConfig } from "./use-cloud-worker-config.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
@@ -58,7 +59,11 @@ export function CloudWorkersPage() {
     editor: null,
     draft: createCloudWorkerDraft(),
   });
-  const configSave = useCloudWorkerConfig(clearPresentation, refreshCatalog);
+  const profileLink = createCloudWorkerProfileLink(
+    context,
+    () => Boolean(view.editor) || openEditor(),
+  );
+  const configSave = useCloudWorkerConfig(clearPresentation, refreshPresentation);
   const { gateway, runtime: configProjection, state: saveState, busy: saving } = configSave;
   const [catalog, setCatalog] = createSignal<{
     profiles: Map<string, ProfileSummary>;
@@ -142,10 +147,14 @@ export function CloudWorkersPage() {
       void promise.catch(() => undefined);
     });
   }
+  function refreshPresentation() {
+    refreshCatalog();
+    profileLink.follow();
+  }
   onSettled(() => {
     // Applied-config receipts abort the prior catalog request before refreshing profiles.
-    const stop = configProjection.subscribe(refreshCatalog);
-    refreshCatalog();
+    const stop = configProjection.subscribe(refreshPresentation);
+    refreshPresentation();
     return () => {
       stop();
       catalogRequest?.abort();
@@ -173,26 +182,32 @@ export function CloudWorkersPage() {
 
   function openEditor(profile?: ConfiguredCloudWorkerProfile) {
     if (!canManage()) {
-      return;
+      return false;
     }
     if (profile && (profile.providerId !== "crabbox" || !profile.machineClass)) {
-      context.navigate("advanced", { search: "?section=cloudWorkers" });
-      return;
+      profileLink.openInAdvanced(profile.id);
+      return false;
     }
     setView((state) => {
       state.editor = profile ? { kind: "edit", profileId: profile.id } : { kind: "add" };
       state.draft = createCloudWorkerDraft(profile);
     });
     configSave.update({ error: null, notice: null });
+    return true;
+  }
+
+  function dismissEditor() {
+    setView((state) => {
+      state.editor = null;
+    });
+    profileLink.dismiss();
   }
 
   function closeEditor() {
     if (saveState().busy) {
       return;
     }
-    setView((state) => {
-      state.editor = null;
-    });
+    dismissEditor();
     configSave.update({ error: null });
   }
 
@@ -223,9 +238,7 @@ export function CloudWorkersPage() {
       note: `cloud workers: ${editingId ? "update" : "add"} ${profileId}`,
       failed: () => t("cloudWorkersPage.errors.saveFailed"),
       success: () => {
-        setView((state) => {
-          state.editor = null;
-        });
+        dismissEditor();
         return t("cloudWorkersPage.profileSaved");
       },
     });
@@ -265,9 +278,7 @@ export function CloudWorkersPage() {
       failed: () => t("cloudWorkersPage.errors.deleteFailed"),
       success: () => {
         if (view.editor?.kind === "edit" && view.editor.profileId === profile.id) {
-          setView((state) => {
-            state.editor = null;
-          });
+          dismissEditor();
         }
         return t("cloudWorkersPage.settingsSaved");
       },
@@ -333,6 +344,7 @@ export function CloudWorkersPage() {
 
     return (
       <SettingsRow
+        setting={`cloudWorkers.profiles.${profile.id}`}
         title={<code>{profile.id}</code>}
         description={profileDescription(profile)}
         control={
@@ -379,22 +391,46 @@ export function CloudWorkersPage() {
     const label = () => (props.field === "id" ? "profileId" : props.field);
     return (
       <SettingsRow
+        setting={
+          props.field === "id"
+            ? "cloudWorkersPage.profile.id"
+            : props.field === "backend"
+              ? "cloudWorkersPage.profile.backend"
+              : props.field === "ttl"
+                ? "cloudWorkersPage.profile.ttl"
+                : props.field === "idleTimeout"
+                  ? "cloudWorkersPage.profile.idleTimeout"
+                  : props.field === "binary"
+                    ? "cloudWorkersPage.profile.binary"
+                    : props.field === "setupEnv"
+                      ? "cloudWorkersPage.profile.setupEnv"
+                      : props.field === "readyWorkers"
+                        ? "cloudWorkersPage.profile.readyWorkers"
+                        : "cloudWorkersPage.profile.suspendAfter"
+        }
         title={t(`cloudWorkersPage.fields.${label()}`)}
         description={props.description ?? t(`cloudWorkersPage.fields.${label()}Help`)}
         control={
-          <input
-            class="settings-input mono"
-            aria-label={t(`cloudWorkersPage.fields.${label()}`)}
-            placeholder={props.placeholder}
-            type={props.type}
-            min={props.field === "readyWorkers" ? "0" : undefined}
-            step={props.field === "readyWorkers" ? "1" : undefined}
-            autocomplete="off"
-            spellcheck="false"
-            value={view.draft[props.field]}
-            disabled={saving()}
-            onInput={(event) => patchDraft({ [props.field]: event.currentTarget.value })}
-          />
+          <Show
+            when={props.field === "id" && view.editor?.kind === "edit"}
+            fallback={
+              <input
+                class="settings-input mono"
+                aria-label={t(`cloudWorkersPage.fields.${label()}`)}
+                placeholder={props.placeholder}
+                type={props.type}
+                min={props.field === "readyWorkers" ? "0" : undefined}
+                step={props.field === "readyWorkers" ? "1" : undefined}
+                autocomplete="off"
+                spellcheck="false"
+                value={view.draft[props.field]}
+                disabled={saving()}
+                onInput={(event) => patchDraft({ [props.field]: event.currentTarget.value })}
+              />
+            }
+          >
+            <SettingsValue value={view.draft.id} mono />
+          </Show>
         }
       />
     );
@@ -446,13 +482,7 @@ export function CloudWorkersPage() {
       <SettingsSection
         title={editing() ? t("cloudWorkersPage.editProfile") : t("cloudWorkersPage.addProfile")}
       >
-        <Show when={editing()} fallback={<DraftInput field="id" />}>
-          <SettingsRow
-            title={t("cloudWorkersPage.fields.profileId")}
-            description={t("cloudWorkersPage.fields.profileIdHelp")}
-            control={<SettingsValue value={view.draft.id} mono />}
-          />
-        </Show>
+        <DraftInput field="id" />
         <DraftInput
           field="backend"
           description={
@@ -463,8 +493,15 @@ export function CloudWorkersPage() {
           }
           placeholder={t("cloudWorkersPage.fields.backendPlaceholder")}
         />
-        <Show when={systems().length >= 2 || unadvertised()}>
+        <Show
+          when={
+            systems().length >= 2 ||
+            unadvertised() ||
+            profileLink.target() === "cloudWorkersPage.profile.operatingSystem"
+          }
+        >
           <SettingsRow
+            setting="cloudWorkersPage.profile.operatingSystem"
             title={t("cloudWorkersPage.fields.operatingSystem")}
             description={t("cloudWorkersPage.fields.operatingSystemHelp")}
             control={
@@ -482,7 +519,7 @@ export function CloudWorkersPage() {
                     ? [{ value: view.draft.target, label: view.draft.target }]
                     : []),
                 ]}
-                disabled={saving()}
+                disabled={saving() || (systems().length < 2 && !unadvertised())}
                 onChange={(event) => {
                   const target = event.currentTarget.value;
                   if (!systems().find((system) => system.id === target)?.disabledReason) {
@@ -494,6 +531,7 @@ export function CloudWorkersPage() {
           />
         </Show>
         <SettingsRow
+          setting="cloudWorkersPage.profile.machineClass"
           title={t("cloudWorkersPage.fields.machineClass")}
           description={t("cloudWorkersPage.fields.machineClassHelp")}
           control={
@@ -511,6 +549,7 @@ export function CloudWorkersPage() {
           placeholder={t("cloudWorkersPage.fields.idleTimeoutPlaceholder")}
         />
         <SettingsRow
+          setting="cloudWorkersPage.profile.setup"
           title={t("cloudWorkersPage.fields.setup")}
           description={t("cloudWorkersPage.fields.setupHelp")}
           stacked
@@ -528,6 +567,7 @@ export function CloudWorkersPage() {
           }
         />
         <SettingsToggleRow
+          setting="cloudWorkersPage.profile.desktop"
           title={t("cloudWorkersPage.fields.desktop")}
           description={t("cloudWorkersPage.fields.desktopHelp")}
           checked={view.draft.desktop}
@@ -537,6 +577,7 @@ export function CloudWorkersPage() {
         <DraftInput field="binary" placeholder={t("cloudWorkersPage.fields.binaryPlaceholder")} />
         <SettingsSection title={t("cloudWorkersPage.advanced")}>
           <SettingsSelectRow
+            setting="cloudWorkersPage.profile.warmImage"
             title={t("cloudWorkersPage.fields.warmImage")}
             description={t("cloudWorkersPage.fields.warmImageHelp")}
             value={view.draft.warmImage}
@@ -559,11 +600,13 @@ export function CloudWorkersPage() {
         </SettingsSection>
         <Show when={saveState().error}>
           <SettingsRow
+            info
             title={t("cloudWorkersPage.errors.title")}
             description={<span role="alert">{saveState().error}</span>}
           />
         </Show>
         <SettingsRow
+          info
           title={t("cloudWorkersPage.fields.actions")}
           description={t("cloudWorkersPage.fields.actionsHelp")}
           control={

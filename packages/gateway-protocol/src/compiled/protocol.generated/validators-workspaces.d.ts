@@ -54,4 +54,5 @@ export {
   isWorktreesBranchesParams,
   isFsListDirParams,
   isFsListDirResult,
+  isTemplatesAddStatusParams,
 } from "./predicates.js";

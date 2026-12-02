@@ -8,7 +8,7 @@ import { isSidebarSlotVisible, openSlot, promoteSidebarPanel } from "./sidebar-l
 it("hides a mobile host without closing resources, losing its origin, or changing the desktop layout", () => {
   const { pane, state } = createMountedPanes([]);
   const runtime = getPaneTestRuntime(pane);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   state.sidebarLayout = openSlot(openSlot({ columns: [] }, "terminal"), "workspace");
   const saved = structuredClone(state.sidebarLayout);
   const read = () => pane.render().layout!;
@@ -38,7 +38,7 @@ it("hides a mobile host without closing resources, losing its origin, or changin
   host().back();
   expect(host().destination).toEqual({ area: "details" });
   expect(state.sidebarLayout).toEqual(saved);
-  runtime.mergedChrome = false;
+  runtime.viewport = { mergedChrome: false };
   expect(read().region.mobileHost).toBeUndefined();
   expect(state.sidebarLayout).toEqual(saved);
 });
@@ -46,7 +46,7 @@ it("hides a mobile host without closing resources, losing its origin, or changin
 it("consumes suspension facts without discarding navigation, and scopes retained routes to the session", () => {
   const { pane, state } = createMountedPanes([]);
   const runtime = getPaneTestRuntime(pane);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   const host = () => pane.render().layout!.region.mobileHost!;
   host().navigate({
     area: "details",
@@ -78,7 +78,7 @@ it("enters each session closed on mobile while desktop keeps the saved open pane
   const read = () => pane.render().layout!;
   expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(true);
 
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   expect(read().region.mobileHost!.open).toBe(false);
   expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(false);
   read().region.mobileHost!.navigate({ area: "panels", slot: "workspace" });
@@ -99,7 +99,7 @@ it("enters each session closed on mobile while desktop keeps the saved open pane
   pane.presented = true;
   expect(read().region.mobileHost!.open).toBe(false);
 
-  runtime.mergedChrome = false;
+  runtime.viewport = { mergedChrome: false };
   expect(state.sidebarLayout).toEqual(saved);
   expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(true);
 });
@@ -116,7 +116,7 @@ it("selects a desktop-main Files panel on mobile without persisting the presenta
   };
   state.sidebarLayout.columns[0]!.activePanelId = "terminal";
   const saved = structuredClone(state.sidebarLayout);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   const read = () => pane.render().layout!;
   read().region.mobileHost!.close();
   read().primary.chat.onOpenWorkspace?.();

@@ -178,6 +178,8 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   plannedToolArgs?: Record<string, unknown>;
 };
 
+export type FindMockToolPlan = (callId: string) => MockOpenAiRequestSnapshot | undefined;
+
 export type MockOpenAiRequestSnapshotInput = Omit<MockOpenAiRequestSnapshot, "cursor">;
 
 export type AnthropicMessageContentBlock =
@@ -346,6 +348,9 @@ export const QA_SUBAGENT_TERMINAL_METADATA_SENTINEL = "QA-SUBAGENT-TERMINAL-INTE
 export const QA_NATIVE_STOP_DELAY_PROMPT_RE =
   /subagent recovery worker native command target proof\.\s*wait until stopped\./i;
 export const QA_NATIVE_STOP_DELAY_MS = 180_000;
+export const QA_MISSING_READ_PATH = "qa-failed-terminal-missing-file.txt";
+export const QA_IMAGE_GENERATION_SUCCESS =
+  "Protocol note: generated the QA lighthouse image successfully.";
 export const QA_IMAGE_GENERATION_PROMPT_RE =
   /image generation check|capability flip image check|\/tool\s+image_generate/i;
 export const QA_REASONING_ONLY_RETRY_NEEDLE =

@@ -3,6 +3,7 @@ import OpenClawProtocol
 public enum GatewayServerCapability: String, CaseIterable, Sendable {
     case chatSendRoutingContract = "chat-send-routing-contract"
     case sessionScopedChatMetadata = "session-scoped-chat-metadata"
+    case sessionScopedStreamDeltas = "session-scoped-stream-deltas"
     case publishedModelCatalog = "published-model-catalog"
     case personalSessionPins = "personal-session-pins"
     case sessionArchiveUndo = "session-archive-undo-v1"
@@ -12,6 +13,7 @@ public enum GatewayServerCapability: String, CaseIterable, Sendable {
     case progressCardAgentScope = "progress-card-agent-scope-v1"
     case systemAgentSetupModelRef = "openclaw-setup-model-ref"
     case nodePermissionErrors = "node-permission-errors"
+    case talkChatSettings = "talk-chat-settings"
     case talkSessionCloseDisposition = "talk-session-close-disposition"
 }
 

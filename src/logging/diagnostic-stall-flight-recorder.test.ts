@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createStallFlightRecorder } from "./diagnostic-stall-flight-recorder.js";
+import { formatStallProfile } from "./diagnostic-stall-profile.js";
 
 const native = vi.hoisted(() => ({
   start: vi.fn(),
@@ -97,6 +98,65 @@ function capture(json: string) {
   const fixtureState = fixture(json);
   return { ...fixtureState, result: fixtureState.sampleAt(1_500) };
 }
+
+it("keeps the sampled app helper and its callers in the interrupt stack", () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const sequence = [
+    ["copyOwnedBuffer", "dist/owned-buffer-test.mjs"],
+    ["privateCallback", "../private/script.js"],
+    ["appendCommandOutput", "src/process/exec-output.ts"],
+    ["runBufferedCommand", "src/process/exec-runner.ts"],
+    ["outerCaller", "src/process/exec-runner.ts"],
+  ] as const;
+  const frames = sequence.map(([functionName, path]) => ({
+    functionName,
+    url: new URL(`../../${path}`, import.meta.url).href,
+    scriptId: "1",
+    lineNumber: 1,
+    columnNumber: 0,
+  }));
+  const leaf = "copyOwnedBuffer@openclaw:dist/owned-buffer-test.mjs:2";
+  const caller = "appendCommandOutput@openclaw:src/process/exec-output.ts:2";
+  const owner = "runBufferedCommand@openclaw:src/process/exec-runner.ts:2";
+  const outer = "outerCaller@openclaw:src/process/exec-runner.ts:2";
+  const report = formatStallProfile([], { startedAt: 0, endedAt: 1_500 }, root, "", [
+    { at: 1_000, frames },
+  ]);
+  expect(report).toContain(`self=${JSON.stringify([[leaf, 1, null, leaf]])}`);
+  expect(report).toContain(
+    `inclusive=${JSON.stringify([leaf, caller, owner, outer].map((label) => [label, 1]))}`,
+  );
+  expect(report).toContain(`deepest=${JSON.stringify([[1, [owner, caller, leaf]]])}`);
+  expect(report).not.toMatch(/privateCallback|private\/script/);
+  expect(Buffer.byteLength(report)).toBeLessThanOrEqual(2_048);
+});
+
+it("keeps the bounded report when app callers fill the byte budget", () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const url = new URL("../process/exec-output.ts", import.meta.url).href;
+  const frames = ["leaf", "caller", "owner"].map((name) => ({
+    functionName: name.padEnd(200, "x"),
+    url,
+    scriptId: "1",
+    lineNumber: 0,
+    columnNumber: 0,
+  }));
+  const stall = { startedAt: 0, endedAt: 1_500 };
+  const report = formatStallProfile([], stall, root, "", [{ at: 1_000, frames }]);
+  expect(report).toContain("reportTruncated=true");
+  expect(report).toMatch(/deepest=\[\[1,\["owner[^"]+","caller[^"]+","leaf[^"]+"\]\]\]$/);
+  expect(Buffer.byteLength(report)).toBeLessThanOrEqual(2_048);
+});
+
+it("keeps an ordinary app leaf in a one-frame stack when there is no app caller", () => {
+  const url = new URL("../process/exec-output.ts", import.meta.url).href;
+  const { result } = capture(profile(0, "appendCommandOutput", url));
+  const leaf = "appendCommandOutput@openclaw:src/process/exec-output.ts:10";
+  expect(result).toContain(`inclusive=${JSON.stringify([[leaf, 2]])}`);
+  expect(result).toContain(`self=${JSON.stringify([[leaf, 2, 1_500, leaf]])}`);
+  expect(result).toContain(`deepest=${JSON.stringify([[2, [leaf]]])}`);
+});
+
 it("keeps live kernel evidence when sampled stacks exhaust the shared report budget", () => {
   const evidence = ` kernel=${JSON.stringify([{ state: "D", wchan: "filemap_fault", stack: "x".repeat(1_300) }])}`;
   native.kernel.mockReturnValue({ take: () => ({ kernelSummary: evidence }), stop: vi.fn() });

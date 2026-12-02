@@ -135,9 +135,22 @@ async function runImageGeneration(
         const modeCapabilities = params.inputImages?.length
           ? capabilities.edit
           : capabilities.generate;
+        const supportsGeometry = modeCapabilities.supportsGeometryByModel?.[candidate.model];
+        if (
+          supportsGeometry === false &&
+          (params.size !== undefined ||
+            params.aspectRatio !== undefined ||
+            params.resolution !== undefined)
+        ) {
+          throw new Error(
+            `${candidate.model} does not support size, aspectRatio, or resolution overrides.`,
+          );
+        }
         // An empty resolution list means this model accepts no resolution, like supportsResolution: false.
         const supportsResolution =
-          modeCapabilities.supportsResolution !== false && resolutions?.length !== 0;
+          supportsGeometry !== false &&
+          modeCapabilities.supportsResolution !== false &&
+          resolutions?.length !== 0;
         const inferredResolution = supportsResolution ? params.inferredResolution : undefined;
         const sanitized = resolveMediaGeometryOverrides({
           size: params.size,
@@ -171,9 +184,6 @@ async function runImageGeneration(
           ignoredOverrides.push({ key: "background", value: background });
           background = undefined;
         }
-        const normalization = Object.keys(sanitized.normalization).length
-          ? sanitized.normalization
-          : undefined;
         // Providers receive only supported overrides. Ignored/normalized values
         // are returned to callers so user-facing replies can explain adjustments.
         const result: ImageGenerationResult = await provider.generateImage({
@@ -205,12 +215,27 @@ async function runImageGeneration(
             `Image generation provider returned an empty image buffer at index ${emptyImageIndex}.`,
           );
         }
-        if (params.size && sanitized.size && /^\d+x\d+$/.test(sanitized.size)) {
+        const providerSize = result.metadata?.normalizedSize;
+        if (
+          sanitized.size &&
+          result.metadata?.requestedSize === sanitized.size &&
+          typeof providerSize === "string"
+        ) {
+          sanitized.normalization.size = {
+            ...(sanitized.normalization.size ?? { requested: sanitized.size }),
+            applied: providerSize,
+          };
+        }
+        const normalization = Object.keys(sanitized.normalization).length
+          ? sanitized.normalization
+          : undefined;
+        const sentSize = normalization?.size?.applied ?? sanitized.size;
+        if (params.size && sentSize && /^\d+x\d+$/.test(sentSize)) {
           const { getImageMetadata } = await import("../media/media-services.js");
           for (const image of result.images) {
             // Keep a completed image even when its dimensions cannot be inspected.
             const dimensions = await getImageMetadata(image.buffer).catch(() => null);
-            if (dimensions && `${dimensions.width}x${dimensions.height}` !== sanitized.size) {
+            if (dimensions && `${dimensions.width}x${dimensions.height}` !== sentSize) {
               ignoredOverrides.push({ key: "size", value: params.size });
               break;
             }
