@@ -92,6 +92,7 @@ import {
 import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-approval.js";
 import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
+import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
@@ -1004,8 +1005,8 @@ export async function processGatewayAllowlist(
       };
     }
 
-    const effectiveTimeout =
-      typeof params.timeoutSec === "number" ? params.timeoutSec : params.defaultTimeoutSec;
+    // The approved run reports only through a follow-up: no handle to return early.
+    const lifetime = resolveExecLifetime(params.timeoutSec, params.defaultTimeoutSec, false);
     const followupTarget = buildExecApprovalFollowupTarget(params, approvalId);
     const recordOutcome = await params.admitShellDispatch?.();
     let gatewayInvocationStarted = false;
@@ -1102,7 +1103,7 @@ export async function processGatewayAllowlist(
               scopeKey: params.scopeKey,
               sessionKey: params.notifySessionKey ?? params.sessionKey,
               agentId: params.agentId,
-              timeoutSec: effectiveTimeout,
+              timeoutSec: lifetime.killAfterSec,
               startupSignal: params.signal,
               assertCurrent,
               beforeSpawn: async () => {

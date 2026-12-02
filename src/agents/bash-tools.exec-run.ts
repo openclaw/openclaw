@@ -68,6 +68,7 @@ import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import {
   createExecToolExecutionTimeoutResolver,
+  resolveExecLifetime,
   resolveExecTimeoutDefaults,
 } from "./exec-tool-timeout.js";
 import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
@@ -405,6 +406,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         session?: ExecProcessHandle["session"],
       ) => markShellCallResult(attachExecApprovalReview(result, approvalReview), receipt, session);
       let run: ExecProcessHandle;
+      // A model timeout below the default returns a handle then; the command keeps running.
+      let returnAfterMs: number | undefined;
       let settled = false;
       try {
         if (elevatedRequested) {
@@ -514,10 +517,18 @@ export function createExecTool(defaults?: ExecToolDefaults) {
 
         const subagentSession =
           notifyOnExit && allowBackground ? await resolveSubagentSession() : false;
-        const timeoutSec =
-          params.timeoutSeconds ??
-          (startsService ? serviceTimeoutSec(subagentSession) : defaultTimeoutSec);
-        const deadlineSource = params.timeoutSeconds === undefined ? "default" : "explicit";
+        // A service returns at once, so its timeout can only be its lifetime.
+        const lifetime = resolveExecLifetime(
+          params.timeoutSeconds,
+          startsService ? serviceTimeoutSec(subagentSession) : defaultTimeoutSec,
+          allowBackground && params.background !== true,
+        );
+        const timeoutSec = lifetime.killAfterSec;
+        returnAfterMs = lifetime.returnAfterMs;
+        const deadlineSource =
+          params.timeoutSeconds === undefined || returnAfterMs !== undefined
+            ? "default"
+            : "explicit";
         captureDiagnosticToolExecutionAwaiting()(() => [
           {
             kind: "exec",
@@ -698,7 +709,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           if (yieldWindow === 0) {
             onYieldNow();
           } else {
-            yieldTimer = setTimeout(onYieldNow, yieldWindow);
+            yieldTimer = setTimeout(
+              onYieldNow,
+              Math.min(yieldWindow, returnAfterMs ?? yieldWindow),
+            );
           }
         }
         const completed = await result;
