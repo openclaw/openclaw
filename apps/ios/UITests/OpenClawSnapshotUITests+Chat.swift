@@ -492,6 +492,51 @@ extension OpenClawSnapshotUITests {
         XCTAssertGreaterThan(preview.frame.width, second.frame.width)
     }
 
+    func testAddSheetKeepsItsPositionWhenSkillsArrive() throws {
+        var changes: [CGFloat] = []
+        for appearance in ["light", "dark"] {
+            self.launchApp(
+                for: Self.chatScreenshotTarget,
+                appearance: appearance,
+                additionalArguments: ["--openclaw-add-slow-catalog"])
+            let app = try XCTUnwrap(self.app)
+            let add = app.buttons["chat-attachment-picker"]
+            let close = app.buttons["chat-composer-add-close"]
+            let skills = app.buttons["chat-composer-add-skills"]
+            add.tap()
+            XCTAssertTrue(close.waitForExistence(timeout: 4))
+            XCTAssertFalse(skills.exists && skills.isEnabled, "The first opening must precede the reply")
+            let before = close.frame.midY
+            self.attachScreenshot(named: "add-\(appearance)-loading")
+            XCTAssertTrue(skills.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+            let after = close.frame.midY
+            self.attachScreenshot(named: "add-\(appearance)-loaded")
+            close.tap()
+            add.tap()
+            XCTAssertTrue(skills.waitForExistence(timeout: 4))
+            self.attachScreenshot(named: "add-\(appearance)-reopened")
+            changes += [abs(after - before), abs(close.frame.midY - after)]
+        }
+        XCTAssertTrue(changes.allSatisfy { $0 <= 1 }, "Close-button displacement in points: \(changes)")
+    }
+
+    func testAddSheetOmitsKnownEmptyCatalog() throws {
+        var showsEmptyPages = false
+        for appearance in ["light", "dark"] {
+            self.launchApp(
+                for: Self.chatScreenshotTarget,
+                appearance: appearance,
+                additionalArguments: ["--openclaw-add-empty-catalog"])
+            let app = try XCTUnwrap(self.app)
+            app.buttons["chat-attachment-picker"].tap()
+            XCTAssertTrue(app.buttons["chat-composer-add-files"].waitForExistence(timeout: 4))
+            self.attachScreenshot(named: "add-\(appearance)-empty")
+            showsEmptyPages = showsEmptyPages || app.buttons["chat-composer-add-skills"].exists
+                || app.buttons["chat-composer-add-connectors"].exists
+        }
+        XCTAssertFalse(showsEmptyPages)
+    }
+
     func testChatComposerAddSheetReachesSkillsAndConnectorTools() throws {
         self.launchApp(for: ScreenshotTarget(
             initialTab: "chat", initialDestination: "chat", name: "chat-composer-add-pages"))

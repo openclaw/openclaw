@@ -250,10 +250,11 @@ describe("canonical safeguard preparation", () => {
     const withoutPrevious = summarize(input);
     expect(withoutPrevious.summarizableMessages).toEqual([]);
     expect(withoutPrevious.preservedMessages[0]).toBe(messages[0]);
-    expect(withoutPrevious.reconciliationMessages).toEqual([]);
+    expect(withoutPrevious.reconcile).toBe(false);
     expect(withoutPrevious.oracleMessages).toBe(messages);
     const withPrevious = summarize({ ...input, previousSummary: "Owner was Lee" });
-    expect(withPrevious.reconciliationMessages).toBe(messages);
+    expect(withPrevious.reconcile).toBe(true);
+    expect(withPrevious.oracleMessages).toBe(messages);
     expect(withPrevious.identifiers).toEqual(["https://example.test/task/123456"]);
     const context = prepareCompactionSafeguardContext({
       messagesToSummarize: messages,
@@ -280,8 +281,9 @@ describe("canonical safeguard preparation", () => {
       });
       const result = summarize(input);
       expect(result.turnPrefixMessages).toBe(prefix);
-      expect(result.reconciliationMessages).toEqual([...input.messagesToSummarize, ...prefix]);
-      expect(result.reconciliationMessages[1]).toBe(prefix[0]);
+      expect(result.reconcile).toBe(true);
+      expect(result.oracleMessages).toEqual([...input.messagesToSummarize, ...prefix]);
+      expect(result.oracleMessages[1]).toBe(prefix[0]);
       expect(result.latestUserAsk).toBe(state === "none" ? null : request);
       expect(result.latestAskInRetainedTurn).toBe(state !== "none");
       expect(result.requiredAskContext).toBe(state === "none" ? "" : request);
@@ -293,13 +295,14 @@ describe("canonical safeguard preparation", () => {
     const input = preparation([user(request)]);
     const result = summarize(input, { qualityGuardEnabled: true });
     expect(result.preservedTurnsSection.text).not.toContain(result.requiredAskContext);
-    expect(result.reconciliationMessages).toBe(input.messagesToSummarize);
+    expect(result.reconcile).toBe(true);
+    expect(result.oracleMessages).toBe(input.messagesToSummarize);
     const selected = summarize(
       { ...input, latestUnresolvedUserRequest: request },
       {
         qualityGuardEnabled: true,
       },
     );
-    expect(selected.reconciliationMessages).toEqual([]);
+    expect(selected.reconcile).toBe(false);
   });
 });
