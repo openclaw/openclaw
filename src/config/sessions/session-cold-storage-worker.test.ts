@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { constants, DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { compareValidSemver } from "../../infra/semver.js";
 import * as snapshots from "../../infra/sqlite-transaction.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -99,6 +100,9 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
         event.run(lastId, seq * 2, seq === 65_537 ? leftover : null, 80, navigation);
       }
     }, fixture.options);
+    const version = fixture.database().prepare("SELECT sqlite_version() AS version").get()!.version;
+    assert(typeof version === "string");
+    const streamsFilteredPages = (compareValidSemver(version, "3.47.0") ?? -1) >= 0;
     const decode = vi.spyOn(payloads, "readTranscriptPayload");
     const counts: { archives: number; events: number }[] = [];
     const snapshot = snapshots.runSqliteReadSnapshotSync;
@@ -144,7 +148,8 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
       assert(batch.found);
       expect(counts.at(-1)!.archives).toBeLessThanOrEqual(128);
       // Each archive retains a header, and only the final archive has a leftover body.
-      expect(counts.at(-1)!.events).toBeLessThanOrEqual(counts.at(-1)!.archives + 1);
+      const eventLimit = streamsFilteredPages ? counts.at(-1)!.archives + 1 : 65_536;
+      expect(counts.at(-1)!.events).toBeLessThanOrEqual(eventLimit);
       expect(decode.mock.calls.length).toBeLessThanOrEqual(65_536);
       discovered.push(...batch.value.cleanupSessionIds);
       cleanupCursor = batch.value.cleanupCursor;
