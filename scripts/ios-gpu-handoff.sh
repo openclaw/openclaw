@@ -21,8 +21,13 @@ command -v lsof >/dev/null || fail 'lsof required for Instruments scratch owners
 xcrun simctl list runtimes -j | python3 -c 'import json,sys; assert any(r["identifier"]=="com.apple.CoreSimulator.SimRuntime.iOS-27-2" and r["isAvailable"] for r in json.load(sys.stdin)["runtimes"])' || fail 'Install the iOS 27.2 simulator runtime.'
 xcrun simctl list devicetypes -j | python3 -c 'import json,sys; assert any(d["identifier"]=="com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max" for d in json.load(sys.stdin)["devicetypes"])' || fail 'The iPhone 18 Pro Max device type is missing.'
 xcrun simctl list devices booted -j | python3 -c 'import sys,json; assert not any(json.load(sys.stdin)["devices"].values())' || fail 'Other simulators are booted; shut them down yourself when safe.'
-OPENCLAW_THREAD_INSTRUMENT=$(xcrun xctrace list instruments 2>&1 | awk '{$1=$1} /^(Thread State Trace|Thread States)$/ && !found {print; found=1}')
-[[ -n "$OPENCLAW_THREAD_INSTRUMENT" ]] || fail 'No standalone thread-state instrument in the selected Xcode.'
+OPENCLAW_THREAD_INSTRUMENT=$(xcrun xctrace list instruments 2>&1 | awk '
+  {$1=$1}
+  /^Thread Activity$/ {activity=$0}
+  /^(Thread State Trace|Thread States)$/ && !legacy {legacy=$0}
+  END {print activity ? activity : legacy}')
+[[ -n "$OPENCLAW_THREAD_INSTRUMENT" ]] || fail 'No Thread Activity or standalone thread-state instrument in the selected Xcode.'
+printf 'Scheduler instrument: %s (PID attach)\n' "$OPENCLAW_THREAD_INSTRUMENT"
 export OPENCLAW_THREAD_INSTRUMENT
 mode=${3:-${1:-full}}
 if [[ "$mode" != --smoke ]]; then

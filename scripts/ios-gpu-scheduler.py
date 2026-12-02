@@ -400,10 +400,21 @@ class ExportRows:
             self.stack.pop()
 
 
+def smoke_intervals(pid, rows):
+    by_thread = {}
+    for row in rows:
+        tid, state, duration = row['tid'], row['state'], row.get('durationNs', 0)
+        if not tid or duration <= 0 or state not in ('runnable', 'waiting', 'uninterruptible'): continue
+        spans = by_thread.setdefault(tid, {})
+        spans['runnableNs' if state == 'runnable' else 'blockedNs'] = duration
+        if 'runnableNs' in spans and 'blockedNs' in spans: return dict(pid=pid, tid=tid, **spans)
+    raise Gap('smoke-missing-runnable-or-blocked-interval')
+
+
 def export(tmp,sampler,result,match=None):
     with result.open('x') as out:
         data=None; reason=None; phase='capture-status'; origin=None; targets={}; capture_ok=False
-        samples = {}; hits = []; candidates = []; covered = None
+        samples = {}; hits = []; candidates = []; covered = None; smoke_states = None
         try:
             status=tmp/'scheduler-status.jsonl'; facts=[]
             if status.exists() and status.stat().st_size < 65536:
@@ -479,6 +490,9 @@ def export(tmp,sampler,result,match=None):
             if not hits and not all(v[2] for v in data.kept.values()): raise Gap('some-observed-pids-without-rows')
             if origin is None: raise Gap('run-start-date-missing')
             if data.gaps: raise Gap('row-resolution-gaps')
+            if sampler is None:
+                first, last, _, _ = data.kept[pid]
+                smoke_states = smoke_intervals(pid, (*first, *last))
             for h in candidates:
                 lo, hi = round(h['js']*1e9), round(h['kill']*1e9)
                 first, last, _, _ = data.kept[h['pid']]
@@ -501,7 +515,7 @@ def export(tmp,sampler,result,match=None):
                      omittedRows=sum(counts.values())-len(first)-len(last))
         emit(out,'summary',status='partial-or-unavailable' if reason else 'ok',phase=phase,reason=reason,
              rowsScanned=data.rows if data else 0,gaps=dict(data.gaps) if data else {},captureOk=capture_ok,
-             hasStacks=bool(samples),coveredMatch=covered)
+             hasStacks=bool(samples),coveredMatch=covered,**({'smokeIntervals':smoke_states} if sampler is None else {}))
         return 2 if reason else 0
 
 

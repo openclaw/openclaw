@@ -12,6 +12,14 @@ from unittest.mock import patch
 
 
 class GPUTraceExportTest(unittest.TestCase):
+    def test_smoke_requires_both_off_cpu_states_on_one_thread(self):
+        api = runpy.run_path(str(Path(__file__).resolve().parents[2]/'scripts/ios-gpu-scheduler.py'))
+        rows = [dict(tid=7, state='waiting', durationNs=40), dict(tid=8, state='runnable', durationNs=2),
+                dict(tid=7, state='running', durationNs=9), dict(tid=7, state='runnable', durationNs=0)]
+        with self.assertRaises(api['Gap']): api['smoke_intervals'](42, rows)
+        rows[-1]['durationNs'] = 3
+        self.assertEqual(api['smoke_intervals'](42, rows), dict(pid=42, tid=7, runnableNs=3, blockedNs=40))
+
     def test_only_the_recorders_new_writable_spool_is_removed_after_exit(self):
         api = runpy.run_path(str(Path(__file__).resolve().parents[2]/'scripts/ios-gpu-scheduler.py'))
         with tempfile.TemporaryDirectory() as tmp:
