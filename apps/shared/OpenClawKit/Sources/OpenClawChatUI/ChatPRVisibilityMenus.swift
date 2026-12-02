@@ -31,7 +31,7 @@ struct ChatPRHideActions: View {
 struct ChatPRSheetActions: ViewModifier {
     let viewModel: OpenClawChatViewModel
     let id: String
-    @Environment(\.dismiss) private var dismiss
+    let dismiss: DismissAction
 
     func body(content: Content) -> some View {
         content.toolbar {

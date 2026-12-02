@@ -561,14 +561,14 @@ export const streamGoogleInteractions: StreamFunction<
           }
 
           const status = typeof interaction.status === "string" ? interaction.status : "completed";
-          if (status === "failed" || status === "cancelled" || status === "budget_exceeded") {
-            throw new Error(`Google Interactions API completed with status: ${status}`);
-          }
           if (status === "incomplete") {
             output.stopReason = "length";
-          } else {
+          } else if (status === "completed" || status === "requires_action") {
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
+          } else {
+            // failed, cancelled, budget_exceeded, and any status Google adds later.
+            throw new Error(`Google Interactions API completed with status: ${status}`);
           }
         }
       }
