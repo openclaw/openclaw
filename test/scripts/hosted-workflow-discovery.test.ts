@@ -37,7 +37,7 @@ function run(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     conclusion: "success",
     created_at: "2026-06-17T10:00:00Z",
     updated_at: "2026-06-17T10:05:00Z",
-    html_url: `https://github.com/${repo}/actions/runs/100`,
+    html_url: `https://github.com/${repo}/actions/runs/${overrides.id ?? 100}`,
     ...overrides,
   };
 }
@@ -168,15 +168,16 @@ describe("hosted workflow discovery", () => {
     expect(f.discover).toThrow();
   });
 
-  it("excludes valid runs outside this PR or hosted-gate scope", () => {
-    for (const overrides of [
-      { name: "Labeler", path: ".github/workflows/labeler.yml" },
-      { event: "pull_request_target" },
-      { event: "workflow_dispatch", display_title: "CI", head_branch: "main" },
-      { pull_requests: [{ number: 43 }], head_branch: "other-branch" },
-    ]) {
-      expect(fixture([run(overrides)]).discover()).toEqual([]);
-    }
+  it.each([
+    { name: "Labeler", path: ".github/workflows/labeler.yml" },
+    { event: "pull_request_target" },
+    { event: "workflow_dispatch", display_title: "CI", head_branch: "main" },
+    { pull_requests: [{ number: 43 }], head_branch: "other-branch" },
+    { pull_requests: [], head_branch: "other-branch" },
+    { pull_requests: [], head_repository: { full_name: "other/fork" } },
+  ])("keeps current PR proof while excluding an unrelated run", (overrides) => {
+    const unrelated = run({ id: 101, check_suite_id: 201, ...overrides });
+    expect(fixture([run(), unrelated]).discover()).toEqual([run()]);
   });
 
   it("does not read an external check URL as a run API endpoint", () => {

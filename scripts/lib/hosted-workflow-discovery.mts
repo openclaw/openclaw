@@ -173,6 +173,9 @@ export function loadHostedWorkflowRunsFromChecks(context: DiscoveryContext, read
     // remain out of scope; malformed identities above still fail discovery.
     if (
       (run.pull_requests.length > 0 && !run.pull_requests.some((pr) => pr.number === context.pr)) ||
+      (run.pull_requests.length === 0 &&
+        (run.head_branch !== context.headBranch ||
+          run.head_repository.full_name !== context.headRepository)) ||
       (run.event === "workflow_dispatch" &&
         (workflowPath !== ".github/workflows/ci.yml" ||
           run.display_title !== `CI release gate ${context.sha}` ||
