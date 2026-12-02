@@ -300,7 +300,8 @@ export function isChatHistoryResponsePageByteLimited(
   return normalized.some((message) => !survivors.has(message));
 }
 
-export function prepareChatHistoryResponsePage(
+/** Keep physical groups together until the caller owns the final display order. */
+function prepareChatHistoryResponseInCursorOrder(
   ...args: Parameters<typeof selectChatHistoryResponsePage>
 ): ChatHistoryResponsePage {
   const [historyPage] = args;
@@ -333,7 +334,7 @@ export function prepareChatHistoryResponsePage(
   const survivors = new Set(capped);
   const omittedCount = normalized.reduce<number>(
     (count, message) => count + (survivors.has(message) ? 0 : 1),
-    0,
+    historyPage.replacedSourceRows ?? 0,
   );
   const selectedActivity: NonNullable<ChatHistoryResponsePage["activity"]> = [];
   if (activity.size) {
@@ -345,7 +346,7 @@ export function prepareChatHistoryResponsePage(
     }
   }
   return {
-    messages: composeTranscriptDisplay(capped),
+    messages: capped,
     ...(selectedActivity.length ? { activity: selectedActivity } : {}),
     // Group costs include one separator per message, including the first.
     messagesBytes:
@@ -365,6 +366,41 @@ export function prepareChatHistoryResponsePage(
     ...(hasMore !== undefined ? { hasMore } : {}),
     ...(pagination !== undefined ? { totalMessages: pagination.totalMessages } : {}),
   };
+}
+
+export function prepareChatHistoryResponsePage(
+  ...args: Parameters<typeof selectChatHistoryResponsePage>
+): ChatHistoryResponsePage {
+  const response = prepareChatHistoryResponseInCursorOrder(...args);
+  response.messages = composeTranscriptDisplay(response.messages);
+  return response;
+}
+
+/** Retain the bounded physical page before reading another source chunk. */
+export function retainChatHistoryPageForContinuation(
+  page: ChatHistoryPage,
+  params: ChatHistoryPageParams,
+  readSequence: (message: unknown) => number | undefined,
+) {
+  const response = prepareChatHistoryResponseInCursorOrder(page, params, readSequence);
+  const cursor = decodeChatHistoryPageCursor(response.olderCursor);
+  if (
+    !cursor ||
+    cursor.messageId !== page.anchor?.oldestMessageId ||
+    response.omission?.byteLimited ||
+    (response.omission && needsChannelUserDisplay(page, params))
+  ) {
+    return undefined;
+  }
+  // Short text slices can still pin their original strings. Own only the previews,
+  // references and activity that fit together, leaving final display order to the publisher.
+  const retained = structuredClone({ messages: response.messages, activity: response.activity });
+  page.messages = retained.messages;
+  page.activity = retained.activity;
+  if (response.omission) {
+    page.replacedSourceRows = response.omission.omittedCount;
+  }
+  return cursor;
 }
 
 export function tryPrepareChatHistoryResponsePage(
@@ -392,16 +428,8 @@ export function tryPrepareChatHistoryResponsePage(
     : undefined;
 }
 
-export function encodeChatHistoryResponsePage(
-  page: ChatHistoryPage,
-  params: ChatHistoryPageParams,
-): ChatHistoryPage {
-  if (!params.encodeResponse) {
-    return page;
-  }
-  // Bundled display adapters can exist without a running channel account.
-  // Keep webchat on the worker-encoded fast path; channel views are viewer-bound.
-  if (
+function needsChannelUserDisplay(page: ChatHistoryPage, params: ChatHistoryPageParams) {
+  return Boolean(
     params.deferChannelUserDisplay &&
     page.messages.some((value) => {
       const message = asOptionalRecord(value);
@@ -412,8 +440,20 @@ export function encodeChatHistoryResponsePage(
         typeof transport.accountId === "string" &&
         isNormalizedMessageChannel(transport.channel)
       );
-    })
-  ) {
+    }),
+  );
+}
+
+export function encodeChatHistoryResponsePage(
+  page: ChatHistoryPage,
+  params: ChatHistoryPageParams,
+): ChatHistoryPage {
+  if (!params.encodeResponse) {
+    return page;
+  }
+  // Bundled display adapters can exist without a running channel account.
+  // Keep webchat on the worker-encoded fast path; channel views are viewer-bound.
+  if (needsChannelUserDisplay(page, params)) {
     return page;
   }
   // Budgeting and transport consume the same synchronous plain-data projection.

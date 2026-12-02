@@ -16,11 +16,10 @@ import {
   projectedHistoryTurnBoundary,
 } from "./chat-display-projection.history.js";
 import { getMaxChatHistoryMessagesBytes } from "./chat-history-budget.js";
-import { decodeChatHistoryPageCursor } from "./chat-history-page-cursor.js";
 import { attachChatHistoryReplyMessages } from "./chat-history-reply-messages.js";
 import {
   isChatHistoryResponsePageByteLimited,
-  prepareChatHistoryResponsePage,
+  retainChatHistoryPageForContinuation,
 } from "./chat-history-response-page.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import {
@@ -93,9 +92,8 @@ export async function readChatHistoryPageKernel(
     ) {
       break;
     }
-    const response = prepareChatHistoryResponsePage(page, params, sequence);
-    const cursor = decodeChatHistoryPageCursor(response.olderCursor);
-    if (!cursor || cursor.messageId !== oldestId || response.omission?.byteLimited) {
+    const cursor = retainChatHistoryPageForContinuation(page, params, sequence);
+    if (!cursor) {
       break;
     }
     const older = await readChatHistoryPageChunk(

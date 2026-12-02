@@ -178,8 +178,16 @@ it("fills an older range with previews of large stored replies in one response",
     await append("user", "Unread", timestamp, {}, "unread");
     await append("user", "First loaded", timestamp + 1, {}, "start");
     const ids = Array.from({ length: 9 }, (_, i) => `reply-${i}`);
+    const blocks = Array.from({ length: 160 }, () => ({ type: "text", text: "x".repeat(5_000) }));
     await write(
-      ids.map((id, i) => native(id, "assistant", id + "x".repeat(800_000), timestamp + 2 + i)),
+      ids.map((id, i) =>
+        native(
+          id,
+          "assistant",
+          i === ids.length - 1 ? blocks : id + "x".repeat(800_000),
+          timestamp + 2 + i,
+        ),
+      ),
     );
     await append("user", "Latest", timestamp + 20, {}, "end");
     const request = historyRpc(await createHistoryReadContext(), scope.sessionKey);
@@ -192,6 +200,10 @@ it("fills an older range with previews of large stored replies in one response",
       restoreRange: { startMessageId: "start", fallbackLimit: 9 },
     });
     expect(messageIds(restored)).toEqual(["start", ...ids]);
+    expect(restored.messages).toHaveProperty(
+      [String(ids.length), "__openclaw", "reason"],
+      "oversized",
+    );
     expect(messageIds(await read({ cursor: restored.olderCursor }))).toEqual(["unread"]);
   }));
 

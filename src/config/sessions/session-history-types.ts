@@ -74,6 +74,8 @@ export type ChatHistoryPageAnchor = Pick<ChatHistoryPageCursor, "sessionId" | "s
 };
 
 export type ChatHistoryPage = {
+  /** Source rows already reduced to references in an earlier bounded chunk. */
+  replacedSourceRows?: number;
   /** One-based merged positions from the same current index as this page. */
   verifiedRange?: { startSeq: number; endSeq: number };
   messageModelIndex?: SerializedJsonArrayIndex;
