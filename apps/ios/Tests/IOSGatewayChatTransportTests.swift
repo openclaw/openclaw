@@ -138,6 +138,13 @@ struct IOSGatewayChatTransportTests {
                 }
                 let request = try await recorder.record(data)
                 let payload = switch request.method {
+                case "github.detail", "github.preview":
+                    try String(decoding: JSONEncoder().encode([
+                        "url": #require(request.params["url"]?.value as? String),
+                        "author": "paperbird",
+                        "createdAt": request.params["refresh"]?.value as? Bool == true
+                            ? "2026-03-19T12:00:00Z" : "2026-03-18T12:00:00Z",
+                    ]), as: UTF8.self)
                 case "agents.list": GatewayWebSocketTestSupport.agentCatalogPayload
                 case "agent.identity.get":
                     try String(decoding: JSONEncoder().encode(AgentIdentityResult(
@@ -162,6 +169,8 @@ struct IOSGatewayChatTransportTests {
                         "sessions.patch",
                         "sessions.delete",
                         "sessions.create",
+                        "github.detail",
+                        "github.preview",
                         "users.self",
                         "session.reactions.list",
                         "session.reactions.set",
@@ -198,6 +207,52 @@ struct IOSGatewayChatTransportTests {
         } catch {
             await gateway.disconnect()
             throw error
+        }
+    }
+
+    @Test @MainActor func pullRequestRevisitsReuseReadsUntilSummaryOrOwnerChanges() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
+            func pull(_ number: Int, state: String = "open") -> ChatActivityPullRequest {
+                let summary = OpenClawSessionPullRequestSnapshot.PullRequest(
+                    number: number, owner: "paper-trail", repo: "review-notes", branch: "sample", title: "Preview",
+                    url: "https://github.com/paper-trail/review-notes/pull/\(number)", state: state)
+                return ChatActivityPullRequest.list(.init(pullRequests: [summary]))[0]
+            }
+            let reader = model.pullRequestWatch.reader
+            for number in [148, 32, 32, 7, 148] {
+                await reader.load(pull(number), sessionKey: model.sessionKey, transport: transport)?.value
+            }
+            let requests = await recorder.all()
+            #expect(requests.map(\.method) == Array(repeating: ["github.detail", "github.preview"], count: 3)
+                .flatMap(\.self))
+            #expect(requests.allSatisfy { $0.params["refresh"] == nil })
+            let merged = pull(148, state: "merged")
+            let changed = reader.load(merged, sessionKey: model.sessionKey, transport: transport)
+            #expect(reader.entries[merged.url]?.overview.createdAt == "2026-03-18T12:00:00Z")
+            let joined = reader.load(merged, sessionKey: model.sessionKey, transport: transport)
+            await changed?.value
+            await joined?.value
+            #expect(reader.entries[merged.url]?.overview.createdAt == "2026-03-19T12:00:00Z")
+            let refreshed = await recorder.all().dropFirst(requests.count)
+            #expect(refreshed.map(\.method) == ["github.detail", "github.preview"])
+            #expect(refreshed.allSatisfy { $0.params["refresh"]?.value as? Bool == true })
+
+            let stale = reader.load(
+                merged,
+                sessionKey: model.sessionKey,
+                transport: transport,
+                now: .now + .seconds(301))
+            #expect(stale != nil)
+            await stale?.value
+            let outstanding = reader.load(pull(9), sessionKey: model.sessionKey, transport: transport)
+            model.clearSessionOwnedState()
+            await outstanding?.value
+            #expect(reader.entries.isEmpty)
+            await reader.load(merged, sessionKey: model.sessionKey, transport: transport)?.value
+            model.sessionPullRequests = try (model.sessionKey, .init(pullRequests: [#require(merged.details)]))
+            model.resetSessionPullRequests()
+            #expect(reader.entries.isEmpty && model.sessionPullRequests == nil)
         }
     }
 

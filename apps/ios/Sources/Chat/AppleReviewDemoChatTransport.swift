@@ -136,12 +136,13 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         return OpenClawChildStopAction(target: target) { try await self.store.stopChild(target) }
     }
 
-    func pullRequestOverview(url: String, sessionKey _: String) async throws -> Data? {
+    func pullRequestOverview(url: String, sessionKey _: String, refresh _: Bool) async throws -> Data? {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         guard ActivityPillsFixture.isEnabled, let i = args.firstIndex(of: "--pr-reader-fixtures"), i + 1 < args.count,
               let docs = try JSONSerialization.jsonObject(with: Data(args[i + 1].utf8)) as? [[String: Any]],
               let doc = docs.first(where: { $0["url"] as? String == url }) else { return nil }
+        if ActivityPillsFixture.holdsReads { try await Task.sleep(for: .seconds(3)) }
         return try JSONSerialization.data(withJSONObject: doc)
         #else
         return nil
