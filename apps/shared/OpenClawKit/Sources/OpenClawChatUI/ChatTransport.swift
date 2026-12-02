@@ -31,6 +31,9 @@ public enum OpenClawChatTransportEvent: Sendable {
     case questionResolved(OpenClawQuestionResolvedEvent)
     /// The Gateway's presence roster changed; the raw `presence` event payload.
     case presence(Data)
+    case sessionTyping(OpenClawSessionTypingEvent)
+    case sessionParticipantApproval(OpenClawSessionParticipantApproval)
+    case sessionSuggestion(OpenClawSessionSuggestionEvent)
     case routeChanged
     case reconnected
     case seqGap

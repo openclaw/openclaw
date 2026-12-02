@@ -209,7 +209,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                 stopped: state.stopped,
                 liveText: state.liveText) { return child }
         } else if let child = try await ActivityPillsFixture.history(sessionKey: sessionKey) { return child }
-        return try await self.store.history(sessionKey: sessionKey)
+        return try await self.store.historyWithParticipation(sessionKey: sessionKey)
     }
 
     func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool? {
@@ -822,10 +822,13 @@ actor LocalFixtureChatStore {
                 self.finishExternalRunTool()
             }
         }
+        self.startSharedChatTyping()
         continuation.onTermination = { [weak self] _ in
             Task { await self?.removeEventContinuation(id) }
         }
     }
+
+    var sharedChatTypingStarted = false
 
     var importedToolRows: [AnyCodable] = []
     var toolRunReplayStarted = false
@@ -1180,7 +1183,7 @@ actor LocalFixtureChatStore {
     private static func seedMessages(fixture: LocalChatFixture) -> [OpenClawChatMessage] {
         let now = Date().timeIntervalSince1970 * 1000
         if Self.sharedChatFixture {
-            return Self.sharedChatMessages(now: now)
+            return Self.sharedChatMessages(now: now) + Self.mentionMessages(now: now)
         }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-reaction-tool-fixture") {
             return Self.reactionToolMessages(now: now)

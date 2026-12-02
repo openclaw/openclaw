@@ -1,8 +1,7 @@
 // Agent job tracking owns terminal run state and `agent.wait` resolution.
-// Gateway dedupe retains response payloads only for idempotent RPC replay.
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+// Gateway dedupe retains response payloads for idempotent RPC replay. A completed run's reply
+// payloads are also kept on its job snapshot (cache bounds below) for agent.wait, which returns
+// them only to callers that can read the session's history (server-methods/agent.ts).
 import { normalizeAgentRunTerminalDeliverySnapshot } from "../../agents/agent-run-terminal-delivery.js";
 import {
   AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
@@ -19,12 +18,11 @@ import {
 } from "../../agents/agent-run-terminal-reply.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
-import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
-import { isNonTerminalAgentRunStatus } from "../../shared/agent-run-status.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { setSafeTimeout } from "../../utils/timer-delay.js";
 import type { DedupeEntry } from "../server-shared.js";
+import { parseDedupeObservation } from "./agent-job-dedupe-observation.js";
 import type { AgentJobObservation, AgentJobSession, AgentJobTerminalSnapshot } from "./types.js";
 
 const AGENT_RUN_CACHE_TTL_MS = 10 * 60_000;
@@ -52,10 +50,6 @@ type AgentJobRecord = {
   snapshotsBySource: Map<AgentJobSource, AgentRunSnapshot>;
 };
 type AgentJobWaiter = (lifecycleReset?: boolean) => void;
-type DedupeObservation =
-  | { state: "active" }
-  | { state: "terminal"; snapshot: StoredAgentJobSnapshot }
-  | { state: "untracked" };
 
 type AgentJobState = {
   jobs: Map<string, AgentJobRecord>;
@@ -397,81 +391,6 @@ function ensureAgentRunListener() {
   });
 }
 
-function parseDedupeObservation(
-  entry: DedupeEntry,
-  execution?: Pick<AgentJobTerminalSnapshot, "status" | "startedAt" | "endedAt" | "stopReason">,
-): DedupeObservation {
-  const payload = asOptionalRecord(entry.payload);
-  const status = typeof payload?.status === "string" ? payload.status : undefined;
-  if (isNonTerminalAgentRunStatus(status)) {
-    return { state: "active" };
-  }
-
-  const terminalStatus =
-    status === "completed"
-      ? "ok"
-      : status === "ok" || status === "timeout" || status === "error"
-        ? status
-        : entry.ok
-          ? undefined
-          : "error";
-  if (!terminalStatus) {
-    return { state: "untracked" };
-  }
-
-  const resultMeta = asOptionalRecord(asOptionalRecord(payload?.result)?.meta);
-  const terminalReply = normalizeAgentRunTerminalReplySnapshot(
-    payload?.terminalReply ?? resultMeta?.terminalReply,
-  );
-  const startedAt = asFiniteNumber(payload?.startedAt) ?? execution?.startedAt;
-  // Successful publication confirms the execution; a publication failure has its own outcome.
-  const completed = terminalStatus === "ok" && execution?.status === "ok" ? execution : undefined;
-  const endedAt = asFiniteNumber(payload?.endedAt) ?? completed?.endedAt ?? entry.ts;
-  const stopReason =
-    readNonBlankString(payload?.stopReason) ??
-    readNonBlankString(resultMeta?.stopReason) ??
-    completed?.stopReason;
-  const livenessState =
-    readNonBlankString(payload?.livenessState) ?? readNonBlankString(resultMeta?.livenessState);
-  const errorMessage =
-    typeof payload?.error === "string"
-      ? payload.error
-      : typeof payload?.summary === "string"
-        ? payload.summary
-        : entry.error?.message;
-  const terminalOutcome = buildAgentRunTerminalOutcome({
-    status: terminalStatus,
-    startedAt,
-    endedAt,
-    // RPC errors stay native for retry policy; agent.wait is an operator-facing projection.
-    error:
-      errorMessage === undefined
-        ? undefined
-        : formatErrorMessageForDisplay(entry.error, errorMessage),
-    stopReason,
-    livenessState,
-    timeoutPhase: payload?.timeoutPhase ?? resultMeta?.timeoutPhase,
-    providerStarted: payload?.providerStarted ?? resultMeta?.providerStarted,
-  });
-  return {
-    state: "terminal",
-    snapshot: {
-      status: terminalOutcome.status,
-      startedAt,
-      endedAt,
-      error: terminalOutcome.status === "ok" ? undefined : terminalOutcome.error,
-      stopReason,
-      livenessState,
-      ...(payload?.yielded === true || resultMeta?.yielded === true ? { yielded: true } : {}),
-      ...(terminalOutcome.timeoutPhase ? { timeoutPhase: terminalOutcome.timeoutPhase } : {}),
-      ...(terminalOutcome.providerStarted !== undefined
-        ? { providerStarted: terminalOutcome.providerStarted }
-        : {}),
-      ...(terminalReply ? { terminalReply } : {}),
-    },
-  };
-}
-
 function parseDedupeKey(key: string): { runId: string; source: "agent" | "chat" } | undefined {
   const separator = key.indexOf(":");
   if (separator === -1) {
@@ -629,6 +548,7 @@ export function projectAgentJobObservation(snapshot: AgentJobObservation): Agent
     timeoutPhase: snapshot.timeoutPhase,
     providerStarted: snapshot.providerStarted,
     ...(snapshot.terminalDelivery ? { terminalDelivery: snapshot.terminalDelivery } : {}),
+    payloads: snapshot.payloads,
     terminalReceipt: snapshot.terminalReceipt,
     terminalReply: snapshot.terminalReply,
   };

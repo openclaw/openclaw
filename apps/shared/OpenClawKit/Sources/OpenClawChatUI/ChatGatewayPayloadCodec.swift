@@ -300,6 +300,8 @@ public enum OpenClawChatGatewayPayloadCodec {
 
     private struct PreferencesChangedPayload: Decodable { let keys: [String] }
 
+    private struct ApprovalPhase: Decodable { let phase: String }
+
     private struct MetadataChangedPayload: Decodable {
         let modelSelectionChanged: Bool?
         let modelCatalogChanged: Bool?
@@ -329,6 +331,9 @@ public enum OpenClawChatGatewayPayloadCodec {
         case questionRequested = "question.requested"
         case questionResolved = "question.resolved"
         case presence
+        case sessionTyping = "session.typing"
+        case sessionApproval = "session.approval"
+        case sessionSuggestion = "session.suggestion"
     }
 
     /// Checks only the name, before a transport buffers or decodes the payload.
@@ -388,8 +393,29 @@ public enum OpenClawChatGatewayPayloadCodec {
             return decode(QuestionRecord.self).map(OpenClawChatTransportEvent.questionRequested)
         case .questionResolved:
             return decode(OpenClawQuestionResolvedEvent.self).map(OpenClawChatTransportEvent.questionResolved)
-        case .presence:
-            return frame.payload.flatMap { try? JSONEncoder().encode($0) }.map(OpenClawChatTransportEvent.presence)
+        case .presence, .sessionTyping, .sessionApproval, .sessionSuggestion:
+            return self.peopleEvent(kind, frame)
+        }
+    }
+
+    /// Presence, typing, approvals, and suggestions for shared chats.
+    private static func peopleEvent(_ kind: EventKind, _ frame: EventFrame) -> OpenClawChatTransportEvent? {
+        guard let payload = frame.payload else { return nil }
+        func decode<T: Decodable>(_ type: T.Type) -> T? {
+            try? GatewayPayloadDecoding.decode(payload, as: type)
+        }
+        switch kind {
+        case .sessionTyping:
+            return decode(OpenClawSessionTypingEvent.self).map(OpenClawChatTransportEvent.sessionTyping)
+        case .sessionApproval:
+            // Only your own turn's waiting status; the creator's review keeps its own events.
+            guard decode(ApprovalPhase.self)?.phase == "participant" else { return nil }
+            return decode(OpenClawSessionParticipantApproval.self)
+                .map(OpenClawChatTransportEvent.sessionParticipantApproval)
+        case .sessionSuggestion:
+            return decode(OpenClawSessionSuggestionEvent.self).map(OpenClawChatTransportEvent.sessionSuggestion)
+        default:
+            return (try? JSONEncoder().encode(payload)).map(OpenClawChatTransportEvent.presence)
         }
     }
 
