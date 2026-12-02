@@ -356,7 +356,8 @@ on failure.
 
 To receive tool observations, register an agent event subscription with
 `streams: ["exec_audit"]` and `payload: "metadata"`. OpenClaw sends each event
-with the session ID, run ID, tool name, and tool call ID.
+with the session ID, run ID, tool name, and tool call ID. Only subscriptions that
+name `exec_audit` receive these events. They use a separate per-run sequence.
 
 - `attempt_started` and `attempt_completed` share an `attemptId`. A repeat of the
   same tool call gets a new attempt ID. A veto before tool execution produces

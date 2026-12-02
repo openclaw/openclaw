@@ -287,7 +287,9 @@ api.agent.events.registerAgentEventSubscription({
 ```
 
 Both filters must match for delivery. Omit a filter or pass an empty array to
-leave that dimension unrestricted. `phases` must be an array of non-empty
+receive all public streams or all phases, respectively. To receive private
+[tool attempt and review events](/plugins/hooks/tool-policy#tool-attempts-and-automatic-reviews),
+include `exec_audit` in `streams`. `phases` must be an array of non-empty
 strings; registration trims each string. A non-empty phase filter matches only
 events whose `data` is an object with a string `phase` in that list. Events with
 no phase or a non-string phase are excluded.

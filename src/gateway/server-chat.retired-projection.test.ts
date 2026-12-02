@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { getRuntimeConfig } from "../config/io.js";
 import {
   emitAgentEvent,
@@ -21,10 +21,6 @@ vi.mock("../config/io.js", () => ({
 beforeEach(() => {
   resetAgentEventsForTest();
   sessionFixture.updatedAt = 50;
-});
-
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 async function withReceiver(
@@ -103,29 +99,4 @@ it("uses the selected agent for newer global-session verbosity", async () => {
   sessionFixture.updatedAt = 200;
   const receiver = await withReceiver("global-run", { sessionKey: "global" }, "late");
   expect(receiver.nodeSendToSession.mock.calls.filter(([, name]) => name === "agent")).toEqual([]);
-});
-
-it("ignores exec_audit events without broadcasting, flushing deltas, or triggering seq gaps", async () => {
-  vi.useFakeTimers();
-  const h = createAgentEventTestHarness();
-  h.registerNamed("exec-audit");
-  await h.emit("run-exec-audit", "assistant", { text: "A", delta: "A" }, { seq: 1 });
-  await h.emit("run-exec-audit", "assistant", { text: "AB", delta: "B" }, { seq: 2 });
-  const nodeBefore = h.nodeAgent().length;
-  await h.emit(
-    "run-exec-audit",
-    "exec_audit",
-    { phase: "attempt_started", name: "exec", toolCallId: "call-1", attemptId: "att-1" },
-    { seq: 3 },
-  );
-  expect(h.agent()).toHaveLength(1);
-  expect(h.nodeAgent()).toHaveLength(nodeBefore);
-  expect(JSON.stringify(h.inFlight("run-exec-audit"))).not.toContain("exec_audit");
-  await h.emit("run-exec-audit", "assistant", { text: "ABC", delta: "C" }, { seq: 4 });
-  await vi.runAllTimersAsync();
-  const streams = h.agent().map(([, payload]) => (payload as { stream?: string }).stream);
-  expect(streams).not.toContain("exec_audit");
-  expect(streams).not.toContain("error");
-  await h.handler.dispose();
-  h.chatRunState.clear();
 });

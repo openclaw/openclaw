@@ -538,6 +538,7 @@ vi.mock("../../infra/agent-events.js", () => ({
   // and staying out of agentEventMocks keeps the sibling mockReset() calls from clearing
   // this implementation and handing the CLI bridges an undefined unsubscribe.
   onAgentEventForRun: () => () => {},
+  onAgentExecAuditEvent: () => () => {},
   registerAgentEventLifecycleRotationHandler: vi.fn(),
   runOncePerAgentRun: <T>(_runId: string, _operation: string, run: () => Promise<T>) => run(),
   withAgentRunLifecycleGeneration: <T>(_generation: string, run: () => T) => run(),

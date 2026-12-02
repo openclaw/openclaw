@@ -25,12 +25,10 @@ export function shouldMirrorAgentEventToHiddenSessionMessages(
 /** Deliver events only while their live producer belongs to this Gateway. */
 export function createAgentEventAdmission({
   handleEvent,
-  agentRunSeq,
   isCurrent,
   dispose,
 }: {
   handleEvent: (event: AgentEventPayload) => void;
-  agentRunSeq: Map<string, number>;
   isCurrent: (event: AgentEventRuntimePayload) => boolean;
   dispose: () => void;
 }) {
@@ -39,14 +37,6 @@ export function createAgentEventAdmission({
     (event: AgentEventRuntimePayload) =>
       runOutsideAsyncWorkScope(() => {
         if (closed || !isCurrent(event)) {
-          return;
-        }
-        if (event.stream === "exec_audit") {
-          // Advance a tracked run sequence so audit telemetry does not trigger a seq gap.
-          const last = agentRunSeq.get(event.runId);
-          if (last !== undefined && event.seq === last + 1) {
-            agentRunSeq.set(event.runId, event.seq);
-          }
           return;
         }
         handleEvent(event);

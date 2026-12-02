@@ -408,6 +408,9 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     if (activity && !ownsPublication()) {
       return invalidEvent();
     }
+    if (request.event.kind === "exec_audit") {
+      return undefined;
+    }
     const write = recordWorkerLiveTrajectoryEvent(owned.trajectoryRecorder, request.event);
     window.trajectoryWrites.add(write);
     void write.then(() => window.trajectoryWrites.delete(write));

@@ -7,6 +7,7 @@ import type {
   WorkerLiveEventParams as Params,
 } from "../../../packages/gateway-protocol/src/schema.js";
 import { drainStoreWriterQueuesForTest } from "../../../test/helpers/promise.js";
+import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import * as sessions from "../../config/sessions/session-accessor.js";
 import {
@@ -184,7 +185,19 @@ describe("worker live events", () => {
   });
 
   it("binds a worker attempt to its admitted Gateway session", async () => {
+    using audit = collectToolAuditEvents();
+    const record = vi.fn();
+    using owner = vi.spyOn(workerRunOwner, "captureWorkerTurnLiveEventOwner");
+    owner.mockReturnValue({
+      beginApprovalWait: () => undefined,
+      record,
+      isCancelled: () => false,
+      isCancelledFinishing: () => false,
+    });
     await ack(live(1, lifecycle({ phase: "start", startedAt: 100 })));
+    const context = getAgentRunContext(RUN)!;
+    const lastActiveAt = Date.now() + 10_000;
+    context.lastActiveAt = lastActiveAt;
     const payload = {
       phase: "attempt_started" as const,
       toolCallId: "call-1",
@@ -194,11 +207,10 @@ describe("worker live events", () => {
     const request = live(2, { kind: "exec_audit", payload });
     expect(validateWorkerLiveEventParams(request)).toBe(true);
     await ack(request);
-    expect(events.find((event) => event.stream === "exec_audit")).toMatchObject({
-      runId: RUN,
-      sessionId: SID,
-      data: payload,
-    });
+    expect(audit.events[0]).toMatchObject({ runId: RUN, sessionId: SID, data: payload });
+    expect(events.map((event) => event.stream)).toEqual(["lifecycle"]);
+    expect(context.lastActiveAt).toBe(lastActiveAt);
+    expect(record.mock.calls).toEqual([[lifecycle({ phase: "start", startedAt: 100 })]]);
   });
 
   it("persists cloud-worker progress for sessions tail", async () => {

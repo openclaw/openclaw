@@ -1,7 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
+import {
+  emitAgentAuditEvent,
+  emitAgentEvent,
+  onAgentEvent,
+  onAgentEventForRun,
+  resetAgentEventsForTest,
+  type AgentEventPayload,
+} from "../../infra/agent-events.js";
+import { registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   clearPluginHostRuntimeState,
   dispatchPluginAgentEventSubscriptions,
@@ -49,6 +57,48 @@ afterEach(() => {
 });
 
 describe("agent event subscription payloads", () => {
+  it("routes exec audit to explicit subscriptions on a separate run sequence", async () => {
+    const runId = "exec-audit-probe";
+    const explicit = vi.fn<Subscription["handle"]>();
+    const wildcard = vi.fn<Subscription["handle"]>();
+    const emptyFilter = vi.fn<Subscription["handle"]>();
+    const { register, registry } = registrationFixture();
+    register({ id: "event-payload" }, (api) => {
+      const registerEvent = api.agent.events.registerAgentEventSubscription;
+      registerEvent({ id: "explicit", streams: ["exec_audit", "lifecycle"], handle: explicit });
+      registerEvent({ id: "wildcard", handle: wildcard });
+      registerEvent({ id: "empty", streams: [], handle: emptyFilter });
+    });
+    setActivePluginRegistry(registry);
+    const global = vi.fn<(event: AgentEventPayload) => void>();
+    const forRun = vi.fn<(event: AgentEventPayload) => void>();
+    onAgentEvent(global);
+    onAgentEventForRun(runId, forRun);
+
+    emitAgentEvent({ runId, stream: "tool", data: { phase: "start" } });
+    registerAgentRunContext(runId, { sessionKey: "main" });
+    emitAgentEvent({ runId, stream: "exec_audit", data: { phase: "attempt_started" } });
+    emitAgentAuditEvent({
+      runId: "synthetic-audit",
+      stream: "lifecycle",
+      data: { phase: "start", startedAt: 1 },
+    });
+    emitAgentEvent({ runId, stream: "exec_audit", data: { phase: "attempt_completed" } });
+    emitAgentEvent({ runId, stream: "tool", data: { phase: "result" } });
+
+    for (const listener of [global, forRun, wildcard, emptyFilter]) {
+      expect(listener.mock.calls.map(([event]) => [event.stream, event.seq])).toEqual([
+        ["tool", 1],
+        ["tool", 2],
+      ]);
+    }
+    expect(explicit.mock.calls.map(([event]) => [event.stream, event.seq])).toEqual([
+      ["exec_audit", 1],
+      ["exec_audit", 2],
+    ]);
+    await setImmediate();
+  });
+
   it.each(["lifecycle", "tool"])(
     "rejects unmatched %s events without entering plugin execution",
     (stream) => {

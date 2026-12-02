@@ -381,19 +381,7 @@ export function registerEmbeddedBackendStreamTests({
       ]) {
         emitAgentEvent({ runId, stream: "assistant", data });
       }
-      emitAgentEvent({
-        runId,
-        stream: "exec_audit",
-        data: { phase: "attempt_started", name: "exec", toolCallId: "t1", attemptId: "a1" },
-      });
       expect(events.filter((entry) => entry.event === "chat")).toHaveLength(1);
-      expect(
-        events.some(
-          (entry) =>
-            entry.event === "agent" &&
-            (entry.payload as { stream?: string }).stream === "exec_audit",
-        ),
-      ).toBe(false);
 
       emitAgentEvent({
         runId,

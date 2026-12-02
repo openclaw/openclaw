@@ -244,10 +244,11 @@ export function dispatchPluginAgentEventSubscriptions(params: {
   isLive: () => boolean;
 }): void {
   const subscriptions = params.registry?.agentEventSubscriptions ?? [];
+  const { stream } = params.event;
   const isTerminalEvent = isTerminalAgentRunEvent(params.event);
   for (const registration of subscriptions) {
     const streams = registration.subscription.streams;
-    if (streams && streams.length > 0 && !streams.includes(params.event.stream)) {
+    if ((stream === "exec_audit" || streams?.length) && !streams?.includes(stream)) {
       continue;
     }
     const phases = registration.subscription.phases;
