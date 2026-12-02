@@ -42,6 +42,7 @@ import { pnpmLockfileDocuments } from "../../scripts/lib/pnpm-lockfile-documents
 import { createStateSchemaInlinePlugin } from "../../scripts/lib/state-schema-inline-plugin.mts";
 import { resolvePnpmRunner } from "../../scripts/pnpm-runner.mts";
 import { spawnTerminalPty } from "../../src/process/terminal-pty.js";
+import { withEnvAsync } from "../../src/test-utils/env.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import {
   fixtureReceiptClientSource,
@@ -463,7 +464,11 @@ function resolvePinnedFixturePnpm(cwd: string, nodeExecPath: string, pnpmArgs: s
     timeout: 20_000,
     env: { ...process.env, CI: "true", COREPACK_ENABLE_NETWORK: "0" },
   });
-  expect(result.error, result.stderr).toBeUndefined();
+  if (result.error) {
+    throw new Error(`pnpm-path probe failed: ${result.error.message}\n${result.stderr}`.trimEnd(), {
+      cause: result.error,
+    });
+  }
   expect(result.status, result.stderr).toBe(0);
   expect(result.stderr).not.toContain("ERR_PNPM_BAD_CONFIG_DEP");
   const npmExecPath = result.stdout.trim();
@@ -1123,19 +1128,16 @@ if (entry === ${JSON.stringify(implementationPath)}) {
           throw readinessFailure;
         }
       };
-      writeJson(phasesPath, [{ phase: "entrypoint spawn requested", at: Date.now() }]);
-      try {
-        let exited: Promise<{ status: number | null; signal: NodeJS.Signals | null }>;
-        if (entrypoint === "pnpm") {
-          const command = resolvePinnedFixturePnpm(producer, nodeExecPath, [
-            "crabbox:run",
-            "--",
-            ...args,
-          ]);
-          const terminalOwnerPath = path.join(fixtureRoot, "terminal.cjs");
-          writeFileSync(
-            terminalOwnerPath,
-            `
+      const terminalOwnerPath = path.join(fixtureRoot, "terminal.cjs");
+      if (entrypoint === "pnpm") {
+        const command = resolvePinnedFixturePnpm(producer, nodeExecPath, [
+          "crabbox:run",
+          "--",
+          ...args,
+        ]);
+        writeFileSync(
+          terminalOwnerPath,
+          `
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 process.on("SIGINT", () => {});
@@ -1150,7 +1152,12 @@ child.once("exit", (code, signal) => {
   process.stdout.write("\\nopenclaw-pnpm-exit:" + JSON.stringify({ status: code, signal }) + "\\n");
 });
 `,
-          );
+        );
+      }
+      writeJson(phasesPath, [{ phase: "entrypoint spawn requested", at: Date.now() }]);
+      try {
+        let exited: Promise<{ status: number | null; signal: NodeJS.Signals | null }>;
+        if (entrypoint === "pnpm") {
           // A terminal session outlives its foreground command; PNPM exit must not hang up cleanup.
           const terminal = await spawnTerminalPty({
             file: nodeExecPath,
@@ -6737,6 +6744,26 @@ cp.spawnSync = (command, args, options) => {
       },
     );
   });
+
+  it.skipIf(process.platform === "win32")(
+    "reports a pnpm-path failure and disposes the unlaunched fixture",
+    async ({ signal }) => {
+      const dir = makeTempDir(tempDirs, "openclaw-pnpm-probe-");
+      const pnpm = path.join(dir, "pnpm.cjs");
+      const checkout = path.join(dir, "checkout-path");
+      writeFileSync(
+        pnpm,
+        `require("node:fs").writeFileSync(${JSON.stringify(checkout)}, process.cwd());
+console.error("pnpm-path unavailable"); process.exitCode = 1;`,
+      );
+      await expect(
+        withEnvAsync({ npm_execpath: pnpm }, () =>
+          runWrapperCleanupProof({ kind: "signal", entrypoint: "pnpm", repeated: true }, signal),
+        ),
+      ).rejects.toThrow("pnpm-path unavailable");
+      expect(existsSync(path.dirname(readFileSync(checkout, "utf8")))).toBe(false);
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "reports the readiness deadline and last phase without inventing a writer failure",

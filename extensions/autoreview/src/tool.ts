@@ -252,7 +252,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
       const operation = new AbortController();
       // The caller's timeoutSeconds bounds the whole call: helper capture, pass
       // admission, reviewer passes, and delivery. Helper subprocesses cannot
-      // outlive it (issue #203402: a blocked Git read kept the call pending
+      // outlive it (a blocked Git read kept the call pending
       // past its budget with no error). An omitted timeout keeps the parent
       // lifetime plus the helper's per-pass timer exactly as before.
       const budget = new AbortController();
