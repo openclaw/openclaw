@@ -457,6 +457,8 @@ export const OpenClawSchemaShape = {
       defaultTools: z.array(z.string().trim().min(1)).optional(),
       /** Skip missed recurring slots at startup; one-shot catch-up is unchanged. Default: false. */
       skipMissedJobs: z.boolean().optional(),
+      /** Stagger window (ms) for new recurring cron schedules that set none. Default: unset. */
+      defaultStaggerMs: z.number().int().nonnegative().optional(),
       triggers: z
         .strictObject({
           enabled: z.boolean().optional(),

@@ -256,6 +256,31 @@ it("derives fresh top-of-hour staggering when replacing an expression", () => {
   expect(current.schedule).toEqual({ ...hourly, expr: "0 */2 * * *", staggerMs: 300_000 });
 });
 
+it("gives fixed-hour schedules the configured default stagger on create and on a new expression", () => {
+  const daily: CronJob["schedule"] = { kind: "cron", expr: "0 9 * * *", tz: "UTC" };
+  const cronConfig: CronConfig = { defaultStaggerMs: 240_000 };
+  const created = createJob({ deps: { nowMs: () => NOW, cronConfig } }, input({ schedule: daily }));
+  expect(created.schedule).toEqual({ ...daily, staggerMs: 240_000 });
+
+  const current = fixtureJob({ schedule: { ...daily, staggerMs: 0 } });
+  applyJobPatch(current, { schedule: { ...daily, expr: "0 12,20 * * *" } }, { cronConfig });
+  expect(current.schedule).toEqual({ ...daily, expr: "0 12,20 * * *", staggerMs: 240_000 });
+});
+
+it("keeps explicit, top-of-hour and unconfigured stagger behavior when a default is set or unset", () => {
+  const daily: CronJob["schedule"] = { kind: "cron", expr: "0 9 * * *", tz: "UTC" };
+  const cronConfig: CronConfig = { defaultStaggerMs: 240_000 };
+  const deps = { nowMs: () => NOW, cronConfig };
+  expect(createJob({ deps }, input({ schedule: { ...daily, staggerMs: 0 } })).schedule).toEqual({
+    ...daily,
+    staggerMs: 0,
+  });
+  expect(
+    createJob({ deps }, input({ schedule: { ...daily, expr: "0 * * * *" } })).schedule,
+  ).toEqual({ ...daily, expr: "0 * * * *", staggerMs: 300_000 });
+  expect(createTestJob(input({ schedule: daily })).schedule).toEqual(daily);
+});
+
 it("preserves explicit staggering when declarative convergence keeps the expression", () => {
   const current = createTestJob(input({ schedule: hourly }));
   applyDeclarativeJobSpec(

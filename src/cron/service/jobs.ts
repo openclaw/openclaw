@@ -69,6 +69,7 @@ type ScheduleNormalizationContext =
 function normalizeJobSchedule(
   schedule: CronSchedule,
   context: ScheduleNormalizationContext,
+  cronConfig: CronConfig | undefined,
 ): CronSchedule {
   if (schedule.kind === "every") {
     if (context.kind === "patch") {
@@ -107,7 +108,9 @@ function normalizeJobSchedule(
     ) {
       return { ...schedule, staggerMs: context.previous.staggerMs };
     }
-    const defaultStaggerMs = resolveDefaultCronStaggerMs(schedule.expr);
+    const defaultStaggerMs =
+      resolveDefaultCronStaggerMs(schedule.expr) ??
+      normalizeCronStaggerMs(cronConfig?.defaultStaggerMs);
     if (defaultStaggerMs !== undefined) {
       return { ...schedule, staggerMs: defaultStaggerMs };
     }
@@ -206,7 +209,11 @@ export function createJob(
 ): CronStoredJob {
   const now = state.deps.nowMs();
   const id = normalizeOptionalString(input.id) ?? crypto.randomUUID();
-  const schedule = normalizeJobSchedule(input.schedule, { kind: "create", nowMs: now });
+  const schedule = normalizeJobSchedule(
+    input.schedule,
+    { kind: "create", nowMs: now },
+    state.deps.cronConfig,
+  );
   const deleteAfterRun =
     typeof input.deleteAfterRun === "boolean"
       ? input.deleteAfterRun
@@ -370,7 +377,11 @@ export function applyJobPatch(
     delete job.deleteAfterRun;
   }
   if (patch.schedule) {
-    job.schedule = normalizeJobSchedule(patch.schedule, { kind: "patch", previous: job.schedule });
+    job.schedule = normalizeJobSchedule(
+      patch.schedule,
+      { kind: "patch", previous: job.schedule },
+      opts?.cronConfig,
+    );
   }
   if ("trigger" in patch) {
     if (patch.trigger === null || patch.trigger === undefined) {
@@ -559,12 +570,16 @@ export function applyDeclarativeJobSpec(
     delete job.displayName;
   }
 
-  job.schedule = normalizeJobSchedule(input.schedule, {
-    kind: "declarative",
-    previous: job.schedule,
-    nowMs: opts.nowMs,
-    fallbackAnchorMs: job.createdAtMs,
-  });
+  job.schedule = normalizeJobSchedule(
+    input.schedule,
+    {
+      kind: "declarative",
+      previous: job.schedule,
+      nowMs: opts.nowMs,
+      fallbackAnchorMs: job.createdAtMs,
+    },
+    opts.cronConfig,
+  );
   if (input.pacing !== undefined) {
     job.pacing = structuredClone(input.pacing);
   } else {

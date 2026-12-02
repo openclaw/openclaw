@@ -110,6 +110,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     'Tools added when the automations tool creates or explicitly revises a nonempty toolsAllow list, before creator-policy checks and approval. Unset adds nothing. Use toolsAllowMode: "exact" on that request to opt out; [] remains tool-less. Existing jobs and unrelated edits are unchanged.',
   "cron.skipMissedJobs":
     "Skips missed recurring cron/every slots at Gateway startup and schedules their next future occurrence instead of catching up. Default: false. Enable to avoid stale reminders after downtime; one-shot at jobs still catch up.",
+  "cron.defaultStaggerMs":
+    "Stagger window in milliseconds given to a recurring cron job when it is created or its expression changes without its own staggerMs and it gets no top-of-hour default. Each job starts at a fixed offset inside the window. Unset by default; an explicit staggerMs, including 0 from --exact, still wins, and existing jobs keep their saved window.",
   "cron.webhookToken":
     "Bearer token attached to automation webhook POST deliveries when webhook mode is used. Prefer secret/env substitution and rotate this token regularly if shared webhook endpoints are internet-reachable.",
   "cron.webhookSsrfPolicy":
