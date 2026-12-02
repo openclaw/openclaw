@@ -4,7 +4,7 @@ import { createChatSendReplyFinalizationAuthority } from "./chat-send-delivery-a
 import type { GatewayRequestContext } from "./types.js";
 
 describe("settled WebChat reply delivery authority", () => {
-  it("withholds a reply whose writer was replaced and logs the run, session and new writer", async () => {
+  it("withholds a reply whose writer was replaced and logs its run and session", async () => {
     const warn = vi.fn<GatewayRequestContext["logGateway"]["warn"]>();
     const unauthorized = vi.fn();
     const payload = setReplyPayloadMetadata(
@@ -30,7 +30,7 @@ describe("settled WebChat reply delivery authority", () => {
           cfg: {},
           clientRunId: "run-1",
           sessionKey: "main",
-          sessionLoadOptions: {},
+          sessionLoadOptions: { agentId: "main" },
         },
       },
       [payload],
@@ -41,7 +41,7 @@ describe("settled WebChat reply delivery authority", () => {
     expect(unauthorized).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledExactlyOnceWith(
       "webchat settled final reply skipped: session writer changed before broadcast",
-      { runId: "run-1", sessionId: "session-1", activeWriterRunId: "run-2" },
+      { runId: "run-1", sessionId: "session-1" },
     );
     authority.release();
   });

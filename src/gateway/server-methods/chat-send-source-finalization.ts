@@ -65,7 +65,7 @@ function selectChatSendAgentReplyInputs(params: {
 
 type ChatSendAgentReplyFinalization =
   | { kind: "delivered"; hasSourceReplyTranscriptMirror: boolean }
-  | { kind: "dropped"; reason: "no-visible-content" | "writer-changed" };
+  | { kind: "dropped"; reason: "no-visible-content" };
 
 export function createChatSendLateReplyFinalizer(
   params: Omit<ChatSendReplyFinalizationParams, "emitFirstAssistantServerTiming">,
@@ -307,7 +307,7 @@ async function finalizeChatSendAgentReplyPayloads(
     );
     const mediaScope = await captureMediaScope();
     if (!mediaScope) {
-      return { kind: "dropped", reason: "writer-changed" };
+      return { kind: "dropped", reason: "no-visible-content" };
     }
     const { storePath: latestStorePath, entry: latestEntry } =
       await loadGatewaySessionEntryReadOnlyInWorker({
@@ -436,7 +436,7 @@ async function finalizeChatSendAgentReplyPayloads(
     }
 
     if (!authorizeDelivery("transcript finalization")) {
-      return { kind: "dropped", reason: "writer-changed" };
+      return { kind: "dropped", reason: "no-visible-content" };
     }
     if (sourceReplyScope && sourceReplyPersistenceRequests.length > 0) {
       const rewritten = await rewriteSourceReplyTranscriptMirrors({
@@ -490,7 +490,7 @@ async function finalizeChatSendAgentReplyPayloads(
     // Failed turns retain source media/transcript finalization; chat.error carries no message.
     if (!params.suppressFinal) {
       if (!authorizeDelivery("broadcast")) {
-        return { kind: "dropped", reason: "writer-changed" };
+        return { kind: "dropped", reason: "no-visible-content" };
       }
       if (hasVisibleAssistantFinalMessage(message)) {
         emitFirstAssistantServerTiming();
@@ -511,7 +511,7 @@ async function finalizeChatSendAgentReplyPayloads(
     return { kind: "delivered", hasSourceReplyTranscriptMirror };
   } catch (error) {
     if (!authorizeDelivery("reply finalization")) {
-      return { kind: "dropped", reason: "writer-changed" };
+      return { kind: "dropped", reason: "no-visible-content" };
     }
     throw error;
   } finally {
