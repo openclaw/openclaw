@@ -1,4 +1,7 @@
-import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -58,6 +61,10 @@ export function selectConversationRowsFromDatabase(
   const channel = normalizeOptionalLowercaseString(options.channel);
   if (channel) {
     query = query.where("c.channel", "=", channel);
+  }
+  const nativeChannelId = normalizeOptionalString(options.nativeChannelId);
+  if (nativeChannelId) {
+    query = query.where("c.native_channel_id", "=", nativeChannelId);
   }
   if (options.deliveryAddress) {
     query = query

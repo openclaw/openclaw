@@ -35,6 +35,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/gateway/server-methods/chat-send-admission.reads.test.ts",
   "src/sessions/background-session-result.test.ts",
   "src/sessions/confirmed-visible-message.integration.test.ts",
+  "src/sessions/confirmed-visible-message.dm-address.test.ts",
   "src/agents/tools/message-tool.scheduled-lifetime.test.ts",
   "src/agents/tools/message-tool.local-source-reply.integration.test.ts",
   "test/telegram-lifecycle-notice-send.test.ts",

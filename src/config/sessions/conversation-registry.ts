@@ -610,6 +610,30 @@ export async function resolveCurrentConversationByDelivery(
   return { conversation };
 }
 
+/** Finds an unambiguous live owner recorded under the channel's native conversation id. */
+export async function resolveCurrentConversationByNativeChannel(
+  scope: ConversationRegistryScope,
+  address: { channel: string; accountId: string; nativeChannelId: string },
+): Promise<{ conversation?: ConversationRecord; ambiguous?: true }> {
+  const conversations = await readConversationsAsync(scope, {
+    channel: address.channel,
+    nativeChannelId: address.nativeChannelId,
+    currentBindingOnly: true,
+  });
+  const conversation = conversations[0];
+  if (
+    conversations.some(
+      (candidate) =>
+        candidate.sessionKey !== conversation?.sessionKey ||
+        candidate.sessionId !== conversation?.sessionId ||
+        candidate.conversationRef !== conversation?.conversationRef,
+    )
+  ) {
+    return { ambiguous: true };
+  }
+  return { conversation };
+}
+
 /** Reads only the primary address bound to this exact current session window. */
 export async function resolveCurrentSessionPrimaryConversation(
   scope: ConversationRegistryScope & { sessionId: string; sessionKey: string },
