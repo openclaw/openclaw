@@ -119,12 +119,20 @@ suite.define(() => {
         models: [{ id: "fixture-model", name: "Fixture model", provider: "fixture" }],
         agentModel: "fixture/fixture-model",
       });
+      const finished = new Set<string>();
+      page.on("requestfinished", (request) => finished.add(request.url()));
       await page.goto(suite.server.baseUrl + "chat");
       await gateway.waitForRequest("sessions.messages.subscribe");
       await page.locator('link[rel="modulepreload"][href*="/chat-effort-picker-panel-"]').waitFor({
         state: "attached",
       });
-      await page.waitForLoadState("networkidle");
+      const idleBatch = await page.evaluate(() =>
+        Array.from(
+          document.head.querySelectorAll<HTMLLinkElement>('link[fetchpriority="low"]'),
+          (link) => link.href,
+        ),
+      );
+      await expect.poll(() => idleBatch.filter((url) => !finished.has(url))).toEqual([]);
       await page.context().setOffline(true);
       await gateway.setOnline(false);
       await page.locator(".agent-chat__input--offline").waitFor();
