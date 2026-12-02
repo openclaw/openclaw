@@ -44,7 +44,8 @@ const SIGN_IN_ENV_NAMES = new Set([
   "PATHEXT",
 ]);
 const SIGN_IN_ENV_PREFIXES = ["LC_", "XDG_"];
-const SIGN_IN_URL = /https:\/\/accounts\.google\.com\/\S+/u;
+// A URL is complete only once whitespace follows it; output chunks can split it anywhere.
+const SIGN_IN_URL = /https:\/\/accounts\.google\.com\/\S+(?=\s)/u;
 const OUTPUT_LIMIT = 64 * 1024;
 
 function signInEnvironment(blocked: readonly string[]): NodeJS.ProcessEnv {

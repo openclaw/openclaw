@@ -11,8 +11,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// Behaves like `agy acp --login`: prints the link, reads one pasted line, exits 0 only for
-// the valid code. It also fails when a Gateway secret reaches it.
+// Behaves like `agy acp --login`: prints the link in two writes (split mid-URL), reads one
+// pasted line, exits 0 only for the valid code. It also fails when a Gateway secret reaches it.
 function fakeCli() {
   const dir = tempDirs.make("openclaw-acpx-cli-sign-in-");
   const pidFile = path.join(dir, "pid");
@@ -22,8 +22,11 @@ function fakeCli() {
     `#!${process.execPath}
 require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 if (process.env.OPENCLAW_GATEWAY_TOKEN) { console.error("gateway secret leaked"); process.exit(3); }
-console.log("Open this link in a browser to log in with Google:\\n\\n  ${SIGN_IN_URL}\\n");
-console.log("Then paste the authorization code, or the full URL of the page you land on:");
+const url = ${JSON.stringify(SIGN_IN_URL)};
+process.stdout.write("Open this link in a browser to log in with Google:\\n\\n  " + url.slice(0, 50), () => {
+  // The second half follows only after the first write is flushed to the parent.
+  process.stdout.write(url.slice(50) + "\\n\\nThen paste the authorization code, or the full URL of the page you land on:\\n");
+});
 let input = "";
 process.stdin.on("data", (chunk) => {
   input += chunk;
