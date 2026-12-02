@@ -613,7 +613,7 @@ export function createGitHubPublicationCoordinator(params: {
     },
     async requestPersonalForSessionV2(
       ...args: Parameters<typeof personal.requestPersonalForSessionV2>
-    ) {
+    ): Promise<SessionGitHubPublicationResult> {
       return (await hasGitHubPublicationRepositoryWorkspace(args[1]))
         ? repository.requestPersonalForSessionV2(...args)
         : personal.requestPersonalForSessionV2(...args);
@@ -702,7 +702,7 @@ export function createGitHubPublicationCoordinator(params: {
     read(_requestId: string): SessionGitHubPublicationResult | undefined {
       return refuseLegacyPublication("read", "readAsync");
     },
-    async readAsync(requestId: string) {
+    async readAsync(requestId: string): Promise<SessionGitHubPublicationResult | undefined> {
       return (await repository.readAsync(requestId)) ?? methods.readAsync(requestId);
     },
     async readReportLifecycleAsync(report: GitHubPublicationTranscriptReport) {

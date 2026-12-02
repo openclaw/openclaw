@@ -22,6 +22,7 @@ import {
   getAgentRunContextOwnerStatus,
   getAgentRunLifecycleGeneration,
   readAgentRunIndexVersion,
+  storeRunContext,
 } from "./agent-run-registry-state.js";
 import type {
   AgentRunContext,
@@ -97,19 +98,6 @@ export function registerAgentRunSequenceResetHandler(handler: (runId: string) =>
   getAgentRunRegistryState().sequenceResetHandler = handler;
 }
 
-function storeRunContext(runId: string, context: AgentRunContext, predecessor?: AgentRunContext) {
-  // Scheduler leases and observed activity never transfer to a fresh registration.
-  context.capacityWaits = undefined;
-  context.executionActivity = undefined;
-  context.localModelWait = undefined;
-  context.eventState = { seq: 0 };
-  context.modelCallSequence = { value: 0 };
-  context.acceptedUserReply = undefined;
-  context.registeredAt ??= Date.now();
-  getAgentRunRegistryState().contexts.set(runId, context);
-  recordAgentEventRouting(runId, context, predecessor);
-}
-
 /** Registers or merges per-run context used by later agent event emissions. */
 export function registerAgentRunContext(
   runId: string,
@@ -153,9 +141,13 @@ export function registerAgentRunContext(
     existing.verboseLevel = context.verboseLevel;
   }
   existing.completionSource ??= context.completionSource;
+  existing.replyOrigin ??= context.replyOrigin;
+  existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }
+  existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
+  existing.preserveSessionActivity ??= context.preserveSessionActivity;
   for (const key of [
     "isControlUiVisible",
     "projectSessionActive",
@@ -265,6 +257,11 @@ export function claimAgentRunContext(
 /** Returns the currently registered context for a run, if it has not been cleared or swept. */
 export function getAgentRunContext(runId: string): AgentRunContext | undefined {
   return getAgentRunRegistryState().contexts.get(runId);
+}
+
+/** Cron retries its own occurrence; callers exclude an operation that accepted a person's reply. */
+export function isCronOwnedRestartRun(context: AgentRunContext | undefined): boolean {
+  return Boolean(context?.cronRunsByJobId?.size);
 }
 
 /** Holds an existing run context only while its current execution awaits lane admission. */
@@ -381,7 +378,6 @@ export function claimAgentRunDelegatedAuthority(
     releaseAgentRunContext(runId, claimId);
     throw new Error("agent run delegated authority lost its lifecycle during admission");
   }
-  context.acceptedUserReply = undefined;
   context.delegatedAuthority = authority;
   context.assertSourceCurrent = assertSourceCurrent;
   return authority;

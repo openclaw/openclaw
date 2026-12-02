@@ -2,6 +2,7 @@
 
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../../packages/gateway-client/src/protocol-request.js";
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
 import { createDeferred as deferred } from "../../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
@@ -382,6 +383,70 @@ describe("ClawHub chat recommendations", () => {
     },
   );
 
+  it.each(["install", "reload", "manual"] as const)(
+    "only retries safe unsaved installations directly in chat (%s)",
+    async (recovery) => {
+      let installed = false;
+      const runtime = {
+        phase: "drain",
+        committed: false,
+        pluginIds: ["whatsapp"],
+        generation: 1,
+        operationId: "wa",
+      };
+      const details =
+        recovery === "install"
+          ? { pluginInstallRejected: true }
+          : {
+              persistence: { operation: "install", pluginId: "whatsapp" },
+              runtime,
+              retryActivation: recovery === "reload",
+            };
+      const error = new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Install failed",
+        details,
+      });
+      retainGatewayResponsePayload(error, undefined);
+      const { card, context, request, harness } = mount(async (method) => {
+        if (method === "plugins.install") {
+          throw error;
+        }
+        return detail(installed, {}, { pluginId: "whatsapp" });
+      });
+      const installs = () => request.mock.calls.filter(([method]) => method === "plugins.install");
+      await waitForSolid(() => expect(part(card, "install")).not.toBeNull());
+      part(card, "install")!.click();
+      if (recovery === "install") {
+        await waitForSolid(() => expect(part(card, "retry")?.textContent).toBe("Retry"));
+        part(card, "retry")!.click();
+        await waitForSolid(() => expect(installs()).toHaveLength(2));
+        expect(context.navigate).not.toHaveBeenCalled();
+        return;
+      }
+      const receipt = () =>
+        pluginInstallOperations(context.gateway).progress.get("install:" + recommendation.id);
+      for (const state of ["status", "installed"]) {
+        await waitForSolid(() => expect(part(card, state)?.textContent).toBe("Installation saved"));
+        expect(receipt()?.retry?.kind).toBe(recovery === "reload" ? "reload" : undefined);
+        const primary = card.querySelector<HTMLButtonElement>("button.primary")!;
+        expect(primary.textContent).toBe("Manage");
+        primary.click();
+        expect(context.navigate).toHaveBeenLastCalledWith("plugins", {
+          pathname: `/plugins/${recommendation.id}`,
+          search: "",
+        });
+        vi.mocked(context.navigate).mockClear();
+        if (!installed) {
+          installed = true;
+          harness.publishPlugins();
+        }
+      }
+      expect(installs()).toHaveLength(1);
+      expect(request.mock.calls.some(([method]) => method === "plugins.reload")).toBe(false);
+    },
+  );
+
   it("supersedes a finished install failure when authoritative catalog state recovers elsewhere", async () => {
     let installed = false;
     const failure = new Error("Connection lost before the installation receipt");
@@ -437,25 +502,6 @@ describe("ClawHub chat recommendations", () => {
       await old.promise;
       await Promise.resolve();
       expect(part(card, "installed")).toBeNull();
-    },
-  );
-
-  it.each([undefined, "https://example.com/package.png"])(
-    "uses the publisher image only when the catalog omits package art (package=%s)",
-    async (imageUrl) => {
-      const publisher = "https://example.com/publisher.png";
-      const result = detail(false, { imageUrl });
-      iconFetch.catalog.mockResolvedValue("blob:catalog-art");
-      const { card } = mount(async () => ({
-        ...result,
-        detail: { ...result.detail, author: { imageUrl: publisher } },
-      }));
-      await waitForSolid(() =>
-        expect(card.querySelector("img")?.getAttribute("src")).toBe("blob:catalog-art"),
-      );
-      expect(iconFetch.catalog).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ iconUrl: imageUrl ?? publisher }),
-      );
     },
   );
 

@@ -120,10 +120,7 @@ export function createDiscordMessageDispatcher(
   const preflightMessage = async (
     data: DiscordMessageEvent,
     client: Client,
-    options: Pick<
-      DiscordMessagePreflightParams,
-      "abortSignal" | "precedingMessages" | "turnAdoptionLifecycle"
-    >,
+    options: Pick<DiscordMessagePreflightParams, "abortSignal" | "batch" | "turnAdoptionLifecycle">,
   ) => {
     const policy = await readPolicy();
     const { preflightDiscordMessage } = await loadMessagePreflightRuntime();
@@ -149,30 +146,18 @@ export function createDiscordMessageDispatcher(
     abortSignal?: AbortSignal;
     turnAdoptionLifecycle?: DiscordIngressLifecycle;
     debounceKey?: string;
+    prepared?: Awaited<
+      ReturnType<typeof import("./message-debounce.js").prepareDiscordDebounceSource>
+    >;
   };
   const pendingDebounceEntries = new Set<DiscordDebounceEntry>();
   const pendingCancellationSettlements = new Set<Promise<void>>();
-  const resolveDebounceKey = (entry: DiscordDebounceEntry) => {
-    const message = entry.data.message;
-    const authorId = entry.data.author?.id;
-    if (!message || !authorId) {
-      return null;
-    }
-    const channelId = resolveDiscordMessageChannelId({
-      message,
-      eventChannelId: entry.data.channel_id,
-    });
-    if (!channelId) {
-      return null;
-    }
-    const replyTargetId = resolveDiscordReferencedReplyMessageId(message);
-    return `discord:${params.accountId}:${channelId}:${authorId}:reply:${replyTargetId ?? "none"}`;
-  };
   const { debouncer } = createChannelInboundDebouncer<DiscordDebounceEntry>({
     cfg: params.cfg,
     channel: "discord",
     resolveDebounceMs: () => resolveInboundDebounceMs({ cfg: readConfig(), channel: "discord" }),
-    buildKey: resolveDebounceKey,
+    buildKey: (entry) => entry.debounceKey,
+    canAppend: (entry, pending) => !entry.prepared?.separate && !pending.at(-1)?.prepared?.separate,
     shouldDebounce: (entry) => {
       const message = entry.data.message;
       if (!message) {
@@ -212,9 +197,9 @@ export function createDiscordMessageDispatcher(
               () =>
                 preflightMessage(last.data, last.client, {
                   abortSignal,
-                  // Preflight hydrates each original before deriving mention facts
-                  // or rendering the batch, so neither text nor metadata is lost.
-                  precedingMessages: entries.slice(0, -1).map((entry) => entry.data.message),
+                  batch: entries.map(
+                    (entry) => entry.prepared?.source ?? { message: entry.data.message },
+                  ),
                   turnAdoptionLifecycle: admissionLifecycle,
                 }),
               abortSignal,
@@ -329,20 +314,11 @@ export function createDiscordMessageDispatcher(
     client: Client,
     options?: { abortSignal?: AbortSignal; turnAdoptionLifecycle?: DiscordIngressLifecycle },
   ): Promise<DiscordIngressDispatchResult> => {
+    const abortSignal = options?.abortSignal
+      ? AbortSignal.any([options.abortSignal, dispatcherShutdown.signal])
+      : dispatcherShutdown.signal;
     try {
-      if (dispatcherShutdown.signal.aborted || options?.abortSignal?.aborted) {
-        // Shutdown/abort before dispatch must NOT complete: completing
-        // tombstones a message that never ran, and a restarted drain would
-        // skip it forever. Retryable releases the claim for replay.
-        const reason = dispatcherShutdown.signal.aborted
-          ? (dispatcherShutdown.signal.reason ?? new Error("discord dispatcher shut down"))
-          : (options?.abortSignal?.reason ?? new Error("discord dispatch aborted"));
-        if (options?.turnAdoptionLifecycle) {
-          await fanInChannelIngressLifecycles([options.turnAdoptionLifecycle]).cancel();
-          return { kind: "deferred" };
-        }
-        return { kind: "failed-retryable", error: reason };
-      }
+      abortSignal.throwIfAborted();
       // Filter bot-own messages before they enter the debounce queue.
       // The same check exists in preflightDiscordMessage(), but by that point
       // the message has already consumed debounce capacity and blocked
@@ -352,23 +328,53 @@ export function createDiscordMessageDispatcher(
       if (params.botUserId && msgAuthorId === params.botUserId) {
         return { kind: "completed" };
       }
-      const abortSignal = options?.abortSignal
-        ? AbortSignal.any([options.abortSignal, dispatcherShutdown.signal])
-        : dispatcherShutdown.signal;
       const entry: DiscordDebounceEntry = {
         data,
         client,
         abortSignal,
         turnAdoptionLifecycle: options?.turnAdoptionLifecycle,
       };
-      const debounceKey = resolveDebounceKey(entry);
-      if (debounceKey) {
-        entry.debounceKey = debounceKey;
+      const channelId =
+        data.message &&
+        resolveDiscordMessageChannelId({ message: data.message, eventChannelId: data.channel_id });
+      const author = data.author;
+      if (channelId && author?.id) {
+        const replyTargetId = resolveDiscordReferencedReplyMessageId(data.message);
+        entry.debounceKey = `discord:${params.accountId}:${channelId}:${author.id}:reply:${replyTargetId ?? "none"}`;
+        if (data.guild_id && debouncer.shouldBuffer(entry)) {
+          entry.prepared = await racePromiseWithAbortSignal(async () => {
+            const { prepareDiscordDebounceSource } = await import("./message-debounce.js");
+            const { guildEntries, cfg, discordConfig } = await readPolicy();
+            return await prepareDiscordDebounceSource(
+              {
+                author,
+                data,
+                client,
+                abortSignal,
+                cfg,
+                discordConfig,
+                accountId: params.accountId,
+                guildEntries,
+                botUserId: params.botUserId,
+              },
+              channelId,
+            );
+          }, abortSignal);
+          abortSignal.throwIfAborted();
+        }
         pendingDebounceEntries.add(entry);
       }
       await debouncer.enqueue(entry);
       return { kind: options?.turnAdoptionLifecycle ? "deferred" : "completed" };
     } catch (err) {
+      // Cancellation before enqueue must reopen the durable claim, not tombstone it.
+      if (abortSignal.aborted) {
+        if (options?.turnAdoptionLifecycle) {
+          await fanInChannelIngressLifecycles([options.turnAdoptionLifecycle]).cancel();
+          return { kind: "deferred" };
+        }
+        return { kind: "failed-retryable", error: abortSignal.reason };
+      }
       params.runtime.error(danger(`handler failed: ${String(err)}`));
       if (options?.turnAdoptionLifecycle) {
         throw err;

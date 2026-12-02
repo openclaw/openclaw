@@ -4,8 +4,9 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { stripInboundMetadata } from "../../../../src/auto-reply/reply/strip-inbound-meta.js";
 import { resolveToolUseId } from "../../../../src/chat/tool-content.js";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
-import { markdownVisibleText } from "../../components/markdown-visible-text.ts";
+import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractTextCached, readTranscriptMediaEntries } from "../../lib/chat/message-extract.ts";
 import {
@@ -80,12 +81,14 @@ export function appendCanvasBlockToAssistantMessage(
 export function createChatSearchMatcher(
   query: string,
   recovery?: ChatMessageRecovery,
+  skillCommands?: readonly SlashCommandDef[],
 ): (message: unknown) => boolean {
   const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
-  if (!normalizedQuery) {
+  const phrase = normalizedQuery && phraseQueryPattern(query);
+  if (!phrase) {
     return () => true;
   }
-  const phrase = phraseQueryPattern(query);
+  const phraseMatches = (text: string) => text.search(phrase) >= 0;
   const sourceMatches = (markdown: string | null) =>
     normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
   return (message) => {
@@ -111,29 +114,25 @@ export function createChatSearchMatcher(
     if (expansion?.status === "loaded") {
       const markdown =
         role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
-      const recovered = expansion.message ? prepareChatMessageRender(expansion.message) : undefined;
       return (
         sourceMatches(markdown) ||
-        (phrase !== null &&
-          markdownVisibleText(expansion, markdown, {
-            mode: "document",
-            humanMentions:
-              recovered?.displayMarkdown === markdown ? recovered.humanMentions : undefined,
-            assistantTranscriptRoleHeaders: role === "assistant",
-          }).search(phrase) >= 0)
+        markdownVisibleTexts(expansion, markdown, {
+          mode: "document",
+          prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
+          assistant: role === "assistant",
+          userSkillCommands: role === "user" ? skillCommands : undefined,
+        }).some(phraseMatches)
       );
     }
     if (sourceMatches(extractTextCached(message))) {
       return true;
     }
     const prepared = prepareChatMessageRender(message);
-    return (
-      phrase !== null &&
-      markdownVisibleText(message, prepared.displayMarkdown, {
-        humanMentions: prepared.humanMentions,
-        assistantTranscriptRoleHeaders: prepared.normalizedMessage.role === "assistant",
-      }).search(phrase) >= 0
-    );
+    return markdownVisibleTexts(message, prepared.displayMarkdown, {
+      prepared,
+      assistant: prepared.normalizedMessage.role === "assistant",
+      userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
+    }).some(phraseMatches);
   };
 }
 
@@ -424,6 +423,7 @@ function chatItemTimestamp(item: ChatItem): number | null {
     case "message":
       return rawMessageTimestamp(item.message);
     case "divider":
+    case "compaction":
     case "notice":
       return item.timestamp;
     case "stream":
