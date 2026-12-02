@@ -85,13 +85,14 @@ export async function runLocalAgentCliTurn(
   // No --timeout bound: --local waits for its follow-up as it did before.
   const follower = createYieldFollower({ json: true, runtime });
   let sessionKey = opts.sessionKey;
+  // agentCliCommand always sets opts.runId and the embedded run keeps it (command/prepare.ts),
+  // so the turn's own events name the session it resolved, even without --session-key.
+  const turnRun = new Set([opts.runId]);
   const stopEvents = onAgentEvent((event) => {
-    // agentCliCommand always sets opts.runId and the embedded run keeps it (command/prepare.ts),
-    // so the turn's events name the session it resolved, even without --session-key.
-    if (event.runId === opts.runId && event.sessionKey) {
+    if (turnRun.has(event.runId) && event.sessionKey) {
       sessionKey = event.sessionKey;
     }
-    follower.onEvent({ event: "agent", payload: event });
+    follower.onEvent({ type: "event", event: "agent", payload: event });
   });
   try {
     const result = await runTurn();

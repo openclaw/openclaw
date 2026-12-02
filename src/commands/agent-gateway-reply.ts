@@ -147,8 +147,8 @@ export function createYieldFollower(params: {
     get following() {
       return envelope !== undefined;
     },
-    onEvent(event: Pick<EventFrame, "event" | "payload">, acceptedRunId?: string) {
-      const warning = readAcceptedRunWarning(event as EventFrame, acceptedRunId);
+    onEvent(event: EventFrame, acceptedRunId?: string) {
+      const warning = readAcceptedRunWarning(event, acceptedRunId);
       if (warning !== undefined) {
         runtime.error(sanitizeTerminalText(warning));
         return;
@@ -251,7 +251,8 @@ export function createYieldFollower(params: {
         );
       };
       let childEnded = false;
-      let followUpRunId: string | undefined;
+      // The follow-up being waited on: at most one run, matched like `children`.
+      const followUp = new Set<string>();
       observe = (event) => {
         const runId = String(event.runId);
         const phase = asOptionalRecord(event.data)?.phase;
@@ -261,12 +262,11 @@ export function createYieldFollower(params: {
         } else if (
           phase === "start" &&
           childEnded &&
-          !followUpRunId &&
+          followUp.size === 0 &&
           event.sessionKey === input.sessionKey
         ) {
-          followUpRunId = runId;
-        } else if (runId === followUpRunId && ended) {
-          followUpRunId = undefined;
+          followUp.add(runId);
+        } else if (ended && followUp.delete(runId)) {
           void settle(runId, phase);
         }
       };
