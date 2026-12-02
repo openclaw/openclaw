@@ -170,12 +170,16 @@ systemctl --user edit openclaw-gateway.service
 
 ```ini
 [Service]
-Environment=OPENCLAW_NO_RESPAWN=1
-Environment=NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache
 TimeoutStartSec=90
 ```
 
 Then `systemctl --user daemon-reload && systemctl --user restart openclaw-gateway.service`. On a headless Pi, also enable lingering once so the user service survives logout: `sudo loginctl enable-linger "$(whoami)"`.
+
+Keep `OPENCLAW_NO_RESPAWN` and `NODE_COMPILE_CACHE` out of a launcher-managed
+Gateway service environment. On affected builds, these settings can leave an
+update unfinished or make it roll back after 20 minutes. If you added them
+earlier, follow [the update recovery steps](/install/updating#startup-tuning-blocks-updates)
+to remove both, restart the service, and retry the update.
 
 ## Recommended model setup
 

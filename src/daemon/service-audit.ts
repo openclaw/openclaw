@@ -1,6 +1,8 @@
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { isTruthyEnvValue } from "../infra/env.js";
+import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import { resolveInlineCommandMatch } from "../infra/shell-inline-command.js";
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { detectRespawnSupervisor } from "../infra/supervisor-markers.js";
@@ -24,7 +26,7 @@ import type {
   ServiceDefinitionDrift,
 } from "./service-audit-types.js";
 import { getMinimalServicePathPartsFromEnv, SERVICE_PROXY_ENV_KEYS } from "./service-env.js";
-import { resolveServiceEntrypoint } from "./service-layout.js";
+import { resolveServiceEntrypoint, resolveServiceEntrypointIndex } from "./service-layout.js";
 import {
   collectInlineManagedServiceEnvKeys,
   collectInlineServiceEnvKeys,
@@ -72,6 +74,7 @@ export const SERVICE_AUDIT_CODES = {
   gatewayTokenMismatch: "gateway-token-mismatch",
   gatewayTokenDrift: "gateway-token-drift",
   gatewayEnvDrift: "gateway-env-drift",
+  gatewayStartupTuning: "gateway-startup-tuning",
 } as const;
 
 /** Returns whether audit issues require migrating a daemon to a stable Node runtime. */
@@ -430,6 +433,25 @@ export async function auditGatewayServiceConfig(params: {
   }
 
   const environment = params.command?.environment ?? {};
+  const entrypoint = params.command
+    ? params.command.programArguments[
+        resolveServiceEntrypointIndex(params.command.programArguments) ?? -1
+      ]
+    : undefined;
+  if (
+    entrypoint &&
+    path.basename(entrypoint) === GIT_RELEASE_LAUNCHER &&
+    (environment.NODE_COMPILE_CACHE || isTruthyEnvValue(environment.OPENCLAW_NO_RESPAWN))
+  ) {
+    issues.push({
+      code: SERVICE_AUDIT_CODES.gatewayStartupTuning,
+      message: "Gateway service startup tuning can block updates.",
+      detail:
+        "Remove NODE_COMPILE_CACHE and OPENCLAW_NO_RESPAWN from the service environment and any drop-ins, clear them from the service manager, restart the service, then run openclaw update again.",
+      level: "recommended",
+      repair: "host",
+    });
+  }
   const egressKeys = Object.keys(environment).filter((key) =>
     isSecretEgressProxyEnv(environment, key, platform),
   );
