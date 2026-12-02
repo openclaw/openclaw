@@ -161,6 +161,8 @@ describe("Sign in with Google (AI Ultra)", () => {
             notes.push(message);
           },
           progress: () => ({ update: () => {}, stop: () => {} }),
+          text: async () =>
+            `"${authorizeUrl?.searchParams.get("redirect_uri")}?code=auth-code&state=${authorizeUrl?.searchParams.get("state")}"`,
         },
         existingProfiles: [],
         oauth: {
@@ -212,6 +214,7 @@ describe("Sign in with Google (AI Ultra)", () => {
       const result = await googlePlanAuthMethod.run(ctx);
 
       expect(notes.join("\n")).toContain("can't load");
+      expect(notes.join("\n")).toContain('Google shows an "Access blocked" page');
       if (chat) {
         expect(notes.join("\n")).toContain(
           "Send that page's full address (it starts with http://127.0.0.1:8787) here.",
@@ -258,6 +261,18 @@ describe("Sign in with Google (AI Ultra)", () => {
       prompter: {
         note: async () => {},
         progress: () => ({ update: () => {}, stop: () => {} }),
+        // Like the real prompt: an address its validator refuses never returns.
+        text: async (params: {
+          validate?: (value: string) => string | undefined;
+          signal?: AbortSignal;
+        }) => {
+          const value = await onPrompt(authorizeUrl!, params.signal);
+          const problem = params.validate?.(value);
+          if (problem) {
+            throw new Error(`The prompt stays open: ${problem}`);
+          }
+          return value;
+        },
       },
       existingProfiles: [],
       oauth: {
@@ -364,6 +379,23 @@ describe("Sign in with Google (AI Ultra)", () => {
     const closed = Promise.withResolvers<void>();
     server.close(() => closed.resolve());
     await closed.promise;
+  });
+
+  const accessBlocked =
+    'If Google shows an "Access blocked" page for this app, this Google account is not enabled for the Google AI Ultra plan sign-in yet: close that page and choose "Gemini API key" instead.';
+
+  it("ends the sign-in with the Access blocked sentence when Google's error page is pasted", async () => {
+    const prompt = vi.fn(
+      async () =>
+        "https://accounts.google.com/signin/oauth/error/v2?authError=ChVhY2Nlc3NfZGVuaWVk&client_id=x",
+    );
+
+    await expect(googlePlanAuthMethod.run(signInContext(prompt))).rejects.toMatchObject({
+      reason: "grant_rejected",
+      recovery: "restart",
+      message: accessBlocked,
+    });
+    expect(prompt).toHaveBeenCalledOnce();
   });
 });
 

@@ -19,7 +19,6 @@ ui/src/app/server-prefs.ts	1
 ui/src/app/theme-background-artwork.ts	2
 ui/src/app/update-confirmation.ts	1
 ui/src/app/web-push.ts	1
-ui/src/components/app-sidebar-owner.tsx	1
 ui/src/components/desktop/desktop-client.ts	1
 ui/src/components/link-reader-hovercard-registration.ts	1
 ui/src/components/markdown-blocks-owner.ts	1
