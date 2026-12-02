@@ -449,18 +449,17 @@ final class RootSidebarModel {
                 appModel.chatViewModelIdentityID == sessionIdentity && appModel.sidebarOwner == owner
         }
         let retainingRows = self.liveDrawerOwner != nil && self.liveDrawerOwner == owner
+        let previousPins = appModel.personalSidebarPins
         async let pins = readPins(appModel)
         async let cronJobs = self.loadCronJobs(appModel: appModel)
         let loadedRoster = await self.loadRoster(appModel: appModel)
         // First display needs the pin order; a retained drawer can settle as soon as the roster answers.
         let startupPins = retainingRows ? nil : await pins
         guard isCurrentDrawer() else { return }
-        var acceptsPins = false
         if rosterGeneration == self.rosterGeneration {
             switch loadedRoster {
             case let .success(loadedRoster):
-                acceptsPins = self.applyLoadedRoster(loadedRoster, appModel: appModel, pinsPrepared: true)
-                if acceptsPins, let startupPins { appModel.personalSidebarPins = startupPins }
+                _ = self.applyLoadedRoster(loadedRoster, appModel: appModel, pinsPrepared: true)
             case let .failure(message):
                 self.sessionErrorText = self.pendingRosterOwner(appModel: appModel) == nil ? message : nil
             case .cancelled:
@@ -473,14 +472,15 @@ final class RootSidebarModel {
 
         let loadedPins = retainingRows ? await pins : startupPins
         guard isCurrentDrawer() else { return }
-        if retainingRows && acceptsPins || rosterGeneration != self.rosterGeneration, let loadedPins {
+        // A pin change made while the roster was loading takes precedence over the earlier read.
+        if let loadedPins, appModel.personalSidebarPins == previousPins {
             appModel.personalSidebarPins = loadedPins
         }
         self.loadedDrawerPinsAuthority = authority
-        if acceptsPins, let owner, let loadedPins, rosterGeneration == self.rosterGeneration,
+        if let owner, loadedPins != nil, rosterGeneration == self.rosterGeneration,
            case let .success(roster) = loadedRoster, !roster.isCached, roster.isComplete
         {
-            await appModel.storeConfirmedSidebar(roster.sessions, pins: loadedPins, owner: owner)
+            await appModel.storeConfirmedSidebar(roster.sessions, pins: appModel.personalSidebarPins, owner: owner)
         }
 
         let loadedCronJobs = await cronJobs

@@ -376,6 +376,11 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(model.sessions.map(\.key), [row.key], "A partial event refresh cannot displace a confirmed pin")
         XCTAssertNil(model.sessionErrorText, "A partial refresh keeps the confirmed rows without an alert")
 
+        let changedPins = IOSSidebarPins(entries: ["session:\(fresh.key)"])
+        await model.refresh(appModel: app) { _ in changedPins }
+        XCTAssertEqual(model.sessions.map(\.key), [row.key], "Keep the confirmed roster after a page fails")
+        XCTAssertEqual(app.displayedSidebarPins, changedPins, "Apply the confirmed unpin even when page two fails")
+
         model.testRosterLoad = { .init(sessions: [fresh, row], isCached: false) }
         await model.refresh(appModel: app)
         XCTAssertEqual(model.sessions.map(\.key), [fresh.key, row.key])
