@@ -439,6 +439,7 @@ export async function runCopilotExecution(context: {
         initialSdkUserValidated = true;
       },
       sdkSessionId,
+      wrapSentUserText: sessionSetup.wrapSentUserText,
     });
     bridge = attachEventBridge(session, {
       runId: input.runId,

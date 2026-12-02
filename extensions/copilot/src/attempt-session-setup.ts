@@ -1,4 +1,5 @@
 import type { SessionConfig } from "@github/copilot-sdk";
+import { buildCurrentInboundPrompt } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   buildCredentialSafetyPrompt,
@@ -101,6 +102,7 @@ export async function createCopilotSessionSetup(params: {
     promptBuild = await resolveAgentHarnessBeforePromptBuildResult({
       prompt: input.prompt,
       currentInboundContext: input.currentInboundContext,
+      currentUserMessage: input.userTurnTranscriptRecorder?.message ?? input.prompt,
       developerInstructions: {
         build: ({ toolsAllow }) => {
           promptPolicyResult = promptToolPolicy.apply({ toolsAllow, forceToolNames });
@@ -293,6 +295,9 @@ export async function createCopilotSessionSetup(params: {
     ) => createMessageOptions(attemptInput, { ...context, imageReferencePrompt }),
     hasNativePromptHook,
     sessionConfig,
+    // The SDK echoes the user text with this turn's inbound context in front, as sent.
+    wrapSentUserText: (text: string) =>
+      buildCurrentInboundPrompt({ context: input.currentInboundContext, prompt: text }),
     setPromptImagesCount: (count: number) => {
       promptImagesCount = count;
     },
