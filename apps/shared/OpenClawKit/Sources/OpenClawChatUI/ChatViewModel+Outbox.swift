@@ -410,6 +410,7 @@ extension OpenClawChatViewModel {
     public func setComposerPresentationActive(_ active: Bool) {
         guard self.outboxRestoreEvidence.isComposerPresentationActive != active else { return }
         self.outboxRestoreEvidence.isComposerPresentationActive = active
+        self.syncSessionPresence()
         if active {
             self.restoreRejectedOutboxMessageIfProven()
         }

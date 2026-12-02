@@ -31,20 +31,26 @@ struct ChatActivityPillRow: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: ChatActivityPillMetrics.spacing) {
                 ForEach(self.pills) { pill in
-                    let button = ChatActivityPillButton(
-                        pill: pill,
-                        canWave: !self.sheetIsOpen && self.panels?.panel == nil) { self.onOpen(pill.kind) }
-                            .transition(.opacity)
-                    if case let .pullRequest(id) = pill.kind, let pr = self.pullRequests.first(where: { $0.id == id }) {
-                        button.contextMenu {
-                            ChatPRHideActions(id: id, linked: self.pullRequests, scope: self.visibilityScope)
-                            if let url = URL(string: pr.url) {
-                                Button { self.openURL(url) } label: {
-                                    Label("Open on GitHub", systemImage: "arrow.up.right.square")
+                    if pill.isPassive {
+                        ChatActivityPillNotice(pill: pill).transition(.opacity)
+                    } else {
+                        let button = ChatActivityPillButton(
+                            pill: pill,
+                            canWave: !self.sheetIsOpen && self.panels?.panel == nil) { self.onOpen(pill.kind) }
+                                .transition(.opacity)
+                        if case let .pullRequest(id) = pill.kind,
+                           let pr = self.pullRequests.first(where: { $0.id == id })
+                        {
+                            button.contextMenu {
+                                ChatPRHideActions(id: id, linked: self.pullRequests, scope: self.visibilityScope)
+                                if let url = URL(string: pr.url) {
+                                    Button { self.openURL(url) } label: {
+                                        Label("Open on GitHub", systemImage: "arrow.up.right.square")
+                                    }
                                 }
-                            }
-                        }.tint(.primary)
-                    } else { button }
+                            }.tint(.primary)
+                        } else { button }
+                    }
                 }
             }
             .animation(self.reduceMotion ? nil : .smooth(duration: 0.2), value: self.pills)
@@ -137,6 +143,7 @@ private struct ChatActivityPillButton: View {
         case .goal: "chat-activity-pill-goal"
         case .progress: "chat-activity-pill-progress"
         case let .pullRequest(id): "chat-activity-pill-pr-\(id)"
+        case .approvalWaiting: "chat-activity-pill-approval-waiting"
         }
     }
 
@@ -322,6 +329,41 @@ private struct ChatActivityVisibleMotion<Content: View>: View {
 }
 
 /// The composer's own surface, as a capsule: glass on iOS 26, a material before it.
+/// A pill that reports status and opens nothing: same face and place as the others, no button.
+private struct ChatActivityPillNotice: View {
+    let pill: ChatActivityPill
+    @ScaledMetric(relativeTo: .subheadline) private var height = ChatActivityPillMetrics.height
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let symbol = self.pill.symbol {
+                Image(systemName: symbol)
+                    .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))
+                    .foregroundStyle(OpenClawChatTheme.muted)
+            }
+            Text(verbatim: self.pill.label)
+                .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))
+                .foregroundStyle(ChatActivityPillButton.color(self.pill.labelTone))
+                .lineLimit(1)
+                .fixedSize()
+            if let detail = self.pill.count {
+                Text(verbatim: detail)
+                    .font(OpenClawChatTypography.body(size: 13, weight: .regular, relativeTo: .footnote))
+                    .foregroundStyle(OpenClawChatTheme.muted)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: max(ChatActivityPillMetrics.minimumHeight, self.height))
+        .modifier(ChatActivityPillSurface())
+        .padding(.vertical, ChatActivityPillMetrics.hitOutset)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: self.pill.accessibilityLabel))
+        .accessibilityIdentifier(ChatActivityPillButton.identifier(self.pill.kind))
+    }
+}
+
 private struct ChatActivityPillSurface: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
