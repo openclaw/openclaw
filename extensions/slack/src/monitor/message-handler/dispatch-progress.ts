@@ -471,7 +471,9 @@ export function createSlackProgressRuntime(runtimeParams: {
     const finalThreadTs = delivery.nativeFinalThreadTs();
     // Optional progress may still be buffered locally. Join its stream so
     // final delivery cannot leave a second message to be flushed by stop.
-    const canFinishInStream = delivery.canFinishNativeFinal(payload, streamReady);
+    const canFinishInStream =
+      account.config.streaming?.nativeProgressFinalReply !== "separate" &&
+      delivery.canFinishNativeFinal(payload, streamReady);
     if (canFinishInStream) {
       await nativeStream.prepareForAnswer(payload);
       progressDraft.markFinalReplyStarted();
