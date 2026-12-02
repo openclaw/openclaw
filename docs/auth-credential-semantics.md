@@ -440,8 +440,9 @@ existing credential owner:
   Control UI **Models** page (shown for `refresh_failed`), or run
   `openclaw models auth login --provider <id>` for the affected agent/profile. Personal model accounts reconnect from
   **Settings → Profile → Connected accounts**, not the system auth store.
-- Shared MCP OAuth: run `openclaw mcp logout <name>`, then
-  `openclaw mcp login <name>`. Per-requester MCP users use their own sign-in flow.
+- Shared MCP OAuth: ask the agent to connect `<name>` in a direct chat, or run
+  `openclaw mcp login <name>`. The saved tokens stay until the new sign-in
+  completes. Per-requester MCP users use their own sign-in flow.
 - GitHub accounts: reconnect the affected shared or personal connection through
   its existing account setup, preserving the intended account identity.
 - Twitch: reauthorize the configured bot account and replace its configured

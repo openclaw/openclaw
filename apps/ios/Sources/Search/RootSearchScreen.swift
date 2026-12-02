@@ -47,6 +47,9 @@ struct RootSearchScreen: View {
         .onChange(of: self.appModel.isOperatorGatewayConnected, initial: true) { _, connected in
             self.model.setOffline(!connected)
         }
+        .onChange(of: "\(self.appModel.operatorAuthorityGeneration):\(self.appModel.chatDeliveryAgentId ?? "")") {
+            self.model.serverScopeChanged()
+        }
         .onChange(of: self.model.query, initial: true) { _, _ in
             self.tab = .all
             self.captureSessionOrder()
