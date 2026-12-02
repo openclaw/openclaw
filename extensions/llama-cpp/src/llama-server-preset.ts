@@ -30,6 +30,8 @@ export type LlamaServerPresetOptions = {
     args?: readonly string[];
     env?: Readonly<Record<string, string | undefined>>;
   };
+  defaultDirectIo?: boolean;
+  routerTracked?: boolean;
 };
 
 function assertIniValue(value: string, label: string): string {
@@ -94,9 +96,109 @@ const PRESET_KEY_ALIASES: Record<string, string> = {
   LLAMA_ARG_DEVICE: "device",
   sm: "split-mode",
   LLAMA_ARG_SPLIT_MODE: "split-mode",
+  lm: "load-mode",
+  LLAMA_ARG_LOAD_MODE: "load-mode",
 
   LLAMA_ARG_KV_UNIFIED_PER_SLOT: "kv-unified-per-slot",
 };
+
+const LOAD_MODE_KEYS = new Set([
+  "load-mode",
+  "mlock",
+  "LLAMA_ARG_MLOCK",
+  "mmap",
+  "no-mmap",
+  "LLAMA_ARG_MMAP",
+  "LLAMA_ARG_NO_MMAP",
+  "dio",
+  "direct-io",
+  "ndio",
+  "no-direct-io",
+  "LLAMA_ARG_DIO",
+  "LLAMA_ARG_NO_DIO",
+]);
+
+const MANAGED_DIRECT_IO_LINE = "load-mode = dio";
+
+const loadModeKeyNames = [
+  ...LOAD_MODE_KEYS,
+  ...Object.keys(PRESET_KEY_ALIASES).filter((key) => LOAD_MODE_KEYS.has(PRESET_KEY_ALIASES[key]!)),
+];
+const USER_LOAD_SETTING_PATTERN = new RegExp(
+  `(?:^|[\\r\\n])(?!${MANAGED_DIRECT_IO_LINE}(?:[\\r\\n]|$))(?:${loadModeKeyNames.join("|")})[ \\t]*=`,
+  "u",
+);
+
+function isManagedDirectIo(line: string): boolean {
+  return line.replace(/(?:\r\n|\n|\r)$/u, "") === MANAGED_DIRECT_IO_LINE;
+}
+
+const VALUE_OPTIONS = new Set(
+  `--adaptive-decay --adaptive-target --alias --api-key --api-key-file --api-prefix --batch-size
+  --cache-ram --cache-reuse --cache-type-k --cache-type-k-draft --cache-type-v --cache-type-v-draft
+  --chat-template --chat-template-file --chat-template-kwargs --checkpoint-min-step --connect-code
+  --control-vector --control-vector-layer-range --control-vector-scaled --cors-headers
+  --cors-methods --cors-origins --cpu-mask --cpu-mask-batch --cpu-mask-batch-draft
+  --cpu-mask-draft --cpu-range --cpu-range-batch --cpu-range-draft --cpu-strict
+  --cpu-strict-batch --cpu-strict-batch-draft --cpu-strict-draft --ctx-checkpoints --ctx-size
+  --defrag-thold --device --device-draft --docker-repo --draft --draft-max --draft-min --draft-n
+  --draft-n-min --draft-p-min --draft-p-split --dry-allowed-length --dry-base --dry-multiplier
+  --dry-penalty-last-n --dry-sequence-breaker --dynatemp-exp --dynatemp-range --embd-normalize
+  --fit --fit-ctx --fit-target --flash-attn --frequency-penalty --gpu-layers --gpu-layers-draft
+  --grammar --grammar-file --hf-file --hf-repo --hf-repo-draft --hf-token --host
+  --image-max-tokens --image-min-tokens --in-prefix --in-suffix --json-schema --json-schema-file
+  --keep --kv-unified-per-slot --lazy-mode --load-mode --log-colors --log-file --log-prompts-dir
+  --log-verbosity --logit-bias --lookup-cache-dynamic --lookup-cache-static --lora --lora-scaled
+  --main-gpu --mcp-servers-config --mcp-servers-json --media-path --min-p --mirostat
+  --mirostat-ent --mirostat-lr --mmproj --mmproj-device --mmproj-url --model --model-draft
+  --model-url --models-dir --models-max --models-memory-margin --models-preset
+  --moe-cache-cpu-share --moe-cache-mib --mtmd-batch-max-tokens --n-cpu-ffn
+  --n-cpu-moe --n-cpu-moe-draft --n-gpu-layers --n-gpu-layers-draft --n-predict --numa
+  --override-kv --override-tensor --override-tensor-draft --parallel --path --ple --poll --poll-batch
+  --poll-batch-draft --poll-draft --pooling --port --predict --presence-penalty --prio
+  --prio-batch --prio-batch-draft --prio-draft --prompt --reasoning --reasoning-budget
+  --reasoning-budget-message --reasoning-effort --reasoning-format --repeat-last-n
+  --repeat-penalty --reverse-prompt --rope-freq-base --rope-freq-scale --rope-scale
+  --rope-scaling --rpc --sampler-seq --samplers --sampling-seq --seed --shard --sleep-idle-seconds
+  --slot-prompt-similarity --slot-save-path --spec-draft-cpu-mask --spec-draft-cpu-mask-batch
+  --spec-draft-cpu-range --spec-draft-cpu-strict --spec-draft-cpu-strict-batch
+  --spec-draft-device --spec-draft-hf --spec-draft-model --spec-draft-n-cpu-moe
+  --spec-draft-n-max --spec-draft-n-min --spec-draft-n-ubatch --spec-draft-ncmoe --spec-draft-ngl
+  --spec-draft-override-tensor --spec-draft-p-min --spec-draft-p-split --spec-draft-poll
+  --spec-draft-poll-batch --spec-draft-prio --spec-draft-prio-batch --spec-draft-sampling
+  --spec-draft-threads
+  --spec-draft-threads-batch --spec-draft-type-k --spec-draft-type-v --spec-ngram-map-k-min-hits
+  --spec-ngram-map-k-size-m --spec-ngram-map-k-size-n --spec-ngram-map-k4v-min-hits
+  --spec-ngram-map-k4v-size-m --spec-ngram-map-k4v-size-n --spec-ngram-min-hits
+  --spec-ngram-mod-n-match --spec-ngram-mod-n-max --spec-ngram-mod-n-min
+  --spec-ngram-simple-min-hits --spec-ngram-simple-size-m --spec-ngram-simple-size-n
+  --spec-ngram-size-m --spec-ngram-size-n --spec-synth-len --spec-synth-rates --spec-type
+  --split-mode --sse-ping-interval --ssl-cert-file --ssl-key-file --swa-checkpoints
+  --system-prompt --tags --temp --temperature --tensor-split --threads --threads-batch
+  --threads-batch-draft --threads-draft --threads-http --timeout --tools --tools-runtime --top-k
+  --top-n-sigma --top-nsigma --top-p --tts-lang --tts-voice --typical --typical-p --ubatch-size
+  --ui-config
+  --ui-config-file --verbosity --video-ffmpeg-dir --video-fps --video-timestamp-interval
+  --webui-config --webui-config-file --xtc-probability --xtc-threshold --yarn-attn-factor
+  --yarn-beta-fast --yarn-beta-slow --yarn-ext-factor --yarn-orig-ctx -C -Cb -Cbd -Cd -Cr -Crb
+  -Crd -a -b -c -cms -cram -ctk -ctkd -ctv -ctvd -ctxcp -dev -devd -dr -dt -fa -fit -fitc -fitt
+  -hf -hfd -hff -hfr -hfrd -hft -j -jf -l -lcd -lcs -lm -lv -lzm -m -md -mg -mm -mmdev -mmu -mu
+  -n -ncffn -ncmoe -ncmoed -ngl -ngld -np -ot -otd -p -r -rea -s -sm -sps -sys -t -tb -tbd -td
+  -to -ts -ub`.split(/\s+/u),
+);
+
+function withoutOptionValues(args: readonly string[] = []): string[] {
+  const options: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    const option = arg.startsWith("--") ? arg.replaceAll("_", "-") : arg;
+    options.push(arg.split("=", 1)[0]!);
+    if (VALUE_OPTIONS.has(option)) {
+      index += option === "--control-vector-layer-range" ? 2 : 1;
+    }
+  }
+  return options;
+}
 
 // Router CLI options override model sections in the pinned llama.cpp runtime.
 export function assertMediaPresetLimits(
@@ -154,6 +256,58 @@ function readServiceSettingKeys(service: LlamaServerPresetOptions["serviceSettin
   return new Set(keys.map((key) => PRESET_KEY_ALIASES[key] ?? key));
 }
 
+function hasLoadModeChoice(keys: Iterable<string>): boolean {
+  return [...keys].some((key) => LOAD_MODE_KEYS.has(key));
+}
+
+function appendSettings(contents: string, lines: readonly string[], newline: string): string {
+  if (lines.length === 0) {
+    return contents;
+  }
+  const ending = /(\r\n|[\r\n])[\r\n]*$/u.exec(contents);
+  const first = ending?.[1] ?? newline;
+  return (
+    contents.slice(0, ending?.index ?? contents.length) +
+    first +
+    lines.map((line) => line + newline).join("")
+  );
+}
+
+const SECTION_SEPARATOR_PATTERN = /(?:\r\n|\n|\r)[ \t\r\n]*$/u;
+
+function updateDirectIoDefault(
+  section: string,
+  wanted: boolean | undefined,
+  newline: string,
+): string {
+  if (!wanted && !section.includes(MANAGED_DIRECT_IO_LINE)) {
+    return section;
+  }
+  const userChoice = USER_LOAD_SETTING_PATTERN.test(section);
+  if (wanted === undefined && !userChoice) {
+    return section;
+  }
+  let missing = wanted === true && !userChoice;
+  const contents = section.replace(PRESET_SETTING_PATTERN, (line: string) => {
+    if (!isManagedDirectIo(line)) {
+      return line;
+    }
+    const kept = missing ? line : "";
+    missing = false;
+    return kept;
+  });
+  if (!missing) {
+    return contents;
+  }
+  const separator = SECTION_SEPARATOR_PATTERN.exec(contents);
+  return (
+    contents.slice(0, separator?.index ?? contents.length) +
+    newline +
+    MANAGED_DIRECT_IO_LINE +
+    (separator?.[0] ?? newline)
+  );
+}
+
 function updateModelSection(
   sections: Map<string, string>,
   id: string,
@@ -171,7 +325,7 @@ function updateModelSection(
       .toSorted((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
       .at(-1) ?? id;
   const pending = new Set(Object.keys(values));
-  let contents = (sections.get(name) ?? `[${id}]${newline}`).replace(
+  const contents = (sections.get(name) ?? `[${id}]${newline}`).replace(
     PRESET_SETTING_PATTERN,
     (line, key: string, separator: string, _value: string, comment: string, ending: string) => {
       const canonical = PRESET_KEY_ALIASES[key] ?? key;
@@ -182,10 +336,14 @@ function updateModelSection(
       return `${canonical}${separator}${values[canonical]}${comment}${ending}`;
     },
   );
-  for (const key of pending) {
-    contents += `${/[\r\n]$/u.test(contents) ? "" : newline}${key} = ${values[key]}${newline}`;
-  }
-  sections.set(name, contents);
+  sections.set(
+    name,
+    appendSettings(
+      contents,
+      [...pending].map((key) => `${key} = ${values[key]}`),
+      newline,
+    ),
+  );
 }
 
 export function buildLlamaServerPreset(
@@ -197,13 +355,19 @@ export function buildLlamaServerPreset(
   const configuredIds = params.configuredChatModelIds
     ? new Set(params.configuredChatModelIds.map(normalizePresetName))
     : undefined;
-  for (const id of sections.keys()) {
+  const removed = new Map<string, { id: string; section: string }>();
+  for (const [id, section] of sections) {
     if (
       id !== "*" &&
       id !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID &&
       (params.chatModel.mode === "remove" ||
         (configuredIds && !configuredIds.has(normalizePresetName(id))))
     ) {
+      const normalized = normalizePresetName(id);
+      const prior = removed.get(normalized);
+      if (!prior || Buffer.compare(Buffer.from(id), Buffer.from(prior.id)) > 0) {
+        removed.set(normalized, { id, section });
+      }
       sections.delete(id);
     }
   }
@@ -211,6 +375,59 @@ export function buildLlamaServerPreset(
     ...(params.chatModel.mode === "configure" ? [params.chatModel] : []),
     ...(params.mediaModels ?? []),
   ];
+  const serviceKeys = readServiceSettingKeys(params.serviceSettings);
+  const globalKeys = readSettingKeys(sections.get("*"));
+  const directIo =
+    params.defaultDirectIo !== false &&
+    (hasLoadModeChoice(globalKeys) ||
+      hasLoadModeChoice(
+        readServiceSettingKeys({
+          ...params.serviceSettings,
+          args: withoutOptionValues(params.serviceSettings?.args),
+        }),
+      ))
+      ? false
+      : params.defaultDirectIo;
+  const retained = directIo && params.routerTracked ? new Set(sections.keys()) : undefined;
+  const setDirectIoDefault = (onlyAboveSpaces: boolean) => {
+    for (const [name, section] of sections) {
+      if (
+        name !== "*" &&
+        name !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID &&
+        (!onlyAboveSpaces || /[ \t]/u.test(SECTION_SEPARATOR_PATTERN.exec(section)?.[0] ?? ""))
+      ) {
+        // A request may rebuild a section that the inventory filter above deleted, under the
+        // name llama.cpp resolves it to. That section is retained, with its load settings.
+        const previous = removed.get(normalizePresetName(name))?.section;
+        const wanted = retained && (previous || retained.has(name)) ? undefined : directIo;
+        let contents = section;
+        if (previous && directIo !== false) {
+          // Its other settings are discarded, as before.
+          const settings: string[] = [];
+          const withoutLoadSettings = previous.replace(
+            PRESET_SETTING_PATTERN,
+            (line, key: string) => {
+              if (!LOAD_MODE_KEYS.has(PRESET_KEY_ALIASES[key] ?? key)) {
+                return line;
+              }
+              settings.push(line.replace(/(?:\r\n|\n|\r)$/u, ""));
+              return "";
+            },
+          );
+          if (settings.length > 0) {
+            contents =
+              withoutLoadSettings.replace(/[\r\n]+$/u, "") === section.replace(/[\r\n]+$/u, "")
+                ? previous
+                : appendSettings(section, settings, newline);
+          }
+        }
+        sections.set(name, updateDirectIoDefault(contents, wanted, newline));
+      }
+    }
+  };
+  if (directIo && !params.routerTracked) {
+    setDirectIoDefault(true);
+  }
   for (const model of models) {
     // batch-size/ubatch-size deliberately stay at llama.cpp's defaults. llama.cpp applies a cancel
     // only between logical batches; on a 24-thread CPU run, 1024/512 cut cancel release from ~2.7 s
@@ -242,6 +459,7 @@ export function buildLlamaServerPreset(
       newline,
     );
   }
+  setDirectIoDefault(false);
   const embeddingPath =
     params.embeddingModelPath ??
     (!sections.has(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID)
@@ -250,8 +468,8 @@ export function buildLlamaServerPreset(
   if (embeddingPath) {
     const configured = new Set([
       ...readSettingKeys(sections.get(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID)),
-      ...readSettingKeys(sections.get("*")),
-      ...readServiceSettingKeys(params.serviceSettings),
+      ...globalKeys,
+      ...serviceKeys,
     ]);
     // One slot bounds the vocabulary-sized output buffer to one input (ggml-org/llama.cpp#29388).
     const defaults: Record<string, string> = {

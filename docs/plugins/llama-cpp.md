@@ -237,6 +237,84 @@ update their owned settings while preserving the header, `[*]` defaults,
 comments, and additional options on retained models. Embedding-only setup uses
 a fresh preset.
 
+On Linux, when `llama-server --list-devices` for `localService.command` lists a
+CUDA device and its `--help` lists `--load-mode` (llama.cpp b10105 and later),
+every chat, OCR and vision model section gets `load-mode = dio`. OpenClaw runs
+both commands only for an absolute command path, with the service's
+`localService.cwd` and its environment (the Gateway's environment plus
+`localService.env`), so a GPU hidden from the service gives no default.
+llama.cpp then reads the GGUF with direct I/O instead of memory-mapping it.
+Measured with a CUDA build of llama.cpp b10809, a 16.5 GB model that was not in
+the page cache loaded in 4.2-4.4 seconds instead of 17.0 (33.6 GB: 5.2 instead
+of 34.8). With the file already cached, it took 4.2-4.3 seconds instead of 3.4
+(33.6 GB: 5.5 instead of 5.6). Direct I/O bypasses the page cache, so every reload reads the
+file from disk again. If the file cannot be opened with direct I/O, or a read
+fails with `EFAULT` or `EINVAL`, llama.cpp continues with buffered reads. The
+managed Linux builds are CPU builds, where direct I/O was not faster and cached
+loads were slower (measured with the b10809 CPU build), so they keep llama.cpp's
+default, as do Windows and macOS.
+The embedding section is never changed.
+
+No request waits for the two commands. The Gateway starts them in the
+background when it starts, and again when a configuration reload changes
+`localService` or the provider's models, for the configured
+`localService.command`. A preset
+update (before each chat or media request to the managed router, on a memory
+embedding refresh and during setup) only looks up the answer the Gateway
+already has. When it has none, the update starts the commands in the background
+if they are not running and leaves the line as it is: a model section that has
+`load-mode = dio` keeps it, and a section without it, new or retained, gets
+none. The answer itself changes no file and reloads no router.
+
+Adding the line to a model section changes the preset. A running router would
+reload it, and llama.cpp would then stop that model's instance, also one that
+is loading or generating, so a request using it would fail. OpenClaw therefore
+adds the line to a section that is already in the preset only in a preset
+update made while no router can be using that preset file: before this Gateway
+process has prepared a router for the file (under any path that leads to it),
+or while the Gateway manages no local model service at all, so none is
+starting, running or serving a request. That is normally the first update
+after the Gateway starts, which is written before the router is started.
+Otherwise a yes leaves the existing sections exactly as they are, and only a
+model section that the update itself creates gets the line (creating a section
+is a preset change with or without the default). If the first request arrives
+before the commands have answered, the running router keeps llama.cpp's default
+for the existing sections. The line is then written by the first preset update
+after the Gateway's local model services have stopped (the router stops when
+idle after `localService.idleStopMs`) or after a Gateway restart, if the
+commands have answered by then. Removing the line is not delayed: a no or
+your own load mode removes it on the next preset update.
+
+The Gateway reuses a successful answer, CUDA or not, until the binary's path,
+modification time or size, or the service's working directory or environment
+changes, and starts over after a Gateway restart: an existing line stays while
+the answer is unknown again. A GPU that disappears is therefore noticed after
+a restart, not on the next preset update. A failed or timed-out probe (15
+seconds per command) gives no answer, so the line also stays as it is, and the
+first preset update a minute or more later starts the commands again. A command
+file that is missing, for example while it is being replaced, or that changes
+between the two commands, also gives no answer.
+
+OpenClaw owns the exact line `load-mode = dio` in a model section and adds it,
+as described above, or removes it on a preset update once it has the answer. Other spellings such as
+`load-mode=dio` or the line with a comment are yours: OpenClaw keeps them and
+adds no line of its own. It removes its line when the answer above is no or,
+with or without an answer, when you choose a load mode anywhere else: another
+load
+setting in the model's section or in `[*]` (`load-mode` or `lm`, `mlock`,
+`mmap`, `no-mmap`, `dio`, `direct-io`, `ndio`, `no-direct-io`, or the
+`LLAMA_ARG_LOAD_MODE`, `LLAMA_ARG_MLOCK`, `LLAMA_ARG_MMAP`, `LLAMA_ARG_NO_MMAP`,
+`LLAMA_ARG_DIO` and `LLAMA_ARG_NO_DIO` keys), the matching options in
+`localService.args`, or those variables in the service environment. Only
+`load-mode`, `lm` and `LLAMA_ARG_LOAD_MODE` exist in llama.cpp b10875 and later,
+including the pinned release; the other names belong to older builds. To keep
+mmap, set `load-mode = mmap` in `[*]` for every model or in the model's section
+for one model. Deleting the `load-mode = dio` line is not enough: the next
+preset update that has a yes while no router can be using the file adds it
+again. A load mode set in llama.cpp's own `config.ini`
+(`/etc/llama.cpp/config.ini` or `~/.config/llama.cpp/config.ini`) is not
+detected, and the preset line overrides it.
+
 Managed embeddings default to one server slot (`parallel = 1`), a 2,048-token
 context, and a 2,048-token physical batch (`ubatch-size`). Memory indexing reserves
 four positions for tokenizer overhead and the server's context boundary. These defaults also apply to custom
