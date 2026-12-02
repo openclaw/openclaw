@@ -54,6 +54,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { safeMediaAttachmentHref } from "./components/chat-attachment-href.ts";
+import { retireRemovedSessionWorkspaceDiff } from "./components/chat-session-workspace-model.ts";
 import {
   openSessionWorkspacePreview,
   getSessionWorkspace,
@@ -608,9 +609,7 @@ export function createPageState(
       ...(safeOriginalSrc ? { originalSrc: safeOriginalSrc } : {}),
     };
   };
-  state.handleCloseImage = () => {
-    invalidateImageLightbox(state);
-  };
+  state.handleCloseImage = () => void invalidateImageLightbox(state);
   projectChatFields(chatHistoryRequests(state), ["historyLoad", "acceptedHistory", "branchQuery"]);
   {
     let value = state.chatQueue;
@@ -702,18 +701,8 @@ export function createPageState(
             return;
           }
           value = next;
-          const workspace = state.sessionWorkspaceState;
-          if (
-            key === "sessionsResult" &&
-            workspace?.diffContent &&
-            workspace.sessionKey === state.sessionKey &&
-            state.sessionWorktreeRemoved
-          ) {
-            // A closed Review can miss both removal and restore between renders.
-            if (state.sidebarContent === workspace.diffContent) {
-              state.sidebarContent = null;
-            }
-            delete workspace.diffContent;
+          if (key === "sessionsResult") {
+            retireRemovedSessionWorkspaceDiff(state);
           }
           onChange?.();
         },

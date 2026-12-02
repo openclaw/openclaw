@@ -53,3 +53,18 @@ export function createSessionWorkspaceState(state: SessionWorkspaceHost): Sessio
     sessionKey: state.sessionKey,
   };
 }
+
+export function retireRemovedSessionWorkspaceDiff(state: SessionWorkspaceHost) {
+  const workspace = state.sessionWorkspaceState;
+  if (
+    workspace?.diffContent &&
+    workspace.sessionKey === state.sessionKey &&
+    state.sessionWorktreeRemoved
+  ) {
+    // A closed Review can miss both removal and restore between renders.
+    if (state.sidebarContent === workspace.diffContent) {
+      state.sidebarContent = null;
+    }
+    delete workspace.diffContent;
+  }
+}

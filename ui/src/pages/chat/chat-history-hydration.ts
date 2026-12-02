@@ -97,9 +97,9 @@ export async function hydrateChatHistory(
   const ownership = beginHistoryRequest(state, client, connectionEpoch, sessionKey, requestAgentId);
   const isCurrent = () =>
     !read.signal.aborted && state.sessions === sessions && acceptsHistoryResult(state, ownership);
-  // Dependencies own their producers; retiring this read releases only its wait.
-  const waitForReadDependency = <T>(promise: Promise<T>) =>
-    racePromiseWithAbortSignal(promise, read.signal, (aborted) => aborted.reason);
+  // Start the producer synchronously; retiring this read releases only its wait.
+  const waitForReadDependency = <T>(load: () => Promise<T>) =>
+    racePromiseWithAbortSignal(load(), read.signal, (aborted) => aborted.reason);
   const captureRun = () => captureChatHistoryRun(state, isCurrent);
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
@@ -170,7 +170,8 @@ export async function hydrateChatHistory(
     while (admission) {
       // Subscription admission owns live/approval custody. Release this read's
       // wait without aborting that independent subscription's acknowledgement.
-      const ready = await waitForReadDependency(admission);
+      const pendingAdmission = admission;
+      const ready = await waitForReadDependency(() => pendingAdmission);
       if (!isCurrent()) {
         return undefined;
       }
@@ -210,7 +211,7 @@ export async function hydrateChatHistory(
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
     const { captureHeldHistoryContinuity, readContinuousHeldHistory } =
       cursor && state.chatHistoryPagination.hasNewer
-        ? await waitForReadDependency(import("./chat-history-held-gap.ts"))
+        ? await waitForReadDependency(() => import("./chat-history-held-gap.ts"))
         : {};
     if (!isCurrent()) {
       return undefined;
@@ -235,7 +236,7 @@ export async function hydrateChatHistory(
       !isHistoryCursor(response)
     ) {
       const { compactOpeningOverlapsSavedHistory } = await waitForReadDependency(
-        loadChatHistoryTailPreparation(),
+        loadChatHistoryTailPreparation,
       );
       if (!isCurrent()) {
         return undefined;
@@ -268,7 +269,7 @@ export async function hydrateChatHistory(
     // Compaction and Stop cursor resets can cut a transcript this pane shows; a window reset asks for a fresh window instead.
     if (cursorReset && !isHistoryCursor(response) && !requests.windowReset?.isCurrent()) {
       const { fillHeldHistoryGap } = await waitForReadDependency(
-        import("./chat-history-held-gap.ts"),
+        () => import("./chat-history-held-gap.ts"),
       );
       if (!isCurrent()) {
         return undefined;
@@ -322,7 +323,7 @@ export async function hydrateChatHistory(
     const inFlightRunId = response.inFlightRun?.runId?.trim();
     const liveHistory =
       inFlightEvents?.length || inFlightRunId
-        ? await waitForReadDependency(loadChatLiveTools())
+        ? await waitForReadDependency(loadChatLiveTools)
         : undefined;
     const run = runResponse.inFlightRun;
     // Race only module delivery so retirement releases this read's wire bodies.
@@ -330,7 +331,7 @@ export async function hydrateChatHistory(
       ? await waitForReadDependency<
           | typeof import("./chat-history-live-stream.ts")
           | typeof import("./chat-history-progress.ts")
-        >(
+        >(() =>
           run.events?.length === 0
             ? import("./chat-history-live-stream.ts")
             : import("./chat-history-progress.ts"),
@@ -351,7 +352,7 @@ export async function hydrateChatHistory(
       !isHistoryCursor(response) &&
       state.currentSessionId &&
       state.currentSessionId === historySessionId(response)
-        ? await waitForReadDependency(loadChatHistoryTailPreparation())
+        ? await waitForReadDependency(loadChatHistoryTailPreparation)
         : undefined;
     if (!isCurrent()) {
       return undefined;
