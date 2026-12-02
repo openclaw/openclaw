@@ -123,7 +123,7 @@ export async function seedFleetHistory(root: string, env: NodeJS.ProcessEnv) {
       return {
         agentId: target,
         sessionId: `fleet-bench-${target}`,
-        matchesMessage(message: unknown) {
+        matchesMessage(this: void, message: unknown) {
           return (
             isRecord(message) && message.role === "user" && extractFirstTextBlock(message) === text
           );

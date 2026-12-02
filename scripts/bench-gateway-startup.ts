@@ -1983,7 +1983,9 @@ async function waitForFirstSessionRpc(params: {
       openTimeoutMs: remaining(),
       handshakeTimeoutMs: remaining(),
     });
-    const timer = challenge ? setTimeout(() => challenge.resolve(null), remaining()) : undefined;
+    const challengeTimer = challenge
+      ? setTimeout(() => challenge.resolve(null), remaining())
+      : undefined;
     if (challenge) {
       client.ws.once("close", () => challenge.resolve(null));
     }
@@ -2088,7 +2090,7 @@ async function waitForFirstSessionRpc(params: {
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
     } finally {
-      clearTimeout(timer);
+      clearTimeout(challengeTimer);
       if (client.ws.readyState !== client.ws.CLOSED) {
         const closed = new Promise<void>((resolve) => {
           client.ws.once("close", () => resolve());
