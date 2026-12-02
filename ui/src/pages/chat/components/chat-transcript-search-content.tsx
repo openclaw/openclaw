@@ -2,9 +2,9 @@ import { onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
-import "../../../components/tooltip.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
+import "../../../components/tooltip.ts";
+import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import type { TranscriptSearchProps } from "./chat-transcript-search.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
