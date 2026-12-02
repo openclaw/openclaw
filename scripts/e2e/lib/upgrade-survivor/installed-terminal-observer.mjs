@@ -1610,8 +1610,8 @@ export function readInstalledTerminalHasher(root, identity, capture) {
       imports.push(name);
       return "";
     })
-    // The emitted worker ends with this inert ESM marker, not a loader edge.
-    .replace(/\nexport \{\};\n$/u, "\n");
+    // Emitted workers use a spaced line or compact statement-final ESM marker.
+    .replace(/(?<=\n)export \{\};\n$|(?<=;)export\{\};$/u, "");
   assert.deepEqual(
     imports.toSorted((a, b) => a.localeCompare(b)),
     ["node:crypto", "node:fs", "node:worker_threads"],

@@ -3995,15 +3995,16 @@ it("holds an unknown replacement and restores only a recorded or absent replacem
   expect(identity(f.spec.bin)).toBe(intent.identity);
 });
 
-it("admits only the bound builtin hasher with a joined native thread", () => {
+it.each(["spaced", "compact"])("admits and joins the bound %s hasher", (form) => {
   const f = fixture();
   const relative = "dist/infra/package-update-integrity-hasher.worker.js";
   const worker = path.join(f.root, relative);
   fs.mkdirSync(path.dirname(worker), { recursive: true });
   fs.writeFileSync(path.join(f.root, "package.json"), '{"type":"module"}');
+  const marker = form === "spaced" ? "\nexport {};\n" : "export{};";
   const source = `${stripTypeScriptTypes(
     fs.readFileSync("src/infra/package-update-integrity-hasher.worker.ts", "utf8"),
-  )}\nexport {};\n`;
+  ).trimEnd()}${marker}`;
   fs.writeFileSync(worker, source);
   const identity = {
     files: { [relative]: { sha256: createHash("sha256").update(source).digest("hex") } },
@@ -4067,7 +4068,7 @@ it("admits only the bound builtin hasher with a joined native thread", () => {
     "export { createHash };",
     'export * from "node:fs";',
   ]) {
-    fs.writeFileSync(worker, source.replace(/\nexport \{\};\n$/u, `\n${edge}\n`));
+    fs.writeFileSync(worker, source.replace(marker, `\n${edge}\n`));
     const changed = {
       files: {
         [relative]: { sha256: createHash("sha256").update(fs.readFileSync(worker)).digest("hex") },
