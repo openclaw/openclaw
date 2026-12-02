@@ -12,15 +12,7 @@ permissions: {}
 jobs:
   real-behavior-proof:
     name: PR context and evidence
-    if: >-
-      ${{ (
-        github.event.pull_request.user.type != 'Bot' &&
-        !endsWith(github.event.pull_request.user.login, '[bot]') &&
-        !startsWith(github.event.pull_request.user.login, 'app/') &&
-        !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) &&
-        (github.event.action != 'edited' ||
-          github.event.changes.body || github.event.changes.base)
-      ) }}
+    if: github.event.action != 'edited' || github.event.changes.body || github.event.changes.base
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
       cancel-in-progress: true
@@ -36,8 +28,28 @@ jobs:
           # trusted checker scripts. Use the workflow revision instead.
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Check visual proof tables for every author
+        # Avoid an API read for text-only bodies. GitHub decides which Markdown,
+        # raw HTML and attachment URLs actually render as media.
+        if: >-
+          contains(github.event.pull_request.body, '![') ||
+          contains(github.event.pull_request.body, '<') ||
+          contains(github.event.pull_request.body, 'https://')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -eo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" -H 'Accept: application/vnd.github.full+json' |
+            jq -er 'if (.body // "") == "" then "" else (.body_html // error("Missing rendered PR body")) end' |
+            python3 scripts/github/visual-proof-tables.py
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
         id: app-token
+        if: &external-author >-
+          github.event.pull_request.user.type != 'Bot' &&
+          !endsWith(github.event.pull_request.user.login, '[bot]') &&
+          !startsWith(github.event.pull_request.user.login, 'app/') &&
+          !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
         continue-on-error: true
         with:
           app-id: "2729701"
@@ -54,12 +66,14 @@ jobs:
           permission-issues: read
           permission-members: read
       - name: Setup supported Node runtime
+        if: *external-author
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24.22.1"
           package-manager-cache: false
 
       - name: Check PR context and evidence
+        if: *external-author
         env:
           GH_APP_TOKEN: ${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}
           GITHUB_TOKEN: ${{ github.token }}

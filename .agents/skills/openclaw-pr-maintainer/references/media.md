@@ -32,13 +32,22 @@ output directories unchanged.
 
 ### Comparison layout
 
-Keep both pairs visible in the PR: **annotated before/after first, clean
-before/after second**. Never hide either pair in a disclosure or behind a gallery
-link. Use two columns when text remains readable. For wide captures, stack
-Before then After within each pair instead of shrinking them to fit. Keep enough
-surrounding UI to understand the state.
+Put visual proof in labeled tables on **every PR**, whether submitted by a
+contributor or a maintainer. Keep **annotated before/after first, clean
+before/after second**, both visible. Put each pair in adjacent **Before | After**
+or **Main | PR head** cells. For multiple states, add a **Scenario** column and
+use one row per state. For a single capture with no meaningful baseline, use
+**Scenario | Evidence** rather than inventing a before image. Keep the primary
+comparison in the PR body where the layout check can see it.
 
-Example for a narrow/mobile comparison; replace the four URL placeholders with
+For wide desktop captures, crop both frames to the same region with enough
+surrounding UI to explain it, or use linked previews that open the originals at
+full size. Do not stack full-width images down the page as in
+[#210683](https://github.com/openclaw/openclaw/pull/210683), or hide either pair
+in a disclosure or behind a gallery link. Use labeled links in table cells for
+supplemental recordings and galleries. Use the same layout in body-linked proof comments.
+
+Example for one scenario; replace the four URL placeholders with
 uploaded images and write alt text describing the actual observation:
 
 ```markdown
@@ -112,7 +121,7 @@ The screenshot-only review gap is also illustrated by [#199217](https://github.c
 
 ## Screenshot completion gate
 
-- Visual appearance/rendered UI change: inspected, sanitized before/after screenshots in originating chat AND upload/embed in PR body or body-linked comment.
+- Visual appearance/rendered UI change: inspected, sanitized before/after screenshots in originating chat AND uploaded images in the PR body's comparison tables. Body-linked comments may carry additional states, not the primary comparison.
 - Successful chat attachment delivery satisfies chat gate. No user's-browser rendering check, visibility question, or block for inability to inspect chat.
 - Verify PR images render before merge/completion. Local files/private inspection/chat-only/logs/tests/review approval/artifact-manifest links insufficient. Galleries/videos supplement, never replace screenshots.
 - Known attachment/upload failure = delivery blocker; repair or report. Only explicit user waiver exempts destination.

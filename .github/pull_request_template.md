@@ -57,6 +57,14 @@ matters; leave file lists in the diff rather than restating the problem or outco
 Say what you checked, what you observed, and what remains unknown. If you did
 not exercise the affected behavior, say so. Report inspection, focused tests,
 and CI only for what they showed; a planned check is not a result. Keep gaps
-visible and link long output. For visual changes, follow the PR visual-proof standard:
+visible and link long output. On every PR with visual proof, put it in labeled
+tables, not a vertical stack. Omit the Scenario column for a single comparison:
+
+| Scenario | Main | PR head |
+| --- | --- | --- |
+| Provider picker | ![Before](BEFORE_URL) | ![After](AFTER_URL) |
+
+Use Scenario | Evidence for a single capture with no baseline. Keep annotated
+comparisons first, clean comparisons second. Full examples:
 https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof
 -->
