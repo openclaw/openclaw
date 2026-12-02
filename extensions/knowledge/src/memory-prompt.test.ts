@@ -16,11 +16,11 @@ function shapeKeys(shape: string) {
   };
 }
 
-function expectShapeMatches(shape: string, schema: TObject, impliedRequired: string[] = []) {
+function expectShapeMatches(shape: string, schema: TObject) {
   const { all, required } = shapeKeys(shape);
   expect(all.filter((key) => !Object.hasOwn(schema.properties, key))).toStrictEqual([]);
   expect((schema.required ?? []).filter((key) => !required.includes(key))).toStrictEqual([]);
-  expect(required.filter((key) => !schema.required?.includes(key))).toStrictEqual(impliedRequired);
+  expect(required.filter((key) => !schema.required?.includes(key))).toStrictEqual([]);
 }
 
 it("prompt call shapes match the knowledge tool schemas", () => {
@@ -28,8 +28,7 @@ it("prompt call shapes match the knowledge tool schemas", () => {
   const text = prompt(["knowledge_grep", "knowledge_lookup", "knowledge_remember"]);
   const remember = text.match(/knowledge_remember\(\{.*?\}\] \}\)/u)?.[0];
   const [outer, item] = remember!.split(/\[\{|\}\]/u) as [string, string];
-  // requestId is optional only for the host pre-compaction flush, which agents never run.
-  expectShapeMatches(`${outer}}`, ops.remember.input as TObject, ["requestId"]);
+  expectShapeMatches(`${outer}}`, ops.remember.input as TObject);
   expectShapeMatches(`${item}}`, RememberItem);
   expect([...item.matchAll(/"([^"]+)"/gu)].map((match) => match[1])).toStrictEqual(
     RememberItem.properties.kind.anyOf.map((kind: { const: string }) => kind.const),

@@ -45,7 +45,7 @@ Sign in from the Control UI, the CLI, or a private chat. You can connect more th
         Sign in with Google is the default method for `google`. Add `--set-default` to also make `google/gemini-4-hydrogen` your default model. To add a Gemini API key instead, pass `--method api-key`.
       </Step>
       <Step title="Approve access in your browser">
-        OpenClaw opens Google's sign-in page, or prints the link on a remote host. Sign in with your Google AI Ultra account, keep **Use your Google Account to access generative AI capabilities** checked, and approve access.
+        OpenClaw opens Google's sign-in page, or prints the link on a remote host. Sign in with your Google AI Ultra account, keep **Use your Google Account to access generative AI capabilities** checked, and approve access. While it waits for the browser to return, the terminal also asks for the page's address, so a browser on another computer can finish sign-in too (see [Signing in from another computer](#signing-in-from-another-computer)).
       </Step>
       <Step title="Check the result">
         The terminal prints `Google AI Ultra plan connected (<email>)`. Without `--set-default`, it also prints the command that makes `google/gemini-4-hydrogen` your default.
@@ -88,15 +88,15 @@ A run that starts after the sign-in has ended, for example a cron job, fails wit
 
 ## Choose a model
 
-The plan serves five model IDs:
+The plan serves five model IDs. A Gemini API key runs them too.
 
-| Model                 | Model ref                         | Also on a Gemini API key | When to pick it                                                         |
-| --------------------- | --------------------------------- | ------------------------ | ----------------------------------------------------------------------- |
-| Gemini 4 Hydrogen     | `google/gemini-4-hydrogen`        | Yes                      | Default choice for coding, tool use, and balanced reasoning.            |
-| Gemini 4 Neon         | `google/gemini-4-neon`            | No                       | Harder reasoning, or when Hydrogen reaches its daily limit.             |
-| Gemini 4 Carbon       | `google/gemini-4-carbon`          | No                       | Fast everyday work, or another daily pool when other models are full.   |
-| Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite`    | Yes                      | Short summaries, titles, and light tasks that save your Gemini 4 pools. |
-| Gemini Flash-Lite     | `google/gemini-flash-lite-latest` | Yes                      | Same role as Gemini 3.5 Flash-Lite; shares its daily pool.              |
+| Model                 | Model ref                         | When to pick it                                                         |
+| --------------------- | --------------------------------- | ----------------------------------------------------------------------- |
+| Gemini 4 Hydrogen     | `google/gemini-4-hydrogen`        | Default choice for coding, tool use, and balanced reasoning.            |
+| Gemini 4 Neon         | `google/gemini-4-neon`            | Harder reasoning, or when Hydrogen reaches its daily limit.             |
+| Gemini 4 Carbon       | `google/gemini-4-carbon`          | Fast everyday work, or another daily pool when other models are full.   |
+| Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite`    | Short summaries, titles, and light tasks that save your Gemini 4 pools. |
+| Gemini Flash-Lite     | `google/gemini-flash-lite-latest` | Same role as Gemini 3.5 Flash-Lite; shares its daily pool.              |
 
 Each model has a 1,048,576-token context window and up to 65,536 output tokens.
 
@@ -135,8 +135,6 @@ You can keep a plan sign-in and a Gemini API key under the `google` provider at 
   ```bash
   openclaw models auth order set --provider google <plan-profile> <key-profile>
   ```
-
-`google/gemini-4-neon` and `google/gemini-4-carbon` run only on the plan.
 
 ## Signing in from another computer
 

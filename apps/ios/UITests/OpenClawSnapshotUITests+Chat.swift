@@ -310,6 +310,62 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(fixed.map(\.frame), frames)
     }
 
+    func testComposerProviderMarkLight() throws {
+        try self.captureComposerProviderMarks(appearance: "light", size: "default")
+    }
+
+    func testComposerProviderMarkDark() throws {
+        try self.captureComposerProviderMarks(appearance: "dark", size: "default")
+    }
+
+    func testComposerProviderMarkDarkLargeText() throws {
+        try self.captureComposerProviderMarks(
+            appearance: "dark",
+            size: "ax-large",
+            arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+    }
+
+    /// Picks a routed Gemini, a direct Anthropic and a direct OpenAI model and captures the composer for each,
+    /// then the picker's root and ClawRouter page at the default text size.
+    private func captureComposerProviderMarks(
+        appearance: String,
+        size: String,
+        arguments: [String] = []) throws
+    {
+        let models = [
+            ("clawrouter/google/gemini-4-neon", "clawrouter", "Gemini 4 Neon", "gemini"),
+            ("anthropic/claude-opus-5-5", "anthropic", "Claude Opus 5.5", "opus"),
+            ("openai/gpt-6.2-astra", "openai", "GPT-6.2 Astra", "astra"),
+        ]
+        self.launchApp(
+            for: Self.chatScreenshotTarget,
+            appearance: appearance,
+            initialSidebarVisible: true,
+            additionalArguments: ["--openclaw-empty-chat-fixture", "--openclaw-provider-marks-fixture"] + arguments)
+        let app = try XCTUnwrap(self.app)
+        try self.startNewChatFromSidebar()
+        // A new chat opens with the draft focused; tapping it again would raise the edit menu over the controls.
+        let model = app.buttons["chat-composer-inline-model"]
+        XCTAssertTrue(model.waitForExistence(timeout: 8))
+        self.waitForValue("GPT-5.6", of: model)
+        for (selectionID, provider, name, slug) in models {
+            model.tap()
+            self.pickerModelRow(selectionID, provider: provider, in: app).tap()
+            self.waitForValue(name, of: model)
+            self.attachScreenshot(named: "composer-\(appearance)-\(size)-\(slug)")
+        }
+        guard size == "default" else { return }
+        model.tap()
+        let routed = app.buttons["chat-model-picker-provider-clawrouter"]
+        if !routed.waitForExistence(timeout: 2) { self.expandModelPickerSheet(in: app) }
+        XCTAssertTrue(routed.waitForExistence(timeout: 3))
+        self.attachScreenshot(named: "picker-\(appearance)-root")
+        routed.tap()
+        XCTAssertTrue(app.buttons["chat-model-picker-model-clawrouter/google/gemini-4-neon"]
+            .waitForExistence(timeout: 3))
+        self.attachScreenshot(named: "picker-\(appearance)-clawrouter")
+    }
+
     func testLongModelPreservesComposerControlsAcrossFirstSend() throws {
         self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
             "--openclaw-empty-chat-fixture", "--openclaw-composer-model-layout-fixture",
@@ -436,6 +492,51 @@ extension OpenClawSnapshotUITests {
         XCTAssertGreaterThan(preview.frame.width, second.frame.width)
     }
 
+    func testAddSheetKeepsItsPositionWhenSkillsArrive() throws {
+        var changes: [CGFloat] = []
+        for appearance in ["light", "dark"] {
+            self.launchApp(
+                for: Self.chatScreenshotTarget,
+                appearance: appearance,
+                additionalArguments: ["--openclaw-add-slow-catalog"])
+            let app = try XCTUnwrap(self.app)
+            let add = app.buttons["chat-attachment-picker"]
+            let close = app.buttons["chat-composer-add-close"]
+            let skills = app.buttons["chat-composer-add-skills"]
+            add.tap()
+            XCTAssertTrue(close.waitForExistence(timeout: 4))
+            XCTAssertFalse(skills.exists && skills.isEnabled, "The first opening must precede the reply")
+            let before = close.frame.midY
+            self.attachScreenshot(named: "add-\(appearance)-loading")
+            XCTAssertTrue(skills.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+            let after = close.frame.midY
+            self.attachScreenshot(named: "add-\(appearance)-loaded")
+            close.tap()
+            add.tap()
+            XCTAssertTrue(skills.waitForExistence(timeout: 4))
+            self.attachScreenshot(named: "add-\(appearance)-reopened")
+            changes += [abs(after - before), abs(close.frame.midY - after)]
+        }
+        XCTAssertTrue(changes.allSatisfy { $0 <= 1 }, "Close-button displacement in points: \(changes)")
+    }
+
+    func testAddSheetOmitsKnownEmptyCatalog() throws {
+        var showsEmptyPages = false
+        for appearance in ["light", "dark"] {
+            self.launchApp(
+                for: Self.chatScreenshotTarget,
+                appearance: appearance,
+                additionalArguments: ["--openclaw-add-empty-catalog"])
+            let app = try XCTUnwrap(self.app)
+            app.buttons["chat-attachment-picker"].tap()
+            XCTAssertTrue(app.buttons["chat-composer-add-files"].waitForExistence(timeout: 4))
+            self.attachScreenshot(named: "add-\(appearance)-empty")
+            showsEmptyPages = showsEmptyPages || app.buttons["chat-composer-add-skills"].exists
+                || app.buttons["chat-composer-add-connectors"].exists
+        }
+        XCTAssertFalse(showsEmptyPages)
+    }
+
     func testChatComposerAddSheetReachesSkillsAndConnectorTools() throws {
         self.launchApp(for: ScreenshotTarget(
             initialTab: "chat", initialDestination: "chat", name: "chat-composer-add-pages"))
@@ -510,10 +611,12 @@ extension OpenClawSnapshotUITests {
         let paste = app.menuItems["Paste"]
         XCTAssertTrue(paste.waitForExistence(timeout: 5), "PASTE_MENU_MISSING")
         paste.tap()
-        // Staging transcodes to JPEG, so the chip shows the converted name.
-        let attachment = app.staticTexts.matching(NSPredicate(
-            format: "label BEGINSWITH %@", "pasted-image-1")).firstMatch
+        // A pasted photo is a thumbnail, not a text chip. Its remove button names the staged file.
+        let attachment = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Remove pasted-image-1.")).firstMatch
         XCTAssertTrue(attachment.waitForExistence(timeout: 5), "PASTED_IMAGE_MISSING")
+        XCTAssertTrue(app.buttons["chat-send-message"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["chat-realtime-control"].exists, "An attachment-only draft uses Send, not Talk")
         self.attachScreenshot(named: "chat-composer-paste-image")
     }
 
