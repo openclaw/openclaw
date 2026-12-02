@@ -15,7 +15,9 @@ import {
 } from "../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import { getOpenClawStateWorkerOwner } from "../state/openclaw-state-worker-owner.js";
 import {
+  createOpenClawStateWorkerLease,
   executeOpenClawStateWorker,
   openOpenClawStateWorkerCleanupStore,
   runOpenClawStateWorkerOperation,
@@ -383,6 +385,30 @@ async function openClient(context: OpenClawStateWorkerContext) {
     operations.mockRestore();
   }
 }
+
+poolIt(
+  "keeps the native worker through idle pressure and seals its lease on explicit close",
+  async () => {
+    const f = await fixture();
+    const lease = createOpenClawStateWorkerLease(f.context);
+    try {
+      await lease.ready;
+      channel("openclaw.memory.critical").publish({});
+      await expect(lease.execute(read)).resolves.toBeNull();
+      expect(f.worker.threadId).not.toBe(-1);
+      const closing = getOpenClawStateWorkerOwner().close(f.context.admission.identity);
+      await expect(lease.execute(read)).rejects.toThrow("Shared-state worker lease is closed");
+      await closing;
+      expect(f.worker.threadId).toBe(-1);
+      const reopened = await f.open(
+        captureOpenClawStateWorkerContext({ env: f.context.environment }),
+      );
+      expect(reopened.worker).not.toBe(f.worker);
+    } finally {
+      await lease.release();
+    }
+  },
+);
 
 poolIt("joins expiring idle-client maintenance without retiring a healthy co-user", async () => {
   const f = await fixture();

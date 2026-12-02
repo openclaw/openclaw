@@ -60,6 +60,7 @@ function createSharedStateWorkerOwner() {
   const moduleUrl = resolveRuntimeProcessEntrypointUrl("sharedStateStore");
   const stores = new Set<Entry>();
   const activeEntries = new Set<Entry>();
+  const retireWhenReleased = new WeakSet<Entry>();
   const retiring = new Map<Entry, { pending?: Promise<void>; actorSettlement?: Promise<void> }>();
   const retiringActors = new Map<object, ActorRetirement>();
   const refreshPressureSubscription = createStateWorkerMemoryPressureSubscription(
@@ -200,6 +201,11 @@ function createSharedStateWorkerOwner() {
     error: unknown,
     stage: "admission" | "binding",
   ): Promise<never> => {
+    if (stores.has(entry) && entry.activeOperations !== 0) {
+      // Losing one caller’s admission must not close a client retained by its peers.
+      retireWhenReleased.add(entry);
+      throw error;
+    }
     try {
       await retire(entry);
     } catch (cleanupError) {
@@ -232,15 +238,20 @@ function createSharedStateWorkerOwner() {
         activeEntries.delete(entry);
       }
       refreshPressureSubscription();
+      if (!stores.has(entry)) {
+        return undefined;
+      }
+      const unavailable = !isSqliteWorkerStoreAvailable(store);
       if (
-        stores.has(entry) &&
-        !isSqliteWorkerStoreAvailable(store) &&
-        !hasActiveActorOperations(entry)
+        unavailable
+          ? !hasActiveActorOperations(entry)
+          : entry.activeOperations === 0 && retireWhenReleased.has(entry)
       ) {
         // Cross-scope co-users may await callbacks; only final release joins actor closure.
-        const pending = entry.actor
-          ? retireActor(entry.actor, entry.context.admission.identity)
-          : retire(entry);
+        const pending =
+          unavailable && entry.actor
+            ? retireActor(entry.actor, entry.context.admission.identity)
+            : retire(entry);
         void pending.catch((error: unknown) => {
           log.warn("Shared-state worker retirement failed", {
             path: entry.context.admission.databasePath,
@@ -372,6 +383,7 @@ function createSharedStateWorkerOwner() {
   async function close(identity?: DatabasePathIdentity): Promise<void> {
     for (const entry of stores.values()) {
       if (matches(entry, identity)) {
+        nativeLoss.createNotifier(entry.nativeLostListeners)();
         void retire(entry);
       }
     }

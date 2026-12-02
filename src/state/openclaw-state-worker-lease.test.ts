@@ -179,6 +179,48 @@ function createLeaseFixture() {
   return { maintenance, context };
 }
 
+it("keeps concurrent leases serving after a reused entry loses only its caller's admission", async () => {
+  const { maintenance, context } = createLeaseFixture();
+  const owner = getOpenClawStateWorkerOwner();
+  const first = maintenance.run(() => createOpenClawStateWorkerLease(context));
+  const second = maintenance.run(() => createOpenClawStateWorkerLease(context));
+  const command = {
+    type: "capture.endSession",
+    input: { sessionId: "retained", endedAt: 1 },
+  } as const;
+  await Promise.all([first.ready, second.ready]);
+  let current = true;
+  const failure = new Error("concurrent open lost admission");
+  const rejected = maintenance
+    .run(() =>
+      owner.open({
+        ...context,
+        admission: {
+          ...context.admission,
+          assertCurrent: () => {
+            if (!current) {
+              throw failure;
+            }
+          },
+        },
+      }),
+    )
+    .catch((error: unknown) => error);
+  current = false;
+  try {
+    expect(await rejected).toBe(failure);
+    await first.execute(command);
+    await first.release();
+    expect(physical.events).not.toContain("physical-close");
+    await second.execute(command);
+    await second.release();
+    expect(physical.events).toEqual([command, command, "physical-close"]);
+  } finally {
+    await Promise.allSettled([first.release(), second.release(), rejected]);
+    await maintenance.close();
+  }
+});
+
 it("closes fresh callback admission while accepted callbacks and terminal writes finish", async () => {
   const { maintenance, context } = createLeaseFixture();
   const acceptedCommand = {
