@@ -348,6 +348,8 @@ it("ignores generated SQLite catalogs when checking PostgreSQL version bumps", (
     "manifest.json",
     "portability-report.json",
     "portability-report.md",
+    "agent-port.json",
+    "state-port.json",
   ]) {
     expect(
       evaluate("agent", {

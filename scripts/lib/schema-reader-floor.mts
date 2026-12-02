@@ -186,13 +186,13 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     const before = input.base[family];
     const after = input.head[family];
     const stateGreenPath = family === "state" ? ` ${STATE_GREEN_PATH}` : "";
-    // Follow generatePostgresSchemas' family names; SQLite catalogs, the shared
-    // manifest and portability reports are not PostgreSQL admission contracts.
+    // Follow generatePostgresSchemas' DDL/runtime names, not SQLite catalogs,
+    // source-offset port metadata, the shared manifest or portability reports.
     const changedCatalogs = input.changedPostgresCatalogFiles.filter((file) => {
       const name = file.replace(/^src\/state\/postgres-schema\.generated\//, "");
       return family === "agent"
-        ? /^agent(?:[.-])/.test(name)
-        : /^state(?:[.-])/.test(name) ||
+        ? /^agent(?:-.*)?(?:\.postgres\.sql|-runtime\.ts)$/.test(name)
+        : /^state(?:-.*)?\.postgres\.sql$/.test(name) ||
             /^fragment-.*\.postgres\.sql$/.test(name) ||
             name === "runtime.ts";
     });
