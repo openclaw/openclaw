@@ -53,6 +53,14 @@ it.each([
         excludeFromContext: true,
         details: { runId: "failed-run", error: diagnostic },
       });
+      // A missing answer shows its own sentence as the card title; real failures keep the
+      // generic "Couldn't finish this reply" title.
+      expect(report.selectReport(undefined)).toMatchObject({
+        details:
+          content === diagnostic
+            ? { summaryAsTitle: true }
+            : expect.not.objectContaining({ summaryAsTitle: true }),
+      });
       return { ok: true, value: undefined };
     });
 

@@ -14,11 +14,17 @@ import { isTruthyEnvValue } from "../infra/env.js";
 import { readJsonBodyWithLimit } from "../infra/http-body.js";
 import { formatHostForUrl } from "../infra/net/hostname.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import { ensureDebugProxyCa } from "./ca.js";
 import { DEBUG_PROXY_CHILD_CAPTURE_PATH } from "./child-transport.js";
 import { debugProxyCaptureWriteCommandSchema } from "./cli-contract.js";
 import { DEBUG_PROXY_CHILD_CAPTURE_USERNAME, type DebugProxySettings } from "./env.js";
-import { redactedCaptureHeaders } from "./header-redaction.js";
+import {
+  type CaptureShortValueRedactor,
+  prepareCaptureRequestHeaders,
+  redactCaptureText,
+  redactedCaptureHeaders,
+} from "./header-redaction.js";
 import { reportCapturePersistenceFailure } from "./runtime-owner.js";
 import { acquireDebugProxyCaptureStoreAsync } from "./store.async.js";
 import type { DebugProxyCliStore } from "./store.types.js";
@@ -111,22 +117,29 @@ function appendBodyPreviewCapture(capture: BodyPreviewCapture, chunk: Buffer | s
   capture.previewBytes += slice.byteLength;
 }
 
-function finishBodyPreviewCapture(capture: BodyPreviewCapture): {
+function finishBodyPreviewCapture(
+  capture: BodyPreviewCapture,
+  redactShort?: CaptureShortValueRedactor,
+): {
   dataText: string;
   metaJson?: string;
 } {
+  const truncated = capture.totalBytes > capture.previewBytes;
+  // write() omits an incomplete trailing code point at the preview boundary.
+  const preview = new StringDecoder("utf8").write(
+    Buffer.concat(capture.chunks, capture.previewBytes),
+  );
+  const redacted = redactCaptureText(preview, redactShort, truncated);
   return {
-    // write(), unlike end(), omits an incomplete trailing code point introduced
-    // by the byte cap instead of injecting a replacement character into the preview.
-    dataText: new StringDecoder("utf8").write(Buffer.concat(capture.chunks, capture.previewBytes)),
-    metaJson:
-      capture.totalBytes > capture.previewBytes
-        ? JSON.stringify({
-            bodyBytes: capture.totalBytes,
-            capturePreviewBytes: CAPTURE_BODY_PREVIEW_BYTES,
-            captureTruncated: true,
-          })
-        : undefined,
+    dataText:
+      redacted === preview ? preview : truncateUtf8Prefix(redacted, CAPTURE_BODY_PREVIEW_BYTES),
+    metaJson: truncated
+      ? JSON.stringify({
+          bodyBytes: capture.totalBytes,
+          capturePreviewBytes: CAPTURE_BODY_PREVIEW_BYTES,
+          captureTruncated: true,
+        })
+      : undefined,
   };
 }
 
@@ -307,6 +320,7 @@ export async function startDebugProxyServer(params: {
         return;
       }
       const requestCapture = createBodyPreviewCapture();
+      const { headers: requestHeaders, redactShort } = prepareCaptureRequestHeaders(req.headers);
       const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(
         target,
         {
@@ -350,8 +364,8 @@ export async function startDebugProxyServer(params: {
               direction: "inbound",
               kind: "response",
               status: upstreamRes.statusCode,
-              headersJson: JSON.stringify(redactedCaptureHeaders(upstreamRes.headers)),
-              ...finishBodyPreviewCapture(responseCapture),
+              headersJson: JSON.stringify(redactedCaptureHeaders(upstreamRes.headers, redactShort)),
+              ...finishBodyPreviewCapture(responseCapture, redactShort),
             });
           });
           res.on("error", handleDownstreamFailure);
@@ -405,8 +419,8 @@ export async function startDebugProxyServer(params: {
         recordTargetEvent({
           direction: "outbound",
           kind: "request",
-          headersJson: JSON.stringify(redactedCaptureHeaders(req.headers)),
-          ...finishBodyPreviewCapture(requestCapture),
+          headersJson: JSON.stringify(requestHeaders),
+          ...finishBodyPreviewCapture(requestCapture, redactShort),
         });
       });
       req.on("error", (error) => {
@@ -458,7 +472,7 @@ export async function startDebugProxyServer(params: {
     }
     recordConnectEvent({
       kind: "connect",
-      headersJson: JSON.stringify(redactedCaptureHeaders(req.headers)),
+      headersJson: JSON.stringify(prepareCaptureRequestHeaders(req.headers).headers),
     });
     try {
       assertDebugProxyDirectUpstreamAllowed();

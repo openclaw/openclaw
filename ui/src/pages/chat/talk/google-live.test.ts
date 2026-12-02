@@ -47,13 +47,11 @@ function consultClient(
   reply: (method: string, params: Record<string, unknown>) => unknown = () => consultRunResult(),
 ) {
   const { listeners, addEventListener } = createListeners();
-  const client = {
-    addEventListener,
-    request: vi.fn(async (method: string, params: Record<string, unknown>) =>
-      reply(method, params),
-    ),
-  } as unknown as RealtimeTalkTransportContext["client"];
-  return { client, listeners };
+  const request = vi.fn(async (method: string, params: Record<string, unknown>) =>
+    reply(method, params),
+  );
+  const client = { addEventListener, request } as unknown as RealtimeTalkTransportContext["client"];
+  return { client, listeners, request };
 }
 
 function finishConsult(
@@ -369,14 +367,36 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     expect(onStatus).not.toHaveBeenCalled();
   });
 
-  it("does not revive Talk status after stop while a tool consult settles", async () => {
+  it("reports an accepted consult run even when Google Live closes before the acknowledgment", async () => {
+    const acknowledgment = createDeferred<ReturnType<typeof consultRunResult>>();
+    const onConsultRun = vi.fn();
+    const { client, request } = consultClient(() => acknowledgment.promise);
+    const { transport, ws } = await startFixture({ onConsultRun }, client);
+
+    ws.emitCalls(consultCall("call-1", { question: "check the session" }));
+    await waitForFast(() =>
+      expect(request).toHaveBeenCalledWith(
+        "talk.client.toolCall",
+        expect.objectContaining({ callId: "call-1" }),
+      ),
+    );
+    expect(onConsultRun).not.toHaveBeenCalled();
+
+    transport.stop();
+    acknowledgment.resolve(consultRunResult());
+
+    await waitForFast(() =>
+      expect(onConsultRun).toHaveBeenCalledExactlyOnceWith({
+        runId: "run-1",
+        sessionKey: "main",
+      }),
+    );
+  });
+
+  it("does not revive Talk status or abort an accepted consult after stop", async () => {
     const onStatus = vi.fn();
     const runId = "run-1";
     const { listeners, client } = consultClient((method, params) => {
-      if (method === "chat.abort") {
-        expect(params).toEqual(abortTarget(runId));
-        return { ok: true, aborted: true };
-      }
       expect(method).toBe("talk.client.toolCall");
       expect(params.callId).toBe("call-1");
       expect(params.name).toBe(REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME);
@@ -390,11 +410,11 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     await waitForFast(() => expect(listeners.size).toBe(1));
 
     transport.stop();
+    await waitForFast(() => expect(listeners.size).toBe(0));
     finishConsult(listeners, runId);
+    await flushMicrotasks();
 
-    await waitForFast(() => {
-      expect(client["request"]).toHaveBeenCalledWith("chat.abort", abortTarget(runId));
-    });
+    expect(client["request"]).not.toHaveBeenCalledWith("chat.abort", expect.anything());
     expect(onStatus).not.toHaveBeenCalledWith("listening");
   });
 

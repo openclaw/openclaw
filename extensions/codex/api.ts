@@ -4,6 +4,7 @@ import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { HealthCheck, OpenClawConfig } from "openclaw/plugin-sdk/health";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { codexNativeProfileRecoveryHealthCheck } from "./src/auth-profile-health.js";
+import type { HasLocalCodexDoctorSession } from "./src/doctor-start-options.js";
 import {
   CODEX_MANAGED_APP_SERVER_CHECK_ID,
   registerCodexManagedAppServerDoctorChecks as registerChecks,
@@ -21,6 +22,9 @@ export type { CodexWorkspaceWriteSandboxProbe };
 export async function probeCodexWorkspaceWriteSandbox(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
+  localAgentIds?: readonly string[];
+  sessionAgentIds?: readonly string[];
+  hasLocalSession?: HasLocalCodexDoctorSession;
 }): Promise<CodexWorkspaceWriteSandboxProbe> {
   try {
     const { probeCodexWorkspaceWriteSandbox: probe } = await loadWorkspaceWriteSandboxProbe();
@@ -29,6 +33,9 @@ export async function probeCodexWorkspaceWriteSandbox(params: {
     return { status: "inconclusive", reason: coerceErrorMessage(error) };
   }
 }
+
+// Older installed plugins expose only the container check, which ignores local agent policy.
+export { probeCodexWorkspaceWriteSandbox as probeLocalCodexWorkspaceWriteSandbox };
 
 export function registerCodexManagedAppServerDoctorChecks(host: {
   getHealthCheck(id: string): HealthCheck | undefined;

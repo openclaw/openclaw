@@ -274,7 +274,12 @@ export async function captureTemplateWorkspaceManifest(
   signal?: AbortSignal,
   idleIoPriority?: boolean,
 ) {
-  return await computeValue("workspace.manifest.template", input, signal, idleIoPriority);
+  const result = await computeValue("workspace.manifest.template", input, signal, idleIoPriority);
+  return {
+    ...result,
+    projectionFingerprints:
+      result.projectionFingerprints && Buffer.from(result.projectionFingerprints),
+  };
 }
 
 export async function captureWorkspaceManifestReference(params: WorkspaceCaptureArguments) {
@@ -372,24 +377,26 @@ export async function overlayWorkspaceManifest(
   return await computeValue("workspace.manifest.overlay", { source, prepared, incoming }, signal);
 }
 
-export async function parseWorkspaceManifestPair(input: {
-  buildCacheInputs?: string[];
-  baseRaw: string;
-  baseRef: string;
-  currentRaw: string;
-  currentRef: string;
-}) {
+export async function parseWorkspaceManifestPair(
+  input: Omit<
+    WorkspaceManifestComputationOperations["workspace.manifest.pair"]["input"],
+    "baseRaw" | "currentRaw"
+  > & { baseRaw: string; currentRaw: string },
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   const encoder = new TextEncoder();
-  return await computeWorkspaceManifest({
-    type: "workspace.manifest.pair",
-    input: {
-      baseRef: input.baseRef,
-      currentRef: input.currentRef,
-      buildCacheInputs: input.buildCacheInputs,
-      baseRaw: encoder.encode(input.baseRaw),
-      currentRaw: encoder.encode(input.currentRaw),
+  return await computeWorkspaceManifest(
+    {
+      type: "workspace.manifest.pair",
+      input: {
+        ...input,
+        baseRaw: encoder.encode(input.baseRaw),
+        currentRaw: encoder.encode(input.currentRaw),
+      },
     },
-  });
+    signal,
+  );
 }
 
 export async function loadStagedWorkspaceManifest(

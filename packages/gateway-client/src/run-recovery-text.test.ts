@@ -42,10 +42,13 @@ it.each(["answer", "other"])("requires the matching full occurrence (%s)", async
       sessionId: "session",
       messages:
         params.offset === 200
-          ? [assistant("placeholder", { ...metadata, truncated: true })]
-          : [unrelated],
-      hasMore: params.offset === undefined,
-      nextOffset: 200,
+          ? [
+              { role: "user", __openclaw: { idempotencyKey: "run:user" } },
+              assistant("placeholder", { ...metadata, truncated: true }),
+            ]
+          : [{ role: "user", __openclaw: { idempotencyKey: "other:user" } }],
+      hasMore: true,
+      nextOffset: Number(params.offset ?? 0) + 200,
     };
   });
   await expect(recover(request)).resolves.toEqual(

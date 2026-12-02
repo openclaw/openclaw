@@ -134,7 +134,7 @@ enum ChatMarkdownPreprocessor {
         let images: [InlineImage]
     }
 
-    static func preprocess(markdown raw: String) -> Result {
+    static func preprocess(markdown raw: String, extractImages: Bool = true) -> Result {
         let withoutEnvelope = self.stripEnvelope(raw)
         let withoutMessageIdHints = self.stripMessageIdHints(withoutEnvelope)
         let withoutContextBlocks = self.stripInboundContextBlocks(withoutMessageIdHints)
@@ -159,11 +159,8 @@ enum ChatMarkdownPreprocessor {
 
         for occurrence in collector.images.reversed() {
             let range = NSRange(occurrence.range, in: markdown)
-            if let inlineImage = self.inlineImage(
-                label: occurrence.label,
-                source: occurrence.source)
-            {
-                images.append(inlineImage)
+            if let payload = self.inlineImagePayload(occurrence.source) {
+                if extractImages { images.append(self.inlineImage(label: occurrence.label, payload: payload)) }
                 cleaned.replaceCharacters(in: range, with: "")
             } else {
                 cleaned.replaceCharacters(
@@ -175,7 +172,7 @@ enum ChatMarkdownPreprocessor {
         return Result(cleaned: self.normalize(cleaned as String), images: images.reversed())
     }
 
-    private static func inlineImage(label: String, source: String) -> InlineImage? {
+    private static func inlineImagePayload(_ source: String) -> Substring? {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let comma = trimmed.firstIndex(of: ","),
               trimmed[..<comma].range(
@@ -185,8 +182,11 @@ enum ChatMarkdownPreprocessor {
             return nil
         }
 
-        let b64 = String(trimmed[trimmed.index(after: comma)...])
-        let image = Data(base64Encoded: b64).flatMap(OpenClawPlatformImage.init(data:))
+        return trimmed[trimmed.index(after: comma)...]
+    }
+
+    private static func inlineImage(label: String, payload: Substring) -> InlineImage {
+        let image = Data(base64Encoded: String(payload)).flatMap(OpenClawPlatformImage.init(data:))
         return InlineImage(label: label, image: image)
     }
 
@@ -283,10 +283,32 @@ enum ChatMarkdownPreprocessor {
     }
 
     private static func normalize(_ raw: String) -> String {
-        var output = raw
-        output = output.replacingOccurrences(of: "\r\n", with: "\n")
-        output = output.replacingOccurrences(of: "\n\n\n", with: "\n\n")
-        output = output.replacingOccurrences(of: "\n\n\n", with: "\n\n")
+        let markdown = raw.replacingOccurrences(of: "\r\n", with: "\n")
+        guard markdown.contains("\n\n\n") else {
+            return markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func normalizeProse(_ prose: Substring) -> String {
+            prose.replacingOccurrences(of: "\n\n\n", with: "\n\n")
+                .replacingOccurrences(of: "\n\n\n", with: "\n\n")
+        }
+
+        let sourceMap = MarkdownSourceMap(markdown)
+        var remaining = markdown[...]
+        var output = ""
+        func preserveCode(in node: any Markup) {
+            if node is Markdown.CodeBlock, let source = node.range, let range = sourceMap.range(for: source) {
+                output += normalizeProse(remaining[..<range.lowerBound])
+                output += markdown[range]
+                remaining = markdown[range.upperBound...]
+                return
+            }
+            for child in node.children {
+                preserveCode(in: child)
+            }
+        }
+        preserveCode(in: Document(parsing: markdown))
+        output += normalizeProse(remaining)
         return output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

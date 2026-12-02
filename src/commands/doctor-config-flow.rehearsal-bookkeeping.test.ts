@@ -73,8 +73,10 @@ it("preserves the released updater's bookkeeping comparison during candidate Doc
           expect(after.agents?.defaults?.modelPolicy?.allow).toEqual(["openai/gpt-5.6-sol"]);
           expect(after.meta).toMatchObject({
             lastTouchedVersion: VERSION,
-            migrations: { modelPolicyAllowlist: true, utilityModelSeparation: true },
+            migrations: { modelPolicyAllowlist: true },
           });
+          // Utility-model separation belongs to Doctor and setup flows, not generic writes.
+          expect(after.meta?.migrations?.utilityModelSeparation).toBeUndefined();
         });
       },
     );

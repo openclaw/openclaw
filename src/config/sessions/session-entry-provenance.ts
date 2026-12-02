@@ -1,14 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
-import {
-  SESSION_EXPANDED_PARTICIPANT_LIMIT,
-  type SessionParticipant,
-} from "../../../packages/gateway-protocol/src/schema/session-participant.js";
+import type { SessionParticipant } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
 import type {
   SessionCreatedActor as ProjectedSessionCreatedActor,
   SessionRow,
 } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SkillLibrarySelection } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
+import { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../../../packages/gateway-protocol/src/session-limits.js";
 import { buildAgentMainSessionKey } from "../../routing/session-key.js";
 import type { HookExternalContentSource } from "../../security/external-content.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
@@ -209,6 +207,7 @@ export type SessionCreatedVia = NonNullable<SessionRow["createdVia"]>;
 export function buildSessionCreationStamp(params: {
   via: SessionCreatedVia;
   surface?: SessionRow["createdSurface"];
+  createdIndependently?: true;
   actor?: SessionCreatedActor;
   now?: number;
   sandbox?: "required";
@@ -218,6 +217,7 @@ export function buildSessionCreationStamp(params: {
 }): {
   createdVia: SessionCreatedVia;
   createdSurface?: SessionRow["createdSurface"];
+  createdIndependently?: true;
   createdActor?: SessionCreatedActor;
   createdAt: number;
   sandbox?: "required";
@@ -226,6 +226,7 @@ export function buildSessionCreationStamp(params: {
 } {
   return {
     createdVia: params.via,
+    ...(params.createdIndependently ? { createdIndependently: true as const } : {}),
     ...(params.surface ? { createdSurface: params.surface } : {}),
     ...(params.actor ? { createdActor: params.actor } : {}),
     createdAt: params.now ?? Date.now(),
@@ -278,6 +279,7 @@ export function preserveCreationStamp<
     ? {
         ...entry,
         createdVia: authoritative.createdVia,
+        createdIndependently: authoritative.createdIndependently,
         createdSurface: authoritative.createdSurface,
         createdActor: authoritative.createdActor,
         createdAt: authoritative.createdAt,

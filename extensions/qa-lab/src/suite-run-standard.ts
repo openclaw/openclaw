@@ -143,7 +143,9 @@ export async function runQaFlowSuiteStandard(
       lab,
       mock: activeMock,
       gateway: activeGateway,
-      runtimeId: params?.forcedRuntime ?? "openclaw",
+      runtimeId:
+        params?.forcedRuntime ??
+        (activeGateway.runtimeEnv?.OPENCLAW_QA_FORCE_RUNTIME === "codex" ? "codex" : "openclaw"),
       runtimeSelection: params?.runtimeSelection,
       outputDir,
       // YAML scenarios should see the full staged gateway config, not just
@@ -341,6 +343,7 @@ export async function runQaFlowSuiteStandard(
       runtimeParityCellTiming
         ? await captureRuntimeParityCell({
             runtime: params.forcedRuntime,
+            runtimeSelection: params.runtimeSelection,
             gateway: activeGateway,
             scenarioResult: runtimeParityScenario,
             ...runtimeParityCellTiming,

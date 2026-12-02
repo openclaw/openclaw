@@ -605,7 +605,7 @@ describe("channel ingress drain async work ownership", () => {
         turnGate.resolve();
         followupGate.resolve();
         await monitor.stop();
-        clearFollowupQueue(followupKey);
+        clearFollowupQueue(followupKey, "reset");
         await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
       }
     });

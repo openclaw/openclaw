@@ -2,8 +2,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import pMap from "p-map";
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
 import {
+  applyAttachmentMarkerBudget,
+  type AttachmentContextBlock,
   formatAudioTranscripts,
   formatMediaUnderstandingBody,
+  renderMediaAttachmentDisposition,
 } from "../../packages/media-understanding-common/src/format.js";
 import type {
   MediaUnderstandingCapability,
@@ -21,11 +24,6 @@ import { DEFAULT_ECHO_TRANSCRIPT_FORMAT, sendTranscriptEcho } from "./echo-trans
 import type { ExtractedFileImage } from "./extracted-file-images.js";
 import { extractFileContext } from "./file-context.js";
 import { resolveFileExtractionLimits } from "./file-extraction-limits.js";
-import {
-  applyAttachmentMarkerBudget,
-  type AttachmentContextBlock,
-  renderMediaAttachmentDisposition,
-} from "./media-attachment-outcomes.js";
 import { assertMediaExecutionCurrent, type MediaExecutionContext } from "./provider-execution.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { resolveConcurrency } from "./resolve.js";
@@ -287,17 +285,25 @@ export async function applyMediaUnderstanding(params: {
     const contextBlocks = applyAttachmentMarkerBudget([...fileContext.blocks, ...mediaMarkers]);
     if (outputs.length > 0 || contextBlocks.length > 0) {
       const fileSuffix = contextBlocks.length > 0 ? contextBlocks.join("\n\n").trim() : undefined;
-      const enrich = (body?: string) => {
+      const enrich = (body?: string, suffix = fileSuffix) => {
         const formatted = formatMediaUnderstandingBody({ body, outputs });
-        if (fileSuffix === undefined) {
+        if (!suffix) {
           return formatted;
         }
         const base = typeof formatted === "string" ? formatted.trim() : "";
-        return base ? `${base}\n\n${fileSuffix}`.trim() : fileSuffix;
+        return base ? `${base}\n\n${suffix}`.trim() : suffix;
       };
       // Channels may carry preflight transcripts only in prepared agent text.
       // Enrich that base before changing the separate transport envelope.
-      ctx.agentText = enrich(ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body);
+      const agentBody = ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body;
+      if (mediaMarkers.length > 0) {
+        // Capture provenance here, not by matching bracketed text in the reader.
+        ctx.MediaUnderstandingTranscriptText = enrich(
+          ctx.MediaUnderstandingTranscriptText ?? agentBody,
+          applyAttachmentMarkerBudget(fileContext.blocks).join("\n\n"),
+        );
+      }
+      ctx.agentText = enrich(agentBody);
       ctx.Body = enrich(ctx.Body);
       finalizeInboundContext(ctx, { forceBodyForCommands: true });
     }

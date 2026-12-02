@@ -335,7 +335,6 @@ describe("cron service timer seam coverage", () => {
     await expect(executeJobCore(state, createDueScriptJob({ now }))).resolves.toEqual({
       status: "error",
       error: "cron script payload returned nextCheck, but this job has no pacing bounds",
-      errorClassification: { kind: "permanent" },
       failureNotificationDetail: {
         kind: "script-failure",
         source: "payload",
@@ -343,6 +342,31 @@ describe("cron service timer seam coverage", () => {
       },
     });
   });
+
+  it.each([
+    { bestEffort: false, revision: 1 },
+    { bestEffort: true, revision: 2 },
+  ])(
+    "checkpoints a script according to webhook completion (bestEffort=$bestEffort)",
+    async ({ bestEffort, revision }) => {
+      const { state } = scriptFixture(
+        { status: "ok", notify: "report", stateChanged: true, state: { revision: 2 } },
+        { sendCronWebhook: async () => ({ status: "not-delivered", error: "HTTP 503" }) },
+      );
+      await writeJobs({
+        ...createDueScriptJob({ now }),
+        delivery: { mode: "webhook", to: "https://example.test/report", bestEffort },
+      });
+
+      await onTimer(state);
+
+      expect((await readJob()).state).toMatchObject({
+        lastRunStatus: "ok",
+        lastDeliveryStatus: "not-delivered",
+        triggerState: { revision },
+      });
+    },
+  );
 
   it("does not persist script state from a failed run", async () => {
     const { state } = scriptFixture({
@@ -453,12 +477,7 @@ describe("cron quiet outcome finalization", () => {
       }
       try {
         const execution = mode.includes("manual")
-          ? run(
-              state,
-              job.id,
-              force ? "force" : "due",
-              force ? { evaluateTrigger: true } : undefined,
-            )
+          ? run(state, job.id, force ? "force" : "due")
           : onTimer(state);
         if (failWrite) {
           await expect(execution).rejects.toThrow("quiet row unavailable");

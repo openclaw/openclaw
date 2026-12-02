@@ -32,6 +32,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { takeChannelLinkCode } from "../channel-link-codes.js";
 import { handleProviderOAuthCallback } from "../provider-browser-auth.js";
 import { createRequest, createResponse } from "../server-http.test-harness.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -187,7 +188,15 @@ it("reports and disconnects saved identities without loading an unconfigured cha
     true,
     {
       status: "ready",
-      accounts: [{ accountId: "default", available: false, senderIds: ["123456789012345678"] }],
+      accounts: [
+        {
+          channelId: "discord",
+          label: "discord",
+          accountId: "default",
+          available: false,
+          senderIds: ["123456789012345678"],
+        },
+      ],
     },
   ]);
   expect(
@@ -407,4 +416,56 @@ it("keeps administrative attestation privileged and rejects claimed profile IDs 
       )[0],
     ).toBe(false);
   }
+});
+
+it("issues replaceable, rate-limited link codes only for the member's configured, unlinked accounts", async () => {
+  config = { channels: { discord: { token: "fixture" } } };
+  setRuntimeConfigSnapshot(config);
+  const all = await rpc(alice, { action: "status" });
+  expect(all[2]).toBeUndefined();
+  expect(all[1]).toEqual({
+    status: "ready",
+    accounts: [
+      {
+        channelId: "discord",
+        label: "discord",
+        accountId: "default",
+        available: true,
+        senderIds: [],
+      },
+    ],
+  });
+  const target = { channelId: "discord", accountId: "default" };
+  const code = async (client = alice, accountId = "default") =>
+    await rpc(client, { action: "code", channelId: "discord", accountId });
+  const [ok, first] = await code();
+  expect(ok).toBe(true);
+  expect(first).toEqual({
+    status: "pending",
+    code: expect.stringMatching(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/),
+    expiresAt: expect.any(Number),
+  });
+  expect((await code(alice, "unknown"))[2]).toMatchObject({
+    message: "This channel account is not configured on this Gateway.",
+  });
+  const second = (await code())[1] as UsersChannelIdentityResult;
+  // Issuing again replaces the earlier code, and disconnecting withdraws the live one.
+  expect(takeChannelLinkCode(`link ${first.code}`)).toBeUndefined();
+  expect((await rpc(alice, { action: "disconnect", ...target }))[0]).toBe(true);
+  expect(takeChannelLinkCode(`link ${second.code}`)).toBeUndefined();
+  for (let issued = 2; issued < 5; issued += 1) {
+    expect((await code())[0]).toBe(true);
+  }
+  expect((await code())[2]).toMatchObject({
+    message: expect.stringMatching(/Too many link codes/),
+  });
+  // The limit belongs to one profile.
+  expect((await code(bob))[0]).toBe(true);
+  await changeCanonicalUserChannelIdentity("link", owner(bob), {
+    ...target,
+    senderId: "223456789012345678",
+  });
+  expect((await code(bob))[2]).toMatchObject({
+    message: "Disconnect your linked account before connecting another one.",
+  });
 });

@@ -9,12 +9,14 @@ import { tracePluginLifecyclePhaseAsync } from "../plugins/plugin-lifecycle-trac
 import type { RuntimeEnv } from "../runtime.js";
 import { formatCliCommand } from "./command-format.js";
 import { NON_CLAWHUB_INSTALL_FORCE_FLAG } from "./non-clawhub-install-acknowledgement.js";
+import { resolveBundledInstallOption } from "./plugins-install-bundled.js";
 
 export type RunPluginInstallCommandParams = {
   raw: string;
   allowInstallPolicyWarningPrompt: boolean;
   opts: InstallSafetyOverrides & {
     acceptCapabilities?: boolean;
+    bundled?: boolean;
     acknowledgeInstallPolicyWarning?: boolean;
     dangerouslyForceUnsafeInstall?: boolean;
     force?: boolean;
@@ -83,9 +85,13 @@ export async function resolvePluginInstallPreflight(params: RunPluginInstallComm
     params.opts.force && !params.opts.link ? "update" : "install";
   let raw = params.raw;
   let marketplace = params.opts.marketplace;
-  let sourcePlan: ResolvedPluginInstallSourcePlan | null = null;
+  const bundled = resolveBundledInstallOption(raw, params.opts);
+  if (bundled?.ok === false) {
+    return bundled;
+  }
+  let sourcePlan: ResolvedPluginInstallSourcePlan | null = bundled;
 
-  if (marketplace === undefined) {
+  if (!sourcePlan && marketplace === undefined) {
     // A registered marketplace owns plugin@marketplace before npm/git source classification.
     const shorthand = await tracePluginLifecyclePhaseAsync(
       "marketplace shortcut resolution",

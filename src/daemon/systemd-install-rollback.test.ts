@@ -93,6 +93,28 @@ it.each([false, true])(
   },
 );
 
+it("activates a repaired unit once when its previous executable exhausted the start limit", async () => {
+  const { installArgs, unit } = await createInstallFixture();
+  let limited = true;
+  let starts = 0;
+  native.active.mockResolvedValue({ ok: true, value: false });
+  native.exec.mockImplementation(async (_env, args) => {
+    if (args[0] === "reset-failed" && args[1] === path.basename(unit)) {
+      limited = false;
+    }
+    if (args[0] === "restart") {
+      starts++;
+      if (limited) {
+        return nativeExit("", "Start request repeated too quickly.", 1);
+      }
+    }
+    return nativeExit(args[0] === "is-enabled" ? "enabled" : "");
+  });
+  await installSystemdService(installArgs);
+  expect(starts).toBe(1);
+  expect(await fs.readFile(unit, "utf8")).toContain("/prefix-b/");
+});
+
 it.each(["success", "failure", "interruption"] as const)(
   "keeps cached candidate inputs until rollback reload confirms restoration (%s)",
   async (reload) => {
@@ -316,7 +338,7 @@ it.each(["publication", "activation"])(
     expect(await fs.readFile(environment, "utf8")).toContain("SERVICE_VALUE=candidate");
     expect(await fs.readFile(`${unit}.bak`, "utf8")).toBe(originals.get(unit));
     expect(native.exec.mock.calls.map(([, args]) => args[0])).toEqual(
-      failure === "publication" ? [] : ["daemon-reload", "enable", "restart"],
+      failure === "publication" ? [] : ["daemon-reload", "enable", "reset-failed", "restart"],
     );
   },
 );

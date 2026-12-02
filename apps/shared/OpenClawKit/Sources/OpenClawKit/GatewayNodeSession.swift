@@ -108,6 +108,7 @@ public actor GatewayNodeSession {
     private var serverMethods: Set<String>?
     private var serverCapabilities: Set<GatewayServerCapability>?
     private var operatorScopes: Set<String>?
+    private var multipleSessionSharingIdentities: Bool?
     var reactionAccess: GatewayReactionAccessFacts?
     private var attachmentLimits: GatewayAttachmentLimits?
     private var mainSessionKey: String?
@@ -629,6 +630,10 @@ public actor GatewayNodeSession {
             .contains(method)
     }
 
+    public func hasMultipleSessionSharingIdentities(ifCurrentRoute route: GatewayNodeSessionRoute) -> Bool? {
+        self.currentRouteValue(self.multipleSessionSharingIdentities, ifCurrentRoute: route)
+    }
+
     public func currentOperatorScopes(ifCurrentRoute route: GatewayNodeSessionRoute) -> Set<String>? {
         self.currentRouteValue(self.operatorScopes, ifCurrentRoute: route)
     }
@@ -768,7 +773,8 @@ public actor GatewayNodeSession {
         params: [String: AnyCodable]?,
         timeoutMs: Double = 15000,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
-        distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
+        distinguishPreDispatchRouteChange: Bool = false,
+        reportSocketLoss: Bool = false) async throws -> Data
     {
         if let expectedRoute, !self.isCurrentRoute(expectedRoute) {
             if distinguishPreDispatchRouteChange {
@@ -789,7 +795,14 @@ public actor GatewayNodeSession {
                     method: method,
                     params: params,
                     timeoutMs: timeoutMs,
-                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration))
+                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration,
+                    reportSocketLoss: reportSocketLoss))
+            } catch let loss as GatewayRequestSocketLost {
+                // This is not a response from a retired route. Only report loss
+                // to the opted-in caller when the connection context still owns it.
+                try Task.checkCancellation()
+                guard self.channel === channel else { throw CancellationError() }
+                throw loss
             } catch {
                 result = .failure(error)
             }
@@ -848,6 +861,8 @@ extension GatewayNodeSession {
         self.serverCapabilities = Set(
             GatewayServerCapability.allCases.filter { snapshot.supportsServerCapability($0) })
         self.operatorScopes = snapshot.advertisedOperatorScopes()
+        self.multipleSessionSharingIdentities =
+            snapshot.policy["hasMultipleSessionSharingIdentities"]?.value as? Bool
         self.reactionAccess = GatewayReactionAccessFacts(hello: snapshot)
         self.attachmentLimits = snapshot.advertisedAttachmentLimits()
         self.mainSessionKey = snapshot.snapshot.sessiondefaults?["mainSessionKey"]?.stringValue?.trimmedNonEmpty
@@ -889,6 +904,7 @@ extension GatewayNodeSession {
         self.serverMethods = nil
         self.serverCapabilities = nil
         self.operatorScopes = nil
+        self.multipleSessionSharingIdentities = nil
         self.reactionAccess = nil
         self.attachmentLimits = nil
         self.mainSessionKey = nil
@@ -1537,6 +1553,13 @@ extension GatewayNodeSession {
     {
         guard let paramsJSON, !paramsJSON.isEmpty else { return nil }
         return try self.decoder.decode([String: AnyCodable].self, from: Data(paramsJSON.utf8))
+    }
+
+    /// Delivers a subscription's snapshot through the same stream as live events, so consumers handle
+    /// both one way. Dropped once the route it was read on is gone.
+    public func deliverReplayedServerEvent(_ evt: EventFrame, ifCurrentRoute route: GatewayNodeSessionRoute) async {
+        guard await self.currentRoute() == route else { return }
+        self.broadcastServerEvent(evt)
     }
 
     private func broadcastServerEvent(_ evt: EventFrame) {

@@ -284,6 +284,36 @@ describe("mantis Slack desktop smoke runtime", () => {
   });
 
   it.each([
+    { name: "AWS source build", provider: "aws", expected: "16384" },
+    { name: "stricter AWS config", provider: "aws", configured: 32_768, expected: "32768" },
+    { name: "AWS non-Linux target", provider: "aws", target: "macos" },
+    { name: "AWS prehydrated", provider: "aws", hydrateMode: "prehydrated" as const },
+    { name: "AWS lease reuse", provider: "aws", leaseId: "cbx_abc123" },
+    { name: "Hetzner source build", provider: "hetzner" },
+  ])("sizes fresh source-build warmups: $name", async (testCase) => {
+    const { commands, runner } = createRunner();
+    await runSmoke({
+      provider: testCase.provider,
+      machineClass: "standard",
+      hydrateMode: testCase.hydrateMode,
+      leaseId: testCase.leaseId,
+      market: "on-demand",
+      commandRunner: async (command, args, options) => {
+        const result = await runner(command, args, options);
+        const capacity = testCase.configured ? { minMemoryMiB: testCase.configured } : {};
+        return args[0] === "config"
+          ? { ...result, stdout: JSON.stringify({ capacity, target: testCase.target ?? "linux" }) }
+          : result;
+      },
+    });
+    const warmupArgs = commands.find((entry) => entry.args[0] === "warmup")?.args ?? [];
+    const memoryIndex = warmupArgs.indexOf("--min-memory-mib");
+    const effectiveMinimum =
+      memoryIndex < 0 ? testCase.configured : Number(warmupArgs[memoryIndex + 1]);
+    expect(effectiveMinimum?.toString()).toBe(testCase.expected);
+  });
+
+  it.each([
     { expectedError: "Crabbox stop failed", failure: "Crabbox stop" },
     { expectedError: "Artifact destination is not a regular file", failure: "report write" },
   ])(

@@ -10,6 +10,7 @@ import {
 } from "../infra/diagnostic-events.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import "./ai-transport-runtime-host.js";
+import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -142,3 +143,51 @@ it.each([
     );
   },
 );
+
+it("sends the isolated task schema to a structured-output model", async () => {
+  const model = makeProviderModelFixture({
+    id: "local",
+    provider: "custom",
+    api: "openai-completions",
+    baseUrl: "https://provider.invalid/v1",
+    compat: { supportsJsonSchemaResponseFormat: true },
+  });
+  const schema = {
+    type: "object",
+    properties: { stalled: { type: "boolean" } },
+    required: ["stalled"],
+  };
+  const host = getAiTransportHost();
+  let payload: unknown;
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async (input, init) => {
+      payload = await new Request(input, init).json();
+      return new Response(successResponse, { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  try {
+    await runHostPreparedIsolatedCompletion({
+      provider: model.provider,
+      modelId: model.id,
+      authorization: {
+        owner: "host",
+        model,
+        auth: { apiKey: "test", source: "test", mode: "api-key" },
+      },
+      config: { plugins: { enabled: false } },
+      agentId: "main",
+      agentDir: "/tmp/agent",
+      workspaceDir: "/tmp/workspace",
+      systemPrompt: "Return JSON.",
+      prompt: "Classify the equipment.",
+      timeoutMs: 10_000,
+      outputSchema: schema,
+    });
+    expect(payload).toMatchObject({
+      response_format: { type: "json_schema", json_schema: { schema } },
+    });
+  } finally {
+    configureAiTransportHost(host);
+  }
+});

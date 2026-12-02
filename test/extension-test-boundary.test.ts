@@ -70,13 +70,13 @@ function findExtensionImports(source: SourceFile): string[] {
   );
 }
 
+function isExtensionImportSource({ text }: NativeTypeScriptSource): boolean {
+  // Escapes can spell an extension path without the literal substring.
+  return text.includes("extensions") || text.includes("\\");
+}
+
 function parseExtensionImportSources(sources: readonly NativeTypeScriptSource[]) {
-  return parser.parseSourceFiles(
-    sources.filter(
-      // Escapes can spell an extension path without the literal substring.
-      ({ text }) => text.includes("extensions") || text.includes("\\"),
-    ),
-  );
+  return parser.parseSourceFiles(sources.filter(isExtensionImportSource));
 }
 
 function isAllowedExtensionPublicImport(specifier: string): boolean {
@@ -201,13 +201,10 @@ describe("non-extension test boundaries", () => {
     const testFiles = coreTests();
 
     const offenders: { file: string; imports: string[] }[] = [];
-    // Batch project reloads without retaining syntax trees for the entire repository.
+    // Batch only relevant sources so sparse matches do not trigger small project reloads.
     const batchSize = 128;
-    for (let offset = 0; offset < testFiles.length; offset += batchSize) {
-      const sources = testFiles.slice(offset, offset + batchSize).map((fileName) => ({
-        fileName,
-        text: fs.readFileSync(path.join(repoRoot, fileName), "utf8"),
-      }));
+    const sources: NativeTypeScriptSource[] = [];
+    const inspectSources = () => {
       for (const source of parseExtensionImportSources(sources)) {
         const file = toRepoRelativePath(repoRoot, source.fileName);
         const imports = findExtensionImports(source).filter(
@@ -218,6 +215,20 @@ describe("non-extension test boundaries", () => {
         }
         offenders.push({ file, imports });
       }
+      sources.length = 0;
+    };
+    for (const fileName of testFiles) {
+      const source = { fileName, text: readSource(fileName) };
+      if (!isExtensionImportSource(source)) {
+        continue;
+      }
+      sources.push(source);
+      if (sources.length === batchSize) {
+        inspectSources();
+      }
+    }
+    if (sources.length > 0) {
+      inspectSources();
     }
 
     expect(offenders).toStrictEqual([]);

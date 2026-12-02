@@ -6,6 +6,7 @@ import { pathForRoute } from "../../app-route-paths.ts";
 import { resolveControlUiPaths } from "../../app/browser.ts";
 import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
+import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { ownerApprovalFor } from "../../lib/openclaw-id/owner-approval-lifetime.ts";
 import type { OwnerApproval, OwnerApprovalRequest } from "../../lib/openclaw-id/owner-approval.ts";
@@ -193,20 +194,26 @@ function ApprovalRow(props: {
       <Show when={props.request.uncertain}>
         <openclaw-modal-actions class="exec-approval-actions openclaw-id-owner-enter">
           <Show
-            when={props.request.member}
+            when={props.request.memberDevice}
             fallback={
               <button type="button" class="btn primary" onClick={() => props.onDevices()}>
                 {t("openclawId.yourDevices")}
               </button>
             }
           >
-            <a
-              class="btn primary"
-              href={`${pathForRoute("plugin", resolveControlUiPaths(window.location.pathname)[0])}?plugin=openclaw-id-access&id=access`}
-              onClick={() => props.onClose()}
-            >
-              {t("openclawId.approvalMemberDevices")}
-            </a>
+            {(device) => (
+              <a
+                class="btn primary"
+                href={`${pathForRoute("plugin", resolveControlUiPaths(window.location.pathname)[0])}?${new URLSearchParams({ plugin: "openclaw-id-access", id: "access", "p.member": device().accountId, "p.device": device().peerKey })}`}
+                onClick={(event) => {
+                  if (shouldHandleNavigationClick(event)) {
+                    props.onClose();
+                  }
+                }}
+              >
+                {t("openclawId.approvalMemberDevices")}
+              </a>
+            )}
           </Show>
         </openclaw-modal-actions>
       </Show>

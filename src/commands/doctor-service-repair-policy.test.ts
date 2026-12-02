@@ -4,6 +4,9 @@ import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { createDoctorPrompter } from "./doctor-prompter.js";
 import {
   confirmDoctorServiceRepair,
+  isServiceRepairExternallyManaged,
+  isServiceRepairDeferred,
+  resolveServiceRepairPolicy,
   shouldManageGatewayService,
 } from "./doctor-service-repair-policy.js";
 
@@ -88,4 +91,14 @@ it.each([
   );
 
   expect(confirm).not.toHaveBeenCalled();
+});
+
+it("distinguishes updater deferral without changing Gateway suppression", () => {
+  const env = { OPENCLAW_UPDATE_IN_PROGRESS: "1", OPENCLAW_SERVICE_REPAIR_POLICY: "external" };
+  expect(resolveServiceRepairPolicy(env)).toBe("update");
+  expect(isServiceRepairDeferred(resolveServiceRepairPolicy(env))).toBe(true);
+  expect(isServiceRepairExternallyManaged(undefined, env)).toBe(true);
+  expect(resolveServiceRepairPolicy({ ...env, OPENCLAW_SUPERVISOR_MODE: "external" })).toBe(
+    "external",
+  );
 });

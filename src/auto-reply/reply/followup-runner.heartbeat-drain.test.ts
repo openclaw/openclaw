@@ -16,7 +16,7 @@ import { createMockTypingController } from "./test-helpers.js";
 
 const key = "followup-cleanup-drain";
 afterEach(() => {
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   vi.useRealTimers();
 });
 

@@ -8,6 +8,7 @@ import {
 } from "../active-turn-thread-route.js";
 import {
   BASE_CHANNEL_ROUTE,
+  createDirectMessageContextOverrides,
   createDiscordDraftStream,
   createNoQueuedDispatchResult,
   deliverDiscordReply,
@@ -105,6 +106,20 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     expectFreshFinalText("Hello\nWorld");
   });
 
+  it("keeps the last message as the queued reply target for a shared-parent batch", async () => {
+    await runDraft({
+      ...createDirectMessageContextOverrides(),
+      replyToMode: "batched",
+      sourceMessageIds: ["1000", "1001"],
+      message: { id: "1001", channelId: "c1", messageReference: { message_id: "900" } },
+    });
+    expect(getLastDispatchReplyOptions()?.queuedOriginReply).toEqual({
+      source: "implicit",
+      replyToId: "1001",
+      mode: "first",
+    });
+  });
+
   it("preserves compaction notices alongside the progress draft and final answer", async () => {
     const notices = [
       { text: "🧹 Compacting context...", isCompactionNotice: true },
@@ -117,14 +132,54 @@ describe("processDiscordMessage draft streaming final delivery", () => {
       }
       await sendFinal(params, { text: "final answer" });
     });
-    await runDraft({ discordConfig: { streaming: { mode: "progress" } } });
+    await runDraft({
+      discordConfig: { streaming: { mode: "progress" } },
+      replyToMode: "batched",
+      sourceMessageIds: ["1000", "1001"],
+    });
 
     expect(createDiscordDraftStream).toHaveBeenCalledOnce();
     expect(deliverDiscordReply.mock.calls.map(([delivery]) => delivery)).toEqual([
-      ...notices.map((notice) => expect.objectContaining({ kind: "block", replies: [notice] })),
-      expect.objectContaining({ kind: "final", replies: [{ text: "final answer" }] }),
+      ...notices.map((notice) =>
+        expect.objectContaining({ kind: "block", replies: [notice], replyToId: "1001" }),
+      ),
+      expect.objectContaining({
+        kind: "final",
+        replies: [{ text: "final answer" }],
+        replyToId: "1001",
+      }),
     ]);
   });
+
+  it.each([false, true])(
+    "quotes both the fallback notice and the answer in a batched DM (streamed: %s)",
+    async (streamed) => {
+      const notice = { text: "Model Fallback: secondary", isFallbackNotice: true };
+      const answer = { text: "The answer" };
+      mockDispatch(async (params) => {
+        if (streamed) {
+          await params?.dispatcher.sendBlockReply(answer);
+          await params?.dispatcher.waitForIdle();
+        }
+        await sendFinal(params, notice);
+        if (!streamed) {
+          await sendFinal(params, answer);
+        }
+      });
+      await runDraft({
+        ...createDirectMessageContextOverrides(),
+        discordConfig: { streaming: { mode: "off", block: { enabled: streamed } } },
+        replyToMode: "batched",
+        sourceMessageIds: ["1000", "1001"],
+      });
+
+      expect(deliverDiscordReply.mock.calls.map(([delivery]) => delivery)).toEqual(
+        (streamed ? [answer, notice] : [notice, answer]).map((payload) =>
+          expect.objectContaining({ replies: [payload], replyToId: "1001" }),
+        ),
+      );
+    },
+  );
 
   it("does not attach a progress receipt when final delivery starts before the delay", async () => {
     vi.useFakeTimers();

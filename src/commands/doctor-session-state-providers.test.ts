@@ -148,7 +148,7 @@ function modelConfig(primary: string, fallbacks?: string[]): OpenClawConfig {
   return { agents: { defaults: { model: { primary, ...(fallbacks ? { fallbacks } : {}) } } } };
 }
 
-function codexEntry(patch: Record<string, unknown> = {}) {
+function codexEntry(patch: Record<string, unknown>) {
   return entry({
     providerOverride: "openai-codex",
     modelOverride: "gpt-5.4",

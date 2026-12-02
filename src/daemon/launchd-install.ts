@@ -8,6 +8,7 @@ import {
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
 import { assertValidLaunchAgentLabel, resolveLaunchAgentLabel } from "./launchd-label.js";
+import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import {
   bootstrapLaunchAgentOrThrow,
   isLaunchAgentEnabled,
@@ -28,13 +29,11 @@ import { resolveDaemonHomeDir } from "./paths.js";
 import type { GatewayServiceInstallArgs, GatewayServiceManageArgs } from "./service-types.js";
 import {
   assertGatewayServiceUpdateCurrent,
+  isUpdateOwnedGatewayServiceCommand,
   withGatewayServiceInstallationRecovery,
 } from "./service-update-authority.js";
 
-export async function uninstallLaunchAgent({
-  env,
-  stdout,
-}: GatewayServiceManageArgs): Promise<void> {
+async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Promise<void> {
   await assertExternalLaunchAgentMutation(env, "uninstall");
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
@@ -78,6 +77,11 @@ export async function uninstallLaunchAgent({
     }
     throw createLaunchAgentRemovalError(error);
   }
+}
+
+export async function uninstallLaunchAgent(args: GatewayServiceManageArgs): Promise<void> {
+  await removeLaunchAgent(args);
+  await clearLaunchAgentOperatorDisable(args.env);
 }
 
 function createLaunchAgentRemovalError(error: unknown): Error {
@@ -251,6 +255,9 @@ export async function installLaunchAgent(
           }
           return restored || activationAttempted;
         });
+  if (!args.preserveAutoStart && !isUpdateOwnedGatewayServiceCommand()) {
+    await clearLaunchAgentOperatorDisable(args.env);
+  }
   // `bootstrap` already loads RunAtLoad agents. Avoid `kickstart -k` here:
   // on slow macOS guests it SIGTERMs the freshly booted gateway and pushes the
   // real listener startup past setup's health deadline.

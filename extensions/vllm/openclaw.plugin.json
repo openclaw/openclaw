@@ -1,6 +1,10 @@
 {
   "id": "vllm",
   "categories": ["models"],
+  "capabilityCatalogEntry": "./capability-catalog.ts",
+  "contracts": {
+    "realtimeVoiceProviders": ["vllm-omni-duplex"]
+  },
   "activation": {
     "onStartup": false
   },

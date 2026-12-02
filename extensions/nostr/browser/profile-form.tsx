@@ -1,7 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import type { JSX } from "@solidjs/web";
 import { createMemo } from "solid-js";
-import { SettingsRow, SettingsStatus } from "./components.tsx";
+import { SettingsRow } from "./components.tsx";
 import type { Translator } from "./i18n/index.ts";
 import type { NostrProfile as NostrProfileType } from "./types.ts";
 
@@ -45,6 +45,14 @@ const ADVANCED_FIELDS = [
   ["nip05", "nip05Identifier", "placeholders.nip05", "nip05Help", "text"],
   ["lud16", "lightningAddress", "placeholders.lightningAddress", "lightningHelp", "text"],
 ] as const satisfies readonly ProfileField[];
+
+export function linkedProfileFieldGroup(id: string) {
+  const matches = ([field]: ProfileField) => id === `plugin.nostr.profile.${field}`;
+  if (ADVANCED_FIELDS.some(matches)) {
+    return "advanced";
+  }
+  return BASIC_FIELDS.some(matches) ? "basic" : null;
+}
 
 export function createNostrProfileForm(t: Translator) {
   return function NostrProfileForm(params: {
@@ -100,9 +108,13 @@ export function createNostrProfileForm(t: Translator) {
       );
 
       return (
-        <div class="settings-row settings-row--stacked">
+        <div class="settings-row settings-row--stacked" id={`plugin.nostr.profile.${field}`}>
           <div class="settings-row__text">
-            <label class="settings-row__title" for={inputId}>
+            <label
+              class="settings-row__title"
+              id={`plugin.nostr.profile.${field}-title`}
+              for={inputId}
+            >
               {t(`channels.nostr.${labelKey}`)}
             </label>
             {help() ? (
@@ -124,6 +136,7 @@ export function createNostrProfileForm(t: Translator) {
     return (
       <>
         <SettingsRow
+          info
           title={t("channels.nostr.editProfile")}
           description={
             <>
@@ -132,14 +145,12 @@ export function createNostrProfileForm(t: Translator) {
           }
         />
         {params.state.error ? (
-          <SettingsRow
-            role={"alert"}
-            title={<SettingsStatus kind={"danger"} label={t("channels.lastError")} />}
-            description={params.state.error}
-          />
+          <div class="callout danger" role="alert">
+            {params.state.error}
+          </div>
         ) : undefined}
         {params.state.success ? (
-          <div class="settings-row" role="status">
+          <div class="settings-row" role="status" data-settings-info>
             <div class="settings-row__text">
               <span class="settings-row__desc">{params.state.success}</span>
             </div>
@@ -147,6 +158,7 @@ export function createNostrProfileForm(t: Translator) {
         ) : undefined}
         {params.state.values.picture ? (
           <SettingsRow
+            info
             title={t("channels.nostr.profilePicturePreview")}
             control={
               <img
@@ -171,12 +183,12 @@ export function createNostrProfileForm(t: Translator) {
         {BASIC_FIELDS.map(renderField)}
         {params.state.showAdvanced ? (
           <>
-            <SettingsRow title={t("channels.nostr.advanced")} />
+            <SettingsRow info title={t("channels.nostr.advanced")} />
             {ADVANCED_FIELDS.map(renderField)}
           </>
         ) : undefined}
 
-        <div class="settings-row">
+        <div class="settings-row settings-row--stacked" data-settings-info>
           <div class="settings-row__text">
             {isDirty() ? (
               <span class="settings-row__desc">{t("common.unsavedChanges")}</span>
@@ -188,7 +200,7 @@ export function createNostrProfileForm(t: Translator) {
               onClick={() => params.callbacks.onSave()}
               disabled={!params.connected || params.state.saving || !isDirty()}
             >
-              {params.state.saving ? t("common.saving") : t("common.saveAndPublish")}
+              {params.state.saving ? t("common.saving") : t("channels.nostr.saveAndPublish")}
             </button>
 
             <button
@@ -196,7 +208,9 @@ export function createNostrProfileForm(t: Translator) {
               onClick={() => params.callbacks.onImport()}
               disabled={!params.connected || params.state.importing || params.state.saving}
             >
-              {params.state.importing ? t("common.importing") : t("common.importFromRelays")}
+              {params.state.importing
+                ? t("common.importing")
+                : t("channels.nostr.importFromRelays")}
             </button>
 
             <button
@@ -204,7 +218,9 @@ export function createNostrProfileForm(t: Translator) {
               aria-expanded={params.state.showAdvanced ? "true" : "false"}
               onClick={() => params.callbacks.onToggleAdvanced()}
             >
-              {params.state.showAdvanced ? t("common.hideAdvanced") : t("common.showAdvanced")}
+              {params.state.showAdvanced
+                ? t("channels.nostr.hideAdvanced")
+                : t("channels.nostr.showAdvanced")}
             </button>
 
             <button

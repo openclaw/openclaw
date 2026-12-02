@@ -17,10 +17,13 @@ export type AgentRuntimeSessionSpawnContext = {
   /** Trusted owner status of the spawning invocation, never synthetic child launch authority. */
   requesterSenderIsOwner?: boolean;
   completionOwnerSessionKey?: string;
+  /** Host-owned sessions_create intent, independent of spawn admission lineage. */
+  createdIndependently?: true;
   resolvedModel?: ProviderModelRef;
   inheritedPermissionMode?: SessionPermissionMode;
   inheritedToolPolicy: {
     version: 1;
+    telegramPostingRestrictions?: SessionEntry["inheritedTelegramPostingRestrictions"];
     allow: string[];
     deny: string[];
     delegatedToolPolicy?: SessionEntry["delegatedToolPolicy"];

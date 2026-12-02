@@ -335,7 +335,18 @@ export function formatDeliveryQueueHealthLine(
   summary: HealthSummary,
   now = Date.now(),
 ): string | null {
-  const failed = summary.deliveryQueues?.failed ?? [];
+  const failed = (summary.deliveryQueues?.failed ?? []).flatMap((queue) => {
+    const unresolved = queue.count - (queue.retainedCount ?? 0);
+    return unresolved > 0
+      ? [
+          {
+            queueName: queue.queueName,
+            count: unresolved,
+            oldestFailedAt: queue.retainedCount ? queue.oldestUnresolvedAt : queue.oldestFailedAt,
+          },
+        ]
+      : [];
+  });
   const ingressFailed = summary.deliveryQueues?.ingressFailed ?? [];
   const ingressPressure = summary.deliveryQueues?.ingressPressure ?? [];
   const warnings: string[] = [];
@@ -368,4 +379,13 @@ export function formatDeliveryQueueHealthLine(
     );
   }
   return warnings.length > 0 ? `Delivery queue: warning (${warnings.join("; ")})` : null;
+}
+
+export function formatDeliveryQueueHistoryLine(summary: HealthSummary): string | null {
+  const counts = (summary.deliveryQueues?.failed ?? [])
+    .filter((queue) => queue.retainedCount)
+    .map((queue) => `${queue.queueName}: ${queue.retainedCount}`);
+  return counts.length
+    ? `Delivery history: past failures (not queued for retry) — ${counts.join(", ")}`
+    : null;
 }

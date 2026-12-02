@@ -712,6 +712,24 @@ it.each(["billing", "auth_permanent"] as const)(
   },
 );
 
+it("refuses a billing-cooled profile with its stored reason when no fallback is configured", async () => {
+  const profileId = "custom-openai:paid";
+  const controller = createController({
+    profileCandidates: [profileId],
+    authStore: {
+      version: 1,
+      profiles: { [profileId]: keyProfile("unused-key") },
+      usageStats: {
+        [profileId]: { cooldownUntil: Date.now() + 60_000, cooldownReason: "billing" },
+      },
+    },
+  });
+
+  const error = await controller.initializeAuthProfile().catch((err: unknown) => err);
+
+  expect(error).toMatchObject({ reason: "billing", code: "auth_profile_cooldown", profileId });
+});
+
 it("preserves selected-profile identity through auth exhaustion bookkeeping", async () => {
   mocks.getApiKeyForModelCore.mockRejectedValue(
     Object.assign(new Error("selected profile missing"), {
@@ -897,8 +915,7 @@ it("ignores stale scheduled refresh results after auth profile rotation", async 
       Date.now() + 30_000,
     ),
   );
-  await Promise.resolve();
-  await Promise.resolve();
+  await refreshInFlight;
 
   expect(harness.runtimeAuthState?.profileId).toBe("backup");
   expect(harness.models.runtime.baseUrl).toBe("https://backup-runtime.example.com/v1");

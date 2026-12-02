@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
+import * as hostMemory from "../infra/host-memory.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
@@ -69,13 +70,19 @@ export async function startPluginGateway(options: Parameters<typeof startTestGat
 // Manual reloads must wait for post-ready maintenance to release the lifecycle lease.
 export async function observePostReadyStartupMaintenance() {
   const startupPlugins = await import("./server-startup-plugins.js");
+  // Reload fixtures need maintenance to acquire and release its lifecycle lease.
+  const memoryPressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  onTestFinished(() => memoryPressure.mockRestore());
   const run = startupPlugins.runGatewayPostReadyStartupMaintenance;
   const settled = createDeferredCore();
+  // Callers join startup first; preserve rejection for their later await.
+  void settled.promise.catch(() => {});
   const observer = vi
     .spyOn(startupPlugins, "runGatewayPostReadyStartupMaintenance")
     .mockImplementation((params) => {
+      memoryPressure.mockRestore();
       const maintenance = run(params);
-      maintenance.then(settled.resolve, settled.resolve);
+      settled.resolve(maintenance);
       return maintenance;
     });
   onTestFinished(() => observer.mockRestore());

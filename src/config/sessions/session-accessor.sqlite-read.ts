@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+  isPendingBackgroundResultMessage,
+} from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
@@ -28,6 +32,7 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
+import { selectResetPlacementFactsSql } from "./session-accessor.sqlite-projection-read.js";
 import {
   getSessionKysely,
   resolveSqliteTranscriptReadScope,
@@ -339,12 +344,18 @@ function readTranscriptEventsFromDatabase<T>(
             ? transcriptEventResetNavigationSql(database.db).as("event_json")
             : transcriptEventJsonSql(database.db).as("event_json"),
         ])
+        .$if(options.projection === "reset-boundary", (query) =>
+          query.select(selectResetPlacementFactsSql(database, sessionId).as("placement_json")),
+        )
         .orderBy("seq", "asc"),
     );
     const events = (function* () {
       for (const row of rows) {
-        const event: TranscriptEvent = JSON.parse(row.event_json);
-        yield event;
+        const facts = row.placement_json == null ? undefined : JSON.parse(row.placement_json);
+        yield facts?.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE ||
+        isPendingBackgroundResultMessage(facts?.message)
+          ? facts
+          : JSON.parse(row.event_json);
       }
     })();
     try {

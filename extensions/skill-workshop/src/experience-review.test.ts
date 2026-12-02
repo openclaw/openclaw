@@ -118,12 +118,19 @@ it("keeps a cleanup failure visible, apart from an expected cancellation", async
     runId: "",
     ok: false,
     cancelled: true,
-    error: new Error("aborted"),
+    error: new Error("Completed-turn transcript anchor changed"),
     source: { sessionId: "session-1", lifecycleRevision: null },
   };
   await expect(runSkillExperienceReview(candidate)).rejects.toBeInstanceOf(AggregateError);
   mocks.postWorkshopChangeNotice.mockResolvedValue(undefined);
-  await expect(runSkillExperienceReview(candidate)).rejects.toMatchObject({ name: "AbortError" });
+  await expect(runSkillExperienceReview(candidate)).rejects.toMatchObject({
+    name: "AbortError",
+    message: expect.stringContaining("Completed-turn transcript anchor changed"),
+  });
+  const stop = new DOMException("Skill experience review stopped by the user", "AbortError");
+  await expect(
+    runSkillExperienceReview(candidate, { abortSignal: AbortSignal.abort(stop) }),
+  ).rejects.toMatchObject({ name: "AbortError", message: stop.message });
 });
 
 it.each(["off", "replaced", "refused"] as const)("runs nothing visible when %s", async (cause) => {

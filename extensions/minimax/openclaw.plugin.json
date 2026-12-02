@@ -108,6 +108,14 @@
     "webSearchProviders": ["minimax"],
     "usageProviders": ["minimax"]
   },
+  "videoGenerationProviderMetadata": {
+    "minimax": {
+      "referenceAudioInputs": true
+    },
+    "minimax-portal": {
+      "referenceAudioInputs": true
+    }
+  },
   "mediaUnderstandingProviderMetadata": {
     "minimax": {
       "capabilities": ["image"],
@@ -116,7 +124,7 @@
       },
       "documentModels": {
         "pdf": {
-          "textExtraction": "MiniMax-M2.7",
+          "textExtraction": "MiniMax-M3",
           "image": false
         }
       },
@@ -131,7 +139,7 @@
       },
       "documentModels": {
         "pdf": {
-          "textExtraction": "MiniMax-M2.7",
+          "textExtraction": "MiniMax-M3",
           "image": false
         }
       },

@@ -14,6 +14,7 @@ import { collectConfiguredMemoryEmbeddingProviderIds } from "../gateway-startup-
 import { createInstalledPluginIndexScopeLookup } from "../installed-plugin-index-scope-lookup.js";
 import { loadAndActivateRootPluginRegistry } from "../loader.js";
 import { hasNonEmptyPluginIdScope } from "../plugin-scope.js";
+import { clearActivePluginRegistry } from "../runtime.js";
 import { buildPluginRuntimeLoadOptions } from "./load-context.js";
 import { resolvePluginRuntimeLoadContext } from "./load-context.resolve.js";
 
@@ -87,7 +88,7 @@ export async function ensurePluginRegistryLoaded(options?: {
   env?: NodeJS.ProcessEnv;
   workspaceDir?: string;
   persistedSandboxBackendIds?: readonly string[];
-}): Promise<void> {
+}): Promise<() => Promise<void>> {
   const scope = options?.scope ?? "all";
   const context = resolvePluginRuntimeLoadContext({
     ...options,
@@ -135,7 +136,7 @@ export async function ensurePluginRegistryLoaded(options?: {
         pluginIds,
       }) ?? context.activationSourceConfig)
     : context.activationSourceConfig;
-  await loadAndActivateRootPluginRegistry(
+  const registry = await loadAndActivateRootPluginRegistry(
     buildPluginRuntimeLoadOptions(
       { ...context, config, activationSourceConfig },
       {
@@ -150,4 +151,5 @@ export async function ensurePluginRegistryLoaded(options?: {
       },
     ),
   );
+  return () => clearActivePluginRegistry(registry);
 }

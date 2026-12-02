@@ -3,8 +3,12 @@ import {
   copyInternalToolResultState,
   getInternalToolExecutionPreparer,
 } from "../../../../packages/agent-core/src/internal-hooks.js";
+import { shellCallResultKey } from "../../../config/sessions/transcript-shell-receipt.js";
 import { runWithOwnedSessionTranscriptWrite } from "../../../config/sessions/transcript-write-context.js";
-import { createNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
+import {
+  createNestedToolActivity,
+  isNestedToolActivityResultOmitted,
+} from "../../../sessions/nested-tool-activity.js";
 import { notifyToolActivity } from "../../../shared/tool-activity-heartbeat.js";
 import { raceWithAbortSignal } from "../../agent-tools.abort.js";
 import { recordStructuredReplayTrustForToolCall } from "../../agent-tools.before-tool-call.js";
@@ -12,6 +16,9 @@ import { isCodeModeControlTool } from "../../code-mode-control-tools.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
+import { readToolEffectReceipt } from "../../tool-effect-receipt.js";
+import { isToolResultError, readToolResultDetails } from "../../tool-result-error.js";
+import { completedCatalogReadResults } from "../../tool-search-read-receipts.js";
 import { retainToolSearchImplementation } from "../../tool-search-scheduling.js";
 import type { ToolSearchCatalogToolExecutor } from "../../tool-search.js";
 import { isToolUsageWrapper } from "../../tool-usage.js";
@@ -19,6 +26,23 @@ import type { AnyAgentTool } from "../../tools/common.js";
 import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
 import type { AttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+
+/** A projection may withhold evidence of a failure or an unfinished operation, never supply it. */
+function isCompletedReadResult(result: unknown): result is object {
+  if (!isRecord(result) || !Array.isArray(result.content) || !("details" in result)) {
+    return false;
+  }
+  const details = readToolResultDetails(result);
+  const status = details?.status;
+  return (
+    (result.isError === undefined || result.isError === false) &&
+    !readToolEffectReceipt(result) &&
+    !isToolResultError(result) &&
+    details?.async !== true &&
+    // A tool-specific or unknown status isn't proof that the work finished.
+    (status === undefined || status === "ok" || status === "success" || status === "completed")
+  );
+}
 
 /** One owner for nested execution, acceptance, and durable display activity. */
 export function createSubscribedToolSearchExecutor(params: {
@@ -36,6 +60,7 @@ export function createSubscribedToolSearchExecutor(params: {
   return async (toolParams) => {
     const runSignal = params.runSignal;
     const signal = AbortSignal.any([toolParams.signal ?? runSignal, runSignal]);
+    let rawReadCompleted = false;
     let input = toolParams.input;
     let preparationFailure: { error: unknown } | undefined;
     try {
@@ -76,22 +101,26 @@ export function createSubscribedToolSearchExecutor(params: {
           "hideFromChannelProgress" in toolParams.tool &&
           toolParams.tool.hideFromChannelProgress === true,
         onTerminal: async (terminal) => {
+          const nested = createNestedToolActivity({
+            runId: attempt.runId,
+            scopeId: activityScope,
+            afterEntryId,
+            startOrder,
+            parentToolCallId: toolParams.parentToolCallId,
+            toolCallId: toolParams.toolCallId,
+            toolName: toolParams.toolName,
+            input: terminal.executedArguments,
+            result: terminal.readSanitizedResult(),
+            isError: terminal.isError,
+            startedAt,
+            timestamp: Date.now(),
+          });
+          const receipt = !isNestedToolActivityResultOmitted(nested)
+            ? shellCallResultKey(terminal.result, attempt.runId, toolParams.toolCallId)
+            : undefined;
           const message = {
-            ...createNestedToolActivity({
-              runId: attempt.runId,
-              scopeId: activityScope,
-              afterEntryId,
-              startOrder,
-              parentToolCallId: toolParams.parentToolCallId,
-              toolCallId: toolParams.toolCallId,
-              toolName: toolParams.toolName,
-              input: terminal.executedArguments,
-              result: terminal.readSanitizedResult(),
-              isError: terminal.isError,
-              startedAt,
-              timestamp: Date.now(),
-            }),
-            idempotencyKey: `${activityScope}:${toolParams.toolCallId}`,
+            ...nested,
+            idempotencyKey: receipt ?? `${activityScope}:${toolParams.toolCallId}`,
           };
           const accepted = await runWithOwnedSessionTranscriptWrite(
             { sessionTarget: manager.getSessionTarget(), sessionKey: attempt.sessionKey },
@@ -126,6 +155,14 @@ export function createSubscribedToolSearchExecutor(params: {
           );
           if (!accepted) {
             return false;
+          }
+          if (
+            rawReadCompleted &&
+            !terminal.isError &&
+            terminal.effectReceipt.state === "read_completed" &&
+            isCompletedReadResult(terminal.result)
+          ) {
+            completedCatalogReadResults.set(toolParams, terminal.result);
           }
           notifyToolActivity(attempt.runId);
           return undefined;
@@ -179,6 +216,8 @@ export function createSubscribedToolSearchExecutor(params: {
                     toolParams.sourceName === "core" &&
                     toolParams.toolName === "message",
                 );
+                // Middleware can replace or mutate this raw envelope during acceptance.
+                rawReadCompleted = toolParams.replaySafe === true && isCompletedReadResult(result);
                 return toolParams.acceptResultBeforeProjection(result);
               }),
             ),

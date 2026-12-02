@@ -69,6 +69,8 @@ export type TelegramDebounceEntry = {
   dispatchDedupeClaims: ChannelReplayClaimHandle[];
   spooledReplayParticipant?: TelegramSpooledReplayDeferredParticipant;
   channelIngressResolvers: readonly TelegramChannelIngressResolver[];
+  /** Batched messages this Stop dropped before dispatch (`CommandCancelledQueuedCount`). */
+  cancelledQueuedCount?: number;
 };
 
 const spooledReplayParticipants = (entries: readonly TelegramDebounceEntry[]) =>
@@ -158,6 +160,8 @@ export function createTelegramInboundBuffers({
     }
     return hydrated;
   };
+  // Items the debouncer handed to onCancel during the current cancelPending call.
+  let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
     maxWaitMs: (entry) => (entry.debounceLane === "forward" ? undefined : fragmentGapMs * 5),
@@ -208,6 +212,8 @@ export function createTelegramInboundBuffers({
               return;
             }
             const batched = entries.length > 1;
+            // A channel post, callback, or combined turn is not a single authored request.
+            const original = batched ? undefined : first.ctx.update?.message;
             const messages = entries.map((entry) => entry.msg);
             const textParts = batched
               ? joinTelegramTextParts(
@@ -243,6 +249,16 @@ export function createTelegramInboundBuffers({
               allMedia,
               storeAllowFrom: first.storeAllowFrom,
               options: {
+                directUserMessage:
+                  Boolean(original?.text) &&
+                  original?.from?.is_bot === false &&
+                  original.from.id > 0 &&
+                  !original.sender_chat &&
+                  !original.forward_origin &&
+                  !original.via_bot &&
+                  !original.sender_business_bot &&
+                  !original.is_from_offline &&
+                  !original.guest_query_id,
                 ...(batched
                   ? {
                       ...(last.msg.message_id
@@ -266,6 +282,10 @@ export function createTelegramInboundBuffers({
                 ),
                 ...(participants.length > 0 ? { spooledReplay: true } : {}),
                 channelIngressResolvers: entries.flatMap((entry) => entry.channelIngressResolvers),
+                // A Stop bypasses batching, so it is always the only entry.
+                ...(!batched && first.cancelledQueuedCount
+                  ? { cancelledQueuedCount: first.cancelledQueuedCount }
+                  : {}),
               },
               dispatchDedupeClaims,
               spooledReplayParticipants: participants,
@@ -302,6 +322,7 @@ export function createTelegramInboundBuffers({
       }
     },
     onCancel: (items) => {
+      cancelledCount += items.length;
       releaseDispatchDedupeClaims(
         mergeDispatchDedupeClaims(...items.map((item) => item.dispatchDedupeClaims)),
       );
@@ -309,14 +330,18 @@ export function createTelegramInboundBuffers({
     },
   });
 
+  /** Drops the sender's batched messages in this conversation and returns how many it dropped. */
   const cancelPending = ({ chatId, threadSpec, senderId }: TelegramPendingInboundTarget) => {
     if (!senderId) {
-      return;
+      return 0;
     }
     const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
+    // cancelKey reports its dropped items to onCancel synchronously.
+    cancelledCount = 0;
     inboundDebouncer.cancelKey(
       buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId }),
     );
+    return cancelledCount;
   };
 
   return {

@@ -11,6 +11,7 @@ export type SessionBackfillGatewayResult = {
   perDay: Array<{ day: string; candidateCount: number; sample: string[] }>;
   staged: number;
   truncated?: boolean;
+  legacyProgress?: Array<{ source: string; firstLine: number; count: number }>;
   cursor?: { advanced: boolean; exhausted: boolean; hasMore: boolean };
 };
 
@@ -19,6 +20,7 @@ export type SessionBackfillProgress = {
   candidates: number;
   staged: number;
   complete: boolean;
+  hasLegacyMatches?: boolean;
 };
 
 export type SessionBackfillRollbackResult = {

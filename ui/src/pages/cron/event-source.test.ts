@@ -90,7 +90,8 @@ it("validates JSON and the selected event schema before allowing a save", () => 
     schema: { eventArguments: "cron.events.eventArgumentsSchema" },
     json: { eventArguments: "cron.events.eventArgumentsInvalid" },
   });
-  for (const unavailable of [{ loading: true }, { events: [] }, { available: false }]) {
+  expect(events.validateCronEventSelection(form, { ...source, loading: true })).toEqual({});
+  for (const unavailable of [{ loading: true, events: [] }, { events: [] }, { available: false }]) {
     expect(events.validateCronEventSelection(form, { ...source, ...unavailable })).toHaveProperty(
       "eventName",
     );

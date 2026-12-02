@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { recordOccurrence } from "./claim-occurrence.js";
 import type { LoadedRecord } from "./model.js";
 import type { GateEntry } from "./recall-gate.js";
 
@@ -87,7 +88,8 @@ function pageLine(page: Page): string {
 function claimLine(record: LoadedRecord, indent = ""): string {
   const kind = record.metadata.claim_kind ?? "claim";
   const text = promptLabel(record.title, CLAIM_MAX) ?? `(id ${record.id})`;
-  return `${indent}- ${kind} ${date(recordedAt(record)).slice(5)}: ${text}`;
+  const when = recordOccurrence(record.metadata);
+  return `${indent}- ${kind}${when ? " (" + when + ")" : ""}: ${text}`;
 }
 
 // Picks each hub's newest headlines, never repeating a claim already shown under another hub.

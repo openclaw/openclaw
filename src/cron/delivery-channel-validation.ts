@@ -11,6 +11,7 @@ import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/m
 import { resolveFailureAlert } from "./service/failure-alerts.js";
 import { assertCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronFailureAlert, CronJobCreate, CronStoredJob } from "./types.js";
+import { normalizeHttpWebhookUrl } from "./webhook-url.js";
 
 function hasExplicitChannelConfigEntry(cfg: OpenClawConfig): boolean {
   const channels = cfg.channels;
@@ -177,16 +178,11 @@ export async function assertValidCronAnnounceDelivery(params: {
   }
 }
 
-/**
- * Validates the per-job `failureAlert` channel the same way announce delivery is
- * validated. `failureAlert` is a distinct field from `delivery.failureDestination`
- * (its own store columns and delivery path), so it needs its own check - otherwise
- * an explicit unknown channel (e.g. a Slack `C0...` id passed to
- * `--failure-alert-channel`) is stored and only fails later as `channel_not_found`.
- */
+/** Validates the effective failure-alert destination before a job is saved. */
 export async function assertValidCronFailureAlert(params: {
   cfg: OpenClawConfig;
   failureAlert?: CronFailureAlert | false;
+  previousWebhookTo?: string;
   delivery?: CronDelivery;
   /** Job owner and creator fields that select scoped default routes. */
   owner?: Pick<CronJobCreate, "agentId" | "sessionKey" | "sessionTarget"> &
@@ -206,7 +202,14 @@ export async function assertValidCronFailureAlert(params: {
       failureAlert: params.failureAlert,
     },
   );
-  if (!failureAlert || failureAlert.mode === "webhook") {
+  if (!failureAlert) {
+    return;
+  }
+  if (failureAlert.mode === "webhook") {
+    const to = params.failureAlert ? params.failureAlert.to : undefined;
+    if (to !== undefined && to !== params.previousWebhookTo && !normalizeHttpWebhookUrl(to)) {
+      throw new TypeError("failureAlert.to must be a valid HTTP or HTTPS URL for webhook alerts");
+    }
     return;
   }
   assertCompatibleAnnounceTarget({

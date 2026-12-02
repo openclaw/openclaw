@@ -4,13 +4,11 @@ import { describe, expect, it } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import {
   groupSidebarSessionRows,
-  groupSessionRows,
   moveSessionSection,
   normalizeSessionSectionOrder,
-  normalizeSessionsGroupBy,
   normalizeSidebarSessionsGrouping,
-  UNGROUPED_ID,
 } from "./grouping.ts";
+import { groupSessionRows, normalizeSessionsGroupBy, UNGROUPED_ID } from "./table-grouping.ts";
 
 describe("groupSidebarSessionRows", () => {
   it("groups owners by identity even when they share a checkout", () => {
@@ -416,7 +414,7 @@ describe("groupSessionRows", () => {
           "--input-type=module",
           "--eval",
           `
-          import { groupSessionRows } from ${JSON.stringify(new URL("./grouping.ts", import.meta.url).href)};
+          import { groupSessionRows } from ${JSON.stringify(new URL("./table-grouping.ts", import.meta.url).href)};
           const dates = [[2026, 0, 1], [2026, 2, 9], [2026, 10, 2], [2026, 8, 6], [2026, 8, 7]];
           const results = dates.map(([year, month, day]) => {
             const at = (daysAgo, hour = 0, minute = 0) =>

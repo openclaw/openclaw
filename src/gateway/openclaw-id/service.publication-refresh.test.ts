@@ -14,6 +14,7 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { createOpenClawIdAuthority } from "./authority.js";
+import { resolveOpenClawIdClawOrigin, resolveOpenClawIdLinkOrigin } from "./claw-origin.js";
 import { memoryStore, nowSeconds, TEST_K_SRV } from "./openclaw-id.test-support.js";
 import { PUBLICATION_REFRESH_MS } from "./publication-retry.js";
 import { createOpenClawIdService, type OpenClawIdService } from "./service.js";
@@ -239,6 +240,68 @@ describe("service publication refresh scheduling", () => {
     });
     expect(changed).toHaveBeenCalled();
     stop();
+  });
+
+  it("serves notification links from the claw origin while its binding is current", async () => {
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+    await commitLink();
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
+
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      new Request(input, init).url.endsWith("/snapshot")
+        ? Response.json(
+            { error: { code: "binding_superseded", message: "newer binding" } },
+            { status: 409 },
+          )
+        : answer(input, init),
+    );
+    await expect(service.publish()).resolves.toMatchObject({ code: "binding_superseded" });
+    // The claw still accepts its own origin, but links no longer point at it.
+    expect(resolveOpenClawIdClawOrigin()).toBe("https://studio-k7x2q.claws.test");
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    // A later transient failure does not forget the known supersession.
+    vi.mocked(fetch).mockRejectedValue(new Error("Discovery unreachable"));
+    await expect(service.publish()).resolves.toMatchObject({ state: "failed" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    vi.mocked(fetch).mockImplementation(answer);
+    await expect(service.publish()).resolves.toMatchObject({ state: "published" });
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
+
+    // A Gateway key refused after start withholds the claw origin too.
+    rmSync(path.join(stateDir, "openclaw-id", "gateway.key"));
+    await expect(service.publish()).resolves.toMatchObject({ code: "keys_missing" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+    enabled = false;
+    await service.reconcileRuntimePolicy();
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+  });
+
+  it("withholds notification links until Discovery holds the current binding", async () => {
+    await commitLink();
+    // A binding committed locally whose registration has not reached Discovery yet.
+    await authority.recordDiscovery({
+      owner_account_id: null,
+      published_binding_seq: 0,
+      published_snapshot_seq: 0,
+    });
+    expect(resolveOpenClawIdClawOrigin()).toBe("https://studio-k7x2q.claws.test");
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      new Request(input, init).url.endsWith("/v1/claws")
+        ? Response.json({ error: { code: "unavailable", message: "x" } }, { status: 503 })
+        : answer(input, init),
+    );
+    await expect(service.publish("FRESH-CODE")).resolves.toMatchObject({ state: "failed" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    vi.mocked(fetch).mockImplementation(answer);
+    await expect(service.publish("FRESH-CODE")).resolves.toMatchObject({ state: "published" });
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
   });
 
   it("keeps a code given to publish for its retries after a transient failure", async () => {

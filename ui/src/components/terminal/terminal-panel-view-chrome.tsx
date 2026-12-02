@@ -1,12 +1,15 @@
-import { For, Loading, Show } from "solid-js";
+import { createMemo, For, Loading, Show } from "solid-js";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
+import { normalizeAgentTargetLabel } from "../../lib/agents/display.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
+import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 import { Icon } from "../solid/icon.tsx";
 import { PanelEmptyState } from "../solid/panel-empty-state.tsx";
 import { PanelIconButton } from "../solid/panel-icon-button.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
-import { useScrollState } from "../solid/scroll-state.ts";
 import "../tooltip.ts";
 import "../../styles/session-panel-rail.css";
 import type { TerminalPanelViewState } from "./terminal-panel-view-types.ts";
@@ -163,7 +166,7 @@ export function SessionMenu(props: {
                     </Show>
                     <Show when={props.mobile} fallback={<SessionRows state={props.state} />}>
                       <div class="tp-session-rows">
-                        <SessionRows state={props.state} mobile />
+                        <SessionRows state={props.state} />
                       </div>
                     </Show>
                   </>
@@ -186,16 +189,31 @@ export function SessionMenu(props: {
   );
 }
 
-function MobileSessionName(props: { name: string | undefined }) {
-  const nameScrollState = useScrollState(true, false);
-  return (
-    <span class="tp-session__name" ref={nameScrollState} title={props.name}>
-      {props.name}
-    </span>
-  );
-}
-
-function SessionRows(props: { state: TerminalSessionPickerState; mobile?: boolean }) {
+function SessionRows(props: { state: TerminalSessionPickerState }) {
+  const app = useOptionalApplication();
+  const agents = app ? projectAgents(app.agents) : undefined;
+  const identities = app ? projectOwner(app.agentIdentity, (owner) => owner) : undefined;
+  const agentLabels = createMemo(() => {
+    const roster = new Map(agents?.read().agentsList?.agents.map((agent) => [agent.id, agent]));
+    const identity = identities?.read();
+    const labels = new Map<string, string>();
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const id of new Set(props.state.sessions().map((session) => session.agentId))) {
+      const label = normalizeAgentTargetLabel(roster.get(id) ?? { id }, identity?.get(id));
+      labels.set(id, label);
+      if (seen.has(label)) {
+        duplicates.add(label);
+      }
+      seen.add(label);
+    }
+    for (const [id, label] of labels) {
+      if (duplicates.has(label) && id !== label) {
+        labels.set(id, `${label} (${id})`);
+      }
+    }
+    return labels;
+  });
   return (
     <For each={props.state.sessions()} keyed={(session) => session.sessionId}>
       {(session) => {
@@ -213,22 +231,18 @@ function SessionRows(props: { state: TerminalSessionPickerState; mobile?: boolea
             <span class="tp-session__icon">
               <Icon name="terminal" />
             </span>
-            <span class="tp-session__identity">
-              <Show
-                when={props.mobile}
-                fallback={
-                  <span class="tp-session__name">
-                    {session().title ?? session().shell.split(/[\\/]/).pop()}
-                  </span>
-                }
-              >
-                <MobileSessionName name={session().title ?? session().shell.split(/[\\/]/).pop()} />
-              </Show>
-              <span class="tp-session__cwd">
-                {session().agentId} · {session().cwd}
+            <span class="tp-session__body">
+              <span class="tp-session__identity">
+                <span class="tp-session__name">
+                  {session().title ?? session().shell.split(/[\\/]/).pop()}
+                </span>
+                <span class="tp-session__cwd">
+                  <span title={session().agentId}>{agentLabels().get(session().agentId)}</span> ·{" "}
+                  {session().cwd}
+                </span>
               </span>
+              <span class="tp-session__state">{label()}</span>
             </span>
-            <span class="tp-session__state">{label()}</span>
             <span class={["tp-session__indicator", { "is-current": current() }]}>
               <Icon name={current() ? "check" : "chevronRight"} />
             </span>

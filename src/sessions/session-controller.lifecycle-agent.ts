@@ -1,4 +1,3 @@
-import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveAgentCreationClaimAgentId } from "../state/agent-creation-claim.js";
@@ -103,7 +102,7 @@ export function collectActiveAgentSessionWorkAdmissions(
 }
 
 export function startAgentWorkAdmissionInterruption(
-  params: AgentWorkAdmissionTarget & { reason?: Error; assertCurrent?: () => void },
+  params: AgentWorkAdmissionTarget & { reason: Error; assertCurrent?: () => void },
 ): { released: Promise<void> } {
   const effects = agentEffects(params);
   const current = ownerContext.getStore();
@@ -122,7 +121,7 @@ export function startAgentWorkAdmissionInterruption(
       if (effect.interrupted) {
         continue;
       }
-      effect.interrupted = params.reason ?? createAgentRunDirectAbortError();
+      effect.interrupted = params.reason;
       try {
         effect.interrupt?.(effect.interrupted);
       } finally {

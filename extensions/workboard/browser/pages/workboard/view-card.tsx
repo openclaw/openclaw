@@ -85,7 +85,12 @@ export function WorkboardCardView(input: {
   const dragged = createMemo(() => state().draggedCardId === input.card.id);
   const detailOpen = createMemo(() => state().detailCardId === input.card.id);
   const draggable = createMemo(
-    () => action().writable && !action().archived && !state().dispatching && !state().nextCursor,
+    () =>
+      action().writable &&
+      !action().archived &&
+      !action().busy &&
+      !state().dispatching &&
+      !state().nextCursor,
   );
   const alertDescriptionId = createMemo(
     () => `workboard-card-alert-${input.surface}-${input.card.id}`,
@@ -119,25 +124,17 @@ export function WorkboardCardView(input: {
           </div>
           <div class="workboard-list-row__identity">
             <div class="workboard-list-row__title">
-              <h3
-                class="workboard-truncate"
-                title={[input.card.title, input.card.notes].filter(Boolean).join("\n\n")}
-              >
+              <h3 class="workboard-truncate" aria-description={input.card.notes || undefined}>
                 {input.card.title}
               </h3>
               {input.card.labels.length ? (
                 <div class="workboard-card__labels">
                   <For each={input.card.labels.slice(0, 1)} keyed={(label) => label}>
-                    {(label) => (
-                      <span class="workboard-chip workboard-truncate" title={label()}>
-                        {label()}
-                      </span>
-                    )}
+                    {(label) => <span class="workboard-chip workboard-truncate">{label()}</span>}
                   </For>
                   {input.card.labels.length > 1 ? (
                     <span
                       class="workboard-chip"
-                      title={input.card.labels.slice(1).join(", ")}
                       aria-label={t("workboard.cardMoreLabels", {
                         count: String(input.card.labels.length - 1),
                         labels: input.card.labels.slice(1).join(", "),
@@ -197,17 +194,23 @@ export function WorkboardCardView(input: {
       aria-pressed={selectionMode() ? (selected() ? "true" : "false") : undefined}
       aria-describedby={alerts().length ? alertDescriptionId() : undefined}
       aria-keyshortcuts={selectable() ? "Shift+Enter Shift+Space" : undefined}
-      title={
-        widget() || !selectionMode()
-          ? undefined
-          : t(selected() ? "workboard.deselectCard" : "workboard.selectCard", {
-              title: input.card.title,
-            })
-      }
       aria-haspopup={widget() || selectionMode() ? undefined : "dialog"}
       aria-expanded={widget() || selectionMode() ? undefined : detailOpen() ? "true" : "false"}
       aria-controls={widget() || selectionMode() ? undefined : workboardCardDetailDrawerId}
       draggable={draggable() ? "true" : "false"}
+      onBlur={(event) => {
+        if (event.target !== event.currentTarget || event.relatedTarget || !input.cardRefs) {
+          return;
+        }
+        const previous = event.currentTarget;
+        const id = input.card.id;
+        // A lane change remounts the focused tile. Never pull focus back from another control.
+        requestAnimationFrame(() => {
+          if (!previous.isConnected && document.activeElement === document.body) {
+            input.cardRefs?.get(id)?.focus({ preventScroll: true });
+          }
+        });
+      }}
       onMouseDown={(event) => {
         if (event.button === 0 && event.shiftKey && selectable() && !isCardActionTarget(event)) {
           event.preventDefault();
@@ -235,7 +238,7 @@ export function WorkboardCardView(input: {
         event.preventDefault();
       }}
       onDragStart={(event) => {
-        if (!action().writable || action().archived || state().dispatching || state().nextCursor) {
+        if (!draggable()) {
           event.preventDefault();
           return;
         }
@@ -268,9 +271,7 @@ export function WorkboardCardView(input: {
         <>
           {" "}
           <header class="workboard-card__title">
-            <h3 class="workboard-truncate-two" title={input.card.title}>
-              {input.card.title}
-            </h3>
+            <h3 class="workboard-truncate-two">{input.card.title}</h3>
             <div class="workboard-card__header-actions">
               <ActionsMenu />
             </div>

@@ -43,7 +43,7 @@ function resolveOpenAIImageUsage(payload: unknown) {
 
 type ResponseParams = Pick<
   Parameters<typeof postJsonRequest>[0],
-  "allowPrivateNetwork" | "ssrfPolicy" | "dispatcherPolicy"
+  "signal" | "allowPrivateNetwork" | "ssrfPolicy" | "dispatcherPolicy"
 > & {
   operation: string;
   providerUrl: string;
@@ -80,6 +80,7 @@ export async function readOpenAIImageGenerationResponse(
       maxDownloads: params.maxDownloads,
       maxBytes: params.maxBytes,
       timeoutMs,
+      signal: params.signal,
       allowPrivateNetwork: params.allowPrivateNetwork,
       ssrfPolicy: params.ssrfPolicy,
       dispatcherPolicy: params.dispatcherPolicy,

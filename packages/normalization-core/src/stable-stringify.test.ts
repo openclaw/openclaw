@@ -127,3 +127,45 @@ it.each([1, 20_000])("hashes and counts complete Unicode text with %i repetition
     byteWeight: Buffer.byteLength(expected),
   });
 });
+
+it("keeps structurally equal Map keys and their values in every insertion order", () => {
+  const seed = 0x4f70656e;
+  let state = seed;
+  const orders = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ] as const;
+
+  for (let sample = 0; sample < 12; sample++) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const label = `tag "\n🦞${state.toString(16)}`;
+    const low = { group: "A", tags: [label] };
+    const high = { group: "Z", tags: [label] };
+    const [shared, other] = state % 2 === 0 ? [low, high] : [high, low];
+    const sameShape = { tags: [label], group: shared.group };
+    const first = String(state & 255);
+    const second = String(255 - (state & 255));
+    const entries = [
+      [shared, first],
+      [sameShape, second],
+      [other, "other"],
+    ] as const;
+    // The two object keys have identical JSON content but are distinct Map keys.
+    const tiedPairs = [first, second].toSorted().map((value) => [shared, value]);
+    const otherPair = [other, "other"];
+    const canonical = shared === low ? [...tiedPairs, otherPair] : [otherPair, ...tiedPairs];
+    const expected = `Map(${JSON.stringify(canonical)})`;
+
+    for (const order of orders) {
+      const map = new Map(order.map((index) => entries[index]));
+      expect(
+        stableStringify(map),
+        `seed=${seed.toString(16)} sample=${sample} input=${JSON.stringify([...map])}`,
+      ).toBe(expected);
+    }
+  }
+});

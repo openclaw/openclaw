@@ -1,5 +1,9 @@
 import { describe, expectTypeOf, it } from "vitest";
-import type { AgentHarnessAttemptParams } from "./agent-harness-runtime.js";
+import type {
+  AgentHarnessAttemptParams,
+  MessagingToolSend,
+  readEmbeddedMessageDeliveryFact,
+} from "./agent-harness-runtime.js";
 
 type ReleasedOperation = NonNullable<AgentHarnessAttemptParams["replyOperation"]>;
 
@@ -29,6 +33,9 @@ describe("released harness operation observations", () => {
       | "failed"
       | "aborted"
     >();
+    type Receipt = NonNullable<ReturnType<typeof readEmbeddedMessageDeliveryFact>>;
+    expectTypeOf<Extract<keyof Receipt | keyof MessagingToolSend, symbol>>().toEqualTypeOf<never>();
+    expectTypeOf<Extract<keyof ReleasedOperation, "sourceReplyProgress">>().toEqualTypeOf<never>();
     expectTypeOf<ReleasedOperation["turnKind"]>().toEqualTypeOf<"visible" | "queued_followup">();
     expectTypeOf<ReturnType<typeof describeResult>>().toEqualTypeOf<string>();
   });

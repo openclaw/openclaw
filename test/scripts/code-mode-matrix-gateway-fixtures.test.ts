@@ -192,7 +192,6 @@ describe("Gateway code-mode matrix fixtures", () => {
       fixture.requiredTools.toSorted(),
     );
     const schema = settled.tools.find((tool) => tool.name === "matrix_settle")?.outputSchema;
-    expect(schema).toBeDefined();
     if (!schema) {
       throw new Error("Settlement output schema is required for the fault scenario");
     }

@@ -479,9 +479,11 @@ Local CLI Crabbox defaults are `--provider hetzner --class beast`, except
 Override with `--provider`, `--class`/`--machine-class`, or
 `OPENCLAW_MANTIS_CRABBOX_PROVIDER` / `OPENCLAW_MANTIS_CRABBOX_CLASS`. GitHub
 workflows commonly override both (for example `--class standard`, and the
-Slack workflow's `aws`/`hetzner` provider choice input). If a provider is too
-slow or unavailable, add it behind the same Crabbox interface rather than
-hardcoding a fallback.
+Slack workflow's `aws`/`hetzner` provider choice input). Fresh AWS Linux leases for
+Slack's `--hydrate-mode source` build request at least 16 GiB; a higher configured
+minimum is preserved. Prehydrated runs and lease reuse keep their existing sizing.
+If a provider is too slow or unavailable, add it behind the same Crabbox
+interface rather than hardcoding a fallback.
 
 VM baseline: Linux with a desktop-capable Chrome/Chromium, CDP access, VNC/
 noVNC, Node 24.22.1+ or 26.12.1+ and pnpm, an OpenClaw checkout, and

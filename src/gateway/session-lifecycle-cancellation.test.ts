@@ -94,7 +94,7 @@ it.each([
           expect(
             abortChatRunById(
               { ...params, removeChatRun: () => undefined },
-              { runId, sessionKey: target.sessionKey, stopReason: "rpc" },
+              { diagnosticReason: "rpc", runId, stopReason: "rpc" },
             ),
           ).toEqual({ aborted: true });
         }

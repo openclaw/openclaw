@@ -148,7 +148,7 @@ export async function waitForCreatedSessionRun(
   });
   if (abort) {
     for (const { entry } of targets) {
-      requestRpcSourceCancellation(entry);
+      requestRpcSourceCancellation(entry, undefined);
     }
   }
   // Removal may precede accepted persistence. Check terminal ownership after

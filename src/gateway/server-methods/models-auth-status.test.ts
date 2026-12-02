@@ -439,6 +439,7 @@ describe("models.authStatus", () => {
         "openai:default": oauthCredential("openai", {
           email: "owner@example.com",
           displayName: "Work account",
+          refreshExpiresAt: 1_800_000_000_000,
         }),
       },
       usageStats: { "openai:default": { lastUsed: 42 } },
@@ -453,10 +454,11 @@ describe("models.authStatus", () => {
       email: "owner@example.com",
       displayName: "Work account",
       lastUsedAt: 42,
+      refreshExpiresAt: 1_800_000_000_000,
       source: "saved",
     });
     const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
-    for (const field of ["email", "displayName", "lastUsedAt"]) {
+    for (const field of ["email", "displayName", "lastUsedAt", "refreshExpiresAt"]) {
       expect(result.providers[0]?.profiles[0]).not.toHaveProperty(field);
     }
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
@@ -587,7 +589,12 @@ describe("models.authStatus", () => {
 
     expect(result.providerCapabilities).toEqual([
       { provider: "github-copilot", apiKeySupported: false, quickApiKeySetup: false },
-      { provider: "openai", apiKeySupported: true, quickApiKeySetup: true },
+      {
+        provider: "openai",
+        apiKeySupported: true,
+        quickApiKeySetup: true,
+        quickApiKeyLabel: "openai-legacy",
+      },
     ]);
   });
 

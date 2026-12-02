@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { posixAgentWorkspaceScript, windowsAgentWorkspaceScript } from "./agent-workspace.ts";
 import { shellQuote } from "./host-command.ts";
 import {
@@ -254,7 +255,7 @@ ${startGateway}
 ${posixWaitForGatewayScript(command)}
 scrub_future_plugin_entries
 stop_openclaw_gateway_processes
-${posixNpmRegistryEnv(input.npmRegistry)}OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS=1 ${command} update --tag ${shellQuote(input.updateTarget)} --yes --json --no-restart
+${posixNpmRegistryEnv(input.npmRegistry)}OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS=1 ${platform === "linux" ? "verify_unattended_bwrap_policy " : ""}${command} update --tag ${shellQuote(input.updateTarget)} --yes --json --no-restart
 ${posixVersionCheck(command, input.expectedNeedle)}
 start_openclaw_gateway
 wait_for_gateway
@@ -406,9 +407,14 @@ ${windowsAssertAgentOkScript(input)}`;
 }
 
 export function linuxUpdateScript(input: NpmUpdateScriptInput): string {
+  const bwrapPolicy = readFileSync(
+    new URL("../lib/upgrade-survivor/ubuntu-bwrap-policy.sh", import.meta.url),
+    "utf8",
+  );
   return String.raw`set -euo pipefail
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/snap/bin
 export OPENCLAW_ALLOW_ROOT=1
+${bwrapPolicy}
 ${posixProviderApiKeyFunction(input.auth)}
 ${posixPrintLogTailFunction()}
 scrub_future_plugin_entries() {

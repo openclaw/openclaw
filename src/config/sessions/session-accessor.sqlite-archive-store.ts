@@ -35,6 +35,7 @@ export async function publishSessionStateArchives(
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "ownerStorePath" | "path">,
   requested: readonly SessionLifecycleArchivedTranscript[],
   assertSourceCurrent?: () => void,
+  recoverySessionKeys?: readonly string[],
 ): Promise<SessionLifecycleArchivedTranscript[]> {
   assertSourceCurrent?.();
   const databaseOptions = resolveSessionReclamationDatabaseOptions(toDatabaseOptions(scope));
@@ -69,6 +70,7 @@ export async function publishSessionStateArchives(
         return publishSessionStateArchivesInWorker({
           scope: { ...scope, path: databaseOptions.path },
           requested,
+          recoverySessionKeys,
           assertCurrent,
           signal,
         });
@@ -116,6 +118,7 @@ export async function publishSessionStateArchives(
                   materializedPlans: [],
                   archiveDirectory: resolveSqliteTranscriptArchiveDirectory(scope),
                   requested: requestedForPass,
+                  recoverySessionKeys,
                 },
               });
               assertOwnerCurrent();
@@ -150,6 +153,7 @@ export async function publishSessionStateArchives(
             },
           },
           signal,
+          recoverySessionKeys !== undefined,
         );
       } catch (operationError) {
         try {

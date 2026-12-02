@@ -209,25 +209,34 @@ it("fails over to another provider's live account when the primary is out of quo
   });
 });
 
-it.each(["replaced", "removed", "signed out"] as const)(
+it("runs on the recorded account after it was signed in again", async () => {
+  await withFallbackFixture(async ({ cfg, hits, reload, run, setPrimary }) => {
+    const job = await reload(await boundJob(cfg, "primary-replaced"));
+    await persistAuthProfileBatch({ profiles: [apiKeyProfile("openai:primary", "key-new")] });
+    setPrimary("ok");
+    const result = await run(job);
+    expect(result.status, result.error).toBe("ok");
+    expect(result.summary).toContain("served by primary provider");
+    expect(hits.primary).toEqual(["Bearer key-new"]);
+    expect(hits.backup).toEqual([]);
+  });
+});
+
+it.each(["removed", "signed out"] as const)(
   "still fails over when the recorded account was %s",
   async (change) => {
     await withFallbackFixture(async ({ cfg, hits, reload, run, setPrimary }) => {
       const job = await reload(await boundJob(cfg, `primary-${change}`));
-      if (change === "replaced") {
-        await persistAuthProfileBatch({ profiles: [apiKeyProfile("openai:primary", "key-new")] });
-      } else {
-        expect(await removeAuthProfilesAcrossOwnerStores({ profileIds: ["openai:primary"] })).toBe(
-          true,
-        );
-        if (change === "signed out") {
-          // `openclaw models auth logout` also drops the profile from config; the fallback must
-          // not inherit the gone account as its own selection.
-          delete cfg.auth!.profiles!["openai:primary"];
-          setRuntimeConfigSnapshot(cfg);
-        }
+      expect(await removeAuthProfilesAcrossOwnerStores({ profileIds: ["openai:primary"] })).toBe(
+        true,
+      );
+      if (change === "signed out") {
+        // `openclaw models auth logout` also drops the profile from config; the fallback must
+        // not inherit the gone account as its own selection.
+        delete cfg.auth!.profiles!["openai:primary"];
+        setRuntimeConfigSnapshot(cfg);
       }
-      // A healthy primary would still be refused: the job never adopts a changed account.
+      // With no account left on the primary provider, its configured fallback serves the run.
       setPrimary("ok");
       const result = await run(job);
       expect(result.status, result.error).toBe("ok");

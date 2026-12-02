@@ -36,6 +36,7 @@ import {
   openClawStateDatabaseCache,
   registerOpenClawStateDatabaseAsyncResource,
 } from "./openclaw-state-db-cache.js";
+import { isStatePostgres } from "./openclaw-state-db-engine.js";
 import { canReadWarmNativeSourceIndependently } from "./openclaw-state-db-readonly-reuse.js";
 import { captureOpenClawStateReadSource } from "./openclaw-state-read-worker.js";
 import type {
@@ -122,7 +123,7 @@ type Selection = {
   mapError: OpenClawStateReadOptions["mapError"];
 };
 
-/** One async owner joins the query and native cleanup before releasing its snapshot. */
+/** Adopts the producer's command and joins the query and cleanup before releasing its snapshot. */
 export function startOpenClawStateReadOperation(
   command: OpenClawStateReadCommand,
   selection: Selection,
@@ -327,8 +328,12 @@ export function startOpenClawStateReadOperation(
       return undefined;
     }
     if (!snapshot && !independentWarmSource) {
+      // The live Gateway reads its own plugin ledger through the shared-state worker.
+      // External and sealed readers still need the isolated startup inspection.
+      const ownedPluginRead = context.liveStateReads && stateAccess?.role === "gateway";
       const currentMetadata =
-        (command.type === "plugins.metadata.read" ||
+        !isStatePostgres() &&
+        ((command.type === "plugins.metadata.read" && !ownedPluginRead) ||
           command.type === "config.health.read" ||
           isUpdateRunAdmissionReadCommand(command)) &&
         !context.existingSchemaPath &&

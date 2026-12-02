@@ -249,8 +249,11 @@ describe("worker node enrollment", () => {
       await fs.writeFile(
         helperPath,
         invalid === "oversized" ? "x".repeat(16 * 1024 + 1) : "// private helper\n",
-        { mode: invalid === "public file" ? 0o644 : 0o600 },
+        { mode: 0o600 },
       );
+      if (invalid === "public file") {
+        await fs.chmod(helperPath, 0o644);
+      }
     }
     if (invalid === "symlink") {
       await fs.rename(helperPath, path.join(root, "actual.mjs"));

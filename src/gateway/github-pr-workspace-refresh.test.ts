@@ -212,7 +212,7 @@ describe("imported PR source refresh", () => {
     },
   );
   // GitHub serves the session's earlier publication as a PR authored by its managed publisher.
-  async function ownBotPublishedPr(linked = true, fork = false) {
+  async function ownBotPublishedPr(linked: boolean, fork = false) {
     const f = await fixture({ priorPublication: true, linked, fork });
     const published = f.priorPublication;
     if (published?.status !== "published") {
@@ -395,7 +395,7 @@ describe("imported PR source refresh", () => {
     },
   );
   // A maintainer appends to the PR branch outside the session, which holds an unpublished fix.
-  async function advancedOwnBotPublishedPr(linked = true) {
+  async function advancedOwnBotPublishedPr(linked: boolean) {
     const own = await ownBotPublishedPr(linked);
     const { f, published, upstreamGit } = own;
     await upstreamGit("checkout", published.branch);
@@ -593,31 +593,20 @@ describe("imported PR source refresh", () => {
       expect(f.writes).toEqual([]);
     },
   );
-  it.each(["requester revocation", "private repository"])(
-    "refuses %s before pushing to its own prepared bot PR",
-    async (change) => {
-      const own = await advancedOwnBotPublishedPr(false);
-      const { f, published, upstreamGit, advanced } = own;
-      expect(await f.invoke()).toMatchObject({ status: "prepared", headCommit: advanced });
-      const pushes = servePublishedRemote(own);
-      if (change === "requester revocation") {
-        await f.revoke();
-      } else {
-        f.pr.base.repo.private = true;
-      }
-      const publication = f.coordinator.requestForSessionV2(f.request("continue-pr", f.guest));
-      if (change === "private repository") {
-        await expect(publication).resolves.toMatchObject({
-          status: "failed",
-          code: "identity_changed",
-        });
-      } else {
-        await expect(publication).rejects.toThrow("no longer authorized");
-      }
-      expect(pushes).toEqual([]);
-      expect(await upstreamGit("rev-parse", `refs/heads/${published.branch}`)).toBe(advanced);
-    },
-  );
+  it("refuses a private repository before pushing to its own prepared bot PR", async () => {
+    const own = await advancedOwnBotPublishedPr(false);
+    const { f, published, upstreamGit, advanced } = own;
+    expect(await f.invoke()).toMatchObject({ status: "prepared", headCommit: advanced });
+    const pushes = servePublishedRemote(own);
+    f.pr.base.repo.private = true;
+    const publication = f.coordinator.requestForSessionV2(f.request("continue-pr", f.guest));
+    await expect(publication).resolves.toMatchObject({
+      status: "failed",
+      code: "identity_changed",
+    });
+    expect(pushes).toEqual([]);
+    expect(await upstreamGit("rev-parse", `refs/heads/${published.branch}`)).toBe(advanced);
+  });
   it("preserves staged-only guest bytes and succeeds after the guest commits them", async () => {
     const f = await fixture();
     await f.invoke();

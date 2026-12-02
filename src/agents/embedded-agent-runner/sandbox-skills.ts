@@ -7,7 +7,7 @@ import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
 import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS } from "../../shared/sandbox-workspace-paths.js";
 import { resolveExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
-import { formatSkillsForPromptBounded } from "../../skills/loading/skill-prompt-limits.js";
+import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
 import type {
@@ -192,12 +192,9 @@ export function resolveSandboxSkillRuntimeInputs(params: {
       if (!resolvedSkills) {
         throw new Error("Selected skill snapshot must be hydrated before sandbox delivery.");
       }
-      selectedSnapshot = {
-        ...snapshot,
-        resolvedSkills,
-        discoverySkills,
-        prompt: formatSkillsForPromptBounded({ skills: resolvedSkills, preserveOrder: true }),
-      };
+      // Keep the producer's bounded catalog; only delivered entries move into the sandbox.
+      const prompt = projectSkillsPromptCatalog(snapshot.prompt, resolvedSkills);
+      selectedSnapshot = { ...snapshot, resolvedSkills, discoverySkills, prompt };
       prepareSkillReadIndex(selectedSnapshot);
     }
     return {

@@ -178,6 +178,7 @@ export { readStableSqliteFileGeneration } from "../infra/sqlite-file-generation.
 export { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 export { seedOpenClawDatabaseQuarantine } from "../state/openclaw-quarantine-store.test-support.js";
 export { readSecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
+export { createSessionTranscriptHistoryPool } from "../config/sessions/session-transcript-read-pools.js";
 export { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 export { WebSocket } from "../../packages/gateway-client/src/websocket.js";
 export { createComputerTool } from "../agents/tools/computer-tool.js";
@@ -270,12 +271,12 @@ console.log("relocated file log persisted");
       expect(result.stdout.trim()).toBe("relocated file log persisted");
     });
 
-    it("denies workspace exec without a Gateway transcript worker in the archive", async () => {
+    it("denies workspace exec without the Gateway approval transport", async () => {
       const root = tempDirs.make("openclaw-worker-exec-permission-");
       const relocated = path.join(root, "bundle");
       fs.mkdirSync(relocated);
       await tar.extract({ file: preparedArchive, cwd: relocated });
-      expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(false);
+      expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(true);
       const result = await runNodeScript(
         [
           "--input-type=module",
@@ -303,7 +304,7 @@ try {
   // Without the Gateway approval transport, workers fail closed before review or execution.
   assert.match(JSON.stringify(result), /approval_required.*Worker exec approval is unavailable/is);
   assert.equal(result.details?.approvalReviewOutcome, "denied");
-  console.log("relocated worker exec permission denied without Gateway storage");
+  console.log("relocated worker exec permission denied without Gateway approval transport");
 } finally {
   await closeOpenClawStateDatabaseAsync();
 }
@@ -320,7 +321,7 @@ try {
       expect(result.error, result.stderr).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        "relocated worker exec permission denied without Gateway storage",
+        "relocated worker exec permission denied without Gateway approval transport",
       );
     });
 
@@ -349,6 +350,7 @@ try {
                 "--eval",
                 `
 import assert from "node:assert/strict";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 const entry = process.argv[1];
 process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
@@ -358,6 +360,7 @@ const {
   updateExecApprovals,
   readExecApprovalsSnapshot,
   readSecretStoreExecEnvironment,
+  createSessionTranscriptHistoryPool,
   closeOpenClawStateDatabaseAsync,
   resolveOpenClawStateSqlitePath,
   readStableSqliteFileGeneration,
@@ -372,6 +375,19 @@ try {
   assert.deepEqual(loadOrCreateDeviceIdentity(), identity);
   await updateExecApprovals({ update: { kind: "replace", file: { version: 1, defaults: { security: "full", ask: "off" }, agents: { main: { allowlist: [match] } } } } });
   assert.deepEqual(await readSecretStoreExecEnvironment({ includeSecretSentinels: false }), {});
+  const transcriptPool = createSessionTranscriptHistoryPool(1);
+  const storePath = path.join(process.env.OPENCLAW_STATE_DIR, "transcript.sqlite");
+  try {
+    const reply = await transcriptPool.run(
+      { kind: "sqlite-target", storePath, env: process.env, registeredDatabases: [] },
+      { timeoutMs: 10_000 },
+      { storePaths: [storePath], admissionPaths: [storePath] },
+    );
+    assert.equal(reply.ok, true);
+    assert.equal(reply.value.target.path, storePath);
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+  }
   const assertCurrent = await commitExecAuthorizationLocked({
     agentId: "main", matches: [match], command, resolvedPath: process.execPath,
     authorization: { source: "current-policy", security: "full", ask: "off", allowlistSatisfied: true },

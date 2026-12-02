@@ -315,6 +315,7 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
                       mutateConfig: parityParams.mutateConfig,
                       sutOpenClawCommand: parityParams.sutOpenClawCommand,
                       forcedRuntime: runtime,
+                      runtimeSelection: parityParams.runtimeSelection,
                       captureRuntimeParityCell: true,
                       writeEvidenceFile: parityParams.writeEvidenceFile,
                       evidenceAnchors: [cells.invocation.anchors[cellIndex]!],

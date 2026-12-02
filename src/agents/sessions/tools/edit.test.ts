@@ -105,16 +105,39 @@ describe("edit tool", () => {
     expect(details.diff).not.toContain("// \u518D\u8A66\u884C(\u6700\u59273\u56DE)");
   });
 
-  it("rejects invalid UTF-8 without changing a real file", async () => {
-    const original = Buffer.concat([Buffer.from("heading\nprice: 5\n"), Buffer.from([0xff, 0xfe])]);
-    const filePath = await createTempFile(original);
+  const invalidUtf8Cases = [
+    { name: "invalid leading bytes", bytes: [0xff, 0xfe] },
+    { name: "stray continuation", bytes: [0x80] },
+    { name: "truncated sequence", bytes: [0xe2, 0x82] },
+    { name: "overlong sequence", bytes: [0xc0, 0xaf] },
+    { name: "encoded surrogate", bytes: [0xed, 0xa0, 0x80] },
+  ].flatMap(({ name, bytes }) =>
+    ["before", "after"].flatMap((placement) =>
+      [false, true].map((bom) => ({ name, bytes, placement, bom })),
+    ),
+  );
 
-    await expect(
-      executeEdit(tool, filePath, [{ oldText: "price: 5", newText: "price: 7" }]),
-    ).rejects.toThrow(/valid UTF-8/);
+  it.each(invalidUtf8Cases)(
+    "rejects $name $placement the edit (BOM: $bom) without changing a real file",
+    async ({ bytes, placement, bom }) => {
+      const invalid = Buffer.from(bytes);
+      const content =
+        placement === "before"
+          ? [Buffer.from("heading "), invalid, Buffer.from("\nprice: 5\n")]
+          : [Buffer.from("heading\nprice: 5\n"), invalid];
+      const original = Buffer.concat([
+        ...(bom ? [Buffer.from([0xef, 0xbb, 0xbf])] : []),
+        ...content,
+      ]);
+      const filePath = await createTempFile(original);
 
-    await expect(fs.readFile(filePath)).resolves.toEqual(original);
-  });
+      await expect(
+        executeEdit(tool, filePath, [{ oldText: "price: 5", newText: "price: 7" }]),
+      ).rejects.toThrow(/valid UTF-8/);
+
+      await expect(fs.readFile(filePath)).resolves.toEqual(original);
+    },
+  );
 
   it("rejects invalid remote-operation UTF-8 before any write", async () => {
     const original = Buffer.concat([Buffer.from("heading\nprice: 5\n"), Buffer.from([0xff, 0xfe])]);

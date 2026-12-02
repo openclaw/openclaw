@@ -144,6 +144,7 @@ actor GatewayEndpointStore {
         env: [String: String],
         launchdSnapshot: LaunchAgentPlistSnapshot? = nil) -> String?
     {
+        let launchdSnapshot = isRemote ? nil : self.localServiceCredentialSource(launchdSnapshot, environment: env)
         let serviceEnv = launchdSnapshot?.environment ?? [:]
         if !isRemote,
            self.localAuthSurface(root: root, env: env, launchdSnapshot: launchdSnapshot) != kind.rawValue
@@ -201,6 +202,18 @@ actor GatewayEndpointStore {
         case .token: GatewayRemoteConfig.resolveTokenString(root: root)
         case .password: GatewayRemoteConfig.resolvePasswordString(root: root)
         }
+    }
+
+    private static func localServiceCredentialSource(
+        _ snapshot: LaunchAgentPlistSnapshot?, environment: [String: String]) -> LaunchAgentPlistSnapshot?
+    {
+        guard let snapshot else { return nil }
+        guard environment["OPENCLAW_CONFIG_PATH"]?.nonEmpty != nil ||
+            environment["OPENCLAW_STATE_DIR"]?.nonEmpty != nil else { return snapshot }
+        let profile = AppProfile(environment: environment)
+        let paths = OpenClawPaths(profile: profile, environment: environment)
+        // A saved launchd definition does not establish who serves an alternate config.
+        return paths.usesServicePaths(for: profile) ? snapshot : nil
     }
 
     private static func localAuthMode(root: [String: Any]) -> String? {

@@ -54,7 +54,7 @@ function rows(fieldsByName: Record<string, Partial<SessionEntry>>) {
     ]),
   );
 }
-function list(store: Record<string, SessionEntry>, opts: SessionsListParams = {}, config = cfg) {
+function list(store: Record<string, SessionEntry>, opts: SessionsListParams, config = cfg) {
   return listSessionFixture({ cfg: config, storePath, store, opts });
 }
 function projectionFixture(

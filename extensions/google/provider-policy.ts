@@ -206,6 +206,10 @@ export function resolveGoogleFastModeSupport(
   if (normalizeLowercaseStringOrEmpty(ctx.provider) !== "google") {
     return false;
   }
+  // Plan (OAuth) requests drop service_tier (provider-hooks.ts), so Fast would do nothing there.
+  if (ctx.authMode === "oauth") {
+    return false;
+  }
   if (!ctx.api) {
     return undefined;
   }

@@ -295,7 +295,7 @@ it.each(["@openclaw_bot answer", "stop"])(
         "sendMessage",
         expect.objectContaining({
           chat_id: String(groupChat.id),
-          text: expect.stringContaining("aborted"),
+          text: "⚙️ Nothing was running.",
         }),
       );
     } else {

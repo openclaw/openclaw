@@ -6,7 +6,6 @@ import {
   withinTest,
   withTestTimeout,
 } from "../../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import {
   claimEmbeddedPendingUserInputAnswer,
   steerActiveSessionWithOptionalDeliveryWait,
@@ -123,7 +122,7 @@ describe("question response custody through reply adoption", () => {
       releaseFirst.resolve();
       await Promise.allSettled(followup.mock.results.map((result) => result.value));
       clearAgentRunContext("accepted-backing-work");
-      clearSessionQueues([key]);
+      clearSessionQueues([key], "reset");
     }
   });
 
@@ -194,7 +193,7 @@ describe("question response custody through reply adoption", () => {
       } finally {
         firstOutcome.resolve();
         await Promise.allSettled([firstSteer, waitingSteer]);
-        clearSessionQueues([key]);
+        clearSessionQueues([key], "reset");
       }
     });
   });
@@ -300,9 +299,10 @@ describe("question response custody through reply adoption", () => {
               status: "skipped",
               reason: "question-response-indeterminate",
             });
+            // The runtime error is a diagnostic; channels deliver this result to the sender.
             expect(result).toMatchObject({
               isError: true,
-              text: errorMessage,
+              text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
             });
           }
           expect(adopted).toHaveBeenCalledOnce();
@@ -313,7 +313,7 @@ describe("question response custody through reply adoption", () => {
         } finally {
           delivery.resolve();
           await adoption.catch(() => undefined);
-          clearSessionQueues([key]);
+          clearSessionQueues([key], "reset");
         }
       });
     },
@@ -326,7 +326,7 @@ describe("question response custody through reply adoption", () => {
       const first = createQueueTestRun({ prompt: "first", messageId: "first" });
       const abandoned = vi.fn();
       const followup = vi.fn(async (_run: FollowupRun) => {});
-      onTestFinished(() => void clearSessionQueues([key]));
+      onTestFinished(() => void clearSessionQueues([key], "reset"));
       const wait = (gate: PromiseLike<unknown>, work: PromiseLike<unknown>, message: string) =>
         withinTest(awaitGateBeforeSettlement(gate, work, message), signal);
       await withQuestionCreator(key, first, async (operation, fingerprint) => {
@@ -415,7 +415,6 @@ describe("question response custody through reply adoption", () => {
     "permission",
     "sender",
     "source-closure",
-    "operator-source",
     "legacy-dispatcher",
   ] as const;
   it.each(questionSourceAuthorityChanges)(
@@ -427,19 +426,6 @@ describe("question response custody through reply adoption", () => {
       run.run.traceAuthorized = true;
       run.run.messageProvider = "webchat";
       run.run.config = { tools: { toolsBySender: { "*": { allow: [] } } } };
-      let operatorCurrent = true;
-      if (change === "operator-source") {
-        run.operatorAuthority = createAdmittedRunOperatorAuthority({
-          profileId: "guest",
-          scopes: ["operator.write"],
-          source: {},
-          assertCurrent: () => {
-            if (!operatorCurrent) {
-              throw new Error("original operator authority revoked");
-            }
-          },
-        });
-      }
       await withQuestionCreator(key, run, async (operation) => {
         const source = new AbortController();
         const committed = vi.fn();
@@ -451,9 +437,6 @@ describe("question response custody through reply adoption", () => {
             await Promise.resolve();
             if (change === "source-closure") {
               source.abort();
-            }
-            if (change === "operator-source") {
-              operatorCurrent = false;
             }
             if (authority.kind === "source-bound") {
               authority.assertCurrent();
@@ -626,7 +609,7 @@ describe("question response custody through reply adoption", () => {
         await answerOutcome;
         claim?.dispose();
         await Promise.allSettled(followup.mock.results.map((result) => result.value));
-        clearSessionQueues([key]);
+        clearSessionQueues([key], "reset");
       }
     });
     expect(getSessionControllerOperation(key)).toBeUndefined();

@@ -140,7 +140,7 @@ console.log(JSON.stringify(db.prepare(
   `src/agents/embedded-agent-runner/run/attempt.ts`
 - Code-mode runtime and worker:
   `src/agents/code-mode.ts`
-  `src/agents/code-mode.worker.ts`
+  `extensions/code-mode-quickjs/src/code-mode.worker.ts`
 - Tool Search catalog:
   `src/agents/tool-search.ts`
 

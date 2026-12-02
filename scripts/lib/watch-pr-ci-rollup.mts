@@ -32,6 +32,7 @@ const RollupCheckSchema = z.object({
   context: optionalString,
   status: optionalString,
   conclusion: optionalNullable(z.string()),
+  isRequired: optional(z.boolean()),
   state: optionalString,
   checkSuite: optionalNullable(
     z.object({
@@ -81,7 +82,11 @@ export type RollupCheck = z.infer<typeof RollupCheckSchema>;
 export type RollupPayload = z.infer<typeof RollupPayloadSchema>;
 export type RollupPage = z.infer<typeof RollupPageSchema>;
 
-const ROLLUP_QUERY = `query($owner:String!,$name:String!,$pr:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){state mergeable headRefOid statusCheckRollup{state contexts(first:100,after:$cursor){totalCount pageInfo{hasNextPage endCursor} nodes{kind:__typename ... on CheckRun{name status conclusion databaseId checkSuite{databaseId workflowRun{databaseId event workflow{databaseId}}}} ... on StatusContext{context state}}}}}}}`;
+// Missing markers (including REST observations) never establish optionality.
+export const isOptionalCancelledCheck = (check: RollupCheck) =>
+  check.kind === "CheckRun" && check.conclusion === "CANCELLED" && check.isRequired === false;
+
+const ROLLUP_QUERY = `query($owner:String!,$name:String!,$pr:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){state mergeable headRefOid statusCheckRollup{state contexts(first:100,after:$cursor){totalCount pageInfo{hasNextPage endCursor} nodes{kind:__typename ... on CheckRun{name status conclusion isRequired(pullRequestNumber:$pr) databaseId checkSuite{databaseId workflowRun{databaseId event workflow{databaseId}}}} ... on StatusContext{context state}}}}}}}`;
 const SUMMARY_QUERY = `query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){state mergeable headRefOid statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}`;
 
 export function collectRollupContexts(

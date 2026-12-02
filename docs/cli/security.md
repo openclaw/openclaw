@@ -104,7 +104,7 @@ Accept intentional standing findings with `security.audit.suppressions`. Each su
       "suppressions": [
         {
           "checkId": "plugins.tools_reachable_permissive_policy",
-          "detailIncludes": "Enabled extension plugins: gbrain",
+          "detailIncludes": "Enabled extension plugins: example-plugin",
           "reason": "trusted local operator plugin"
         }
       ]

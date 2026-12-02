@@ -68,6 +68,7 @@ import { projectTranscriptImageArtifacts } from "./transcript-image-artifacts.js
 export type ChatDisplayProjectionOptions = {
   resolveCronJobName?: (jobId: string) => string | undefined;
   includeCommentaryFallbacks?: boolean;
+  includeCommentaryLineRanges?: boolean;
   includePluginSteering?: boolean;
   maxChars?: number;
   toolResultMaxChars?: number;
@@ -484,15 +485,15 @@ function projectRunFailureNotices(
 ): Array<Record<string, unknown>> {
   return messages.flatMap((message) => {
     if (message.role === "custom" && message.customType === "run-failed-before-reply") {
+      const notice = readRunFailureNotice(message);
+      const details = asOptionalRecord(message.details);
       const runId =
         readSessionTranscriptFailureRunId(message) ?? readSessionTranscriptRunId(message);
       const summary =
-        readRunFailureNotice(message)?.summary ??
+        notice?.summary ??
         (typeof message.content === "string" ? message.content.trim() : undefined);
-      const cause =
-        readRunFailureNotice(message)?.cause ??
-        readRunFailureCause(asOptionalRecord(message.details)?.cause);
-      const desktopNotice = asOptionalRecord(message.details)?.desktopNotice;
+      const cause = notice?.cause ?? readRunFailureCause(details?.cause);
+      const desktopNotice = details?.desktopNotice;
       const desktopSummary =
         typeof desktopNotice === "string" && desktopNotice.trim() ? desktopNotice : undefined;
       return runId && summary
@@ -502,6 +503,9 @@ function projectRunFailureNotices(
               openclawRunError: {
                 runId,
                 summary,
+                ...(notice?.summaryAsTitle || details?.summaryAsTitle === true
+                  ? { summaryAsTitle: true }
+                  : {}),
                 ...(desktopSummary ? { desktopSummary } : {}),
                 ...(cause ? { cause } : {}),
               },
@@ -643,6 +647,7 @@ export function projectChatDisplayMessagesWithState(
     : (options?.maxChars ?? DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS);
   const sanitizedMessages = sanitizeChatHistoryMessages(projectedErrors, normalizationMaxChars, {
     includeCommentaryFallbacks: options?.includeCommentaryFallbacks,
+    includeCommentaryLineRanges: options?.includeCommentaryLineRanges,
   }).filter(
     (message) => !isCompletedAssistantMessage(message) || hasAssistantHistoryMaterial(message),
   );

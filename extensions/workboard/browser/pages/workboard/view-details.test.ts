@@ -233,9 +233,6 @@ describe("WorkboardView", () => {
     expect(container.querySelector(".workboard-card__alert--error")?.textContent?.trim()).toBe(
       `${"x".repeat(158)}🚀tail [redacted]`,
     );
-    expect(container.querySelector(".workboard-card__alert")?.getAttribute("title")).toContain(
-      `${"x".repeat(158)}🚀tail`,
-    );
     const card = expectDefined(
       container.querySelector<HTMLElement>(".workboard-card"),
       ".workboard-card",
@@ -251,9 +248,7 @@ describe("WorkboardView", () => {
     expect(description.textContent).toContain("The supporting evidence is still missing.");
     expect(description.textContent).toContain("Boundary detail. [redacted]");
     expect(description.textContent).not.toContain(sentinel);
-    expect(container.querySelector(".workboard-card__alert")?.getAttribute("title")).not.toContain(
-      sentinel,
-    );
+    expect(card.querySelector("[title]")).toBeNull();
   });
 
   it("does not render Invalid Date for Date-invalid card timestamps", () => {
@@ -329,6 +324,8 @@ describe("WorkboardView", () => {
       container.querySelector<HTMLElement>(".workboard-card"),
       ".workboard-card",
     );
+    expect(card.hasAttribute("title")).toBe(false);
+    expect(card.querySelector("[title]")).toBeNull();
     expect(card.getAttribute("aria-pressed")).toBeNull();
     expect(card.getAttribute("aria-haspopup")).toBe("dialog");
     requireButton(openCardMenu(card), "Open session").click();
@@ -407,7 +404,7 @@ describe("WorkboardView", () => {
       container.querySelector(".workboard-card__session-marker .session-run-spinner"),
     ).toBeNull();
     expect(container.querySelector(".workboard-card__session-name")?.textContent?.trim()).toBe(
-      "Session",
+      "Untitled session",
     );
     flush();
     const trigger = expectDefined(
@@ -424,8 +421,8 @@ describe("WorkboardView", () => {
     const removeListener = vi.spyOn(document, "removeEventListener");
     try {
       expect(addListener).not.toHaveBeenCalledWith("scroll", expect.any(Function), true);
-      // Pointer activation focuses the button before its click opens the explanation.
       trigger.focus();
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
       trigger.click();
       expect(addListener).toHaveBeenCalledWith("scroll", expect.any(Function), true);
       expect(trigger.getAttribute("aria-expanded")).toBe("true");
@@ -536,9 +533,8 @@ describe("WorkboardView", () => {
       container.querySelector('.workboard-card__counts [aria-label="7 proof"]'),
     ).not.toBeNull();
     expect(container.querySelector(".workboard-card__alert")?.textContent).toContain("Stale");
-    expect(container.querySelector(".workboard-card__alert")?.getAttribute("title")).toContain(
-      "No recent activity.",
-    );
+    const alertId = container.querySelector(".workboard-card")?.getAttribute("aria-describedby");
+    expect(document.getElementById(alertId!)?.textContent).toContain("No recent activity.");
     expect(container.textContent).not.toContain("Archived task");
     const archivedToggle = expectDefined(
       container.querySelector<HTMLInputElement>('.workboard-filter-archived input[role="switch"]'),

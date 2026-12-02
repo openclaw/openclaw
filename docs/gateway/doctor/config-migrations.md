@@ -9,9 +9,34 @@ read_when:
 Checks 0-2 cover config normalization and the legacy config key migrations,
 plus how doctor publishes shared-state schema during an update.
 
-Doctor applies known migrations before removing unrecognized config keys, including
-during updates. Repairs use the normal config backup and write flow. Inputs retained
-for a deferred plugin migration remain untouched until their owner can migrate them.
+Gateway startup applies deterministic config and stored automation migrations after
+an upgrade, before ordinary database readers start. This also covers direct package
+installs and container replacement. It uses the same repair owners as Doctor, not
+Doctor's interactive, health, or plugin-install flow. Repairs use the normal backup
+and write flow. Inputs retained for a deferred plugin migration remain untouched
+until their owner can migrate them.
+
+Startup preserves an unconfigured implicit primary for a config stamped
+`2026.11.6` or earlier. For an unstamped config, it requires the existing shared
+database's primary `schema_meta.app_version` to name such a release, read before
+schema admission updates that version. Missing or newer evidence leaves the
+model unset, including after a fresh install restarts. The migration notice names
+the preserved model, the previous state writer, and how to change the model.
+A read-only config gets a warning instead. `openclaw doctor --fix` keeps its wider
+rule for unstamped configs. Ordinary config writes neither choose a primary nor mark
+utility-model separation; they retain an existing legacy version stamp or leave an
+unstamped config unstamped until a primary is configured or Doctor explicitly stamps
+its repair.
+
+After a clean pass, startup records the loaded build in shared machine state.
+Ordinary restarts of that build skip migration planning. If a migration throws,
+its artifact stays unchanged, startup reports its name and `openclaw doctor --fix`,
+and the next start retries without preventing a valid Gateway from serving.
+Owner-reported warnings are shown once per build; resolve them with Doctor.
+Repairs that need a choice name `openclaw doctor` instead. A valid config mounted
+as a single file is left unchanged with a warning rather than refusing startup.
+If restoring a failed convergence slot also fails, startup refuses and keeps the
+recovery images. During a code trial, the launcher then restores the pre-code state.
 
 Legacy `memorySearch` moves to `memory.search`, audio model lists move to
 capability-tagged `tools.media.models`, and node command restrictions move to
@@ -370,7 +395,8 @@ Doctor keeps the `claude-cli/*` refs as written, and reports a warning, when an
 agent runs the same model both ways: in its primary, fallbacks, heartbeat, or
 subagent model (including selections inherited from `agents.defaults`), or by
 listing both spellings in one model map or allowlist. Both routes keep working.
-The same rule applies to `google-gemini-cli/*` refs.
+The same rule applies to `google-gemini-cli/*`. When Doctor renames a stored
+account, automations follow only if their saved account is still current.
 
 ## Command-owner target kinds
 
@@ -1006,6 +1032,20 @@ provider-level `maxTokens` and Mistral, whose 8192 cap is intentional. A saved c
 be deliberate, so Doctor proposes no repair and never rewrites it. Remove
 `maxTokens` only if you want the catalog limit or default instead; keep the saved
 value if your server needs it.
+
+Older Ollama setup, including 2026.11.6, could save an uncurated cloud model's
+whole context window as its output cap. Ollama Cloud can reject every reply
+with “The reply length is set too high for this model.” Run `openclaw doctor`
+in a terminal. For each matching row, Doctor shows the model, cap, and exact
+`maxTokens` path. Choose **Yes** to remove just that field and use the current
+catalog limit or default. If you chose the cap yourself, press **Enter** to keep
+it (the default is **No**).
+
+Interactive `--fix` still asks about each model. Updates, `--yes`,
+`--non-interactive`, and runs without a terminal leave the caps alone. Doctor
+does not offer this repair for local models, models with a curated output
+limit, or routes with a provider-level cap or an explicit Ollama
+`params.num_predict`.
 
 ## Missing plugins during migration
 

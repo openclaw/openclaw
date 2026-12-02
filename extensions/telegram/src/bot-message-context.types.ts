@@ -32,6 +32,8 @@ export type TelegramChannelIngressResolver = (
 
 export type TelegramMessageContextOptions = {
   threadSpec?: TelegramThreadSpec;
+  /** Telegram delivered this request as one original message from an identified human. */
+  directUserMessage?: boolean;
   commandSource?: "text" | "native";
   forceWasMentioned?: boolean;
   messageIdOverride?: string;
@@ -47,6 +49,8 @@ export type TelegramMessageContextOptions = {
   channelIngressResolvers?: readonly TelegramChannelIngressResolver[];
   /** A native plugin command that already ran and continued; the reply pipeline applies its result. */
   pluginCommandDispatch?: PluginCommandDispatch;
+  /** Batched messages an authorized Stop dropped from this sender's buffer before dispatch. */
+  cancelledQueuedCount?: number;
 };
 
 export type TelegramPromptContextEntry = NonNullable<

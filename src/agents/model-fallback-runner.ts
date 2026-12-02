@@ -13,7 +13,6 @@ import { resolveSubscriptionAuthModeForProfiles } from "./auth-profiles/profile-
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
 import {
   FailoverError,
-  buildProviderReauthCommand,
   coerceToFailoverError,
   describeFailoverError,
   isFailoverError,
@@ -49,7 +48,7 @@ import {
   type ModelFallbackStepHandler,
   recordFailedCandidateAttempt,
   resolveFallbackAuthScope,
-  resolveFallbackSoonestCooldownExpiry,
+  resolveFallbackCooldownSummary,
   resolveHarnessPreflightFallbackIndex,
   resolveLiveSessionModelSwitchRedirectIndex,
   resolveModelFallbackCandidateHarnessAuthPrecheck,
@@ -82,6 +81,7 @@ import {
   type ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
+import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   resolveSessionSuspensionReason,
   suspendSession,
@@ -161,7 +161,6 @@ async function runWithModelFallbackInternal<T>(
   const operatorAuthority = params.operatorAuthority;
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
-    operatorAuthority.assertCurrent();
   }
   const plannedCandidates = resolveModelCandidateChain({
     cfg: params.cfg,
@@ -277,7 +276,6 @@ async function runWithModelFallbackInternal<T>(
       continue;
     }
     const candidateRef = { provider: candidate.provider, model: candidate.model };
-    operatorAuthority?.assertCurrent();
     if (operatorAuthority?.modelPolicy?.allows(candidateRef) === false) {
       continue;
     }
@@ -315,14 +313,10 @@ async function runWithModelFallbackInternal<T>(
       decision: ModelFallbackDecisionParams["decision"],
       extra: Partial<ModelFallbackDecisionParams> = {},
     ) => observeDecision({ decision, ...candObs, ...extra });
-    const pushSkippedAttempt = (error: string, reason: FailoverReason, authMode?: string) =>
-      attempts.push({
-        ...candidateRef,
-        error,
-        reason,
-        code: MODEL_FALLBACK_SKIPPED_CODE,
-        authMode,
-      });
+    const pushSkippedAttempt = (
+      reason: FailoverReason,
+      details: Omit<FallbackAttempt, "provider" | "model" | "reason" | "code">,
+    ) => attempts.push({ ...candidateRef, ...details, reason, code: MODEL_FALLBACK_SKIPPED_CODE });
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
       await observeFailedCandidate({ attempts, ...candObs, error, nextCandidate: next });
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
@@ -389,7 +383,7 @@ async function runWithModelFallbackInternal<T>(
           ? `run \`${reauthCommand}\` to re-authenticate`
           : "re-authenticate that provider";
         const error = `Skipping ${candidate.provider}/${candidate.model}: recent ${skipReason} failure in this session (${reauthHint})`;
-        pushSkippedAttempt(error, skipReason as FailoverReason);
+        pushSkippedAttempt(skipReason as FailoverReason, { error });
         await observeCandidateDecision("skip_candidate", {
           reason: skipReason as FailoverReason,
           error,
@@ -440,7 +434,11 @@ async function runWithModelFallbackInternal<T>(
             decision.type === "skip"
               ? decision.error
               : `Provider ${candidate.provider} is in cooldown`;
-          pushSkippedAttempt(error, decision.reason, authMode);
+          const rateLimitReset =
+            !hasFallbackCandidates && decision.reason === "rate_limit"
+              ? rateLimit.cooldownReset(candidate, authStore)
+              : undefined;
+          pushSkippedAttempt(decision.reason, { error, authMode, ...rateLimitReset });
 
           // Only record terminal session suspension when no remaining candidate
           // can serve the turn. Provider cooldown state prevents repeat probes.
@@ -483,7 +481,7 @@ async function runWithModelFallbackInternal<T>(
           const isTransientCooldownReason = shouldUseTransientCooldownProbeSlot(decision.reason);
           if (isTransientCooldownReason && cooldownProbeUsedProviders.has(candidate.provider)) {
             const error = `Provider ${candidate.provider} is in cooldown (check already attempted this run)`;
-            pushSkippedAttempt(error, decision.reason, authMode);
+            pushSkippedAttempt(decision.reason, { error, authMode });
             await observeCandidateDecision("skip_candidate", {
               reason: decision.reason,
               error,
@@ -505,7 +503,6 @@ async function runWithModelFallbackInternal<T>(
       }
     }
 
-    operatorAuthority?.assertCurrent();
     if (operatorAuthority?.modelPolicy?.allows(candidateRef) === false) {
       continue;
     }
@@ -516,6 +513,9 @@ async function runWithModelFallbackInternal<T>(
       captureHarnessPreflight: true,
       options: {
         ...runOptions,
+        ...(candidate.configuredFallbackProfileId
+          ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
+          : {}),
         isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
         modelRoutingProvenance: {
           requestedProvider: params.provider,
@@ -723,23 +723,23 @@ async function runWithModelFallbackInternal<T>(
   if (operatorAuthority?.modelPolicy && attempts.length === 0) {
     assertOperatorModelAllowed(operatorAuthority, undefined);
   }
+  const scope = { cfg: params.cfg, agentDir: params.agentDir, agentId: params.agentId };
   return throwFallbackFailureSummary({
+    ...scope,
     attempts,
     candidates,
     lastError,
     label: "models",
     formatAttempt: ({ provider, model, error, reason }) =>
       `${provider}/${model}: ${error}${reason ? ` (${reason})` : ""}`,
-    soonestCooldownExpiry: await resolveFallbackSoonestCooldownExpiry({
+    ...(await resolveFallbackCooldownSummary({
+      singleModelError: candidates.length === 1 ? lastError : undefined,
+      accountReset: rateLimit.cooldownReset,
       authRuntime,
       userLockedAuthProfileId,
-      agentDir: params.agentDir,
-      cfg: params.cfg,
+      ...scope,
       profileIdsByCandidate,
-    }),
-    attribution: { sessionId: params.sessionId, lane: params.lane },
-    cfg: params.cfg,
-    agentId: params.agentId,
-    agentDir: params.agentDir,
+    })),
+    attribution: runAttribution,
   });
 }

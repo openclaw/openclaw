@@ -57,7 +57,11 @@ Visible spawned sessions (`visible: true`) are interactive sessions and do not
 get these built-in denies at any depth. Configured `tools.subagents.tools`
 entries, inherited sender restrictions, sandbox, and channel policies still
 apply to them, and their own `sessions_spawn` calls remain subject to the spawn
-depth and child limits.
+depth and child limits. A cron job or event-triggered run passes any Telegram
+posting limits to its visible children and their visible descendants, including
+which chats and topics they can use on another agent’s bot. Later binding
+edits apply to new scheduled runs. Existing children keep the permissions
+they inherited when they were created.
 
 `sessions_history` remains a bounded recall view without secret masking here too — it
 is neither a raw transcript dump nor a prose-only rendering.

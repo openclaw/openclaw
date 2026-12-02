@@ -56,6 +56,7 @@ function parsePsRssBytes(raw: string): number | null {
 
 function readLinuxProcessRssBytes(
   pid: number,
+  rootPid: number,
   onUnavailable?: (reason: string) => void,
 ): number | null {
   try {
@@ -63,6 +64,15 @@ function readLinuxProcessRssBytes(
     const match = status.match(/^VmRSS:[ \t]+(\d+)[ \t]+kB[ \t]*$/mu);
     const rssKiB = parseStrictNonNegativeInteger(match?.[1]);
     if (rssKiB === undefined) {
+      // An unreaped, fully exited child holds no resident memory. A zombie
+      // leader with surviving threads can still hold memory, so keep it unknown.
+      if (
+        pid !== rootPid &&
+        /^State:[ \t]+Z\b/mu.test(status) &&
+        /^Threads:[ \t]+1[ \t]*$/mu.test(status)
+      ) {
+        return 0;
+      }
       onUnavailable?.(`vmrss-unavailable pid=${pid}`);
       return null;
     }
@@ -221,10 +231,10 @@ function readProcessTreeMetric(params: {
   }
 
   // ps can report zero after a leader exits while its threads still hold memory.
-  // Keep that process in the tree and require an available VmRSS for every member.
+  // Require VmRSS unless procfs confirms that a descendant is fully exited.
   const readRequiredMetric =
     process.platform === "linux" && params.posixColumn === "rss="
-      ? (pid: number) => readLinuxProcessRssBytes(pid, onUnavailable)
+      ? (pid: number) => readLinuxProcessRssBytes(pid, rootPid, onUnavailable)
       : undefined;
   const childrenByParent = new Map<number, number[]>();
   const metricByPid = new Map<number, number | null>();
@@ -272,11 +282,28 @@ export function readProcessTreeRssBytes(
   rootPid: number | null | undefined,
   onUnavailable?: (reason: string) => void,
 ): number | null {
-  return readProcessTreeMetric({
+  let unavailable: string | undefined;
+  const params = {
     rootPid,
     posixColumn: "rss=",
     parsePosixMetric: parsePsRssBytes,
     windowsMetric: "rssByPid",
-    onUnavailable,
+  } as const;
+  const rss = readProcessTreeMetric({
+    ...params,
+    onUnavailable: (reason) => {
+      unavailable = reason;
+    },
   });
+  if (
+    unavailable?.startsWith("vmrss-unavailable ") ||
+    unavailable?.startsWith("proc-status-unreadable ")
+  ) {
+    // A child can exit between ps and /proc. Rebuild membership, not just the failed read.
+    return readProcessTreeMetric({ ...params, onUnavailable });
+  }
+  if (unavailable !== undefined) {
+    onUnavailable?.(unavailable);
+  }
+  return rss;
 }

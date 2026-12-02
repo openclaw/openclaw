@@ -381,7 +381,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               CF_ACCESS_CLIENT_ID: "file",
               CF_ACCESS_CLIENT_SECRET: "file", // pragma: allowlist secret
             },
-            description: "OpenClaw Node Host",
             ...(restoreServiceCli
               ? { workingDirectory: existingManagedCommand?.workingDirectory }
               : {}),

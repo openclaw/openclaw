@@ -1,13 +1,11 @@
 import type { ChildProcess } from "node:child_process";
 import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
+import { collectRequestHeaderSecretValues } from "../infra/request-header-secrets.js";
 import { isSensitiveFieldKey, redactSensitiveText } from "../logging/redact.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
-import {
-  collectRequestHeaderSecretValues,
-  redactProviderResponseErrorText,
-} from "./provider-request-header-redaction.js";
+import { redactProviderResponseErrorText } from "./provider-request-header-redaction.js";
 
 const LOCAL_SERVICE_OUTPUT_TAIL_MAX_BYTES = 8 * 1024;
 const LOCAL_SERVICE_OUTPUT_TAIL_MAX_LINES = 64;

@@ -5,7 +5,10 @@ import { sleepWithAbort } from "../../infra/backoff.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { isRecoverableOAuthRefreshFailure } from "../../shared/oauth-refresh-outcome.js";
-import { hasUsableOAuthCredential } from "./credential-state.js";
+import {
+  evaluateStoredCredentialEligibility,
+  hasUsableOAuthCredential,
+} from "./credential-state.js";
 import {
   createFailedOAuthRefreshFence,
   createOAuthRefreshFence,
@@ -164,6 +167,9 @@ async function runSerializedOAuthRefresh<TData>(
       return isPendingOAuthRefreshFence(credential)
         ? { kind: "observe", generation: credential }
         : { kind: "unavailable" };
+    }
+    if (evaluateStoredCredentialEligibility({ credential }).reasonCode === "expired") {
+      return { kind: "unavailable" };
     }
     return hasUnexpiredOAuthCredential(credential)
       ? { kind: "use", credential, data }

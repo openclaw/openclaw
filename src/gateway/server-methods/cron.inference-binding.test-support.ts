@@ -325,6 +325,9 @@ async function createFixture(stateDir: string, agentDir: string) {
     },
     async resolveAuth(binding: CronInferenceBinding) {
       const authority = await acquireCronInferenceAuthorization({ binding, cfg, agentDir });
+      if (!authority) {
+        throw new Error("The recorded account was removed, signed out or signed in again.");
+      }
       try {
         const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
         const prepared = prepareAgentRuntimeAuth({

@@ -340,6 +340,45 @@ export function installMarkdownDetails(markdownParser: MarkdownIt): void {
     state.tokens = output;
   });
 
+  markdownParser.core.ruler.after("inline", "summary_formatting", (state) => {
+    for (const [index, token] of state.tokens.entries()) {
+      if (token.type !== "inline" || state.tokens[index - 1]?.type !== "summary_open") {
+        continue;
+      }
+      // Only matched, attribute-free formatting becomes Markdown structure. Leave other HTML
+      // to the usual escaping rule, including unfinished tags in a streaming label.
+      const pending: DetailsToken[] = [];
+      for (const child of token.children ?? []) {
+        if (child.nesting === -1) {
+          while (pending.length && pending.at(-1)!.level > child.level) {
+            pending.pop();
+          }
+        }
+        const match =
+          child.type === "html_inline" && /^<(\/?)(strong|b|em|i|code)>$/i.exec(child.content);
+        if (!match) {
+          continue;
+        }
+        const name = match[2]!.toLowerCase();
+        if (!match[1]) {
+          pending.push(child);
+          continue;
+        }
+        const open = pending.at(-1);
+        if (!open || open.level !== child.level || open.content.toLowerCase() !== `<${name}>`) {
+          continue;
+        }
+        pending.pop();
+        const tag = name === "b" ? "strong" : name === "i" ? "em" : name;
+        open.type = tag + "_open";
+        open.tag = child.tag = tag;
+        open.nesting = 1;
+        child.type = tag + "_close";
+        child.nesting = -1;
+      }
+    }
+  });
+
   markdownParser.renderer.rules.details_open = (tokens, index) =>
     tokens[index]?.attrGet("open") === null ? "<details>" : "<details open>";
   markdownParser.renderer.rules.details_close = () => "</details>\n";

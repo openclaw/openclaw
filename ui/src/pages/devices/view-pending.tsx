@@ -33,7 +33,7 @@ export function PendingDeviceRows(props: DevicesProps) {
         <PendingDevice
           req={req()}
           devices={props}
-          paired={lookupPairedDevice(pairedByDeviceId(), req())}
+          match={lookupPairedDevice(pairedByDeviceId(), req())}
         />
       )}
     </For>
@@ -43,7 +43,7 @@ export function PendingDeviceRows(props: DevicesProps) {
 function lookupPairedDevice(
   pairedByDeviceId: ReadonlyMap<string, PairedDevice>,
   request: Pick<PendingDevice, "deviceId" | "publicKey">,
-): PairedDevice | undefined {
+) {
   const paired = pairedByDeviceId.get(normalizeOptionalString(request.deviceId) ?? "");
   if (!paired) {
     return undefined;
@@ -53,7 +53,14 @@ function lookupPairedDevice(
   if (requestPublicKey && pairedPublicKey && requestPublicKey !== pairedPublicKey) {
     return undefined;
   }
-  return paired;
+  // Keyless records still supply access context, but cannot lend a trusted alias.
+  return {
+    paired,
+    alias:
+      requestPublicKey && pairedPublicKey
+        ? normalizeOptionalString(paired.operatorLabel)
+        : undefined,
+  };
 }
 
 function AccessSummary(props: { access: DevicePairingAccessSummary | null }) {
@@ -88,7 +95,7 @@ function PendingRow(props: {
   children: JSX.Element;
 }) {
   return (
-    <div class="settings-row device-entry device-entry--pending">
+    <div class="settings-row device-entry device-entry--pending" data-settings-info>
       <div class="settings-row__text">
         <span class="settings-row__title">{props.name}</span>
         <MetaLine parts={props.note} />
@@ -102,13 +109,16 @@ function PendingRow(props: {
 function PendingDevice(props: {
   req: PendingDevice;
   devices: DevicesProps;
-  paired?: PairedDevice;
+  match: ReturnType<typeof lookupPairedDevice>;
 }) {
-  const name = () => normalizeOptionalString(props.req.displayName) || props.req.deviceId;
+  const name = () =>
+    normalizeOptionalString(props.req.displayName) ?? props.match?.alias ?? props.req.deviceId;
   const age = createMemo(() =>
     props.req.ts === undefined ? t("common.na") : formatRelativeTimestamp(props.req.ts),
   );
-  const approval = createMemo(() => resolvePendingDeviceApprovalState(props.req, props.paired));
+  const approval = createMemo(() =>
+    resolvePendingDeviceApprovalState(props.req, props.match?.paired),
+  );
   return (
     <PendingRow
       name={name()}

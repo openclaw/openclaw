@@ -40,3 +40,38 @@ it("keeps authenticated shared access through cold account selection but honors 
   await empty.prepareSelectedAccountCatalog(() => {}, {});
   expect(empty.snapshot.providerOutcomes).toEqual([]);
 });
+
+it("keeps refresh failures live through the selected-account pending filter", () => {
+  const failures: { acquisition: "provider"; provider: string }[] = [];
+  // Same shape as the catalog reporter: status fields are live getters on retained inventory.
+  const snapshot = {
+    entries: [],
+    routeVariants: [],
+    pendingProviders: ["anthropic"],
+    get refreshFailures() {
+      return failures.length ? [...failures] : undefined;
+    },
+    get refreshFailed() {
+      return failures.length ? true : undefined;
+    },
+  };
+  const decisions = createModelCatalogDecisions({
+    cfg: {},
+    agentId: "main",
+    preferredProfileId: "openai:fixture",
+    profileProvider: "openai",
+    snapshot,
+    metadataSnapshot: createPluginMetadataSnapshotFixture({ plugins: [] }),
+    preparedAuthStore: { version: 1, profiles: {} },
+    isCurrent: () => true,
+  });
+  expect(decisions.snapshot.refreshFailed).toBeUndefined();
+  failures.push({ acquisition: "provider", provider: "openai" });
+  expect(decisions.snapshot).toMatchObject({
+    refreshFailed: true,
+    refreshFailures: [{ acquisition: "provider", provider: "openai" }],
+  });
+  failures.length = 0;
+  expect(decisions.snapshot.refreshFailures).toBeUndefined();
+  expect(decisions.snapshot.refreshFailed).toBeUndefined();
+});

@@ -1,4 +1,6 @@
+import { once } from "node:events";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import type { CiaoLogger, ServiceOptions } from "@homebridge/ciao/native.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -138,11 +140,34 @@ describe("gateway bonjour advertiser", () => {
     await startAdvertiser({
       cliPath: "/opt/homebrew/bin/openclaw",
       tailnetDns: "host.tailnet.ts.net",
+      gatewayDirectReachable: true,
       minimal: true,
     });
     const { txt } = serviceOptions();
     expect([txt.sshPort, txt.cliPath, txt.tailnetDns]).toEqual([undefined, undefined, undefined]);
   });
+
+  it.each([
+    ["accepts SSH", true],
+    ["accepts no SSH", false],
+  ] as const)(
+    "advertises a loopback-only minimal beacon only when this host %s",
+    async (_, sshOn) => {
+      // A real loopback listener stands in for Remote Login; a closed port refuses at once.
+      const ssh = net.createServer((socket) => socket.destroy()).listen(0, "127.0.0.1");
+      await once(ssh, "listening");
+      const { port } = ssh.address() as net.AddressInfo;
+      if (!sshOn) {
+        await once(ssh.close(), "close");
+      }
+      await startAdvertiser({ minimal: true, gatewayDirectReachable: false, sshPort: port });
+      if (sshOn) {
+        await once(ssh.close(), "close");
+      }
+      expect(createService).toHaveBeenCalledTimes(sshOn ? 1 : 0);
+      expect(getResponder).toHaveBeenCalledTimes(sshOn ? 1 : 0);
+    },
+  );
 
   it.each([
     ["explicit disable", "true", false, false, false],

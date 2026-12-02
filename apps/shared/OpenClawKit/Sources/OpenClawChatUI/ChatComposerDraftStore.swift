@@ -217,7 +217,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                     sql: """
                     SELECT text FROM outbox_commands
                     WHERE gateway_id = ? AND client_uuid = ? AND status IN ('queued', 'failed')
-                      AND last_error <> ? AND instr(last_error, char(10) || '# branch-park:') = 0
+                      AND last_error NOT IN (?, ?) AND instr(last_error, char(10) || '# branch-park:') = 0
                       AND (? IS NULL OR (
                         status = 'failed' AND attempt_version = ? AND retry_count = ? AND last_error = ?
                         AND (last_error <> ? OR (attempt_version = 1 AND had_unacknowledged_send = 0))))
@@ -225,7 +225,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                     arguments: [
                         gatewayID,
                         id,
-                        Self.outboxUnconfirmedError,
+                        Self.outboxUnconfirmedError, Self.outboxExplicitUnconfirmedRetry,
                         failure?.attemptVersion,
                         failure?.attemptVersion,
                         failure?.retryCount,

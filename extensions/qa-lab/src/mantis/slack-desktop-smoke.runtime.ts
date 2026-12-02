@@ -259,7 +259,7 @@ export async function runMantisSlackDesktopSmoke(
 
   try {
     if (session.leaseId === undefined) {
-      await timer.timePhase("crabbox.warmup", () => session.acquire(market));
+      await timer.timePhase("crabbox.warmup", () => session.acquire(market, hydrateMode));
     }
     const inspected = await timer.timePhase("crabbox.inspect", () => session.inspect());
     const preparedCredentialEnv = await timer.timePhase("credentials.prepare", () =>

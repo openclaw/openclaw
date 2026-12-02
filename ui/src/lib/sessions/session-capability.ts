@@ -44,7 +44,15 @@ export function createSessionState(
 
 type SessionRoster = ReturnType<typeof createSessionRosterRefresh>;
 type SessionGroups = ReturnType<typeof createSessionGroupCatalog>;
-type SessionGroupMethod = "load" | "status" | "invalidate" | "put" | "rename" | "update" | "delete";
+type SessionGroupMethod =
+  | "load"
+  | "status"
+  | "invalidate"
+  | "create"
+  | "put"
+  | "rename"
+  | "update"
+  | "delete";
 
 /** Public operations come from their concrete owners; internal lifecycle methods stay private. */
 export type SessionCapability = Pick<
@@ -56,6 +64,7 @@ export type SessionCapability = Pick<
   | "acknowledgeHiddenRuns"
   | "archiveVisibility"
   | "beginArchive"
+  | "setInvolvement"
   | "assignOwner"
   | "retireModelOverride"
   | "settingsPreview"
@@ -71,6 +80,7 @@ export type SessionCapability = Pick<
     | "subscribeList"
     | "observeList"
     | "refreshList"
+    | "wakeList"
     | "refresh"
     | "refreshReplacement"
   > &
@@ -80,6 +90,8 @@ export type SessionCapability = Pick<
   } & {
     readonly githubPublication: Pick<ReturnType<typeof createSessionGitHubPublication>, "attach">;
     readonly state: SessionState;
+    /** Current drop preview, never persisted in the saved catalog. */
+    readonly pendingSectionOrder?: readonly string[];
     /** Broad observer outage, independent of query and operation errors. */
     readonly eventSubscriptionError: string | null;
     /** Current primary list failure, excluding mutation and observer errors. */

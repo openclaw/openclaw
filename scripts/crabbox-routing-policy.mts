@@ -1,3 +1,5 @@
+export const OPENCLAW_BUILD_MIN_MEMORY_MIB = 16 * 1024;
+
 const workloadAliasEntries = [
   ["check", "ci-fast"],
   ["ci", "ci-fast"],

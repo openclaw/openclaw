@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "n
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { OPENCLAW_BUILD_MIN_MEMORY_MIB } from "./crabbox-routing-policy.mts";
 import { isRecord } from "./lib/record-shared.mjs";
 import {
   buildCrabboxGateCommand,
@@ -288,10 +289,11 @@ function sanitizedCrabboxEnvironment(env, home) {
   return sanitized;
 }
 
-function buildCrabboxRunArgs(context, transport) {
+function buildCrabboxRunArgs(context, transport, minMemoryMiB) {
   const label = `openclaw-pr-gate:${context.prNumber}:${context.baseSha}:${context.headSha}`;
   const args =
-    `run --provider aws --target linux --class standard --market on-demand --network public ` +
+    `run --provider aws --target linux --class standard --min-memory-mib ${minMemoryMiB} ` +
+    `--market on-demand --network public ` +
     `--tailscale=false --no-hydrate --fresh-pr ${REPOSITORY}#${context.prNumber} ` +
     `--idle-timeout 90m --ttl 240m --stop-after always --timing-json --label ${label} ` +
     `--script-stdin --`;
@@ -547,16 +549,18 @@ export async function runPublisher({
       if (configResult.exitCode !== 0) {
         throw new Error(`Crabbox config resolution failed with exit code ${configResult.exitCode}`);
       }
-      validateCrabboxConfig(
-        JSON.parse(configResult.stdout),
-        requiredEnv(env, "CRABBOX_COORDINATOR"),
-      );
+      const config = JSON.parse(configResult.stdout);
+      validateCrabboxConfig(config, requiredEnv(env, "CRABBOX_COORDINATOR"));
       const transport = buildCrabboxGateTransport({
         bootstrap,
         command: buildCrabboxGateCommand(context.plan, localBootstrapHash),
         headSha: context.headSha,
       });
-      const { args, label } = buildCrabboxRunArgs(context, transport);
+      const { args, label } = buildCrabboxRunArgs(
+        context,
+        transport,
+        Math.max(OPENCLAW_BUILD_MIN_MEMORY_MIB, config.capacity?.minMemoryMiB ?? 0),
+      );
       runAttempted = true;
       const result = await runCrabbox({
         args,

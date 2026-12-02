@@ -59,11 +59,155 @@ function appendToolPair(manager: SessionManager, index: number) {
 }
 
 describe("Codex bounded assistant continuity", () => {
+  it("keeps confirmed source replies with their questions across background results and silent wakes", async () => {
+    const { params, manager } = await createHistory("openai");
+    const exchanges = [
+      ["Which month follows January?", "February."],
+      ["Which day follows Monday?", "Tuesday."],
+    ] as const;
+    for (const [index, [question, answer]] of exchanges.entries()) {
+      const sourceTurnId = `source-${index}`;
+      const timestamp = 3 * index;
+      const user = { ...userMessage(question, timestamp), idempotencyKey: sourceTurnId };
+      manager.appendMessage(user);
+      manager.appendMessage({
+        ...assistantMessage("", timestamp + 1),
+        stopReason: "toolUse",
+        content: [
+          {
+            type: "toolCall",
+            name: "message",
+            id: "progress",
+            arguments: { action: "send", message: "Working on it.", final: false },
+          },
+          {
+            type: "toolCall",
+            name: "message",
+            id: "send",
+            arguments: { action: "send", message: answer },
+          },
+        ],
+      });
+      const receipt = {
+        ...assistantMessage(answer, timestamp + 2),
+        provider: "openclaw",
+        model: "delivery-mirror",
+        openclawDeliveryMirror: {
+          kind: "message-tool-source-reply",
+          sourceTurnId,
+          toolCallId: "send",
+          final: true,
+        },
+      };
+      const progress = {
+        ...receipt,
+        content: [{ type: "text" as const, text: "Working on it." }],
+        openclawDeliveryMirror: {
+          ...receipt.openclawDeliveryMirror,
+          toolCallId: "progress",
+          final: false,
+        },
+      };
+      manager.appendMessage(progress);
+      manager.appendMessage(receipt);
+    }
+    manager.appendMessage({
+      ...assistantMessage("Background job finished.", 6),
+      provider: "openclaw",
+      model: "automation-result",
+    });
+    manager.appendMessage(userMessage("Previous wake.", 7));
+    manager.appendMessage(assistantMessage("NO_REPLY", 8));
+    params.prompt = "Current wake.";
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+    const input = requestParams(harness, "turn/start").input;
+    const history = [
+      ...exchanges.map(([question, answer]) => `[user]\n${question}\n\n[assistant]\n${answer}`),
+      "[assistant]\nBackground job finished.",
+      "[user]\nPrevious wake.",
+      "[assistant]\nNO_REPLY",
+    ].join("\n\n");
+    expect(input).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining(
+          `<conversation_context>\n${history}\n</conversation_context>\n\nCurrent user request:\n${params.prompt}`,
+        ),
+        text_elements: [],
+      },
+    ]);
+  });
+
+  it("keeps pending measurements and represents repeated silent output once on a fresh thread", async () => {
+    const { params, manager } = await createHistory();
+    const common = "routine output line\n".repeat(12).trimEnd();
+    manager.appendMessage(
+      userMessage("Collect A, B and C silently. Report them together later.", 0),
+    );
+    const cases = [
+      ["Exec completed (a, code 0, 1s):\nA=17", "NO_REPLY", "exec"],
+      [`Exec completed (poll-1, code 0, 2s):\n${common}`, "NO_REPLY", "exec"],
+      ["Exec completed (sample-b, code 0, 4s):\nB=29", "NO_REPLY", "exec"],
+      ["Exec completed (b, code 7, 1s):\nexpected failure", "NO_REPLY", "exec"],
+      ["Exec completed (c, code 0, 1s):\nreported success", "Archive is ready", "exec"],
+      ["Exec completed (d, code 0, 1s):\nquoted user text", "NO_REPLY", "human"],
+      ["Exec completed (e, code 0, 1s):\nExec failed (f, signal SIGTERM, 2s)", "NO_REPLY", "exec"],
+      [`Exec completed (poll-2, code 0, 3s):\n${common}`, "NO_REPLY", "exec"],
+      ["Exec completed (g, code 0, 1s):\nC=43", "NO_REPLY", "exec"],
+    ] as const;
+    for (const [i, [notice, reply, source]] of cases.entries()) {
+      const prompt = {
+        ...userMessage(notice, 2 * i),
+        content: notice,
+        ...(source === "exec"
+          ? { provenance: { kind: "internal_system", sourceTool: "exec" } }
+          : {}),
+        __openclaw: { mirrorIdentity: `turn-${i}:prompt` },
+      };
+      const answer = {
+        ...assistantMessage(reply, 2 * i + 1),
+        __openclaw: { mirrorIdentity: `turn-${i}:assistant` },
+      };
+      manager.appendMessage(prompt);
+      manager.appendMessage(answer);
+    }
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+    const input = JSON.stringify(requestParams(harness, "turn/start").input);
+    for (const kept of [
+      "A=17",
+      "B=29",
+      "C=43",
+      "poll-1",
+      "poll-2",
+      "Report them together later.",
+      "expected failure",
+      "reported success",
+      "Archive is ready",
+      "quoted user text",
+      "signal SIGTERM",
+    ]) {
+      expect(input).toContain(kept);
+    }
+    expect(input.split(JSON.stringify(common).slice(1, -1))).toHaveLength(2);
+    const anchor = /Silent exec #(\d+) \(poll-2, code 0, 3s\)/u.exec(input);
+    expect(anchor).not.toBeNull();
+    expect(input).toContain(`(poll-1, code 0, 2s): same output as #${anchor?.[1]}`);
+  });
+
   it("retains an assistant-only bounded suffix on a rotated native thread", async () => {
     const { params, manager } = await createHistory();
-    // Tool-body omission must not make this user turn fit the history budget.
+    // This user turn alone passes the shared 16 MiB history guard; tool-body omission cannot
+    // make it fit.
     manager.appendMessage(
-      userMessage("Explain the synthetic migration plan." + "x".repeat(16_384), 1),
+      userMessage("Explain the synthetic migration plan." + "x".repeat(16 * 1024 * 1024), 1),
     );
     for (let index = 0; index < 4; index++) {
       appendToolPair(manager, index);

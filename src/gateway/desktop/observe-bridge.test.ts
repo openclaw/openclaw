@@ -54,7 +54,7 @@ function nextFrame(ws: WebSocket) {
   });
 }
 
-function mintUnused(overrides: Partial<Parameters<typeof mintDesktopObserverToken>[0]> = {}) {
+function mintUnused(overrides: Partial<Parameters<typeof mintDesktopObserverToken>[0]>) {
   return mintDesktopObserverToken({
     sourceKey: "worker:unused",
     ownerEpoch: 1,

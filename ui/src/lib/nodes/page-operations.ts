@@ -84,6 +84,7 @@ type ExecApprovalsState = NodesRequestState & {
   execApprovalsSaving: boolean;
   execApprovalsDirty: boolean;
   execApprovalsSnapshot: ExecApprovalsSnapshot | null;
+  gatewayHostDefaults: ExecApprovalsResolvedDefaults | null;
   execApprovalsForm: ExecApprovalsFile | null;
   execApprovalsError: string | null;
   execApprovalsSavedNotice: boolean;
@@ -112,6 +113,7 @@ export function createInitialDevicesState(
     execApprovalsSaving: false,
     execApprovalsDirty: false,
     execApprovalsSnapshot: null,
+    gatewayHostDefaults: null,
     execApprovalsForm: null,
     execApprovalsError: null,
     execApprovalsSavedNotice: false,
@@ -497,10 +499,16 @@ export async function loadExecApprovals(
     }
     const res = await client.request<ExecApprovalsSnapshot>(rpc.method, rpc.params);
     if (isCurrentNodesRequest(state, client, generation)) {
+      // A fresh read can inform the display without rebasing an open host draft.
+      state.gatewayHostDefaults =
+        target?.kind !== "node" && !isNativeExecApprovalsSnapshot(res)
+          ? (res.resolvedDefaults ?? null)
+          : null;
       applyExecApprovalsSnapshot(state, res);
     }
   } catch (err) {
     if (isCurrentNodesRequest(state, client, generation)) {
+      state.gatewayHostDefaults = null;
       state.execApprovalsError = formatUiError(err);
     }
   } finally {
@@ -567,9 +575,11 @@ export async function saveExecApprovals(
     // Set together, so the row holding the Save a person just pressed stays mounted.
     state.execApprovalsDirty = false;
     state.execApprovalsSavedNotice = true;
+    state.gatewayHostDefaults = null;
     await loadExecApprovals(state, target);
   } catch (err) {
     if (isCurrentNodesRequest(state, client, generation)) {
+      state.gatewayHostDefaults = null;
       state.execApprovalsError = formatUiError(err);
     }
   } finally {

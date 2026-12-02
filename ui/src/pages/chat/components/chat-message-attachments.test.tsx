@@ -96,7 +96,7 @@ function unmountAttachments(target: HTMLElement) {
 
 function drawReactive(
   content: () => AssistantAttachmentItem[],
-  options: AttachmentTestProps["options"] = {},
+  options: AttachmentTestProps["options"],
   onOpenSidebar?: AttachmentTestProps["onOpenSidebar"],
 ) {
   const update = () => draw(content(), { ...options, mediaOwner: update }, onOpenSidebar);
@@ -545,9 +545,8 @@ describe("attachment sidebar source ownership", () => {
     ["video", "demo.webm", "video/webm", "openclaw-chat-video-player", "transcode"],
   ] as const)(
     "renders %s attachment %s with inline playback",
-    (kind, label, mimeType, player, requestedPlayback) => {
+    (kind, label, mimeType, player, playback) => {
       const source = `https://example.com/${label}`;
-      const playback = requestedPlayback ?? "native";
       const onOpenSidebar = vi.fn();
       draw([makeAttachment(source, label, mimeType, { kind, playback })], {}, onOpenSidebar);
 

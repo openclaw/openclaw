@@ -49,7 +49,8 @@ openclaw health --debug
 - If the configured default is omitted during deletion, plain output shows the first surviving agent's heartbeat and session store in roster order. This display choice does not change runtime or System Agent ownership.
 - The compatibility heartbeat summary reads the persisted migrated/default proactive job. Intervals show its cadence without rounding away milliseconds; week units remain visible for long intervals. Edit the job in Automations to change its schedule or delivery.
 - Top-level `ok: true` means the health RPC succeeded and the Gateway produced a snapshot. Queue and plugin warnings do not change it to `false`.
-- When outbound or session deliveries, or inbound channel events, are dead-lettered, text output reports their counts and oldest failure age. Inbound counts are grouped by channel account. Inspect or recover individual events with [`openclaw channels dead-letters`](/cli/channels#inbound-dead-letters).
+- Delivery queue warnings count unresolved outbound and session failures and dead-lettered inbound events. The age is that of the oldest of those failures. Inspect or recover inbound events with [`openclaw channels dead-letters`](/cli/channels#inbound-dead-letters).
+- **Delivery history** counts failed deliveries that are no longer queued for retry. OpenClaw keeps their receipts to prevent duplicate sends. They do not raise a warning or affect its age.
 - Optional `deliveryQueues.ingressPressure` summarizes durable inbound lanes that may be blocking later events. It is grouped by channel account and never exposes event, lane, payload, error, owner, token, session, or target identifiers. See [Gateway health](/gateway/health#queue-warnings) for the exact qualification and counting semantics.
 
 ## Related

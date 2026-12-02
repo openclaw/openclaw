@@ -48,7 +48,7 @@ async function repairAfterAuthKeyCleanup(
   profileId: string,
   metadata: Record<string, unknown>,
   model: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["model"],
-  withProvider = true,
+  withProvider: boolean,
 ) {
   const candidate = {
     auth: { profiles: { [profileId]: metadata } },

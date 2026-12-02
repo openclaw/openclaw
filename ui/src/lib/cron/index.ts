@@ -151,7 +151,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     if (form !== state.cronForm) {
       state.cronForm = form;
     }
-    const fieldErrors = validateCronForm(form);
+    const fieldErrors = validateCronForm(form, state.cronEditingJob);
     state.cronFieldErrors = fieldErrors;
     if (hasCronFormErrors(fieldErrors)) {
       return;
@@ -256,6 +256,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
       agentId: agentId === null ? null : agentId || undefined,
       sessionKey,
       enabled: form.enabled,
+      ...(state.cronCloningJob?.payload.kind === "script" ? { activationPending: true } : {}),
       ...(form.scheduleKind === "at" || form.scheduleKind === "on-exit"
         ? { deleteAfterRun: form.deleteAfterRun }
         : {}),
@@ -379,11 +380,17 @@ async function updateCronJobDefinition(
       const latestJob = await client.request<CronJob>("cron.get", { id: job.id });
       if (isCurrent() && ownsEditor()) {
         startCronEdit(state, latestJob);
-        state.cronError = t("cron.changedOnGateway");
+        state.cronError = t(
+          operation === "save" ? "cron.saveConflictReloaded" : "cron.changedOnGateway",
+        );
       }
     } catch {
       if (isCurrent() && ownsEditor()) {
-        state.cronError = t("cron.changedOnGatewayLoadFailed");
+        state.cronError = t(
+          operation === "save"
+            ? "cron.saveConflictReloadFailed"
+            : "cron.changedOnGatewayLoadFailed",
+        );
       }
     }
     return false;
@@ -489,7 +496,7 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState) {
   state.cronCloningJob = null;
   state.cronRunsJobId = job.id;
   state.cronForm = form;
-  state.cronFieldErrors = validateCronForm(form);
+  state.cronFieldErrors = validateCronForm(form, state.cronEditingJob);
 }
 
 export function startCronEdit(state: CronState, job: CronJob) {
@@ -516,7 +523,9 @@ export function startCronClone(state: CronState, job: CronJob) {
   );
   const cloned = jobToForm(job, state.cronForm);
   cloned.name = buildCloneName(job.name, existingNames);
-  if (cloned.payloadLocked) {
+  if (cloned.payloadKind === "script") {
+    cloned.enabled = false;
+  } else if (cloned.payloadKind === "command") {
     cloned.payloadLocked = false;
     cloned.payloadKind = DEFAULT_CRON_FORM.payloadKind;
     cloned.payloadText = "";

@@ -305,6 +305,7 @@ export class DraftSubmissionFlow {
     const access = readSessionMethodAccess(this.read().context?.gateway.snapshot, {
       method: "sessions.create",
       params: this.buildDraftSessionCreateParams({ visibility: "incognito" }),
+      missingScopeReasonKey: "newSession.incognitoPermissionDenied",
     });
     return access.allowed ? undefined : access.reason;
   }
@@ -474,12 +475,6 @@ export class DraftSubmissionFlow {
         this.creationComposer.incognito = true;
       }
       const placementTarget = startup ? null : resolveDraftSessionPlacement(pending, this.place);
-      promptNewSessionNotifications(
-        context,
-        input.message,
-        Boolean(input.apiAttachments?.length),
-        !startup && !input.pendingPlacement,
-      );
       const remoteProject =
         !this.place.hostedEnvironment &&
         !startup &&
@@ -572,6 +567,7 @@ export class DraftSubmissionFlow {
         allowPrepared: !placementTarget,
         signal: requestSignal,
       });
+      promptNewSessionNotifications(context, input, !startup, background, createRequest);
       instant = beginInstant?.();
       const result = await createRequest;
       if (result && !placementTarget && result.initialRun.status !== "rejected") {

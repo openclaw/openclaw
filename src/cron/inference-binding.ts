@@ -1,5 +1,27 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ProviderModelRouteAuthRequirement } from "../plugin-sdk/provider-model-types.js";
+import type { CronStoredJob } from "./types.js";
+
+export function followsSessionInferenceAccount(job: CronStoredJob | undefined): boolean {
+  return (
+    job?.systemEventAccount === "session" &&
+    job.payload.kind === "systemEvent" &&
+    job.sessionTarget === "main" &&
+    !job.inferenceBinding &&
+    !job.runtimeAuthority &&
+    !job.runtimeAuthorityRecoveryRequired
+  );
+}
+
+export function cronInferenceMigrationPayload(
+  job: Pick<CronStoredJob, "payload" | "sessionTarget" | "systemEventAccount">,
+) {
+  const payload = job.payload;
+  return (payload.kind === "systemEvent" && job.systemEventAccount !== "session") ||
+    (payload.kind === "agentTurn" && job.sessionTarget !== "main")
+    ? payload
+    : undefined;
+}
 
 /** Scheduler-owned identity, not a user model pin or a copy of credential material. */
 export type CronInferenceBinding = {

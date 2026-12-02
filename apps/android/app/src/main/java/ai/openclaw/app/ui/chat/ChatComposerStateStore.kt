@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.SessionEditorAttachment
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -203,12 +204,16 @@ internal class ChatComposerStateStore(
       }
     }
 
-  fun replaceAttachments(
-    owner: ChatComposerOwner,
-    candidates: List<PendingAttachment>,
+  fun restoreSessionEditor(
+    guard: ChatDraftTextGuard,
+    text: String?,
+    attachments: List<SessionEditorAttachment>,
   ) {
     synchronized(lock) {
-      val omitted = attachmentStore.replace(owner, candidates)
+      val owner = textDrafts.takeRestoreOwner(guard) ?: return
+      textDrafts[owner] = text.orEmpty()
+      // Rewind/fork replace the whole prompt, including images staged during the round trip.
+      val omitted = attachmentStore.replace(owner, attachments.toPendingAttachments())
       recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Image)
     }
   }

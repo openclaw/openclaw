@@ -16,6 +16,7 @@ import type { PlacementTurnClaimCurrentCheck } from "./placement-turn-claims.typ
 import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.types.js";
 import { withSessionRepositoryCheckpoint } from "./session-repository-checkpoints.js";
 import { sessionWorkspaceRoot, type WorkerSessionWorkspace } from "./session-workspace.js";
+import type { WorkerWorkspaceQuiescence } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
 import {
   projectWorkspaceResultConflict,
@@ -30,6 +31,20 @@ import {
 } from "./workspace-result-staging.js";
 
 const log = createSubsystemLogger("gateway/worker-placement");
+
+export async function resumeWorkspaceAfterResultFailure(
+  quiescence: WorkerWorkspaceQuiescence,
+  sessionId: string,
+): Promise<void> {
+  try {
+    await quiescence.resume();
+  } catch (error) {
+    log.warn("Cloud workspace resume failed after result reconciliation failed", {
+      sessionId: boundedWorkerError(sessionId, 128),
+      error: boundedWorkerError(error),
+    });
+  }
+}
 
 export async function adoptReclaimedWorkspaceHistory(
   params: Pick<PreparedWorkerWorkspaceRecovery, "workspace" | "assertCurrent" | "reportNote"> & {

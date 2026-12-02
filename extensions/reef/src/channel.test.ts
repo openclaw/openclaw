@@ -244,16 +244,14 @@ describe("Reef gateway account ownership", () => {
     const abort = new AbortController();
     const scheduler = createTestPluginServiceScheduler();
     abort.signal.addEventListener("abort", scheduler.beginClose, { once: true });
-    const account = reefPlugin.gateway!.startAccount!({
-      ...createStartAccountContext({
-        account: reefPlugin.config.resolveAccount(cfg),
-        cfg,
-        abortSignal: abort.signal,
-      }),
-      scheduler,
+    const context = createStartAccountContext({
+      account: reefPlugin.config.resolveAccount(cfg),
+      cfg,
+      abortSignal: abort.signal,
     });
+    const account = reefPlugin.gateway!.startAccount!({ ...context, scheduler });
     accounts.push({ abort, task: account });
-    return { abort, account, ready };
+    return { abort, account, ready, log: context.log };
   }
 
   const sendOutbound = (text: string) =>
@@ -463,6 +461,43 @@ describe("Reef gateway account ownership", () => {
       }
     },
   );
+
+  it.each([
+    ["enotfound", " (ENOTFOUND)"],
+    ["UND_ERR_SOCKET", " (UND_ERR_SOCKET)"],
+    ["private-transport-code", ""],
+  ])(
+    "logs only recognized network causes during friend reconciliation (%s)",
+    async (code, suffix) => {
+      vi.spyOn(ReefTransportClient.prototype, "listFriends").mockRestore();
+      const relay = vi.mocked(fetch);
+      relay.mockRejectedValueOnce(
+        new TypeError("fetch failed", {
+          cause: Object.assign(new Error("private connection detail"), { code }),
+        }),
+      );
+
+      const account = startAccount();
+      await account.ready;
+      expect(relay.mock.calls.length).toBe(1);
+      // Teardown checks for any unaccounted relay requests without printing signed headers.
+      relay.mockClear();
+      expect(account.log?.error).toHaveBeenCalledExactlyOnceWith(
+        `reef friend reconcile failed: ReefRelayUnavailableError: fetch failed${suffix}`,
+      );
+    },
+  );
+
+  it("keeps HTTP relay errors separate from network cause codes", async () => {
+    vi.spyOn(ReefTransportClient.prototype, "listFriends").mockRejectedValueOnce(
+      new ReefRelayError(503, "econnrefused", "econnrefused"),
+    );
+    const account = startAccount();
+    await account.ready;
+    expect(account.log?.error).toHaveBeenCalledExactlyOnceWith(
+      "reef friend reconcile failed: ReefRelayError: econnrefused",
+    );
+  });
 
   it("preserves the active account when replacement startup fails", async () => {
     const account = await readyAccount();

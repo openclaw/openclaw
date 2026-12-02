@@ -34,7 +34,7 @@ For any agent/surface handling untrusted content, deny these by default:
 
 ## Owner authority after network reads
 
-Network tool results mark the current turn as tainted. That taint stays set, including across retries, but does not by itself remove an explicitly attributed owner's live authority. For example, an authorized owner can ask the agent to look up a GitHub profile and then assign a role without the lookup alone blocking the assignment. This is shared owner-tool behavior, not an exemption limited to role assignment or the `openclaw` tool.
+Tool results marked as network-sourced taint the current turn for [curated memory writes](/concepts/memory-provenance#freeform-edits-and-quarantine). That taint stays set, including across retries, but does not by itself remove an explicitly attributed owner's live authority. For example, an authorized owner can ask the agent to look up a GitHub profile and then assign a role without the lookup alone blocking the assignment. This is shared owner-tool behavior, not an exemption limited to role assignment or the `openclaw` tool.
 
 External content remains [untrusted input](/gateway/security/prompt-injection), not owner instructions or authorization for additional actions. Tool policy, required operator scopes, sandbox and operation restrictions, and applicable approvals still apply. Live authority is revalidated before effects; revocation still prevents execution. Inherited operator authority without explicit owner attribution remains subject to the network-taint veto and its narrower retained-tool eligibility.
 

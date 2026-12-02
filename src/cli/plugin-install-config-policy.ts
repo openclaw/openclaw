@@ -1,27 +1,41 @@
 import type { Command } from "commander";
 import {
+  resolvePluginInstallInvalidConfigPolicy,
   resolvePluginInstallRequestContext,
   type PluginInstallRequestContext,
 } from "../plugins/install-config.js";
+import { resolveBundledInstallOption } from "./plugins-install-bundled.js";
 
 /** Commander resolves arguments and options before invoking pre-action hooks. */
-export function resolvePluginInstallPreactionRequest(params: {
-  actionCommand: Command;
-  commandPath: string[];
-}): PluginInstallRequestContext | null {
-  if (params.commandPath[0] !== "plugins" || params.commandPath[1] !== "install") {
-    return null;
-  }
-  const opts = params.actionCommand.opts<Record<string, unknown>>();
-  const marketplace =
-    typeof opts.marketplace === "string" ? opts.marketplace || undefined : undefined;
+function resolvePluginInstallPreactionRequest(
+  actionCommand: Command,
+): PluginInstallRequestContext | null {
+  const opts = actionCommand.opts<Record<string, unknown>>();
+  const marketplace = typeof opts.marketplace === "string" ? opts.marketplace : undefined;
   const rawSpec =
-    typeof params.actionCommand.processedArgs[0] === "string"
-      ? params.actionCommand.processedArgs[0]
-      : null;
+    typeof actionCommand.processedArgs[0] === "string" ? actionCommand.processedArgs[0] : null;
   if (!rawSpec) {
     return null;
   }
-  const request = resolvePluginInstallRequestContext({ rawSpec, marketplace });
+  const bundled = resolveBundledInstallOption(rawSpec, {
+    bundled: opts.bundled === true,
+    marketplace,
+  });
+  if (bundled?.ok === false) {
+    return null;
+  }
+  const request = resolvePluginInstallRequestContext({
+    rawSpec,
+    marketplace,
+    source: bundled?.request.source,
+    localPath: bundled?.localPath,
+  });
   return request.ok ? request.request : null;
+}
+
+export function allowsPluginInstallConfigRecovery(actionCommand: Command): boolean {
+  return (
+    resolvePluginInstallInvalidConfigPolicy(resolvePluginInstallPreactionRequest(actionCommand)) ===
+    "allow-plugin-recovery"
+  );
 }

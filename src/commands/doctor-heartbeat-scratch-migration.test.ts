@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -105,28 +106,82 @@ function sharedHeartbeatConfig(workspace: string, ollamaEvery = "0m") {
 }
 
 describe("HEARTBEAT.md cron scratch migration", () => {
-  it.each(["file", "imported scratch"])(
-    "retires a checklist with an entry-less tasks: marker from %s",
-    async (source) => {
-      const content = "# Checklist\n\ntasks:\n- check the queue\n- review alerts\n";
-      const fixture = await createFixture(content);
-      if (source === "imported scratch") {
-        await migrate(fixture.cfg);
-      }
-
-      const retired = await retireHeartbeatWithDoctor(fixture.cfg);
-
-      expect(retired.agents?.defaults?.heartbeat).toBeUndefined();
-      const { monitor, storePath } = await loadMonitor();
-      expect(readCronJobScratchState(storePath, monitor.id).scratch?.content).toBe(content);
-      expect(receipt(storePath)).toMatchObject({ jobId: monitor.id, phase: "complete" });
+  it.each(
+    ["file", "imported scratch"].flatMap((source) =>
+      Object.entries({ LF: "\n", CRLF: "\r\n", CR: "\r" }).flatMap(([ending, newline]) =>
+        [
+          {
+            profile: "entry-less marker",
+            lines: ["# Checklist", "", "tasks:", "- check the queue", "- review alerts"],
+          },
+          {
+            profile: "repeated markers",
+            lines: [
+              "# Checklist",
+              "",
+              "tasks:",
+              "tasks:",
+              "- check the queue",
+              "tasks:",
+              "- review alerts",
+            ],
+          },
+          {
+            profile: "commented task",
+            lines: [
+              "# Checklist",
+              "",
+              "tasks:",
+              "- check the queue",
+              "<!--",
+              "tasks:",
+              "  - name: hidden",
+              "    interval: 1h",
+              "    prompt: Do not schedule this comment",
+              "-->",
+              "- review alerts",
+            ],
+          },
+        ].map(({ profile, lines }) => ({
+          source,
+          ending,
+          profile,
+          content: lines.join(newline) + newline,
+        })),
+      ),
+    ),
+  )("retires $profile from $source with $ending line endings", async ({ source, content }) => {
+    const fixture = await createFixture(source === "file" ? content : undefined);
+    if (source === "imported scratch") {
+      const storePath = resolveCronJobsStorePathFromConfig(fixture.cfg);
+      const monitors = await ensureHeartbeatMonitorJobs(fixture.cfg, storePath);
+      expect(
+        writeCronJobScratchForMaintenance({
+          storePath,
+          jobId: monitors.get("main")!.id,
+          content,
+          expectedRevision: 0,
+          sourceSha256: createHash("sha256").update(content).digest("hex"),
+        }),
+      ).toMatchObject({ ok: true });
+      expect(receipt(storePath)).toMatchObject({ phase: "pending" });
       await expect(fs.lstat(fixture.heartbeatPath)).rejects.toMatchObject({ code: "ENOENT" });
-      const jobs = (await loadCronJobsStore(storePath)).jobs;
-      expect(jobs).toHaveLength(1);
-      await retireHeartbeatWithDoctor(retired);
-      expect((await loadCronJobsStore(storePath)).jobs).toEqual(jobs);
-    },
-  );
+    }
+
+    const retired = await retireHeartbeatWithDoctor(fixture.cfg);
+
+    expect(retired.agents?.defaults?.heartbeat).toBeUndefined();
+    const { monitor, storePath } = await loadMonitor();
+    const scratch = readCronJobScratchState(storePath, monitor.id);
+    expect(scratch.scratch?.content).toBe(content);
+    expect(receipt(storePath)).toMatchObject({ jobId: monitor.id, phase: "complete" });
+    await expect(fs.lstat(fixture.heartbeatPath)).rejects.toMatchObject({ code: "ENOENT" });
+    const jobs = (await loadCronJobsStore(storePath)).jobs;
+    expect(jobs).toHaveLength(1);
+    await retireHeartbeatWithDoctor(retired);
+    expect((await loadCronJobsStore(storePath)).jobs).toEqual(jobs);
+    expect(readCronJobScratchState(storePath, monitor.id)).toEqual(scratch);
+  });
 
   it("retains an incomplete task source before importing or archiving it", async () => {
     const content = "tasks:\n- name: inbox\n  interval: 1h\n";

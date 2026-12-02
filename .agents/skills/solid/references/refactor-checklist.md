@@ -15,7 +15,9 @@ is neither React nor Solid 1, and both priors produce plausible-looking bugs.
 ## Measure
 
 `pnpm check:control-ui-controllers` is the enforced native-AST census for
-production `ui/src` and the bundled plugin view roots listed in the guard. Unlike the quick grep below, it counts generic calls,
+production `ui/src` and the bundled Workboard, Memory Core, Nostr, WhatsApp,
+ClawRouter, and X view directories. Tests and test helpers are excluded.
+Unlike the quick grep below, it counts generic calls,
 optional calls, computed literal method names, and named import aliases. It
 enforces zero feature-code render effects, zero direct TSX listeners, and zero
 DOM queries outside the explicit foreign-DOM owners in the guard, and option-free
@@ -24,8 +26,9 @@ queries, flush, and both owner APIs; Solid owner/flush calls resolve actual impo
 including aliases and namespaces, excluding shadowed locals and domain methods.
 These baselines prevent counts from rising or moving into unrelated files. After
 removing calls, run `pnpm check:control-ui-controllers --prune` and commit the
-shrunk baselines with the source change. Staged lint checks the index; CI and
-`--base <ref>` compare allowances against the merge base. Do not raise allowances.
+shrunk baselines with the source change. Moving an allowance requires a verified
+Git rename. Staged lint checks the index; CI and `--base <ref>` compare allowances
+against the merge base. Do not raise allowances.
 An existing allowance records the current count, not a permanent exception:
 verify its actual ownership and lifecycle against the categories below.
 
@@ -133,9 +136,9 @@ async reads do not duplicate owner requests, errors are visible, optimistic
 proxies cannot become write authority, and `refresh` targets the actual
 derivation. A rejected action promise needs an explicit error consumer;
 `Errored` does not catch an ignored event-handler promise.
-Trace a saving flag to the action that writes it and the control that reads it;
-the AST guard cannot infer that contract from names or from a nearby optimistic
-signal. Existing owner mutation facts remain authoritative. `isPending` is for
+Trace a saving flag to the action's co-written `createOptimistic(false)` and the
+control that reads it; the AST guard cannot infer that contract from names or
+from a nearby optimistic signal. Existing owner mutation facts remain authoritative. `isPending` is for
 pending reads, not proof that a mutation is busy; a readable optimistic value
 can still have an in-flight write.
 

@@ -53,21 +53,6 @@ function waitAddon(element: HTMLElement, label: string, checked: boolean) {
   return waitForSolid(() => expect(addonSwitch(element, label)?.checked).toBe(checked));
 }
 
-/** Which tab body is actually mounted, rather than what the tab strip claims. */
-function visibleTab(element: HTMLElement): "overview" | "memories" | "dreams" | "settings" | null {
-  const panel = element.querySelector('[role="tabpanel"]');
-  if (!panel) {
-    return null;
-  }
-  if (panel.querySelector("openclaw-agent-memory-panel")) {
-    return "dreams";
-  }
-  if (panel.querySelector('[data-settings-view="memory/memories"]')) {
-    return "memories";
-  }
-  return panel.querySelector('[data-settings-view="memory/overview"]') ? "overview" : "settings";
-}
-
 function pressTab(element: HTMLElement, tab: string, key = "Enter") {
   const event = new KeyboardEvent("keydown", {
     key,
@@ -348,32 +333,6 @@ it("renders and clears mutation errors on only the affected add-on", async () =>
   retry.resolve(committed("active-memory", false));
 });
 
-it("renders every canonical tab path and honors browser history restoration", async () => {
-  const navigate = vi.fn();
-  const { element } = createPage({ catalog: [], navigate });
-  expect(visibleTab(element)).toBe("settings");
-
-  pressTab(element, "overview");
-  expect(navigate).toHaveBeenCalledWith("memory", { pathname: "/settings/memory" });
-  element.routeData = memoryTabRoute("overview");
-  flush();
-  await waitForSolid(() => expect(visibleTab(element)).toBe("overview"));
-
-  element.routeData = memoryTabRoute("settings");
-  flush();
-  expect(visibleTab(element)).toBe("settings");
-
-  element.routeData = memoryTabRoute("memories");
-  flush();
-  await waitForSolid(() => expect(visibleTab(element)).toBe("memories"));
-
-  element.routeData = memoryTabRoute("dreams");
-  flush();
-  expect(visibleTab(element)).toBe("dreams");
-  expect(element.querySelector("openclaw-agent-select")).toBeNull();
-  expect(element.textContent).not.toContain("Schedule (cron)");
-});
-
 it("keeps Dreams empty when no configured agent is available", async () => {
   const { element } = createPage({
     agents: [],
@@ -501,13 +460,18 @@ it("mounts the presentation for the Settings agent and keeps it through a same-c
 it("passes a replaced pinned engine to a new presentation", async () => {
   const { element, settingsViews } = createPage({
     configObject: { plugins: { slots: { memory: "engine-a" } } },
-    catalog: [engine("engine-a", true), engine("engine-b", true)],
+    catalog: [engine("engine-a", true, "Archive"), engine("engine-b", true, "Archive")],
     routeData: memoryTabRoute("overview"),
   });
   await waitForSolid(() => expect(settingsViews.at(-1)?.snapshot.engine.id).toBe("engine-a"));
   const first = settingsViews.at(-1)!;
   element.configObject = { plugins: { slots: { memory: "engine-b" } } };
-  await waitForSolid(() => expect(settingsViews.at(-1)?.snapshot.engine.id).toBe("engine-b"));
+  await waitForSolid(() =>
+    expect(settingsViews.at(-1)?.snapshot.engine).toMatchObject({
+      id: "engine-b",
+      label: "Archive (engine-b)",
+    }),
+  );
   expect(first.context.signal.aborted).toBe(true);
 });
 

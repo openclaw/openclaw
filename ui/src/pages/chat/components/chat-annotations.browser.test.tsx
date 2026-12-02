@@ -283,7 +283,7 @@ describe("annotation chip and hovercard", () => {
   );
 });
 
-async function openEditor(expanded = false) {
+async function openEditor(expanded: boolean) {
   const onSave = vi.fn();
   const onCancel = vi.fn();
   const onDelete = vi.fn();

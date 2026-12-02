@@ -19,8 +19,8 @@ import { hasPersistedMedia } from "../../sessions/user-turn-media.js";
 import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import {
-  isTranscriptOnlyOpenClawAssistantMessage,
-  OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+  isOpenClawAutomationResultMessage,
+  isExcludedFromModelReplay,
 } from "../../shared/transcript-only-openclaw-assistant.js";
 import { stripStaleAssistantUsageBeforeLatestCompaction } from "../compaction-usage.js";
 import type { sanitizeSessionMessagesImages } from "../embedded-agent-helpers/images.js";
@@ -149,9 +149,8 @@ function normalizeAssistantReplayBlockContent(
 
 export function isBareDeliveryMirrorCandidate(next: AssistantReplayMessage): boolean {
   return (
-    !(
-      next.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER && next.model === "automation-result"
-    ) &&
+    // The dispatch boundary normalizes before it projects background results to user input.
+    !isOpenClawAutomationResultMessage(next) &&
     next.usage != null &&
     typeof next.usage === "object" &&
     !hasNonzeroUsage(normalizeUsage(next.usage)) &&
@@ -163,7 +162,7 @@ export function isBareDeliveryMirrorCandidate(next: AssistantReplayMessage): boo
 function normalizeAssistantReplayMessage(
   message: AssistantReplayMessage,
 ): AssistantReplayMessage | null {
-  if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
+  if (isExcludedFromModelReplay(message)) {
     // Drop from the in-memory replay copy; the persisted JSONL keeps the
     // entry so user-facing transcript surfaces are unchanged.
     return null;
@@ -439,8 +438,7 @@ function ensureAssistantUsageSnapshots(messages: AgentMessage[]): AgentMessage[]
     out[i] = {
       ...message,
       // Do not synthesize billing evidence for sparse legacy usage.
-      // SAFETY: Token fields are canonical; replay consumers accept missing cost via normalizeUsage.
-      usage: normalizedUsage as AssistantUsageSnapshot,
+      usage: normalizedUsage,
     };
     touched = true;
   }

@@ -109,13 +109,10 @@ export async function resolveRun(target: string, repo: string, api: Api): Promis
       );
     const runs: Run[] = inventory.workflow_runs;
     const latest = runs
-      .filter(
-        (entry) =>
-          entry.head_sha === pull.head.sha && ["completed", "in_progress"].includes(entry.status),
-      )
+      .filter((entry) => entry.head_sha === pull.head.sha)
       .toSorted((a, b) => b.run_number - a.run_number || b.id - a.id)[0];
     if (!latest) {
-      throw new Error("No completed or in-progress ci.yml run for the PR head");
+      throw new Error("No ci.yml run for the PR head");
     }
     run = latest;
   }
@@ -287,20 +284,41 @@ export function formatFailures(run: Run, failures: Failure[], command: string | 
       );
     }
   }
-  lines.push("", command ? `Rerun: ${command}` : "No selected Vitest failures to rerun.");
+  lines.push(
+    "",
+    command
+      ? `Rerun: ${command}`
+      : run.status === "completed"
+        ? "No selected Vitest failures to rerun."
+        : `No selected Vitest failures yet; CI is ${run.status}.`,
+  );
   return lines.join("\n");
 }
 
 function ghApi(repo: string): Api {
   const reads = new Map<string, Promise<unknown>>();
   const limit = pLimit(4);
+  let logFlags: Promise<string[]> | undefined;
   return (route, text = false) => {
     const key = `${text}:${route}`;
     if (!reads.has(key)) {
       reads.set(
         key,
         limit(async () => {
-          const body = await execGhReadAsync(["api", `repos/${repo}${route}`, "--method", "GET"]);
+          const flags = text
+            ? await (logFlags ??= execGhReadAsync(["api", "--help"]).then((help) =>
+                help.includes("--allow-escape-sequences") ? ["--allow-escape-sequences"] : [],
+              ))
+            : [];
+          const body = await execGhReadAsync([
+            "api",
+            `repos/${repo}${route}`,
+            "--method",
+            "GET",
+            "-H",
+            "Cache-Control: max-age=0",
+            ...flags,
+          ]);
           return text ? body : JSON.parse(body);
         }),
       );

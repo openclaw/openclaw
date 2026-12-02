@@ -1,11 +1,77 @@
 import { describe, expect, it } from "vitest";
-import { createClaudeParser, claudeTextDelta, joinJsonlFrames } from "./cli-output.test-helpers.js";
+import {
+  createClaudeParser,
+  claudeStopHookFeedback,
+  claudeStreamEvent,
+  claudeTextDelta,
+  joinJsonlFrames,
+} from "./cli-output.test-helpers.js";
 
 function claudePartialSnapshot(id: string, content: unknown[]) {
   return { type: "assistant", message: { id, content, stop_reason: null } };
 }
 
 describe("Claude CLI assistant snapshots", () => {
+  it("leaves only streamed text after the last native record as an interrupted tail", () => {
+    const replies: unknown[] = [];
+    const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "native" },
+        { ...claudePartialSnapshot("msg-1", [{ type: "text", text: "Hello" }]), uuid: "a-1" },
+        "",
+      ),
+    );
+    parser.finish();
+    // The snapshot's own text belongs to its native row, not to the cut-off tail.
+    expect(replies).toEqual([
+      { text: "Hello", cliSessionId: "native", externalId: "a-1", timestamp: expect.any(Number) },
+    ]);
+    expect(parser.getOutput()?.pendingNativeText).toBeUndefined();
+
+    parser.push(joinJsonlFrames(claudeTextDelta(" and then"), ""));
+    parser.finish();
+    expect(parser.getOutput()?.pendingNativeText).toBe("and then");
+  });
+
+  it("rejects only the parent draft and keeps a partial rewrite on interruption", () => {
+    const replies = new Set<string>();
+    const parser = createClaudeParser({
+      onNativeReply: ({ externalId }) => replies.add(externalId),
+      onNativeReplyRejected: (id) => replies.delete(id),
+    });
+    const snapshot = (id: string, uuid: string) => ({
+      ...claudePartialSnapshot(id, [{ type: "text", text: uuid }]),
+      uuid,
+    });
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "native" },
+        snapshot("prior", "earlier-reply"),
+        snapshot("draft", "first-block"),
+        {
+          type: "stream_event",
+          parent_tool_use_id: "child",
+          event: { type: "message_start", message: { id: "nested" } },
+        },
+        snapshot("draft", "second-block"),
+        claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" } }),
+        claudeStopHookFeedback,
+        { type: "system", subtype: "notification", key: "stop-hook-error" },
+        "",
+      ),
+    );
+    expect([...replies]).toEqual(["earlier-reply"]);
+    expect(parser.getOutput()).toMatchObject({ text: "", partialOutputRejected: true });
+    parser.push(joinJsonlFrames(claudeTextDelta("partial rewrite"), ""));
+    const partial = parser.getOutput();
+    expect(partial).toMatchObject({
+      text: "partial rewrite",
+      pendingNativeText: "partial rewrite",
+    });
+    expect(partial?.resumeCheckpointId).toBeUndefined();
+  });
+
   it("streams cumulative snapshots as incremental deltas", () => {
     const deltas: Array<{ text: string; delta: string }> = [];
     const parser = createClaudeParser({
@@ -81,8 +147,10 @@ describe("Claude CLI assistant snapshots", () => {
   });
 
   it("preserves tool-split snapshots when commentary is disabled", () => {
+    const boundaries: Array<true | undefined> = [];
     const deltas: Array<{ text: string; delta: string }> = [];
     const parser = createClaudeParser({
+      onToolUseStart: (tool) => boundaries.push(tool.followsAssistantText),
       onAssistantDelta: ({ text, delta }) => deltas.push({ text, delta }),
     });
 
@@ -103,7 +171,25 @@ describe("Claude CLI assistant snapshots", () => {
       { text: "Inspecting now.", delta: "Inspecting now." },
       { text: "Inspecting now.\n\nDone.", delta: "\n\nDone." },
     ]);
+    expect(boundaries).toEqual([true]);
     expect(parser.getOutput()?.text).toBe("Inspecting now.\n\nDone.");
+  });
+
+  it("does not bind text after a tool in a mixed native snapshot", () => {
+    const starts: Array<true | undefined> = [];
+    const parser = createClaudeParser({
+      onToolUseStart: (tool) => starts.push(tool.followsAssistantText),
+    });
+    parser.push(
+      joinJsonlFrames(
+        claudePartialSnapshot("msg", [
+          { type: "tool_use", id: "tool-1", name: "Read", input: {} },
+          { type: "text", text: "New answer." },
+        ]),
+      ),
+    );
+    parser.finish();
+    expect(starts).toEqual([undefined]);
   });
 
   it("keeps nested tool-result text out of the visible snapshot", () => {

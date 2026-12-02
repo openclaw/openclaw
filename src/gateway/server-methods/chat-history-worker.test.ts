@@ -1,6 +1,7 @@
 import { StatementSync } from "node:sqlite";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -11,7 +12,8 @@ import { searchSessionTranscripts } from "../../config/sessions/session-transcri
 import { historyLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { SerializedJsonArray } from "../serialized-json.js";
+import { SerializedJsonArray, serializeGatewayFrame } from "../serialized-json.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import {
   createPreparedSessionHistorySubagentProjection,
   prepareSessionHistoryDelta,
@@ -54,6 +56,46 @@ function expectHistoryThreadSql(queries: string[]) {
   ).toEqual([]);
   expect(queries.filter(isVersionProbe).length).toBeLessThanOrEqual(1);
 }
+
+it("returns commentary line ranges only to a history reader that advertised them", () =>
+  withHistory("commentary-ranges", async (scope) => {
+    const update = "First line\nSecond line";
+    await appendTranscriptMessage(scope, {
+      eventId: "entry",
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        content: [
+          {
+            type: "text",
+            text: update,
+            textSignature: JSON.stringify({ v: 1, id: "update", phase: "commentary" }),
+          },
+          {
+            type: "text",
+            text: "Done.",
+            textSignature: JSON.stringify({ v: 1, id: "answer", phase: "final_answer" }),
+          },
+        ],
+      },
+    });
+    const rpc = historyRpc(await createHistoryReadContext(), scope.sessionKey);
+    const fallback = { source: "segment", itemId: "update", replacementText: update };
+    for (const method of ["chat.startup", "chat.history"] as const) {
+      const params = method === "chat.history" ? { messageId: "entry" } : {};
+      const segments = await Promise.all(
+        [[], [GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES]].map(async (caps) => {
+          const client = { connect: { ...gatewayConnect(["operator.admin"]), caps } };
+          const payload = historyPayload(
+            await rpc(method, params, { client, acceptsSerializedJson: true }),
+          );
+          return JSON.parse(serializeGatewayFrame({ type: "res", payload }).toString()).payload
+            .messages[0].openclawStreamFallback;
+        }),
+      );
+      expect(segments).toEqual([fallback, { ...fallback, startLine: 0, endLine: 2 }]);
+    }
+  }));
 
 it("serves committed history while transcript searches wait on a stuck writer", async (test) => {
   await withHistory("writer-isolation", async (scope) => {

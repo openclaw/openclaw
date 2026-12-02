@@ -1,6 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  copyFileSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -9,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createToolingDependencyFixture } from "./tooling-dependencies.test-support.mts";
@@ -37,6 +39,32 @@ function expectRun(
   expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
   return result;
 }
+
+it.each([
+  {
+    entry: "ci-refit-test-timings",
+    args: JSON.parse(readFileSync("package.json", "utf8"))
+      .scripts["ci:timings:refit"].split(" ")
+      .slice(1),
+  },
+  { entry: "crabbox-setup", args: ["scripts/crabbox-setup.mjs"] },
+])("bootstraps $entry without a local install", ({ entry, args }) => {
+  const root = tempDirs.make("openclaw-timing-tooling-");
+  const fixture = createToolingDependencyFixture(root, true);
+  copyFileSync(`scripts/${entry}.mjs`, join(fixture.checkout, `scripts/${entry}.mjs`));
+  copyFileSync(
+    join(fixture.checkout, "scripts/crabbox-wrapper.mts"),
+    join(fixture.checkout, `scripts/${entry}.mts`),
+  );
+  const result = spawnSync(process.execPath, [...args, "--help"], {
+    cwd: fixture.checkout,
+    env: fixture.env,
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  expect(result, result.stderr).toMatchObject({ status: 0, stdout: "qualified bootstrap OK\n" });
+  expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
+});
 
 function createWorkspaceFixture(root: string, mode: "import" | "require" = "import") {
   const fixture = createToolingDependencyFixture(root);
@@ -170,7 +198,9 @@ it.each([
   if (invalid === "version") {
     expect(result.stderr).toContain(`'${name}' has version 0.0.0-stale`);
     expect(result.stderr).toContain("requires 1.0.0");
-    expect(result.stderr.trimEnd()).toMatch(/\[crabbox\] FAILED \(exit 1\)$/);
+    expect(stripVTControlCharacters(result.stderr).trimEnd()).toMatch(
+      /\[crabbox\] FAILED \(exit 1\)$/,
+    );
     expect(result.stdout + result.stderr).not.toContain("STALE PACKAGE EXECUTED");
   } else {
     expect(result.stderr).toContain("Tooling package escapes its installed dependency owner");

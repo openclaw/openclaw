@@ -11,6 +11,7 @@ import {
   readRawResponseToolCallId,
   updateActiveTurnItemIds,
 } from "./attempt-notifications.js";
+import { emitCodexAgentEvent } from "./event-projector-events.js";
 import type { CodexPreparedServerNotification } from "./protocol.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
@@ -163,6 +164,16 @@ export function createCodexAttemptNotificationController(
         });
       } else {
         await projector.handleNotification(notification);
+      }
+      if (isCurrentTurn && state.workspaceSandboxWarning && !state.projectionClosed) {
+        const check = state.workspaceSandboxWarning(notification, projector.rawToolName);
+        const message = check && (await check);
+        if (message && !state.projectionClosed && !runAbortController.signal.aborted) {
+          emitCodexAgentEvent(runtime.connection.params, {
+            stream: "notice",
+            data: { phase: "warning", message },
+          });
+        }
       }
       if (
         isCurrentTurn &&

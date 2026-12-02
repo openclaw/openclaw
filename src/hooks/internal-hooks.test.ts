@@ -3,13 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearInternalHooks,
   createInternalHookEvent,
-  isAgentBootstrapEvent,
-  isGatewayStartupEvent,
   registerInternalHook,
   setInternalHooksEnabled,
   triggerInternalHook,
-  type AgentBootstrapHookContext,
-  type GatewayStartupHookContext,
+  type InternalHookEvent,
 } from "./internal-hooks.js";
 
 describe("hooks", () => {
@@ -24,57 +21,77 @@ describe("hooks", () => {
   });
 
   describe("triggerInternalHook", () => {
-    it("should catch and log errors from handlers", async () => {
-      const errorHandler = vi.fn(() => {
-        throw new Error("Handler failed");
-      });
+    it.each([
+      {
+        failure: "synchronous",
+        type: "command",
+        action: "new",
+        sessionKey: "test-session",
+        context: undefined,
+        handler: () => {
+          throw new Error("Handler failed");
+        },
+      },
+      {
+        failure: "asynchronous",
+        type: "message",
+        action: "sent",
+        sessionKey: "s1",
+        context: { content: "reply" },
+        handler: async () => {
+          throw new Error("Async hook failed");
+        },
+      },
+    ] as const)("continues with later handlers after a $failure failure", async (testCase) => {
+      const errorHandler = vi.fn(testCase.handler);
       const successHandler = vi.fn();
+      const eventKey = `${testCase.type}:${testCase.action}`;
 
-      registerInternalHook("command:new", errorHandler);
-      registerInternalHook("command:new", successHandler);
+      registerInternalHook(eventKey, errorHandler);
+      registerInternalHook(eventKey, successHandler);
 
-      const event = createInternalHookEvent("command", "new", "test-session");
+      const event = createInternalHookEvent(
+        testCase.type,
+        testCase.action,
+        testCase.sessionKey,
+        testCase.context,
+      );
       await triggerInternalHook(event);
 
-      expect(errorHandler).toHaveBeenCalled();
-      expect(successHandler).toHaveBeenCalled();
+      expect(errorHandler).toHaveBeenCalledOnce();
+      expect(successHandler).toHaveBeenCalledOnce();
     });
   });
 
-  describe("isAgentBootstrapEvent", () => {
-    it.each([
-      {
-        name: "returns true for agent:bootstrap events with expected context",
-        event: createInternalHookEvent("agent", "bootstrap", "test-session", {
-          workspaceDir: "/tmp",
-          bootstrapFiles: [],
-        } satisfies AgentBootstrapHookContext),
-        expected: true,
-      },
-    ] satisfies Array<{
-      name: string;
-      event: ReturnType<typeof createInternalHookEvent>;
-      expected: boolean;
-    }>)("$name", ({ event, expected }) => {
-      expect(isAgentBootstrapEvent(event)).toBe(expected);
-    });
+  it("does not trigger action-specific handlers for other actions", async () => {
+    const sentHandler = vi.fn();
+    registerInternalHook("message:sent", sentHandler);
+
+    await triggerInternalHook(
+      createInternalHookEvent("message", "received", "session-1", { content: "hello" }),
+    );
+
+    expect(sentHandler).not.toHaveBeenCalled();
   });
 
-  describe("isGatewayStartupEvent", () => {
-    it.each([
-      {
-        name: "returns true for gateway:startup events with expected context",
-        event: createInternalHookEvent("gateway", "startup", "gateway:startup", {
-          cfg: {},
-        } satisfies GatewayStartupHookContext),
-        expected: true,
-      },
-    ] satisfies Array<{
-      name: string;
-      event: ReturnType<typeof createInternalHookEvent>;
-      expected: boolean;
-    }>)("$name", ({ event, expected }) => {
-      expect(isGatewayStartupEvent(event)).toBe(expected);
+  it("preserves mutable messages and sessionKey", async () => {
+    const events: InternalHookEvent[] = [];
+    registerInternalHook("message", (event) => {
+      event.messages.push("Echo");
+      events.push(event);
     });
+
+    const sessionKey = "agent:main:telegram:abc";
+    const received = createInternalHookEvent("message", "received", sessionKey, {
+      content: "hi",
+    });
+    await triggerInternalHook(received);
+    await triggerInternalHook(
+      createInternalHookEvent("message", "sent", sessionKey, { content: "reply" }),
+    );
+
+    expect(received.messages).toContain("Echo");
+    expect(events[0]?.sessionKey).toBe(sessionKey);
+    expect(events[1]?.sessionKey).toBe(sessionKey);
   });
 });

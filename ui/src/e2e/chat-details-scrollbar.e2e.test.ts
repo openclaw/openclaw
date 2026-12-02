@@ -200,6 +200,11 @@ suite.define(() => {
               sessionId: "details-scrollbar",
               kind: "direct",
               label: "Review release notes",
+              worktree: {
+                id: "release-review",
+                branch: "feature/release-review",
+                repoRoot: "/workspace/release-review",
+              },
             },
           ],
           historyMessages: Array.from({ length: 24 }, (_, index) => ({

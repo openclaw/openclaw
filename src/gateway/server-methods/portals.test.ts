@@ -25,7 +25,7 @@ const portal = {
   url: `http://127.0.0.1:43123/?openclaw_portal=${"a".repeat(64)}`,
 } satisfies PortalOpenResult;
 
-function createService(overrides: Partial<GatewayPortalService> = {}): GatewayPortalService {
+function createService(overrides: Partial<GatewayPortalService>): GatewayPortalService {
   return {
     list: () => [],
     listWorkerPortals: () => [],

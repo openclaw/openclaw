@@ -126,8 +126,16 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
           input.workspaceDir !== undefined ? { workspaceDir: input.workspaceDir } : {},
         );
       }
+      const snapshot = createEmptyPreparedModelRuntimeSnapshot(input, options?.pluginRegistry);
       return {
-        snapshot: createEmptyPreparedModelRuntimeSnapshot(input, options?.pluginRegistry),
+        snapshot,
+        // Real leases always carry their admitted generation; detached runs bind it.
+        pluginGeneration: {
+          remoteCatalog: null,
+          pluginMetadataSnapshot: snapshot.metadataSnapshot,
+          inlineProviderModels: [],
+          configuredCatalogEntries: [],
+        },
         run: <T>(run: () => T): T => run(),
         [Symbol.asyncDispose]: vi.fn(async () => {}),
       };

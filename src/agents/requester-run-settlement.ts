@@ -24,7 +24,7 @@ const settlementFailures = resolveGlobalSingleton(
 type RequesterRunParams = Pick<
   RunEmbeddedAgentParams,
   "sessionKey" | "agentId" | "runId" | "abortSignal" | "admittedRunContext" | "preparedRunAdmission"
->;
+> & { implicitChildSettlement?: "turn-end" };
 
 /** Failure cleanup belongs to the whole fallback chain, while its admission is still live. */
 export async function settleFailedRequesterRun(
@@ -117,8 +117,12 @@ export async function settleRequesterRun(
       scheduledToolTargets: readScheduledToolTargets({ operationalRunInstance: instance }),
     });
   try {
-    if (result.meta.continuationPending) {
-      // The outbox transfers this batch only after its waiting status is delivered.
+    if (
+      result.meta.continuationPending &&
+      (result.meta.yielded === true || params.implicitChildSettlement !== "turn-end")
+    ) {
+      // Keep child custody for explicit yields and the foreground waiting-status outbox.
+      // A separate queued tool handoff can continue after ordinary child settlement.
       if ((await markRequesterTurnYielded(requester)) === 0) {
         throw new Error("accepted continuation children were not durably registered");
       }

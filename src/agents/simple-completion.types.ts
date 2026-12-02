@@ -48,6 +48,8 @@ export type PreparedSimpleCompletionModel =
   | {
       error: string;
       auth?: ResolvedProviderAuth;
+      /** The typed auth failure behind `error`, so callers keep its cooldown reason. */
+      cause?: unknown;
     };
 
 export type AgentSimpleCompletionSelection = {

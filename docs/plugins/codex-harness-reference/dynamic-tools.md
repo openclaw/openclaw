@@ -70,13 +70,13 @@ through Codex tool search under that namespace. This keeps the initial model
 context smaller. A small set of tools stay directly callable regardless of
 `codexDynamicToolsLoading`, because Codex tool search can be unavailable or
 resolve a connector-only universe: `agents_list`, `sessions_spawn`, and
-`sessions_yield`. Developer instructions still steer normal Codex subagents
-toward native `spawn_agent` for work using only Codex-native tools. New delegated
-work that needs OpenClaw tools uses the available `sessions_spawn` route with
-`runtime="subagent"` when its schema exposes that selector. Native children can
-inherit dynamic tool schemas without an OpenClaw executor. Existing native
-children keep their native follow-up path; tool failures do not migrate them
-to managed workers. Explicit ACP delegation still uses `sessions_spawn`.
+`sessions_yield`. `sessions_spawn` is the only subagent tool: OpenClaw turns off
+Codex native multi-agent (`agents.enabled`, `features.multi_agent`,
+`features.multi_agent_v2`) on every thread it starts or resumes, because native
+children cannot run OpenClaw tools and the native tools would duplicate
+`sessions_spawn` in every request. A parent resumed this way no longer has
+native collaboration tools; OpenClaw still observes native children that were
+already running and routes their results to the parent.
 Message-tool-only source replies also stay direct, since that is a
 turn-control contract.
 
@@ -118,13 +118,16 @@ and native developer-handoff paths. Managed inference receives it on every admit
 parent request, including immediate post-compaction continuation; native
 additional-context deduplication is not used.
 
-Without a parent-local inference relay, OpenClaw also keeps the initial conversation
-snapshot in creation policy because native compaction can discard injected history
-before the host can refresh it. Reused threads receive a full handoff before each
-turn and after compaction, but a protected thread still refuses a changed creation
-snapshot instead of replacing or borrowing that thread. As with the existing native
-refresh handoff, an immediate native continuation can precede the host callback and
-therefore lack fresh turn context. No new durable cache is added.
+Protected continuations with producer-annotated conversation context require a
+current parent-local inference relay, even when the context hasn't changed. If
+the relay is missing at admission or lost before native turn dispatch, OpenClaw
+rejects the continuation without interrupting the active native work.
+
+Ordinary idle threads without a relay still use native creation or resume
+instructions and the native developer handoff. Native compaction can discard
+injected history, and an immediate native continuation can precede the host's
+refresh and lack fresh turn context. No new durable cache is added.
+
 Configured conversation policy, execution hints, and caller-added instructions
 remain part of persistent thread identity. Invalid or stale annotations leave the
 full prompt persistent. Other harnesses still receive the complete prompt unchanged.

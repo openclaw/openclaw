@@ -43,6 +43,7 @@ import {
 } from "./registry-read.js";
 import { updateRegistryWorktree } from "./registry.js";
 import {
+  resolveRegisteredRepository,
   resolveRepository,
   resolveRepositoryFromRealPath,
   type ResolvedRepository,
@@ -501,7 +502,7 @@ export async function rebindLiveWorktreeRepository(
     if (repository.sourceRoot !== worktreePath) {
       throw new WorktreeRepositoryError(`repository does not own worktree: ${record.path}`);
     }
-    const registeredRepository = await resolveRepository(record.repoRoot);
+    const registeredRepository = await resolveRegisteredRepository(record.repoRoot);
     if (registeredRepository.originUrl !== repository.originUrl) {
       throw new WorktreeRepositoryError(`repository origin does not match: ${record.path}`);
     }

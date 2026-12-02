@@ -274,6 +274,7 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
             url: canonicalBaseUrl ? `${canonicalBaseUrl}/images` : `${baseUrl}/chat/completions`,
             headers,
             body,
+            signal: req.signal,
             timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
             fetchFn: fetch,
             allowPrivateNetwork,

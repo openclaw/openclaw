@@ -98,7 +98,7 @@ export function MemberDevices(props: MemberDevicesProps) {
         }
       >
         <p class="ocid-access__device-missing ocid-access__hint" role="status">
-          This browser has been removed. It no longer has access.
+          This browser is not on this member’s device list.
         </p>
       </Show>
       <Show when={props.member.devices?.length}>

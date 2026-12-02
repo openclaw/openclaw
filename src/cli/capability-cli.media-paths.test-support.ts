@@ -6,6 +6,7 @@ import type {
   runMediaFileWithModel,
   transcribeAudioFile,
 } from "../media-understanding/runtime.js";
+import { defaultRuntime } from "../runtime.js";
 import { runCap } from "./capability-cli.test-harness.js";
 
 /** Audio and video `--file` paths resolve like the OS does; `--model` pins the requested model. */
@@ -60,6 +61,31 @@ export function registerMediaPathCapabilityCliTests({
       expect(mocks.transcribeAudioFile).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["audio", "transcribe", "memo.wav", mocks.transcribeAudioFile],
+    ["video", "describe", "clip.mp4", mocks.describeVideoFile],
+  ] as const)("reports the recorded reason %s was skipped", async (kind, action, file, runtime) => {
+    runtime.mockResolvedValueOnce({
+      text: undefined,
+      decision: {
+        capability: kind,
+        outcome: "skipped",
+        attachments: [
+          {
+            attachmentIndex: 0,
+            attempts: [
+              { type: "cli", outcome: "skipped", reason: "maxBytes: Exceeds 4096 bytes." },
+            ],
+          },
+        ],
+      },
+    });
+    await expect(runCap("infer", kind, action, "--file", file)).rejects.toThrow("exit 1");
+    expect(defaultRuntime.error).toHaveBeenCalledWith(
+      expect.stringContaining(`Cannot ${action} ${path.resolve(file)}: Exceeds 4096 bytes.`),
+    );
+  });
 
   it("pins --model, reports actual audio attribution and forwards request hints", async () => {
     const hints = { language: "en", prompt: "Focus on names" };

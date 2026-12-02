@@ -507,7 +507,8 @@ describe("AppSidebar session mutation feedback", () => {
     } else {
       await closeArchiveUndoToast();
     }
-    await waitForFast(() => expect(toast.textContent).toContain("agent:main:b: rejected"));
+    const expectedError = action === "archive" ? "b: rejected" : "agent:main:b: rejected";
+    await waitForFast(() => expect(toast.textContent).toContain(expectedError));
     expect(action === "delete" ? harness.deleteMany : harness.patchMany).toHaveBeenCalledOnce();
     expect(harness.patch).not.toHaveBeenCalled();
     expect(harness.reconcileMutation).toHaveBeenCalledTimes(action === "archive" ? 1 : 0);
@@ -548,6 +549,7 @@ describe("AppSidebar session mutation feedback", () => {
 
     gateway.publish({ phase: "reconnecting" });
     gateway.publish({ phase: "connected" });
+    expect(harness.sessions.archiveVisibility("agent:main:a")).toBe("pending");
     pending.resolve({
       outcomes: [
         { ok: true, key: "agent:main:a" },
@@ -555,12 +557,13 @@ describe("AppSidebar session mutation feedback", () => {
       ],
     });
     await pending.promise;
-    await new Promise<void>((resolve) => {
-      globalThis.setTimeout(resolve, 0);
-    });
+    await waitForFast(() =>
+      expect(harness.sessions.archiveVisibility("agent:main:a")).toBeUndefined(),
+    );
 
     expect(harness.patchMany).toHaveBeenCalledOnce();
     expect(harness.patch).not.toHaveBeenCalled();
+    expect(harness.reconcileMutation).not.toHaveBeenCalled();
   });
 
   it("does not truncate a pending batch when another mutation starts", async () => {

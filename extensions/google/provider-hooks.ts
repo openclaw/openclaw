@@ -39,7 +39,9 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
       if (
         model.api === "google-interactions" &&
         normalizeLowercaseStringOrEmpty(model.provider) === "google" &&
-        !isGoogleVertexBaseUrl(model.baseUrl)
+        !isGoogleVertexBaseUrl(model.baseUrl) &&
+        // Plan (per-user quota) requests accept only Google's documented fields.
+        ctx.auth?.mode !== "oauth"
       ) {
         const serviceTier = resolveGoogleServiceTier(ctx.extraParams);
         if (serviceTier) {

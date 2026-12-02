@@ -76,3 +76,42 @@ it("keeps thaw-restarted channel work alive after the maintenance tick finishes"
     await scheduler.stop();
   }
 });
+
+it("keeps channel work from an account-scheduled reconnect alive after its job settles", async () => {
+  resetGatewayWorkAdmission();
+  const inbound = createDeferred();
+  const reply = createDeferred<string>();
+  const reconnect = createDeferred<{ stop: () => Promise<void> }>();
+  const clock = createGatewaySchedulerClock();
+  const plugin = createTestPlugin({
+    startAccount: async ({ abortSignal, scheduler }) => {
+      const job = scheduler.schedule({
+        id: "reconnect",
+        delayMs: 0,
+        run: () => {
+          // The connection outlives this callback; its inbound turns arrive later.
+          void inbound.promise.then(() => reply.resolve(trackAsyncWork(async () => "reply")));
+        },
+      });
+      reconnect.resolve(job);
+      await waitForAbort(abortSignal);
+    },
+  });
+  const registry = createTestChannelRegistry(plugin);
+  const manager = createTestChannelManager({
+    getPluginRegistry: () => registry,
+    scheduler: createTestGatewayScheduler(clock.clock),
+  });
+  try {
+    await manager.startChannels();
+    const job = await reconnect.promise;
+    await clock.wake();
+    // Settling the job drains and closes its work scope.
+    await job.stop();
+    inbound.resolve();
+    await expect(reply.promise).resolves.toBe("reply");
+  } finally {
+    inbound.resolve();
+    await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
+  }
+});

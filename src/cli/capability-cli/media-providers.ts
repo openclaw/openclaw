@@ -15,18 +15,30 @@ export async function listGenerationProviders(
   const selectedProvider = resolveModelRefOverride(
     resolveAgentModelPrimaryValue(cfg.agents?.defaults?.mediaModels?.[kind]),
   ).provider;
-  return list({ config: cfg }).map((provider) => ({
-    available: true,
-    configured:
-      selectedProvider === provider.id ||
-      providerHasGenericConfig({ cfg, providerId: provider.id, agentId }),
-    selected: selectedProvider === provider.id,
-    id: provider.id,
-    label: provider.label,
-    defaultModel: provider.defaultModel,
-    models: provider.models ?? [],
-    capabilities: provider.capabilities,
-  }));
+  return list({ config: cfg }).map((provider) => {
+    const capabilitiesByModel =
+      "capabilitiesByModel" in provider ? provider.capabilitiesByModel : undefined;
+    const catalogByModel = "catalogByModel" in provider ? provider.catalogByModel : undefined;
+    const entry: Record<string, unknown> = {
+      available: true,
+      configured:
+        selectedProvider === provider.id ||
+        providerHasGenericConfig({ cfg, providerId: provider.id, agentId }),
+      selected: selectedProvider === provider.id,
+      id: provider.id,
+      label: provider.label,
+      defaultModel: provider.defaultModel,
+      models: provider.models ?? [],
+      capabilities: provider.capabilities,
+    };
+    if (capabilitiesByModel) {
+      entry.capabilitiesByModel = capabilitiesByModel;
+    }
+    if (catalogByModel) {
+      entry.catalogByModel = catalogByModel;
+    }
+    return entry;
+  });
 }
 
 export async function listUnderstandingProviders(

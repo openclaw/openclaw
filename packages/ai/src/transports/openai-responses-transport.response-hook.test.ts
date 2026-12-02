@@ -304,32 +304,35 @@ describe.each([fixtures.azure, fixtures.chatgpt])(
   },
 );
 
-describe.each([fixtures.shared])("$name response hook", ({ createStream, installResponse }) => {
-  it("applies the first-event timeout while the hook is pending", async ({ signal }) => {
-    const lifecycle = installResponse();
-    const onFirstEventTimeout = vi.fn();
-    const onResponse = vi.fn(() => new Promise<void>(() => {}));
-    const stream = createStream({
-      firstEventTimeoutMs: 20,
-      onFirstEventTimeout,
-      onResponse,
-    });
-    const eventTypes: string[] = [];
-    const consume = collectEventTypes(stream, eventTypes);
-    const result = await withinTest(stream.result(), signal);
-    await consume;
+describe.each([fixtures.openai, fixtures.shared])(
+  "$name first-event deadline",
+  ({ createStream, installResponse }) => {
+    it("applies the first-event timeout while the hook is pending", async ({ signal }) => {
+      const lifecycle = installResponse();
+      const onFirstEventTimeout = vi.fn();
+      const onResponse = vi.fn(() => new Promise<void>(() => {}));
+      const stream = createStream({
+        firstEventTimeoutMs: 20,
+        onFirstEventTimeout,
+        onResponse,
+      });
+      const eventTypes: string[] = [];
+      const consume = collectEventTypes(stream, eventTypes);
+      const result = await withinTest(stream.result(), signal);
+      await consume;
 
-    expect(onResponse).toHaveBeenCalledOnce();
-    expect(result.stopReason).toBe("error");
-    expect(result.errorMessage).toMatch(
-      /responses HTTP stream opened but did not deliver a first SSE event within 20ms/,
-    );
-    expect(onFirstEventTimeout).toHaveBeenCalledWith(expect.any(Error));
-    expect(eventTypes).toEqual(["error"]);
-    expect(lifecycle.requestAborted).toHaveBeenCalledOnce();
-    lifecycle.assertListenersRemoved();
-  });
-});
+      expect(onResponse).toHaveBeenCalledOnce();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toMatch(
+        /responses HTTP stream opened but did not deliver a first SSE event within 20ms/,
+      );
+      expect(onFirstEventTimeout).toHaveBeenCalledWith(expect.any(Error));
+      expect(eventTypes).toEqual(["error"]);
+      expect(lifecycle.requestAborted).toHaveBeenCalledOnce();
+      lifecycle.assertListenersRemoved();
+    });
+  },
+);
 
 describe.each([fixtures.openai, fixtures.chatgpt])(
   "$name response hook",

@@ -154,11 +154,9 @@ describe("server-owned pending input display", () => {
 
   it("keeps legacy interrupted custody out of the conversation", () => {
     expect(buildPendingInputItems([{ ...input, state: "interrupted" }])).toEqual([]);
-    const items = buildPendingInputItems(
-      [{ ...input, state: "queued", runId: undefined }],
-      [],
-      true,
-    );
+    const items = buildPendingInputItems([{ ...input, state: "queued", runId: undefined }], {
+      workerSetupPending: true,
+    });
     expect(items.some((item) => item.kind === "message")).toBe(true);
     expect(noticeText(items)).toEqual([]);
   });

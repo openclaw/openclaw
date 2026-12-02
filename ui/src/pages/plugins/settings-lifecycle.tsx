@@ -11,7 +11,6 @@ import { ReasonedDisabledControl } from "./reasoned-disabled-control.tsx";
 type PluginLifecycleProps = {
   mutationBlockedReason: string | null;
   canMutate: boolean;
-  enabled: boolean;
   busy: Readonly<Record<string, PluginMutationAction>>;
   onSetEnabled: (pluginId: string, enabled: boolean, rowKey: string) => void;
   onSettings: () => void;
@@ -27,6 +26,19 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
   const key = () => pluginRowKey(props.plugin.id);
   const pending = () => props.busy[key()];
   const busy = () => Boolean(pending());
+  const toggling = () => pending() === "enable" || pending() === "disable";
+  // Inventory can refresh before the action settles. Keep the pre-action position meanwhile.
+  const checked = () => (toggling() ? pending() === "disable" : props.plugin.enabled);
+  const toggleLabel = () => {
+    switch (pending()) {
+      case "enable":
+        return t("pluginsPage.enabling");
+      case "disable":
+        return t("pluginsPage.disabling");
+      default:
+        return t(props.plugin.enabled ? "pluginsPage.enabled" : "pluginsPage.disabled");
+    }
+  };
   function Action(action: {
     kind: PluginMutationAction;
     label: string;
@@ -93,19 +105,20 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
       ) : null}
       <ReasonedDisabledControl reason={blockedReason()}>
         <label class="plugin-catalog-detail__enabled">
-          <span aria-hidden="true">
-            {t(props.enabled ? "pluginsPage.enabled" : "pluginsPage.disabled")}
+          <span class="plugin-catalog-detail__toggle-status" role="status">
+            {toggleLabel()}
+            {toggling() ? <span class="btn__spinner" aria-hidden="true" /> : null}
           </span>
           <Switch
-            checked={props.enabled}
+            checked={checked()}
             ariaLabel={props.plugin.name}
             saving={!canToggle() || busy()}
             onChange={() => {
-              if (!canToggle() || busy()) {
-                return false;
+              if (canToggle() && !busy()) {
+                props.onSetEnabled(props.plugin.id, !props.plugin.enabled, key());
               }
-              props.onSetEnabled(props.plugin.id, !props.plugin.enabled, key());
-              return undefined;
+              // Cancel the native checkbox change; only confirmed state moves the switch.
+              return false;
             }}
           />
         </label>

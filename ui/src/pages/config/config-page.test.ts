@@ -131,7 +131,7 @@ function updateReadContext(
     .mockReturnValueOnce(first)
     .mockReturnValueOnce(second);
   const context = configContext({
-    gateway: connectedGateway(["update.status"]),
+    gateway: connectedGateway(["update.status", "update.run"]),
     overlays: {
       refreshUpdateStatus,
       snapshot: { updateStatusBanner: { ...(source ? { source } : {}), tone: "warn", text } },

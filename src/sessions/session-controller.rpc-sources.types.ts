@@ -1,16 +1,10 @@
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
-import type { ChatAbortDiagnosticReason } from "../gateway/chat-abort-diagnostics.js";
+import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type {
   SessionControllerInput,
   SessionControllerSourceAdapter,
 } from "./session-controller.contracts.js";
-
-type ChatTerminalProducer = {
-  sessionId: string;
-  sessionKey: string;
-  handoff: (settle: (producerCompleted: Promise<unknown>) => Promise<void>) => boolean;
-};
 
 export type RpcSourceTiming = {
   readonly queuedAtMs: number;
@@ -26,8 +20,8 @@ export type RpcSourceTiming = {
 export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   /** Source-local deadline facts; execution owns the running timeout. */
   timing?: RpcSourceTiming;
-  /** Captures this run's canonical producer before cancellation releases its live slot. */
-  resolveTerminalProducer?: () => ChatTerminalProducer | undefined;
+  /** The stopped reply's fallback save; resolves to its warning when the partial was not saved. */
+  abortedPartialSave?: Promise<string | undefined>;
   lifecycleGeneration?: string;
   /** Exact operational instance created by this controller registration. */
   operationalRunInstance?: OperationalRunInstanceRef;

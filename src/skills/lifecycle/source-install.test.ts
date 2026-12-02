@@ -143,6 +143,14 @@ describe("installSkillFromSource", () => {
     },
   );
 
+  it("rejects a workspace-root source before creating the skills directory", async () => {
+    await writeSkill(workspaceDir, { name: "workspace-demo" });
+    await expect(install({ spec: workspaceDir })).rejects.toThrow(
+      "Put the skill in its own folder and install from there.",
+    );
+    expect(await fs.readdir(workspaceDir)).toEqual(["SKILL.md"]);
+  });
+
   it("rejects an invalid explicit slug before inspecting malformed source content", async () => {
     await fs.mkdir(sourceDir);
     await fs.writeFile(path.join(sourceDir, "SKILL.md"), "description: unfenced\n");
@@ -210,6 +218,19 @@ describe("installSkillFromSource", () => {
       await expect(fs.access(path.join(workspaceDir, "skills", slug))).rejects.toThrow();
     },
   );
+
+  it("copies a skill installed through a directory symlink", async () => {
+    await writeSkill(sourceDir);
+    const alias = path.join(root, "skill-alias");
+    await fs.symlink(sourceDir, alias, "junction");
+
+    const { targetDir } = await install({ spec: alias });
+
+    expect((await fs.lstat(targetDir)).isDirectory()).toBe(true);
+    expect(await fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).toBe(
+      await fs.readFile(path.join(sourceDir, "SKILL.md"), "utf8"),
+    );
+  });
 
   it("installs a valid SKILL.md that is hardlinked to another file", async () => {
     await writeSkill(sourceDir, { name: "linked-skill" });

@@ -19,8 +19,11 @@ import {
   gateTask,
   history,
   runWithLiveSubagentGateway,
-  until,
 } from "../subagents/announce/subagent-challenges.live.test-support.js";
+import {
+  isTerminalExecutorOutcome,
+  observeHeldExecutor,
+} from "../subagents/announce/subagent-external-gate.test-support.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../subagents/registry/subagent-registry-persistence.js";
 import { registerSubagentRun } from "../subagents/registry/subagent-registry.js";
@@ -32,10 +35,11 @@ const describeLive = enabled ? describe : describe.skip;
 describeLive("retained native child continuation", () => {
   it(
     "continues the same child through sessions_send after display retention expires",
-    async () => {
+    async (context) => {
       await runWithLiveSubagentGateway(
+        context,
         { additionalTools: ["sessions_send"], sessionVisibility: "tree" },
-        async ({ gateway, gates, start, record, waitForDescendantSettlement }) => {
+        async ({ until, gateway, gates, start, record, waitForDescendantSettlement }) => {
           const id = randomUUID().replaceAll("-", "");
           const parent = "agent:main:dashboard:retained-parent-" + id;
           const first = "INITIAL_" + id;
@@ -263,6 +267,7 @@ describeLive("retained native child continuation", () => {
             });
             const held = gates.create();
             let foreignRunId: string | undefined;
+            let foreignOutcome: { status: string; endedAt?: number } | undefined;
             try {
               if (change === "controller") {
                 const foreign = "agent:main:dashboard:foreign-" + id;
@@ -270,9 +275,18 @@ describeLive("retained native child continuation", () => {
                   { agentId: "main", sessionKey: foreign },
                   { sessionId: randomUUID(), updatedAt: Date.now() },
                 );
-                // The real model execution supplies liveness; its existing registry owner records control.
                 const running = await start(child, gateTask(held.url));
                 foreignRunId = running.runId;
+                await until("foreign child executor is actually live", () =>
+                  observeHeldExecutor({
+                    isHeldAndLive: () =>
+                      isSubagentRunLive(subagentRuns.get(running.runId)) &&
+                      held.snapshot().waiting > 0,
+                    waitForRun: () =>
+                      gateway.request("agent.wait", { runId: running.runId, timeoutMs: 100 }),
+                  }),
+                );
+                // Acceptance precedes reactivation. The held exec proves its owner writes have settled.
                 await registerSubagentRun({
                   runId: running.runId,
                   childSessionKey: child,
@@ -286,11 +300,6 @@ describeLive("retained native child continuation", () => {
                   cleanup: "keep",
                   expectsCompletionMessage: false,
                 });
-                await until("foreign child executor is actually live", () =>
-                  isSubagentRunLive(subagentRuns.get(running.runId)) && held.snapshot().waiting > 0
-                    ? true
-                    : undefined,
-                );
                 const current = await gateway.request<{
                   session: { controlOwnerSessionKey?: string };
                 }>("sessions.describe", { key: child });
@@ -384,14 +393,18 @@ describeLive("retained native child continuation", () => {
             } finally {
               held.release("FOREIGN_COMPLETE");
               if (foreignRunId) {
-                await until("foreign execution settles", async () => {
-                  const ended = await gateway.request<{ status: string }>("agent.wait", {
-                    runId: foreignRunId,
-                    timeoutMs: 1000,
-                  });
-                  return ended.status === "ok" ? true : undefined;
+                foreignOutcome = await until("foreign execution settles", async () => {
+                  const ended = await gateway.request<{ status: string; endedAt?: number }>(
+                    "agent.wait",
+                    { runId: foreignRunId, timeoutMs: 1000 },
+                  );
+                  return isTerminalExecutorOutcome(ended) ? ended : undefined;
                 });
               }
+            }
+            if (foreignRunId) {
+              // Preserve the success assertion without masking the original failure in cleanup.
+              expect(foreignOutcome?.status).toBe("ok");
             }
           }
           const scopedSource = "agent:main:dashboard:scoped-notify-" + id;

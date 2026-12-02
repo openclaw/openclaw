@@ -9,7 +9,6 @@ import {
   buildOllamaModelDefinition,
   capLocalOllamaModelContext,
   enrichOllamaModelsWithContext,
-  fetchOllamaModels,
   isOllamaEmbeddingOnlyModel,
   isOllamaRemoteModel,
   isReasoningModelHeuristic,
@@ -190,48 +189,35 @@ export async function inspectOllamaModelsForSetup(
   return { inspected, inspectionFailures };
 }
 
-export async function discoverOllamaModelsForSetup(params: {
+export async function scanOllamaModelsForSetup(params: {
   baseUrl: string;
-  includeRemoteModels?: boolean;
+  models: OllamaTagModel[];
   inspectTools?: boolean;
   signal?: AbortSignal;
 }) {
-  const { reachable, models: listedModels } = await fetchOllamaModels(params.baseUrl, {
-    signal: params.signal,
-  });
-  // Filter before probe caps so remote stubs cannot crowd out Local only models.
-  const models =
-    params.includeRemoteModels === false
-      ? listedModels.filter((model) => !isOllamaRemoteModel(model))
-      : listedModels;
+  const { baseUrl, models, signal } = params;
   const firstModels = models.slice(0, OLLAMA_CONTEXT_ENRICH_LIMIT);
   const inspection: { inspected: OllamaModelWithContext[]; inspectionFailures: string[] } =
-    !reachable
-      ? { inspected: [], inspectionFailures: [] }
-      : params.inspectTools
-        ? await inspectOllamaModelsForSetup(params.baseUrl, firstModels, params.signal)
-        : {
-            inspected: await enrichOllamaModelsWithContext(params.baseUrl, firstModels, {
-              signal: params.signal,
-            }),
-            inspectionFailures: [],
-          };
+    params.inspectTools
+      ? await inspectOllamaModelsForSetup(baseUrl, firstModels, signal)
+      : {
+          inspected: await enrichOllamaModelsWithContext(baseUrl, firstModels, { signal }),
+          inspectionFailures: [],
+        };
   if (
     params.inspectTools &&
     !inspection.inspected.some(isOllamaToolsCapableModel) &&
     models.length > OLLAMA_CONTEXT_ENRICH_LIMIT
   ) {
     const remainingScan = await inspectOllamaModelsForSetup(
-      params.baseUrl,
+      baseUrl,
       models.slice(OLLAMA_CONTEXT_ENRICH_LIMIT),
-      params.signal,
+      signal,
     );
     inspection.inspected.push(...remainingScan.inspected);
     inspection.inspectionFailures.push(...remainingScan.inspectionFailures);
   }
   return {
-    reachable,
-    models,
     inspectedModels: inspection.inspected,
     discoveredModelsByName: new Map(inspection.inspected.map((model) => [model.name, model])),
     inspectionFailures: inspection.inspectionFailures,

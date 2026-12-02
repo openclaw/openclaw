@@ -3,11 +3,33 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { gatewayServiceCommandUsesRoot } from "../cli/update-cli/update-command-service-plan.js";
-import { summarizeGatewayServiceLayout } from "./service-layout.js";
+import { findPinnedGatewayReleaseEntry, summarizeGatewayServiceLayout } from "./service-layout.js";
 import { standaloneManifestFixture } from "./standalone-manifest.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
+
+it.runIf(process.platform === "linux")(
+  "only identifies the program started from this release store",
+  async () => {
+    const root = await fs.realpath(dirs.make("service-pin-"));
+    const store = path.join(root, "releases");
+    const folder = path.join(store, "old", "openclaw");
+    const entry = path.join(folder, "dist", "index.js");
+    await fs.mkdir(path.dirname(entry), { recursive: true });
+    await fs.writeFile(entry, "");
+    const identify = (programArguments: string[], releases = store) =>
+      findPinnedGatewayReleaseEntry({ programArguments, workingDirectory: folder }, releases);
+    expect(await identify([process.execPath, "--no-warnings", "dist/index.js", "gateway"])).toBe(
+      entry,
+    );
+    expect(await identify([entry, "gateway"])).toBe(entry);
+    const foreign = path.join(root, "other-releases");
+    await fs.mkdir(foreign);
+    expect(await identify([process.execPath, entry, "gateway"], foreign)).toBeUndefined();
+    expect(await identify(["/bin/sh", "operator-wrapper", entry, "gateway"])).toBeUndefined();
+  },
+);
 
 describe("summarizeGatewayServiceLayout", () => {
   it("identifies the standalone executable as the entrypoint even when it is named bun", async () => {

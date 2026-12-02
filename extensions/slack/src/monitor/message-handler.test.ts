@@ -330,7 +330,7 @@ describe("createSlackMessageHandler", () => {
           dispatch: (admission) => params.dispatch({ ...admission, onDropped: peerDrop }),
         }),
       ).completion;
-      await expect(handled).resolves.toBeUndefined();
+      await expect(handled).resolves.toBe(false);
 
       expect(dispatchMock).toHaveBeenCalledTimes(1);
       expect(turnAdoptionLifecycle.onSessionRouted).toHaveBeenCalledExactlyOnceWith(
@@ -387,7 +387,8 @@ describe("createSlackMessageHandler", () => {
 
       await runOnFlush();
 
-      await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
+      // A visible gate notice already told the sender, so neither twin reports a silent refusal.
+      await expect(Promise.all([first, second])).resolves.toEqual([false, false]);
       expectPrepared(denied ? undefined : { text: message.text, ts: twinTs }, {
         source: "app_mention",
         wasMentioned: true,
@@ -415,7 +416,7 @@ describe("createSlackMessageHandler", () => {
           { source: "message", senderAuthentication: index === 0 ? authentication : "verified" },
         ),
       );
-      await expect(Promise.all(handled)).resolves.toEqual([undefined, undefined]);
+      await expect(Promise.all(handled)).resolves.toEqual([false, false]);
       expect(enqueueMock).toHaveBeenCalledTimes(2);
 
       await runOnFlush();

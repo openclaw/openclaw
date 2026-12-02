@@ -58,7 +58,13 @@ function serviceIdentity(
 function encodeReceipt(identity: StoppedServiceIdentity): string {
   const field = (value: number | string | undefined) =>
     value === undefined ? "-" : String(value).replaceAll(":", "_");
-  return `${RECEIPT_PREFIX}${identity.stoppedAtMs}:${field(identity.managerUid)}:${field(identity.pid)}:${field(identity.fingerprint)}`;
+  // Published ledger writers redact <six or more digits>:<digest> as a bot token.
+  // Leave existing short PID receipts unchanged for released readers.
+  const pid =
+    identity.pid !== undefined && identity.pid >= 100_000
+      ? `p${identity.pid}`
+      : field(identity.pid);
+  return `${RECEIPT_PREFIX}${identity.stoppedAtMs}:${field(identity.managerUid)}:${pid}:${field(identity.fingerprint)}`;
 }
 
 function decodeReceipt(step: string): StoppedServiceIdentity | undefined {
@@ -73,7 +79,7 @@ function decodeReceipt(step: string): StoppedServiceIdentity | undefined {
   const number = (value: string | undefined) =>
     value === undefined || value === "-" || !/^\d+$/.test(value) ? undefined : Number(value);
   const identity: StoppedServiceIdentity = { stoppedAtMs };
-  const parsedPid = number(pid);
+  const parsedPid = number(pid?.replace(/^p/u, ""));
   const parsedUid = number(managerUid);
   if (parsedPid !== undefined) {
     identity.pid = parsedPid;

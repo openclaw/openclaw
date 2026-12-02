@@ -1,0 +1,3 @@
+# Covers separate native warning, mixed-placement, session/launcher selection, and privileged
+# Ubuntu consent/no-clobber safety regressions beyond the normal PR allowance.
+233

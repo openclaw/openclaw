@@ -99,6 +99,7 @@ type ProviderModelAuthAutomaticProfiles =
       kind: "all-cooldown";
       explicitOrder: boolean;
       first: ProviderModelAuthProfileSource;
+      profiles: readonly ProviderModelAuthProfileSource[];
     };
 
 export type ProviderModelAuthSourcePlan =
@@ -208,7 +209,12 @@ export function buildProviderModelAuthSourcePlan(params: {
       } else {
         const [firstAvailable] = available;
         if (firstAvailable) {
-          profiles = { kind: "all-cooldown", explicitOrder, first: firstAvailable };
+          profiles = {
+            kind: "all-cooldown",
+            explicitOrder,
+            first: firstAvailable,
+            profiles: available,
+          };
         }
       }
     }

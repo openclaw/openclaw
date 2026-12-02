@@ -25,7 +25,10 @@ import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { READ_SCOPE, SESSION_WRITE_SCOPE } from "../operator-scopes.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
-import { createModelsListTestContext } from "./models-list-result.openai-routes.test-support.js";
+import {
+  createModelsListTestContext,
+  modelAuthStore,
+} from "./models-list-result.openai-routes.test-support.js";
 import {
   identifiedClient,
   initializeSessionReadContext,
@@ -92,6 +95,7 @@ function createFixture(
     cfg,
     catalog,
     catalogComplete: true,
+    preparedAuthStore: modelAuthStore({}),
     metadataSnapshot,
     catalogDiagnostics,
   });

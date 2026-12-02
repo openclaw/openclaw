@@ -1,3 +1,4 @@
+import type { ModelFetchOptions } from "@openclaw/ai";
 import {
   emitModelTransportDebug,
   emitModelTransportError,
@@ -280,7 +281,7 @@ export function resolveModelRequestTimeoutMs(
 export function buildGuardedModelFetch(
   model: Model,
   timeoutMs?: number,
-  options?: { sanitizeSse?: boolean; onSseComment?: () => void },
+  options?: ModelFetchOptions,
 ): typeof fetch {
   const assertAuthCurrent = getProviderAuthAuthority(model);
   const requestConfig = resolveModelRequestPolicy(model);
@@ -472,6 +473,7 @@ export function buildGuardedModelFetch(
     return prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
       synthesizeJsonAsSse,
+      formatJsonSseData: options?.formatJsonSseData,
       onSseComment: options?.onSseComment,
     });
   };

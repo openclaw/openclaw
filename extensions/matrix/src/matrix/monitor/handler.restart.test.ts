@@ -93,6 +93,38 @@ describe("Matrix inbound restart recovery", () => {
     }
   });
 
+  it("does not answer a cached message again after its replay tombstone expires", async () => {
+    const dispatch = adoptingDispatch();
+    const first = await openMonitor(0, dispatch);
+    first.start();
+    await first.store.setSyncData(response);
+    await first.waitForIdle();
+    await first.store.flush();
+    first.unbind();
+    await first.stop();
+    // Shared retention prunes completed identities after 30 days; the sync cache keeps the event.
+    expect(await createQueue().prune({ completedTtlMs: 1, now: Date.now() + 60_000 })).toBe(1);
+    await closeDatabase();
+    const restarted = await openMonitor(2_000, dispatch);
+    try {
+      restarted.start();
+      await restarted.waitForIdle();
+      const freshEvent = { ...event, event_id: "$fresh", origin_server_ts: 2_500 };
+      await restarted.store.setSyncData(
+        matrixSyncResponse("cursor-after-fresh", roomId, freshEvent, "cursor-after-message"),
+      );
+      await restarted.waitForIdle();
+      expect(dispatch.mock.calls.map(([, dispatched]) => dispatched.event_id)).toEqual([
+        event.event_id,
+        freshEvent.event_id,
+      ]);
+      await expectDrained();
+    } finally {
+      restarted.unbind();
+      await restarted.stop();
+    }
+  });
+
   it.each(["SIGTERM", "SIGKILL"] as const)(
     "replays an unadopted message exactly once after %s-style restart",
     async (shutdown) => {

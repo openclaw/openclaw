@@ -51,13 +51,18 @@ export async function buildOAuthApiKey(
 export async function canRefreshOAuthCredential(
   provider: string,
   cfg?: OpenClawConfig,
+  profile?: Pick<OAuthCredential, "tokenEndpoint">,
 ): Promise<boolean> {
   const capability = await resolveProviderOAuthRefreshCapabilityWithPlugin({
     provider,
     config: cfg,
+    profile,
   });
   if (capability.status === "available") {
     return true;
+  }
+  if (capability.status === "profile-ineligible") {
+    return false;
   }
   if (capability.status === "configured-unavailable") {
     throw new OAuthProviderConfiguredUnavailableError(provider);

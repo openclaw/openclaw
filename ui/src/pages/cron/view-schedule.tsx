@@ -10,6 +10,7 @@ import {
   errorIdForField,
   CronInput,
   CronSelect,
+  ToggleRow,
   TrayInput,
 } from "./view-fields.tsx";
 import { ScheduleSentence } from "./view-schedule-sentence.tsx";
@@ -221,7 +222,7 @@ export function ScheduleTimeZone(props: CronProps) {
     </>
   );
 }
-/** Schedule settings too large for the tray: the event source and process-backed notes. */
+/** Schedule settings too large for the tray, including the optional limit on all runs. */
 export function ScheduleDetails(props: CronProps) {
   return (
     <>
@@ -233,6 +234,41 @@ export function ScheduleDetails(props: CronProps) {
           <EventSourceFields {...props} />
         </div>
       ) : undefined}
+      <div class="settings-group cron-editor-card">
+        <ToggleRow
+          {...props}
+          field="activeHoursEnabled"
+          label={t("cron.form.activeHours")}
+          help={t("cron.form.activeHoursHelp")}
+        />
+        {props.form.activeHoursEnabled ? (
+          <>
+            <CronInput
+              {...props}
+              field="activeHoursStart"
+              label={t("cron.form.activeHoursStart")}
+              errorKey="activeHoursStart"
+              placeholder="09:00"
+            />
+            <CronInput
+              {...props}
+              field="activeHoursEnd"
+              label={t("cron.form.activeHoursEnd")}
+              errorKey="activeHoursEnd"
+              placeholder="17:00"
+            />
+            <CronInput
+              {...props}
+              field="activeHoursTimezone"
+              label={t("cron.form.timezoneOptional")}
+              help={t("cron.form.activeHoursTimezoneHelp")}
+              errorKey="activeHoursTimezone"
+              list="cron-tz-suggestions"
+              placeholder={t("cron.form.timezonePlaceholder")}
+            />
+          </>
+        ) : undefined}
+      </div>
     </>
   );
 }

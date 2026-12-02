@@ -16,6 +16,7 @@ import { withPluginServiceScheduler } from "../plugins/service-scheduler-binding
 import { createPluginServiceSchedulerRunner } from "../plugins/service-scheduler-context.js";
 import { createPluginServiceScheduler } from "../plugins/service-scheduler.js";
 import type { PluginServiceSchedulerV1 } from "../plugins/service-scheduler.types.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import type {
   ChannelAccountLifecycle,
   ChannelAccountLifetime,
@@ -113,14 +114,16 @@ export function createChannelAccountLifetime(
   const abort = new AbortController();
   const capabilityLease = createPluginRuntimeCapabilityLease("channel account");
   const instance = getPluginValueInstance(plugin);
-  const { scheduler } = createPluginServiceScheduler(
-    rootScheduler,
-    createPluginServiceSchedulerRunner({
-      registry,
-      record: instance?.owner?.record,
-      instance,
-      lease: capabilityLease,
-    }),
+  const runScheduled = createPluginServiceSchedulerRunner({
+    registry,
+    record: instance?.owner?.record,
+    instance,
+    lease: capabilityLease,
+  });
+  // Like the account task, scheduled callbacks open transports that outlive their job;
+  // inbound turns must not inherit the job's work scope, which closes when it settles.
+  const { scheduler } = createPluginServiceScheduler(rootScheduler, (run) =>
+    runOutsideAsyncWorkScope(() => runScheduled(run)),
   );
   abort.signal.addEventListener("abort", scheduler.beginClose, { once: true });
   return { plugin, abort, capabilityLease, scheduler };

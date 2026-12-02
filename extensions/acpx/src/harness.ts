@@ -105,6 +105,24 @@ const NATIVE_TOOL_REQUIREMENTS = {
     "image_generate",
     "video_generate",
   ],
+  // Antigravity ACP server 1.5.2 (agy-acp-server, darwin-arm64): tool configuration in its
+  // localharness_external helper, including the browser, scheduling and subagent tools.
+  antigravity: [
+    ...LOCAL_TOOL_REQUIREMENTS,
+    "process",
+    "browser",
+    "web_fetch",
+    "web_search",
+    "sessions_spawn",
+    "sessions_send",
+    "sessions_list",
+    "subagents",
+    "skills_read",
+    "view_image",
+    "ask_user",
+    "automations",
+    "image_generate",
+  ],
 } as const;
 
 export function createAcpAgentHarness(params: {
@@ -152,15 +170,16 @@ export function createAcpAgentHarness(params: {
   return {
     id,
     label: params.label,
-    autoSelection: { providerIds: [] },
+    modelCatalogProviderIds: [id],
+    autoSelection: { providerIds: [id] },
     authBootstrap: "harness",
     executionEnvironment: "host-only",
     conversationToolPolicyNativeTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
-    supports: ({ requestedRuntime, modelProvider }) => {
+    supports: ({ provider, requestedRuntime, modelProvider }) => {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
       }
-      if (requestedRuntime !== id) {
+      if (requestedRuntime !== id && !(requestedRuntime === "auto" && provider === id)) {
         return { supported: false, reason: `Choose ${params.label} explicitly` };
       }
       if (modelProvider?.endpointOverrides === undefined) {

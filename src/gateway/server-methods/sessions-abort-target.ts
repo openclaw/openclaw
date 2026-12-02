@@ -5,44 +5,25 @@ import {
   getRpcSourceIdentity,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
 import {
   resolveStoredSessionKeyForAgentStore,
   resolveStoredSessionOwnerAgentId,
 } from "../session-store-key.js";
 
+/** `sources` are the chat's own (selected by its target); a visible one names the key it runs on. */
 export function resolveAbortSessionKey(params: {
   sources: Iterable<readonly [string, RpcSourceRef]>;
   requestedKey: string;
-  canonicalKey: string;
   activeRunSessionKey?: string;
   aliasKeys?: string[];
-  agentId?: string;
-  defaultAgentId?: string;
 }): string {
   if (params.activeRunSessionKey) {
     return params.activeRunSessionKey;
   }
-  const candidates = new Set([
-    params.canonicalKey,
-    params.requestedKey,
-    ...(params.aliasKeys ?? []),
-  ]);
   for (const [, active] of params.sources) {
-    if (active.adapter.controlUiVisible === false) {
-      continue;
-    }
-    const identity = getRpcSourceIdentity(active);
-    if (candidates.has(identity.sessionKey)) {
-      const owner = resolveChatRunOwnerAgentId({
-        agentId: identity.agentId,
-        sessionKey: identity.sessionKey,
-        defaultAgentId: params.defaultAgentId,
-      });
-      if (!params.agentId || owner === normalizeAgentId(params.agentId)) {
-        return identity.sessionKey;
-      }
+    if (active.adapter.controlUiVisible !== false) {
+      return getRpcSourceIdentity(active).sessionKey;
     }
   }
   return params.aliasKeys?.[0] ?? params.requestedKey;

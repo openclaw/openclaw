@@ -2,8 +2,8 @@
 import { PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EarlyGateway, takeEarlyGatewaySubscription } from "./gateway-boot.ts";
-import { useHandshakeHarness } from "./gateway-handshake.test-support.ts";
-import { getLatestWebSocket, wsInstances } from "./gateway-socket.test-support.ts";
+import { challengeConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
+import { wsInstances } from "./gateway-socket.test-support.ts";
 import type { GatewayHelloOk } from "./gateway.ts";
 
 let nextRequestId = 0;
@@ -21,14 +21,7 @@ beforeEach(() => {
 afterEach(() => boot.client.stop());
 
 async function handshake() {
-  const socket = getLatestWebSocket();
-  socket.emitOpen();
-  socket.emitConnectChallenge({ nonce: "test-nonce", ts: 1_800_000_000_000 });
-  await vi.advanceTimersByTimeAsync(0);
-  const connect = socket.sent
-    .map((value) => JSON.parse(value))
-    .find((frame) => frame.method === "connect");
-  expect(connect).toBeDefined();
+  const { ws: socket, connectFrame: connect } = await challengeConnect(boot.client, "test-nonce");
   expect(socket.sent.map((value) => JSON.parse(value).method)).toEqual(["connect"]);
   return { socket, connect };
 }
@@ -36,15 +29,21 @@ async function handshake() {
 async function acceptHello(
   { socket, connect }: Awaited<ReturnType<typeof handshake>>,
   auth?: GatewayHelloOk["auth"],
+  features?: GatewayHelloOk["features"],
 ) {
   socket.emitMessage({
     type: "res",
     id: connect.id,
     ok: true,
-    payload: { type: "hello-ok", protocol: PROTOCOL_VERSION, ...(auth ? { auth } : {}) },
+    payload: {
+      type: "hello-ok",
+      protocol: PROTOCOL_VERSION,
+      ...(auth ? { auth } : {}),
+      ...(features ? { features } : {}),
+    },
   });
   await vi.dynamicImportSettled();
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(socket.sent.join("\n")).toContain('"sessions.messages.subscribe"'));
   const subscription = socket.sent
     .map((value) => JSON.parse(value))
     .find((frame) => frame.method === "sessions.messages.subscribe");
@@ -427,4 +426,34 @@ it("does not admit history after retirement while its runtime is loading", async
     loading.resolve();
     vi.doUnmock("../lib/sessions/session-message-subscriptions.runtime.ts");
   }
+});
+
+it.each([false, true])(
+  "gates identity-only early approval replay on the advertised recipient capability: %s",
+  async (advertised) => {
+    const connection = await handshake();
+    const subscription = await acceptHello(
+      connection,
+      {
+        role: "operator",
+        scopes: ["operator.sessions.read"],
+        profileActivityViewerId: "creator",
+      },
+      { capabilities: advertised ? ["session-approval-recipients-v1"] : [] },
+    );
+    expect(subscription.params.includeApprovals === true).toBe(advertised);
+  },
+);
+
+it("requests approval replay only for an authenticated profile, not a bare principal", async () => {
+  const { canSubscribeSessionApprovals } = await import("../app/session-approval-access.ts");
+  const hello: GatewayHelloOk = {
+    type: "hello-ok",
+    protocol: PROTOCOL_VERSION,
+    auth: { role: "operator", scopes: ["operator.sessions.read"] },
+    features: { capabilities: ["session-approval-recipients-v1"] },
+  };
+  expect(canSubscribeSessionApprovals(hello, undefined, { id: "principal" })).toBe(false);
+  const profile = { id: "creator", identity: { type: "profile" as const, id: "creator" } };
+  expect(canSubscribeSessionApprovals(hello, undefined, profile)).toBe(true);
 });

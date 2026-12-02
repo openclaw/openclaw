@@ -87,6 +87,9 @@ import {
 } from "./lib/gateway-startup-resume.ts";
 import { selectSlowStartupTraceDurations } from "./lib/gateway-startup-trace-ranking.js";
 import { createGatewayWsClient } from "./lib/gateway-ws-client.ts";
+import type { seedFleetHistory } from "./perf/fleet-startup-history.ts";
+
+type FleetReader = Awaited<ReturnType<typeof seedFleetHistory>>;
 
 type GatewayBenchCase = {
   agentDatabaseMib?: number;
@@ -121,6 +124,7 @@ type ExitListenerSnapshot = {
 };
 
 type GatewaySample = {
+  buildCommit?: string;
   restartRecovery?: {
     resumed: number;
     skipped: number;
@@ -306,6 +310,12 @@ const GATEWAY_CASES: readonly GatewayBenchCase[] = [
       },
       cron: { enabled: false },
     },
+  },
+  {
+    id: "fleetHistory",
+    name: "gateway, first saved chat history across 570 agent stores",
+    runByDefault: false,
+    config: BASE_CONFIG,
   },
   {
     id: "slowAgentDatabase",
@@ -792,7 +802,7 @@ function collectResultFailures(
         missing.push("/readyz");
       }
       if (sample.firstSessionRpc.ms == null) {
-        missing.push("sessions.list");
+        missing.push(result.id === "fleetHistory" ? "chat.history" : "sessions.list");
       }
       if (sample.completionMs == null) {
         missing.push("completion");
@@ -1944,22 +1954,47 @@ async function waitForFirstSessionRpc(params: {
   readyAgentId?: string;
   agentId?: string;
   authToken?: string;
+  fleetReader?: FleetReader;
 }): Promise<GatewaySample["firstSessionRpc"]> {
   let attempts = 0;
   let lastError: string | null = null;
   let connectMs: number | null = null;
+  const fleet = params.fleetReader;
   const method = params.agentId ? "chat.history" : "sessions.list";
   const sessionKey = `agent:${params.agentId ?? "incident-agent-01"}:bench-0`;
   while (performance.now() < params.deadlineAt && !params.isDone()) {
     attempts++;
     const remaining = () => Math.max(1, params.deadlineAt - performance.now());
+    const challenge = fleet
+      ? Promise.withResolvers<{ nonce: string; ts: number } | null>()
+      : undefined;
     const client = createGatewayWsClient({
       url: `ws://127.0.0.1:${params.port}`,
+      onEvent({ event, payload }) {
+        if (
+          event === "connect.challenge" &&
+          isRecord(payload) &&
+          typeof payload.nonce === "string" &&
+          typeof payload.ts === "number"
+        ) {
+          challenge?.resolve({ nonce: payload.nonce, ts: payload.ts });
+        }
+      },
       openTimeoutMs: remaining(),
       handshakeTimeoutMs: remaining(),
     });
+    const challengeTimer = challenge
+      ? setTimeout(() => challenge.resolve(null), remaining())
+      : undefined;
+    if (challenge) {
+      client.ws.once("close", () => challenge.resolve(null));
+    }
     try {
       await client.waitOpen();
+      const received = await challenge?.promise;
+      if (fleet && !received) {
+        throw new Error("Gateway closed or timed out before device challenge");
+      }
       const connected = await client.request(
         "connect",
         {
@@ -1974,6 +2009,7 @@ async function waitForFirstSessionRpc(params: {
           },
           role: "operator",
           ...(params.authToken ? { auth: { token: params.authToken } } : {}),
+          ...(fleet && received ? fleet.sign(received.nonce, received.ts) : {}),
           scopes: ["operator.read"],
           caps: [],
         },
@@ -1981,6 +2017,14 @@ async function waitForFirstSessionRpc(params: {
       );
       if (!connected.ok) {
         throw new Error(`connect: ${JSON.stringify(connected.error)}`);
+      }
+      if (fleet) {
+        const grant = isRecord(connected.payload) ? connected.payload.auth : undefined;
+        assert(
+          isRecord(grant) && grant.method === "device-token",
+          "Fleet reader must use its device token",
+        );
+        assert.deepEqual(grant.scopes, ["operator.read"]);
       }
       connectMs ??= performance.now() - params.startAt;
       const response = await client.request(
@@ -2003,8 +2047,9 @@ async function waitForFirstSessionRpc(params: {
         if (
           !isRecord(response.payload) ||
           response.payload.sessionKey !== sessionKey ||
-          response.payload.sessionId !== `slow-db-bench-${params.agentId}` ||
-          !Array.isArray(response.payload.messages)
+          response.payload.sessionId !== (fleet?.sessionId ?? `slow-db-bench-${params.agentId}`) ||
+          !Array.isArray(response.payload.messages) ||
+          (fleet && !response.payload.messages.some(fleet.matchesMessage))
         ) {
           throw new Error("chat.history has not returned the seeded session");
         }
@@ -2045,6 +2090,7 @@ async function waitForFirstSessionRpc(params: {
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
     } finally {
+      clearTimeout(challengeTimer);
       if (client.ws.readyState !== client.ws.CLOSED) {
         const closed = new Promise<void>((resolve) => {
           client.ws.once("close", () => resolve());
@@ -2177,11 +2223,33 @@ async function runGatewaySample(
       );
     }
     let resumeProvider: Awaited<ReturnType<typeof startStartupResumeProvider>> | undefined;
-    const configPath = writeConfig(root, options.benchCase);
+    const fleet =
+      options.benchCase.id === "fleetHistory"
+        ? await import("./perf/fleet-startup-history.ts")
+        : undefined;
+    let buildCommit: string | undefined;
+    if (fleet) {
+      // The fixture writers and runtime must come from the same checkout.
+      buildCommit = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: fileURLToPath(new URL("..", import.meta.url)),
+        encoding: "utf8",
+      }).trim();
+      const buildInfo: unknown = JSON.parse(
+        readFileSync(path.join(path.dirname(options.entry), "build-info.json"), "utf8"),
+      );
+      assert(
+        isRecord(buildInfo) && buildInfo.commit === buildCommit,
+        "Build the selected entry from this revision with the sourcePerformance build profile",
+      );
+    }
+    const configPath = fleet
+      ? fleet.writeFleetHistoryConfig(root)
+      : writeConfig(root, options.benchCase);
     if (options.benchCase.id === "teamBoot") {
       copyFileSync(configPath, `${configPath}.bak`);
     }
     const env = createGatewayBenchEnv(root, configPath, { caseEnv: options.benchCase.env });
+    const fleetReader = await fleet?.seedFleetHistory(root, env);
     const heapExitPath = options.heapProfDir
       ? path.resolve(
           options.heapProfDir,
@@ -2304,7 +2372,7 @@ async function runGatewaySample(
         options.entry,
         port,
         nodeOptions,
-        options.benchCase.id === "teamBoot" || slowAgent ? "token" : "none",
+        options.benchCase.id === "teamBoot" || slowAgent || fleet ? "token" : "none",
       );
       const command = buildGatewayBenchCommand(childArgs, options);
       const hostLoadBefore = loadavg();
@@ -2455,6 +2523,7 @@ async function runGatewaySample(
                 isDone: () => childExited,
                 requireSeededSession: options.benchCase.id === "teamBoot",
                 ...(slowAgent ? { readyAgentId: SLOW_DATABASE_AGENT_IDS[0] } : {}),
+                ...(fleetReader ? { agentId: fleetReader.agentId, fleetReader } : {}),
                 ...(options.benchCase.id === "teamBoot" || slowAgent
                   ? { authToken: TEAM_BOOT_AUTH_TOKEN }
                   : {}),
@@ -2661,6 +2730,7 @@ async function runGatewaySample(
         exitMs,
         firstOutputMs,
         firstSessionRpc,
+        ...(buildCommit ? { buildCommit } : {}),
         gatewayReadyLogLine,
         gatewayReadyLogMs,
         healthz,

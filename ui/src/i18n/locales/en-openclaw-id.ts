@@ -9,7 +9,7 @@ const enOpenClawId = {
     errorApprovalTab:
       "Another tab is waiting for browsers to approve. Use that tab, or close it and retry here.",
     errorApprovalExpired:
-      "This browser request expired or was cancelled. Start a new request on the other browser.",
+      "The other browser’s request expired or was canceled. Start a new request there.",
     errorApprovalWait:
       "Wait for the verification number on both screens. Approve only if the numbers match.",
     technicalDetails: "Technical details",
@@ -18,6 +18,9 @@ const enOpenClawId = {
     errorNotPrepared: "Setup is not ready. Close this dialog and start again.",
     errorAlreadyLinked:
       "Remote access is already set up. Close this dialog and check its status in the account menu.",
+    errorBindingUnpublished:
+      "OpenClaw ID doesn't have this claw's new keys yet. Publish them from the account menu, then unlink.",
+    errorClawChanged: "This claw changed since this warning. Close it and check again.",
     errorNotLinked:
       "Remote access is not set up. Turn it on from the computer that runs this claw.",
     errorIssuerUnavailable: "Could not reach OpenClaw ID. Try again shortly.",
@@ -61,9 +64,9 @@ const enOpenClawId = {
       "Could not prepare setup automatically. Get a link code from Add a claw and paste it below.",
     error_devices: "Could not load your devices. Close this dialog and try again.",
     error_remove:
-      "Could not confirm that access was removed. Check Your devices before trying again.",
+      "Could not confirm that access was removed. Check Signed-in devices before trying again.",
     error_approval:
-      "Could not confirm the approval. Check Your devices. If the new browser has access, remove its access before starting a new request.",
+      "Could not confirm the approval. Check Signed-in devices. If the new browser has access, remove its access before starting a new request.",
     error_saveKit: "Could not save the kit this way. Use another option or copy it.",
     error_signOut: "Could not sign out of OpenClaw ID. Reload this page and try again.",
     error_open: "Could not open this. Try again.",
@@ -84,7 +87,7 @@ const enOpenClawId = {
     kitUsedNotice: "Your recovery kit was used to add {device}",
     kitUsedNoticeUnknown: "Your recovery kit was used to add a device",
     kitUsedNoticeBody:
-      "If this wasn’t you, remove it in Your devices. Your recovery kit can still add devices: to stop it, relink this claw as a new claw on the computer that runs it.",
+      "If this wasn’t you, remove it in Signed-in devices. Your recovery kit can still add devices: to stop it, relink this claw as a new claw on the computer that runs it.",
     signIn: "Sign in with OpenClaw ID",
     signInLocalOnly:
       "Sign in through Tailscale or another personal sign-in, or on the computer that runs this claw.",
@@ -102,7 +105,6 @@ const enOpenClawId = {
     ownerRole: "Owner",
     memberRoleOnClaw: "{role} on {claw}",
     thisClaw: "this claw",
-    signInBody: "Reach this claw from other devices and invite people",
     encryptedConnection: "End-to-end encrypted",
     thisDevice: "{label} · this device",
     unnamedDevice: "Approved browser",
@@ -113,7 +115,7 @@ const enOpenClawId = {
     copyRemoteLink: "Copy claw link",
     remoteLinkCopied: "Claw link copied",
     remoteLinkCopyFailed: "Could not copy the claw link. Try again.",
-    yourDevices: "Your devices",
+    yourDevices: "Signed-in devices",
     reachOffer: "Signed in as {account}. Reach this claw from anywhere?",
     makeReachableLocalOnly:
       "To turn on remote access, sign in as an admin through Tailscale or another personal sign-in, or open OpenClaw on the computer that runs this claw.",
@@ -124,6 +126,7 @@ const enOpenClawId = {
     roleOperator: "Operator",
     roleViewer: "Viewer",
     moveToNewKeys: "Move to new keys",
+    unlinkFromOpenClawId: "Unlink from OpenClaw ID",
     keyRecoverySignIn: "Sign in with OpenClaw ID from the account menu, then move to new keys.",
     keysMissing: "Remote access is off: a key file is missing",
     keysMismatch: "Remote access is off: a key file doesn't match",
@@ -140,7 +143,6 @@ const enOpenClawId = {
     nodeAskedToJoin: "{name} asked to join as a node",
     joinRequestDetail: "Approve or deny it in Access → People.",
     joinRequestTimeLeft: "{time} left to decide",
-    joinRequestPrompt: "Join request",
     joinRequestMore: "{count} more waiting",
     joinRequestLater: "Later",
     joinRequestReview: "Review",

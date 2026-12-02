@@ -294,7 +294,7 @@ export type ReplyPayloadMetadata = {
   commandReply?: true;
   /** Inline acknowledgements accompany a model turn and do not own another command input. */
   inlineCommandReply?: true;
-  /** A read-only status command exchange belongs in history, not model context. */
+  /** A status or fast approval exchange belongs in history, not model context. */
   contextFreeCommand?: true;
   /** Host-owned acknowledgement after this final payload is confirmed delivered. */
   onFinalDeliverySuccess?: () => void;
@@ -398,6 +398,21 @@ export function setReplyPayloadMetadata<T extends object>(
 
 export function getReplyPayloadMetadata(payload: object): ReplyPayloadMetadata | undefined {
   return replyPayloadMetadata.get(payload);
+}
+
+/** Let the channel's native reply plan supply the automatic target, preserving explicit replies. */
+export function stripImplicitReplyToId(payload: ReplyPayload): ReplyPayload {
+  return payload.replyToId && getReplyPayloadMetadata(payload)?.replyToIdExplicit === false
+    ? copyReplyPayloadMetadata(payload, { ...payload, replyToId: undefined })
+    : payload;
+}
+
+export function hasExplicitReplyTarget(payload: ReplyPayload): boolean {
+  return Boolean(
+    getReplyPayloadMetadata(payload)?.replyToIdExplicit ||
+    payload.replyToTag ||
+    payload.replyToCurrent,
+  );
 }
 
 /** Remove only recorded normalization decoration when appending a preview chunk. */

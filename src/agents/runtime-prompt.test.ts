@@ -1,8 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as activeNodeContext from "../infra/active-node-context.js";
+import { captureEnv } from "../test-utils/env.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { resolveSessionGitCoauthorPrompt } from "./git-coauthor-prompt.js";
 import { resolveAgentRuntimePrompt } from "./runtime-prompt.js";
+import { detectRuntimeShell, resolveRuntimeShell } from "./shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
 
 const {
@@ -36,8 +42,10 @@ vi.mock("../config/channel-capabilities.js", async (importOriginal) => ({
   resolveChannelCapabilities: resolveChannelCapabilitiesMock,
 }));
 
+// mock-isolation: Fix host shell facts; shell-utils tests cover actual resolution.
 vi.mock("./shell-utils.js", () => ({
   detectRuntimeShell: vi.fn(() => "zsh"),
+  resolveRuntimeShell: vi.fn(async () => "zsh"),
 }));
 
 vi.mock("./git-coauthor-prompt.js", () => ({
@@ -59,6 +67,8 @@ describe("resolveAgentRuntimePrompt", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(detectRuntimeShell).mockReset().mockReturnValue("zsh");
+    vi.mocked(resolveRuntimeShell).mockReset().mockResolvedValue("zsh");
     vi.mocked(resolveSessionGitCoauthorPrompt).mockResolvedValue(gitCoauthorPrompt);
   });
 
@@ -107,6 +117,60 @@ describe("resolveAgentRuntimePrompt", () => {
         messageToolHints: ["Use the message tool."],
       }),
     );
+  });
+
+  it.runIf(process.platform !== "win32").each([
+    { name: "local exec", expected: "sh" },
+    { name: "sandbox", sandboxed: true },
+    { name: "node exec", config: { tools: { exec: { host: "node" } } } },
+    { name: "remote workspace", remoteWorkspace: true },
+  ] as const)("reports the headless shell only for $name", async (scenario) => {
+    const keys = [
+      "SHELL",
+      "PATH",
+      "OPENCLAW_SHELL",
+      "POWERSHELL_DISTRIBUTION_CHANNEL",
+      "BASH_VERSION",
+      "ZSH_VERSION",
+      "FISH_VERSION",
+      "KSH_VERSION",
+      "NU_VERSION",
+      "NUSHELL_VERSION",
+    ];
+    const env = captureEnv(keys);
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-headless-shell-"));
+    onTestFinished(() => {
+      env.restore();
+      fs.rmSync(bin, { recursive: true, force: true });
+    });
+    for (const key of keys) {
+      delete process.env[key];
+    }
+    fs.symlinkSync("/bin/sh", path.join(bin, "sh"));
+    process.env.PATH = bin;
+    const actual = await vi.importActual<typeof import("./shell-utils.js")>("./shell-utils.js");
+    vi.mocked(detectRuntimeShell).mockReturnValueOnce(undefined);
+    vi.mocked(resolveRuntimeShell).mockImplementationOnce(actual.resolveRuntimeShell);
+    const options: {
+      config?: OpenClawConfig;
+      sandboxed?: boolean;
+      remoteWorkspace?: boolean;
+      expected?: string;
+    } = scenario;
+    const result = await resolveAgentRuntimePrompt({
+      ...options,
+      agentId: "main",
+      model: "openai/gpt-test",
+      workspaceDir: "/tmp/workspace",
+      preparedGitCoauthorPrompt: null,
+    });
+
+    expect(result.runtimeInfo.shell).toBe(options.expected);
+    const prompt = await buildConfiguredAgentSystemPrompt({
+      ...result,
+      workspaceDir: "/tmp/workspace",
+    });
+    expect(prompt.includes("shell=sh")).toBe(options.expected === "sh");
   });
 
   it("prepares independent runtime facts before waiting for active-node context", async () => {

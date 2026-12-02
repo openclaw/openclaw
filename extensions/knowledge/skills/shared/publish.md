@@ -9,7 +9,8 @@
   ID and filename. Edits supply all three from a current read.
 - Collections (`aliases`, `tags`, `dependencies`, `fields`) replace when supplied
   and are preserved when omitted. Empty clears. Supplying `fields` replaces the
-  whole object.
+  whole object. To add or remove only aliases, use `knowledge_annotate`
+  `aliases` instead of a page save.
 - `save_page` cannot set lifecycle, entity IDs, claim kinds, relationships or
   arbitrary frontmatter. Don't smuggle them into `fields`. Unsupported facts go
   in attributed prose.

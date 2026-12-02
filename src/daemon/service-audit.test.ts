@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import "./test-helpers/service-audit-mocks.js";
+import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import {
   auditGatewayServiceConfig as inspectGatewayServiceConfig,
   checkManagedServiceEnvDrift,
@@ -90,6 +92,23 @@ it("reports pending pin migration without recommending a different runtime", asy
   expect(result.runtimeNote).toBe("Runtime pin migration pending; run openclaw doctor.");
   expect(hasIssue(result, codes.gatewayRuntimeNodeVersionManager)).toBe(false);
   expect(hasIssue(result, codes.gatewayRuntimeNodeSystemMissing)).toBe(false);
+});
+
+it.skipIf(process.platform !== "darwin")("audits binary LaunchAgent startup flags", async () => {
+  const env = { HOME: tempDirs.make("launchd-policy-") };
+  const plistPath = resolveLaunchAgentPlistPath(env);
+  await fs.mkdir(path.dirname(plistPath), { recursive: true });
+  execFileSync("/usr/bin/plutil", ["-convert", "binary1", "-o", plistPath, "--", "-"], {
+    input: `<plist><dict>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+</dict></plist>`,
+  });
+
+  const result = await audit(null, { env, platform: "darwin" });
+  const issueCodes = result.issues.map((issue) => issue.code);
+  expect(issueCodes).not.toContain("launchd-run-at-load");
+  expect(issueCodes).toContain("launchd-keep-alive");
 });
 
 const auditBun = () =>

@@ -3,7 +3,6 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection-resolve.js";
 import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-migrate.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -81,7 +80,7 @@ describe("utility model separation persistence", () => {
   });
 
   it.each(["fresh", "existing", "included-models"] as const)(
-    "preserves previous source intent for a %s config write",
+    "does not choose a model or separate utility routing during a %s config write",
     async (kind) => {
       const { home, configPath, config, io } = fixture();
       const includePath = path.join(home, "models.json");
@@ -101,11 +100,9 @@ describe("utility model separation persistence", () => {
 
       const after = await io.readConfigFileSnapshot();
       expect(after.valid).toBe(true);
-      expect(after.sourceConfig.agents?.defaults?.model).toEqual(
-        kind === "fresh" ? undefined : { primary: "local-fixture/small" },
-      );
+      expect(after.sourceConfig.agents?.defaults?.model).toBeUndefined();
       expect(after.sourceConfig.agents?.defaults?.utilityModel).toBe("local-fixture/small");
-      expect(after.sourceConfig.meta?.migrations?.utilityModelSeparation).toBe(true);
+      expect(after.sourceConfig.meta?.migrations?.utilityModelSeparation).toBeUndefined();
       if (kind === "included-models") {
         expect(JSON.parse(await fs.readFile(configPath, "utf8")).models).toEqual({
           $include: "models.json",
@@ -115,51 +112,93 @@ describe("utility model separation persistence", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps chat routing unchanged through an unrelated write (marked: %s)",
+    async (marked) => {
+      const { configPath, config, io } = fixture();
+      config.models!.providers!.ordinary = localProvider("chat");
+      if (marked) {
+        config.meta = { migrations: { utilityModelSeparation: true } };
+      }
+      await fs.writeFile(configPath, JSON.stringify(config));
+      const resolve = (cfg: OpenClawConfig) =>
+        resolveConfiguredModelRef({
+          cfg,
+          agentId: "main",
+          defaultProvider: "ordinary",
+          allowManifestNormalization: false,
+          allowPluginNormalization: false,
+        });
+      expect(resolve(config)).toEqual({
+        provider: marked ? "ordinary" : "local-fixture",
+        model: marked ? "chat" : "small",
+      });
+      await io.writeConfigFile({ ...config, gateway: { mode: "local", port: 19097 } });
+      const after = (await io.readConfigFileSnapshot()).sourceConfig;
+      expect(resolve(after)).toEqual(resolve(config));
+      expect(after.agents).toEqual(config.agents);
+      expect(after.models).toEqual(config.models);
+      expect(after.meta?.migrations?.utilityModelSeparation).toBe(marked ? true : undefined);
+    },
+  );
+
   it.each([
     { change: "provider", expected: "remaining/second" },
     { change: "selected-row", expected: "local-fixture/second" },
     { change: "replacement", expected: "local-fixture/replacement" },
     { change: "default-row", expected: "local-fixture/small" },
-    { change: "all-providers", expected: `${DEFAULT_PROVIDER}/${DEFAULT_MODEL}` },
-  ])(
-    "persists the remaining route after explicit $change removal",
-    async ({ change, expected }) => {
-      const { configPath, config: previous, io } = fixture();
-      const fallbacks = ["backup/model@backup:account"];
-      expectDefined(previous.agents?.defaults, "defaults").model = { fallbacks };
-      const providers = expectDefined(previous.models?.providers, "providers");
-      const provider = expectDefined(providers["local-fixture"], "provider");
-      if (change === "selected-row") {
-        provider.models.push(...localProvider("second").models);
-      } else if (change === "provider") {
-        providers.remaining = localProvider("second");
-      } else if (change === "default-row") {
-        providers[DEFAULT_PROVIDER] = localProvider(DEFAULT_MODEL);
-      }
-      await fs.writeFile(configPath, JSON.stringify(previous));
-      const candidate: OpenClawConfig = {
-        ...previous,
-        models: {
-          providers:
-            change === "default-row"
-              ? { "local-fixture": provider }
-              : change === "all-providers"
-                ? {}
-                : {
-                    [change === "provider" ? "remaining" : "local-fixture"]: localProvider(
-                      change === "replacement" ? "replacement" : "second",
-                    ),
-                  },
-        },
-      };
-      await io.writeConfigFile(candidate);
-      const after = await io.readConfigFileSnapshot();
-      expect(after.valid).toBe(true);
-      expect(after.sourceConfig.agents?.defaults?.model).toEqual({ primary: expected, fallbacks });
-      expect(after.sourceConfig.models).toEqual(candidate.models);
-      expect(after.sourceConfig.meta?.migrations?.utilityModelSeparation).toBe(true);
-    },
-  );
+    { change: "all-providers", expected: undefined },
+  ])("leaves the primary unset after explicit $change removal", async ({ change, expected }) => {
+    const { configPath, config: previous, io } = fixture();
+    const fallbacks = ["backup/model@backup:account"];
+    expectDefined(previous.agents?.defaults, "defaults").model = { fallbacks };
+    const providers = expectDefined(previous.models?.providers, "providers");
+    const provider = expectDefined(providers["local-fixture"], "provider");
+    if (change === "selected-row") {
+      provider.models.push(...localProvider("second").models);
+    } else if (change === "provider") {
+      providers.remaining = localProvider("second");
+    } else if (change === "default-row") {
+      providers.openai = localProvider("gpt-6-astra");
+    }
+    await fs.writeFile(configPath, JSON.stringify(previous));
+    const candidate: OpenClawConfig = {
+      ...previous,
+      models: {
+        providers:
+          change === "default-row"
+            ? { "local-fixture": provider }
+            : change === "all-providers"
+              ? {}
+              : {
+                  [change === "provider" ? "remaining" : "local-fixture"]: localProvider(
+                    change === "replacement" ? "replacement" : "second",
+                  ),
+                },
+      },
+    };
+    await io.writeConfigFile(candidate);
+    const after = await io.readConfigFileSnapshot();
+    expect(after.valid).toBe(true);
+    expect(after.sourceConfig.agents?.defaults?.model).toEqual({ fallbacks });
+    expect(
+      resolveConfiguredModelRef({
+        cfg: after.sourceConfig,
+        defaultProvider: "ordinary",
+        allowManifestNormalization: false,
+        allowPluginNormalization: false,
+      }),
+    ).toEqual(
+      expected
+        ? {
+            provider: expected.slice(0, expected.indexOf("/")),
+            model: expected.slice(expected.indexOf("/") + 1),
+          }
+        : undefined,
+    );
+    expect(after.sourceConfig.models).toEqual(candidate.models);
+    expect(after.sourceConfig.meta?.migrations?.utilityModelSeparation).toBeUndefined();
+  });
 
   it.each(["${LOCAL_MODEL}", "prefix-${LOCAL_MODEL}"])(
     "retains dynamic catalog selection through a staged and unrelated write: %s",
@@ -187,7 +226,6 @@ describe("utility model separation persistence", () => {
           cfg: after.sourceConfig,
           agentId: "main",
           defaultProvider: "ordinary",
-          defaultModel: "primary",
           allowManifestNormalization: false,
           allowPluginNormalization: false,
         }),

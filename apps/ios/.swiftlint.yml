@@ -29,6 +29,25 @@ custom_rules:
     regex: '(Color\.accentColor|(^|[^A-Za-z0-9_])\.accentColor\b|Color\.(red|green|orange|cyan|blue|yellow|purple|pink)\b|\.(foregroundStyle|tint|fill|stroke|strokeBorder|background)\(\s*\.(red|green|orange|cyan|blue|yellow|purple|pink)\b|Color\(red:\s*0\s*/\s*255\.0,\s*green:\s*122\s*/\s*255\.0,\s*blue:\s*255\s*/\s*255\.0\))'
     message: "Use OpenClawBrand or OpenClawChatTheme design tokens instead of raw accent/status colors."
     severity: error
+  openclaw_design_fonts:
+    name: "OpenClaw design fonts"
+    included: 'apps/(?:ios/(?:Sources|ShareExtension|ActivityWidget|WatchApp)|shared/OpenClawKit/Sources/OpenClawChatUI)/'
+    # These shared views are compiled only for macOS.
+    excluded: '/OpenClawChatUI/(?:ChatEffortControl|ChatSessionIconPicker|ChatSessionSidebar\+Row)\.swift$'
+    # Match the modifier, not its argument, so comments and strings are not diagnostics.
+    # System fonts on SF Symbols and TipKit images size artwork, not text.
+    regex: |-
+      (?x)
+      (?= \.font \s* \( \s* (?: (?: (?:SwiftUI\.)? Font \s*)? \. | self\.font \b ) )
+      (?<! \bImage\s{0,16}\(\s{0,64}systemName\s{0,16}: [^);{}]{1,192} \){1,2}
+           (?: \s{0,64} \.(?:foregroundStyle|foregroundColor|imageScale|renderingMode|symbolRenderingMode|symbolVariant)
+               \s{0,16}\( [^();{}]{1,96} \) ){0,2} \s{0,64} )
+      (?<! \bconfiguration\.image\? \s{0,64} )
+      (?! (?<= \#else \s{1,64} ) \.font\(\.system\(size:\s*OpenClawChatTypography\.scaled\( )
+      \.font\b
+    match_kinds: identifier
+    message: "Use OpenClawType (app), OpenClawChatTypography (shared chat), WatchClawType (watch), or OpenClawActivityType (Live Activities) instead of raw fonts."
+    severity: error
   openclaw_public_url_logging:
     name: "OpenClaw public URL logging"
     regex: '\\\([^)\n]*(absoluteString|URL|Url|\burl)[^)\n]*privacy:\s*\.public'

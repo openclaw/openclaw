@@ -72,7 +72,7 @@ type RegisteredEventName = "message" | "app_mention";
 
 function createHandlers(eventName: RegisteredEventName, overrides?: SlackSystemEventTestOverrides) {
   const harness = createSlackSystemEventTestHarness(overrides);
-  const handleSlackMessage = vi.fn<SlackMessageHandler>(async () => {});
+  const handleSlackMessage = vi.fn<SlackMessageHandler>(async () => false);
   registerSlackMessageEvents({
     ctx: harness.ctx,
     handleSlackMessage,
@@ -387,7 +387,7 @@ describe("registerSlackMessageEvents", () => {
         threadInheritParent: false,
         recallSlackChannelType: () => channelType,
       });
-      registerSlackMessageEvents({ ctx: harness.ctx, handleSlackMessage: async () => {} });
+      registerSlackMessageEvents({ ctx: harness.ctx, handleSlackMessage: async () => false });
 
       const threadTs = "1712345678.123456";
       const channelId = channelType === "im" ? "D123" : channelType === "mpim" ? "G123" : "C123";
@@ -466,7 +466,7 @@ describe("registerSlackMessageEvents", () => {
       cfg: { channels: { slack } },
       defaultRequireMention: false,
     });
-    const handleSlackMessage = vi.fn(async () => {});
+    const handleSlackMessage = vi.fn(async () => false);
     registerSlackMessageEvents({ ctx, handleSlackMessage });
     const handler = requireMessageHandler(handlers.message ?? null);
     const emit = (event: Record<string, unknown>) =>

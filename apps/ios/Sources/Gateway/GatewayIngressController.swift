@@ -282,15 +282,18 @@ final class GatewayIngressController {
         self.sessionOrigin(stableID: stableID) != nil
     }
 
-    func sessionOrigin(stableID: String) -> CloudflareAccessOrigin? {
-        guard let origin = origin(stableID: stableID),
+    func sessionOrigin(
+        stableID: String,
+        displayedProfiles: [GatewaySettingsStore.GatewayRegistryEntry]? = nil) -> CloudflareAccessOrigin?
+    {
+        guard let origin = self.origin(stableID: stableID, profiles: displayedProfiles ?? self.profiles()),
               self.sessions.snapshot(for: origin) != nil
         else { return nil }
         return origin
     }
 
     func signOut(stableID: String, expectedOrigin: CloudflareAccessOrigin? = nil) async {
-        guard let origin = origin(stableID: stableID),
+        guard let origin = self.origin(stableID: stableID, profiles: self.profiles()),
               expectedOrigin == nil || expectedOrigin == origin
         else { return }
         _ = self.retireManagedAdmissions(origin: origin, revision: self.sessions.currentRevision(for: origin))
@@ -489,17 +492,17 @@ final class GatewayIngressController {
         return Route(url: url, stableID: profile.stableID, tls: tls)
     }
 
-    private func origin(stableID: String) -> CloudflareAccessOrigin? {
+    private func origin(
+        stableID: String,
+        profiles: [GatewaySettingsStore.GatewayRegistryEntry]) -> CloudflareAccessOrigin?
+    {
         let key = GatewayStableIdentifier.Key(stableID)
         // A replacement route cannot take ownership until the saved grant is retired.
         // Keep lookup and Sign out on that durable origin when retirement fails or suspends.
-        if let saved = self.profiles().first(where: { $0.id == key })?.accessOrigin {
+        if let saved = profiles.first(where: { $0.id == key })?.accessOrigin {
             return saved
         }
-        if let route = routes[key]?.route {
-            return try? CloudflareAccessOrigin(route.url)
-        }
-        return nil
+        return self.routes[key].flatMap { try? CloudflareAccessOrigin($0.route.url) }
     }
 
     private func checkRegistration(_ registration: Registration) throws {

@@ -97,9 +97,9 @@ function observeSettlement<T>(promise: Promise<T>) {
   return () => value;
 }
 
-function readRequest(frames: string[], index = 0) {
+function readRequest(frames: string[]) {
   const frame: { payload: ReturnType<typeof buildNodeInvokeRequest> } = JSON.parse(
-    frames[index] ?? "{}",
+    frames[0] ?? "{}",
   );
   return frame.payload;
 }

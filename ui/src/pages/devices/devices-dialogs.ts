@@ -160,18 +160,21 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
           ),
       );
     },
-    confirmTokenRevoke(deviceId: string, role: string): Promise<void> {
+    confirmTokenRevoke(device: { id: string; name: string }, role: string): Promise<void> {
       return confirmDestructiveAction(
         {
-          title: t("devices.inventory.revokePromptTitle", { role }),
+          title:
+            device.name === device.id
+              ? t("devices.inventory.revokePromptTitle", { role })
+              : t("devices.inventory.revokeNamedPromptTitle", { name: device.name }),
           message: t("devices.inventory.revokePromptBody"),
-          details: t("devices.inventory.deviceId", { id: deviceId }),
+          details: t("devices.inventory.deviceId", { id: device.id }),
           confirmLabel: t("devices.inventory.revoke"),
         },
         () =>
           host.runInventoryTask((pageState) =>
             revokeDeviceToken(pageState, {
-              deviceId,
+              deviceId: device.id,
               gatewayUrl: host.gatewayUrl(),
               role,
             }),

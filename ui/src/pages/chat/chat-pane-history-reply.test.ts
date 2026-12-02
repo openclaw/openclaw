@@ -75,7 +75,7 @@ it.each([true, false])(
     const messageId = found ? sourceId : "missing-message";
     vi.spyOn(pane, "updateComplete", "get").mockReturnValue(Promise.resolve(true));
     const revealMessage = vi.spyOn(pane.transcript, "revealMessage").mockReturnValue(true);
-    pane.openReplyMessage(messageId);
+    const navigation = pane.openReplyMessage(messageId);
     if (found) {
       expect(pane.currentReplyNavigationId(state.sessionKey)).toBe(sourceId);
       await vi.waitFor(() => expect(revealMessage).toHaveBeenCalledWith(sourceId));
@@ -97,6 +97,7 @@ it.each([true, false])(
       await vi.waitFor(() => expect(state.lastError).toBe("The original message is unavailable."));
       expect(revealMessage).not.toHaveBeenCalled();
     }
+    await navigation;
     expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
   },
 );
@@ -106,12 +107,12 @@ it("abandons reply navigation when the pane switches sessions", async () => {
   const request = vi.fn(() => deferred.promise);
   const { pane, state } = fixture(request);
   const revealMessage = vi.spyOn(pane.transcript, "revealMessage");
-  pane.openReplyMessage(sourceId);
+  const navigation = pane.openReplyMessage(sourceId);
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
   state.sessionKey = "agent:main:other";
   pane.resetOlderMessagesViewport();
   deferred.resolve(page([]));
-  await deferred.promise;
+  await navigation;
   await flushDeferredRowPrune();
   expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
   expect(revealMessage).not.toHaveBeenCalled();

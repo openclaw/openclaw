@@ -9,7 +9,14 @@ openclaw-browser-panel {
     bottom: var(--oc-terminal-reserve-bottom, 0px);
   }
   .bp--right {
-    top: var(--shell-topbar-height, 0);
+    /* Keep the full Browser header below the desktop caption buttons. */
+    top: max(
+      var(--shell-topbar-height, 0px),
+      min(
+        var(--openclaw-native-window-controls-width, 0px),
+        var(--openclaw-native-titlebar-height, 0px)
+      )
+    );
     right: var(--oc-terminal-reserve-right, 0px);
     bottom: var(--oc-terminal-reserve-bottom, 0px);
   }
@@ -143,7 +150,10 @@ openclaw-browser-panel {
     color: var(--text);
     font-size: 12px;
     line-height: 16px;
+    overflow: hidden;
     text-align: start;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   /* The "Go to" option belongs to the address being typed: hidden once focus leaves it. */
   .bp-toolbar .bp-toolbar-location:not(:focus-within) .bp-toolbar-go {
@@ -305,9 +315,38 @@ openclaw-browser-panel {
     position: relative;
     width: 100%;
   }
+  .bp-select-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+  }
+  .bp-select-list {
+    position: absolute;
+    left: clamp(0px, var(--bp-select-x), max(0px, 100% - 16rem));
+    top: clamp(0px, var(--bp-select-y), max(0px, 100% - 12rem));
+    box-sizing: border-box;
+    width: min(16rem, 100%);
+    max-height: min(12rem, 100%);
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
   .bp-stage--native {
     flex: 1 1 auto;
     min-height: 100px;
+  }
+  .bp-native-backdrop {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top left;
+    pointer-events: none;
+    user-select: none;
   }
   .bp-native-loading {
     display: block;
@@ -407,6 +446,27 @@ openclaw-browser-panel {
   }
   .bp-note--error {
     color: var(--danger);
+
+    > div {
+      display: inline-block;
+      max-inline-size: 100%;
+      padding-inline-end: 0.5em;
+      overflow-wrap: anywhere;
+
+      /* The shared text baseline keeps this gap below the copy when the toggle wraps. */
+      &:not(:last-child) {
+        margin-block-end: 6px;
+      }
+    }
+
+    /* Keep the toggle in the message line; expanded diagnostics take a full line. */
+    .lazy-view-error__details {
+      display: inline;
+    }
+
+    .lazy-view-error__summary {
+      margin-block-start: 0;
+    }
   }
 }
 

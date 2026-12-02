@@ -19,9 +19,6 @@ const MAX_BYTES = 2 * 1024 * 1024;
 export function createClawRouterConverseStream(
   ctx: Parameters<NonNullable<ProviderPlugin["createStreamFn"]>>[0],
 ) {
-  if (ctx.model.api !== "bedrock-converse-stream") {
-    return undefined;
-  }
   const route = asOptionalRecord(ctx.model.params?.[CLAWROUTER_ROUTE_METADATA_KEY]);
   return createConverseStreamFn(async (model, options) => {
     options.signal?.throwIfAborted();

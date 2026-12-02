@@ -25,7 +25,7 @@ function createHarness() {
   const broadcast = vi.fn();
   const invoke = async (
     operation: "get" | "put",
-    params: Record<string, unknown> = {},
+    params: Record<string, unknown>,
     respond = vi.fn<RespondFn>(),
   ) => {
     const getSpy = vi.spyOn(progressCardStore, "get").mockImplementation(get);

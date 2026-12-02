@@ -75,9 +75,10 @@ consistency as the live SQLite snapshots in the archive; separate stores are
 captured one after another, not at one shared instant. Rows committed after a
 store's snapshot belong to the next backup. With the Gateway stopped, the command
 holds offline custody instead. Git capture, including scheduled Git backups, uses
-the same online per-store snapshot path. Restore and generic local snapshots
-that select PostgreSQL still require the Gateway stopped and refuse while it is
-running: “stop through the service owner, then rerun.”
+the same online per-store snapshot path. PostgreSQL restore and generic local
+snapshots require offline ownership of the selected state directory. For an
+archive restore while the source Gateway runs, follow the
+[isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill).
 
 Mixed-engine installations use the same commands and archive format. Each
 store's physical engine and selected shared connection determine its capture;
@@ -554,6 +555,12 @@ untracked files and operator-staged changes remain outside the backup commit,
 even inside a backup scope. Already-committed unrelated files remain in Git;
 backup creation does not scrub their history or remove them from later trees.
 
+Repository Git hooks still run. Before reporting success or pushing, OpenClaw checks
+that the committed tree matches the prepared snapshot. If a hook unstages or
+changes an artifact, creation fails and the backup run is recorded as failed.
+The commit remains in the local repository for inspection; OpenClaw does not
+rewrite history. Correct the hook and create a new backup before relying on it.
+
 `--push` pushes the current branch to `origin`. A push failure after a successful local commit is a warning and does not discard or mark the local backup as failed.
 
 <Warning>
@@ -920,6 +927,11 @@ also stops the backup rather than falling back to a direct file copy. Restore
 the required SQLite capabilities or use the plugin's own backup procedure before
 retrying. This also applies to newly recognized database filenames.
 
+If a managed SQLite database appears during capture (for example, when the Gateway
+starts), backup discards that attempt and retries with fresh snapshots, up to
+three attempts in total. It publishes no archive if it cannot snapshot every newly
+observed database or if databases are still appearing on the last attempt.
+
 Other SQLite files under state and configured agent roots, including their
 sidecars, are copied as opaque bytes. Creation reports each filename in
 `warnings` with an `opaque` label. Unmanaged SQLite symbolic links that exceed
@@ -958,9 +970,10 @@ target resolves unambiguously to an archived regular file. Missing or ambiguous
 targets are rejected instead of selecting different recovery data.
 
 Installer-managed and rebuildable runtime roots under the state directory are
-also skipped: `dev/`, `git/`, `npm/`, legacy `npm-runtime/`, `tmp/`, and
-`tools/`. These contain managed checkouts, package trees, compiler caches,
-temporary files, and downloaded runtimes rather than authoritative user state;
+also skipped: `dev/`, `git/`, `npm/`, legacy `npm-runtime/` and
+`plugin-runtime-deps/`, `tmp/`, and `tools/`. These contain managed checkouts,
+package trees, compiler caches, temporary files, and downloaded runtimes rather
+than authoritative user state;
 reinstall or update the corresponding runtime or plugin after restore.
 Effectively activated, loadable plugins can declare additional durable or
 regenerable state- or agent-relative roots through

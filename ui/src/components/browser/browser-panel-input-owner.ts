@@ -5,6 +5,7 @@ import type {
   BrowserInspectedNode,
   BrowserOperatorInput,
   BrowserRequestClient,
+  BrowserSelectMenu,
 } from "./browser-client.ts";
 import {
   clickBrowserCoords,
@@ -50,6 +51,8 @@ interface BrowserPanelInputHost extends BrowserPanelStateWriter<
   | "evaluateUnavailable"
   | "errorText"
   | "noticeText"
+  | "passkeyPending"
+  | "selectMenu"
 > {
   readonly stream: Pick<BrowserPanelStream, "ownsView">;
   readonly operations: Pick<
@@ -110,6 +113,7 @@ export class BrowserPanelInputOwner {
   constructor(private readonly host: BrowserPanelInputHost) {}
 
   resetCaptureState(): void {
+    this.host.selectMenu?.dismiss();
     this.host.pendingInput.clearInput();
     this.cancelOverlayPointerGesture();
     this.queuedInputs = [];
@@ -134,6 +138,25 @@ export class BrowserPanelInputOwner {
     return browserPanelInspectHighlightRegion(this.host.view, this.host.inspected);
   }
 
+  dismissPasskey(): void {
+    const targetId = this.host.activeTargetId;
+    if (targetId && this.host.passkeyPending) {
+      void this.host.runAction(async (client) => {
+        await sendBrowserOperatorInput(client, { targetId, inputs: [{ kind: "dismissPasskey" }] });
+      }, false);
+    }
+  }
+
+  finishSelect(index: number | null): void {
+    const menu = this.host.selectMenu;
+    if (!menu) {
+      return;
+    }
+    this.host.setState("selectMenu", null);
+    this.elements.input?.focus({ preventScroll: true });
+    this.queueInput({ kind: "selectOption", menuId: menu.id, index });
+  }
+
   handleStageClick(event: MouseEvent): void {
     if (this.suppressStageClick) {
       // Inspect capture and touch scrolling must not also click the remote page.
@@ -143,9 +166,14 @@ export class BrowserPanelInputOwner {
     if (this.host.mode !== "interact") {
       return;
     }
+    // Focusing the input can expand the mobile sheet and move the stage under the tap.
+    const point = this.remotePoint(event);
     // The empty input gives WebKit native Paste commands for the remote page.
     this.elements.input?.focus({ preventScroll: true });
-    const point = this.remotePoint(event);
+    if (this.host.passkeyPending) {
+      this.dismissPasskey();
+      return;
+    }
     if (!point) {
       return;
     }
@@ -154,6 +182,9 @@ export class BrowserPanelInputOwner {
   }
 
   handleWheel(event: WheelEvent): void {
+    if (this.host.selectMenu) {
+      return;
+    }
     if (this.queueScroll(event.deltaX, event.deltaY, this.remotePoint(event))) {
       event.preventDefault();
     }
@@ -352,6 +383,11 @@ export class BrowserPanelInputOwner {
       return;
     }
     event.preventDefault();
+    if (key === "Escape" && this.host.passkeyPending) {
+      event.stopPropagation();
+      this.dismissPasskey();
+      return;
+    }
     this.queueInput({ kind: "press", key });
   }
 
@@ -415,11 +451,36 @@ export class BrowserPanelInputOwner {
         this.host.operations.isLive(epoch, client) &&
         this.host.activeTargetId === targetId &&
         this.host.mode === "interact";
-      let outcome = { navigated: false, blockedByDialog: false, unsent: 0 };
+      let outcome: {
+        navigated: boolean;
+        blockedByDialog: boolean;
+        unsent: number;
+        selectMenu?: BrowserSelectMenu;
+      } = { navigated: false, blockedByDialog: false, unsent: 0 };
       const delivered = await this.host.runAction(async (actionClient) => {
         outcome = await this.sendInputs(actionClient, targetId, inputs, current);
       });
-      if (this.inputGeneration !== generation || !this.host.operations.isLive(epoch, client)) {
+      const opened = outcome.selectMenu;
+      // A reset drops the normal input queue. Dismiss on the client and tab that
+      // opened this menu, even if the panel switched while the click was in flight.
+      const dismiss = () => {
+        if (!opened) {
+          return;
+        }
+        if (this.host.selectMenu?.id === opened.id) {
+          this.host.setState("selectMenu", null);
+        }
+        void sendBrowserOperatorInput(client, {
+          targetId,
+          inputs: [{ kind: "selectOption", menuId: opened.id, index: null }],
+        }).catch((error: unknown) => {
+          if (this.host.operations.isLive(epoch, client)) {
+            this.host.reportError(error);
+          }
+        });
+      };
+      if (!current()) {
+        dismiss();
         return;
       }
       const isClick = (input: BrowserOperatorInput) => input.kind === "clickCoords";
@@ -445,6 +506,18 @@ export class BrowserPanelInputOwner {
           this.queuedInputs = [];
           this.host.setState("noticeText", t("browser.inputDroppedAfterNavigation"));
         }
+      } else if (opened) {
+        const click = inputs[sentCount - 1];
+        const view = this.host.view;
+        if (click?.kind === "clickCoords" && view) {
+          this.queuedInputs = [];
+          this.host.setState("selectMenu", {
+            ...opened,
+            dismiss,
+            x: click.x / (view.metrics?.cssWidth ?? view.image.naturalWidth),
+            y: click.y / (view.metrics?.cssHeight ?? view.image.naturalHeight),
+          });
+        }
       } else if (delivered) {
         // A click that reached the page retargets focus after an earlier failed click.
         if (clicked) {
@@ -469,7 +542,12 @@ export class BrowserPanelInputOwner {
     targetId: string,
     inputs: BrowserOperatorInput[],
     current: () => boolean,
-  ): Promise<{ navigated: boolean; blockedByDialog: boolean; unsent: number }> {
+  ): Promise<{
+    navigated: boolean;
+    blockedByDialog: boolean;
+    unsent: number;
+    selectMenu?: BrowserSelectMenu;
+  }> {
     if (this.operatorInputUnsupportedClient !== client) {
       try {
         const result = await sendBrowserOperatorInput(client, { targetId, inputs });
@@ -477,6 +555,7 @@ export class BrowserPanelInputOwner {
           navigated: result.navigated,
           blockedByDialog: result.blockedByDialog,
           unsent: inputs.length - result.sent,
+          selectMenu: result.selectMenu,
         };
       } catch (error) {
         if (!isBrowserOperatorInputUnsupportedError(error)) {
@@ -495,7 +574,7 @@ export class BrowserPanelInputOwner {
         await clickBrowserCoords(client, { targetId, x: input.x, y: input.y });
       } else if (input.kind === "press") {
         await pressBrowserKey(client, { targetId, key: input.key });
-      } else {
+      } else if (input.kind === "insertText") {
         await insertBrowserText(client, { targetId, text: input.text });
       }
     }

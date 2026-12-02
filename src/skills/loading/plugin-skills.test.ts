@@ -2,15 +2,19 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createPluginDeclaredSurface } from "../../../test/helpers/plugin-declared-surface.js";
 import {
   testing as acpRuntimeTesting,
   registerAcpRuntimeBackend,
 } from "../../acp/runtime/registry.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
+import { loggingState } from "../../logging/state.js";
 import {
   resolvePluginInstallRoots,
   withPluginInstallRoots,
 } from "../../plugins/install-root-context.js";
+import { projectInstalledPluginComponents } from "../../plugins/installed-plugin-components.js";
 import type {
   PluginManifestRecord,
   PluginManifestRegistry,
@@ -18,7 +22,8 @@ import type {
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
-import { resolvePluginSkillRoots } from "./plugin-skills.js";
+import { captureWarningLogger } from "./loading.test-support.js";
+import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 
 const hoisted = vi.hoisted(() => {
@@ -83,6 +88,20 @@ function makePlugin(
     manifestPath: path.join(rootDir, "openclaw.plugin.json"),
     ...overrides,
   };
+}
+function agentPlugin(rootDir: string) {
+  return makePlugin(rootDir, {
+    format: "bundle",
+    bundleFormat: "agent",
+    bundleCapabilities: ["skills"],
+  });
+}
+function inspectSkills(manifest: PluginManifestRecord, config?: OpenClawConfig) {
+  return projectInstalledPluginComponents({
+    manifest,
+    declared: createPluginDeclaredSurface(),
+    config,
+  });
 }
 function register(...plugins: PluginManifestRecord[]) {
   hoisted.loadPluginManifestRegistryForInstalledIndex.mockReturnValue({ diagnostics: [], plugins });
@@ -272,17 +291,185 @@ describe("resolvePluginSkillRoots", () => {
     expect(hoisted.resolvePluginMetadataSnapshot).not.toHaveBeenCalled();
   });
   it("limits Agent Plugins skills to valid immediate child directories", async () => {
-    const valid = await write(path.join(f.s, "valid"), "valid immediate skill\n");
-    await write(path.join(f.s, "group", "deep"), "nested skill must be ignored\n");
+    const body = "---\nname: flat\ndescription: Direct\n---\nOuter instructions.\n";
+    const valid = await write(path.join(f.s, "flat"), body);
+    await write(path.join(valid, "skills"), "---\nname: inner\ndescription: Nested\n---\n");
+    await write(path.join(f.s, "group", "deep"), "---\nname: deep\ndescription: Nested\n---\n");
     await fs.mkdir(path.join(f.s, "missing"));
-    await fs.writeFile(path.join(f.s, "SKILL.md"), "root skill must be ignored\n");
-    f.use({ format: "bundle", bundleFormat: "agent", skills: ["skills"] });
-    expect(f.resolve()).toEqual([{ dir: valid, rejectHardlinks: true }]);
-    expect(f.link("valid")).toBe(valid);
+    const plugin = agentPlugin(f.p);
+    register(plugin);
+    expect(inspectSkills(plugin).skillDetails).toEqual([{ name: "flat", description: "Direct" }]);
+    const preview = await readPluginSkill(plugin, "flat");
+    expect(preview.rootPath).toBe("skills/flat");
+    expect(preview.files.find((file) => file.path === "SKILL.md")?.content).toBe(body);
+    await write(f.s, "---\nname: container\ndescription: Not a child\n---\n");
+    expect(f.resolve()).toMatchObject([{ dir: valid, rejectHardlinks: true, terminal: true }]);
+    expect(f.link("flat")).toBe(valid);
+    const loaded = loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m });
+    expect(
+      loaded
+        .filter(({ skill }) => skill.filePath.startsWith(f.p) || skill.filePath.startsWith(f.m))
+        .map(({ skill }) => skill.name),
+    ).toEqual(["flat"]);
     expect(["deep", "skills"].map((name) => fsSync.existsSync(path.join(f.m, name)))).toEqual([
       false,
       false,
     ]);
+  });
+  it.each([
+    ["agent", "shared-guide", "a-alias"],
+    ["claude", "z-guide", "shared-guide"],
+  ] as const)(
+    "keeps the first plugin's skill across discovery limits (%s, %s and %s)",
+    async (bundleFormat, firstDir, secondDir) => {
+      await write(path.join(f.s, "aaa-helper"), "---\ndescription: Helper\n---\n");
+      await write(path.join(f.s, "zzz-unrelated"), "---\ndescription: Extra\n---\n");
+      for (const [dir, description] of [
+        [path.join(f.s, firstDir), "First"],
+        [path.join(f.o, "skills", secondDir), "Second"],
+      ] as const) {
+        await write(dir, `---\nname: shared-guide\ndescription: ${description}\n---\n`);
+      }
+      register(
+        { ...agentPlugin(f.p), bundleFormat },
+        { ...agentPlugin(f.o), bundleFormat, id: "other" },
+      );
+      for (const maxSkillsLoadedPerSource of [1, 2]) {
+        const entries = loadWorkspaceSkills(f.w, {
+          pluginSkillsDir: f.m,
+          config: {
+            ...enabled("helper", "other"),
+            skills: { limits: { maxSkillsLoadedPerSource } },
+          },
+        });
+        expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description).toBe(
+          "First",
+        );
+        expect(entries.some(({ skill }) => skill.name === "zzz-unrelated")).toBe(
+          bundleFormat === "agent",
+        );
+      }
+    },
+  );
+  it("keeps SDK links at the priority of their publishing roots when roots overlap", async () => {
+    await write(f.p, "---\nname: shared-guide\ndescription: Outer\n---\n");
+    await write(path.join(f.p, "z-copy"), "---\nname: shared-guide\ndescription: Inner\n---\n");
+    f.use({ skills: [".", "z-copy"] });
+    const entries = loadWorkspaceSkills(f.w, {
+      pluginSkillsDir: f.m,
+      config: { ...f.config, skills: { limits: { maxSkillsLoadedPerSource: 1 } } },
+    });
+    expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description).toBe(
+      "Outer",
+    );
+  });
+  it.each([
+    ["agent", "", [], "A"],
+    ["agent", "", ["a-guide"], "B"],
+    ["claude", "", [], "A"],
+    ["claude", "group", [], "B"],
+    ["claude", "", ["a-guide", "B-guide"], "B"],
+  ] as const)(
+    "preserves %s discovery order for same-name skills under '%s' (occupied slots: %j)",
+    async (bundleFormat, group, blocked, expected) => {
+      const dir = path.join(f.s, group);
+      await write(path.join(dir, "a-guide"), "---\nname: shared-guide\ndescription: A\n---\n");
+      await write(path.join(dir, "B-guide"), "---\nname: shared-guide\ndescription: B\n---\n");
+      for (const name of blocked) {
+        await fs.writeFile(path.join(f.m, name), "occupied");
+      }
+      // Unrelated links fill the generated scan window while both direct candidates still fit.
+      for (const name of ["0-extra", "1-extra", "2-extra"]) {
+        await write(path.join(f.o, "skills", name), "---\ndescription: Extra\n---\n");
+      }
+      register(
+        { ...agentPlugin(f.p), bundleFormat },
+        { ...agentPlugin(f.o), id: "other", bundleFormat },
+      );
+      for (const maxSkillsLoadedPerSource of [1, 2]) {
+        const entries = loadWorkspaceSkills(f.w, {
+          pluginSkillsDir: f.m,
+          config: {
+            ...enabled("helper", "other"),
+            skills: { limits: { maxCandidatesPerRoot: 2, maxSkillsLoadedPerSource } },
+          },
+        });
+        expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description).toBe(
+          expected,
+        );
+      }
+    },
+  );
+  it("bounds Agent Plugins inspection per declared root and reports truncation", async () => {
+    const names = [
+      ...Array.from({ length: 319 }, (_, i) => `skill-${String(i).padStart(3, "0")}`),
+      "skills",
+    ];
+    await Promise.all(
+      names.map((name) => write(path.join(f.s, name), "---\ndescription: Direct\n---\n")),
+    );
+    const plugin = agentPlugin(f.p);
+    register(plugin);
+    const warn = captureWarningLogger();
+    const stats = vi.spyOn(fsSync, "lstatSync");
+    try {
+      expect(inspectSkills(plugin).skills).toEqual(names.slice(0, 300));
+      expect(warn.mock.calls.flat().join("\n")).toContain(
+        "root has many entries, truncating discovery",
+      );
+      const probed = stats.mock.calls.map(([file]) => String(file));
+      expect(probed).toContain(path.join(f.s, "skill-299", "SKILL.md"));
+      expect(probed).not.toContain(path.join(f.s, "skill-300", "SKILL.md"));
+    } finally {
+      stats.mockRestore();
+      setLoggerOverride(null);
+      loggingState.rawConsole = null;
+      resetLogger();
+    }
+    expect(
+      f
+        .resolve()
+        .map(({ dir }) => path.basename(dir))
+        .toSorted(),
+    ).toEqual(names);
+    expect((await fs.readdir(f.m)).toSorted()).toEqual(names);
+    const loaded = loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m });
+    expect(
+      loaded
+        .map(({ skill }) => skill.name)
+        .filter((name) => names.includes(name))
+        .toSorted(),
+    ).toEqual(names);
+    await expect(readPluginSkill(plugin, "skill-300")).rejects.toThrow("Plugin skill not found");
+    const config = {
+      skills: { limits: { maxCandidatesPerRoot: 301, maxSkillsLoadedPerSource: 1 } },
+    };
+    expect(inspectSkills(plugin, config).skills).toEqual(names.slice(0, 301));
+    const preview = await readPluginSkill(plugin, "skill-300", { config });
+    expect(preview.rootPath).toBe("skills/skill-300");
+  });
+  it("keeps installed Agent Plugin skills inspectable below the audit floor", async () => {
+    const names = ["first", "second", "third"];
+    for (const name of names) {
+      await write(path.join(f.s, name), "---\ndescription: Direct\n---\n");
+    }
+    const plugin = agentPlugin(f.p);
+    register(plugin);
+    for (const active of [true, false]) {
+      const config: OpenClawConfig = {
+        plugins: { entries: { [plugin.id]: { enabled: active } } },
+        skills: { limits: { maxCandidatesPerRoot: 2 } },
+      };
+      expect(inspectSkills(plugin, config).skills).toEqual(names);
+      expect((await readPluginSkill(plugin, "third", { config })).rootPath).toBe("skills/third");
+      expect(
+        f
+          .resolve(config)
+          .map(({ dir }) => path.basename(dir))
+          .toSorted(),
+      ).toEqual(active ? names : []);
+      expect((await fs.readdir(f.m)).toSorted()).toEqual(active ? names : []);
+    }
   });
 });
 

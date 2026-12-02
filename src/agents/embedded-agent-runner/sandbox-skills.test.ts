@@ -3,7 +3,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { recordExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
-import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
+import {
+  createSyntheticSourceInfo,
+  formatSkillsForPromptCore,
+} from "../../skills/loading/skill-contract.js";
+import { parseSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
+import { buildSkillSnapshotProjection } from "../../skills/loading/skill-snapshot-projection.js";
 import { recordSkillFileHost, resolveSkillFileHost } from "../../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import {
@@ -32,7 +37,7 @@ const workspaceSkill = recordSkillFileHost(
   "workspace",
 );
 const snapshot: SkillSnapshot = {
-  prompt: `<available_skills><skill><location>${hostSkillPath}</location></skill></available_skills>`,
+  prompt: formatSkillsForPromptCore([workspaceSkill]),
   skills: [{ name: "demo" }],
   resolvedSkills: [workspaceSkill],
   discoverySkills: [workspaceSkill],
@@ -94,6 +99,53 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     const original = usagePath("demo", "/agent-workspace/skills/demo/SKILL.md");
     const runtime = resolveRuntime({ ...materializedSandbox, skillUsagePaths: [original] });
     expect(runtime.skillUsagePaths).toEqual([{ ...original, readPath: deliveredPath("demo") }]);
+  });
+
+  it("refuses a session catalog that appears twice instead of keeping host locations", () => {
+    const twice = { ...snapshot, prompt: `${snapshot.prompt}\n${snapshot.prompt}` };
+    expect(() =>
+      resolveRuntime({ ...materializedSandbox, skillUsagePaths: [usagePath("demo")] }, twice),
+    ).toThrow("This session's skills catalog is unreadable. Start a new session.");
+  });
+
+  it("keeps the configured catalog when the sandbox receives every skill", () => {
+    // A configured limit above the 18k default, with more skills than fit in 18k.
+    const skills = Array.from({ length: 60 }, (_, index) =>
+      recordSkillFileHost(
+        {
+          ...workspaceSkill,
+          name: `skill-${index}`,
+          description: `Skill ${index}: ${"detail ".repeat(60)}`,
+          filePath: `/host/skills/skill-${index}/SKILL.md`,
+          baseDir: `/host/skills/skill-${index}`,
+        },
+        "workspace",
+      ),
+    );
+    const produced = buildSkillSnapshotProjection({
+      workspaceDir: "/workspace",
+      eligible: skills.map((skill) => ({ skill, frontmatter: {} })),
+      config: { skills: { limits: { maxSkillsPromptChars: 80_000 } } },
+    });
+    const sandboxed = resolveRuntime(
+      {
+        ...materializedSandbox,
+        skillUsagePaths: skills.map((skill) => usagePath(skill.name, skill.filePath)),
+      },
+      produced,
+    ).skillsSnapshot?.prompt;
+    const descriptions = (prompt = "") =>
+      [...prompt.matchAll(/<description>(.*)<\/description>/g)].map((match) => match[1]);
+    expect(produced.prompt.length).toBeGreaterThan(18_000);
+    expect(descriptions(sandboxed)).toEqual(descriptions(produced.prompt));
+    // Every entry's location moves from the producer's host location to the sandbox copy.
+    const producerEntries = parseSkillsPromptCatalog(produced.prompt);
+    expect(producerEntries.some((entry) => entry.location === deliveredPath(entry.name))).toBe(
+      false,
+    );
+    expect(parseSkillsPromptCatalog(sandboxed ?? "").map((entry) => entry.location)).toEqual(
+      producerEntries.map((entry) => deliveredPath(entry.name)),
+    );
   });
 
   it("remaps workspace-hosted explicit references to the delivered sandbox copy", () => {

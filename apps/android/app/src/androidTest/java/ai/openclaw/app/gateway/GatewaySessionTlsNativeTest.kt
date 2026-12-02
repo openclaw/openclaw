@@ -133,6 +133,8 @@ class GatewaySessionTlsNativeTest {
         withTimeout(8_000) { connected.await() }
         assertTrue(session.isReady())
         assertTrue(observation.hostnameAccepted.get())
+        val handshake = checkNotNull(observation.handshake.get())
+        assertEquals(fixture.leaf, handshake.peerCertificates.firstOrNull())
         assertEquals("/", server.takeRequest(5, TimeUnit.SECONDS)?.path)
         assertEquals(1, server.requestCount)
       } else {

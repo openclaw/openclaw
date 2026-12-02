@@ -307,7 +307,6 @@ export function createChatState<TState extends ChatPageHost>(
       state.handleChatInputHistoryKey = (input) => {
         const result = navigateInputHistory(input);
         if (result.handled) {
-          composerPersistence.schedule();
           publishComposerDraft();
         }
         return result;

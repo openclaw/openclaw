@@ -16,4 +16,6 @@ export type TranscriptRewriteOptions = {
   legacyTextStorage?: boolean;
   projectionCurrent?: boolean;
   touchMutation?: boolean;
+  /** Generation observed by the writer inside this transaction. */
+  previousGeneration?: string | null;
 };

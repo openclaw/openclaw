@@ -45,6 +45,35 @@ function expectAbort(h: Harness, runId: string) {
   expect(h.request).toHaveBeenCalledWith("chat.abort", { sessionKey: SESSION_KEY, runId });
 }
 
+it("delivers an offline Stop for the original run after reconnect, once", async () => {
+  let connected = true;
+  const delivered: unknown[] = [];
+  const h = createHarness({
+    accepted: true,
+    request(method, params) {
+      if (!connected) {
+        throw new Error("gateway not connected");
+      }
+      if (method === "chat.abort") {
+        delivered.push(params);
+      }
+      return {};
+    },
+  });
+  const first = await h.active();
+  connected = false;
+  h.agent.handleGatewayDisconnect("socket closed");
+  await h.agent.cancel({ sessionId: SESSION_ID });
+  await expect(first.result).resolves.toEqual({ stopReason: "cancelled" });
+  connected = true;
+  h.agent.handleGatewayReconnect();
+  const next = await h.active();
+  h.agent.handleGatewayDisconnect("socket closed again");
+  h.agent.handleGatewayReconnect();
+  await h.finish(next);
+  expect(delivered).toEqual([{ sessionKey: SESSION_KEY, runId: first.runId }]);
+});
+
 async function blockedReplacement(accepted = false, text = "hello") {
   const h = createHarness({ accepted });
   const first = await h.active();

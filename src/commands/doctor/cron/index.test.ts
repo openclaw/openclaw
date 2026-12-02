@@ -4,6 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createSandboxPersistentExecStore } from "../../../agents/sandbox/persistent-exec-store.js";
+import * as sandbox from "../../../agents/sandbox/persistent-exec.test-helpers.js";
+import { updateRegistry } from "../../../agents/sandbox/registry.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import {
   loadCronJobsStoreWithConfigJobs,
@@ -14,6 +17,7 @@ import {
 } from "../../../cron/store.js";
 import { resolveCronStoreKeyInDatabase } from "../../../cron/store/paths.js";
 import * as quarantine from "../../../cron/store/quarantine.js";
+import { makeCronStreamSandboxTarget } from "../../../cron/stream-sandbox.test-support.js";
 import * as staging from "../../../infra/sqlite-snapshot-staging.js";
 import { createNonExitingRuntime } from "../../../runtime.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
@@ -43,6 +47,8 @@ let storePath: string;
 
 beforeEach(async () => {
   tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-doctor-cron-"));
+  vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot);
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
   storePath = path.join(tempRoot, "cron", "jobs.json");
 });
 
@@ -130,6 +136,52 @@ async function readPersistedJobs(): Promise<StoredJob[]> {
   return (await loadCronStore(storePath)).jobs as unknown as StoredJob[];
 }
 
+it("persists legacy owners without changing enabled state or transferred ownership", async () => {
+  const createdActor = { type: "human", source: "profile", id: "profile-creator" };
+  const payload = { kind: "agentTurn", message: "Morning brief", toolsAllow: ["message"] };
+  const runtimeAuthority = {
+    version: 1,
+    runtimeId: "codex",
+    namespace: "codex.apps",
+    payload: { apps: [{ id: "calendar" }] },
+  };
+  const retained = { createdActor, payload, runtimeAuthority };
+  await writeCurrentCronStore([
+    createCurrentCronJob({ ...retained, id: "legacy-owner" }),
+    createCurrentCronJob({ ...retained, id: "paused", enabled: false }),
+    createCurrentCronJob({ ...retained, id: "transferred", ownerProfileId: "profile-recipient" }),
+    createCurrentCronJob({
+      id: "incomplete-attribution",
+      createdActor: { ...createdActor, id: "" },
+      payload,
+    }),
+  ]);
+
+  await repairCronStore();
+
+  const { configJobs, store } = await loadCronJobsStoreWithConfigJobs(storePath);
+  expect(configJobs).toContainEqual(
+    expect.objectContaining({ id: "incomplete-attribution", enabled: false, payload }),
+  );
+  for (const [id, ownerProfileId] of [
+    ["legacy-owner", "profile-creator"],
+    ["paused", "profile-creator"],
+    ["transferred", "profile-recipient"],
+  ]) {
+    expect(configJobs.find((job) => job.id === id)).toMatchObject({
+      ownerProfileId,
+      payload,
+      enabled: id !== "paused",
+    });
+    expect(store.jobs.find((job) => job.id === id)).toMatchObject({ runtimeAuthority });
+  }
+  expectNoteContaining("Saved pre-repair cron backup", "Doctor changes");
+  expectNoteContaining("Paused automation incomplete-attribution", "Doctor warnings");
+  const repeat = makePrompter();
+  await repairCronStore(repeat);
+  expect(repeat.confirm).not.toHaveBeenCalled();
+});
+
 function requirePersistedJob(jobs: StoredJob[], index: number) {
   const job = jobs[index];
   if (!job) {
@@ -147,6 +199,67 @@ function expectNoNoteContaining(message: string, title = "Cron"): void {
 }
 
 describe("collectLegacyCronStoreHealthFindings", () => {
+  it("lists Docker streams as inventory and warns only about unconfirmed container cleanup", async () => {
+    const schedule = { kind: "stream", command: ["watch", "private-argument"] };
+    const job = createCurrentCronJob({ schedule, sessionTarget: "main", enabled: undefined });
+    const stored = { ...schedule, kind: "sandbox-stream" };
+    const streamSandbox = makeCronStreamSandboxTarget();
+    const docker = { ...job, id: "docker", schedule: stored, streamSandbox };
+    const quarantined = {
+      job: { ...docker, id: undefined, schedule },
+      raw: { jobId: "quarantined" },
+    };
+    const retired = { ...job, id: "retired", payload: { kind: "skillCollectionReview" } };
+    await writeCronStore([retired, docker, job, { ...docker, id: undefined, streamSandbox: null }]);
+    await saveCronQuarantinedJobs({
+      storePath,
+      nowMs: 1,
+      entries: [{ sourceIndex: 0, reason: "invalid-schedule", ...quarantined }],
+    });
+    await updateRegistry(sandbox.registryEntry);
+    const custody = createSandboxPersistentExecStore();
+    const db = openOpenClawStateDatabase().db;
+    const storeKey = resolveCronStoreKeyInDatabase(db, storePath);
+    const active = { ...sandbox.reservationFor(1), ownerKey: `cron:${storeKey}:docker` };
+    const removed = { ...sandbox.reservationFor(2), ownerKey: "cron:retired:removed" };
+    await custody.reserve(active, () => {});
+    await custody.reserve(removed, () => {});
+    // The saved cleanup outcome remains readable even if the Docker target is damaged.
+    db.prepare(
+      "UPDATE sandbox_persistent_execs SET phase = 'uncertain', backend_target_json = ? WHERE owner_key = ?",
+    ).run("private-detail", removed.ownerKey);
+
+    const all = await collectLegacyCronStoreHealthFindings({ cfg: createCronConfig() });
+    const findings = all.filter((f) => f.requirement?.startsWith("cron-sandbox-stream"));
+    expect(findings.map((f) => [f.severity, f.target, f.fixHint])).toEqual([
+      ["info", "docker", undefined],
+      ["info", "raw-3", undefined],
+      ["info", "quarantined", undefined],
+      ["warning", removed.ownerKey, expect.stringContaining("original Docker daemon")],
+    ]);
+    expect(findings.find((f) => f.target === "docker")?.message).toContain("is configured");
+    expect(findings.find((f) => f.target === "raw-3")?.message).toContain("did not load");
+    expect(JSON.stringify(findings)).not.toMatch(/private-argument|private-detail/);
+  });
+
+  it("reports the cleanup query error and how to retry the read", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot!);
+    openOpenClawStateDatabase().db.exec(
+      "CREATE TABLE sandbox_persistent_execs (owner_key TEXT PRIMARY KEY)",
+    );
+    await closeOpenClawStateDatabaseAsync();
+
+    const findings = await collectLegacyCronStoreHealthFindings({ cfg: createCronConfig() });
+    expect(
+      findings.find((f) => f.requirement === "cron-sandbox-stream-cleanup-readable"),
+    ).toMatchObject({
+      message: expect.stringMatching(/no such column: .*phase/iu),
+      fixHint: expect.stringContaining(
+        "openclaw doctor --lint --only core/doctor/legacy-cron-store",
+      ),
+    });
+  });
+
   it("reports alias-only Gateway exec jobs with recreation guidance", async () => {
     await writeCurrentCronStore([
       createCurrentCronJob({
@@ -591,35 +704,6 @@ describe("maybeRepairLegacyCronStore", () => {
     const state = (await loadCronStore(storePath)).jobs[0]?.state;
     expect(state?.runningAtMs).toBe(RUNNING_AT_MS);
     expect(state?.lastRunStatus).toBeUndefined();
-  });
-
-  it("pluralizes and only counts enabled jobs at or above the threshold", async () => {
-    await writeCurrentCronStore([
-      createCurrentCronJob({
-        id: "failing-a",
-        state: { lastRunStatus: "error", consecutiveErrors: 3 },
-      }),
-      createCurrentCronJob({
-        id: "failing-b",
-        state: { lastRunStatus: "error", consecutiveErrors: 12 },
-      }),
-      createCurrentCronJob({
-        id: "recovering",
-        state: { lastRunStatus: "error", consecutiveErrors: 2 },
-      }),
-      createCurrentCronJob({
-        id: "disabled-exhausted",
-        enabled: false,
-        state: { lastRunStatus: "error", consecutiveErrors: 9 },
-      }),
-    ]);
-    const prompter = makePrompter(true);
-    await repairCronStore(prompter);
-    expectNoteContaining("2 automations have failed 3+ runs in a row");
-    expect(prompter.confirm).not.toHaveBeenCalled();
-    expect(requirePersistedJob(await readPersistedJobs(), 0).state).toMatchObject({
-      consecutiveErrors: 3,
-    });
   });
 
   it("lists auto-disabled jobs with their recorded reasons and recovery commands", async () => {

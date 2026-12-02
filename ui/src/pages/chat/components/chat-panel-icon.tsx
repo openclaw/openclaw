@@ -1,41 +1,14 @@
-import { For, Show, createSignal, onSettled } from "solid-js";
+import { Show, onSettled } from "solid-js";
 import type { PanelHostedTab } from "../../../components/panel-hosted-tabs.ts";
-import { Icon, type IconName } from "../../../components/solid/icon.tsx";
+import type { IconName } from "../../../components/solid/icon.tsx";
+import { PluginSvgIcon } from "../../../components/solid/plugin-svg-icon.tsx";
 import { createLinkFaviconReader, type LinkFaviconFetcher } from "../link-favicon-cache.ts";
 
 type PanelIconProps = { icon: IconName; iconSvg?: string; class?: string; size?: number };
 
-function SvgPanelIcon(props: PanelIconProps & { source: string }) {
-  const [failed, setFailed] = createSignal(false);
-  return (
-    <Show when={!failed()} fallback={<Icon name={props.icon} class={props.class} />}>
-      <i
-        class={["session-css-icon", props.class]}
-        aria-hidden="true"
-        style={{
-          width: `${props.size ?? 15}px`,
-          height: `${props.size ?? 15}px`,
-          "mask-image": `url("${props.source}")`,
-        }}
-      >
-        {/* Image context never inserts plugin markup into the document. Its error
-            event also supplies a fallback for malformed XML or unrenderable SVG. */}
-        <img src={props.source} alt="" hidden onError={() => setFailed(true)} />
-      </i>
-    </Show>
-  );
-}
-
 /** Both panel launchers and tabs share currentColor artwork and the same fallback. */
 export function PanelIcon(props: PanelIconProps) {
-  return (
-    <For
-      each={props.iconSvg ? [props.iconSvg] : []}
-      fallback={<Icon name={props.icon} class={props.class} />}
-    >
-      {(source) => <SvgPanelIcon {...props} source={source} />}
-    </For>
-  );
+  return <PluginSvgIcon {...props} />;
 }
 
 export function HostedPanelIcon(props: {

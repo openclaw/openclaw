@@ -1,7 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { isMainThread } from "node:worker_threads";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { prepareModelPromptProjection } from "../../sessions/user-turn-transcript.message.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { SessionTranscriptWriteScope } from "./session-accessor.sqlite-contract.js";
 import {
   captureLifecycleDatabaseScope,
@@ -13,6 +16,7 @@ import {
   rewriteNativeAssistantTranscriptMessageForRun,
   rewriteNativeTranscriptMessageAtAnchor,
 } from "./session-accessor.sqlite-transcript-message-rewrite.js";
+import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcript-write.js";
 import type { SessionTranscriptAccessScope } from "./session-accessor.types.js";
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
@@ -29,6 +33,7 @@ import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-w
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import {
   assertOwnedTranscriptWriteCommit,
+  captureOwnedTranscriptWriteAssertion,
   withOwnedSessionTranscriptWriterFence,
 } from "./transcript-write-context.js";
 
@@ -218,6 +223,55 @@ export async function rewritePreparedTranscriptMessageAtAnchor<T>(
     target: { kind: "anchor", anchor, active: options.active },
     prepare,
   });
+}
+
+/** Bind the receipt only to the active delivery that owns this key and run. */
+export async function bindCliDeliveryMirrorCheckpoint(
+  scope: SessionTranscriptWriteScope & { sessionId: string; sessionKey: string },
+  key: string,
+  runId: string,
+  identity: { cliSessionId: string; externalId: string },
+): Promise<boolean> {
+  const anchor = await withTranscriptWriteSequence(scope, async (transcript) => {
+    const facts = await transcript.readMessageFacts({
+      idempotencyKeys: [key],
+      activeBranchOnly: true,
+    });
+    return facts.anchorsByIdempotencyKey.get(key);
+  });
+  if (!anchor) {
+    return false;
+  }
+  let alreadyBound = false;
+  const committed = await rewritePreparedTranscriptMessageAtAnchor(
+    anchor,
+    (message) => {
+      if (
+        !isRecord(message) ||
+        !isOpenClawDeliveryMirrorAssistantMessage(message) ||
+        message.idempotencyKey !== key ||
+        readSessionTranscriptRunId(message) !== runId
+      ) {
+        return undefined;
+      }
+      const meta = asOptionalRecord(message["__openclaw"]);
+      if (
+        meta &&
+        (meta.importedFrom !== undefined ||
+          meta.cliSessionId !== undefined ||
+          meta.externalId !== undefined)
+      ) {
+        alreadyBound =
+          meta.importedFrom === "claude-cli" &&
+          meta.cliSessionId === identity.cliSessionId &&
+          meta.externalId === identity.externalId;
+        return undefined;
+      }
+      return { ...message, __openclaw: { ...meta, importedFrom: "claude-cli", ...identity } };
+    },
+    { active: "sequence", assertCurrent: captureOwnedTranscriptWriteAssertion(scope) },
+  );
+  return Boolean(committed) || alreadyBound;
 }
 
 export async function rewritePreparedAssistantTranscriptMessageForRun(params: {

@@ -515,6 +515,10 @@ export async function applyPluginNodeInvokePolicy(params: {
   let result: OpenClawPluginNodeInvokePolicyResult;
   try {
     result = await entry.policy.handle({
+      ...(callerIdentity ? { runId: callerIdentity.operationalRunInstance.runId } : {}),
+      ...(callerIdentity?.nodeInvokeToolCallId
+        ? { toolCallId: callerIdentity.nodeInvokeToolCallId }
+        : {}),
       nodeId: params.nodeSession.nodeId,
       command: params.command,
       params: params.params,

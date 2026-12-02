@@ -573,6 +573,15 @@ suite.define(() => {
         await thread.locator(".chat-session-activity__summary").last().waitFor();
         await page.screenshot({ path: `${suite.artifactDir}/cached-session-updates.png` });
         await complete();
+        const firstRows = await page.evaluate(
+          () => Reflect.get(window, "__warmReload").read().rowFacts.firstRowFacts,
+        );
+        expect(firstRows).toContainEqual(
+          expect.objectContaining({
+            cached: true,
+            counts: expect.objectContaining({ activity: 1 }),
+          }),
+        );
         for (const method of ["sessions.resolve", "controlUi.sessionPreview"]) {
           expect(await gateway.getRequests(method)).toHaveLength(0);
         }

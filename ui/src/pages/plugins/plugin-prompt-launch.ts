@@ -21,7 +21,7 @@ export function createPluginPromptLaunch(host: {
   state: ReturnType<typeof createPluginsPageState>;
   consent: () => Pick<
     ReturnType<typeof createPluginsConsent>,
-    "read" | "install" | "mutateInstalledPlugin"
+    "read" | "install" | "retryInstall" | "mutateInstalledPlugin"
   >;
   isActive: () => boolean;
   pathname: () => string | undefined;
@@ -178,7 +178,9 @@ export function createPluginPromptLaunch(host: {
         await consent.mutateInstalledPlugin(installed.id, "enable", rowKey);
       } else {
         const request = catalog && installRequestForDiscoveryDetail(catalog);
-        if (request) {
+        if (request && consent.read().installProgress.get(rowKey)?.retry?.kind === "install") {
+          await consent.retryInstall(rowKey);
+        } else if (request) {
           await consent.install(request, rowKey);
         } else {
           setMessage(rowKey, { kind: "error", text: t("pluginsPage.installAvailabilityChanged") });

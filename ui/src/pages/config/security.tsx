@@ -1,7 +1,7 @@
 // Curated answers above the schema-backed approval forwarding and policy editors.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { createSignal } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ConfigFormProps } from "../../components/config-form.shared.ts";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
@@ -20,6 +20,7 @@ import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecy
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { gatewayCommandDefaults } from "./gateway-command-defaults.ts";
 import {
   extractQuickSettingsSecurity,
   type ExecApprovalDefaults,
@@ -42,7 +43,6 @@ export type SecurityViewProps = {
 };
 
 const GATEWAY_AUTH_VALUES = ["none", "token", "password", "trusted-proxy", "unknown"];
-const EXEC_POLICY_VALUES = ["deny", "allowlist", "ask", "auto", "full", "unknown"];
 
 /** A hand-edited config can hold any string, so an unrecognized value shows as written. */
 function knownValueLabel(values: readonly string[], group: string, value: string) {
@@ -99,6 +99,7 @@ function GatewayAccessSection(props: SecurityViewProps) {
   return (
     <SettingsSection title={t("quickSettings.security.accessTitle")}>
       <SettingsNavRow
+        setting="securityPage.gatewayAuth"
         title={t("quickSettings.security.gatewayAuth")}
         control={
           // Older Gateways' reported mode can miss a startup --auth, so only a real report reassures.
@@ -113,6 +114,7 @@ function GatewayAccessSection(props: SecurityViewProps) {
         onClick={() => props.onOpenGatewaySettings?.()}
       />
       <SettingsNavRow
+        setting="securityPage.networkAccess"
         title={t("quickSettings.security.networkAccess")}
         description={networkAccessDetail(props.security.networkAccess)}
         control={
@@ -125,6 +127,7 @@ function GatewayAccessSection(props: SecurityViewProps) {
         onClick={() => props.onOpenGatewaySettings?.()}
       />
       <SettingsNavRow
+        setting="securityPage.devices"
         title={t("tabs.devices")}
         description={t("quickSettings.security.devicesDescription")}
         onClick={() => props.onOpenDevices?.()}
@@ -147,24 +150,18 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
         profile() === "" ? "default" : isKnownProfile() ? profile() : "custom"
       }`,
     );
-  const execPolicy = () => props.security.execPolicy;
+  const defaults = createMemo(() => gatewayCommandDefaults(props.security.execPolicy));
   return (
     <SettingsSection title={t("quickSettings.security.agentsTitle")}>
       <SettingsNavRow
-        title={t("quickSettings.security.execPolicy")}
-        description={
-          EXEC_POLICY_VALUES.includes(execPolicy()) && execPolicy() !== "unknown"
-            ? t(`quickSettings.security.execPolicyDescription.${execPolicy()}`)
-            : undefined
-        }
-        control={
-          <SettingsValue
-            value={knownValueLabel(EXEC_POLICY_VALUES, "execPolicyValue", execPolicy())}
-          />
-        }
+        setting="securityPage.execPolicy"
+        title={defaults().title}
+        description={defaults().description}
+        control={<SettingsValue value={defaults().value} />}
         onClick={() => props.onOpenDevices?.()}
       />
       <SettingsRow
+        setting="tools.profile"
         title={t("quickSettings.security.toolProfile")}
         description={profileDescription()}
         stackedOnNarrow
@@ -179,12 +176,14 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
         }
       />
       <SettingsToggleRow
+        setting="browser.enabled"
         title={t("quickSettings.security.browserEnabled")}
         checked={props.security.browserEnabled}
         disabled={props.configBusy}
         onChange={(enabled) => props.onBrowserEnabledToggle?.(enabled)}
       />
       <SettingsNavRow
+        setting="securityPage.approvals"
         title={t("tabs.approvals")}
         description={t("quickSettings.security.approvalsDescription")}
         onClick={() => props.onOpenApprovals?.()}

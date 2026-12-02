@@ -7,7 +7,7 @@ import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
-import { deriveMemoryFlushRequestId } from "./service.js";
+import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
   hostApi,
   sessionActions,

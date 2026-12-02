@@ -69,8 +69,6 @@ suite.define(() => {
           "Diagnostic output",
         ]);
         await openChatSidePanelType(pane, "Terminal");
-        // Embedded desktop opens on Sessions; choose the already-owned session.
-        await embedded.locator(".tp-session.is-current").click();
         await typeInTerminal(page, embedded, "d\r");
         const sessionId = inputSession(await gateway.waitForRequest("terminal.input"));
         await dock(pane, "bottom");
@@ -177,8 +175,6 @@ suite.define(() => {
           await openChatSidePanelType(activePane, "Files");
           await selectChat("Docking check");
           await openChatSidePanelType(activePane, "Terminal");
-          // Embedded desktop opens on Sessions; choose the already-owned session.
-          await embedded.locator(".tp-session.is-current").click();
           await typeInTerminal(page, embedded, "i\r");
           const sessionId = inputSession(await gateway.waitForRequest("terminal.input"));
           await selectChat("Other conversation");

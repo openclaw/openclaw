@@ -84,6 +84,8 @@ export function formatStallProfile(
     const frames: string[] = [];
     let leaf: string | undefined;
     let app: string | null = null;
+    let appFrameCount = 0;
+    let tailEnd = 16;
     let first = true;
     for (const rawFrame of callFrames) {
       const { callFrame: frame, redacted } = sanitizeDiagnosticProfileFrame(rawFrame, packageRoot);
@@ -105,8 +107,10 @@ export function formatStallProfile(
         if (first) {
           leaf = label;
         }
-        if (app === null && frame.url.startsWith("openclaw:")) {
-          app = label;
+        if (appFrameCount < 3 && frame.url.startsWith("openclaw:")) {
+          app ??= label;
+          appFrameCount++;
+          tailEnd = Math.min(16, frames.length);
         }
       } else if (first && redacted) {
         leaf = "[redacted]";
@@ -115,21 +119,17 @@ export function formatStallProfile(
       first = false;
     }
     if (leaf) {
-      const asyncTask =
-        app === null && stall.task && stall.task !== "unattributed"
-          ? `[async task:${stall.task.slice(0, 160)}]`
-          : null;
-      if (asyncTask) {
-        frames.push(asyncTask);
-        app = asyncTask;
+      if (app === null && stall.task && stall.task !== "unattributed") {
+        app = `[async task:${stall.task.slice(0, 160)}]`;
+        frames.push(app);
       }
       const key = JSON.stringify([leaf, app]);
       const total = selfFrames.get(key) ?? { frame: leaf, app, samples: 0, timeUs: 0 };
       total.samples += cost.samples;
       total.timeUs = cost.timeUs === null ? null : (total.timeUs ?? 0) + cost.timeUs;
       selfFrames.set(key, total);
-      const tail = frames.slice(0, Math.min(16, app ? frames.indexOf(app) + 1 : 16));
-      if (app && tail.at(-1) !== app) {
+      const tail = frames.slice(0, tailEnd);
+      if (app && !tail.includes(app)) {
         tail.push("[...]", app);
       }
       tail.reverse();

@@ -1,8 +1,12 @@
 import { chmod, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { WorkerHelloOk } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  type WorkerHelloOk,
+  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
+} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { waitForExecScope } from "../agents/bash-process-registry.js";
 import type { ComputerContextEpoch } from "../agents/tools/computer-tool.js";
@@ -18,6 +22,7 @@ import {
   type NativeInferenceStartup,
 } from "./native-inference-startup.js";
 import type { NativeRuntime, NativeRuntimeResolved } from "./native-runtime.js";
+import type { NodeExecutionContext } from "./node-execution-context.js";
 import { WorkerAdmissionDeadlineExceededError } from "./worker-connection-contract.js";
 import { createWorkerConnection, type WorkerConnectionState } from "./worker-connection.js";
 import { createWorkerExecApprovalTransport } from "./worker-exec-approval.js";
@@ -137,6 +142,7 @@ export async function runWorkerDescriptor(
     /** Supplied by the managed process owner, which closes state after its final turn. */
     environmentStateDir?: string;
     nativeInference?: NativeInferenceStartup;
+    nodeExecution?: NodeExecutionContext;
     /** Managed device folders retain the node-approved canonical target across startup. */
     assertWorkspaceCurrent?: () => void;
   } = {},
@@ -296,6 +302,9 @@ export async function runWorkerDescriptor(
       throw new Error("Gateway does not support the admitted worker tool surface.");
     }
     const toolSurface = hello.toolSurface;
+    const observeToolAttempts =
+      hello.observeToolAttempts === true &&
+      hello.protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE);
     const [{ runWorkerEmbeddedTurn }, { createWorkerInferenceStreamAdapter }] =
       await loadWorkerTurnRuntime();
     const computerContextEpoch: ComputerContextEpoch = { value: 0 };
@@ -347,6 +356,7 @@ export async function runWorkerDescriptor(
         options.assertWorkspaceCurrent?.();
         return runWorkerEmbeddedTurn({
           ...assignment,
+          observeToolAttempts,
           nativeInference,
           cwd: workspaceDir,
           workerContainmentRoot,
@@ -357,6 +367,12 @@ export async function runWorkerDescriptor(
           allowedToolNames: toolAuthority.allowedToolNames,
           toolSurface,
           execAuthority: toolAuthority.exec,
+          // A turn with its own GitHub identity must never fall back to the node's Git helper,
+          // including when the worker cannot create a private identity profile.
+          nodeExecution:
+            descriptor.assignment.github && options.nodeExecution?.gitConfigFile
+              ? { ...options.nodeExecution, gitConfigFile: undefined }
+              : options.nodeExecution,
           ...(computer
             ? {
                 computer: {
@@ -368,6 +384,18 @@ export async function runWorkerDescriptor(
             : {}),
           ...(options.browserRuntime ? { browserRuntime: options.browserRuntime } : {}),
           inference: { stream },
+          observeModel:
+            nativeInference &&
+            hello.reportModelCalls &&
+            hello.protocolFeatures.includes(WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE)
+              ? (event) => {
+                  connection.rpc.sendModelObservation({
+                    ...event,
+                    runEpoch: descriptor.admission.ownerEpoch,
+                    occurredAtMs: Date.now(),
+                  });
+                }
+              : undefined,
           admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
             ? async (event) => {
                 const response = await connection.rpc.request(
@@ -401,7 +429,7 @@ export async function runWorkerDescriptor(
           mcpTools: toolAuthority.mcpTools,
           localMcp: options.localMcp,
           createApprovalTransport: (toolCallId, signal) =>
-            createWorkerExecApprovalTransport(connection, toolCallId, signal),
+            createWorkerExecApprovalTransport(connection, toolCallId, signal, observeToolAttempts),
           signal: abortController.signal,
         });
       };

@@ -568,7 +568,7 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
     expect(host.chatStream).toBeNull();
   });
 
-  it("redacts a recovered session failure before showing it", () => {
+  it("shows and redacts a recovered rejection as plain text before the receipt arrives", () => {
     const host = makeHost({
       chatRunId: "r1",
       chatStream: "working",
@@ -578,19 +578,23 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
           hasActiveRun: false,
           lastRunId: "r1",
           status: "failed",
-          lastRunError: "Provider failed: password=synthetic-secret",
+          lastRunError: String.raw`LLM request rejected: example\/model\-2\: password\=synthetic\-secret`,
         },
       ]),
     });
     expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(true);
     expect(host.chatRunError).toEqual({
       runId: "r1",
-      summary: "Provider failed: password=[redacted]",
+      summary: "LLM request rejected: example/model-2: password=[redacted]",
     });
   });
 
   it("preserves an existing full same-run diagnostic and recovery kind", () => {
-    const diagnostic = { runId: "r1", summary: "Full diagnostic", kind: "auth_refresh" as const };
+    const diagnostic = {
+      runId: "r1",
+      summary: "Full diagnostic",
+      kind: "auth_refresh" as const,
+    };
     const host = makeHost({
       chatRunId: "r1",
       chatStream: "working",

@@ -1,11 +1,12 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { createDeferredCore } from "../shared/deferred.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import {
   bindPluginMetadataSnapshotCache,
   createPluginCache,
   getScopedPluginCache,
 } from "./plugin-cache.js";
-import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
+import { pluginInstanceInvocation, runCliPluginInspection } from "./plugin-instance-invocation.js";
 import { createOwnedTestInstance, createTestInstance } from "./plugin-instance.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
@@ -13,10 +14,8 @@ import {
   getPluginRuntimeGatewayRequestScope as getScope,
   withPluginRuntimeGatewayRequestScope,
 } from "./runtime/gateway-request-scope.js";
-import {
-  getPluginRuntimeGenerationRegistry,
-  withPluginRuntimeGenerationScope,
-} from "./runtime/generation-scope.js";
+import { withPluginRuntimeGenerationScope } from "./runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 
 it.each(["ordinary", "consumer"] as const)(
   "admits a %s callback in one independent frame and retains its closure fence",
@@ -50,6 +49,64 @@ it.each(["ordinary", "consumer"] as const)(
     expect(calls).toBe(1);
   },
 );
+
+it("expires only the CLI inspection and still joins and reports actual cleanup", async () => {
+  const instance = createOwnedTestInstance("cli-inspection");
+  const resume = createDeferredCore();
+  const cleanupStarted = createDeferredCore();
+  const finishCleanup = createDeferredCore();
+  const failure = new Error("real cleanup failure");
+  const otherCall = createDeferredCore();
+  const cleanup = vi.fn(async () => {
+    cleanupStarted.resolve();
+    await finishCleanup.promise;
+    throw failure;
+  });
+  instance.lifecycle.onDispose(cleanup);
+  const moduleCleanup = vi.fn();
+  instance.onModuleDispose(moduleCleanup);
+  const suppressed = vi.fn();
+  const callback = instance.wrap(async () => {
+    await resume.promise;
+    expect(instance.hasActiveCall).toBe(false);
+    expect(() => instance.run(suppressed)).toThrow("reloaded or disabled");
+    expect(() => instance.lifecycle.runInBackgroundContext(suppressed)).toThrow(
+      "reloaded or disabled",
+    );
+    throw new Error("late plugin rejection");
+  });
+  let raw: Promise<unknown> | undefined;
+  const other = instance.run(() => otherCall.promise);
+  try {
+    const report = await runCliPluginInspection(instance, async (expire) => {
+      raw = callback();
+      // The command reports its timeout without the returned promise settling.
+      await Promise.resolve();
+      expire();
+      return "timed out";
+    });
+    expect(report).toBe("timed out");
+    expect(instance.ordinaryCallCount).toBe(1);
+    expect(instance.run(() => "still open")).toBe("still open");
+    const late = expect(raw).rejects.toThrow("late plugin rejection");
+    resume.resolve();
+    await late;
+    expect(suppressed).not.toHaveBeenCalled();
+    const closed = instance.dispose(undefined, { waitForSettlement: true });
+    expect(cleanup).not.toHaveBeenCalled();
+    otherCall.resolve();
+    await cleanupStarted.promise;
+    expect(moduleCleanup).not.toHaveBeenCalled();
+    finishCleanup.resolve();
+    await expect(closed).resolves.toEqual({ errors: [failure] });
+    expect(moduleCleanup).toHaveBeenCalledOnce();
+  } finally {
+    resume.resolve();
+    finishCleanup.resolve();
+    otherCall.resolve();
+    await other;
+  }
+});
 
 it("preserves Gateway and generation context through invocation exit and rejection", async () => {
   const instance = createOwnedTestInstance("paired-scope");

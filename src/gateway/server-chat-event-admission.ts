@@ -36,9 +36,10 @@ export function createAgentEventAdmission({
   return Object.assign(
     (event: AgentEventRuntimePayload) =>
       runOutsideAsyncWorkScope(() => {
-        if (!closed && isCurrent(event)) {
-          handleEvent(event);
+        if (closed || !isCurrent(event)) {
+          return;
         }
+        handleEvent(event);
       }),
     {
       dispose: async () => {

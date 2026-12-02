@@ -52,7 +52,7 @@ function issue(overrides: Partial<Parameters<typeof issueTicket>[0]> = {}) {
 }
 function mintTicket(
   sessionKey: string,
-  changes: Partial<Parameters<typeof createMcpAppStandaloneTicket>[0]["view"]> = {},
+  changes: Partial<Parameters<typeof createMcpAppStandaloneTicket>[0]["view"]>,
 ) {
   return createMcpAppStandaloneTicket({
     sessionKey,

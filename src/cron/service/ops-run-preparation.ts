@@ -180,10 +180,10 @@ export async function inspectManualRunPreflight(
   }
   assertCronHostExecutionAllowed(state, job);
   assertCanonicalCronDeliveryMode(job.delivery);
-  if (opts?.onExit && (!isJobEnabled(job) || job.state.autoDisabled)) {
-    return { ok: true, ran: false, reason: "disabled" };
-  }
-  if (mode === "if-enabled" && (!isJobEnabled(job) || job.state.autoDisabled)) {
+  if (
+    (job.requiresOperatorSource || opts?.onExit || mode === "if-enabled") &&
+    (!isJobEnabled(job) || job.state.autoDisabled)
+  ) {
     return { ok: true, ran: false, reason: "disabled" };
   }
   if (!admitsStreamSourceRun(job, opts?.streamScheduleKey, opts?.streamSourceIdentity)) {

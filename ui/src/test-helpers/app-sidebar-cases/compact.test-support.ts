@@ -35,6 +35,8 @@ export async function startCatalog(sidebar: SidebarLifecycleState) {
 
 export async function settleCatalog(sidebar: SidebarLifecycleState, elapsedMs = 0) {
   await vi.advanceTimersByTimeAsync(elapsedMs);
+  // A cursor response may still be loading its page handler after the RPC has resolved.
+  await vi.dynamicImportSettled();
   await sidebar.updateComplete;
 }
 

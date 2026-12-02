@@ -47,6 +47,7 @@ import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
+import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("./tools/gateway.js", () => ({
@@ -346,17 +347,18 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
-  const autoReviewer = vi.fn(async () => ({
-    decision: "allow-once" as const,
-    risk: "low" as const,
-    rationale: "prints fixture output",
-  }));
-  const result = await execute({
-    security: "allowlist",
-    ask: "on-miss",
-    autoReview: true,
+  const autoReviewer = makeAutoReviewer("prints fixture output");
+  const tool = createExecTool({
+    host: "node",
+    node: "node-1",
+    mode: "auto",
+    nodeCwd: request.workdir,
+    agentId: request.agentId,
+    sessionKey: request.sessionKey,
+    safeBins: [],
     autoReviewer,
   });
+  const result = await tool.execute("node-no-subscriber", { command: request.command });
 
   expect(autoReviewer).toHaveBeenCalledOnce();
   expect(autoReviewer).toHaveBeenCalledWith(
@@ -366,7 +368,11 @@ it("auto-reviews an absolute direct command through real node preparation and ex
     }),
   );
   expect(rpc.mock.calls.some(([method]) => method === "exec.approval.waitDecision")).toBe(false);
-  expect(result.details).toMatchObject({ status: "completed", aggregated: "node-policy-proof" });
+  expect(result.details).toMatchObject({
+    status: "completed",
+    aggregated: "node-policy-proof",
+    approvalReviews: [{ id: "guardian:node-no-subscriber", label: "Guardian", status: "approved" }],
+  });
   expect(invokeCount).toBe(1);
 });
 
@@ -586,6 +592,7 @@ it.each([
 });
 
 it("collects live conversation context only when the node exec tool reaches review", async () => {
+  using audit = collectToolAuditEvents();
   let currentTranscript: ExecAutoReviewTranscript | undefined;
   const reviewTranscript = vi.fn(() => currentTranscript);
   const autoReviewer = vi.fn<ExecAutoReviewer>(async () => ({
@@ -601,6 +608,8 @@ it("collects live conversation context only when the node exec tool reaches revi
     agentId: request.agentId,
     sessionKey: request.sessionKey,
     safeBins: [],
+    sessionId: "node-session",
+    runId: "node-run",
     autoReviewer,
     reviewTranscript,
   });
@@ -614,7 +623,8 @@ it("collects live conversation context only when the node exec tool reaches revi
     };
   };
 
-  const result = await tool.execute("node-live-review-context", { command: request.command });
+  const toolCallId = "😀".repeat(256);
+  const result = await tool.execute(toolCallId, { command: request.command });
 
   expect(reviewTranscript).toHaveBeenCalledTimes(1);
   expect(autoReviewer).toHaveBeenCalledWith(
@@ -622,6 +632,19 @@ it("collects live conversation context only when the node exec tool reaches revi
   );
   expect(result.details).toMatchObject({ status: "failed", approvalReviewOutcome: "denied" });
   expect(invokeCount).toBe(0);
+  expect(audit.events).toHaveLength(1);
+  expect(audit.events[0]).toMatchObject({
+    runId: "node-run",
+    sessionId: "node-session",
+    data: {
+      phase: "review",
+      toolCallId,
+      reviewId: result.details.approvalReviews?.[0]?.id,
+      decision: "deny",
+      reviewTrigger: autoReviewer.mock.calls[0]?.[0].reason,
+    },
+  });
+  expect(audit.events[0]?.data.reviewId).toEqual(expect.any(String));
 });
 
 it("keeps ordinary node timeouts when background is requested", async () => {

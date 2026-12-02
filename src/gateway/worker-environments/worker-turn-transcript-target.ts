@@ -27,7 +27,7 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import type { PlacementTurnClaimAuthority } from "./placement-turn-authority.js";
 
 type WorkerTranscriptSourceIdentity = Pick<
-  InternalSessionEntry,
+  Readonly<InternalSessionEntry>,
   "sessionId" | "lifecycleRevision" | "activeWriterRunId" | "archivedAt"
 >;
 
@@ -126,11 +126,10 @@ async function prepareWorkerTranscript(
           // The source owns physical routing; turn admission keeps its logical store identity.
           target,
           source,
-          readCurrent: (requested) =>
-            (requested.expectedWriterRunId === undefined
-              ? settlementFacts
-              : currentFacts
-            ).readCurrent()?.entry,
+          readCurrent: ({ expectedWriterRunId }) => {
+            const reader = expectedWriterRunId === undefined ? settlementFacts : currentFacts;
+            return reader.isCurrent() ? reader.readRetainedEntry() : undefined;
+          },
           assertCurrent: () => {
             if (!active) {
               throw new Error("Cloud worker transcript authority has been released");
@@ -279,7 +278,7 @@ export async function withWorkerTurnTranscriptDatabase<T>(
     }
     controls.signal?.throwIfAborted();
     if (authority && !authority.isCurrent()) {
-      throw new Error("Cloud worker placement authority changed during preparation");
+      throw new Error("Cloud worker placement changed during preparation. Start a new turn.");
     }
   };
   const memory = captureSessionActorStorageOwner(target, {
@@ -366,19 +365,20 @@ export function captureWorkerTurnTranscriptSource(
     : (["sessionId", "lifecycleRevision", "activeWriterRunId"] as const).filter((field) =>
         Object.hasOwn(expected, field),
       );
-  const refuse: (facts?: { entry?: WorkerTranscriptSourceIdentity }) => never =
-    predicate?.refuse ??
-    ((facts): never => {
-      throw new Error(
-        `Cloud worker transcript identity is no longer current (source callback: ${
-          facts === undefined
-            ? "worker predicate rejected"
-            : facts.entry
-              ? `mismatched ${fields.filter((field) => facts.entry?.[field] !== expected[field]).join(", ")}`
-              : "missing projection"
-        })`,
-      );
-    });
+  const customRefusal = predicate?.refuse;
+  const refuse: (facts?: { entry?: WorkerTranscriptSourceIdentity }) => never = customRefusal
+    ? () => customRefusal()
+    : (facts) => {
+        throw new Error(
+          `Cloud worker transcript identity is no longer current (source callback: ${
+            facts === undefined
+              ? "worker predicate rejected"
+              : facts.entry
+                ? `mismatched ${fields.filter((field) => facts.entry?.[field] !== expected[field]).join(", ")}`
+                : "missing projection"
+          })`,
+        );
+      };
   const assertEntry = (entry: WorkerTranscriptSourceIdentity | undefined) => {
     if (!entry || fields.some((field) => entry[field] !== expected[field])) {
       refuse({ entry });

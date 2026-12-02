@@ -45,6 +45,7 @@ const ARTIFACTS = {
   "openclaw-state-read.worker.mjs": "export const stateRead = true;\n",
   "service-child-group-anchor.mjs": "export const anchor = true;\n",
   "service-child-relay.mjs": "export const relay = true;\n",
+  "session-transcript.worker.mjs": "export const transcript = true;\n",
   "sqlite-source-revision.worker.mjs": "export const sqliteSourceRevision = true;\n",
   "sqlite-store.worker.mjs": "export const sqliteStore = true;\n",
   "windows-security-helper.exe": "MZ\0worker-permission-helper",

@@ -8,11 +8,10 @@ import type { ChatMetadataParams } from "../../../packages/gateway-protocol/src/
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
-import { readUserProfileAliasRevision } from "../../state/user-profile-events.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { prepareOperatorModelPresentation } from "../operator-model-presentation.js";
-import { operatorSessionCap, readOperatorRolePolicyRevision } from "../operator-role-policy.js";
+import { operatorSessionCap } from "../operator-role-policy.js";
 import { SESSION_READ_SCOPE } from "../operator-scopes.js";
 import { projectModelFastModeCatalog } from "../session-fast-mode-presentation.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -41,26 +40,15 @@ export async function resolveChatMetadataReadParams(
   const { respond, context, client, signal } = options;
   const cfg = context.getRuntimeConfig();
   draftAccountSelection?.assertCurrent();
+  // The requester is checked once here; a started read publishes with this captured profile.
   const requester = await prepareAuthenticatedProfile(options);
-  requester.assertCurrent();
-  // Session mutations are checked against the retained target before publication.
-  const roleRevision = readOperatorRolePolicyRevision();
-  const aliasRevision = readUserProfileAliasRevision();
-  const profileInput = client?.authenticatedUserProfile?.profileId;
-  const userInput = client?.authenticatedUserId;
-  const isRequestCurrent = () =>
-    !signal?.aborted &&
-    readOperatorRolePolicyRevision() === roleRevision &&
-    readUserProfileAliasRevision() === aliasRevision &&
-    client?.authenticatedUserProfile?.profileId === profileInput &&
-    client?.authenticatedUserId === userInput;
+  const isRequestCurrent = () => !signal?.aborted;
   const assertRequestCurrent = () => {
     if (!isRequestCurrent() || context.getRuntimeConfig() !== cfg) {
       throw new PreparedModelRuntimePublicationSupersededError(
         "Chat metadata access changed while preparing its metadata. Retry the request.",
       );
     }
-    requester.assertCurrent();
     draftAccountSelection?.assertCurrent();
   };
   if (params.sessionKey) {

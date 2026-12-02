@@ -195,6 +195,7 @@ export function resetBaileysMocks() {
   resetMockExport(baileys.makeWASocket, recreated.mod.makeWASocket);
   resetMockExport(baileys.useMultiFileAuthState, recreated.mod.useMultiFileAuthState);
   resetMockExport(baileys.fetchLatestBaileysVersion, recreated.mod.fetchLatestBaileysVersion);
+  resetMockExport(baileys.fetchLatestWaWebVersion, recreated.mod.fetchLatestWaWebVersion);
   resetMockExport(baileys.makeCacheableSignalKeyStore, recreated.mod.makeCacheableSignalKeyStore);
 }
 

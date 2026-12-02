@@ -231,56 +231,85 @@ describe("importMemoryWikiOkfBundle", () => {
     });
   });
 
-  it.each([
-    ["closed fence", ""],
-    ["open fence", ""],
-    ["legacy body", "Customer body."],
-    ["legacy Notes", "## Notes\nProducer-owned note."],
-  ])("preserves human Notes and replaces producer content: %s", async (name, legacy) => {
+  it("preserves generated human Notes across unchanged and changed producer imports", async () => {
     const { run, page, read, write } = await createImport("notes-okf");
-    const marked = legacy === "";
-    const producer = (version: number) =>
-      `Customer body ${version}.\n~~~markdown\n<!-- openclaw:human:start -->\nExample ${version}.\n<!-- openclaw:human:end -->\n~~~` +
-      (name === "open fence" ? "\n```sql\nSELECT 1" : "");
-    await write("customers.md", marked ? producer(1) : legacy);
+    const start = "<!-- openclaw:human:start -->";
+    const end = "<!-- openclaw:human:end -->";
+    const emptyBlock = `${start}\n${end}`;
+    const cases = ["\n", "\r\n"].flatMap((newline) =>
+      [false, true].flatMap((openFence) =>
+        [
+          "  Keep café 🦊 and $& exactly.  ",
+          "Repeated paragraph.\n\nRepeated paragraph.",
+          `~~~markdown\n${emptyBlock}\n~~~\nAfter the fenced example.`,
+          `${start}\nCopied marker example.\n${end}\nAfter the copied markers.`,
+        ].map((note, index) => {
+          const name = `case-${newline.length}-${Number(openFence)}-${index}`;
+          return {
+            name,
+            humanBlock: [start, `Handwritten ${name}.`, ...note.split("\n"), end].join(newline),
+            producer: (version: number) =>
+              `Producer ${name} revision ${version}.\n~~~markdown\n${start}\nExample ${version}.\n${end}\n~~~` +
+              (openFence ? "\n```sql\nSELECT 1" : ""),
+          };
+        }),
+      ),
+    );
+    for (const sample of cases) {
+      await write(`${sample.name}.md`, sample.producer(1), sample.name);
+    }
     const first = await run();
-    const pagePath = page(first.pagePaths);
-    const raw = await read(pagePath);
-    const emptyBlock = "<!-- openclaw:human:start -->\n<!-- openclaw:human:end -->";
-    const humanBlock = [
-      "<!-- openclaw:human:start -->",
-      "  Keep café 🦞 and $& exactly.  ",
-      "~~~markdown",
-      emptyBlock,
-      "~~~",
-      "Keep this trailing handwritten note.",
-      "<!-- openclaw:human:end -->",
-    ].join("\r\n");
-    if (marked) {
+    expect(first.importedCount).toBe(cases.length);
+    for (const sample of cases) {
+      const pagePath = page(first.pagePaths, sample.name);
+      const raw = await read(pagePath);
+      const slot = raw.lastIndexOf(emptyBlock);
       // Legacy pages may lack a slot; append the note so regressions fail on data loss.
       await fs.writeFile(
         pagePath,
-        raw.includes(emptyBlock)
-          ? raw.replace(emptyBlock, () => humanBlock)
-          : `${raw}\n## Notes\n${humanBlock}\n`,
+        slot < 0
+          ? `${raw}\n## Notes\n${sample.humanBlock}\n`
+          : raw.slice(0, slot) + sample.humanBlock + raw.slice(slot + emptyBlock.length),
       );
-      await run(Date.UTC(2026, 5, 12, 11));
-      await expect(read(pagePath)).resolves.toContain(humanBlock);
-    } else {
-      const { frontmatter } = parseWikiMarkdown(raw);
-      await fs.writeFile(pagePath, renderWikiMarkdown({ frontmatter, body: legacy }));
     }
-    const updated = marked ? producer(2) : "Updated producer body.";
-    await write("customers.md", updated);
+    const unchanged = await run(Date.UTC(2026, 5, 12, 11));
+    expect(unchanged.pagePaths).toEqual(first.pagePaths);
+    for (const sample of cases) {
+      const raw = await read(page(first.pagePaths, sample.name));
+      expect(raw.split(sample.humanBlock), sample.name).toHaveLength(2);
+      await write(`${sample.name}.md`, sample.producer(2), sample.name);
+    }
     const changed = await run(Date.UTC(2026, 5, 12, 12));
     expect(changed.pagePaths).toEqual(first.pagePaths);
-    const refreshed = await read(pagePath);
-    expect(refreshed).toContain(updated);
-    expect(refreshed).toContain(marked ? humanBlock : `## Notes\n${emptyBlock}`);
-    for (const old of marked ? ["Customer body 1.", "Example 1."] : [legacy]) {
-      expect(refreshed).not.toContain(old);
+    for (const sample of cases) {
+      const raw = await read(page(first.pagePaths, sample.name));
+      expect(raw.split(sample.humanBlock), sample.name).toHaveLength(2);
+      expect(raw, sample.name).toContain(sample.producer(2));
+      expect(raw, sample.name).not.toContain(`Producer ${sample.name} revision 1.`);
+      expect(raw, sample.name).not.toContain("Example 1.");
     }
   });
+
+  it.each(["Customer body.", "## Notes\nProducer-owned note."])(
+    "adds a Notes slot when replacing a legacy producer body: %s",
+    async (legacy) => {
+      const { run, page, read, write } = await createImport("legacy-notes-okf");
+      await write("customers.md", legacy);
+      const first = await run();
+      const pagePath = page(first.pagePaths);
+      const { frontmatter } = parseWikiMarkdown(await read(pagePath));
+      await fs.writeFile(pagePath, renderWikiMarkdown({ frontmatter, body: legacy }));
+      await write("customers.md", "Updated producer body.");
+      const changed = await run(Date.UTC(2026, 5, 12, 12));
+      expect(changed.pagePaths).toEqual(first.pagePaths);
+      const refreshed = await read(pagePath);
+      expect(refreshed).toContain("Updated producer body.");
+      expect(refreshed).toContain(
+        "## Notes\n<!-- openclaw:human:start -->\n<!-- openclaw:human:end -->",
+      );
+      expect(refreshed).not.toContain(legacy);
+    },
+  );
 
   it("preserves imported concepts when malformed UTF-8 is mixed with valid input", async () => {
     const { bundlePath, run, page, read } = await createImport("encoding-okf");

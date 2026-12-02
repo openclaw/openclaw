@@ -117,6 +117,24 @@ describe("application mention Inbox", () => {
     expect(capability.snapshot.items).toEqual([]);
   });
 
+  it("keeps an accepted empty Inbox ready while the next revision loads", async () => {
+    const next = deferred<MentionsListResult>();
+    const request = vi
+      .fn<RequestFn>()
+      .mockResolvedValueOnce(result(1, []))
+      .mockReturnValue(next.promise);
+    const { harness, capability } = inboxFixture(request);
+    expect(capability.snapshot.phase).toBe("loading");
+    await capability.refresh();
+    harness.changed(2);
+    await flushMicrotasks();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(capability.snapshot).toMatchObject({ phase: "ready", items: [] });
+    next.resolve(result(2));
+    await capability.refresh();
+    expect(capability.snapshot.items).toEqual([mention]);
+  });
+
   it("shows invitation failures only for the current connected Gateway", async () => {
     const { harness, capability } = inboxFixture(vi.fn<RequestFn>().mockResolvedValue(result(1)));
     await capability.refresh();

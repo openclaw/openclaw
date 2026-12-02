@@ -16,9 +16,7 @@ const mocks = vi.hoisted(() => {
     exit: vi.fn((code: number) => {
       throw new Error(`__exit__:${code}`);
     }),
-    writeStdout: vi.fn((value: string) => {
-      runtime.log(value);
-    }),
+    writeStdout: vi.fn(),
     writeJson: vi.fn((value: unknown, space = 2) => {
       runtime.log(JSON.stringify(value, null, space > 0 ? space : undefined));
     }),

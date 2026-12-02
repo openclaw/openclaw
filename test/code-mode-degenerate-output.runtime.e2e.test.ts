@@ -1,0 +1,192 @@
+import { expect, it } from "vitest";
+import { createTrackedProvider } from "../src/gateway/test-helpers.tracked-provider.js";
+import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
+import { loadOrCreateDeviceIdentity } from "../src/infra/device-identity.js";
+import { connectProofClient } from "./helpers/gateway-integration-fixtures.js";
+import {
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "./helpers/openai-responses-sse.js";
+import {
+  createOpenClawTestInstance,
+  type OpenClawTestInstance,
+} from "./helpers/openclaw-test-instance.js";
+import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
+
+const MARKER = "CODE_MODE_WHITESPACE_RECOVERED";
+const PROMPT = "Run the synthetic Code Mode tool and reply with its result.";
+type InputItem = { type?: string; role?: string; call_id?: string; output?: string };
+
+it.for([false, true])(
+  "retries a stalled tool argument after a completed exec (repeat runaway: %s)",
+  { timeout: 60_000 },
+  async (repeatRunaway, { signal }) => {
+    const inputs: InputItem[][] = [];
+    const toolEvents: unknown[] = [];
+    const provider = createTrackedProvider(
+      (raw, response, request) => {
+        expect(request.url).toBe("/v1/responses");
+        const body = JSON.parse(raw) as { input: InputItem[]; stream?: boolean };
+        expect(body.stream).toBe(true);
+        const step = inputs.push(body.input);
+        if (step === 3 && !repeatRunaway) {
+          writeOpenAiResponsesText(response, {
+            text: MARKER,
+            messageId: "msg_recovered",
+            responseId: "resp_recovered",
+          });
+          return;
+        }
+        expect(step).toBeLessThanOrEqual(3);
+        const item = {
+          type: "function_call",
+          id: step === 1 ? "fc_completed" : "fc_runaway",
+          call_id: step === 1 ? "call_completed" : "call_runaway",
+          name: "exec",
+          arguments: "",
+          status: "in_progress",
+        };
+        const position = { item_id: item.id, output_index: 0 };
+        const added = { type: "response.output_item.added", output_index: 0, item };
+        if (step > 1) {
+          // Cross the guard threshold over two deltas. There is no completed call to execute.
+          writeOpenAiResponsesSse(response, [
+            added,
+            {
+              type: "response.function_call_arguments.delta",
+              ...position,
+              delta: '{"code":"' + " ".repeat(512),
+            },
+            { type: "response.function_call_arguments.delta", ...position, delta: " ".repeat(512) },
+          ]);
+          return;
+        }
+        const args = JSON.stringify({ title: "Return the proof value", code: "return 42;" });
+        const completed = { ...item, arguments: args, status: "completed" };
+        writeOpenAiResponsesSse(response, [
+          added,
+          { type: "response.function_call_arguments.delta", ...position, delta: args },
+          { type: "response.function_call_arguments.done", ...position, arguments: args },
+          { type: "response.output_item.done", output_index: 0, item: completed },
+          {
+            type: "response.completed",
+            response: {
+              id: "resp_completed",
+              status: "completed",
+              output: [completed],
+              usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+            },
+          },
+        ]);
+      },
+      { signal },
+    );
+    let gateway: OpenClawTestInstance | undefined;
+    let client: Awaited<ReturnType<typeof connectProofClient>> | undefined;
+    await runQaGatewayFixture(
+      async () => {
+        const baseUrl = await provider.listen();
+        const mock = buildMockOpenAiResponsesProvider(baseUrl);
+        gateway = await createOpenClawTestInstance({
+          name: "code-mode-degenerate-output",
+          signal,
+          config: {
+            agents: {
+              defaults: {
+                workspace: "~/workspace",
+                skipBootstrap: true,
+                model: { primary: mock.modelRef },
+                models: {
+                  [mock.modelRef]: { params: { transport: "sse", openaiWsWarmup: false } },
+                },
+              },
+            },
+            models: { mode: "replace", providers: { [mock.providerId]: mock.config } },
+            tools: { profile: "full", codeMode: { enabled: true, timeoutMs: 10_000 } },
+          },
+          env: {
+            OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+            OPENCLAW_AGENT_RUNTIME: undefined,
+            OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+            NO_PROXY: "127.0.0.1,localhost",
+            no_proxy: "127.0.0.1,localhost",
+          },
+        });
+        await gateway.startGateway();
+        client = await connectProofClient(gateway, {
+          deviceIdentity: loadOrCreateDeviceIdentity({
+            path: gateway.state.path("runaway-client", "client", "credentials.sqlite"),
+          }),
+          signal,
+          caps: ["tool-events"],
+          onEvent: (event) => {
+            if (
+              event.event === "agent" &&
+              (event.payload as { stream?: string })?.stream === "tool"
+            ) {
+              toolEvents.push((event.payload as { data?: unknown }).data);
+            }
+          },
+        });
+        const sessionKey = "agent:main:code-mode-degenerate-output";
+        const started = await client.request<{ runId: string; status: string }>("chat.send", {
+          sessionKey,
+          message: PROMPT,
+          deliver: false,
+          idempotencyKey: "code-mode-degenerate-output-run",
+        });
+        expect(started.status).toBe("started");
+        const waited = await client.request<{
+          status: string;
+          error?: string;
+          terminalReply?: { text?: string };
+        }>("agent.wait", { runId: started.runId, timeoutMs: 30_000 }, { timeoutMs: 35_000 });
+        const tools = inputs.map((input) =>
+          input.filter(
+            (item) => item.type === "function_call" || item.type === "function_call_output",
+          ),
+        );
+        // The failed baseline already reaches the next model request with one successful tool.
+        expect(tools[1]?.map((item) => item.call_id)).toEqual(["call_completed", "call_completed"]);
+        expect(JSON.parse(tools[1]?.[1]?.output ?? "null")).toMatchObject({
+          status: "completed",
+          value: 42,
+        });
+        if (repeatRunaway) {
+          expect(waited.status).toBe("error");
+          expect(waited.error).toContain("The model returned only blank output");
+        } else {
+          expect(waited.terminalReply?.text).toBe(MARKER);
+          expect(waited.status).toBe("ok");
+          const history = await client.request<{ messages: unknown[] }>("chat.history", {
+            sessionKey,
+          });
+          expect(JSON.stringify(history.messages)).toContain(MARKER);
+        }
+        expect(inputs).toHaveLength(3);
+        expect(tools[2]).toEqual(tools[1]);
+        expect(JSON.stringify(inputs[2])).not.toContain("call_runaway");
+        expect(
+          toolEvents.filter((data) => (data as { phase?: string })?.phase === "start"),
+        ).toEqual([
+          expect.objectContaining({
+            name: "exec",
+            toolCallId: expect.stringContaining("call_completed"),
+          }),
+        ]);
+        expect(
+          toolEvents.filter((data) => (data as { phase?: string })?.phase === "result"),
+        ).toEqual([
+          expect.objectContaining({
+            name: "exec",
+            toolCallId: expect.stringContaining("call_completed"),
+            isError: false,
+          }),
+        ]);
+      },
+      () => client?.stopAndWait(),
+      () => gateway?.cleanup(),
+      () => provider.close(),
+    );
+  },
+);

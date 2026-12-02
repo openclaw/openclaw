@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterAll, expect, it } from "vitest";
-import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
+import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import {
   applySessionEntryLifecycleMutation,
@@ -66,7 +66,7 @@ it.each([false, true])(
         ctxPayload: ctx,
         recordInboundSession: async () => undefined,
         runDispatch: async () => {
-          prompt = buildInboundUserContextPrefix(ctx);
+          prompt = buildInboundUserContext(ctx).text;
           return { queuedFinal: false };
         },
       });
@@ -126,7 +126,7 @@ it.each([false, true])(
       },
     ]);
     await mergeSessionTranscriptContext({ ...scope, ctx });
-    expect(buildInboundUserContextPrefix(ctx).split(exchanges[0][1])).toHaveLength(2);
+    expect(buildInboundUserContext(ctx).text.split(exchanges[0][1])).toHaveLength(2);
     expect(await loadTranscriptEvents(scope)).toEqual(stored);
 
     const mirrorOrigin = "codex-app-server";
@@ -262,7 +262,7 @@ it("suppresses already-replayed DM turns while preserving delivery-only context 
     ctxPayload: restartFollowUpCtx,
     recordInboundSession: async () => undefined,
     runDispatch: async () => {
-      prompt = buildInboundUserContextPrefix(restartFollowUpCtx);
+      prompt = buildInboundUserContext(restartFollowUpCtx).text;
       return { queuedFinal: false };
     },
   });
@@ -347,7 +347,7 @@ it.each([
       ctxPayload: ctx,
       recordInboundSession: async () => undefined,
       runDispatch: async () => {
-        prompt = buildInboundUserContextPrefix(ctx);
+        prompt = buildInboundUserContext(ctx).text;
         return { queuedFinal: false };
       },
     });
@@ -365,6 +365,282 @@ it.each([
       "answer after reset",
     ]) {
       expect(prompt).not.toContain(text);
+    }
+  },
+);
+
+it.each(["stop", "error", "aborted", "length", "commentary", "unsettled"])(
+  "reconciles original and accepted steering only with completed run evidence (%s)",
+  async (completion) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "steering",
+      sessionKey: "agent:main:steering",
+      storePath: path.join(sessionDirs.make(), "sessions.json"),
+    };
+    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const user = (id: string, metadata: Record<string, unknown>) => ({
+      role: "user",
+      content: `request ${id}`,
+      __openclaw: { transport: { channel: "discord", messageId: id }, ...metadata },
+    });
+    await persistTurn(scope, {
+      updateMode: "none",
+      messages: [
+        user("unanswered", { runId: "other-run" }),
+        user("original", { runId: "accepted-run" }),
+        { role: "assistant", content: "Working", stopReason: "stop", phase: "commentary" },
+        user("steering", { runId: "accepted-run", steerTargetRunId: "accepted-run" }),
+        user("metadata-light", { steerTargetRunId: "accepted-run" }),
+        {
+          role: "assistant",
+          content: "Combined answer",
+          stopReason: ["commentary", "unsettled"].includes(completion) ? "stop" : completion,
+          ...(completion === "commentary" ? { phase: "commentary" } : {}),
+          __openclaw: {
+            mirrorOrigin: "codex-app-server",
+            runId: "accepted-run",
+            ...(completion !== "unsettled" ? { runTerminal: true } : {}),
+          },
+        },
+      ].map((message) => ({ message })),
+    });
+    const history = ["unanswered", "original", "steering", "metadata-light", "unseen"].map(
+      (messageId) => ({ messageId, sender: "User", body: `request ${messageId}` }),
+    );
+    const ctx: FinalizedMsgContext = {
+      Body: "Next request",
+      SessionKey: scope.sessionKey,
+      AgentId: scope.agentId,
+      Provider: "discord",
+      CommandAuthorized: false,
+      SessionTranscriptContext: { historyLimit: 10, historyKind: "recent" },
+      InboundHistory: history,
+    };
+    await mergeSessionTranscriptContext({ ...scope, ctx });
+    expect(ctx.InboundHistory?.map((entry) => entry.messageId)).toEqual(
+      completion === "stop" ? ["unanswered", "unseen"] : history.map((entry) => entry.messageId),
+    );
+    if (completion === "stop") {
+      ctx.InboundHistory = structuredClone(history);
+      ctx.InboundHistory.find((entry) => entry.messageId === "original")!.body += " edited";
+      await mergeSessionTranscriptContext({ ...scope, ctx });
+      expect(ctx.InboundHistory?.map((entry) => entry.messageId)).toEqual([
+        "unanswered",
+        "original",
+        "unseen",
+      ]);
+      ctx.InboundHistory = structuredClone(history);
+      ctx.InboundHistory.find((entry) => entry.messageId === "original")!.media = [
+        { url: "https://example.com/image.png" },
+      ];
+      await mergeSessionTranscriptContext({ ...scope, ctx });
+      expect(ctx.InboundHistory?.map((entry) => entry.messageId)).toEqual([
+        "unanswered",
+        "original",
+        "unseen",
+      ]);
+    }
+    for (const entry of await readRecent(scope)) {
+      expect(entry).not.toHaveProperty("runId");
+      expect(entry).not.toHaveProperty("steerTargetRunId");
+    }
+  },
+);
+
+it.each([
+  { userRun: "pending", answerRun: "completed", targetRun: undefined, retained: true },
+  { userRun: "completed", answerRun: "completed", targetRun: "pending", retained: true },
+  { userRun: "completed", answerRun: "completed", targetRun: undefined, retained: false },
+  { userRun: undefined, answerRun: "completed", targetRun: undefined, retained: false },
+  { userRun: "pending", answerRun: undefined, targetRun: undefined, retained: false },
+])(
+  "respects explicit run mismatch and legacy missing identity: %j",
+  async ({ userRun, answerRun, targetRun, retained }) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "identity",
+      sessionKey: "agent:main:identity",
+      storePath: path.join(sessionDirs.make(), "sessions.json"),
+    };
+    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    await persistTurn(scope, {
+      updateMode: "none",
+      messages: [
+        {
+          role: "user",
+          content: "pending",
+          __openclaw: {
+            transport: { messageId: "pending" },
+            runId: userRun,
+            steerTargetRunId: targetRun,
+          },
+        },
+        {
+          role: "assistant",
+          content: "answer",
+          stopReason: "stop",
+          __openclaw: { runId: answerRun },
+        },
+      ].map((message) => ({ message })),
+    });
+    const ctx: FinalizedMsgContext = {
+      Body: "next",
+      SessionKey: scope.sessionKey,
+      AgentId: scope.agentId,
+      CommandAuthorized: false,
+      SessionTranscriptContext: { historyLimit: 1, historyKind: "recent" },
+      InboundHistory: [{ messageId: "pending", sender: "User", body: "pending" }],
+    };
+    await mergeSessionTranscriptContext({ ...scope, ctx });
+    expect(ctx.InboundHistory?.map((entry) => entry.messageId)).toEqual(
+      retained ? ["pending"] : [],
+    );
+  },
+);
+
+it.each([
+  { content: "" },
+  { content: [{ type: "image", data: "fixture", mimeType: "image/png" }] },
+])("keeps a textless user as an attribution barrier (%j)", async ({ content }) => {
+  const scope = {
+    agentId: "main",
+    sessionId: "textless",
+    sessionKey: "agent:main:textless",
+    storePath: path.join(sessionDirs.make(), "sessions.json"),
+  };
+  await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  await persistTurn(scope, {
+    updateMode: "none",
+    messages: [
+      {
+        role: "user",
+        content: "unanswered",
+        __openclaw: { transport: { messageId: "unanswered" } },
+      },
+      { role: "user", content },
+      { role: "assistant", content: "image answer", stopReason: "stop" },
+    ].map((message) => ({ message })),
+  });
+  const history = [
+    { messageId: "unanswered", sender: "User", body: "unanswered" },
+    { messageId: "unseen", sender: "User", body: "unseen" },
+  ];
+  const ctx: FinalizedMsgContext = {
+    Body: "next",
+    SessionKey: scope.sessionKey,
+    AgentId: scope.agentId,
+    CommandAuthorized: false,
+    SessionTranscriptContext: { historyLimit: 2, historyKind: "recent" },
+    InboundHistory: history,
+  };
+  await mergeSessionTranscriptContext({ ...scope, ctx });
+  expect(ctx.InboundHistory).toEqual(history);
+  expect((await readRecent(scope)).map((entry) => entry.text)).toEqual([
+    "unanswered",
+    "image answer",
+  ]);
+});
+
+it.each([false, true])(
+  "does not let internal runtime rows resurface answered recent requests (internal pair: %s)",
+  async (internalPair) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "coverage",
+      sessionKey: "agent:main:coverage",
+      storePath: path.join(sessionDirs.make(), "sessions.json"),
+    };
+    const sessionEntry = { sessionId: scope.sessionId, chatType: "channel" as const, updatedAt: 1 };
+    await replaceSessionEntry(scope, sessionEntry);
+    const append = (...messages: unknown[]) =>
+      persistTurn(scope, {
+        updateMode: "none",
+        messages: messages.map((message) => ({ message })),
+      });
+    const user = (messageId: string, text: string) =>
+      persistUserTurnTranscript({
+        ...scope,
+        sessionEntry,
+        input: { text, timestamp: Date.now(), transport: { channel: "discord", messageId } },
+      });
+    const answer = (content: string) => append({ role: "assistant", content, stopReason: "stop" });
+    const candidates = ["target", "newer-1", "newer-2", "newer-3", "newer-4", "newer-5"].map(
+      // Platform timestamps precede persistence, so they bound the lookup without hiding answers.
+      (messageId) => ({
+        messageId,
+        sender: "User",
+        body: `question ${messageId}`,
+        timestamp: Date.now(),
+      }),
+    );
+    for (const [index, entry] of candidates.entries()) {
+      await user(entry.messageId, entry.body);
+      await answer(`answer ${entry.messageId}`);
+      if (index === 0 && internalPair) {
+        await append({ role: "user", content: "Continue the runtime event." });
+        await answer("NO_REPLY");
+      }
+    }
+    const ctx: FinalizedMsgContext = {
+      Body: "A new current question",
+      RawBody: "A new current question",
+      SessionKey: scope.sessionKey,
+      AgentId: scope.agentId,
+      Provider: "discord",
+      CommandAuthorized: false,
+      SessionTranscriptContext: { historyLimit: 20, historyKind: "recent" },
+      InboundHistory: structuredClone(candidates),
+    };
+    const render = async () => {
+      let prompt = "";
+      await runPreparedChannelTurn({
+        channel: "discord",
+        routeSessionKey: scope.sessionKey,
+        storePath: scope.storePath,
+        ctxPayload: ctx,
+        recordInboundSession: async () => undefined,
+        runDispatch: async () => {
+          prompt = buildInboundUserContext(ctx).text;
+          return { queuedFinal: false };
+        },
+      });
+      return prompt;
+    };
+    const prompt = await render();
+    expect(ctx.InboundHistory).toEqual([]);
+    expect(prompt).not.toContain("question target");
+
+    // A later unrelated completion must not cover the preceding unanswered input.
+    await user("unanswered", "Unanswered external request");
+    await append({ role: "user", content: "An unrelated internal request" });
+    await answer("NO_REPLY");
+    await user("image-barrier", "Unanswered request before an unrelated image");
+    await append({
+      role: "user",
+      content: [{ type: "image", data: "AA==", mimeType: "image/png" }],
+    });
+    await answer("NO_REPLY");
+    await user("incomplete", "An unfinished request");
+    await append({ role: "assistant", content: "Working", stopReason: "aborted" });
+    ctx.InboundHistory = [
+      { ...candidates[0]!, body: "Edited question target" },
+      { ...candidates[1]!, media: [{ url: "fixture:attachment" }] },
+      { messageId: "unanswered", sender: "User", body: "Unanswered external request" },
+      {
+        messageId: "image-barrier",
+        sender: "User",
+        body: "Unanswered request before an unrelated image",
+      },
+      { messageId: "incomplete", sender: "User", body: "An unfinished request" },
+      { messageId: "unseen", sender: "Other", body: "Unseen side discussion" },
+    ];
+    const retained = structuredClone(ctx.InboundHistory);
+    const retainedPrompt = await render();
+    expect((await readRecent(scope)).every((entry) => entry.text.length > 0)).toBe(true);
+    expect(ctx.InboundHistory).toEqual(retained);
+    for (const entry of retained) {
+      expect(retainedPrompt).toContain(entry.body);
     }
   },
 );

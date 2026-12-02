@@ -352,6 +352,9 @@ export function finalizeCronPromptForResolvedTools(params: {
       promptWithDeliveryGuidance =
         `${params.prompt}\n\nYour response will be delivered automatically. Write only the exact user-facing message to send; do not narrate the automatic delivery itself or say things like "Sent the user...", "I sent...", or "I asked them...". If the task explicitly calls for messaging a specific external recipient, note who/where it should go instead of sending it yourself.`.trim();
     }
+  } else if (sourceDelivery.reason === "cron_none") {
+    promptWithDeliveryGuidance =
+      `${params.prompt}\n\nYour final reply is not sent to anyone.${messageToolAvailable ? " Use the message tool to reach a person." : ""}`.trim();
   }
   // The message-tool contract waits for the final tool surface: a runtime without
   // `message` must not be told how to format sends it cannot make.

@@ -4,6 +4,7 @@
  * targets it needs. Leaf module: agent tools import it without cron's graph.
  */
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { ScheduledMemoryParent } from "../plugins/memory-audience.js";
 import type {
   ScheduledExecutionContextResult,
@@ -32,6 +33,7 @@ export function bindScheduledExecutionContext(
  * effect so a reset or removed parent, or a settled run, refuses the write.
  */
 export type ScheduledToolTargets = Readonly<{
+  telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   boardSessionKey: string;
   assertCurrent: () => void;
   /**
@@ -46,6 +48,8 @@ export type ScheduledToolTargets = Readonly<{
   placement?: ScheduledExecutionFacts["placement"];
   /** The job's exec target pin, from the context's tool policy. */
   execTarget?: ScheduledExecutionFacts["toolPolicy"]["execTarget"];
+  /** A host-set ceiling on session inventory and history reads. */
+  sessionReadAgentOnly?: true;
   /**
    * The owner bit sessions this run spawns record in their lineage receipt: a
    * child-placement occurrence's admitted owner bit, rechecked through
@@ -69,14 +73,16 @@ export function readScheduledToolTargets(
   // Admission sets the recheck only for a requester-held owner bit; in-session and
   // ingress runs keep their existing owner checks.
   const ownerRecheck = senderBitOf(context) ? context.assertOwnerCurrent : undefined;
-  const { execTarget } = context.toolPolicy;
+  const { execTarget, sessionReadAgentOnly } = context.toolPolicy;
   const { memory } = context.resources;
   return {
     boardSessionKey: context.resources.boardSessionKey,
+    telegramPostingRestrictions: context.telegramPostingRestrictions,
     assertCurrent: context.assertCurrent,
     ...(ownerRecheck ? { assertOwnerCurrent: ownerRecheck } : {}),
     ...(context.principal.kind === "ingress" ? {} : { placement: context.placement }),
     ...(execTarget ? { execTarget } : {}),
+    ...(sessionReadAgentOnly ? { sessionReadAgentOnly } : {}),
     // Only a child-placement run row carries the receipt its spawned sessions follow.
     ...(context.placement === "child" && memory.source === "parent"
       ? { spawnSenderIsOwner: memory.owner }

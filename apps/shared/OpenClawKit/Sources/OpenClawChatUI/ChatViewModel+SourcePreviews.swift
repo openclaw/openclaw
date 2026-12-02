@@ -87,6 +87,10 @@ final class ChatSourcePreviewState {
 }
 
 extension OpenClawChatViewModel {
+    public var sourceLinkContext: OpenClawChatSourceContext? {
+        self.sourcePreviewState.context
+    }
+
     func refreshSourceContext() {
         self.sourcePreviewState.refresh { [transport = self.transport] in
             await transport.loadSourceContext()

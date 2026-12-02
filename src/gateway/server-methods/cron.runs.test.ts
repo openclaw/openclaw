@@ -44,7 +44,7 @@ function expectNotFound(respond: ReturnType<typeof vi.fn<RespondFn>>, jobId: str
 function makeRun(
   jobId: string,
   runId: string,
-  fields: Omit<Partial<CronRunLogEntry>, "runId"> = {},
+  fields: Omit<Partial<CronRunLogEntry>, "runId">,
 ): CronRunLogEntry & { runId: string } {
   return { action: "finished", jobId, runId, status: "ok", ts: Date.now(), ...fields };
 }

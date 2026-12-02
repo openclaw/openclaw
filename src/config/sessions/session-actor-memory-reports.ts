@@ -26,6 +26,7 @@ import { selectManualCompactTranscriptLines } from "./session-manual-compact-sel
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { projectSessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
 import {
+  assistantReportUpdate,
   selectTranscriptReport,
   hasSettledTranscriptAssistant,
   TranscriptReportNavigation,
@@ -180,14 +181,17 @@ export function executeSessionActorMemoryReportCommand(
         kind: "assistant",
         responseId: report.message.responseId,
       });
-      if (!facts.suppressed) {
-        appendMessage({
-          message: report.preparedMessage.persistedMessage,
-          messageJson: report.preparedMessage.messageJson,
-          parentId: facts.appendParentId,
-        });
+      if (facts.suppressed) {
+        return commit(false);
       }
-      return commit(!facts.suppressed);
+      const { result } = appendMessage({
+        message: report.preparedMessage.persistedMessage,
+        messageJson: report.preparedMessage.messageJson,
+        parentId: facts.appendParentId,
+      });
+      return commit(true, {
+        assistantUpdate: assistantReportUpdate(result, entry.lifecycleRevision),
+      });
     }
     case "session.report.abortedPartial": {
       const partial = command.input.report;

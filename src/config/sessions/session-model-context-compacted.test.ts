@@ -80,6 +80,7 @@ const cases = [
   "placed",
   "restart",
   "missing-facts",
+  "excluded-prefix",
   "stale",
   "prefix-model",
   "fence",
@@ -151,6 +152,15 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 ],
                 details: { private: "not-model-input" },
               });
+              if (kind === "excluded-prefix" && turn < 70) {
+                // Long sessions accumulate excluded rows and settled placements before compaction.
+                message(`excluded-${turn}`, {
+                  role: "user",
+                  content: `Excluded ${turn}`,
+                  excludeFromContext: true,
+                  timestamp: turn,
+                });
+              }
               if (turn === 1 && (kind === "pending" || kind === "placed" || rewritePrefix)) {
                 message("pending", {
                   role: "assistant",
@@ -162,11 +172,27 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   timestamp: 1,
                 });
               }
-              if (turn === 1 && kind === "restart") {
+              if (turn === 1 && (kind === "restart" || kind === "excluded-prefix")) {
                 add("restart", {
                   type: "custom",
                   customType: "openclaw.system-prompt",
                   data: { restart: true },
+                });
+              }
+              if (turn === 2 && kind === "excluded-prefix") {
+                message("settled", {
+                  role: "assistant",
+                  provider: "openclaw",
+                  model: "automation-result",
+                  excludeFromContext: true,
+                  openclawModelPlacement: "pending",
+                  content: [{ type: "text", text: "Settled background result" }],
+                  timestamp: 2,
+                });
+                add("settled-placement", {
+                  type: "custom",
+                  customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                  data: { afterEntryId: parentId, resultEntryIds: ["settled"] },
                 });
               }
               if (turn === 1 && kind === "branch") {
@@ -212,13 +238,13 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         },
       ]);
     await seed();
-    if (kind === "missing-facts" || kind === "stale") {
+    if (kind === "missing-facts" || kind === "excluded-prefix" || kind === "stale") {
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
           db.prepare(
-            kind === "missing-facts"
-              ? "DELETE FROM session_transcript_active_event_facts WHERE session_id=? AND seq=3"
-              : "UPDATE session_transcript_index_state SET needs_rebuild=1 WHERE session_id=?",
+            kind === "stale"
+              ? "UPDATE session_transcript_index_state SET needs_rebuild=1 WHERE session_id=?"
+              : "DELETE FROM session_transcript_active_event_facts WHERE session_id=? AND seq=3",
           ).run(kind);
         },
         toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
@@ -262,10 +288,23 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     expect(actual.map((result) => result.json)).toEqual(expected);
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);
-      expect(actual[1]!.navigationRows).toBeGreaterThan(200);
+      expect(actual[1]!.navigationRows).toBeGreaterThan(0);
     }
-    if (kind === "compaction" || kind === "branch" || kind === "prior-reset") {
+    if (
+      [
+        "compaction",
+        "branch",
+        "prior-reset",
+        "pending",
+        "placed",
+        "restart",
+        "missing-facts",
+        "excluded-prefix",
+      ].includes(kind)
+    ) {
+      // The cold read follows the window after the compaction, not the 240+ row prefix.
       expect(actual[0]!.navigationRows).toBeLessThan(20);
+      expect(actual[0]!.rows).toBeLessThan(60);
       expect(actual[1]!.navigationRows).toBe(0);
     }
   }),

@@ -62,7 +62,7 @@ export class PluginAdmittedWorkDeferredError extends Error {
   }
 }
 
-class PluginAdmittedWorkTimeoutError extends PluginAdmittedWorkDeferredError {
+export class PluginAdmittedWorkTimeoutError extends PluginAdmittedWorkDeferredError {
   constructor(
     pluginIds: ReadonlySet<string>,
     instances: readonly PluginInstanceHandle[],

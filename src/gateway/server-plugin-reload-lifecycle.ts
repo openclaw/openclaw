@@ -75,7 +75,7 @@ export function createPluginReloadLifecycle(requestedOperationId?: string) {
         facts.releaseResourceHandoff?.();
         // A completed operation never retains an in-progress channel pause. Failed
         // instances keep their own resource/admission fence until a later safe reload.
-        ports.channels.release("failed");
+        ports.channels.release(facts.committed ? "settled" : "failed");
         const inputs = ports.finishReloadInputs;
         inputs.runtime.kernel.pluginRuntimeGeneration.finishReload(
           ports.previousReloadStatus,

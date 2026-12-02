@@ -24,6 +24,8 @@ import {
 } from "../agents/github-tool-identity.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GitHubToolIdentityConfig } from "../config/types.tools.js";
+import type { GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { subscribeSecretStoreChanges } from "../secrets/store/secret-store-changes.js";
 import {
   registerOpenClawStateDatabaseAsyncResource,
@@ -34,6 +36,18 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 export const REFRESH_SKEW_MS = 10 * 60_000;
 export const MAINTENANCE_INTERVAL_MS = 60_000;
 export const SHUTDOWN_DRAIN_TIMEOUT_MS = 31_000;
+
+export function scheduleGitHubOAuthMaintenance(
+  scope: GatewaySchedulerScope | undefined,
+  atMs: number,
+  run: () => Promise<void>,
+): void {
+  if (scope) {
+    runOutsidePluginRuntimeGenerationScope(() =>
+      scope.schedule({ id: "maintenance:github-oauth", atMs, mode: "earliest", run }),
+    );
+  }
+}
 
 type GitHubOAuthInventory = Awaited<ReturnType<typeof listGitHubAuthorizationRecords>>;
 

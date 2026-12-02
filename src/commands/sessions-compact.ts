@@ -39,7 +39,7 @@ function describeCompaction(result: SessionsCompactResult, fallbackKey: string):
       return `Compaction started for session ${sessionKey} (pending; completion is reported asynchronously by the backend).`;
     }
     const reason = result.reason ? ` (${sanitizeTerminalText(result.reason)})` : "";
-    return `No compaction needed for session ${sessionKey}${reason}.`;
+    return `Session ${sessionKey} was not compacted${reason}.`;
   }
   const before = result.result?.tokensBefore;
   const after = result.result?.tokensAfter;

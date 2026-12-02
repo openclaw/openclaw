@@ -1,4 +1,6 @@
 import {
+  CLIENT_CAPABILITIES_META_KEY,
+  type ClientCapabilities,
   SSEClientTransport,
   SseError,
   type SSEClientTransportOptions,
@@ -400,6 +402,10 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
 /** Owns Streamable HTTP notification recovery and stateful cleanup. */
 export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransport {
   protected readonly transport: StreamableHTTPClientTransport;
+  /** Protocol 2026-07-28 cancels a request by closing its own response stream. */
+  readonly hasPerRequestStream = true;
+  /** Whether the last POST was refused: it could not be sent, or sign-in was rejected. */
+  postRefused?: boolean;
   private readonly url: URL;
   private readonly cleanupFetch: FetchLike;
   private readonly requestInit?: RequestInit;
@@ -407,7 +413,11 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   private pendingExpiredNotificationGet = false;
   private terminatedSessionId?: string;
 
-  constructor(url: URL, options: StreamableHTTPClientTransportOptions = {}) {
+  constructor(
+    url: URL,
+    options: StreamableHTTPClientTransportOptions = {},
+    private readonly modernClientCapabilities?: ClientCapabilities,
+  ) {
     super();
     this.url = url;
     this.cleanupFetch = options.fetch ?? fetch;
@@ -416,7 +426,22 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       if (this.closed) {
         throw new Error("MCP Streamable HTTP transport is closed");
       }
-      const response = limitMcpHttpResponse(await this.cleanupFetch(input, init));
+      const post = init?.method === "POST";
+      if (post) {
+        this.postRefused = false;
+      }
+      const response = limitMcpHttpResponse(
+        await this.cleanupFetch(input, init).catch((error: unknown) => {
+          // Giving up on a silent server aborts its request; that is not a refusal.
+          if (post && !init.signal?.aborted) {
+            this.postRefused = true;
+          }
+          throw error;
+        }),
+      );
+      if (post && (response.status === 401 || response.status === 403)) {
+        this.postRefused = true;
+      }
       if (init?.method === "GET" && !response.ok) {
         // Notification GETs have no error-body contract. Do not let a body that stays open block recovery.
         void response.body?.cancel().catch(() => undefined);
@@ -468,7 +493,28 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   }
 
   async send(message: JSONRPCMessage, options?: Parameters<Transport["send"]>[1]): Promise<void> {
-    await this.transport.send(message, options);
+    // The SDK shares capabilities between eras. Use the actual transport version when
+    // projecting the modern envelope, including the probe before negotiation completes.
+    if (
+      this.modernClientCapabilities &&
+      "method" in message &&
+      (message.method === "server/discover" || (this.protocolVersion ?? "") >= "2026-07-28")
+    ) {
+      return this.transport.send(
+        {
+          ...message,
+          params: {
+            ...message.params,
+            _meta: {
+              ...message.params?._meta,
+              [CLIENT_CAPABILITIES_META_KEY]: this.modernClientCapabilities,
+            },
+          },
+        },
+        options,
+      );
+    }
+    return this.transport.send(message, options);
   }
 
   /** Uses a fresh request signal because failed initialization makes the SDK's signal unusable. */

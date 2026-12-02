@@ -153,7 +153,7 @@ export async function repairCronDefaultStoreSelectionForDoctor(
   authority: PluginDoctorRepairAuthority,
   selection: Extract<CronStoreSelection, { status: "unresolved" }>,
   storeKey: string,
-): Promise<{ backupPath: string; warnings: string[] }> {
+): Promise<{ backupPath?: string; warnings: string[] }> {
   return await commitCronDoctorRepair(scope, authority, {
     plan: ["default-store", selection, storeKey],
     assertRowsUnchanged(db) {
@@ -197,7 +197,7 @@ function definitionEvidence(jobs: readonly PluginDoctorCronJob[]) {
   }));
 }
 
-/** Adopt a legacy binding or restore its verified path only; retain runtime state and approval terms. */
+/** Adopt a legacy binding, restore its verified path or follow a verified account rename; retain runtime state and approval terms. */
 export async function repairCronInferenceBindingsForDoctor(
   scope: DoctorCronScope,
   authority: PluginDoctorRepairAuthority,
@@ -205,7 +205,8 @@ export async function repairCronInferenceBindingsForDoctor(
   changes: readonly {
     job: PluginDoctorCronJob;
     binding: CronInferenceBinding;
-    previousAuthorizationId?: string;
+    /** The verified binding being replaced; absent when adopting an unbound legacy job. */
+    previousBinding?: CronInferenceBinding;
   }[],
 ): Promise<{ changed: number; backupPath?: string; warnings?: string[] }> {
   authority.assertCurrent();
@@ -214,18 +215,13 @@ export async function repairCronInferenceBindingsForDoctor(
   }
   const expected = definitionEvidence(inventory.jobs);
   const selected = new Set<string>();
-  for (const { job, binding, previousAuthorizationId } of changes) {
+  for (const { job, previousBinding } of changes) {
     const key = JSON.stringify([job.storeKey, job.id]);
     if (
       selected.has(key) ||
       !inventory.jobs.some((row) => isDeepStrictEqual(row, job)) ||
       !job.definition ||
-      !isDeepStrictEqual(
-        job.definition.inferenceBinding,
-        previousAuthorizationId === undefined
-          ? undefined
-          : { ...binding, authorizationId: previousAuthorizationId },
-      )
+      !isDeepStrictEqual(job.definition.inferenceBinding, previousBinding)
     ) {
       throw new Error("Inference migration requires distinct inspected legacy cron definitions.");
     }
@@ -241,7 +237,7 @@ export async function repairCronInferenceBindingsForDoctor(
       }
     },
     write(db) {
-      for (const { job, binding, previousAuthorizationId } of changes) {
+      for (const { job, binding, previousBinding } of changes) {
         const row = loadCronRows(db, job.storeKey, new Set([job.id]), {
           includeGrantDefinitionProjection: true,
         })[0];
@@ -272,7 +268,7 @@ export async function repairCronInferenceBindingsForDoctor(
             previous,
             next,
             row.grant_definition_generation,
-            previousAuthorizationId,
+            previousBinding,
           );
         }
         executeSqliteQuerySync(
@@ -370,13 +366,11 @@ export async function backupCronStoreForDoctor(
     assertCurrent: () => void;
     assertRowsUnchanged: (db: EngineConnection) => void;
   },
-): Promise<{ backupPath: string; warnings: string[] }> {
+): Promise<{ backupPath?: string; warnings: string[] }> {
   repair.assertCurrent();
   const sourcePath = resolveOpenClawStateSqlitePath(scope.env);
   const input = stateEngineInput();
   if (input) {
-    const backupPath = `${sourcePath}.doctor-cron-${Date.now()}-${randomUUID()}.bak`;
-    const config = { database: { engine: "postgres" as const, postgres: input } };
     const assertSource = () => {
       repair.assertCurrent();
       const present = withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
@@ -388,6 +382,8 @@ export async function backupCronStoreForDoctor(
       }
     };
     assertSource();
+    const backupPath = `${sourcePath}.doctor-cron-${Date.now()}-${randomUUID()}.bak`;
+    const config = { database: { engine: "postgres" as const, postgres: input } };
     const before = await fingerprintPostgresBackup(sourcePath, config);
     repair.assertCurrent();
     await capturePostgresBackup({
@@ -436,7 +432,7 @@ async function commitCronDoctorRepair(
     assertRowsUnchanged: (db: EngineConnection) => void;
     write: (db: EngineConnection) => void;
   },
-): Promise<{ backupPath: string; warnings: string[] }> {
+): Promise<{ backupPath?: string; warnings: string[] }> {
   const backup = await backupCronStoreForDoctor(scope, {
     plan: repair.plan,
     assertCurrent: () => authority.assertCurrent(),
@@ -455,7 +451,7 @@ async function commitCronDoctorRepair(
     );
   } catch (error) {
     throw new Error(
-      `Cron Doctor repair failed; verified backup retained at ${backup.backupPath}: ${String(error)}`,
+      `Cron Doctor repair failed${backup.backupPath ? `; verified backup retained at ${backup.backupPath}` : ""}: ${String(error)}`,
       { cause: error },
     );
   }

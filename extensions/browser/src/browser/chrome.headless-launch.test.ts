@@ -230,6 +230,60 @@ it("rejects an actual headed launch of an explicit headless-only executable", as
   expect(fixture.spawn).not.toHaveBeenCalled();
 });
 
+it.each([
+  { established: false, expected: true },
+  { established: true, expected: false },
+])(
+  "opts a headed macOS profile into the mock keychain only when new (established: $established)",
+  async ({ established, expected }) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const executablePath = path.join(fixture.root, "chrome");
+    fs.writeFileSync(executablePath, "");
+    const resolved = resolveBrowserConfig({ executablePath, headless: false });
+    const profile = resolveProfile(resolved, "openclaw")!;
+    const userDataDir = resolveOpenClawUserDataDir(profile.name);
+    const localStatePath = path.join(userDataDir, "Local State");
+    // Stands in for Chrome writing its profile files on first run.
+    const writeChromeProfile = () => {
+      if (fs.existsSync(localStatePath)) {
+        return;
+      }
+      fs.mkdirSync(path.join(userDataDir, "Default"), { recursive: true });
+      fs.writeFileSync(localStatePath, "{}");
+      fs.writeFileSync(path.join(userDataDir, "Default", "Preferences"), "{}");
+    };
+    if (established) {
+      writeChromeProfile();
+    }
+    const launches: string[][] = [];
+    fixture.spawn.mockImplementation((_command, args: string[]) => {
+      launches.push(args);
+      writeChromeProfile();
+      const proc = Object.assign(new EventEmitter(), {
+        pid: 4242 + launches.length,
+        exitCode: null,
+        signalCode: null as NodeJS.Signals | null,
+        stderr: new EventEmitter(),
+        kill: vi.fn((signal: NodeJS.Signals) => {
+          proc.signalCode = signal;
+          proc.emit("exit", null, signal);
+          return true;
+        }),
+      });
+      return proc;
+    });
+
+    await launchOpenClawChrome(resolved, profile, { platform: "darwin" });
+    expect(launches).toHaveLength(established ? 1 : 2);
+    for (const args of launches) {
+      expect(args).not.toContain("--headless=new");
+      expect(args.includes("--use-mock-keychain")).toBe(expected);
+    }
+    const localState = JSON.parse(fs.readFileSync(localStatePath, "utf8"));
+    expect(localState.profile.info_cache.Default.openclaw_mock_keychain === true).toBe(expected);
+  },
+);
+
 it("refuses launch when the process listing exceeds the bounded capture", async () => {
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   fixture.processListingBytes = 5 * 1024 * 1024;

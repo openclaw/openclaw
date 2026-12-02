@@ -3,7 +3,11 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { parseNodeOptionsEnvVar } from "../../node-runtime-env.mjs";
 import { resolveNodeStartupTlsEnvironment } from "../bootstrap/node-startup-env.js";
 import { isSecretEgressProxyEnv } from "../secrets/egress-proxy/environment.js";
-import { resolveGatewayServiceDescription } from "./constants.js";
+import {
+  NODE_SERVICE_DESCRIPTION,
+  NODE_SERVICE_KIND,
+  resolveGatewayServiceDescription,
+} from "./constants.js";
 import { readServiceHeapExecArgv, resolveGatewayHeapNodeOptions } from "./gateway-heap.js";
 import { isNodeRuntime } from "./runtime-binary.js";
 import type {
@@ -38,6 +42,9 @@ export function serviceDefinitionUnknown(
 }
 
 export function isInstallerServiceDescription(value: unknown, env: GatewayServiceEnv): boolean {
+  if (env.OPENCLAW_SERVICE_KIND === NODE_SERVICE_KIND) {
+    return value === undefined || value === NODE_SERVICE_DESCRIPTION;
+  }
   const current = resolveGatewayServiceDescription({ env });
   if (value === undefined || value === current) {
     return true;

@@ -4,7 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { parseGitPluginSpec } from "../plugins/git-install.js";
+import { parseGitPluginSpec } from "../plugins/git-source-spec.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import * as fixture from "./plugins-cli-test-helpers.js";
 
@@ -171,6 +171,11 @@ describe("plugin install mutation-free preflight", () => {
     [["\t"], "Plugin install source must not be empty."],
     [["demo", "--marketplace", ""], "--marketplace requires a non-empty source."],
     [["demo", "--marketplace", "\t"], "--marketplace requires a non-empty source."],
+    [
+      ["demo", "--bundled", "--marketplace", "local/repo"],
+      "Choose either --bundled or --marketplace.",
+    ],
+    [["unknown-bundled-fixture", "--bundled"], "Unknown bundled plugin: unknown-bundled-fixture"],
     [
       ["demo", "--marketplace", "local/repo", "--link"],
       "--link is not supported with --marketplace.",

@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import type { GatewaySchedulerClock } from "../infra/gateway-scheduler.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
@@ -84,6 +85,8 @@ it.each(["settles", "closes", "repair-closes"] as const)(
       return { ...result, startupSettled };
     });
     try {
+      // Pressure deferral has its own coverage; this suite exercises admitted maintenance.
+      vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       const token = "gateway-post-ready-maintenance-token";
       await state.writeConfig({
         gateway: fixture.gatewayStartupTestConfig(port, token),

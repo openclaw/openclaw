@@ -12,7 +12,7 @@ import {
 const assistantCards = (content: unknown[], metadata: Record<string, unknown> = {}) =>
   extractToolCards({ role: "assistant", content, ...metadata });
 
-const browserCard = (browserTab: unknown, fields: Record<string, unknown> = {}) =>
+const browserCard = (browserTab: unknown, fields: Record<string, unknown>) =>
   extractToolCards({
     role: "toolResult",
     toolName: "browser",
@@ -23,7 +23,7 @@ const browserCard = (browserTab: unknown, fields: Record<string, unknown> = {}) 
 const browserTarget = { profile: "managed", target: "host", targetId: "tab-origin" };
 const browserDetails = { browserTab: { ...browserTarget, url: "https://example.com" } };
 const browserOutput = "Tool output";
-const browserResult = (fields: Record<string, unknown> = {}) => ({
+const browserResult = (fields: Record<string, unknown>) => ({
   type: "tool_result",
   text: browserOutput,
   details: browserDetails,

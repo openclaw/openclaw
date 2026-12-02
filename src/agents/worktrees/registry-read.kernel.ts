@@ -15,7 +15,7 @@ import type {
 } from "./types.js";
 
 type WorktreeRow = Selectable<OpenClawStateKyselyDatabase["worktrees"]>;
-const WORKTREE_RECORD_COLUMNS = [
+export const WORKTREE_RECORD_COLUMNS = [
   "id",
   "repo_fingerprint",
   "repo_root",
@@ -31,7 +31,7 @@ const WORKTREE_RECORD_COLUMNS = [
   "run_end_cleanup_json",
   "gc_protection_json",
 ] as const satisfies readonly (keyof WorktreeRow)[];
-type WorktreeRecordRow = Pick<WorktreeRow, (typeof WORKTREE_RECORD_COLUMNS)[number]>;
+export type WorktreeRecordRow = Pick<WorktreeRow, (typeof WORKTREE_RECORD_COLUMNS)[number]>;
 export type WorktreeRegistryListOptions = { liveOnly?: boolean };
 
 function parseRunEndCleanup(

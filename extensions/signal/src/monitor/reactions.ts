@@ -1,3 +1,4 @@
+import type { StatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
 import type { SignalReactionNotificationMode } from "openclaw/plugin-sdk/config-contracts";
 import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -99,4 +100,16 @@ export function buildSignalReactionSystemEventText(params: {
   const base = `Signal reaction added: ${params.emojiLabel} by ${params.actorLabel} msg ${params.messageId}`;
   const withTarget = params.targetLabel ? `${base} from ${params.targetLabel}` : base;
   return params.groupLabel ? `${withTarget} in ${params.groupLabel}` : withTarget;
+}
+
+export async function finalizeSignalStatusReaction(params: {
+  controller: StatusReactionController;
+  outcome: "done" | "error";
+}): Promise<void> {
+  if (params.outcome === "done") {
+    await params.controller.setDone();
+  } else {
+    await params.controller.setError();
+  }
+  await params.controller.restoreInitial();
 }

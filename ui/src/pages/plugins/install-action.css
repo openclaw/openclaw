@@ -6,10 +6,21 @@ openclaw-plugin-install-action {
   display: inline-flex;
   position: relative;
 }
-.plugin-install-action__button {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+@media not (any-pointer: coarse) {
+  .plugin-install-action__touch-details {
+    display: none;
+  }
+}
+@media (any-pointer: coarse) {
+  .plugin-install-action {
+    flex-direction: column;
+    align-items: end;
+  }
+  .plugin-install-action__touch-details {
+    padding: 4px 0;
+    border: 0;
+    text-decoration: underline;
+  }
 }
 .plugin-install-action__button > svg {
   width: 14px;
@@ -24,7 +35,6 @@ openclaw-plugin-install-action {
   --oc-overlay-distance: 16px;
 
   padding: 0;
-  border: 0;
   background: transparent;
   box-shadow: none;
   overflow: visible;
@@ -45,38 +55,32 @@ openclaw-plugin-install-action {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   background: var(--bg-elevated);
-  color: var(--text);
+  font-size: 13px;
   box-shadow: var(--shadow-lg);
 }
 .plugin-install-progress__header {
-  display: flex;
-  align-items: center;
   gap: 16px;
-  font-size: 13px;
 }
-.plugin-install-progress__header strong {
+.plugin-install-progress__header strong,
+.plugin-install-progress__activity--started {
   color: var(--text-strong);
   font-weight: 600;
 }
 .plugin-install-progress__header > span {
   margin-left: auto;
-  color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .plugin-install-progress__recovery,
 .plugin-install-progress__failure {
   margin: 16px 0 0;
-  font-size: 13px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.plugin-install-progress__failure > p {
+.plugin-install-progress__failure {
   white-space: pre-wrap;
 }
 .plugin-install-progress__activities {
-  display: grid;
-  gap: 12px;
   list-style: none;
   padding: 18px 0 0;
   margin: 0;
@@ -85,26 +89,17 @@ openclaw-plugin-install-action {
   padding: 0;
 }
 .plugin-install-progress__activity {
-  display: flex;
-  align-items: center;
   gap: 9px;
   min-width: 0;
-  font-size: 13px;
   line-height: 1.35;
-}
-.plugin-install-progress__activity--started {
-  color: var(--text-strong);
-  font-weight: 600;
 }
 .plugin-install-progress__activity--failed {
   color: var(--warn);
 }
 .plugin-install-progress__icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
   flex: 0 0 16px;
-  width: 16px;
   height: 16px;
   border-radius: 50%;
 }
@@ -122,7 +117,7 @@ openclaw-plugin-install-action {
   stroke-width: 2.5;
 }
 .plugin-install-progress__activity--failed .plugin-install-progress__icon {
-  border: 1px solid var(--warn);
+  border: 1px solid;
   font-size: 10px;
   font-weight: 700;
 }

@@ -39,7 +39,12 @@ const Review = closedObject({
 });
 const Common = { binding: Binding, toolCallId: WorkerIdentifierSchema };
 export const WorkerExecApprovalParamsSchema = Type.Union([
-  closedObject({ ...Common, operation: Type.Literal("review"), review: Review }),
+  closedObject({
+    ...Common,
+    operation: Type.Literal("review"),
+    reviewId: Type.Optional(WorkerIdentifierSchema),
+    review: Review,
+  }),
   closedObject({
     ...Common,
     operation: Type.Literal("request"),

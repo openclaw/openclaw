@@ -81,31 +81,25 @@ export function resolveSelectedNodeTestRunner(
         group.env?.OPENCLAW_VITEST_MAX_WORKERS === "2" &&
         group.fallbackMaxWorkers === 2 &&
         group.minTotalMemoryBytes === 28 * 1024 ** 3;
-      const isQualifiedGatewayPair =
-        group.configs.length === 2 &&
-        group.configs.includes("test/vitest/vitest.gateway-core.config.ts") &&
-        group.configs.includes("test/vitest/vitest.gateway-client.config.ts") &&
-        group.includePatterns?.length === 2 &&
-        group.includePatterns.includes("src/gateway/mcp-app-extension-runtime.test.ts") &&
-        group.includePatterns.includes("src/gateway/client-callsites.guard.test.ts");
       return (
-        (isQualifiedGatewayPair ||
-          (group.configs.length === 1 &&
-            (isQualifiedBoardStore ||
-              SERIAL_SELECTED_16_CONFIGS.has(group.configs[0]!) ||
-              (group.configs[0] === "test/vitest/vitest.unit-fast-isolated.config.ts" &&
-                group.includePatterns?.length === 1 &&
-                group.includePatterns[0] ===
-                  "src/agents/embedded-agent-runner/run/attempt.llm-boundary.cache-stability.test.ts") ||
-              (group.includePatterns?.length === 1 &&
-                ((group.configs[0] === "test/vitest/vitest.gateway-core.config.ts" &&
-                  group.includePatterns[0] === "src/gateway/mcp-app-extension-runtime.test.ts") ||
-                  (group.configs[0] === "test/vitest/vitest.agents-core.config.ts" &&
-                    group.includePatterns[0] === "src/agents/cli-runner.helpers.test.ts")))))) &&
+        group.configs.length === 1 &&
+        (isQualifiedBoardStore ||
+          SERIAL_SELECTED_16_CONFIGS.has(group.configs[0]!) ||
+          (group.configs[0] === "test/vitest/vitest.unit-fast-isolated.config.ts" &&
+            group.includePatterns?.length === 1 &&
+            [
+              "src/agents/embedded-agent-runner/run/attempt.llm-boundary.cache-stability.test.ts",
+              "src/gateway/client-callsites.guard.test.ts",
+            ].includes(group.includePatterns[0]!)) ||
+          (group.includePatterns?.length === 1 &&
+            ((group.configs[0] === "test/vitest/vitest.gateway-core.config.ts" &&
+              group.includePatterns[0] === "src/gateway/mcp-app-extension-runtime.test.ts") ||
+              (group.configs[0] === "test/vitest/vitest.agents-core.config.ts" &&
+                group.includePatterns[0] === "src/agents/cli-runner.helpers.test.ts")))) &&
         [BUNDLED_NODE_TEST_RUNNER, DEFAULT_NODE_TEST_RUNNER].includes(group.runner) &&
         (group.env?.OPENCLAW_VITEST_MAX_WORKERS === "2" ||
           (group.env?.OPENCLAW_VITEST_MAX_WORKERS === undefined &&
-            group.fallbackMaxWorkers === 2)) &&
+            (job.env?.OPENCLAW_VITEST_MAX_WORKERS === "2" || group.fallbackMaxWorkers === 2))) &&
         (group.minTotalMemoryBytes === undefined || isQualifiedBoardStore) &&
         !group.requiresDist &&
         !group.pretestBuildMode &&

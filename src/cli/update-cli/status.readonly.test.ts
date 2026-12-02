@@ -60,7 +60,7 @@ afterEach(async () => {
 });
 
 it.each([true, false])(
-  "keeps newer-schema bytes, mtimes, and sidecars unchanged through the real Gateway probe (JSON: %s)",
+  "keeps newer-schema bytes, mtimes, and sidecars unchanged during update inspection (JSON: %s)",
   async (json) => {
     const stateDir = tempDirs.make("openclaw-update-status-readonly-");
     const configPath = path.join(stateDir, "openclaw.json");

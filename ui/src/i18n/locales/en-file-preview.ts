@@ -85,13 +85,6 @@ const catalog = {
       unavailableHint: "The skill may have moved or is not installed for this agent.",
       lines: "L1–{count} / {total}",
     },
-    bundle: {
-      binary: "This binary file is included in the bundle but can’t be displayed as text.",
-      "too-large":
-        "This file exceeds the preview limit. Its contents have not been truncated or loaded.",
-      unavailable: "Couldn’t read this file. Close and reopen the skill to try again.",
-      incomplete: "Some bundle content is unavailable. Select a file to see its status.",
-    },
     listLabel: "Files",
     searchPlaceholder: "Search files…",
     readOnly: "read-only",

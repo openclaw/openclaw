@@ -50,7 +50,7 @@ export function setPluginToolMeta(tool: AnyAgentTool, meta: PluginToolMeta): voi
 }
 
 /** Reads plugin ownership metadata for a concrete agent tool instance. */
-export function getPluginToolMeta(tool: AnyAgentTool): PluginToolMeta | undefined {
+export function getPluginToolMeta(tool: Pick<AnyAgentTool, "name">): PluginToolMeta | undefined {
   return pluginToolMeta.get(tool);
 }
 
@@ -81,7 +81,7 @@ export function copyPluginToolMeta(source: AnyAgentTool, target: AnyAgentTool): 
 }
 
 /** Builds a collision-proof key for plugin-owned tool metadata lookups. */
-function buildPluginToolMetadataKey(pluginId: string, toolName: string): string {
+export function buildPluginToolMetadataKey(pluginId: string, toolName: string): string {
   return JSON.stringify([pluginId, toolName]);
 }
 

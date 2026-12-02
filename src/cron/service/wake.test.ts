@@ -74,6 +74,7 @@ describe("wake (cron timer)", () => {
   it.each<Partial<CronJob>>([
     { trigger: { script: "return false" }, activeHours: restrictedHours },
     { schedule: oneShot },
+    { schedule: oneShot, activeHours: restrictedHours },
     { schedule: oneShot, activeHours: { start: "00:00", end: "24:00", timezone: "UTC" } },
   ])("defers to the matching scheduled receiver (%j)", async (overrides) => {
     const job = receiverJob(overrides);
@@ -93,8 +94,8 @@ describe("wake (cron timer)", () => {
     expect(fixture.enqueueSessionEvent).not.toHaveBeenCalled();
   });
 
-  it("skips a restricted one-shot and accepts a later unconditional receiver", async () => {
-    const job = receiverJob({ schedule: oneShot, activeHours: restrictedHours });
+  it("skips a one-shot with an empty window and accepts a later receiver", async () => {
+    const job = receiverJob({ schedule: oneShot, activeHours: { start: "09:00", end: "09:00" } });
     const { state, enqueueSessionEvent, deferSessionEvent } = createState([job]);
     const opts = { mode: "next-heartbeat", text: "ping" } as const;
     expect(await wake(state, opts)).toEqual(noReceiver);

@@ -209,7 +209,7 @@ export async function drainAgentDeletionRuns(
       return startAgentWorkAdmissionInterruption({
         agentId,
         assertCurrent,
-        reason: createAgentRunDirectAbortError(),
+        reason: createAgentRunDirectAbortError("agent-delete"),
       }).released;
     });
     const terminals = Promise.resolve().then(async () => {

@@ -25,6 +25,7 @@ import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
@@ -34,6 +35,7 @@ import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-g
 import * as mcpGrants from "../mcp-grant-store.js";
 import { json, prepareAdmission, request } from "../mcp-http-request.test-support.js";
 import { getActiveMcpLoopbackRuntime } from "../mcp-http.loopback-runtime.js";
+import { decideTurnGrant } from "../operator-admission.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
 import type { GatewayUiCommandTarget } from "../ui-command-target.types.js";
@@ -47,8 +49,12 @@ export const cfg = { agents: { entries: { main: {} } } };
 export let stateDir: string;
 export let cron: CronService;
 
+/**
+ * Seeds the requester session's creator. Pass an email when the test runs scheduled occurrences:
+ * those check that the creator's recorded human owner exists as a real profile.
+ */
 export function installRequesterCronAuthorityTestHooks(
-  createdActor: SessionCreatedActor | (() => SessionCreatedActor) = CREATOR,
+  createdActor: SessionCreatedActor | (() => SessionCreatedActor) | string = CREATOR,
 ) {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -63,7 +69,12 @@ export function installRequesterCronAuthorityTestHooks(
         sessionId: SESSION_ID,
         updatedAt: 1,
         lifecycleRevision: "original",
-        createdActor: typeof createdActor === "function" ? createdActor() : createdActor,
+        createdActor:
+          typeof createdActor === "string"
+            ? { ...CREATOR, id: ensureProfileForEmail(createdActor).id }
+            : typeof createdActor === "function"
+              ? createdActor()
+              : createdActor,
       },
     );
   });
@@ -80,18 +91,14 @@ export function installRequesterCronAuthorityTestHooks(
   });
 }
 
-export function admission(
-  runId: string,
-  client: GatewayClient,
-  childSessionKey?: string,
-  isCurrent?: () => boolean,
-) {
+export function admission(runId: string, client: GatewayClient, childSessionKey?: string) {
   return cronAdmission.resolveGatewayCronCreatorAuthorityAdmission({
     runId,
     resolvedSessionKey: SESSION,
     sessionId: SESSION_ID,
     client,
-    isCurrent,
+    // The grant admission gives this client's connect scopes.
+    grant: decideTurnGrant(client.connect.scopes ?? []),
     request: { message: "Update the maintenance automation", idempotencyKey: runId },
     inputProvenance: childSessionKey
       ? {
@@ -154,7 +161,6 @@ export async function inRun<T>(
         admitted.managementEntitlement,
         admitted.isCurrent,
         undefined,
-        admitted.requesterOwner,
         admitted.callerScopedCreation,
       ),
       "admitted cron capability",

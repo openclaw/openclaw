@@ -72,6 +72,8 @@ export class CreationComposer {
   mentions: readonly HumanMention[] = [];
   inputs: CreationComposerInput[] = [];
   error: string | null = null;
+  /** Read-only observation of an admitted setup whose response was lost. */
+  setupStatus?: { message: string; check?: { label: string; read: () => void } };
   /** Setup recovery survives edits that clear transient composition errors. */
   recovery: { error: string; label: string; pending: boolean; retry: () => void } | undefined;
   flushInput: (() => void) | undefined;
@@ -290,6 +292,7 @@ export class CreationComposer {
     }
     this.disposed = true;
     this.retireCreation?.();
+    this.setupStatus = undefined;
     this.recovery = undefined;
     for (const listener of this.invalidations) {
       listener();

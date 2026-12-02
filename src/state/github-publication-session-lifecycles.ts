@@ -1,6 +1,12 @@
-import { captureGitHubPublicationLifecycle } from "./github-publication-receipts.js";
+import {
+  captureGitHubPublicationLifecycle,
+  prepareGitHubPublicationMaintenanceRead,
+} from "./github-publication-receipts.js";
 import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.js";
-import { captureOpenClawStateReadContext } from "./openclaw-state-worker-context.js";
+import {
+  captureOpenClawStateReadContext,
+  captureOpenClawStateReadWorkerContext,
+} from "./openclaw-state-worker-context.js";
 
 type PublicationIdentity = Parameters<typeof captureGitHubPublicationLifecycle>[1];
 
@@ -24,4 +30,16 @@ export async function readGitHubPublicationSessionLifecycleInWorker(input: Publi
     throw new Error("GitHub publication requester metadata is unavailable.");
   }
   return result.lifecycle;
+}
+
+export async function prepareUnfinishedGitHubPublicationKeys(env?: NodeJS.ProcessEnv) {
+  const context = captureOpenClawStateReadWorkerContext({ env });
+  return prepareGitHubPublicationMaintenanceRead(context.admission, async () => {
+    const result = await executeExistingOpenClawStateRead(
+      { env },
+      { type: "githubPublications.maintenanceKeys", input: undefined },
+      { context, current: true },
+    );
+    return result?.sessionKeys ?? [];
+  });
 }

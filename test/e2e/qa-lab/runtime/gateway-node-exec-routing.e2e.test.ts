@@ -39,7 +39,7 @@ function quotePath(value: string): string {
 it(
   "exec routes real commands only to an eligible selected node",
   { timeout: TEST_TIMEOUT_MS },
-  async () => {
+  async ({ signal }) => {
     const repoRoot = process.cwd();
     const root = tempDirs.make("openclaw-node-exec-routing-");
     const owner = createQaGatewayChild();
@@ -90,11 +90,11 @@ it(
         },
       });
       const port = Number(new URL(gateway.baseUrl).port);
-      const first = startNodeProcess(port, env);
+      const first = await startNodeProcess(port, env, signal);
       children.push(first);
       const nodeId = await approvePairing(gateway, "device");
       await stopChild(first);
-      const child = startNodeProcess(port, env);
+      const child = await startNodeProcess(port, env, signal);
       children.push(child);
       await approvePairing(gateway, "node", nodeId);
       const node = await waitForNode(gateway, nodeId);

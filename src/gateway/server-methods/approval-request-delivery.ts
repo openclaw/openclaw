@@ -93,6 +93,13 @@ export function handlePendingApprovalRequestWithDelivery<TKind extends keyof App
       } catch (err) {
         pending.context.logGateway?.error?.(`approval Web Push request failed: ${String(err)}`);
       }
+      const channelDelivery = pending.context.approvalChannelDelivery;
+      if (channelDelivery) {
+        startDelivery(
+          () => channelDelivery.handleApprovalRequested(pending.record, approvalKind),
+          `${logPrefix} chat app ${logContext}request failed`,
+        );
+      }
       if (deliveryTasks.length === 0) {
         return false;
       }

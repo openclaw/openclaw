@@ -380,23 +380,7 @@ struct ChatSourcePreviewProjector {
 
     private static func hasDedicatedCard(_ url: URL, context: OpenClawChatSourceContext?) -> Bool {
         if self.isGitHubItem(url) { return true }
-        guard let context, [context.gatewayURL, context.publicOrigin].compactMap(\.self).contains(where: {
-            $0.scheme?.lowercased() == url.scheme?.lowercased() && $0.host?.lowercased() == url.host?.lowercased() &&
-                ($0.port ?? ($0.scheme == "https" ? 443 : 80)) == (url.port ?? (url.scheme == "https" ? 443 : 80))
-        }) else { return false }
-        let base = context.basePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let prefix = base.isEmpty ? "" : "/" + base
-        let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
-        for namespace in ["chat", "dashboard"] {
-            let route = prefix + "/" + namespace + "/"
-            guard path.hasPrefix(route) else { continue }
-            var suffix = String(path.dropFirst(route.count))
-            if suffix.hasSuffix("/") { suffix.removeLast() }
-            let segments = suffix.components(separatedBy: "/")
-            guard segments.allSatisfy({ !($0.removingPercentEncoding ?? "").isEmpty }) else { return false }
-            return segments.count < 2 || segments[1] != "~key" || segments.count > 2
-        }
-        return false
+        return OpenClawChatSessionLink.parse(url, context: context) != nil
     }
 
     private static func isGitHubItem(_ url: URL) -> Bool {

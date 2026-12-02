@@ -1,4 +1,4 @@
-// The owner devices "Your devices" lists: active devices only, each with who approved it.
+// The owner devices "Signed-in devices" lists: active devices only, each with who approved it.
 import {
   isOwnerDeviceActive,
   type AuthorityState,

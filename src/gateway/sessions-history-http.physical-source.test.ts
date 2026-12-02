@@ -37,7 +37,7 @@ function assistantMessage(text: string) {
 async function appendMessage(
   storePath: string,
   text: string,
-  key = sessionKey,
+  key: string,
   expectedLifecycleRevision?: string,
 ) {
   const result = await appendHistoryMessage({

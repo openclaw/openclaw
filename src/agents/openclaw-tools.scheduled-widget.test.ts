@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
-import { createOpenClawCodingTools } from "./agent-tools.js";
+import { createOpenClawCodingTools, createOpenClawCodingToolsAsync } from "./agent-tools.js";
 import { resolveEmbeddedAttemptToolConstructionPlan } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
@@ -36,13 +36,17 @@ it.each([undefined, "agent:main:cron:job:run:detached"])(
   },
 );
 
-it("applies tool policy to recovered dashboard authoring", () => {
+it("applies tool policy to recovered dashboard authoring", async () => {
   const options = {
     sessionKey: "agent:main:dashboard:recovered",
     pinnedWidgetAuthoring: true,
     toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
   };
   expectPinnedOnlySchema(createOpenClawCodingTools(options));
+  expectPinnedOnlySchema(await createOpenClawCodingToolsAsync({ ...options, clientCaps: [] }));
+  for (const listingClientCaps of [[], ["tool-events"]]) {
+    expect(widget(createOpenClawCodingTools({ ...options, listingClientCaps }))).toBeUndefined();
+  }
   const deniedTools = createOpenClawCodingTools({
     ...options,
     config: { tools: { deny: ["show_widget"] } },

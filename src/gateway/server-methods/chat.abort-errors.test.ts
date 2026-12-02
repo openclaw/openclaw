@@ -14,6 +14,7 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import * as chatAbortDescendants from "../../agents/subagents/cancel-descendants.js";
 import * as subagentControlSession from "../../agents/subagents/registry/subagent-control-session.js";
 import { createControlRunFixture } from "../../agents/subagents/registry/subagent-control.fixtures.test-support.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
@@ -55,7 +56,6 @@ import { listOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db
 import { finishFailedGatewayHttpResponse } from "../http-common.js";
 import { handleSessionKillHttpRequest } from "../session-kill-http.js";
 import * as sessionUtils from "../session-utils.js";
-import * as chatAbortDescendants from "./chat-abort-descendants.js";
 import {
   handleChatAbortRequest,
   handleChatAbortRequestWithLifecycle,
@@ -164,13 +164,13 @@ it.each(["exact", "session cascade", "typed stop", "channel stop", "embedded sto
     operation.attachBackend({
       kind: "embedded",
       isStreaming: () => true,
-      cancel: () => requestRpcSourceCancellation(parent),
+      cancel: () => requestRpcSourceCancellation(parent, undefined),
     });
     const context = createChatAbortContext({ getRuntimeConfig: () => cfg });
     const embedded = createEmbeddedRunHandle({
       runId: "parent",
       abort: () => {
-        requestRpcSourceCancellation(parent);
+        requestRpcSourceCancellation(parent, undefined);
         clearActiveEmbeddedRun("parent-session", embedded, sessionKey);
       },
     });
@@ -236,9 +236,9 @@ it.each(["exact", "session cascade", "typed stop", "channel stop", "embedded sto
         expect(error?.message).toContain("second-bad:");
       }
       if (typeof result !== "function") {
-        expect(
-          formatAbortReplyText(result.stoppedSubagents, undefined, result.failedSubagents),
-        ).toContain("Cancellation was incomplete for 2 sub-agents");
+        expect(formatAbortReplyText(result)).toContain(
+          "Cancellation was incomplete for 2 sub-agents",
+        );
       }
       await expectKilled(healthyKey);
       expect(healthyDispatch).not.toHaveBeenCalled();

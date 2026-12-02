@@ -55,10 +55,7 @@ vi.doMock("../../agents/native-web-search.js", () => ({
 }));
 // mock-isolation: Admit a synthetic requester without opening the live identity database.
 vi.mock("./users-profile-access.js", () => ({
-  prepareAuthenticatedProfile: async () => ({
-    profileId: mocks.profile(),
-    assertCurrent: () => {},
-  }),
+  prepareAuthenticatedProfile: async () => ({ profileId: mocks.profile() }),
 }));
 const { webSearchHandlers } = await import("./web-search.js");
 

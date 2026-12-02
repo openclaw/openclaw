@@ -45,6 +45,40 @@ describe("worker placement restart recovery", () => {
   support.setupWorkerEnvironmentServiceSuite();
 
   it.each([
+    { reconcileFails: true, reportedError: "workspace conflict" },
+    { reconcileFails: false, reportedError: "workspace resume failed" },
+  ])(
+    "retains the pending result and reports $reportedError when resume fails",
+    async ({ reconcileFails, reportedError }) => {
+      const workspacePath = path.join(support.testState.root, "pending-workspace");
+      await fs.mkdir(workspacePath);
+      await gitInit(workspacePath);
+      const placements = createPlacementStore();
+      const harness = await createHarness(support.testState.stateDb, placements, {
+        workspacePath,
+        reconcileFails,
+        resumeFails: true,
+      });
+      const active = await harness.placements.seedActive(2);
+      assert(active.state === "active");
+      harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
+      const claim = await placements.claimTurn(makeClaimInput(active, "pending-claim"));
+      await placements.markWorkspaceResultPending(claim);
+      await placements.handoffWorkspaceResultRecovery(claim);
+
+      await harness.service.reconcileActive(active.environmentId);
+
+      expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ error: expect.stringContaining(reportedError) }),
+      );
+      expect(harness.log.filter((entry) => entry === "workspace:resume")).toHaveLength(1);
+      expect(await placements.listPendingWorkspaceResultsAsync(active.sessionId)).toMatchObject([
+        { claimId: claim.claimId },
+      ]);
+    },
+  );
+
+  it.each([
     { executionMode: "worker-turn", replaceInterrupted: false },
     { executionMode: "worker-turn", replaceInterrupted: true },
     { executionMode: "remote-exec", replaceInterrupted: false },
@@ -319,10 +353,12 @@ describe("worker placement restart recovery", () => {
           });
           expect(harness.environments.destroy).not.toHaveBeenCalled();
         } else {
-          const expectedError =
-            scenario === "claimed turn" && mode === "startup"
-              ? "Active worker turn claim cannot be proven live after gateway restart"
-              : `cloud worker disappeared: ${error}`;
+          let expectedError = `cloud worker disappeared: ${error}`;
+          if (scenario === "pending result") {
+            expectedError = `Workspace recovery ended before the result was accepted: ${expectedError}`;
+          } else if (scenario === "claimed turn" && mode === "startup") {
+            expectedError = "Active worker turn claim cannot be proven live after gateway restart";
+          }
           expectPlacement(placements, "failed", {
             terminalReason: expectedError,
             recoveryError: expectedError,

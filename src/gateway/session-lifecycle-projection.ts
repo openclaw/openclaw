@@ -6,9 +6,20 @@ import {
 } from "../config/sessions/session-run-lifecycle-projection.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry-state.js";
 import { resolveSessionRunError } from "../sessions/session-run-error-format.js";
+import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 
 export function resolveLifecycleFailureSummary(event: LifecycleEventLike): string | undefined {
   const { terminal, status } = resolveSessionLifecycleTerminal(event);
+  if (
+    (status === "failed" || status === "timeout") &&
+    event.data?.errorKind !== "state_contention"
+  ) {
+    const notice = resolvePublicLifecycleErrorNotice(event.data);
+    if (notice) {
+      // Rows and lifecycle fallback snapshots expose the summary, not the private receipt.
+      return notice.text;
+    }
+  }
   return terminal && status
     ? resolveSessionRunError({ ...terminal, errorKind: event.data?.errorKind }, status)
     : undefined;

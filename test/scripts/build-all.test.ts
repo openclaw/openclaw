@@ -760,7 +760,9 @@ describe("resolveBuildAllSteps", () => {
       const labels = result.timings.map((timing) => timing.label);
       expect(labels).not.toContain(STEP.sdk);
       expect(labels.includes(STEP.unified)).toBe(!runtimeOnly);
-      expect(labels.includes("check-plugin-sdk-exports")).toBe(!runtimeOnly);
+      expect(labels.includes("check-plugin-sdk-exports")).toBe(
+        profile === "package" && !runtimeOnly,
+      );
       expect(labels.includes("clean:dist")).toBe(profile === "package");
       const compilers = invocations.filter((call) =>
         call.args.includes("scripts/tsdown-build.mts"),

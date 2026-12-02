@@ -115,9 +115,7 @@ it("copies the state database once while a live writer commits between status se
   expect(report).not.toHaveProperty("runStatusError");
   expect(report).not.toHaveProperty("recoverySetsError");
   expect(report).not.toHaveProperty("migrationWarningsError");
-  // Only the absent Gateway's channel probe may fail; every state section read the image.
-  expect(
-    (report?.inspectionErrors as { section: string }[] | undefined)?.map((e) => e.section),
-  ).toEqual(["channels"]);
+  // Every state section read the one image; update status no longer probes channels.
+  expect(report).not.toHaveProperty("inspectionErrors");
   expect(copies.count).toBe(1);
 });

@@ -271,6 +271,9 @@ export class ConnectionSessionRows {
         certified = { ...row, ancestorRevision: revision };
         prepared.certified = new WeakRef(certified);
       }
+      if (requireWireBaseline && preparedAncestors.has(row)) {
+        prepareSessionRowDeltaFields(certified, undefined, row);
+      }
       ancestorSessions.push(certified);
       (updates ??= new Map()).set(
         identity,

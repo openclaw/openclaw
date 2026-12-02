@@ -13,6 +13,7 @@ import { registerDreamingEnglish } from "../../../i18n/locales/en-dreaming.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
 import type { RuntimeConfigCapability } from "../../../lib/config/runtime-config-capability.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { formatTimeMs } from "../../../lib/format.ts";
 import {
   canCallGatewayMethod,
   isGatewayMethodAdvertised,
@@ -208,6 +209,15 @@ export function createDreamingState(
     wikiOverview: null,
     lastError: null,
   };
+}
+
+export function resolveDreamingNextCycle(status: DreamingState["dreamingStatus"]): string | null {
+  const nextRunAtMs = Object.values(status?.phases ?? {})
+    .flatMap((phase) =>
+      phase.enabled && typeof phase.nextRunAtMs === "number" ? [phase.nextRunAtMs] : [],
+    )
+    .toSorted((a, b) => a - b)[0];
+  return formatTimeMs(nextRunAtMs, { hour: "numeric", minute: "2-digit" }, "") || null;
 }
 
 type DreamingConfigCapability = Pick<

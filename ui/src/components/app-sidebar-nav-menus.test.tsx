@@ -67,7 +67,7 @@ it("updates retained agent creation menu labels when the locale changes", async 
   const view = renderAgentMenu();
   flush();
   const menu = view.getByRole("menu", { hidden: true });
-  const row = view.getByRole("menuitem", { name: "Create new agent", hidden: true });
+  const row = view.getByRole("menuitem", { name: "New agent", hidden: true });
   expect(row.getAttribute("data-value")).toBe("command:new-agent");
 
   await i18n.setLocale("de");
@@ -223,11 +223,13 @@ it("uses current section actions while retaining the header", () => {
   const view = render(() => (
     <SectionHeader
       sectionId="work"
-      sectionHeaders={new Map()}
+      organizer={{
+        sectionHeaders: new Map(),
+        startSidebarSectionDrag: vi.fn(),
+        finishSidebarSectionDrag: vi.fn(),
+      }}
       content="Work"
       draggable={false}
-      onStartDrag={vi.fn()}
-      onFinishDrag={vi.fn()}
       onContextMenu={current() ? currentContext : initialContext}
       status={{
         content: "Expand",
@@ -271,6 +273,7 @@ it("keeps personal pinning and navigation usable in an offline session menu", as
       sessionResultsByAgent: {},
       childSessionRowsByParent: {},
     },
+    gatewayTimeForSavedPin: () => undefined,
     findSidebarMenuSessionByKey: () => session,
     selectedVisibleSessions: () => [],
     readSessionMutationAccess: () => ({ allowed: false, reason: "Reconnect" }),
@@ -296,7 +299,7 @@ it("keeps personal pinning and navigation usable in an offline session menu", as
   expect(action("copy-session-link").disabled).toBe(false);
   expect(action("toggle-pin").disabled).toBe(false);
   action("toggle-pin").click();
-  await waitForSolid(() => expect(pin).toHaveBeenCalledExactlyOnceWith(session.key, true));
+  await waitForSolid(() => expect(pin).toHaveBeenCalledExactlyOnceWith(session.key));
 });
 
 it("retires sidebar hover callbacks with the mounted menu", async () => {

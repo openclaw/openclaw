@@ -13,6 +13,7 @@ import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runt
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
+import { cronInferenceMigrationPayload } from "../cron/inference-binding.js";
 import {
   inspectCronInferenceAccount,
   prepareCronInferenceDiagnosticSession,
@@ -33,9 +34,9 @@ async function describeCronInferenceMigration(
   job: CronStoredJob,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
+  const payload = cronInferenceMigrationPayload(job);
   if (
-    job.payload.kind !== "agentTurn" ||
-    job.sessionTarget === "main" ||
+    !payload ||
     job.inferenceBinding ||
     job.runtimeAuthority ||
     job.runtimeAuthorityRecoveryRequired
@@ -66,8 +67,9 @@ async function describeCronInferenceMigration(
       workspaceDir: resolveAgentWorkspaceDir(config, agentId),
       agentConfigOverride: resolveAgentConfig(config, agentId),
       sessionEntry: session.sessionEntry,
-      payloadModel: job.payload.model,
-      isGmailHook: job.payload.externalContentSource === "gmail",
+      payloadKind: payload.kind,
+      payloadModel: payload.kind === "agentTurn" ? payload.model : undefined,
+      isGmailHook: payload.kind === "agentTurn" && payload.externalContentSource === "gmail",
     });
     signal?.throwIfAborted();
     if (!selection.ok) {
@@ -101,8 +103,10 @@ async function describeCronInferenceMigration(
         provider: selection.provider,
         modelId: selection.model,
       }).policy?.id;
+    // Codex also runs host-managed stored accounts, which the scheduled account guard refuses
+    // when unbound; Doctor adopts them the same way.
     if (
-      (runtime && runtime !== "openclaw" && runtime !== "auto") ||
+      (runtime && runtime !== "openclaw" && runtime !== "auto" && runtime !== "codex") ||
       hasSyntheticLocalProviderAuthConfig({
         cfg,
         provider: selection.provider,
@@ -119,6 +123,9 @@ async function describeCronInferenceMigration(
       (await loadAuthProfileStoreWithoutExternalProfilesAsync(selection.owner.agentDir));
     signal?.throwIfAborted();
     const [attempt] = prepareAgentRuntimeAuth({
+      ...(runtime === "codex"
+        ? { harnessId: runtime, harnessRuntime: runtime, harnessAuthBootstrap: "harness" as const }
+        : {}),
       config: cfg,
       agentId,
       provider: selection.provider,
@@ -140,7 +147,9 @@ async function describeCronInferenceMigration(
           context,
         }),
     }).attempts;
-    if (isConfiguredKeyAuthSource(attempt?.plan.credentialSource)) {
+    const source = attempt?.plan.credentialSource;
+    // Native or credentialless Codex login has no stored account to record.
+    if (isConfiguredKeyAuthSource(source) || (runtime === "codex" && source?.kind !== "profile")) {
       return undefined;
     }
     return "cron: automation has no recorded inference account; run openclaw doctor --fix before its next scheduled run to migrate a clear stored account or see the explicit adoption needed. This is an account check, not a requirement to pin its model.";

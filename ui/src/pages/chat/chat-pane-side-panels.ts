@@ -10,11 +10,13 @@ import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import type { ChatMobileHost, MobileHostDestination } from "./chat-mobile-host.ts";
 import { sendSessionObserverVisibility } from "./chat-observer.ts";
+import { createChatPaneRails } from "./chat-pane-rails.ts";
+import { presentMobileSidebarLayout } from "./chat-pane-sidebar-layout.ts";
 import { ChatPaneStateOwner } from "./chat-pane-state-owner.ts";
 import {
   ChatSessionCompanionThreads,
   type ChatSessionCompanionTurn,
-  requestSessionCompanionAnswer,
+  createSessionCompanionAsk,
 } from "./chat-session-companion.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
@@ -28,9 +30,7 @@ import {
 import type { SidebarLayout, SidebarSlotId } from "./sidebar-layout-types.ts";
 import {
   closeSlot,
-  ensureSidebarConversation,
   isSidebarSlotVisible,
-  isSidebarNewTabActive,
   openSlot,
   presentNarrowSidebarLayout,
   promoteSidebarPanel,
@@ -91,6 +91,34 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       !this.onBackToSubagents &&
       !parseCatalogSessionKey(this.state?.sessionKey ?? "")
     );
+  }
+
+  protected readonly onSidebarPanelOpened = (slot: SidebarSlotId) => {
+    const destination = this.mobilePresentation.destination;
+    const backTo = destination.area === "details" ? destination : undefined;
+    this.navigateMobileHost({ area: "panels", slot, backTo });
+  };
+
+  protected layoutRails(
+    state: ChatPageHost,
+    sidebarLayout: SidebarLayout,
+    sessionTitle: string,
+    gatewaySnapshot: Parameters<typeof createChatPaneRails>[0]["gatewaySnapshot"],
+  ) {
+    return createChatPaneRails({
+      state,
+      sidebarLayout,
+      presentation: this.sessionPresentation,
+      visibleLayout: this.usesMobileHost ? this.presentSidebarLayout(sidebarLayout) : undefined,
+      presentationId: this.presentationId,
+      sessionTitle,
+      paneLabel: this.paneLabel,
+      presented: this.presented,
+      gatewaySnapshot,
+      setObserverVisibility: this.setSessionObserverVisibility,
+      updateSidebarLayout: (layout) => this.commitSidebarLayout(layout),
+      onOpenPanel: this.onSidebarPanelOpened,
+    });
   }
 
   /** Mobile presentation memory is scoped to one session; entering another starts fresh. */
@@ -509,32 +537,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         : closeSlot(savedLayout, "companion");
     const mobile = this.mobileHost(layout);
     if (mobile) {
-      const next = ensureSidebarConversation(layout);
-      const conversation = next.columns[0]!.panels.find((panel) => panel.slot === "conversation")!;
-      const shown =
-        next.mainPanelId === conversation.id ? next : promoteSidebarPanel(next, conversation.id);
-      const panels = layout.columns[0]?.panels;
-      const selected =
-        panels?.find(
-          (panel) => panel.slot === mobile.destination.slot && panel.slot !== "conversation",
-        ) ??
-        panels?.find(
-          (panel) => panel.id === layout.columns[0]?.activePanelId && panel.slot !== "conversation",
-        );
-      if (!mobile.destination.slot && isSidebarNewTabActive(layout)) {
-        shown.columns[0]!.activePanelId = layout.newTab!.id;
-      } else if (selected) {
-        shown.columns[0]!.activePanelId = selected.id;
-      }
-      return {
-        ...shown,
-        open:
-          (mobile.open || mobile.exiting) &&
-          !mobile.suspended &&
-          mobile.destination.area === "panels",
-        expanded: false,
-        expandedSide: false,
-      };
+      return presentMobileSidebarLayout(layout, mobile);
     }
     return this.mergedChrome ? presentNarrowSidebarLayout(layout, { allPanels: true }) : layout;
   }
@@ -688,17 +691,12 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       return;
     }
     // The question carries the model controls shown when it was asked.
-    const modelSelection = this.sessionCompanionThreads.view(sessionKey, agentId).modelSelection;
-    const ask = (key: string, value: string, requestedAttachments?: ChatAttachment[]) =>
-      requestSessionCompanionAnswer(
-        client,
-        key,
-        value,
-        agentId,
-        requestedAttachments,
-        state.uploadConfig,
-        modelSelection,
-      );
+    const ask = createSessionCompanionAsk(
+      client,
+      agentId,
+      state.uploadConfig,
+      this.sessionCompanionThreads.view(sessionKey, agentId).modelSelection,
+    );
     await this.sessionCompanionThreads.submit(sessionKey, question, ask, agentId);
   };
 

@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Selectable } from "kysely";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
+import type { CronInferenceBinding } from "../cron/inference-binding.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
 import { importLegacyCronMemberSources } from "../cron/store/member-source-role-import.js";
@@ -102,7 +103,7 @@ export function migrateCronInferenceStandingGrantReferences(
   previous: CronStoredJob,
   next: CronStoredJob,
   generation: number,
-  verifiedPreviousAuthorizationId?: string,
+  verifiedPreviousBinding?: CronInferenceBinding,
 ): void {
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (!maintenance?.ownsSchemaMaintenance) {
@@ -127,15 +128,9 @@ export function migrateCronInferenceStandingGrantReferences(
     !inferenceBinding ||
     !isDeepStrictEqual(
       previous,
-      verifiedPreviousAuthorizationId === undefined
+      verifiedPreviousBinding === undefined
         ? unchanged
-        : {
-            ...unchanged,
-            inferenceBinding: {
-              ...inferenceBinding,
-              authorizationId: verifiedPreviousAuthorizationId,
-            },
-          },
+        : { ...unchanged, inferenceBinding: verifiedPreviousBinding },
     )
   ) {
     throw new Error("Cron inference migration must preserve the entire approved job definition.");

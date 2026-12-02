@@ -178,11 +178,14 @@ suite.define(() => {
         const gateway = await installGuestGateway(page, hasWorkspace, null);
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         await page.getByText(historyText, { exact: true }).waitFor();
-        const details = await openChatDetails(page);
         await gateway.waitForRequest("sessions.github.options");
-        await expect
-          .poll(() => details.locator('[data-details-group="pull-requests"]').count())
-          .toBe(0);
+        if (hasWorkspace) {
+          const details = await openChatDetails(page);
+          await details.locator('[data-details-group="environment"]').waitFor();
+          expect(await details.locator('[data-details-group="pull-requests"]').count()).toBe(0);
+        } else {
+          expect(await page.getByRole("button", { name: "Details", exact: true }).count()).toBe(0);
+        }
         expect(await publicationAction(page, "Create PR").count()).toBe(0);
         await expectNoPersonalActions(page);
         expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);

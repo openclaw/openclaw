@@ -1,8 +1,9 @@
+import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import type { ApplicationContext } from "./context.ts";
 
 const NOTIFICATIONS_AUTO_PROMPT_KEY = "openclaw.control.notificationsAutoPrompt.v1";
 
-type NotificationsContext = Pick<ApplicationContext, "nativeNotifications" | "webPush">;
+type NotificationsContext = Pick<ApplicationContext, "gateway" | "nativeNotifications" | "webPush">;
 
 type NotificationsAutoPromptCandidate = {
   connected: boolean;
@@ -29,6 +30,16 @@ export function shouldAutoPromptNotificationsOnSend(
   );
 }
 
+export function promptComposerNotifications(
+  context: NotificationsContext,
+  candidate: NotificationsAutoPromptCandidate,
+  afterReply: boolean,
+) {
+  return hasActiveNotificationPromptGesture() && shouldAutoPromptNotificationsOnSend(candidate)
+    ? autoPromptNotificationsOnSend(context, { afterReply })
+    : undefined;
+}
+
 function markAutoPrompted(storage: Storage): void {
   // Persist the one-shot contract before asking so re-entrant sends cannot prompt twice.
   try {
@@ -38,31 +49,79 @@ function markAutoPrompted(storage: Storage): void {
   }
 }
 
-export function autoPromptNotificationsOnSend(context: NotificationsContext): void {
+type SubmittedRun = { sessionKey: string; runId: string };
+
+/** Browser and background prompts use the gesture. A foreground Mac send binds its admitted run. */
+export function autoPromptNotificationsOnSend(
+  context: NotificationsContext,
+  options: { afterReply: boolean },
+): ((run: SubmittedRun | Promise<SubmittedRun | null>) => void) | undefined {
   let storage: Storage;
   try {
     storage = localStorage;
     if (storage.getItem(NOTIFICATIONS_AUTO_PROMPT_KEY) !== null) {
-      return;
+      return undefined;
     }
   } catch {
-    return;
+    return undefined;
   }
 
   const nativeNotifications = context.nativeNotifications;
   if (nativeNotifications) {
     // Denied is terminal for auto-asks; the manual path may open System Settings.
     if (nativeNotifications.snapshot.permission !== "notDetermined") {
-      return;
+      return undefined;
     }
     markAutoPrompted(storage);
-    // Keep the permission request in the user-gesture tick for Safari transient activation.
-    try {
-      nativeNotifications.requestPermission();
-    } catch {
-      // Notification prompting must never interrupt chat sending.
+    const request = () => {
+      try {
+        nativeNotifications.requestPermission();
+      } catch {
+        // Notification prompting must never interrupt chat sending.
+      }
+    };
+    if (!options.afterReply) {
+      request();
+      return undefined;
     }
-    return;
+    return (admission) => {
+      // sessions.create assigns the run on the Gateway. Its final can cross the create reply,
+      // so subscribe now and compare terminal identities once admission settles.
+      const submitted = Promise.resolve(admission);
+      let asked = false;
+      const stop = context.gateway.subscribeEvents((event) => {
+        if (event.event !== "chat") {
+          return;
+        }
+        const chat = event.payload as Partial<SubmittedRun & { state: string }> | undefined;
+        if (chat?.state !== "final" && chat?.state !== "aborted" && chat?.state !== "error") {
+          return;
+        }
+        const { sessionKey, runId } = chat;
+        void submitted.then(
+          (run) => {
+            if (
+              !asked &&
+              run &&
+              runId === run.runId &&
+              areUiSessionKeysEquivalent(sessionKey, run.sessionKey)
+            ) {
+              asked = true;
+              stop();
+              if (nativeNotifications.snapshot.permission === "notDetermined") {
+                request();
+              }
+            }
+          },
+          () => {},
+        );
+      });
+      void submitted.then((run) => {
+        if (!run) {
+          stop();
+        }
+      }, stop);
+    };
   }
 
   const snapshot = context.webPush.snapshot;
@@ -75,7 +134,7 @@ export function autoPromptNotificationsOnSend(context: NotificationsContext): vo
     snapshot.loading
   ) {
     // Denied and granted permissions are terminal for automatic prompts.
-    return;
+    return undefined;
   }
   markAutoPrompted(storage);
   try {
@@ -92,4 +151,5 @@ export function autoPromptNotificationsOnSend(context: NotificationsContext): vo
   } catch {
     // Notification prompting must never interrupt chat sending.
   }
+  return undefined;
 }

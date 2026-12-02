@@ -210,6 +210,17 @@ Omitting the ID retains the legacy single-observer behavior.
 Older clients remain compatible with the updated Gateway; the updated SDK's
 ownership fields require an updated Gateway.
 
+Clients that need final chat states for sessions they have not subscribed to can
+advertise `session-scoped-stream-deltas` instead of `session-scoped-events`. The
+Gateway then sends `agent` frames and `chat` deltas only for sessions subscribed
+with `sessions.messages.subscribe`. All other session events, including `chat`
+final, error, and aborted states, keep their usual audience. This changes
+delivery, not permissions. The Gateway echoes the flag in
+`hello-ok.features.capabilities`; older Gateways ignore it and send the full
+stream, so treat a missing echo as full delivery. The iOS app's operator
+connection uses this mode and subscribes separately when Talk needs incremental
+speech.
+
 Foreground readers can include `initialHistory` to receive the first `chat.startup`
 snapshot in the same acknowledgment. It accepts `cursor`, `knownState`, `limit`,
 `maxBytes`, `toolResultMaxChars`, and `inputRunIds`; the subscription's normalized

@@ -278,7 +278,10 @@ export function createStateStartupCorpusFixture() {
                 try {
                   signal.throwIfAborted();
                   if (configName === "generic-github-token.json") {
-                    expect(lease.snapshot.modelCatalog.entries).toEqual([]);
+                    // The saved OpenAI login restores the legacy primary; the GitHub token adds nothing.
+                    expect(lease.snapshot.modelCatalog.entries).toEqual([
+                      expect.objectContaining({ provider: "openai", id: "gpt-6-astra" }),
+                    ]);
                   } else {
                     expect(lease.snapshot.modelCatalog.entries.length).toBeGreaterThan(0);
                   }
@@ -363,10 +366,13 @@ export function defineStateStartupCorpusTests(fileUrl: string) {
     }
 
     // These released snapshots retain POSIX cron partition keys, not Windows-native paths.
-    it.skipIf(process.platform === "win32").for(cases)(
-      "%s × %s preserves state through Doctor and Gateway startup",
-      { timeout: 120_000 },
-      ([release, configName], { signal }) => fixture.runCase(release, configName, signal),
-    );
+    for (const [release, configName] of cases) {
+      // 2026.9.2 Doctor repair/startup exceeded 120s hosted and took 170s on one loaded core.
+      it.skipIf(process.platform === "win32")(
+        `${release} × ${configName} preserves state through Doctor and Gateway startup`,
+        { timeout: release === "2026.9.2" ? 240_000 : 120_000 },
+        ({ signal }) => fixture.runCase(release, configName, signal),
+      );
+    }
   });
 }

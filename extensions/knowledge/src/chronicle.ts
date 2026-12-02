@@ -147,7 +147,7 @@ export function chronicle(
     coverage: {
       complete: data.issues.length === 0,
       message:
-        "Structured dated records only; undated records and Markdown-only timeline bullets are not inferred. Source dates retain their precision. " +
+        "Includes structured days and timestamps. For month-only or year-only claims, list records without a date filter. Dates are never inferred from prose. " +
         (data.issues.length
           ? "Some authorized source material has validation issues; inspect diagnostics."
           : ""),

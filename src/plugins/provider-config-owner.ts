@@ -21,6 +21,15 @@ export function hasConfiguredModelProvider(params: {
   );
 }
 
+/** A blank authored URL selects the default endpoint, as in the models.json planner. */
+export function resolveConfiguredProviderCatalogBaseUrl(
+  config: OpenClawConfig | undefined,
+  provider: string,
+): string | undefined {
+  const baseUrl = findNormalizedProviderValue(config?.models?.providers, provider)?.baseUrl;
+  return typeof baseUrl === "string" && baseUrl.trim() === "" ? undefined : baseUrl;
+}
+
 /** Limits implicit catalogs to declared endpoints or the configured runtime origin. */
 export function isProviderCatalogSourceAllowed(params: {
   provider: string;
@@ -30,10 +39,7 @@ export function isProviderCatalogSourceAllowed(params: {
     providerEndpoints?: readonly PluginManifestProviderEndpoint[];
   };
 }): boolean {
-  const configuredBaseUrl = findNormalizedProviderValue(
-    params.config?.models?.providers,
-    params.provider,
-  )?.baseUrl;
+  const configuredBaseUrl = resolveConfiguredProviderCatalogBaseUrl(params.config, params.provider);
   if (!params.plugin) {
     return true;
   }

@@ -519,6 +519,10 @@ when initialization must finish before the child runs.
       shared terminal cleanup. Omitting `onDropped` retains legacy abandonment and
       replay. Policy drops do not send retry-failure notices.
 
+      Use `prepareQueuedOriginReply` to apply channel-specific reply targeting to a queued
+      final sent to its origin. Capture the source message’s targeting facts, not its live
+      dispatcher. The callback runs after reply-mode filtering and must respect explicit targets.
+
       A `queuedDeliveryCorrelations` entry stays bound to its source through collect
       batching. Its optional `shouldSuppressReply(payload)` applies before an
       origin-routed send, which bypasses the immediate reply dispatcher. All source
@@ -919,12 +923,7 @@ work and scheduled jobs keep their separate authorization.
 Normal chat, session participation, and tool permissions, along with provider account,
 destination, action, and requester policies, remain in force.
 
-Account-created scheduled reads use the live job's recorded creator account and origin.
-An external creator origin restricts reads to that provider; a missing or unknown origin
-cannot authorize a read. Omitting `accountId` selects the recorded creator account,
-including after the provider's default account changes. Provider destination and action
-policies remain in force. See [Scheduled tool policy](/automation/cron-jobs/payloads#agent-turn-options)
-for reauthorization and execution rules.
+Channel-created jobs read through the recorded creator account, even if the provider default changes. For Discord history, a verified Control UI origin uses the scheduled agent’s normal bot route. An unknown origin alone grants nothing. Provider destination and action policies still apply. See [Scheduled tool policy](/automation/cron-jobs/payloads#agent-turn-options).
 
 An adapter lists actions that support the lifetime fence in `actions.readAuthorityActions`.
 Its `actions.providerOwnedReadGates` declaration separately identifies the actions

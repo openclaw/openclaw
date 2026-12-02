@@ -12,6 +12,7 @@ import {
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitDiagnosticsTimelineEvent } from "../infra/diagnostics-timeline.js";
+import { consoleReportWithFoldedSeparators } from "../logging/console.js";
 import { resolvePluginInstallSources } from "../plugins/install-channel-specs.js";
 import type {
   HostedOfficialExternalPluginCatalogLoadResult,
@@ -490,7 +491,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
   if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    defaultRuntime.log(output);
+    defaultRuntime.log(consoleReportWithFoldedSeparators(output));
   }
 }
 

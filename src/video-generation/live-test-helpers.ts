@@ -49,7 +49,7 @@ export function canRunBufferBackedVideoToVideoLiveLane(params: LiveVideoModel): 
   if (providerId !== "runway") {
     return providerId !== "fal" || params.modelRef.includes("reference-to-video");
   }
-  return params.modelRef.replace(/^[^/]+\//u, "").trim() === "gen4_aleph";
+  return params.modelRef.replace(/^[^/]+\//u, "").trim() === "aleph2";
 }
 
 export function canRunBufferBackedImageToVideoLiveLane(params: LiveVideoModel): boolean {

@@ -151,7 +151,13 @@ it("indexes, hashes and ingests a mixed session export identically to the full e
         lineCount: scan.fileState.lineCount,
         lastContentLine: scan.fileState.lastContentLine,
       },
-      candidates: scan.candidates.map(({ sessionOrigin: _origin, ...candidate }) => candidate),
+      // The full-export oracle predates logical entry IDs. Its hash and scope describe
+      // the physical source, which the released backfill checkpoint still uses.
+      candidates: scan.candidates.map(({ sessionOrigin: _origin, released, ...candidate }) => ({
+        ...candidate,
+        hash: released.hashes[0],
+        scope: candidate.stateKey,
+      })),
       previousFileState: scan.fileState,
     };
   };

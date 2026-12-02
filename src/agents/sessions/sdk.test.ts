@@ -142,7 +142,7 @@ function createSessionManagerWithPersistedAssistantMessages(
   ]);
 }
 
-function createTool(overrides: Partial<ToolDefinition> = {}): ToolDefinition {
+function createTool(overrides: Partial<ToolDefinition>): ToolDefinition {
   return {
     name: "custom_lookup",
     label: "Custom Lookup",
@@ -508,7 +508,6 @@ it.each(["after_provider_response", "tool_call", "no_hook"] as const)(
 it("records declared max thinking in a new embedded session", async () => {
   const sessionManager = SessionManager.inMemory();
   const { session } = await createSdkSession({
-    cleanupProviderSessionResourcesOnDispose: false,
     model: {
       ...testModel,
       id: "custom-reasoner",

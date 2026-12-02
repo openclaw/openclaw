@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { hashFileMutationSnapshotSync } from "./file-descriptor.js";
+import * as hostMemory from "./host-memory.js";
 import type { UpdateCandidatePluginHashRequest } from "./update-candidate-plugin-hash.js";
 import {
   expectDrainedWorkerFailure,
@@ -32,7 +33,10 @@ const originalVersions = process.versions;
 beforeEach(() => {
   // These gates exercise admitted-worker custody; resource refusal has a separate suite.
   Object.defineProperty(process, "versions", { value: { ...originalVersions, bun: undefined } });
-  vi.spyOn(process, "availableMemory").mockReturnValue(4 * 1024 ** 3);
+  vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+    limitBytes: 0,
+    availableBytes: 4 * 1024 ** 3,
+  });
 });
 afterEach(() => {
   Object.defineProperty(process, "versions", { value: originalVersions });

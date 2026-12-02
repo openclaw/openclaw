@@ -232,5 +232,10 @@ export async function applyLinkUnderstanding(params: {
   // Preserve channel/media preparation independently from the transport body.
   params.ctx.agentText = enrich(params.ctx.agentText ?? params.ctx.BodyForAgent ?? params.ctx.Body);
   params.ctx.Body = enrich(params.ctx.Body);
+  if (params.ctx.MediaUnderstandingTranscriptText !== undefined) {
+    params.ctx.MediaUnderstandingTranscriptText = enrich(
+      params.ctx.MediaUnderstandingTranscriptText,
+    );
+  }
   finalizeInboundContext(params.ctx, { forceBodyForCommands: true });
 }

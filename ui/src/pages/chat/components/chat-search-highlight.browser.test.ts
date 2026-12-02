@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { registerChatSearchTextBlock, watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import { TranscriptSearchState } from "./chat-transcript-search-state.ts";
@@ -44,8 +45,8 @@ it("updates changed text without replacing other blocks or panes and retires clo
   const ranges = () => Array.from(CSS.highlights.get(CHAT_SEARCH_HIGHLIGHT) ?? []);
   const inBlock = (block: Element) =>
     ranges().filter((range) => block.contains(range.startContainer));
-  firstSearch.setQuery("needle");
-  secondSearch.setQuery("needle");
+  firstSearch.setQuery(compileTranscriptSearch("needle"));
+  secondSearch.setQuery(compileTranscriptSearch("needle"));
   await nextFrame();
   expect(ranges().map((range) => (range instanceof Range ? range.toString() : null))).toEqual([
     "Needle",
@@ -96,11 +97,11 @@ it("cancels a queued text refresh when a query changes and search closes before 
     root.remove();
     vi.restoreAllMocks();
   });
-  search.setQuery("needle");
+  search.setQuery(compileTranscriptSearch("needle"));
   await nextFrame();
   block.firstChild!.textContent += " changed";
   await Promise.resolve();
-  search.setQuery("changed");
+  search.setQuery(compileTranscriptSearch("changed"));
   search.close();
   const read = vi.spyOn(document, "createTreeWalker");
   const range = vi.spyOn(document, "createRange");
@@ -132,7 +133,7 @@ it("materializes matches as their text enters the viewport without searching it 
   });
   const highlightedNodes = () =>
     Array.from(CSS.highlights.get(CHAT_SEARCH_HIGHLIGHT) ?? [], (range) => range.startContainer);
-  search.setQuery("needle");
+  search.setQuery(compileTranscriptSearch("needle"));
   await nextFrame();
   expect(highlightedNodes()).toEqual([first.firstChild]);
   const read = vi.spyOn(document, "createTreeWalker");

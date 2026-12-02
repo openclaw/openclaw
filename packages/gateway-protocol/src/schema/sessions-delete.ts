@@ -8,8 +8,8 @@ export const SessionsDeleteParamsSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   deleteTranscript: Type.Optional(Type.Boolean()),
-  // Internal compare-and-delete guard for lifecycle-owned cleanup.
-  expectedSessionId: Type.Optional(NonEmptyString),
+  // Compare-and-delete guard. Null allows only publication recovery for an absent session.
+  expectedSessionId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedLifecycleRevision: Type.Optional(NonEmptyString),
   expectedSessionUpdatedAt: Type.Optional(Type.Number({ minimum: 0 })),
   // Internal control: when false, still unbind thread bindings but skip hook emission.

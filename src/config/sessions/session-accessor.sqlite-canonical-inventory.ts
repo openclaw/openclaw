@@ -27,6 +27,7 @@ export type CanonicalSessionRepairFact = {
   groupId?: string;
   parentSessionKey?: string;
   rawCompareRequired: boolean;
+  ownedSessionId?: string;
   sessionKey: string;
   spawnedBy?: string;
 };
@@ -204,6 +205,9 @@ function scanCanonicalSessionFactsFromDatabase(
       groupId: entry.groupId,
       parentSessionKey: entry.parentSessionKey,
       rawCompareRequired: row.entry_valid !== 1 || !persistedEntry || lineageProjectionMismatch,
+      ...(row.current_window_owner_session_key === row.session_key
+        ? { ownedSessionId: row.current_session_id }
+        : {}),
       sessionKey: row.session_key,
       spawnedBy: entry.spawnedBy,
     };

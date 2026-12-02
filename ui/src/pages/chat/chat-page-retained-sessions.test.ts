@@ -50,7 +50,7 @@ import type { SessionChatRouteData } from "./route-loader.ts";
 
 type RenderedPane = HTMLElement & {
   active: boolean;
-  onOpenSplitView?: () => void;
+  viewport?: { onOpenSplitView?: () => void };
   onClosePane?: (paneId: string) => void;
   hasQueuedMessageEdit?: boolean;
   draft?: string;
@@ -739,7 +739,7 @@ describe("chat page retained sessions", () => {
       document.body.append(page);
       await settleChatPage(page);
       if (entry === "button") {
-        paneIn(page).onOpenSplitView?.();
+        paneIn(page).viewport?.onOpenSplitView?.();
       } else if (entry === "command") {
         command({
           command: { kind: "split", direction: "right", sessionKey: workSessionKey },

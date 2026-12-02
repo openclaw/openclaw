@@ -2,10 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { coercePersistedAuthProfileStore } from "../../../agents/auth-profiles/persisted.js";
 import {
-  inspectPersistedAuthProfileStateRaw,
-  inspectPersistedAuthProfileStoreRaw,
-  inspectPersistedSharedAuthProfileStateRaw,
-  inspectPersistedSharedAuthProfileStoreRaw,
+  readPersistedAuthProfileRows,
   resolveAuthProfileDatabaseFilePaths,
 } from "../../../agents/auth-profiles/sqlite.js";
 import {
@@ -99,12 +96,7 @@ export function loadCompletePersistedStore(
 ):
   | { status: "ok"; store: AuthProfileStore | null; hasAuthTables: boolean }
   | { status: "invalid" } {
-  const inspection = agentDir
-    ? inspectPersistedAuthProfileStoreRaw(agentDir)
-    : inspectPersistedSharedAuthProfileStoreRaw(env);
-  const stateInspection = agentDir
-    ? inspectPersistedAuthProfileStateRaw(agentDir)
-    : inspectPersistedSharedAuthProfileStateRaw(env);
+  const { store: inspection, state: stateInspection } = readPersistedAuthProfileRows(agentDir, env);
   if (inspection.status === "unreadable" || stateInspection.status === "unreadable") {
     return { status: "invalid" };
   }

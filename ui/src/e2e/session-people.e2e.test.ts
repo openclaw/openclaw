@@ -36,6 +36,12 @@ suite.define(() => {
         workspaceReadDisabledReason: null,
         owner: { actor },
         createdActor: actor,
+        // Keep Details available even when People correctly omits the only person.
+        ...(scenario === "self-only"
+          ? {
+              worktree: { id: "planning", repoRoot: "/workspace/plans", branch: "weekly-plan" },
+            }
+          : {}),
         ...(scenario === "multiple-people"
           ? { participants: [other], expandedParticipants: [other], participantCount: 1 }
           : {}),

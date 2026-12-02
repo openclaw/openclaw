@@ -140,12 +140,10 @@ final class GatewayOperatorFleet {
                     profile: optionsBase.deviceIdentityProfile,
                     fallbackAllowed: optionsBase.allowStoredDeviceAuth)
                 let tokenVersionBeforeConnect = bindingStore.tokenVersion(for: storedOperatorAuth)
+                let (disconnection, signal) = AsyncStream<Void>.makeStream()
                 try await runtime.session.connect(
                     url: config.url,
-                    credentials: GatewayNodeSessionCredentials(
-                        token: config.token,
-                        bootstrapToken: config.bootstrapToken,
-                        password: config.password),
+                    credentials: config.operatorCredentials,
                     connectOptions: options,
                     sessionBox: sessionBox,
                     extraHeadersProvider: {
@@ -169,7 +167,7 @@ final class GatewayOperatorFleet {
                                 atMs: Int(Date().timeIntervalSince1970 * 1000))
                         }
                     },
-                    onDisconnected: { _ in },
+                    onDisconnected: { _ in signal.finish() },
                     onInvoke: { request in
                         BridgeInvokeResponse(
                             id: request.id,
@@ -179,10 +177,9 @@ final class GatewayOperatorFleet {
                                 message: "INVALID_REQUEST: background operator sessions cannot invoke node commands"))
                     })
                 attempt = 0
-                // connect returns at readiness; the channel owns the live connection.
-                repeat {
-                    try await Task.sleep(for: .seconds(1))
-                } while await runtime.session.currentRoute() != nil
+                // Finishing before connect returns is safe: the iterator still sees the disconnect.
+                var waiter = disconnection.makeAsyncIterator()
+                _ = await waiter.next()
             } catch {
                 guard !Task.isCancelled, self.runtimes[key]?.id == runtime.id else { break }
                 // An in-place reconnect can retire an admission without canceling this runtime.
@@ -378,6 +375,7 @@ extension GatewayConnectionController {
             bootstrapToken: credentials.bootstrapToken,
             password: credentials.password,
             nodeOptions: nodeOptions,
-            ingressAuthorization: ingressAuthorization)
+            ingressAuthorization: ingressAuthorization,
+            personalTailscaleAuthentication: entry.personalTailscaleAuthentication == true)
     }
 }

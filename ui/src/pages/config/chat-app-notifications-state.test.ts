@@ -1,0 +1,180 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ChannelsStatusResult } from "../../../../packages/gateway-protocol/src/schema/channels.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
+import { ChatAppNotificationsState, chatAppAccountKey } from "./chat-app-notifications-state.ts";
+
+// The preference key the Gateway reads (CHANNEL_NOTIFICATION_PREFERENCES_KEY).
+const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
+
+const status = (allowFrom: string[]) =>
+  ({
+    ts: 1,
+    channelOrder: ["telegram"],
+    channelLabels: { telegram: "Telegram" },
+    channels: {},
+    channelAccounts: { telegram: [{ accountId: "default", allowFrom }] },
+    channelDefaultAccountId: { telegram: "default" },
+  }) as unknown as ChannelsStatusResult;
+
+function harness(params: {
+  links: string[];
+  allowFrom: string[];
+  admin: boolean;
+  stored?: unknown;
+  unreachable?: Array<{ senderId: string; reason: string }>;
+}) {
+  const request = vi.fn(async (method: string, body: Record<string, unknown>) => {
+    switch (method) {
+      case "channels.status":
+        return status(params.allowFrom);
+      case "users.channelIdentity":
+        return {
+          status: "ready",
+          accounts: [
+            {
+              accountId: "default",
+              available: true,
+              senderIds: params.links,
+              ...(params.unreachable ? { unreachable: params.unreachable } : {}),
+            },
+          ],
+        };
+      case "users.prefs.get":
+        return {
+          status: "ok",
+          entries: params.stored ? { [CHAT_APP_NOTIFICATIONS_KEY]: params.stored } : {},
+        };
+      default:
+        return { status: "ok", body };
+    }
+  });
+  const state = new ChatAppNotificationsState(() => {});
+  state.sync({
+    phase: "connected",
+    client: { request } as unknown as GatewayBrowserClient,
+    selfUser: { id: "alice" },
+    hello: {
+      server: { connId: "c1" },
+      auth: {
+        role: "operator",
+        scopes: params.admin ? ["operator.admin"] : ["operator.read"],
+      },
+    },
+  } as unknown as ApplicationGatewaySnapshot);
+  return { state, request };
+}
+
+describe("chat app notification settings", () => {
+  it("keys accounts the way the Gateway reads them", () => {
+    expect(chatAppAccountKey({ channelId: "slack", accountId: "work", senderId: "U1" })).toBe(
+      '["slack","work","U1"]',
+    );
+  });
+
+  it("shows why the Gateway cannot reach a linked account", async () => {
+    const reason =
+      "Telegram won't let this bot message you until you open it in Telegram and press Start.";
+    const { state } = harness({
+      links: ["42", "43"],
+      allowFrom: [],
+      admin: false,
+      unreachable: [{ senderId: "43", reason }],
+    });
+    await vi.waitFor(() => expect(state.accounts).toHaveLength(2));
+    expect(state.accounts.map((account) => account.unreachable)).toEqual([undefined, reason]);
+  });
+
+  it("offers only a concrete allowlist entry", async () => {
+    const wildcard = harness({ links: [], allowFrom: ["*"], admin: true });
+    await vi.waitFor(() => expect(wildcard.state.loading).toBe(false));
+    expect(wildcard.state.prompt).toBeNull();
+    const concrete = harness({ links: [], allowFrom: ["*", "telegram:42"], admin: true });
+    await vi.waitFor(() =>
+      expect(concrete.state.prompt).toEqual({
+        channelId: "telegram",
+        accountId: "default",
+        senderId: "42",
+        channelLabel: "Telegram",
+      }),
+    );
+  });
+
+  it("prompts an unlinked admin once and links only on confirmation", async () => {
+    const { state, request } = harness({ links: [], allowFrom: ["42"], admin: true });
+    await vi.waitFor(() => expect(state.prompt?.senderId).toBe("42"));
+    expect(request).not.toHaveBeenCalledWith("users.linkChannelIdentity", expect.anything());
+
+    await state.linkPrompt();
+
+    expect(request).toHaveBeenCalledWith("users.linkChannelIdentity", {
+      profileId: "alice",
+      identity: { channelId: "telegram", accountId: "default", senderId: "42" },
+    });
+  });
+
+  it("never prompts after dismissal, for linked people, or for non-admins", async () => {
+    for (const params of [
+      { links: [], allowFrom: ["42"], admin: true, stored: { linkPromptDismissed: true } },
+      { links: ["42"], allowFrom: ["42"], admin: true },
+      { links: [], allowFrom: ["42"], admin: false },
+    ]) {
+      const { state, request } = harness(params);
+      await vi.waitFor(() =>
+        expect(request).toHaveBeenCalledWith("users.prefs.get", expect.anything()),
+      );
+      await vi.waitFor(() => expect(state.loading).toBe(false));
+      expect(state.prompt).toBeNull();
+    }
+  });
+
+  it("releases a mutation left pending by a reconnect", async () => {
+    const { state, request } = harness({ links: ["42"], allowFrom: [], admin: false });
+    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
+    let finish = () => {};
+    request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ status: "ok", body: {} });
+        }),
+    );
+    const pending = state.update(state.accounts[0]!, { enabled: true });
+    expect(state.busy).toBe(true);
+
+    state.sync({
+      phase: "connected",
+      client: { request } as unknown as GatewayBrowserClient,
+      selfUser: { id: "alice" },
+      hello: { server: { connId: "c2" }, auth: { role: "operator", scopes: ["operator.read"] } },
+    } as unknown as ApplicationGatewaySnapshot);
+    finish();
+    await pending;
+
+    expect(state.busy).toBe(false);
+    expect(
+      state.settingsFor(
+        state.accounts[0] ?? {
+          channelId: "telegram",
+          accountId: "default",
+          senderId: "42",
+          channelLabel: "",
+        },
+      ).enabled,
+    ).toBeUndefined();
+  });
+
+  it("stores the dismissal and per-account switches in the preference record", async () => {
+    const { state, request } = harness({ links: ["42"], allowFrom: [], admin: false });
+    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
+
+    await state.update(state.accounts[0]!, { enabled: true });
+
+    expect(request).toHaveBeenLastCalledWith("users.prefs.set", {
+      entries: {
+        [CHAT_APP_NOTIFICATIONS_KEY]: {
+          accounts: { '["telegram","default","42"]': { enabled: true } },
+        },
+      },
+    });
+  });
+});

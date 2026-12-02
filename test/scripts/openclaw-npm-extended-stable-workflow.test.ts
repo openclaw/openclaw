@@ -557,6 +557,82 @@ it.each(sourceStages)("does not turn a %s probe error into legacy fallback", (st
   expect(run.calls).toEqual(["check --help"]);
 });
 
+it("enforces Doctor deprecation deadlines as of the source's main merge base", () => {
+  const root = tempDirs.make("npm-source-deprecation-clock-");
+  const bin = join(root, "bin");
+  const trace = join(root, "trace");
+  for (const dir of [bin, ".release-harness", "temp", "scripts"]) {
+    mkdirSync(join(root, dir === bin ? "bin" : dir), { recursive: true });
+  }
+  writeFileSync(
+    join(root, "scripts/check-doctor-deprecation-registry.ts"),
+    "// [--as-of YYYY-MM-DD]\n",
+  );
+  writeFileSync(
+    join(root, "scripts/run-oxlint-shards.mts"),
+    readFileSync("scripts/run-oxlint-shards.mts"),
+  );
+  const git = (args: string[], date?: string) => {
+    const result = spawnSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@example.com",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@example.com",
+        ...(date ? { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : {}),
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim();
+  };
+  git(["init", "-q"]);
+  git(["commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "base"], "2026-11-16T23:30:00Z");
+  git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  git(["commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "release"], "2026-11-30T01:00:00Z");
+  writeFileSync(join(root, "help"), "  --stage <name>\n");
+  writeFileSync(
+    join(bin, "pnpm"),
+    `#!/usr/bin/env bash
+set -euo pipefail
+[[ ! -e .release-harness ]]
+printf '%s|%s|%s\\n' "$*" "\${OPENCLAW_RELEASE_DOCTOR_DEPRECATION_AS_OF:-}" "\${NODE_OPTIONS:-}" >> "$TRACE"
+case "$*" in
+  'check --help') cat help ;;
+  check:doctor-deprecation-registry) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const result = spawnSync(
+    "bash",
+    ["-c", sourceStep("Check source, test types, and architecture").run ?? ""],
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_OPTIONS: "--max-old-space-size=4096",
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        RUNNER_TEMP: join(root, "temp"),
+        SOURCE_STAGE: "guards",
+        TRACE: trace,
+      },
+    },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("enforced as of 2026-11-16");
+  expect(result.stdout).toContain("::warning title=Doctor deprecation deadlines::");
+  const preload = `--import=file://${join(root, "temp/npm-preflight-release-harness")}/scripts/lib/release-doctor-deprecation-clock.mjs`;
+  expect(readFileSync(trace, "utf8").trim().split("\n")).toEqual([
+    "check:doctor-deprecation-registry||--max-old-space-size=4096",
+    `check --help|2026-11-16|--max-old-space-size=4096 ${preload}`,
+    `check --include-test-types --include-architecture --stage preflight --stage policy|2026-11-16|--max-old-space-size=4096 ${preload}`,
+  ]);
+});
+
 it.each(sourceStages)("fails the %s row without retrying the complete check", (stage) => {
   const run = runSourceWorker(stage, "  --stage <name>\n", 0, 7);
   expect(run.result.status).toBe(7);

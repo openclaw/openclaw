@@ -9,18 +9,20 @@ import {
   onSettled,
   refresh,
 } from "solid-js";
+import type {
+  SkillLibraryEntry,
+  SkillLibraryFile,
+  SkillsLibraryListResult,
+  SkillsLibraryReadResult,
+  SkillsLibraryReceipt,
+  SkillsLibraryMutateParams,
+  SkillsLibraryUploadResult,
+} from "../../../../packages/gateway-protocol/src/index.ts";
 import {
-  type SkillLibraryEntry,
-  type SkillLibraryFile,
-  type SkillsLibraryListResult,
-  type SkillsLibraryReadResult,
-  type SkillsLibraryReceipt,
-  type SkillsLibraryMutateParams,
-  type SkillsLibraryUploadResult,
   SKILL_LIBRARY_MAX_BUNDLE_BYTES,
   SKILL_LIBRARY_MAX_FILE_BYTES,
   SKILL_LIBRARY_MAX_FILES,
-} from "../../../../packages/gateway-protocol/src/index.ts";
+} from "../../../../packages/gateway-protocol/src/skill-library-limits.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationConfigCapability } from "../../app/config.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
@@ -56,6 +58,7 @@ export type LibraryDraft = {
   baseFiles: readonly Readonly<SkillLibraryFile>[];
   revisions: SkillsLibraryReadResult["revisions"];
   selectedFile: string;
+  removedFile?: { file: Readonly<SkillLibraryFile>; index: number };
   rollbackRevision: string;
 };
 
@@ -492,6 +495,7 @@ export function createSkillLibrary(
         }
         draft.entry = receipt.entry;
         draft.baseFiles = savedFiles;
+        delete draft.removedFile;
         draft.baseContent = savedContent;
         draft.importedFiles = false;
         draft.revisions = [
@@ -553,6 +557,7 @@ export function createSkillLibrary(
             draft.baseContent = read.content;
             draft.files = read.files;
             draft.baseFiles = read.files;
+            delete draft.removedFile;
             draft.revisions = read.revisions;
             draft.selectedFile = "SKILL.md";
             draft.rollbackRevision = "";

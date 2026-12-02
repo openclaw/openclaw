@@ -801,7 +801,8 @@ suite.define(() => {
 
       const send = page.locator(".chat-send-btn--send");
       await composer.fill("");
-      await expect.poll(() => send.isDisabled()).toBe(true);
+      await page.getByRole("button", { name: "Tap to talk", exact: true }).waitFor();
+      expect(await send.count()).toBe(0);
 
       await composer.fill("new draft");
       await expect.poll(() => send.isDisabled()).toBe(false);

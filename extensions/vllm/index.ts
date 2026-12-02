@@ -6,10 +6,11 @@ import {
   VLLM_PROVIDER_LABEL,
 } from "./api.js";
 import { wrapVllmPriorityStream } from "./priority.js";
+import { vllmOmniRealtimeVoiceProvider } from "./realtime-voice-provider.js";
 import { normalizeVllmResolvedModel, wrapVllmProviderStream } from "./stream.js";
 import { resolveThinkingProfile } from "./thinking-policy.js";
 
-export default defineSelfHostedOpenAICompatibleProvider({
+const provider = defineSelfHostedOpenAICompatibleProvider({
   id: "vllm",
   label: VLLM_PROVIDER_LABEL,
   hint: "Local/self-hosted OpenAI-compatible server",
@@ -28,3 +29,11 @@ export default defineSelfHostedOpenAICompatibleProvider({
     wrapSimpleCompletionStreamFn: wrapVllmPriorityStream,
   },
 });
+
+export default {
+  ...provider,
+  register(api: Parameters<typeof provider.register>[0]) {
+    provider.register(api);
+    api.registerRealtimeVoiceProvider(vllmOmniRealtimeVoiceProvider);
+  },
+};

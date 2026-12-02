@@ -2,11 +2,7 @@ import { sleepWithAbort } from "@openclaw/retry";
 import type { AgentWaitResult } from "../../../../src/agents/run-wait.types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import {
-  autoPromptNotificationsOnSend,
-  hasActiveNotificationPromptGesture,
-  shouldAutoPromptNotificationsOnSend,
-} from "../../app/notifications-auto-prompt.ts";
+import { promptComposerNotifications } from "../../app/notifications-auto-prompt.ts";
 import { t } from "../../i18n/index.ts";
 import { registerCommandPaletteEnglish } from "../../i18n/locales/en-command-palette.ts";
 import { normalizeAgentTargetLabel, resolveAgentTextAvatar } from "../../lib/agents/display.ts";
@@ -196,22 +192,34 @@ export function prepareBackgroundSessionCompletion(params: {
   };
 }
 
-/** Keep notification permission on the original input event, before startup awaits. */
+/** Browser and background prompts stay on the input event; the new foreground run is server-assigned. */
 export function promptNewSessionNotifications(
   context: ApplicationContext,
-  message: string,
-  hasAttachments: boolean,
+  input: {
+    message: string;
+    apiAttachments: readonly unknown[] | undefined;
+    pendingPlacement: boolean;
+  },
   direct: boolean,
+  background: boolean,
+  createRequest: Promise<SessionCreateOutcome | null>,
 ) {
-  if (
-    shouldAutoPromptNotificationsOnSend({
+  const bind = promptComposerNotifications(
+    context,
+    {
       connected: context.gateway.snapshot.phase === "connected",
-      directComposerSend: direct && hasActiveNotificationPromptGesture(),
-      message,
-      hasAttachments,
-      isCommand: parseSlashCommand(message) !== null,
-    })
-  ) {
-    autoPromptNotificationsOnSend(context);
-  }
+      directComposerSend: direct && !input.pendingPlacement,
+      message: input.message,
+      hasAttachments: Boolean(input.apiAttachments?.length),
+      isCommand: parseSlashCommand(input.message) !== null,
+    },
+    !background,
+  );
+  bind?.(
+    createRequest.then((result) =>
+      result?.initialRun.status === "started" && result.initialRun.runId
+        ? { sessionKey: result.key, runId: result.initialRun.runId }
+        : null,
+    ),
+  );
 }

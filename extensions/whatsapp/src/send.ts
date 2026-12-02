@@ -232,11 +232,12 @@ export async function sendMessageWhatsApp(
               accountId,
             }
           : undefined;
-      const quotedSendOptions = options.quotedMessageKey
-        ? { ...sendOptions, quotedMessageKey: options.quotedMessageKey }
+      const quotedMessageKey = account.replyToMode === "off" ? undefined : options.quotedMessageKey;
+      const quotedSendOptions = quotedMessageKey
+        ? { ...sendOptions, quotedMessageKey }
         : sendOptions;
       const nextReplyToId = createReplyToFanout({
-        replyToId: options.quotedMessageKey?.id,
+        replyToId: quotedMessageKey?.id,
         replyToIdSource: options.replyToIdSource,
         replyToMode: options.replyToMode,
       });

@@ -1,4 +1,6 @@
+import type { WorkboardSessionFacts } from "@openclaw/workboard-contract";
 import { afterEach, vi } from "vitest";
+import type { SessionReferenceGateway } from "../sessions-board-references.js";
 import { createWorkboardSessionsBoardService } from "../sessions-board.js";
 import type { WorkboardStore } from "../store.js";
 
@@ -14,8 +16,24 @@ afterEach(async () => {
   }
 });
 
-/** Adapter tests use real board persistence with an empty session roster. */
-export async function startEmptySessionsBoardService(store: WorkboardStore) {
+export function referenceGateway(readable: () => WorkboardSessionFacts[]): SessionReferenceGateway {
+  return {
+    withSessionFacts: async (selection, run) =>
+      run({
+        scope: "test",
+        revision: "test",
+        sessions: selection.activeMinutes
+          ? []
+          : readable().filter(({ key }) => selection.sessionKeys?.includes(key)),
+      }),
+  };
+}
+
+/** Adapter tests use real board persistence with an empty roster by default. */
+export async function startEmptySessionsBoardService(
+  store: WorkboardStore,
+  gateway: Partial<Parameters<typeof createWorkboardSessionsBoardService>[0]["gateway"]> = {},
+) {
   const service = createWorkboardSessionsBoardService({
     store,
     gateway: {
@@ -23,6 +41,7 @@ export async function startEmptySessionsBoardService(store: WorkboardStore) {
       withSessionFacts: async (_selection, run) =>
         run({ scope: "empty", revision: "empty", sessions: [] }),
       subscribeSessionChanges: () => () => {},
+      ...gateway,
     },
   });
   services.push(service);

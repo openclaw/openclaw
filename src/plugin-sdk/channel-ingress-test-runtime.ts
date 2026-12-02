@@ -6,6 +6,7 @@ export {
   readChannelContextAdmissionEvidence,
 } from "../channels/message-access/admission-evidence.js";
 export { createHostChannelIngressRuntime } from "../channels/message-access/runtime.js";
+export { readDirectChannelInputProvenance } from "../sessions/channel-input-origin.js";
 export {
   createChannelIngressQueue as createChannelIngressQueueForTests,
   listChannelIngressQueueAccountIdsReadOnly as listChannelIngressQueueAccountIdsForTests,

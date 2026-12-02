@@ -189,6 +189,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private var peerConnection: RTCPeerConnection?
     private var localAudioTrack: RTCAudioTrack?
     private var isMicrophoneMuted = false
+    private var isChimeInputGated = false
     private var dataChannel: RTCDataChannel?
     private var liveCaptionBuffer = TalkRealtimeLiveCaptionBuffer()
     private var transcriptOrder = TalkRealtimeTranscriptOrder()
@@ -202,7 +203,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private typealias ConsultRun = (id: String, target: OpenClawChatSessionTarget)
     private var activeToolRuns: [String: ConsultRun] = [:]
     private var stopped = false
-    private var preserveRunsOnStop = false
     private var peerReady = false
     private var readinessWaiter: CheckedContinuation<Void, Error>?
     private var readinessTimeout: Task<Void, Never>?
@@ -323,7 +323,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
 
         let audioSource = factory.audioSource(with: constraints)
         let audioTrack = factory.audioTrack(with: audioSource, trackId: Self.audioTrackID)
-        audioTrack.isEnabled = !self.isMicrophoneMuted
+        audioTrack.isEnabled = !self.isMicrophoneMuted && !self.isChimeInputGated
         self.localAudioTrack = audioTrack
         peer.add(audioTrack, streamIds: [Self.mediaStreamID])
 
@@ -346,10 +346,10 @@ final class TalkRealtimeWebRTCSession: NSObject {
         self.observeReadiness()
     }
 
-    func stop(preserveRuns: Bool = false) {
+    /// Ends the call only; accepted consult runs keep going and answer in chat.
+    func stop() {
         let shouldNotify = !self.stopped
         self.stopped = true
-        self.preserveRunsOnStop = self.preserveRunsOnStop || preserveRuns
         self.peerReady = false
         self.finishReadiness(error: CancellationError())
         self.liveCaptionBuffer.reset()
@@ -358,7 +358,11 @@ final class TalkRealtimeWebRTCSession: NSObject {
         self.resetTranscriptOrder()
         self.audioLevelPollTask?.cancel()
         self.audioLevelPollTask = nil
-        self.cancelActiveToolCalls(preserveRuns: self.preserveRunsOnStop)
+        for task in self.activeToolTasks.values {
+            task.cancel()
+        }
+        self.activeToolTasks.removeAll()
+        self.activeToolRuns.removeAll()
         self.toolBuffers.removeAll()
         self.dataChannel?.close()
         self.dataChannel = nil
@@ -379,7 +383,12 @@ final class TalkRealtimeWebRTCSession: NSObject {
     func setMicrophoneMuted(_ muted: Bool) {
         self.isMicrophoneMuted = muted
         // Disable only the outgoing track. The peer, received audio, and tool calls remain live.
-        self.localAudioTrack?.isEnabled = !muted
+        self.localAudioTrack?.isEnabled = !muted && !self.isChimeInputGated
+    }
+
+    func setChimeInputGated(_ gated: Bool) {
+        self.isChimeInputGated = gated
+        self.setMicrophoneMuted(self.isMicrophoneMuted)
     }
 
     func applyAudioRoutePreferenceChanged() throws {
@@ -405,18 +414,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private func checkNotStopped() throws {
         if self.stopped {
             throw CancellationError()
-        }
-    }
-
-    private func cancelActiveToolCalls(preserveRuns: Bool = false) {
-        let runs = Array(activeToolRuns.values)
-        for task in self.activeToolTasks.values {
-            task.cancel()
-        }
-        self.activeToolTasks.removeAll()
-        self.activeToolRuns.removeAll()
-        for run in runs where !preserveRuns {
-            _ = Self.abortChatRun(gateway: self.gateway, run: run)
         }
     }
 
@@ -638,7 +635,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             let stream = await gateway.subscribeServerEvents(bufferingNewest: 200)
             try Task.checkCancellation()
             try self.checkNotStopped()
-            // Retain the bounded acknowledgement after Stop so its exact run can be aborted.
+            // End Talk keeps an acknowledged run going, so the request is not tied to this task.
             let res = try await Task { [gateway] in
                 try await gateway.request(
                     method: "talk.client.toolCall",
@@ -654,9 +651,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 sessionKey: response.agentSessionKey ?? self.sessionKey,
                 agentID: response.agentId))
             if Task.isCancelled || self.stopped {
-                if !self.preserveRunsOnStop {
-                    await Self.abortChatRun(gateway: self.gateway, run: run).value
-                }
                 return
             }
             self.activeToolRuns[callId] = run

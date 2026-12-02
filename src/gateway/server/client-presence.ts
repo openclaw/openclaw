@@ -1,5 +1,7 @@
 import type { PresenceEntry } from "../../../packages/gateway-protocol/src/schema/snapshot.js";
+import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import { upsertPresence } from "../../infra/system-presence.js";
+import { isRestrictedSessionGuest } from "../../shared/operator-scope-compat.js";
 import { presenceUserKey } from "../../shared/presence-user.js";
 import { buildAuthenticatedPresenceUser } from "../authenticated-presence-user.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "../server-constants.js";
@@ -21,6 +23,26 @@ function presenceIdentity(client: GatewayWsClient): string | undefined {
     : client.authenticatedUserId && !client.authenticatedGitHubIdentitySync
       ? presenceUserKey({ id: client.authenticatedUserId })
       : undefined;
+}
+
+/** Classify from the admitted role, not the scopes this particular device requested. */
+export function resolveClientPresenceGuest(
+  role: GatewayOperatorRoleDefinition | undefined,
+): boolean | undefined {
+  return role
+    ? isRestrictedSessionGuest({ scopes: role.scopes, sessionCap: role.sessions.others })
+    : undefined;
+}
+
+/** Stage the initial row until the connection hello commits its presence. */
+export function stageClientPresence(client: GatewayWsClient): void {
+  if (client.presenceKey) {
+    upsertPresence(
+      client.presenceKey,
+      { ...buildClientPresence(client), reason: "connect" },
+      { pending: true },
+    );
+  }
 }
 
 /** Rebuild evicted rows from their live owner, including explicit clears of old facts. */

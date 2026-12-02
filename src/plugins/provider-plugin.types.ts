@@ -429,6 +429,8 @@ export type ProviderPlugin = {
    * overflow shape that generic heuristics would miss.
    */
   matchesContextOverflowError?: (ctx: ProviderFailoverErrorContext) => boolean | undefined;
+  /** Opt in to matching the code from the primary API error envelope, independently of prose. */
+  matchesPrimaryResponseContextOverflow?: (code: string) => boolean;
   /**
    * Provider-owned failover error classification.
    *
@@ -436,6 +438,11 @@ export type ProviderPlugin = {
    * raw error shape. Return undefined to fall back to generic classification.
    */
   classifyFailoverReason?: (ctx: ProviderFailoverErrorContext) => FailoverReason | null | undefined;
+  /**
+   * Return safe, user-facing copy for a recognized provider error.
+   * Return undefined to use OpenClaw's default copy. Never return a raw error body.
+   */
+  formatUserFacingError?: (ctx: ProviderFailoverErrorContext) => string | undefined;
   /**
    * Provider-owned cache TTL eligibility.
    *
@@ -616,6 +623,11 @@ export type ProviderPlugin = {
    * effective config; prefer it over reading global runtime config.
    */
   refreshOAuth?: (cred: OAuthCredential, config?: OpenClawConfig) => Promise<OAuthCredential>;
+  /** Optional local prerequisite check for status and Doctor. Never refresh or probe here. */
+  isOAuthRefreshConfigured?: (
+    profile: Pick<OAuthCredential, "tokenEndpoint">,
+    config?: OpenClawConfig,
+  ) => boolean;
   /**
    * Provider-owned auth-doctor hint.
    *

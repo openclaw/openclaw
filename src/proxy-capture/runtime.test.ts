@@ -231,6 +231,53 @@ it("redacts sensitive request and response headers before persistence", async ()
   });
 });
 
+it("masks a short request credential in both bodies and headers only for that exchange", async () => {
+  registerSecretValueForRedaction("mint");
+  const body = JSON.stringify({ error: "model 'local-mint' not found" });
+  for (const [flowId, headers] of [
+    ["credential", { Authorization: "Bearer mint", Accept: "model" }],
+    ["ordinary", { Accept: "mint" }],
+  ] as const) {
+    captureHttp({
+      url: "http://localhost/api/chat",
+      method: "POST",
+      flowId,
+      requestHeaders: {
+        "X-Trace-Id": "trace mint",
+        "Content-Type": "text/plain; id=mint",
+        ...headers,
+      },
+      requestBody: body,
+      response: new Response(body, {
+        status: 404,
+        headers: { "x-backend-note": "bad key mint", "content-type": "application/json; id=mint" },
+      }),
+    });
+  }
+  await vi.waitFor(() =>
+    expect(events.filter((event) => event.kind === "response")).toHaveLength(2),
+  );
+  for (const flowId of ["credential", "ordinary"]) {
+    const captured = events.filter((event) => event.flowId === flowId);
+    const request = captured.find((event) => event.kind === "request");
+    const response = captured.find((event) => event.kind === "response");
+    const value = flowId === "credential" ? "***" : "mint";
+    expect(JSON.parse(String(request?.headersJson))).toMatchObject({
+      "X-Trace-Id": `trace ${value}`,
+      "Content-Type": `text/plain; id=${value}`,
+    });
+    expect(request?.contentType).toBe(`text/plain; id=${value}`);
+    expect(JSON.parse(String(response?.headersJson))).toEqual({
+      "x-backend-note": `bad key ${value}`,
+      "content-type": `application/json; id=${value}`,
+    });
+    expect(response?.contentType).toBe(`application/json; id=${value}`);
+    expect(captured.map((event) => event.dataText)).toEqual(
+      Array(2).fill(body.replace("mint", value)),
+    );
+  }
+});
+
 it("redacts registered values from every persisted WebSocket field", () => {
   const secret = 'mattermost-"capture\\secret\nline';
   registerSecretValueForRedaction(secret);

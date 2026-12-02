@@ -1,4 +1,5 @@
 import type { TimelineInput } from "./chronicle-contract.js";
+import { recordOccurrence } from "./claim-occurrence.js";
 import type { LoadedRecord } from "./model.js";
 import { dateInterval, recordDate } from "./temporal-query.js";
 
@@ -27,6 +28,19 @@ const noteRank = (record: LoadedRecord) =>
   !(record.metadata.expires_at && Date.parse(record.metadata.expires_at) <= Date.now())
     ? 2
     : 0) + (record.body.trim() ? 1 : 0);
+
+function occursOutside(claim: LoadedRecord, date: string, row = dateInterval(date)): boolean {
+  const at = recordOccurrence(claim.metadata);
+  if (!at) {
+    return false;
+  }
+  if (at.length <= 7) {
+    // A partial period describes the calendar date as authored, including its offset.
+    return !date.startsWith(at);
+  }
+  const span = dateInterval(at);
+  return span.end < row.start || span.start > row.end;
+}
 
 /** Source grouping answers one entity's occurrence Timeline; reject inputs it cannot honor. */
 export function assertSourceGrouping(input: TimelineInput) {
@@ -88,7 +102,18 @@ export function sourceRows(
     if (!source) {
       standalone.push(record);
     } else if (m.source_event) {
-      group(source).event ??= record;
+      const sourceDate = recordDate(source, "occurred_at");
+      if (sourceDate && occursOutside(record, sourceDate)) {
+        standalone.push(record);
+        continue;
+      }
+      const found = group(source);
+      if (
+        !found.event ||
+        (!recordDate(found.event, "occurred_at") && recordDate(record, "occurred_at"))
+      ) {
+        found.event = record;
+      }
     } else {
       group(source).claims.push(record);
     }
@@ -100,7 +125,12 @@ export function sourceRows(
       events = new Map();
       for (const record of byId.values()) {
         const isEvent = record.kind === "claim" && record.metadata.source_event;
-        if (isEvent && record.metadata.source_page && !events.has(record.metadata.source_page)) {
+        if (
+          isEvent &&
+          record.metadata.source_page &&
+          !events.has(record.metadata.source_page) &&
+          recordDate(record, "occurred_at")
+        ) {
           events.set(record.metadata.source_page, record);
         }
       }
@@ -110,22 +140,19 @@ export function sourceRows(
   const rows: SourceRow[] = [];
   for (const found of groups.values()) {
     const { source, note, claims } = found;
-    const event = found.event ?? (recordDate(source, "occurred_at") ? undefined : eventOf(source));
-    const date = recordDate(source, "occurred_at") ?? (event && recordDate(event, "occurred_at"));
+    let event = found.event;
+    let date = recordDate(source, "occurred_at") ?? (event && recordDate(event, "occurred_at"));
+    if (!date) {
+      event = eventOf(source);
+      date = event && recordDate(event, "occurred_at");
+    }
     if (!date) {
       standalone.push(...claims);
       continue;
     }
     // A claim keeps its own row when its date falls outside the row's date.
     const row = dateInterval(date);
-    const own = claims.filter((claim) => {
-      const at = recordDate(claim, "occurred_at");
-      if (!at) {
-        return false;
-      }
-      const span = dateInterval(at);
-      return span.end < row.start || span.start > row.end;
-    });
+    const own = claims.filter((claim) => occursOutside(claim, date, row));
     standalone.push(...own);
     const counted = claims.length - own.length;
     const author = note?.body.trim() ? note : event?.body.trim() ? event : undefined;

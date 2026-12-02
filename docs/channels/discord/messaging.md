@@ -53,7 +53,7 @@ Ambient messages remain queued and pass through normal preflight and history rec
     - `off` (default): no implicit reply threading; explicit `[[reply_to_*]]` tags are still honored
     - `first`: attaches the implicit native reply reference to the first outbound Discord message of the turn
     - `all`: attaches it to every outbound message
-    - `batched`: attaches it only when the inbound event was a debounced batch of multiple messages — useful when you want native replies mainly for ambiguous bursty chats, not every single-message turn
+    - `batched`: when several inbound messages are debounced into one turn, only the first outbound message quotes the last message in that batch. This also applies when the answer is queued. Single-message turns get no implicit quote.
 
     Message IDs are surfaced in context/history so agents can target specific messages. Replies to bot messages, including automation alerts, retain the referenced text as untrusted context when context visibility allows it. The bot's own inbound events are still ignored, and referenced self-authored media is not downloaded again.
     Reply anchors use native Discord message IDs (snowflakes). Internal IDs, such as those of session-event turns, are not reply anchors; those replies post without a native reply reference.

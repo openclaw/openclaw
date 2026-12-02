@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createConfigReadError, createInvalidConfigError } from "../config/io.invalid-config.js";
 import { GatewayCredentialsRequiredError, GatewayTransportError } from "../gateway/call.js";
 import {
+  StateDatabaseAdmissionPendingError,
   StateDatabaseMaintenanceScopeError,
   StateDatabaseOfflineMaintenanceError,
 } from "../infra/gateway-state-owner-record.js";
@@ -160,6 +161,11 @@ it("emits expected guidance only when not already written even with debug output
 });
 
 it.each([
+  [
+    new StateDatabaseAdmissionPendingError("/fixture/state.sqlite", "waiting for a schema lock"),
+    "waiting for a schema lock",
+    false,
+  ],
   [
     new StateDatabaseOfflineMaintenanceError(
       "/tmp/openclaw.sqlite",

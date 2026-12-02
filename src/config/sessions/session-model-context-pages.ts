@@ -24,7 +24,7 @@ import {
 } from "./transcript-tree.js";
 
 /** Rewrites invalidate only the navigation page containing the changed row. */
-const MODEL_CONTEXT_PAGE_SIZE = 512;
+export const MODEL_CONTEXT_PAGE_SIZE = 512;
 
 export function modelContextPageWriteScope(
   sessionId: string,

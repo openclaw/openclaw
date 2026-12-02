@@ -1,11 +1,25 @@
 import Foundation
 
+/// The host resolves the agent's Home conversation; a suggestion is never a raw routing instruction.
+public struct ShareAgentContact: Codable, Sendable, Equatable {
+    public let sessionKey: String
+    public let name: String
+    public let avatar: Data?
+
+    public init(sessionKey: String, name: String, avatar: Data?) {
+        self.sessionKey = sessionKey
+        self.name = name
+        self.avatar = avatar
+    }
+}
+
 public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
     public let gatewayURLString: String
     public let gatewayStableID: String?
     public let token: String?
     public let password: String?
     public let sessionKey: String
+    public let contact: ShareAgentContact?
     public let deliveryChannel: String?
     public let deliveryTo: String?
     public let requiresForegroundSignIn: Bool?
@@ -18,6 +32,7 @@ public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
         token: String?,
         password: String?,
         sessionKey: String,
+        contact: ShareAgentContact? = nil,
         deliveryChannel: String? = nil,
         deliveryTo: String? = nil,
         requiresForegroundSignIn: Bool? = nil,
@@ -29,6 +44,7 @@ public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
         self.token = token
         self.password = password
         self.sessionKey = sessionKey
+        self.contact = contact
         self.deliveryChannel = deliveryChannel
         self.deliveryTo = deliveryTo
         self.requiresForegroundSignIn = requiresForegroundSignIn
@@ -91,6 +107,7 @@ public enum ShareGatewayRelaySettings {
             token: credentials?.token,
             password: credentials?.password,
             sessionKey: config.sessionKey,
+            contact: config.contact,
             deliveryChannel: config.deliveryChannel,
             deliveryTo: config.deliveryTo,
             requiresForegroundSignIn: config.requiresForegroundSignIn,
@@ -163,6 +180,7 @@ public enum ShareGatewayRelaySettings {
             token: nil,
             password: nil,
             sessionKey: config.sessionKey,
+            contact: config.contact,
             deliveryChannel: config.deliveryChannel,
             deliveryTo: config.deliveryTo,
             requiresForegroundSignIn: config.requiresForegroundSignIn)

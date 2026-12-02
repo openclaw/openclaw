@@ -3,6 +3,7 @@ import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
+import { captureSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-settlement.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
 import {
@@ -188,18 +189,91 @@ it("detaches complete append deltas and omits unavailable, incomplete, or replac
       after,
       payloads: supplied,
       applied: { value: undefined, reducers: [] },
-    }).receipt.transcript.appendedEvents;
+    });
   const complete = create(hot(2));
+  const captured = captureSqliteWorkerCommitReceipt(complete);
+  assert(captured.kind === "inline");
   payload.event.message.content = "changed after receipt";
-  expect(complete).toEqual([
-    { rawSeq: 2, event: { id: "entry", message: { content: "committed" } }, serializedBytes: 51 },
-  ]);
-  expect(create(hot(1))).toEqual([]);
-  expect(create(hot(2), new Map())).toBeUndefined();
-  expect(create(hot(3))).toBeUndefined();
-  expect(create(hot(2, "replacement"))).toBeUndefined();
-  expect(create(hot(0))).toBeUndefined();
+  expect(captured.facts).toMatchObject({
+    receipt: {
+      transcript: {
+        appendedEvents: [
+          {
+            rawSeq: 2,
+            event: { id: "entry", message: { content: "committed" } },
+            serializedBytes: 51,
+          },
+        ],
+      },
+    },
+  });
+  expect(create(hot(1)).receipt.transcript.appendedEvents).toEqual([]);
+  expect(create(hot(2), new Map()).receipt.transcript.appendedEvents).toBeUndefined();
+  expect(create(hot(3)).receipt.transcript.appendedEvents).toBeUndefined();
+  expect(create(hot(2, "replacement")).receipt.transcript.appendedEvents).toBeUndefined();
+  expect(create(hot(0)).receipt.transcript.appendedEvents).toBeUndefined();
 });
+
+it("captures a prepared append without cloning its message and restores the exact host body", () =>
+  withActor(async (f) => {
+    runSqliteImmediateTransactionSync(f.database.db, () =>
+      appendTranscriptEventsInTransaction(f.database, f.scope, [
+        {
+          type: "session",
+          id: f.scope.sessionId,
+          version: 3,
+          timestamp: "2026-01-01T00:00:00Z",
+          cwd: "/synthetic",
+        },
+        {
+          type: "message",
+          id: "question",
+          parentId: null,
+          timestamp: "2026-01-01T00:00:00Z",
+          message: { role: "user", content: "Run the tool", timestamp: 1 },
+        },
+      ]),
+    );
+    f.read();
+    const text = "Synthetic prepared tool output ".repeat(2300);
+    const message = {
+      role: "toolResult",
+      toolCallId: "prepared-tool",
+      toolName: "synthetic",
+      content: [{ type: "text", text }],
+      isError: false,
+      timestamp: 1,
+    };
+    const command: Mutation = {
+      type: "session.actor.appendToolResult",
+      input: {
+        target: f.target,
+        commandId: "prepared-tool-result",
+        phaseId: "turn",
+        reusePreparedAppendMessage: true,
+        append: {
+          kind: "message",
+          input: { scope: f.scope, cwd: "/synthetic", messageJson: JSON.stringify(message) },
+        },
+      },
+    };
+    await f.prepare(command);
+    using clones = vi.spyOn(globalThis, "structuredClone");
+    const outcome = f.mutate(command, message);
+    assert(outcome.kind === "committed");
+    expect(
+      clones.mock.calls.filter(
+        ([value]) =>
+          isRecord(value) &&
+          value.type === "message" &&
+          isRecord(value.message) &&
+          value.message.toolCallId === message.toolCallId,
+      ),
+    ).toHaveLength(0);
+    const event = outcome.receipt.transcript.appendedEvents?.[0]?.event;
+    assert(isRecord(event));
+    expect(event.message).toBe(message);
+  }));
 
 it("keeps append receipts independent of retained transcript length", async () => {
   const receiptBytes: number[] = [];
@@ -384,30 +458,31 @@ it("commits an append when deep historical JSON cannot cross the reload transpor
   });
 });
 
-it.each([false, true])("restores only an exact preimage (delta=%s)", (changed) => {
-  const before = hot(1);
-  before.entry = { sessionId: "session", updatedAt: 1, label: "removed", inputTokens: 3 };
-  const entry = changed
-    ? { sessionId: "session", updatedAt: 2, inputTokens: 3, outputTokens: 4 }
-    : before.entry;
-  const outcome = createSessionActorCommittedOutcome({
-    phase: changed ? "patch" : "appendTranscriptEvent",
-    command: { commandId: "append", phaseId: "turn" },
-    before,
-    after: { ...hot(2), entry },
-    applied: { value: { projectionNeedsReconcile: false }, reducers: [] },
-  });
-  const wire = projectSessionActorCommittedOutcome(outcome, before);
-  expect(wire.receipt.postimage.entry).toBeUndefined();
-  for (const reference of [undefined, { ...before, writeToken: "another-revision" }]) {
-    expect(() => restoreSessionActorCommittedOutcome(wire, reference)).toThrow(
+it.each([false, true])(
+  "restores the complete receipt from its admitted preimage (delta=%s)",
+  (changed) => {
+    const before = hot(1);
+    before.entry = { sessionId: "session", updatedAt: 1, label: "removed", inputTokens: 3 };
+    const entry = changed
+      ? { sessionId: "session", updatedAt: 2, inputTokens: 3, outputTokens: 4 }
+      : before.entry;
+    const outcome = createSessionActorCommittedOutcome({
+      phase: changed ? "patch" : "appendTranscriptEvent",
+      command: { commandId: "append", phaseId: "turn" },
+      before,
+      after: { ...hot(2), target: before.target, entry },
+      applied: { value: { projectionNeedsReconcile: false }, reducers: [] },
+    });
+    const wire = structuredClone(projectSessionActorCommittedOutcome(outcome, before));
+    expect(() => restoreSessionActorCommittedOutcome(wire, undefined)).toThrow(
       "Session actor receipt entry reference is unavailable",
     );
-    expect(wire.receipt.postimage.entry).toBeUndefined();
-  }
-  expect(restoreSessionActorCommittedOutcome(wire, before).receipt.postimage.entry).toEqual(entry);
-  expect(before.entry).toMatchObject({ label: "removed", updatedAt: 1 });
-});
+    const restored = restoreSessionActorCommittedOutcome(wire, before);
+    expect(restored).toStrictEqual(outcome);
+    expect(restored.receipt.postimage.target).toBe(before.target);
+    expect(before.entry).toMatchObject({ label: "removed", updatedAt: 1 });
+  },
+);
 
 it.each(["append", "tool", "patch", "adopt"] as const)(
   "bounds receipts against the resident or admitted preimage of a %s command",

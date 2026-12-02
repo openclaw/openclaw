@@ -1,0 +1,2 @@
+# Net test growth above 400 lines: independent shipped regression coverage for CLI cleanup, protected Codex continuation, managed updater recovery, captured session writes, readiness, and desktop Details.
+322

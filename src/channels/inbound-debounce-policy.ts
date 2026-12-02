@@ -7,6 +7,7 @@ import {
   type InboundDebounceCreateParams,
 } from "../auto-reply/inbound-debounce.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { CHANNEL_LINK_CODE_MESSAGE } from "../gateway/channel-link-codes.js";
 
 export function shouldDebounceTextInbound(params: {
   text: string | null | undefined;
@@ -28,8 +29,11 @@ export function shouldDebounceTextInbound(params: {
     return false;
   }
   // Control commands must dispatch immediately so stop/abort/status requests are not delayed
-  // behind normal conversation text.
-  return !isControlCommandMessage(text, params.cfg, params.commandOptions);
+  // behind normal conversation text. A link code must stay a whole message to be recognized.
+  return (
+    !isControlCommandMessage(text, params.cfg, params.commandOptions) &&
+    !CHANNEL_LINK_CODE_MESSAGE.test(text)
+  );
 }
 
 /** Snapshot timing by default; resolveDebounceMs opts into per-entry timing. */

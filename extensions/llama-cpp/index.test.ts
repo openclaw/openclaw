@@ -200,6 +200,20 @@ describe("llama.cpp provider plugin", () => {
     expect(mocks.ensureChat).not.toHaveBeenCalled();
   });
 
+  it("omits a bare response schema when the model disables native schemas", async () => {
+    const model = { ...fixture.model, compat: { supportsJsonSchemaResponseFormat: false } };
+    let payload: unknown;
+    const wrapped = wrapChat("wrapStreamFn", {}, model, async (requestModel, context, options) => {
+      const request = buildParams({ ...requestModel, api: "openai-completions" }, context, options);
+      payload = (await options?.onPayload?.(request, requestModel)) ?? request;
+      const stream = createAssistantMessageEventStream();
+      stream.end();
+      return stream;
+    });
+    await wrapped(model, { messages: [] }, { responseFormat: { type: "object" } });
+    expect(payload).not.toHaveProperty("response_format");
+  });
+
   it("keeps an embedding-only managed model inventory empty", async () => {
     const catalog = expectDefined(registerTextProvider().catalog, "managed model catalog");
     const { config, providerConfig } = fixture;

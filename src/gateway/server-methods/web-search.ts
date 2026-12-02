@@ -18,7 +18,10 @@ import {
   resolveCatalogDecisionRuntime,
 } from "../../agents/model-catalog-decisions.js";
 import { findModelCatalogEntry } from "../../agents/model-catalog-lookup.js";
-import { resolveDefaultModelForAgent } from "../../agents/model-selection.js";
+import {
+  NO_MODEL_CONFIGURED_MESSAGE,
+  resolveDefaultModelForAgent,
+} from "../../agents/model-selection.js";
 import { resolveNativeWebSearchRoute } from "../../agents/native-web-search.js";
 import { hasAuthProfileForProvider } from "../../agents/tools/model-config.helpers.js";
 import {
@@ -103,10 +106,13 @@ async function prepareWebSearchStatus(
     profiles: {},
   };
   const defaultModel = resolveDefaultModelForAgent({ cfg: config, agentId: scope.agentId });
-  const modelRef = {
-    provider: request.modelProvider?.trim() || defaultModel.provider,
-    model: request.modelId?.trim() || defaultModel.model,
-  };
+  const modelProvider = request.modelProvider?.trim() || defaultModel?.provider;
+  const modelId = request.modelId?.trim() || defaultModel?.model;
+  if (!modelProvider || !modelId) {
+    // Search routing depends on the model's runtime; without one there is nothing to report.
+    return { error: errorShape(ErrorCodes.INVALID_REQUEST, NO_MODEL_CONFIGURED_MESSAGE) };
+  }
+  const modelRef = { provider: modelProvider, model: modelId };
   const activateDiscovery = await prepareBundledDiscoveryMode();
   const metadata = await resolveConfigWidePluginMetadataSnapshotAsync({ config });
   activateDiscovery();
@@ -406,9 +412,7 @@ export const webSearchHandlers: GatewayRequestHandlers = {
     }
     try {
       const requester = await prepareAuthenticatedProfile(options);
-      requester.assertCurrent();
       const prepared = await prepareWebSearchStatus(context, params, requester.profileId);
-      requester.assertCurrent();
       if (prepared.error) {
         respond(false, undefined, prepared.error);
       } else if (
@@ -455,18 +459,14 @@ export const webSearchHandlers: GatewayRequestHandlers = {
     }
     try {
       const requester = await prepareAuthenticatedProfile(options);
-      requester.assertCurrent();
       const prepared = await prepareWebSearchStatus(context, params, requester.profileId);
-      requester.assertCurrent();
       if (prepared.error) {
         respond(false, undefined, prepared.error);
         return;
       }
       const { status, config, agentDir } = prepared;
-      const hasCurrentAuthority = () => {
-        requester.assertCurrent();
-        return hasSearchAuthority(options, "admin") && context.getRuntimeConfig() === config;
-      };
+      const hasCurrentAuthority = () =>
+        hasSearchAuthority(options, "admin") && context.getRuntimeConfig() === config;
       if (!hasCurrentAuthority()) {
         respondSearchError(
           respond,

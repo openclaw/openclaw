@@ -52,12 +52,10 @@ export function createPendingSteerToolControl(
       if (!isPending(queueIdentity, queuedFollowup)) {
         return undefined;
       }
+      // No running tool means a model request: the steer still waits, for the next model turn.
       const { interruptible, blocked } = activeSession.agent.getToolInterruptionStatus();
-      if (interruptible.length === 0 && blocked.length === 0) {
-        return undefined;
-      }
       return {
-        status: blocked.length ? "blocked" : "available",
+        status: blocked.length || !interruptible.length ? "blocked" : "available",
         tools: (blocked.length ? blocked : interruptible).map((tool) => tool.toolName),
       };
     },

@@ -376,8 +376,12 @@ export async function proveGitIgnoredWorkspaceOutputs(owner: LocalWorkspaceOwner
   const globalConfig = path.join(root, "global-config");
   await fs.writeFile(globalConfig, `[core]\nexcludesFile = ${JSON.stringify(globalIgnore)}\n`);
   vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
-  const infoExclude = await git(canonical, "rev-parse", "--git-path", "info/exclude");
-  await fs.appendFile(path.resolve(canonical, infoExclude), "dist/info-output/\n");
+  const infoExclude = path.resolve(
+    canonical,
+    await git(canonical, "rev-parse", "--git-path", "info/exclude"),
+  );
+  await fs.mkdir(path.dirname(infoExclude), { recursive: true });
+  await fs.appendFile(infoExclude, "dist/info-output/\n");
   const projection = await withLocalWorkspaceProjection(owner, (state) => state.prepare());
   await writeText(projection, "source.txt", "guest edit\n");
   await writeText(projection, "dist/tracked.txt", "tracked edit\n");

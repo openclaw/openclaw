@@ -125,7 +125,7 @@ const authoredModel: ModelDefinitionConfig = {
   cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 },
 };
 
-function applyManual(opts: ChoiceParams["opts"] = {}, config = nextConfig) {
+function applyManual(opts: ChoiceParams["opts"], config = nextConfig) {
   return applyCustom({ customModelId: "local-large", secretInputMode: "ref", ...opts }, config);
 }
 

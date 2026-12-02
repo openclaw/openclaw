@@ -59,7 +59,7 @@ export type ActivePreparedProjection = {
   claimId: number;
   plan: PreparedSessionTranscriptProjectionMetadata;
 };
-type ProjectionStatus = TranscriptProjectionPublicationOperations["preflight"]["output"];
+type ProjectionStatus = TranscriptProjectionPublicationOperations["listPendingSessions"]["output"];
 type ProjectionRows = Parameters<
   typeof appendPreparedSessionTranscriptProjectionChunkInTransaction
 >[1];
@@ -74,7 +74,7 @@ export async function readTranscriptIndexBacklog(
     assertCurrent();
     const status = await drainTranscriptIndexStatus<ProjectionStatus>(async () => {
       const receipt = await client.executeExisting(
-        { type: "preflight", input: undefined },
+        { type: "listPendingSessions", input: undefined },
         assertCurrent,
         { signal },
       );
@@ -131,6 +131,7 @@ export async function claimPreparedSessionTranscriptProjection(
   let deleteResult = { hasMore: true };
   while (deleteResult.hasMore) {
     const input = {
+      claimId,
       maxRowsPerTable: PROJECTION_WRITE_CHUNK_ROWS,
       sessionId: plan.sessionId,
     };
@@ -166,6 +167,7 @@ export async function appendPreparedProjectionChunk(
   publication?: ProjectionPublisher,
 ): Promise<void> {
   const input = {
+    claimId: active.claimId,
     ...("activeRows" in rows ? rows : { ftsRows: decodeFtsChunk(rows.ftsChunk) }),
     sessionId: active.plan.sessionId,
   };
@@ -291,7 +293,7 @@ export async function readSessionTranscriptIndexStatus(
             },
             { signal },
           );
-          return receipt?.value ?? { sessionIds: [], hasMore: false, traversalComplete: true };
+          return receipt?.value ?? { hasPending: false, hasMore: false, traversalComplete: true };
         })
       : await runProjectionWrite(
           options,
@@ -299,14 +301,14 @@ export async function readSessionTranscriptIndexStatus(
           (database) => {
             deleteOrphanedTranscriptIndexRowsInTransaction(database.db);
             return {
-              sessionIds: listSessionsNeedingTranscriptIndexReconcile(database.db),
+              hasPending: listSessionsNeedingTranscriptIndexReconcile(database.db, 1).length > 0,
               hasMore: false,
             };
           },
           signal,
         );
     assertCurrent?.();
-    return status.hasMore || status.sessionIds.length > 0;
+    return status.hasMore || status.hasPending;
   } finally {
     try {
       await client?.close();

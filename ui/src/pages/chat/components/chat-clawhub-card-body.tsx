@@ -287,8 +287,8 @@ export function ChatClawHubCardBody(
           if (!current()) {
             return { status: "empty" };
           }
-          if (result.installed) {
-            installations.reconcileInstalled(result.id, result.pluginId);
+          if (result.kind === "plugin" && result.installed) {
+            installations.reconcilePluginInventory("installed", result.id, result.pluginId);
           }
           if (result.iconUrl && !state.iconUrls[result.iconUrl]) {
             catalogIcons.invalidate(result.iconUrl);
@@ -397,10 +397,11 @@ export function ChatClawHubCardBody(
     if (installing()) {
       return t("chat.clawhub.installing");
     }
-    if (installProgress()?.failure) {
-      return installProgress()?.canRetry
+    const progress = installProgress();
+    if (progress?.failure) {
+      return progress.retry?.kind === "install"
         ? t("chat.clawhub.installFailed")
-        : installProgress()?.failure?.title;
+        : progress.failure.title;
     }
     if (authorizing()) {
       return t("chat.clawhub.connecting");
@@ -447,7 +448,7 @@ export function ChatClawHubCardBody(
     }
     const progress = installProgress();
     if (progress?.failure) {
-      return t(progress.canRetry ? "common.retry" : "chat.clawhub.manage");
+      return t(progress.retry?.kind === "install" ? "common.retry" : "chat.clawhub.manage");
     }
     if (readFailed() || !online()) {
       return t("common.retry");
@@ -477,13 +478,14 @@ export function ChatClawHubCardBody(
     }
     const progress = installProgress();
     const result = readyStatus();
-    // A finished attempt that cannot be retried, such as a policy review, continues on the page.
-    if (result?.install && !result.installed && online() && progress?.canRetry !== false) {
+    // Only install from the current official listing. Activation and manual recovery stay on the page.
+    const retryInstall = progress?.retry?.kind === "install";
+    if (result?.install && online() && (!progress || retryInstall)) {
       void install(result.install);
       return;
     }
     if (progress?.failure) {
-      props.onOpenListing(progress.canRetry === true);
+      props.onOpenListing(retryInstall);
       return;
     }
     if (readFailed() || !online()) {
@@ -676,9 +678,7 @@ export function ChatClawHubCardBody(
                             readFailed() ||
                             !online() ||
                             authFailure() ||
-                            Boolean(
-                              installProgress()?.failure?.title && installProgress()?.canRetry,
-                            ),
+                            installProgress()?.retry?.kind === "install",
                           "chat-clawhub-card__manage":
                             readyStatus()?.installed && readyStatus()?.connection !== "sign-in",
                         },

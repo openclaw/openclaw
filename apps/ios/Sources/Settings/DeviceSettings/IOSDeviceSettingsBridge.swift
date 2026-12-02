@@ -357,6 +357,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
             _ = self.appModel.locationAuthorizationSnapshot
             _ = self.appModel.voiceWake.isEnabled
             _ = self.appModel.talkMode.isEnabled
+            _ = self.appModel.talkMode.talkReplyChimeAvailable
             _ = self.appModel.isOperatorGatewayConnected
             _ = self.appModel.hasOperatorAdminScope
             _ = self.appModel.activeGatewayConnectConfig

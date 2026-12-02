@@ -7,6 +7,7 @@ import type {
   BundledEntryModuleLoadOptions,
 } from "../../plugin-sdk/channel-entry-contract.types.js";
 import {
+  findBundledChannelPluginMetadata,
   listBundledChannelPluginMetadata,
   resolveBundledChannelGeneratedPath,
   type BundledChannelPluginMetadata,
@@ -262,9 +263,10 @@ function resolveBundledChannelMetadata(
   id: ChannelId,
   rootScope: BundledChannelRootScope,
 ): BundledChannelPluginMetadata | undefined {
-  return listBundledChannelMetadata(rootScope).findLast(
-    (metadata) => metadata.manifest.id === id || metadata.manifest.channels?.includes(id),
-  );
+  return findBundledChannelPluginMetadata(id, {
+    rootDir: rootScope.packageRoot,
+    scanDir: rootScope.pluginsDir,
+  });
 }
 
 function rememberBundledChannelArtifact<TKind extends BundledChannelArtifactKind>(

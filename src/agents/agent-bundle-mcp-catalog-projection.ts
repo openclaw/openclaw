@@ -31,6 +31,7 @@ export function projectBundleMcpServerCatalog({
   launchDescription,
   rawServer,
   listedTools,
+  previousCatalog,
   schemaValidator,
   denialMap,
   capabilities,
@@ -45,6 +46,7 @@ export function projectBundleMcpServerCatalog({
   launchDescription: string;
   rawServer: McpServerConfig;
   listedTools: Tool[];
+  previousCatalog?: McpToolCatalog;
   schemaValidator: Parameters<typeof normalizeMcpToolCatalog>[1];
   denialMap: SessionToolOverrides["mcpToolsDeny"];
   capabilities: ReturnType<typeof summarizeServerCapabilities>;
@@ -64,12 +66,21 @@ export function projectBundleMcpServerCatalog({
     listedTools,
     capabilities,
   );
-  const normalizedTools = normalizeMcpToolCatalog(listedTools, schemaValidator, (toolName) => {
-    if (!isToolAllowed(toolName)) {
-      return "exclude";
-    }
-    return deniedToolNames.has(toolName) ? "denied" : "include";
-  });
+  const previousInputSchemas =
+    previousCatalog &&
+    new Map(
+      (previousCatalog.policyTools ?? previousCatalog.tools).map(({ toolName, inputSchema }) => [
+        toolName,
+        inputSchema,
+      ]),
+    );
+  const normalizedTools = normalizeMcpToolCatalog(
+    listedTools,
+    schemaValidator,
+    (toolName) =>
+      !isToolAllowed(toolName) ? "exclude" : deniedToolNames.has(toolName) ? "denied" : "include",
+    previousInputSchemas,
+  );
   const exposedTools = normalizedTools.tools;
   // Empty includes often mean a mistyped name. Session denials and selected
   // resource/prompt utilities are intentional selections, not filter mistakes.

@@ -43,7 +43,13 @@ it("runs infer model run through the Gateway that owns the shared credentials", 
 
   expect(local.admitted).not.toHaveBeenCalled();
   expect(fixture.transport.request).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ method: "agent", expectFinal: true, localPortOverride: 18789 }),
+    expect.objectContaining({
+      method: "agent",
+      expectFinal: true,
+      timeoutMs: 120_000,
+      caps: ["model-run-output"],
+      localPortOverride: 18789,
+    }),
   );
   expect(agentRequests).toEqual([
     expect.objectContaining({

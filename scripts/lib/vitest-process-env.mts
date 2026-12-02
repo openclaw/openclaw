@@ -5,6 +5,8 @@ import { parsePermissiveBooleanToken } from "./arg-utils.mts";
 import { resolveExplicitVitestMode } from "./vitest-cli-mode.mts";
 import { resolveLocalVitestEnv } from "./vitest-local-scheduling.mts";
 
+const VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS";
+
 function parsePositiveInt(value: string | undefined): number | null {
   const text = value?.trim();
   if (!text || !/^\d+$/u.test(text)) {
@@ -58,7 +60,6 @@ export function resolveSharedVitestCompilerEnv(
     "OPENCLAW_TEST_WORKERS",
     "OPENCLAW_VITEST_SHARD_NAME",
     "OPENCLAW_NODE_TEST_VITEST_ARGS_JSON",
-    "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS",
     "OPENCLAW_VITEST_NO_OUTPUT_HEARTBEAT_MS",
   ]);
   // Compilation has one owner before any group requests it. Only scheduling
@@ -66,6 +67,17 @@ export function resolveSharedVitestCompilerEnv(
   for (const key of new Set(resolved.flatMap((env) => Object.keys(env)))) {
     const values = resolved.map((env) => env[key]);
     if (values.every((value) => value === shared[key])) {
+      continue;
+    }
+    // Each group keeps its watchdog. Their shared compiler must report real
+    // work often enough for the shortest enabled deadline.
+    if (key === VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY) {
+      const deadlines = values.map(parsePositiveInt).filter((value) => value !== null);
+      if (deadlines.length > 0) {
+        shared[key] = String(Math.min(...deadlines));
+      } else {
+        delete shared[key];
+      }
       continue;
     }
     if (testOnlyKeys.has(key)) {
@@ -96,7 +108,6 @@ export const DEFAULT_VITEST_NO_OUTPUT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS = 300_000;
 /** Extra-long watchdog timeout for broad configs that can stay silent on macOS. */
 const DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS = 2_400_000;
-const VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS";
 const VITEST_NO_OUTPUT_HEARTBEAT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_HEARTBEAT_MS";
 const GATEWAY_VITEST_CONFIG = "test/vitest/vitest.gateway.config.ts";
 const VITEST_CONFIG_NO_OUTPUT_TIMEOUT_MS = new Map([

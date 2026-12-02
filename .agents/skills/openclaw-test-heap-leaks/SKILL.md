@@ -39,7 +39,7 @@ For **runtime fixes** (e.g., closure leaks in long-running services like the gat
 
 4. Fix the right layer.
    - For likely retained transformed-module growth in shared workers:
-   - Inspect the owning Vitest config and the process chunking in `scripts/test-projects.test-support.mjs`. Fix process lifetime or project ownership there only when the same-shape evidence shows that shared-worker retention is the cause.
+   - Inspect the owning Vitest config and the process chunking in `scripts/test-projects.test-support.mts`. Fix process lifetime or project ownership there only when the same-shape evidence shows that shared-worker retention is the cause.
    - `test/vitest/vitest.unit-fast-isolated.config.ts` is for audited stateful tests that need a fresh module graph. Do not use it as a generic memory-hotspot list.
    - For real leaks:
    - Patch the implicated test or runtime cleanup path.

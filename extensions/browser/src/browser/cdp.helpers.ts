@@ -521,7 +521,7 @@ export async function fetchCdpChecked(
     if (!res.ok) {
       if (res.status === 429) {
         // Do not reflect upstream response text into the error surface (log/agent injection risk)
-        throw new Error(`${resolveBrowserRateLimitMessage(url)} Do NOT retry the browser tool.`);
+        throw new Error(resolveBrowserRateLimitMessage(url, res.headers.get("retry-after")));
       }
       throw new Error(`HTTP ${res.status}`);
     }

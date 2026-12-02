@@ -120,7 +120,8 @@ const AskUserQuestionSchema = Type.Object(
     }),
     question: {
       ...QuestionRequestQuestionSchema.properties.question,
-      description: "Single-sentence question only. Put all selectable choices in options.",
+      description:
+        "Only the actual question; Markdown is supported. Put all selectable choices in options. Send preamble, progress, context, commands, and explanatory prose in a regular assistant message BEFORE this tool call.",
     },
     options: Type.Array(QuestionOptionSchema, {
       minItems: 2,
@@ -146,13 +147,13 @@ export const AskUserToolSchema = Type.Object(
             minLength: 1,
             maxLength: 500,
             description:
-              "Observed external blocker, not an assumed policy denial or inactive Goal status.",
+              "Brief observed external blocker only, not an assumed policy denial or inactive Goal status. Put its background and explanation in a regular assistant message BEFORE this tool call.",
           }),
           instructions: Type.String({
             minLength: 1,
             maxLength: 2000,
             description:
-              "External human-only step that can finish while this run waits. Never Goal Resume, an idle-session control, or approval of already authorized work.",
+              "Only the actual human-only action request; detailed steps and commands belong in a regular assistant message BEFORE this tool call. The step must be able to finish while this run waits. Never Goal Resume, an idle-session control, or approval of already authorized work.",
           }),
           url: Type.Optional({
             ...QuestionRequestQuestionSchema.properties.url,

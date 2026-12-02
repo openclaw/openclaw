@@ -8,9 +8,8 @@ import type {
 import { prepareCodingToolAssemblyAsync } from "./agent-tools.preparation.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
-import { resolveSessionToolListingClientCaps } from "./openclaw-tools.client-caps.js";
+import { prepareSessionToolListingClientCaps } from "./openclaw-tools.client-caps.js";
 import type { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
-import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import {
   withPreparedToolConstruction,
   type ToolConstructionPreparationOptions,
@@ -45,11 +44,10 @@ export async function createOpenClawCodingToolsInternalAsync(
           sandboxToolPolicy: options?.sandbox?.enabled ? options.sandbox.tools : undefined,
           pluginMetadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
         }));
-      const listingClientCaps =
-        options?.listingClientCaps ??
-        (await withPreparedSessionCapabilityRead(() =>
-          resolveSessionToolListingClientCaps({ ...options, config: shared.config }),
-        ));
+      const listingClientCaps = await prepareSessionToolListingClientCaps({
+        ...options,
+        config: shared.config,
+      });
       const assembly = assembleOpenClawCodingTools(
         { ...options, config: shared.config, conversationCapabilityProfile, listingClientCaps },
         skillReadResources,
@@ -66,5 +64,9 @@ export async function createOpenClawCodingToolsInternalAsync(
 export function createOpenClawCodingToolsAsync(
   options?: PluginCodingToolsOptions,
 ): Promise<AnyAgentTool[]> {
-  return createOpenClawCodingToolsInternalAsync({ ...options, unverifiedExecutionPolicy: true });
+  return createOpenClawCodingToolsInternalAsync({
+    ...options,
+    unverifiedExecutionPolicy: true,
+    readDelegationConfig: undefined,
+  });
 }

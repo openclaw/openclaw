@@ -236,10 +236,10 @@ describe("Logbook request ownership", () => {
         expect(request).toHaveBeenCalledTimes(2);
       }
       const analysis = model.analyze();
-      expect(state.actionPending).toBe(true);
+      expect(state.analysisPending).toBe(true);
       await model.analyze();
       await analysis;
-      expect(state.actionPending).toBe(false);
+      expect(state.analysisPending).toBe(false);
       expect(request).toHaveBeenCalledTimes(3);
       if (mode === "disposed") {
         model.dispose();
@@ -293,6 +293,31 @@ describe("Logbook request ownership", () => {
     expect(model.state.error).toBe("Capture status unavailable");
     expect(model.state.loading).toBe(false);
     expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps a capture acknowledgement newer than a delayed analysis refresh", async () => {
+    const day = "2026-07-04";
+    const status = logbookStatus(day);
+    const timeline = createDeferred<ReturnType<typeof logbookTimeline>>();
+    const model = createModel((method) => {
+      if (method === "logbook.timeline") {
+        return timeline.promise;
+      }
+      return Promise.resolve(
+        method === "logbook.status"
+          ? status
+          : method === "logbook.capture.set"
+            ? { ...status, capturePaused: true }
+            : { started: true },
+      );
+    });
+    await model.analyze();
+    await model.setCapturePaused(true);
+    expect(model.state.status?.capturePaused).toBe(true);
+    timeline.resolve(logbookTimeline(day, [{ title: "Refreshed activity" }]));
+    await advance();
+    expect(model.state.timeline?.cards[0]?.title).toBe("Refreshed activity");
+    expect(model.state.status?.capturePaused).toBe(true);
   });
 
   it("discards a capture result after its polling owner retires", async () => {

@@ -50,7 +50,7 @@ const oauthServer = (url: string, oauth?: object) => ({
   ...(oauth ? { oauth } : {}),
 });
 
-async function startOAuthFixture() {
+async function startOAuthFixture({ rejectRegistration = false } = {}) {
   let issuer = "";
   let codeChallenge: string | undefined;
   let tokenRedirectUri: string | undefined;
@@ -76,6 +76,12 @@ async function startOAuthFixture() {
       });
     }
     if (url.pathname === "/register" && request.method === "POST") {
+      if (rejectRegistration) {
+        return reply(
+          { error: "invalid_client_metadata", error_description: "private detail" },
+          400,
+        );
+      }
       const metadata = JSON.parse(await readBody(request)) as { redirect_uris?: string[] };
       const redirectUris = metadata.redirect_uris?.map((value) => {
         const redirect = new URL(value);
@@ -306,6 +312,27 @@ it("routes login and logout through a live Gateway owner and prints its sign-in 
   });
 });
 
+it("reports a rejected client registration before offering a sign-in URL", async () => {
+  await withTempHome("openclaw-mcp-registration-", async () => {
+    const fixture = await startOAuthFixture({ rejectRegistration: true });
+    try {
+      const { run, set } = createCli();
+      await set(oauthServer(`${fixture.issuer}/mcp`));
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      const stdout = vi.spyOn(defaultRuntime, "writeStdout").mockImplementation(() => {});
+      const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      await expect(run("login", "fixture")).rejects.toMatchObject({ code: 1 });
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        `OAuth server rejected dynamic client registration for "fixture" (HTTP 400): invalid_client_metadata. Check the provider's client registration settings before retrying.`,
+      );
+      expect(log).not.toHaveBeenCalled();
+      expect(stdout).not.toHaveBeenCalled();
+    } finally {
+      await fixture.close();
+    }
+  });
+});
+
 it("logs in and probes through the CLI with a portless loopback registration", async () => {
   await withTempHome(`openclaw-mcp-login-${randomUUID()}-`, async () => {
     const fixture = await startOAuthFixture();
@@ -318,13 +345,9 @@ it("logs in and probes through the CLI with a portless loopback registration", a
       const logs: string[] = [];
       const authorizationUrl = createDeferred<string>();
       vi.spyOn(defaultRuntime, "log").mockImplementation((line) => {
-        const text = String(line);
-        logs.push(text);
-        if (text.startsWith(`${fixture.issuer}/authorize`)) {
-          authorizationUrl.resolve(text);
-        }
+        logs.push(String(line));
       });
-      vi.spyOn(defaultRuntime, "writeStdout").mockImplementation(defaultRuntime.log);
+      vi.spyOn(defaultRuntime, "writeStdout").mockImplementation(authorizationUrl.resolve);
       const { run, set } = createCli();
       await set(oauthServer(`${fixture.issuer}/mcp`, { redirectUrl }));
       logs.length = 0;
@@ -354,7 +377,8 @@ it("logs in and probes through the CLI with a portless loopback registration", a
       expect(logs).toContain("- fixture: 1 tools, Codex approval auto");
       const requests = fixture.mcpRequests();
       expect(requests.map((request) => JSON.parse(request.body).method)).toEqual([
-        "initialize",
+        "server/discover",
+        "server/discover",
         "initialize",
         "notifications/initialized",
         "tools/list",
@@ -366,7 +390,7 @@ it("logs in and probes through the CLI with a portless loopback registration", a
       }
       expect(requests[0]?.headers.authorization).toBe("Bearer fixture-access-token");
       expect(requests.slice(1).map((request) => request.headers.authorization)).toEqual(
-        Array(3).fill("Bearer fixture-refreshed-access-token"),
+        Array(4).fill("Bearer fixture-refreshed-access-token"),
       );
       // Probes still require offline custody because they may refresh credentials.
       const discover = vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue({

@@ -154,7 +154,7 @@ function broadcastSessionsChanged(
   context: SessionChangeContext,
   payload: SessionChangedPayload,
   scope: SessionEventAgentScope | null,
-  includeSnapshot = true,
+  mode: "caller-prepared" | "snapshot-or-invalidate" | "invalidate",
   read?: SessionRowReadView,
 ): void {
   if (scope === null) {
@@ -188,7 +188,7 @@ function broadcastSessionsChanged(
   if (!hasSessionChangeReceivers(connIds)) {
     return;
   }
-  if (!includeSnapshot) {
+  const broadcastInvalidation = () => {
     // Native plugins need the keyed notice, but a keyed WebSocket payload would
     // ask recipient projection to read the unavailable row again.
     if (payload.sessionKey) {
@@ -222,6 +222,9 @@ function broadcastSessionsChanged(
       connIds,
       routingOptions,
     );
+  };
+  if (mode === "invalidate") {
+    broadcastInvalidation();
     return;
   }
   const projection = getSessionRowProjection(context);
@@ -246,12 +249,23 @@ function broadcastSessionsChanged(
     context.broadcastToConnIds("sessions.changed", eventPayload, connIds, broadcastOptions);
     return;
   }
-  const preparedRow = read ? read.describe(query) : projection?.describe(query);
-  const currentRow = preparedRow
-    ? read
-      ? read.present(preparedRow)
-      : projection?.present(preparedRow)
-    : undefined;
+  let preparedRow: ReturnType<SessionRowReadView["describe"]>;
+  let currentRow: ReturnType<SessionRowReadView["present"]> | undefined;
+  try {
+    preparedRow = read ? read.describe(query) : projection?.describe(query);
+    currentRow = preparedRow
+      ? read
+        ? read.present(preparedRow)
+        : projection?.present(preparedRow)
+      : undefined;
+  } catch (error) {
+    if (mode === "caller-prepared") {
+      throw error;
+    }
+    log.warn("Session change preparation failed", { error: formatErrorMessageWithCode(error) });
+    broadcastInvalidation();
+    return;
+  }
   const sessionRow =
     payload.sessionId && payload.sessionId !== currentRow?.sessionId ? null : currentRow;
   const activeRunState =
@@ -313,17 +327,15 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   const projection = getSessionRowProjection(context);
   const query = snapshotTarget(payload, scope);
   let publicationStarted = false;
-  const broadcast = (includeSnapshot = true, read?: SessionRowReadView) => {
+  const broadcast = (read?: SessionRowReadView) => {
     publicationStarted = true;
-    broadcastSessionsChanged(context, payload, scope, includeSnapshot, read);
+    broadcastSessionsChanged(context, payload, scope, "snapshot-or-invalidate", read);
   };
   try {
     if (query && projection) {
       await sessionEventPublicationRows(projection).withPreparedExactRows(
         () => [query],
-        (read) => {
-          broadcast(true, read);
-        },
+        broadcast,
         { includeAncestors: true },
       );
     } else {
@@ -334,7 +346,7 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
       throw error;
     }
     log.warn("Session change preparation failed", { error: formatErrorMessageWithCode(error) });
-    broadcast(false);
+    broadcastSessionsChanged(context, payload, scope, "invalidate");
   }
 }
 
@@ -454,7 +466,13 @@ export function emitSessionsChanged(
     return;
   }
   if (options.preparedPublication && payload.sessionKey) {
-    return broadcastSessionsChanged(context, payload, scope, true, options.sessionRows);
+    return broadcastSessionsChanged(
+      context,
+      payload,
+      scope,
+      "caller-prepared",
+      options.sessionRows,
+    );
   }
   const publicationKey = sessionChangeKey(cfg, payload, scope);
   const owner = ownerFor(context);

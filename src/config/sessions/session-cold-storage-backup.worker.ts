@@ -5,8 +5,10 @@ import {
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { readSessionColdChunks } from "./session-cold-storage-chunks.js";
 import { readVerifiedSessionColdArchive } from "./session-cold-storage-codec.js";
+import { clearRetainedSessionColdFiles } from "./session-cold-storage-reset-files.js";
 
 type ColdSnapshotDatabase = Pick<
   DB,
@@ -32,6 +34,10 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
     )
   ) {
     return;
+  }
+  // A portable snapshot embeds live payloads; it does not own the source's retired files.
+  if (tableExists(params.database, "cache_entries")) {
+    clearRetainedSessionColdFiles({ db: params.database });
   }
   // Historical snapshots predate the chunk table and retain their single-file contract.
   const hasChunks = Boolean(

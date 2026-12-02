@@ -235,7 +235,7 @@ suite.define(() => {
         await page.locator(".sidebar-issues-button:visible").click();
         const card = updateCard(page);
         await card.locator("summary").click();
-        await card.locator(".sidebar-update-card__action").click();
+        await button(card, "View update details").click();
         await waitForConfirmModal(page);
 
         if (owner === "native") {
@@ -449,10 +449,6 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.messages.subscribe");
 
       await page.locator(".sidebar-issues-button").click();
-      const scopeGuidance = page.locator('[data-attention-kind="scopeUpgrade"]');
-      await scopeGuidance.hover();
-      await scopeGuidance.locator(".sidebar-issues-panel__dismiss").click();
-      await scopeGuidance.waitFor({ state: "detached" });
       const updateIssue = updateCard(page);
       await updateIssue.waitFor();
       expect(await updateIssue.locator(".sidebar-issues-panel__dismiss").count()).toBe(0);
@@ -532,7 +528,7 @@ suite.define(() => {
       await page.locator(".sidebar-issues-button").click();
       const updateIssue = updateCard(page);
       await updateIssue.locator("summary").click();
-      await updateIssue.locator(".sidebar-update-card__action").click();
+      await button(updateIssue, "View update details").click();
       await confirmationCopy(page).locator("openclaw-update-run-view").waitFor();
       expect(await gateway.getRequests("update.run")).toHaveLength(1);
     }, 720);

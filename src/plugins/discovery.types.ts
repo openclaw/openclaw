@@ -45,3 +45,22 @@ export type PluginDiscoveryResult = {
   candidates: PluginCandidate[];
   diagnostics: PluginDiagnostic[];
 };
+
+export type PluginDirectoryDiscoveryParams = {
+  dir: string;
+  rootRealPath: string | undefined;
+  origin: PluginOrigin;
+  workspaceDir?: string;
+  installOwner?: string;
+  installOwnerAmbiguous?: true;
+  requireBuiltRuntimeEntry?: boolean;
+  managedPluginDirs?: Set<string>;
+};
+
+export type ConfiguredPluginDiscoveryParams = {
+  loadPaths: readonly string[];
+  inspectingPreviousArtifact?: boolean;
+  deduplicate?: boolean;
+  workspaceDir?: string;
+  env?: NodeJS.ProcessEnv;
+};

@@ -17,6 +17,8 @@ describe("shouldDebounceTextInbound", () => {
     expect(shouldDebounceTextInbound({ text: "/status plugins", cfg })).toBe(false);
     expect(shouldDebounceTextInbound({ text: "stop", cfg })).toBe(false);
     expect(shouldDebounceTextInbound({ text: "abort", cfg })).toBe(false);
+    // Batching would join a link code into other text, where it is no longer recognized.
+    expect(shouldDebounceTextInbound({ text: "link ABCD-EFGH", cfg })).toBe(false);
   });
 
   it("accepts normal text when debounce is allowed", () => {

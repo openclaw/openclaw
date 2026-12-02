@@ -454,6 +454,34 @@ it("selects the canonical installed artifact integrity in precedence order", () 
   ]);
 });
 
+it("carries verified consent for an unchanged replacement when the old plugin no longer runs on this host", async () => {
+  const files = pluginFiles("plugin", { contracts: { tools: ["read"] } });
+  const previousDir = createArtifactFixture(files);
+  const stagedDir = createArtifactFixture(files);
+  const previousRecord = acceptedRecord(previousDir, "sha512-previous");
+  const oldPackage = {
+    openclaw: { extensions: ["./index.js"], compat: { pluginApi: ">=2026.11.11" } },
+  };
+  fs.writeFileSync(path.join(previousDir, "package.json"), JSON.stringify(oldPackage));
+  const env = { ...process.env, OPENCLAW_COMPATIBILITY_HOST_VERSION: "2026.11.10" };
+  const options = { env, previousRecords: { plugin: previousRecord } };
+  expect(() => resolvePluginArtifactDeclaredSurface(previousDir, env)).toThrow(
+    /requires plugin API/,
+  );
+  await createConsent(options).onBeforePluginArtifactCommit(
+    makeArtifact(stagedDir, "plugin", "update"),
+  );
+  fs.writeFileSync(
+    path.join(stagedDir, "openclaw.plugin.json"),
+    JSON.stringify(manifest("plugin", { contracts: { tools: ["read", "write"] } })),
+  );
+  await expect(
+    createConsent(options).onBeforePluginArtifactCommit(
+      makeArtifact(stagedDir, "plugin", "update"),
+    ),
+  ).rejects.toMatchObject({ capabilityConsent: { pluginId: "plugin" } });
+});
+
 it.each(["missing", "invalid"])(
   "requires fresh review to repair a %s previous artifact",
   async (condition) => {

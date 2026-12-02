@@ -131,10 +131,9 @@ export const transcribeOpenAiAudioWithContext: NonNullable<
     auth.mode === "api-key"
       ? await executeWithApiKeyRotation({
           provider: "openai",
-          apiKeys: collectProviderApiKeysForExecution({
-            provider: "openai",
-            primaryApiKey: credential,
-          }),
+          apiKeys: context.profile
+            ? [credential]
+            : collectProviderApiKeysForExecution({ provider: "openai", primaryApiKey: credential }),
           transientRetry: providerOperationRetryConfig("read"),
           execute: transcribe,
         })
