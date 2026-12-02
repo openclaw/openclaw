@@ -432,6 +432,8 @@ export type PluginRuntimeCore = {
   };
   events: {
     onAgentEvent: typeof import("../../infra/agent-events.js").onAgentEvent;
+    /** Private, in-process decisions for approvals issued on behalf of an admitted run. */
+    onApprovalDecision?: typeof import("../../infra/approval-decision-events.js").onApprovalDecision;
     onSessionTranscriptUpdate: typeof import("../../sessions/transcript-events.js").onSessionTranscriptUpdate;
   };
   logging: {
