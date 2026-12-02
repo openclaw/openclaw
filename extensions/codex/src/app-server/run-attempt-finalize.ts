@@ -17,7 +17,6 @@ import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-termin
 import { buildCodexContinuityCalibration } from "./context-engine-projection.js";
 import { applyCodexAssistantTerminalOutcome } from "./event-projector-assistant-message.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
-import { readCodexRateLimitsRevision } from "./rate-limit-cache.js";
 import type { CodexAttemptActiveTurn } from "./run-attempt-active-turn.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import {
@@ -47,7 +46,6 @@ import {
 import { codexTranscriptMirrorRuntime } from "./transcript-mirror.js";
 import { readMirrorIdentity } from "./upstream-prompt-provenance.js";
 import {
-  CodexUsageLimitPromptError,
   markCodexAuthProfileBlockedUntil,
   refreshCodexUsageLimitPromptError,
 } from "./usage-limit-error.js";
@@ -224,6 +222,7 @@ export async function finalizeCodexAttempt(
     const refreshedUsageLimitPromptError = await refreshCodexUsageLimitPromptError({
       client: resourceState.client,
       promptError: enrichedPromptError,
+      rateLimitsRevisionBeforeTurnStart: state.rateLimitsRevisionBeforeLastTurnStart,
       timeoutMs: appServer.requestTimeoutMs,
       signal: runAbortController.signal,
     });
@@ -234,17 +233,6 @@ export async function finalizeCodexAttempt(
         blockedUntil: refreshedUsageLimitPromptError.blockedUntil,
       });
       enrichedPromptError = refreshedUsageLimitPromptError.promptError;
-    } else if (
-      enrichedPromptError instanceof CodexUsageLimitPromptError &&
-      state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&
-      readCodexRateLimitsRevision(resourceState.client) >
-        state.rateLimitsRevisionBeforeLastTurnStart
-    ) {
-      await markCodexAuthProfileBlockedUntil({
-        params,
-        authProfileId: startupAuthProfileId,
-        blockedUntil: enrichedPromptError.confirmWindowReset(),
-      });
     }
     const projectTerminalOutcome = () => {
       const effectiveTimedOut = state.timeout !== undefined;

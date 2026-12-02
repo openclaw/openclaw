@@ -1,6 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { createFakeCodexAppServerClient } from "./codex-app-server.test-fixtures.js";
-import { resolveCodexTurnStartError } from "./usage-limit-error.js";
+import { mergeCodexRateLimitsUpdate, readCodexRateLimitsRevision } from "./rate-limit-cache.js";
+import {
+  refreshCodexUsageLimitPromptError,
+  resolveCodexPromptError,
+  resolveCodexTurnStartError,
+} from "./usage-limit-error.js";
 
 it("keeps a timed startup refusal when the account read reports depleted credits", async () => {
   const { client, request } = createFakeCodexAppServerClient(() => ({
@@ -51,5 +56,58 @@ it.for([
     message: expect.stringMatching(/5-hour Codex limit.*Next reset in 1 hour/),
     blockedUntil: resetAt,
     promptError: { headers: { "retry-after": new Date(resetAt).toUTCString() } },
+  });
+});
+
+it("settles a quota refusal against the primary update that confirms it", async () => {
+  const resetsAt = Math.ceil(Date.now() / 1000) + 3600;
+  const snapshot = (usedPercent: number) => ({
+    rateLimits: { limitId: "codex", primary: { usedPercent, resetsAt, windowDurationMins: 300 } },
+  });
+  const { client } = createFakeCodexAppServerClient(() => snapshot(20));
+  const revision = readCodexRateLimitsRevision(client);
+  const error = resolveCodexPromptError(
+    {
+      message: "You’ve hit your usage limit.",
+      codexErrorInfo: "usageLimitExceeded",
+      rateLimits: snapshot(100),
+    },
+    { model: "test-model" },
+  );
+
+  mergeCodexRateLimitsUpdate(client, snapshot(20));
+  const result = await refreshCodexUsageLimitPromptError({
+    client,
+    promptError: error,
+    rateLimitsRevisionBeforeTurnStart: revision,
+  });
+  expect(result?.message).toContain("current account usage does not report an exhausted limit");
+  expect(result?.blockedUntil).toBeUndefined();
+  expect(result?.promptError).not.toHaveProperty("headers.retry-after");
+});
+
+it("matches a nameless account bucket by the active ID on the named refusal", async () => {
+  const resetsAt = Math.ceil(Date.now() / 1000) + 3600;
+  const window = (reset: number) => ({
+    primary: { usedPercent: 100, resetsAt: reset, windowDurationMins: 300 },
+  });
+  const { client } = createFakeCodexAppServerClient(() => ({
+    rateLimitsByLimitId: { another: window(resetsAt + 86400), meter42: window(resetsAt) },
+  }));
+  const result = await resolveCodexTurnStartError({
+    client,
+    model: "test-model",
+    error: Object.assign(
+      new Error(
+        "You’ve hit your usage limit for Codex-Spark. Switch to another model now, or try again later.",
+      ),
+      {
+        data: { codexErrorInfo: "usageLimitExceeded", rateLimits: { limitId: "meter42" } },
+      },
+    ),
+  });
+  expect(result).toMatchObject({
+    blockedUntil: resetsAt * 1000,
+    message: expect.stringMatching(/5-hour limit.*Next reset/),
   });
 });

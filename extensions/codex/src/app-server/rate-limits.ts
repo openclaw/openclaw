@@ -133,13 +133,15 @@ export type CodexUsageLimitNotice = {
   message: string;
   nativeUsageLimit?: string;
   resetAtMs?: number;
-  retryAtMs?: number;
+  retry?: ReturnType<typeof readCodexUsageRetry>;
+  activeLimitId?: string;
   needsRateLimits: boolean;
   code?: string;
 };
 
 export function resolveCodexUsageLimitNotice(
   params: CodexUsageLimitInput,
+  previous?: Pick<CodexUsageLimitNotice, "retry" | "activeLimitId">,
 ): CodexUsageLimitNotice | undefined {
   if (params.codexErrorInfo !== "usageLimitExceeded") {
     return undefined;
@@ -148,15 +150,28 @@ export function resolveCodexUsageLimitNotice(
   const nowMs = params.nowMs ?? Date.now();
   const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
   const snapshots = collectCodexRateLimitSnapshots(params.rateLimits);
-  const visible = snapshots.filter(snapshotHasDisplayableData);
   const named = /^you[’']ve hit your usage limit for (.+?)\. (?=Switch to another model)/iu.exec(
     message ?? "",
-  );
-  const candidates = named
-    ? visible.filter((snapshot) => snapshot.limitName === named[1])
-    : message
-      ? visible.filter(isCodexLimitSnapshot)
-      : visible;
+  )?.[1];
+  // A snapshot attached directly to a refusal describes its active metered
+  // bucket. Account reads can contain unrelated buckets with opaque IDs.
+  const activeLimitId =
+    previous?.activeLimitId ??
+    (params.rateLimitsSource === "request" && isJsonObject(params.rateLimits)
+      ? normalizeOptionalString(params.rateLimits.limitId)
+      : undefined);
+  const scoped = snapshots.filter((snapshot) => {
+    if (!named) {
+      return !message || isCodexLimitSnapshot(snapshot);
+    }
+    if (activeLimitId && snapshot.limitId && snapshot.limitId !== activeLimitId) {
+      return false;
+    }
+    return snapshot.limitName
+      ? snapshot.limitName === named
+      : Boolean(activeLimitId && !isCodexLimitSnapshot(snapshot) && !isReserveSnapshot(snapshot));
+  });
+  const candidates = scoped.filter(snapshotHasDisplayableData);
   const blocking = selectBlockingRateLimitSnapshot(candidates, ordinaryUsageAllowed);
   const workspaceReason = workspaceLimitMessages.find(([, text]) => message?.startsWith(text));
   const nativeUsageLimit = message?.match(/^you[’']ve (?:hit|reached) your usage limit\b/iu)?.[0];
@@ -198,7 +213,7 @@ export function resolveCodexUsageLimitNotice(
   // still supply display context without setting Retry-After or blocking a profile.
   const windowMatchesRequest =
     blocking && (isCodexLimitSnapshot(blocking) || params.rateLimitsSource !== undefined);
-  const retry = readCodexUsageRetry(message, nowMs);
+  const retry = previous?.retry ?? readCodexUsageRetry(message, nowMs);
   const deadline = retry?.atMs ?? observedReset;
   const resetAtMs = windowMatchesRequest && exhausted ? deadline : undefined;
   const parts: string[] = [prefix];
@@ -207,10 +222,9 @@ export function resolveCodexUsageLimitNotice(
       exhausted.window.windowDurationMins === 5 * 60
         ? "5-hour"
         : formatBlockingLimitPeriod(exhausted, entries);
-    const limit = [windowMatchesRequest && period, formatLimitLabel(blocking)]
-      .filter(Boolean)
-      .join(" ");
-    parts.push(`You’ve reached your ${limit} limit.`);
+    const label = named && !blocking.limitName ? undefined : formatLimitLabel(blocking);
+    const limit = [windowMatchesRequest && period, label, "limit"].filter(Boolean).join(" ");
+    parts.push(`You’ve reached ${label ? "your" : "this model’s"} ${limit}.`);
   }
   if (retry && (retry.atMs !== undefined || resetAtMs === undefined)) {
     parts.push(`Codex says to try again ${retry.hint}.`);
@@ -244,7 +258,8 @@ export function resolveCodexUsageLimitNotice(
     message: parts.join(" "),
     nativeUsageLimit,
     resetAtMs,
-    retryAtMs: retry?.atMs,
+    retry,
+    activeLimitId: named && scoped.length === 1 ? (scoped[0]?.limitId ?? activeLimitId) : undefined,
     needsRateLimits: params.rateLimitsSource !== "account" && resetAtMs === undefined,
     code,
   };
@@ -437,12 +452,16 @@ function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapshot[] {
   }
   const byLimitId = value.rateLimitsByLimitId;
   const snapshots = isJsonObject(byLimitId)
-    ? sortedRateLimitKeys(Object.keys(byLimitId)).map((key) => byLimitId[key])
-    : [value.rateLimits];
-  return snapshots
-    .filter(isJsonObject)
-    .filter(isRateLimitSnapshot)
-    .map((snapshot) => rateLimitSnapshotSchema.parse(snapshot));
+    ? sortedRateLimitKeys(Object.keys(byLimitId)).map((key) => [key, byLimitId[key]] as const)
+    : [[undefined, value.rateLimits] as const];
+  return snapshots.flatMap(([key, raw]) => {
+    if (!isJsonObject(raw) || !isRateLimitSnapshot(raw)) {
+      return [];
+    }
+    const snapshot = rateLimitSnapshotSchema.parse(raw);
+    snapshot.limitId ??= key;
+    return [snapshot];
+  });
 }
 
 function readOrdinaryUsageAllowed(value: JsonValue | undefined): boolean | null | undefined {

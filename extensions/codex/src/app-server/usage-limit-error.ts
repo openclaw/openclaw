@@ -73,7 +73,7 @@ type CodexUsageLimitErrorSource = {
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
   rateLimitsSource?: "request";
-  primaryUpdatedDuringTurnStart?: boolean;
+  primaryUpdatedDuringTurn?: boolean;
 };
 
 type CodexUsageLimitErrorResult = {
@@ -102,7 +102,7 @@ export class CodexUsageLimitPromptError extends Error {
     );
     this.userMessage = `⚠️ ${notice.message}`;
     this.code = notice.code;
-    this.setRetryDeadline(notice.retryAtMs);
+    this.setRetryDeadline(notice.retry?.atMs);
   }
 
   private setRetryDeadline(atMs: number | undefined): void {
@@ -301,22 +301,28 @@ export async function resolveCodexTurnStartError(params: {
 export async function refreshCodexUsageLimitPromptError(params: {
   client: CodexAppServerClient;
   promptError: unknown;
+  rateLimitsRevisionBeforeTurnStart?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
+  const { promptError } = params;
+  if (!(promptError instanceof CodexUsageLimitPromptError)) {
+    return undefined;
+  }
+  const current = readAttemptRateLimits(params.client, params.rateLimitsRevisionBeforeTurnStart);
   if (
-    !(params.promptError instanceof CodexUsageLimitPromptError) ||
-    !params.promptError.notice.needsRateLimits
+    !promptError.notice.needsRateLimits &&
+    !(current.primaryUpdatedDuringTurn && promptError.notice.resetAtMs !== undefined)
   ) {
     return undefined;
   }
   return refreshCodexUsageLimitError({
     ...params,
+    previous: promptError.notice,
     source: {
-      // Refresh from the native cause, never from our already formatted guidance.
-      message: params.promptError.nativeMessage,
+      ...current,
+      message: promptError.nativeMessage,
       codexErrorInfo: "usageLimitExceeded",
-      rateLimits: readRecentCodexRateLimits(params.client),
     },
   });
 }
@@ -324,11 +330,12 @@ export async function refreshCodexUsageLimitPromptError(params: {
 async function refreshCodexUsageLimitError(params: {
   client: CodexAppServerClient;
   source: CodexUsageLimitErrorSource;
+  previous?: CodexUsageLimitNotice;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
   const nowMs = Date.now();
-  const initial = resolveCodexUsageLimitNotice({ ...params.source, nowMs });
+  const initial = resolveCodexUsageLimitNotice({ ...params.source, nowMs }, params.previous);
   if (!initial) {
     return undefined;
   }
@@ -336,12 +343,15 @@ async function refreshCodexUsageLimitError(params: {
     ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
     : undefined;
   const notice = fresh
-    ? (resolveCodexUsageLimitNotice({
-        ...params.source,
-        rateLimits: fresh,
-        rateLimitsSource: "account",
-        nowMs,
-      }) ?? initial)
+    ? (resolveCodexUsageLimitNotice(
+        {
+          ...params.source,
+          rateLimits: fresh,
+          rateLimitsSource: "account",
+          nowMs,
+        },
+        initial,
+      ) ?? initial)
     : initial;
   const promptError = new CodexUsageLimitPromptError(notice, params.source.message);
   return {
@@ -350,7 +360,7 @@ async function refreshCodexUsageLimitError(params: {
     blockedUntil:
       fresh ||
       params.source.rateLimitsSource === "request" ||
-      params.source.primaryUpdatedDuringTurnStart
+      params.source.primaryUpdatedDuringTurn
         ? promptError.confirmWindowReset()
         : undefined,
   };
@@ -386,6 +396,17 @@ function resolveCodexUsageLimitRateLimitRefreshTimeoutMs(timeoutMs: number | und
   return Math.max(100, Math.min(timeoutMs, CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS));
 }
 
+// The revision confirms the ordinary bucket in this cache read. A projected
+// error may still hold a deadline from an older snapshot of the same client.
+function readAttemptRateLimits(client: CodexAppServerClient, revisionBeforeTurnStart?: number) {
+  return {
+    rateLimits: readRecentCodexRateLimits(client),
+    primaryUpdatedDuringTurn:
+      revisionBeforeTurnStart !== undefined &&
+      readCodexRateLimitsRevision(client) > revisionBeforeTurnStart,
+  };
+}
+
 function readCodexTurnStartUsageLimitErrorSource(
   client: CodexAppServerClient,
   error: unknown,
@@ -394,7 +415,7 @@ function readCodexTurnStartUsageLimitErrorSource(
 ): CodexUsageLimitErrorSource {
   const notificationError = readCodexErrorNotification(errorNotification);
   const errorPayload = readCodexErrorPayload(error);
-  const rateLimits = errorPayload.rateLimits ?? readRecentCodexRateLimits(client);
+  const current = readAttemptRateLimits(client, rateLimitsRevisionBeforeTurnStart);
   // Explicit RPC failures own their facts; unbound notices only enrich a matching local error.
   const source =
     !(error instanceof CodexAppServerRpcError) &&
@@ -403,18 +424,12 @@ function readCodexTurnStartUsageLimitErrorSource(
     notificationError.message === errorPayload.message
       ? notificationError
       : errorPayload;
-  // The cached snapshot may predate this attempt or belong to another turn on
-  // the same process. Trust it for the auth profile only when this client saw
-  // a primary update after this turn's startup began.
-  const cacheUpdatedDuringTurnStart =
-    rateLimitsRevisionBeforeTurnStart !== undefined &&
-    readCodexRateLimitsRevision(client) > rateLimitsRevisionBeforeTurnStart;
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
-    rateLimits,
+    ...current,
+    rateLimits: errorPayload.rateLimits ?? current.rateLimits,
     rateLimitsSource: errorPayload.rateLimits != null ? "request" : undefined,
-    primaryUpdatedDuringTurnStart: cacheUpdatedDuringTurnStart,
   };
 }
 

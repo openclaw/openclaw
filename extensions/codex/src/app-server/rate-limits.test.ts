@@ -181,6 +181,18 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       rejected: /Next reset/,
     },
     {
+      name: "does not infer a named limit from an unlabelled account bucket",
+      options: {
+        message:
+          "You’ve hit your usage limit for Codex-Spark. Switch to another model now, or try again later.",
+        rateLimitsSource: "account" as const,
+        rateLimits: bucket({ limitId: "spark", primary: window(100, nowSeconds + 3600) }),
+        nowMs,
+      },
+      expected: /could not determine a reset time/,
+      rejected: /Next reset/,
+    },
+    {
       name: "does not borrow a sibling bucket's reset",
       options: {
         rateLimits: byLimitId(bucket({ primary: window(100, null) }), {
