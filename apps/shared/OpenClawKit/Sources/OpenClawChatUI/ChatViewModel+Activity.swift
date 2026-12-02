@@ -135,7 +135,8 @@ extension OpenClawChatViewModel {
                     sessionStatus: session?.status,
                     refreshPending: self.progressCardRefreshPending)
             },
-            pullRequests: self.sessionPullRequests?.key == self.sessionKey ? self.sessionPullRequests?.snapshot : nil)
+            pullRequests: self.sessionPullRequests?.key == self.sessionKey ? self.sessionPullRequests?.snapshot : nil,
+            waitsForCreatorApproval: self.currentParticipantApproval != nil)
     }
 }
 

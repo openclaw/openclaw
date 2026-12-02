@@ -209,7 +209,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                 stopped: state.stopped,
                 liveText: state.liveText) { return child }
         } else if let child = try await ActivityPillsFixture.history(sessionKey: sessionKey) { return child }
-        return try await self.store.history(sessionKey: sessionKey)
+        return try await self.store.historyWithParticipation(sessionKey: sessionKey)
     }
 
     func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool? {
