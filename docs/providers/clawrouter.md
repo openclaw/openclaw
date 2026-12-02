@@ -552,6 +552,35 @@ ClawRouter's upstream-dollar hard-budget guard and explicit policy-fixed billing
 remain distinct. Client support does not activate the source-owned declaration
 or certify Worker integration; those require the matching runtime and snapshot.
 
+### Native MiniMax H3 images
+
+The exact `minimax/MiniMax-H3-Image` and `minimax/MiniMax-H3-Image-Highspeed`
+identities require a fresh, same-key catalog offer from `minimax` with
+`image.generate`, response `minimax.h3_images`, and a matching POST route:
+
+- Generation uses `images_generations` at `/v1/images/generations` with request
+  `minimax.h3_images_generations` (native
+  `/v1/native/minimax/v1/images/generations` or manifest
+  `/v1/proxy/minimax/images_generations` with `{ body }`).
+- Editing uses `images_edits` at `/v1/images/edits` with request
+  `minimax.h3_images_edits` (native `/v1/native/minimax/v1/images/edits` or
+  manifest `/v1/proxy/minimax/images_edits` with `{ body }`).
+
+Generation and editing are advertised independently from the live catalog; a
+generation offer does not enable editing. Requests support 1 to 10 images,
+`png`/`jpeg`/`webp` output formats, `1K`/`2K`/`4K` resolution (`area`),
+bounded `X:Y` aspect ratios (1..300, up to 3:1), or explicit `WxH` sizes
+(655,360 to 20,000,000 pixels, up to 3:1, mutually exclusive with aspect ratio
+and resolution). Editing accepts up to 16 inline PNG, JPEG, or WebP references
+(4 MiB decoded each, 8 MiB total edit JSON) and defaults to a 610 s timeout for
+high-resolution renders.
+
+Only inline `b64_json` image responses are accepted; remote result `url`
+entries, redirects, non-200 responses, and non-zero `base_resp.status_code`
+values fail closed without retrying. Only the selected ClawRouter key is used;
+upstream `MINIMAX_API_KEY` or `minimax-portal` credentials and credential-header
+overrides are never used.
+
 ## Native Gradium speech
 
 ClawRouter speech can consume a qualified, model-less Gradium offer for
