@@ -103,11 +103,15 @@ type AgentEventListeners = { registrations: readonly AgentEventRegistration[] };
 
 export type AgentEventState = {
   runs: Map<string, AgentRunEventState>;
+  execAuditSequences?: Map<string, number>;
   assistantSources?: WeakMap<object, AgentAssistantSourceReceipt>;
   listeners: AgentEventListeners;
   runListeners: Map<string, AgentEventListeners>;
   nextListenerId: number;
-  auditListeners: Set<(evt: AgentEventPayload) => void>;
+  auditListeners: {
+    lifecycle: Set<(evt: AgentEventPayload) => void>;
+    exec: Set<(evt: AgentEventPayload) => void>;
+  };
   lifecycleRotationHandlers?: Map<string, (lifecycleGeneration: string) => void>;
 };
 

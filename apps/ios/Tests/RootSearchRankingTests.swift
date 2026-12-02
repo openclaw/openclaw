@@ -72,6 +72,65 @@ struct RootSearchRankingTests {
         #expect(RootSearchRanking.tabCount(3, isSettled: true) == 3)
     }
 
+    @Test(arguments: [true, false]) func retryOnlyRequestsMessages(archiveHasMatch: Bool) async {
+        let model = RootSearchModel()
+        let gateway = SearchGateway(archiveHasMatch: archiveHasMatch)
+        let request: RootSearchModel.Request = { try await gateway.request($0) }
+        let expectedKeys = archiveHasMatch ? ["agent:main:archived"] : []
+        model.query = "speech"
+        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        #expect(model.archivedPhase == .done)
+        #expect(model.archived.map(\.key) == expectedKeys)
+        #expect(model.messagePhase == .failed)
+
+        model.retryMessages()
+        #expect(model.archivedPhase == .done)
+        #expect(model.archived.map(\.key) == expectedKeys)
+        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        #expect(model.archived.map(\.key) == expectedKeys)
+        #expect(model.messagePhase == .done)
+        #expect(await gateway.archiveCalls == 1)
+        #expect(await gateway.messageQueries == ["speech", "speech"])
+
+        let id = model.serverSearchID
+        model.serverScopeChanged()
+        #expect(model.archived.isEmpty)
+        #expect(model.archivedPhase == .loading)
+        #expect(model.serverSearchID != id)
+
+        model.query = "another query"
+        #expect(model.archived.isEmpty)
+        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        #expect(await gateway.archiveCalls == 2)
+        #expect(await gateway.messageQueries == ["speech", "speech", "another query"])
+    }
+
+    private actor SearchGateway {
+        let archiveHasMatch: Bool
+        private(set) var archiveCalls = 0
+        private(set) var messageQueries: [String] = []
+
+        init(archiveHasMatch: Bool) {
+            self.archiveHasMatch = archiveHasMatch
+        }
+
+        func request(_ request: OpenClawChatGatewayRequest) throws -> Data {
+            switch request.method {
+            case "sessions.list":
+                self.archiveCalls += 1
+                let row = #"{"key":"agent:main:archived","label":"Speech notes","updatedAt":1}"#
+                return Data("{\"sessions\":[\(self.archiveHasMatch ? row : "")]}".utf8)
+            case "sessions.search":
+                self.messageQueries.append(request.params["query"]?.value as? String ?? "")
+                if self.messageQueries.count == 1 { throw CocoaError(.fileReadUnknown) }
+                return Data(#"{"results":[]}"#.utf8)
+            default:
+                Issue.record("Unexpected search request: \(request.method)")
+                throw CocoaError(.featureUnsupported)
+            }
+        }
+    }
+
     @Test func `the message search reports loading from the first keystroke it will ask about`() {
         let model = RootSearchModel()
         model.query = "s"

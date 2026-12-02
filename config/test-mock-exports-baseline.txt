@@ -2343,7 +2343,6 @@
 ["src/channels/join-intro/report-channel-room-join.test.ts","../../cron/isolated-agent.js","d6546f6e86add0dc2306e9d4016ade2f1eea8da5775515d17b912392fe7483b2",1]
 ["src/channels/message-access/participant-input.test.ts","../../sessions/session-participant-recording.js","548c3b5fe0450c369202ea54c45e3fe3babce492806a51864ad203b77801151e",1]
 ["src/channels/message/send.test.ts","../../infra/outbound/deliver.js","8d708dd96a0f1ddd80be3366a6ac3b0fc746f4e4bf94e4cfdc1870e94718b0fa",1]
-["src/channels/plugins/bundled.load-failures.test.ts","../../plugins/bundled-channel-runtime.js","5e1bde2b8946b741f6d0d9367e2ac696e0d206d64d5ddb3eac0ff5d50181853e",1]
 ["src/channels/plugins/catalog.test.ts","../../plugins/channel-catalog-registry.js","5be76f52c401757c9506f59291615b93e1ff812d92762588b3786b67e9c114c1",1]
 ["src/channels/plugins/conversation-bindings.test.ts","./registry.js","0eb70502caf8b3cee678a398909df1c41fb65686c239666b77ec1e7d8af1c515",1]
 ["src/channels/plugins/doctor-contract-api.fast-path.test.ts","../../plugins/public-surface-loader.js","5a0ded54b73cdbe5d8497298b7dfe5840dbe2b5b8baa70cfb4c8bacc80b85213",1]

@@ -1,6 +1,6 @@
 ---
 doc-schema-version: 1
-summary: "CLI reference for `openclaw skills` (search/install/update/verify/list/info/check/library/workshop)"
+summary: "CLI reference for `openclaw skills` (search/install/update/verify/list/info/check/lint/library/workshop)"
 read_when:
   - You want to see which skills are available and ready to run
   - You want to search ClawHub or install skills from ClawHub, Git, or local directories
@@ -67,6 +67,7 @@ openclaw skills info <name> --agent <id>
 openclaw skills check
 openclaw skills check --agent <id>
 openclaw skills check --json
+openclaw skills lint
 openclaw skills workshop list
 openclaw skills workshop changes --limit 20
 openclaw skills workshop show <name>
@@ -216,6 +217,29 @@ substituted. Older servers may omit `security.scannerReports` entirely. `verify`
 reads the stored scan and does not start another scan. Verification responses
 can be up to 64 MiB; larger responses fail explicitly without printing partial
 reports. Other ClawHub JSON requests retain their 16 MiB limit.
+
+## Check an agent's skill references
+
+Run `openclaw skills lint --agent <id>` on the host that holds the agent's
+skills. With no `--agent`, the command uses the workspace agent or configured
+default. It inspects the local file-backed catalog, including Workshop,
+managed, bundled, plugin, personal, extra and workspace skills, using the
+agent's eligibility rules and source precedence. A directory argument adds that
+execution workspace's skills and source files. Discovery works outside Git.
+
+Each finding includes the skill file, its authored line number and the missing
+target. Use `--json` for the skill name and machine-readable report. Findings
+produce exit code 1. Lint reads local files without refreshing the Gateway,
+publishing plugin links or changing the skills.
+
+Relative Markdown links, `{baseDir}/`, `./` and `../` paths start in the
+loaded skill's own folder. A link such as `../review/SKILL.md` therefore checks
+a physical sibling. A named reference such as “`review`’s `scripts/check.sh`”
+uses that catalog skill's folder. Unanchored source paths such as
+`src/gateway/server.ts` can also refer to the skill's checkout, the selected project, or the
+OpenClaw installation. A path marked `(repo checkout)` uses those source roots too.
+Fenced examples, external URLs and anchor-only links
+are skipped.
 
 ## Release trust
 

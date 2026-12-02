@@ -107,6 +107,10 @@ export async function upgradeStateDirectory(params: {
     observe: false,
     pluginValidation: "core-only",
   }).readConfigFileSnapshotForWrite();
+  const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
+  const inventory = await withDatabaseEngineSelection(initialSelection, () =>
+    discoverDatabases(stateDir, snapshot.config, env),
+  );
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
   let convergenceClean = true;
   const warnMigration = (id: string, error: unknown) => {
@@ -118,8 +122,7 @@ export async function upgradeStateDirectory(params: {
   let convergedBuild: string | undefined;
   if (snapshot.valid && buildId) {
     try {
-      const selection = await resolveDatabaseEngineSelection(snapshot.config, env);
-      convergedBuild = withDatabaseEngineSelection(selection, () =>
+      convergedBuild = withDatabaseEngineSelection(initialSelection, () =>
         readConfigMachineState<string>(CONVERGED_BUILD_KEY, { env }),
       );
     } catch {
@@ -140,7 +143,7 @@ export async function upgradeStateDirectory(params: {
   let configRepair: AutomaticConfigRepairPlan | null = null;
   if (convergenceNeeded || !snapshot.valid || heartbeatMigration) {
     try {
-      configRepair = await planAutomaticConfigRepair(snapshot, heartbeatMigration, env);
+      configRepair = await planAutomaticConfigRepair(snapshot, heartbeatMigration, env, inventory);
     } catch (error) {
       if (!snapshot.valid) {
         throw error;
@@ -205,7 +208,7 @@ export async function upgradeStateDirectory(params: {
           });
       if (readOnly || mounted) {
         log.warn(
-          `config migration: The valid config is ${readOnly ? "read-only" : "a single-file mount"}; its write was skipped. Run openclaw doctor --fix after making it writable.`,
+          `config migration: The valid config is ${readOnly ? "read-only" : "a single-file mount"}; its write was skipped. Pending changes: ${(configRepair?.changes ?? includeRepair?.changes ?? []).join("; ")} Run openclaw doctor --fix after making it writable.`,
         );
         configRepair = null;
         includeRepair = undefined;
@@ -233,7 +236,6 @@ export async function upgradeStateDirectory(params: {
   const result = await withDatabaseEngineSelection(
     selection,
     async (): Promise<StateUpgradeResult> => {
-      const inventory = await discoverDatabases(stateDir, config, env);
       const outdated = outdatedDatabases(inventory.targets);
       const protectedTargets = floorRaisingDatabases(inventory.targets);
       let dataMigrations: readonly DoctorStartupMigration[] = [];
@@ -274,12 +276,11 @@ export async function upgradeStateDirectory(params: {
       let restore: StateUpgradeRestore | undefined;
       try {
         restore = await beginStateUpgradeRestore(env);
-        legacySources = await hasLegacyStateSources(
-          stateDir,
-          mandatoryConfig,
-          env,
-          inventory.targets,
-        );
+        // Discovery used the original snapshot. A repaired mandatory config needs its own scan.
+        legacySources =
+          mandatoryConfig === snapshot.config && inventory.legacySources !== undefined
+            ? inventory.legacySources
+            : await hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory.targets);
         if (legacySources || dataPlanningFailed) {
           // A legacy import can create jobs before the data list is refreshed.
           // Preserve its possible credential stores before any owner writes.
