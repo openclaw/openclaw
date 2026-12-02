@@ -644,7 +644,7 @@ describe("memory index", () => {
     });
     const maintenance = {
       adoptReindexRetryState: vi.fn(),
-      sync: vi.fn(maintenanceWork.run),
+      syncBackground: vi.fn(maintenanceWork.run),
       close: vi.fn(async () => {}),
     };
     const getSpy = vi.spyOn(MemoryIndexManager, "get").mockResolvedValue(maintenance as never);
