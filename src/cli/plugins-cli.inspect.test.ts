@@ -125,9 +125,7 @@ describe("plugins cli inspect", () => {
     const error = "load\u2028step\u2029failed";
     mockInspection(createPluginRecord({ id: "broken", status: "error", error }));
     await plugins("inspect", "broken", "--runtime");
-    expect(stripVTControlCharacters(logs.at(-1) ?? "")).toContain(
-      "Error: load\\u2028step\\u2029failed",
-    );
+    expect(stripVTControlCharacters(logs.at(-1) ?? "")).toContain("Error: load step failed");
     await plugins("inspect", "broken", "--runtime", "--json");
     expect(JSON.parse(logs.at(-1) ?? "null").plugin.error).toBe(error);
   });
@@ -432,7 +430,7 @@ describe("plugins cli inspect", () => {
         await plugins("doctor");
       });
       const human = logs.join("\n");
-      expect(human).toContain("stage\\u2028one\\u2029two ***");
+      expect(human).toContain("stage one two ***");
       expect(human).not.toMatch(/[\u2028\u2029]/u);
       expect(human).toContain(`  active: ${displayedSourceDir}/plugins/broken/index.ts (config)`);
       expect(human).toContain(`  shadowed: ${displayedSourceDir}/plugins/shadowed/index.ts`);

@@ -1,6 +1,6 @@
 import { clearActiveProgressLine } from "../packages/terminal-core/src/progress-line.js";
 import { restoreTerminalState } from "../packages/terminal-core/src/restore.js";
-import { loggingState, shouldEmitRuntimeLog } from "./logging/state.js";
+import { loggingState } from "./logging/state.js";
 
 export type RuntimeExitOptions = {
   /** Route ANSI terminal-reset bytes away from structured stdout when needed. */
@@ -23,6 +23,17 @@ export type OutputRuntimeEnv = RuntimeEnv & {
   writeStdout: (value: string) => void;
   writeJson: (value: unknown, space?: number) => void;
 };
+
+function shouldEmitRuntimeLog(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.VITEST !== "true") {
+    return true;
+  }
+  if (env.OPENCLAW_TEST_RUNTIME_LOG === "1") {
+    return true;
+  }
+  const maybeMockedLog = console.log as typeof console.log & { mock?: unknown };
+  return typeof maybeMockedLog.mock === "object";
+}
 
 function shouldEmitRuntimeStdout(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.VITEST !== "true") {

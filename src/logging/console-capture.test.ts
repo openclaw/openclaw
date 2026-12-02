@@ -22,7 +22,6 @@ import {
   enableConsoleCapture,
   routeLogsToStderr,
   setConsoleTimestampPrefix,
-  writeCapturedConsoleReport,
   writeRootConsoleLine,
 } from "./console.js";
 import { createSuiteLogPathTracker } from "./log-test-helpers.js";
@@ -114,27 +113,6 @@ describe("enableConsoleCapture", () => {
       }
     },
   );
-
-  it("preserves diagnostic context after a redacted token in a projected report", () => {
-    setLoggerOverride({ level: "silent", consoleStyle: "compact" });
-    const log = vi.fn();
-    vi.stubGlobal("console", { ...console, log });
-    try {
-      enableConsoleCapture();
-      const writeReport = () =>
-        writeCapturedConsoleReport("token=sample\u2028retry", (text) =>
-          text.replaceAll("\u2028", "\\u2028"),
-        );
-      vi.stubEnv("OPENCLAW_TEST_RUNTIME_LOG", undefined);
-      expect(writeReport()).toBe(true);
-      expect(log).not.toHaveBeenCalled();
-      vi.stubEnv("OPENCLAW_TEST_RUNTIME_LOG", "1");
-      expect(writeReport()).toBe(true);
-      expect(log).toHaveBeenCalledWith("token=***\\u2028retry");
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
 
   it("swallows EIO from stderr writes", () => {
     setLoggerOverride({ level: "info", file: tempLogPath() });

@@ -45,14 +45,3 @@ globalStore[LOGGING_STATE_KEY] = loggingState;
 export function routeLogsToStderr(): void {
   loggingState.forceConsoleToStderr = true;
 }
-
-export function shouldEmitRuntimeLog(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.VITEST !== "true") {
-    return true;
-  }
-  if (env.OPENCLAW_TEST_RUNTIME_LOG === "1") {
-    return true;
-  }
-  const maybeMockedLog = console.log as typeof console.log & { mock?: unknown };
-  return typeof maybeMockedLog.mock === "object";
-}

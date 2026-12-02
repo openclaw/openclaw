@@ -1,3 +1,5 @@
+// Runtime implementations for `openclaw plugins` subcommands. Heavy plugin modules stay
+// lazy-loaded so the base CLI can start without activating the plugin registry.
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
@@ -33,9 +35,7 @@ import type {
   PluginMarketplaceRefreshOptions,
   PluginRegistryOptions,
 } from "./plugins-cli.js";
-// Runtime implementations for `openclaw plugins` subcommands. Heavy plugin modules stay
-// lazy-loaded so the base CLI can start without activating the plugin registry.
-import { writePluginDiagnosticReport } from "./plugins-diagnostic-report.js";
+import { formatPluginDiagnosticText } from "./plugins-diagnostic-report.js";
 import type { RunPluginInstallCommandParams } from "./plugins-install-preflight.js";
 import { runWithLocalPluginState } from "./plugins-local-state.js";
 
@@ -427,14 +427,14 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
         theme.error("Plugin errors:"),
         errors.map((entry) => {
           const phase = entry.failurePhase ? ` [${entry.failurePhase}]` : "";
-          return terminalText`- ${entry.id}${phase}: ${entry.error ?? "failed to load"} (${entry.source})`;
+          return terminalText`- ${entry.id}${phase}: ${formatPluginDiagnosticText(entry.error ?? "failed to load")} (${entry.source})`;
         }),
       );
       appendSection(
         theme.warn("Diagnostics:"),
         diags.map((diag) => {
           const target = diag.pluginId ? `${diag.pluginId}: ` : "";
-          return terminalText`- ${target}${diag.message}`;
+          return terminalText`- ${target}${formatPluginDiagnosticText(diag.message)}`;
         }),
       );
       appendSection(
@@ -491,7 +491,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
   if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    writePluginDiagnosticReport(output);
+    defaultRuntime.log(output);
   }
 }
 

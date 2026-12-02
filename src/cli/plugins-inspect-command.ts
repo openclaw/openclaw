@@ -18,7 +18,7 @@ import { defaultRuntime } from "../runtime.js";
 import { displayPath, shortenHomeInString } from "../utils.js";
 import { formatMissingPluginMessage } from "./error-format.js";
 import { formatCliJsonFailure } from "./failure-output.js";
-import { writePluginDiagnosticReport } from "./plugins-diagnostic-report.js";
+import { formatPluginDiagnosticText } from "./plugins-diagnostic-report.js";
 import { quietPluginJsonLogger } from "./plugins-json-logger.js";
 import { formatPluginBundleFormat, formatPluginStatus } from "./plugins-list-format.js";
 
@@ -367,7 +367,9 @@ export async function runPluginsInspectCommand(
       appendSection("Policy", policyLines);
       appendSection(
         "Diagnostics",
-        inspect.diagnostics.map((entry) => `${entry.level.toUpperCase()}: ${entry.message}`),
+        inspect.diagnostics.map(
+          (entry) => `${entry.level.toUpperCase()}: ${formatPluginDiagnosticText(entry.message)}`,
+        ),
       );
       if (install) {
         const installLines = [`Source: ${install.source}`];
@@ -406,7 +408,10 @@ export async function runPluginsInspectCommand(
       if (inspect.plugin.error) {
         const label =
           inspect.plugin.status === "error" ? theme.error("Error:") : theme.muted("Reason:");
-        lines.push("", `${label} ${terminalText`${inspect.plugin.error}`}`);
+        lines.push(
+          "",
+          `${label} ${terminalText`${formatPluginDiagnosticText(inspect.plugin.error)}`}`,
+        );
       }
       return lines.join("\n");
     }
@@ -432,6 +437,6 @@ export async function runPluginsInspectCommand(
   } else if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    writePluginDiagnosticReport(output);
+    defaultRuntime.log(output);
   }
 }
