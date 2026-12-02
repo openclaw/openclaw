@@ -416,7 +416,7 @@ const CronDeliveryTraceSchema = closedObject({
 });
 
 const CronAutoDisabledSchema = closedObject({
-  reason: stringLiteralUnion(["consecutive-failures", "schedule-errors", "account-unavailable"]),
+  reason: stringLiteralUnion(["consecutive-failures", "schedule-errors"]),
   atMs: CronDateTimestampMsSchema,
   consecutiveErrors: Type.Integer({ minimum: 1 }),
 });

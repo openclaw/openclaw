@@ -9,6 +9,7 @@ import {
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { classifyOAuthRefreshFailure } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
+import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
 import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-recovery.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
@@ -295,23 +296,33 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : cronFailureDetailLines(errorReason, params.failureNotificationDetail, params.job.id);
+        : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
   const text = [
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
   ].join("\n");
+  const signInFailure =
+    params.status === "error" && (errorReason === "auth" || errorReason === "auth_permanent");
   const oauthRefreshFailure = params.error ? classifyOAuthRefreshFailure(params.error) : null;
-  const providerLoginRecovery =
-    params.status === "error" && (errorReason === "auth" || errorReason === "auth_permanent")
-      ? buildProviderLoginRecovery({
-          provider: normalizeOptionalString(oauthRefreshFailure?.provider),
-          oauthReason: oauthRefreshFailure?.reason,
-        })
-      : undefined;
+  const providerLoginRecovery = signInFailure
+    ? buildProviderLoginRecovery({
+        provider: normalizeOptionalString(oauthRefreshFailure?.provider),
+        oauthReason: oauthRefreshFailure?.reason,
+      })
+    : undefined;
+  // A recurring job keeps its schedule: the next run after sign-in uses the new account.
+  const signInHint = signInFailure
+    ? [
+        providerLoginRecovery?.hint ?? AUTH_INVALID_TOKEN_USER_TEXT,
+        ...(isJobEnabled(params.job) && params.job.state.nextRunAtMs !== undefined
+          ? ["OpenClaw will check again on a later scheduled run."]
+          : []),
+      ].join("\n")
+    : undefined;
   const payload: ReplyPayload = {
-    text: providerLoginRecovery ? `${text}\n${providerLoginRecovery.hint}` : text,
+    text: signInHint ? `${text}\n${signInHint}` : text,
     ...(providerLoginRecovery ? { presentation: providerLoginRecovery.presentation } : {}),
   };
 
@@ -490,6 +501,10 @@ function maybeEmitFailureAlert(
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
     !alert.plainOnly &&
+    // A sign-in failure needs no repair turn, which would usually run on the same signed-out
+    // account: the plain alert names the sign-in step.
+    params.errorReason !== "auth" &&
+    params.errorReason !== "auth_permanent" &&
     // Command jobs and on-exit or stream schedules are operator-only, so they alert as before.
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job))

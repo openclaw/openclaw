@@ -66,7 +66,10 @@ type FallbackRun = {
 };
 
 async function runSessionFallback(
-  params: { primary: "live" | "removed" | "replaced"; backup?: "answers" | "fails" | "none" },
+  params: {
+    primary: "live" | "removed" | "replaced" | "other-account";
+    backup?: "answers" | "fails" | "none";
+  },
   check: (run: FallbackRun) => void | Promise<void>,
 ) {
   await withOpenClawTestState(
@@ -89,9 +92,16 @@ async function runSessionFallback(
       const hits = { primary: [] as string[], backup: [] as string[] };
       const primary = await listenLoopbackProvider((req, res) => {
         req.resume();
-        hits.primary.push(String(req.headers.authorization));
-        res.writeHead(429, { "content-type": "application/json" });
-        res.end(QUOTA_EXHAUSTED_BODY);
+        const authorization = String(req.headers.authorization);
+        hits.primary.push(authorization);
+        // The recorded key is out of quota; any other account on this provider answers.
+        if (authorization === "Bearer key-primary") {
+          res.writeHead(429, { "content-type": "application/json" });
+          res.end(QUOTA_EXHAUSTED_BODY);
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(completedSse("gpt-4.1", "served by primary provider"));
       });
       const backup = await listenLoopbackProvider((req, res) => {
         req.resume();
@@ -112,6 +122,7 @@ async function runSessionFallback(
           auth: {
             profiles: {
               "openai:primary": { provider: "openai", mode: "api_key" },
+              "openai:other": { provider: "openai", mode: "api_key" },
               "backup:main": { provider: "backup", mode: "api_key" },
               "backup:other": { provider: "backup", mode: "api_key" },
             },
@@ -170,6 +181,11 @@ async function runSessionFallback(
             profiles: [apiKeyProfile("openai:primary", "key-primary-again")],
           });
         }
+        if (params.primary === "other-account") {
+          await persistAuthProfileBatch({
+            profiles: [apiKeyProfile("openai:other", "key-other")],
+          });
+        }
         // The fallback provider records no account, so it follows its live order.
         await setAuthProfileOrder({
           agentDir: state.agentDir(),
@@ -185,6 +201,8 @@ async function runSessionFallback(
             wakeMode: "now",
             schedule: { kind: "every", everyMs: 30 * 60_000 },
             delivery: { mode: "none" },
+            // Created from a conversation: its failures would ask that conversation's agent.
+            owner: { sessionKey },
             payload: { kind: "agentTurn", message: "Reply.", model },
           }),
           inferenceBinding: binding,
@@ -252,35 +270,47 @@ function applyRun({ job, result }: FallbackRun) {
   return { apply, deferredNotifications, startedAt };
 }
 
-it.each(["removed", "replaced"] as const)(
-  "auto-disables a recurring job once when its recorded account was %s and nothing else can run it",
-  async (primary) => {
+it.each([
+  ["replaced", "Bearer key-primary-again"],
+  ["other-account", "Bearer key-other"],
+] as const)(
+  "runs a job whose recorded account was %s on the account a chat turn selects",
+  async (primary, authorization) => {
     await runSessionFallback({ primary, backup: "none" }, (run) => {
-      expect(run.hits.primary).toEqual([]);
-      expect(run.result.status).toBe("error");
-      const { apply, deferredNotifications } = applyRun(run);
-
-      expect(run.job.enabled).toBe(false);
-      expect(run.job.state.nextRunAtMs).toBeUndefined();
-      expect(run.job.state.autoDisabled).toEqual(
-        expect.objectContaining({ reason: "account-unavailable", consecutiveErrors: 1 }),
-      );
-      expect(deferredNotifications).toEqual([
-        expect.objectContaining({ kind: "auto-disabled", text: expect.any(String) }),
-      ]);
-      const notice = deferredNotifications.find((item) => item.kind === "auto-disabled");
-      const text = notice?.kind === "auto-disabled" ? notice.text : "";
-      expect(text).toMatch(/openclaw models auth login --provider '?openai'?/u);
-      expect(text).toContain("openclaw automations edit session-fallback --model");
-      expect(text).toContain("openclaw automations enable session-fallback");
-      // The account id stays in automation history, not in chat.
-      expect(text).not.toContain("openai:primary");
-      // A later settled result for the paused job sends nothing new.
-      apply();
-      expect(deferredNotifications).toHaveLength(1);
+      expect(run.result.status, run.result.error).toBe("ok");
+      expect(run.hits.primary).toEqual([authorization]);
+      const { deferredNotifications } = applyRun(run);
+      expect(run.job.enabled).toBe(true);
+      expect(deferredNotifications).toEqual([]);
     });
   },
 );
+
+it("keeps a job with no usable account on its schedule and alerts once without a model turn", async () => {
+  await runSessionFallback({ primary: "removed", backup: "none" }, (run) => {
+    expect(run.hits.primary).toEqual([]);
+    expect(run.result.status).toBe("error");
+    const { apply, deferredNotifications, startedAt } = applyRun(run);
+    expect(run.job.enabled).toBe(true);
+    expect(run.job.state.autoDisabled).toBeUndefined();
+    expect(run.job.state.nextRunAtMs).toBeGreaterThan(startedAt);
+    // A plain alert, not a repair turn on the owner conversation's model.
+    expect(deferredNotifications.map((item) => item.kind)).toEqual(["failure-alert"]);
+    const [alert] = deferredNotifications;
+    expect(alert?.kind === "failure-alert" ? alert.payload.text : "").toBe(
+      [
+        'Automation "test" failed',
+        "Cause: auth",
+        "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
+        "OpenClaw will check again on a later scheduled run.",
+      ].join("\n"),
+    );
+    // The same failure at the next occurrence sends nothing new.
+    apply();
+    expect(deferredNotifications).toHaveLength(1);
+    expect(run.job.enabled).toBe(true);
+  });
+});
 
 it("keeps retrying when a fallback on another provider failed for a reason that can pass", async () => {
   await runSessionFallback({ primary: "removed", backup: "fails" }, (run) => {

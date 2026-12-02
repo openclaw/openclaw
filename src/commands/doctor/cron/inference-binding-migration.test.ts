@@ -337,16 +337,17 @@ it("recovers only an old upgrade's path-bound jobs, without rerunning or reenabl
     expect(broken).not.toEqual(current);
     const store = state.statePath("cron", "jobs.json");
     const job = { ...legacyJob("missed"), enabled: false, inferenceBinding: broken };
-    const refused = await prepareCronRunInference({
+    // The stale authorization no longer pins the run; its provider selects live.
+    const stale = await prepareCronRunInference({
       job,
       cfg,
       agentDir: state.agentDir(),
       binding: broken,
     });
     try {
-      expect(() => refused?.assertCandidate("openai", false)).toThrow(/replaced/);
+      expect(stale?.runParams("openai")).toMatchObject({ scheduledLiveProviderAuth: true });
     } finally {
-      refused?.dispose();
+      stale?.dispose();
     }
     await saveJobs(
       store,

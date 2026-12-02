@@ -75,8 +75,7 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
     (autoDisabled === undefined ||
       (isRecord(autoDisabled) &&
         (autoDisabled.reason === "consecutive-failures" ||
-          autoDisabled.reason === "schedule-errors" ||
-          autoDisabled.reason === "account-unavailable") &&
+          autoDisabled.reason === "schedule-errors") &&
         typeof autoDisabled.atMs === "number" &&
         Number.isFinite(autoDisabled.atMs) &&
         autoDisabled.atMs >= 0 &&
