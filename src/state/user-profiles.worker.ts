@@ -34,6 +34,7 @@ import {
   type OpenClawIdProfileRoleAssignment,
 } from "./user-profile-openclaw-id.types.js";
 import {
+  ensureOpenClawIdInvitePlaceholder,
   ensureOpenClawIdUserProfile,
   linkOpenClawIdUserProfile,
   unlinkOpenClawIdUserProfile,
@@ -190,6 +191,11 @@ const userProfileWriteOperations = {
     "userProfiles.ensureOpenClawId",
     (input: Parameters<typeof ensureOpenClawIdUserProfile>[0], owned) =>
       ensureOpenClawIdUserProfile(input, owned),
+  ),
+  "userProfiles.ensureOpenClawIdInvitePlaceholder": createUserProfileWriteOperation(
+    "userProfiles.ensureOpenClawIdInvitePlaceholder",
+    (input: Parameters<typeof ensureOpenClawIdInvitePlaceholder>[0], owned) =>
+      ensureOpenClawIdInvitePlaceholder(input, owned),
   ),
   "userProfiles.linkOpenClawId": createUserProfileWriteOperation(
     "userProfiles.linkOpenClawId",

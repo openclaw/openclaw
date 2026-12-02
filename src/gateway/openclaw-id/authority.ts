@@ -48,6 +48,11 @@ import {
   type StoredClaw,
 } from "./claw-store.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
+import {
+  selectInviteProfile,
+  type InviteRegistration,
+  type InviteRegistrationResult,
+} from "./invite-profile.js";
 import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
@@ -496,11 +501,8 @@ export function createOpenClawIdAuthority(
      * Registers an owner-signed InviteCap and its proof key, sent directly by an
      * owner device (tunnel or loopback, never the mailbox).
      */
-    registerInvite(
-      input: { cap: unknown; proofKey: Uint8Array; existingProfileId?: string },
-      channel: Channel,
-    ): Promise<AuthorityAccepted | AuthorityRefusal> {
-      return serialize<AuthorityAccepted | AuthorityRefusal>(async () => {
+    registerInvite(input: InviteRegistration, channel: Channel): Promise<InviteRegistrationResult> {
+      return serialize<InviteRegistrationResult>(async () => {
         const stored = await load();
         if (!stored?.authority) {
           return { ok: false, code: "not_linked", detail: "this claw is not linked" };
@@ -521,36 +523,32 @@ export function createOpenClawIdAuthority(
           return { ok: false, code: result.code, detail: result.detail };
         }
         await assertSandboxGrantReady(input.cap);
-        let inviteReports = current.invite_reports;
-        if (input.existingProfileId !== undefined) {
-          const profile = (await profiles.inviteProfiles()).find(
-            ({ id }) => id === input.existingProfileId,
-          );
-          if (!profile) {
-            return {
-              ok: false,
-              code: "profile_unavailable",
-              detail:
-                "Choose a personal profile that is not linked to OpenClaw ID, or invite without an existing profile.",
-            };
-          }
-          const inviteId = Object.keys(result.state.invites).find(
-            (id) => !Object.hasOwn(current.authority.invites, id),
-          )!;
-          inviteReports = {
-            ...inviteReports,
-            [inviteId]: {
-              email: null,
-              display_name: null,
-              location_hint: null,
-              existingProfile: profile,
-            },
-          };
+        const inviteId = Object.keys(result.state.invites).find(
+          (id) => !Object.hasOwn(current.authority.invites, id),
+        )!;
+        const existingProfile = await selectInviteProfile(
+          input,
+          current,
+          result.state.invites[inviteId]!,
+          profiles,
+        );
+        if (existingProfile && "ok" in existingProfile) {
+          return existingProfile;
         }
         const next = { ...current, authority: result.state };
-        Object.assign(next, inviteReports ? { invite_reports: inviteReports } : {});
+        if (existingProfile) {
+          next.invite_reports = {
+            ...current.invite_reports,
+            [inviteId]: { email: null, display_name: null, location_hint: null, existingProfile },
+          };
+        }
         await commit(next);
-        return { ok: true, status: result.status, events: [...events, ...result.events] };
+        return {
+          ok: true,
+          status: result.status,
+          events: [...events, ...result.events],
+          ...(existingProfile?.placeholder ? { profileId: existingProfile.id } : {}),
+        };
       }).catch(refuseMemberRole);
     },
 

@@ -445,6 +445,21 @@ export async function ensureCanonicalUserProfileForOpenClawIdIdentity(
   return unwrap(await write("userProfiles.ensureOpenClawId", input, options));
 }
 
+/** Creates or reuses the unlinked, role-holding profile an OCID invite is bound to. */
+export async function ensureCanonicalOpenClawIdInvitePlaceholder(
+  input: UserProfileWriteOperations["userProfiles.ensureOpenClawIdInvitePlaceholder"]["input"],
+  options: ProfileWriteOptions & { onCommitted?: (profileId: string) => void } = {},
+): Promise<UserProfile> {
+  const onCommitted = options.onCommitted;
+  return unwrap(
+    await write("userProfiles.ensureOpenClawIdInvitePlaceholder", input, options, (publication) => {
+      for (const id of publication.changes.profiles) {
+        onCommitted?.(id);
+      }
+    }),
+  );
+}
+
 /** Links an OCID account to an existing personal profile; refuses one bound elsewhere. */
 export async function linkCanonicalOpenClawIdUserProfile(
   input: UserProfileWriteOperations["userProfiles.linkOpenClawId"]["input"],

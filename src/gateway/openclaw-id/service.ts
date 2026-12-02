@@ -26,6 +26,7 @@ import { createOpenClawIdConnectionAccess } from "./connection-identity.js";
 import { setDeviceTokenBindingOwner } from "./device-token-binding.js";
 import { createEndpointKeyPin } from "./endpoint-key-pin.js";
 import type { TunnelApiHandler } from "./ingress-listener.js";
+import type { InviteRegistration } from "./invite-profile.js";
 import { linkSummaryOf } from "./link-summary.js";
 import type { OpenClawIdPeerActivity } from "./member-activity.js";
 import { publishMemberProfileRoleChanges } from "./member-role-change.js";
@@ -819,10 +820,7 @@ export function createOpenClawIdService(params: {
      * Registers an owner-signed InviteCap with its proof key. Only directly from an
      * owner device (tunnel or loopback); Discovery never sees the proof key.
      */
-    async registerInvite(
-      channel: Channel | undefined,
-      input: { cap: unknown; proofKey: Uint8Array; existingProfileId?: string },
-    ): Promise<AuthorityAccepted | AuthorityRefusal> {
+    async registerInvite(channel: Channel | undefined, input: InviteRegistration) {
       if (!channel) {
         return refusal("not_direct", "invites are registered from an owner device on this claw");
       }

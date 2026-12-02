@@ -420,6 +420,79 @@ for (const change of ["merged", "deleted", "taken", "account-linked", "same-acco
   });
 }
 
+it("creates a role-holding placeholder for an email invite, reuses it, and links it on approval", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
+  const { service } = serviceFor(claw.authority);
+  const register = async (
+    invite: Awaited<ReturnType<typeof ownerInvite>>,
+    placeholder: unknown,
+  ) => {
+    const respond = vi.fn();
+    await openclawIdHandlers["openclawId.authority"]!({
+      params: {
+        action: "register_invite",
+        cap: invite.cap,
+        proofKey: bytesToBase64url(invite.proofKey),
+        placeholder,
+      },
+      client: { internal: { isLocalClient: true } },
+      context: {
+        openclawIdService: service,
+        getRuntimeConfig: () => ({ gateway: { openclawId: { enabled: true } } }),
+      },
+      respond,
+    } as unknown as GatewayRequestHandlerOptions);
+    return respond.mock.calls[0];
+  };
+  const first = await ownerInvite(claw, { email: "bob@example.test" });
+  const second = await ownerInvite(claw, { email: "bob@example.test" });
+  try {
+    expect((await register(first, "yes"))?.[0]).toBe(false);
+    const created = await register(first, true);
+    expect(created?.[0]).toBe(true);
+    const profileId = created?.[1]?.profileId as string;
+    expect(profileId).toEqual(expect.any(String));
+    expect((await prepareUserProfileRoleAuthority(profileId))?.role).toBe("operator");
+    // A placeholder is never offered as an existing person to bind another invite to.
+    expect((await service.linkStatus()).existingProfiles).toEqual([]);
+    expect((await register(second, true))?.[1]?.profileId).toBe(profileId);
+    expect(claw.authority.current()?.invite_reports?.[first.inviteId]?.existingProfile).toEqual({
+      id: profileId,
+      displayName: "bob@example.test",
+      placeholder: true,
+    });
+    const mail = await redemptionMail({
+      clawId: claw.clawId,
+      inviteId: first.inviteId,
+      proofKey: first.proofKey,
+      accountId: "acct-bob",
+      email: "bob@example.test",
+    });
+    expect(
+      await claw.authority.redeem(mail.message.payload.redemption, mail.message.from),
+    ).toMatchObject({ ok: true });
+    expect(await readOpenClawIdLinkedProfile("acct-bob")).toBeNull();
+    expect(
+      await claw.authority.submit(
+        await claw.sign({
+          op: "add",
+          account_id: "acct-bob",
+          role: "operator",
+          peer_keys: [mail.peerKey],
+          invite_id: first.inviteId,
+        }),
+        "tunnel",
+      ),
+    ).toMatchObject({ ok: true });
+    expect(await readOpenClawIdLinkedProfile("acct-bob")).toMatchObject({ profileId });
+  } finally {
+    await service.stop();
+  }
+});
+
 // A personal profile without an OpenClaw ID subject row is never linked by a matching email:
 // not by member sign-in, another profile's link, invite approval or tunnel admission.
 it("never binds an unlinked profile to an account that reports its email", async ({ state }) => {
