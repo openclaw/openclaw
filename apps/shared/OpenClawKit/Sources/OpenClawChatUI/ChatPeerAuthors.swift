@@ -160,11 +160,3 @@ extension ChatPeerAuthorship {
         #endif
     }
 }
-
-extension ChatRowPassInputs {
-    func with(peers: [UUID: ChatPeerPlacement]) -> Self {
-        var inputs = self
-        inputs.peers = peers
-        return inputs
-    }
-}

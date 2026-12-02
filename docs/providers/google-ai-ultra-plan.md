@@ -88,15 +88,15 @@ A run that starts after the sign-in has ended, for example a cron job, fails wit
 
 ## Choose a model
 
-The plan serves five model IDs:
+The plan serves five model IDs. A Gemini API key runs them too.
 
-| Model                 | Model ref                         | Also on a Gemini API key | When to pick it                                                         |
-| --------------------- | --------------------------------- | ------------------------ | ----------------------------------------------------------------------- |
-| Gemini 4 Hydrogen     | `google/gemini-4-hydrogen`        | Yes                      | Default choice for coding, tool use, and balanced reasoning.            |
-| Gemini 4 Neon         | `google/gemini-4-neon`            | No                       | Harder reasoning, or when Hydrogen reaches its daily limit.             |
-| Gemini 4 Carbon       | `google/gemini-4-carbon`          | No                       | Fast everyday work, or another daily pool when other models are full.   |
-| Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite`    | Yes                      | Short summaries, titles, and light tasks that save your Gemini 4 pools. |
-| Gemini Flash-Lite     | `google/gemini-flash-lite-latest` | Yes                      | Same role as Gemini 3.5 Flash-Lite; shares its daily pool.              |
+| Model                 | Model ref                         | When to pick it                                                         |
+| --------------------- | --------------------------------- | ----------------------------------------------------------------------- |
+| Gemini 4 Hydrogen     | `google/gemini-4-hydrogen`        | Default choice for coding, tool use, and balanced reasoning.            |
+| Gemini 4 Neon         | `google/gemini-4-neon`            | Harder reasoning, or when Hydrogen reaches its daily limit.             |
+| Gemini 4 Carbon       | `google/gemini-4-carbon`          | Fast everyday work, or another daily pool when other models are full.   |
+| Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite`    | Short summaries, titles, and light tasks that save your Gemini 4 pools. |
+| Gemini Flash-Lite     | `google/gemini-flash-lite-latest` | Same role as Gemini 3.5 Flash-Lite; shares its daily pool.              |
 
 Each model has a 1,048,576-token context window and up to 65,536 output tokens.
 
@@ -135,8 +135,6 @@ You can keep a plan sign-in and a Gemini API key under the `google` provider at 
   ```bash
   openclaw models auth order set --provider google <plan-profile> <key-profile>
   ```
-
-`google/gemini-4-neon` and `google/gemini-4-carbon` run only on the plan.
 
 ## Signing in from another computer
 

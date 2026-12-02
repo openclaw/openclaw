@@ -199,6 +199,59 @@ describe("cli tool result events", () => {
     },
   );
 
+  // A URL elicitation (-32042) reaches the CLI as a failed call whose result carries the action.
+  it.each(["completed", "failed"] as const)(
+    "restores a loopback sign-in action on the %s result Claude relays as text",
+    (outcome) => {
+      const context = buildContext(`connect-live-${outcome}`);
+      const tracking = createCliToolTracking(context);
+      tracking.beginGatewayCapture(context.params.runId, () => {});
+      const { handlers, events } = eventFixture(context, tracking);
+      const parser = createCliJsonlStreamingParser({
+        providerId: "claude-cli",
+        backend: { command: "claude", output: "jsonl", jsonlDialect: "claude-stream-json" },
+        onAssistantDelta: vi.fn(),
+        onToolUseStart: handlers.emitParsedToolUseStart,
+        onToolResult: handlers.emitParsedToolResult,
+      });
+      const toolName = "linear__connect";
+      const mcpConnect = {
+        serverName: "linear",
+        authorizationUrl: "https://auth.example.test/authorize?state=fixture-state",
+      };
+      const text = [{ type: "text", text: "The user now sees a sign-in button for linear." }];
+      try {
+        parser.push(startRecord("connect", `mcp__openclaw__${toolName}`, {}));
+        const capture = markMcpLoopbackToolCallStarted({
+          captureKey: context.params.runId,
+          toolName,
+          args: {},
+        });
+        if (!capture) {
+          throw new Error("Expected loopback capture");
+        }
+        recordMcpLoopbackToolCallResult({
+          captureHandle: capture,
+          toolName,
+          args: {},
+          outcome,
+          result: { content: text, details: { mcpConnect } },
+        });
+        markMcpLoopbackToolCallFinished(capture);
+        parser.push(resultRecord("connect", text, outcome === "failed"));
+        const result = events.find(
+          (event) => event.stream === "tool" && event.data.phase === "result",
+        )?.data.result;
+        expect(result).toEqual({ content: text, details: { mcpConnect } });
+        expect(tracking.withExecutionEvidence({ text: "" }).latestMcpConnectAction).toEqual(
+          mcpConnect,
+        );
+      } finally {
+        tracking.finalizeCapture(() => {});
+      }
+    },
+  );
+
   it("publishes Claude content blocks as the tool result's content", () => {
     const context = buildContext("spawn-receipt");
     const { handlers, events } = eventFixture(context);
