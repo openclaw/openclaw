@@ -48,11 +48,22 @@ enum OpenClawType {
     }
 
     static var subheadSemiBold: Font {
-        self.subheadSemiBold(size: 15)
+        scaledVariable(.display, weight: Display.opticalSemiBold, size: subheadSize, relativeTo: .subheadline)
     }
 
-    static func subheadSemiBold(size: CGFloat) -> Font {
-        self.scaledVariable(.display, weight: Display.opticalSemiBold, size: size, relativeTo: .subheadline)
+    /// `subheadSemiBold` for names that get hard to read at the smallest text sizes. Below the default
+    /// text size the name grows by `points`, but never past its size at the default; from the default
+    /// up, including the accessibility sizes, it matches `subheadSemiBold`.
+    static func subheadSemiBold(growingBelowDefaultBy points: CGFloat) -> Font {
+        Font(self.subheadSemiBoldUIFont(growingBelowDefaultBy: points))
+    }
+
+    static func subheadSemiBoldUIFont(growingBelowDefaultBy points: CGFloat) -> UIFont {
+        let font = self.scaledVariableUIFont(
+            .display, weight: Display.opticalSemiBold, size: Self.subheadSize, relativeTo: .subheadline)
+        // UIFontMetrics returns the base size at the default category, so the cap is that size.
+        guard font.pointSize < Self.subheadSize else { return font }
+        return font.withSize(min(font.pointSize + points, Self.subheadSize))
     }
 
     static var subheadBold: Font {
@@ -319,6 +330,8 @@ enum OpenClawType {
         let disabledBarButtonFont: UIFont
         let textInputFont: UIFont
     }
+
+    private static let subheadSize: CGFloat = 15
 
     private enum Display {
         static let postScriptName = "RedHatDisplay-Regular"

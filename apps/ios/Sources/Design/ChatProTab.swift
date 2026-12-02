@@ -501,7 +501,7 @@ struct ChatProTab: View {
 
     private func sessionHeaderText(title: String?, subtitle: String?) -> some View {
         let name = Text(verbatim: title ?? self.agentDisplayName)
-            .font(title == nil ? OpenClawType.subheadSemiBold : OpenClawType.subheadSemiBold(size: 16))
+            .font(title == nil ? OpenClawType.subheadSemiBold : OpenClawType.subheadSemiBold(growingBelowDefaultBy: 1))
         return ZStack(alignment: .leading) {
             if self.childKey != nil, !self.usesSideToolbar {
                 // At large text sizes the two-line name can be taller than either glass control.
