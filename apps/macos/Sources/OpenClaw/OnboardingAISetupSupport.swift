@@ -154,6 +154,7 @@ extension OnboardingAISetupModel {
     }
 
     struct ActivateResult: Decodable {
+        var activationRecovery: String?
         let ok: Bool
         let modelRef: String?
         let status: String?
@@ -183,7 +184,8 @@ extension OnboardingAISetupModel {
         error: String?,
         preparedModelRef: String?,
         modelActivation: [String: AnyCodable]?,
-        activationRejection: [String: AnyCodable]?) -> Result<ActivateResult, Error>
+        activationRejection: [String: AnyCodable]?,
+        activationRecovery: String? = nil) -> Result<ActivateResult, Error>
     {
         if status == "done", activationRejection == nil,
            let modelRef = modelActivation?["modelRef"]?.value as? String,
@@ -217,7 +219,8 @@ extension OnboardingAISetupModel {
            let failureStatus = rejection["status"]?.value as? String,
            ["auth", "rate_limit", "billing", "timeout", "format", "unavailable", "unknown"].contains(failureStatus)
         {
-            return .failure(OnboardingAISetupError.activationRejected(status: failureStatus, error: error))
+            return .failure(OnboardingAISetupError.activationRejected(
+                status: failureStatus, error: error, recovery: activationRecovery))
         }
         return .failure(status == "error"
             ? OnboardingAISetupError.activationFailed(error ?? "AI setup failed.")
@@ -256,6 +259,8 @@ extension OnboardingAISetupModel {
     struct Failure: Equatable {
         let summary: String
         let detail: String?
+        /// Claude Code failed authentication during the test; recover with its own login command.
+        var claudeCodeSignIn = false
 
         var copyText: String {
             self.detail ?? self.summary
@@ -536,12 +541,12 @@ extension OnboardingAISetupModel {
             : 150_000
     }
 
-    static func activationFailure(_ error: Error, label: String) -> Failure {
+    static func activationFailure(_ error: Error, label: String, kind: String? = nil) -> Failure {
         switch error {
         case OnboardingAISetupError.activationCancelled:
             Failure(summary: error.localizedDescription, detail: nil)
-        case let OnboardingAISetupError.activationRejected(status, detail):
-            self.failure(label: label, status: status, error: detail)
+        case let OnboardingAISetupError.activationRejected(status, detail, recovery):
+            self.failure(label: label, status: status, error: detail, kind: kind, recovery: recovery)
         default:
             self.transportFailure(error.localizedDescription)
         }
@@ -610,8 +615,14 @@ extension OnboardingAISetupModel {
 
     /// Keep the exact Gateway-sanitized error available behind the friendly
     /// summary so users can copy it into support or diagnostics.
-    static func failure(label: String, status: String?, error: String?) -> Failure {
+    static func failure(
+        label: String, status: String?, error: String?, kind: String? = nil, recovery: String? = nil) -> Failure
+    {
         let detail = error?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind == "claude-cli", status == "auth", let detail, !detail.isEmpty {
+            // Keep the key or helper error visible. Only the Gateway can recommend subscription sign-in.
+            return Failure(summary: detail, detail: nil, claudeCodeSignIn: recovery == "claude-code-sign-in")
+        }
         return Failure(
             summary: self.friendlyFailure(label: label, status: status, error: detail),
             detail: detail?.isEmpty == false ? detail : nil)
@@ -679,7 +690,7 @@ enum OnboardingAISetupError: LocalizedError {
     case activationCancelled
     case activationOutcomeUnavailable
     case activationFailed(String)
-    case activationRejected(status: String, error: String?)
+    case activationRejected(status: String, error: String?, recovery: String? = nil)
 
     var errorDescription: String? {
         switch self {
@@ -689,7 +700,7 @@ enum OnboardingAISetupError: LocalizedError {
             "AI setup ended before its result was received. OpenClaw will verify the Gateway before trying again."
         case let .activationFailed(message):
             message
-        case let .activationRejected(_, error):
+        case let .activationRejected(_, error, _):
             error ?? "AI setup failed."
         case .providerCatalogUnavailable:
             "The Gateway is running an older OpenClaw version that doesn’t provide the " +

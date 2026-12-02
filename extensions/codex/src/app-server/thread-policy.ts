@@ -75,6 +75,20 @@ export async function refreshCodexThreadPolicy(
   );
 }
 
+/** An immediate post-compaction continuation cannot rely on the native handoff. */
+export function assertCodexNativeContextFallbackAllowed(
+  client: CodexAppServerClient,
+  threadId: string | undefined,
+  turnContext: string | undefined,
+): void {
+  if (turnContext && threadId && isCodexAppServerLiveThreadProtected(client, threadId)) {
+    throw new AgentHarnessPreflightError(
+      "Protected Codex continuation requires a current parent-local inference relay; the native thread is claimed by active work.",
+      { userMessage: "Codex preserved your active work. Wait for it to finish, then try again." },
+    );
+  }
+}
+
 /**
  * Native compaction rebuilds from the section a persistent thread was started or resumed
  * with and can sample its continuation before any host handoff, so a changed section needs
