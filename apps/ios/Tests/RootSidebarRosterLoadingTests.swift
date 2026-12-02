@@ -11,8 +11,15 @@ struct RootSidebarRosterLoadingTests {
         struct Params: Decodable, Sendable {
             let offset: Int
             let limit: Int
-            let agentId: String
+            struct Relation: Decodable, Sendable {
+                let profileId: String
+                let relationship: String
+            }
+
+            let agentId: String?
             let archived: Bool?
+            let profileRelation: Relation?
+            let sortBy: String?
         }
 
         let id: String
@@ -103,6 +110,33 @@ struct RootSidebarRosterLoadingTests {
             #expect(captured.allSatisfy {
                 $0.method == "sessions.list" && $0.params.limit == 200 &&
                     $0.params.agentId == "alpha" && $0.params.archived == true
+            })
+        }
+    }
+
+    @Test func `my sessions pages across bots without switching the delivery agent`() async throws {
+        try await self.withGateway(reply: { offset in
+            offset == 0
+                ? #"{"sessions":[{"key":"agent:beta:design"}],"hasMore":true,"nextOffset":1}"#
+                : #"{"sessions":[{"key":"agent:alpha:design"}],"hasMore":false}"#
+        }) { appModel, requests in
+            // An unbound viewer must not silently get an unfiltered or cached roster.
+            await #expect(throws: URLError.self) { try await appModel.loadMyChatSessionRoster() }
+            #expect(await requests.values.isEmpty)
+
+            appModel.apply(.connected(GatewaySessionInfo(profileID: "viewer")), to: .operator, route: nil)
+            let roster = try await appModel.loadMyChatSessionRoster()
+            #expect(roster.sessions.map(\.key) == ["agent:beta:design", "agent:alpha:design"])
+            #expect(appModel.chatDeliveryAgentId == "alpha")
+            try appModel.openChat(fromPersonalRoster: #require(roster.sessions.first))
+            #expect(appModel.selectedAgentId == "beta")
+            #expect(appModel.chatSessionKey == "agent:beta:design")
+            #expect(appModel.chatDeliveryAgentId == "beta")
+            let pages = await requests.values
+            #expect(pages.map(\.params.offset) == [0, 1])
+            #expect(pages.allSatisfy {
+                $0.params.agentId == nil && $0.params.archived != true && $0.params.sortBy == "activity" &&
+                    $0.params.profileRelation?.relationship == "owned" && $0.params.profileRelation?.profileId == "viewer"
             })
         }
     }

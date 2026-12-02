@@ -6,6 +6,7 @@ struct RootSidebar: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: RootSidebarModel
+    @State private var showsAllAgents = false
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     @State private var pullToSearch = RootSidebarPullTracker()
     @State private var collapsedParents: Set<String> = []
@@ -36,7 +37,14 @@ struct RootSidebar: View {
             VStack(alignment: .leading, spacing: 16) {
                 self.pagesSection(approvals: rowPass.approvals)
                     .padding(.top, 2)
-                self.sessionArea(rowPass: rowPass)
+                if self.showsAllAgents, self.canShowAllAgents {
+                    RootSidebarMySessions(isVisible: self.isSidebarVisible) {
+                        self.selectSidebarDestination(.chat)
+                    }
+                    .id(self.appModel.operatorAuthorityGeneration)
+                } else {
+                    self.sessionArea(rowPass: rowPass)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
@@ -72,7 +80,10 @@ struct RootSidebar: View {
     private var agentHeader: some View {
         HStack(spacing: 8) {
             if let selectedAgent = self.selectedAgent {
-                RootSidebarAgentIdentity(selectedAgent: selectedAgent)
+                RootSidebarAgentIdentity(
+                    selectedAgent: selectedAgent,
+                    canShowAll: self.canShowAllAgents,
+                    showsAll: self.$showsAllAgents)
             } else {
                 Image("OpenClawHorizontal")
                     .resizable()
@@ -91,6 +102,10 @@ struct RootSidebar: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+
+    private var canShowAllAgents: Bool {
+        self.selectableAgents.count > 1 && self.appModel.connectedSidebarProfileID != nil
     }
 
     private var selectableAgents: [AgentSummary] {
@@ -783,6 +798,12 @@ private struct RootSidebarAgentIdentity: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let selectedAgent: AgentSummary
+    let canShowAll: Bool
+    @Binding var showsAll: Bool
+
+    private var isAllSelected: Bool {
+        self.showsAll && self.canShowAll
+    }
 
     var body: some View {
         let selectedAgent = self.selectedAgent
@@ -790,24 +811,34 @@ private struct RootSidebarAgentIdentity: View {
         if agents.count > 1 {
             Menu {
                 Picker(selection: Binding(
-                    get: { selectedAgent.id },
-                    set: { self.appModel.setSelectedAgentId($0) }))
-                {
-                    ForEach(agents, id: \.id) { agent in
+                    get: { self.isAllSelected ? nil : selectedAgent.id },
+                    set: { (agentID: String?) in
+                        self.showsAll = agentID == nil && self.canShowAll
+                        if let agentID { self.appModel.setSelectedAgentId(agentID) }
+                    })) {
                         Label {
-                            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
+                            Text(String(localized: "Show all"))
                                 .font(OpenClawType.subheadSemiBold)
                         } icon: {
-                            self.agentMenuAvatarImage(agent)
-                                .renderingMode(.original)
+                            Image(systemName: "person.2")
                         }
-                        .tag(agent.id)
+                        .tag(nil as String?)
+                        .disabled(!self.canShowAll)
+                        ForEach(agents, id: \.id) { agent in
+                            Label {
+                                Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
+                                    .font(OpenClawType.subheadSemiBold)
+                            } icon: {
+                                self.agentMenuAvatarImage(agent)
+                                    .renderingMode(.original)
+                            }
+                            .tag(Optional(agent.id))
+                        }
+                    } label: {
+                        Text(String(localized: "Agent"))
+                            .font(OpenClawType.subheadSemiBold)
                     }
-                } label: {
-                    Text(String(localized: "Agent"))
-                        .font(OpenClawType.subheadSemiBold)
-                }
-                .pickerStyle(.inline)
+                    .pickerStyle(.inline)
             } label: {
                 self.agentSelectorLabel(selectedAgent, showsPicker: true)
             }
@@ -815,7 +846,7 @@ private struct RootSidebarAgentIdentity: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("RootTabs.Sidebar.AgentSelector")
             .accessibilityLabel(String(localized: "Agent"))
-            .accessibilityValue(AgentIdentityPresentation.displayName(for: selectedAgent))
+            .accessibilityValue(self.selectorTitle)
         } else {
             self.agentSelectorLabel(selectedAgent, showsPicker: false)
                 .accessibilityElement(children: .combine)
@@ -823,10 +854,21 @@ private struct RootSidebarAgentIdentity: View {
         }
     }
 
+    private var selectorTitle: String {
+        self.isAllSelected ? String(localized: "Show all") :
+            AgentIdentityPresentation.displayName(for: self.selectedAgent)
+    }
+
     private func agentSelectorLabel(_ agent: AgentSummary, showsPicker: Bool) -> some View {
         HStack(spacing: 9) {
-            self.agentAvatarBadge(agent, size: 36)
-            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
+            if self.isAllSelected {
+                Image(systemName: "person.2")
+                    .frame(width: 36, height: 36)
+                    .accessibilityHidden(true)
+            } else {
+                self.agentAvatarBadge(agent, size: 36)
+            }
+            Text(verbatim: self.selectorTitle)
                 .font(OpenClawType.subheadSemiBold)
                 .foregroundStyle(OpenClawSidebarPalette.textStrong)
                 .lineLimit(1)

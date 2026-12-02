@@ -99,6 +99,82 @@ struct ChatSessionRosterSnapshot: Sendable {
 }
 
 extension NodeAppModel {
+    var connectedSidebarProfileID: String? {
+        self.connection.operator.connectedInfo?.profileID?.trimmedNonEmpty
+    }
+
+    /// The personal list never reads or overwrites a single agent's offline roster.
+    func loadMyChatSessionRoster() async throws -> ChatSessionRosterSnapshot {
+        guard let profileID = self.connectedSidebarProfileID else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        return try await self.fetchChatSessionRoster(
+            gatewayID: self.chatTranscriptCacheGatewayID,
+            agentID: nil,
+            profileID: profileID,
+            limit: RootSidebarModel.sessionLimit,
+            archived: false)
+    }
+
+    func personalRosterAgentID(for session: OpenClawChatSessionEntry) -> String? {
+        OpenClawChatSessionKey.agentID(from: session.key) ?? session.agentId?.trimmedNonEmpty ?? self
+            .gatewayDefaultAgentId
+    }
+
+    func openChat(fromPersonalRoster session: OpenClawChatSessionEntry) {
+        if let agentID = self.personalRosterAgentID(for: session), agentID != self.selectedAgentId {
+            self.setSelectedAgentId(agentID)
+        }
+        self.openChat(sessionKey: session.key, preview: session)
+    }
+
+    private func fetchChatSessionRoster(
+        gatewayID sourceGatewayID: String?,
+        agentID: String?,
+        profileID: String? = nil,
+        limit: Int,
+        archived: Bool) async throws -> ChatSessionRosterSnapshot
+    {
+        guard let sourceGatewayID,
+              let route = await self.operatorSession.currentRoute(ifGatewayID: sourceGatewayID)
+        else { throw URLError(.notConnectedToInternet) }
+
+        // Every page belongs to one physical authenticated Gateway route;
+        // reconnects and gateway switches must never splice two rosters.
+        return try await ChatSessionRosterSnapshot.collect { offset in
+            let base = OpenClawChatGatewayRequests.sessionsList(
+                limit: limit,
+                search: nil,
+                archived: archived,
+                agentID: agentID,
+                offset: offset)
+            // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
+            var params = base.params
+            params["includeDerivedTitles"] = AnyCodable(true)
+            if let profileID {
+                params["profileRelation"] = AnyCodable(["profileId": profileID, "relationship": "owned"])
+                params["sortBy"] = AnyCodable("activity")
+                params["excludeSubagents"] = AnyCodable(true)
+                params["configuredAgentsOnly"] = AnyCodable(true)
+            }
+            let request = OpenClawChatGatewayRequest(
+                method: base.method, params: params, timeoutMs: base.timeoutMs)
+            let data = try await self.operatorSession.request(request, ifCurrentRoute: route)
+            let response: Result<OpenClawChatSessionsListResponse, Error>
+            do {
+                response = try await .success(GatewayPayloadDecoding.decode(
+                    OpenClawChatSessionsListResponse.self, from: data))
+            } catch {
+                response = .failure(error)
+            }
+            // Decoding suspends this owner; a retired page or error cannot publish a partial roster.
+            guard await self.operatorSession.currentRoute(ifGatewayID: sourceGatewayID) == route else {
+                throw CancellationError()
+            }
+            return try response.get()
+        }
+    }
+
     func loadChatSessionRoster(
         limit: Int,
         archived: Bool = false,
@@ -126,38 +202,8 @@ extension NodeAppModel {
                     totalCount: response.totalCount,
                     isComplete: response.hasMore != true)
             } else {
-                guard let sourceGatewayID,
-                      let route = await self.operatorSession.currentRoute(ifGatewayID: sourceGatewayID)
-                else { throw URLError(.notConnectedToInternet) }
-
-                // Every page belongs to one physical authenticated Gateway route;
-                // reconnects and gateway switches must never splice two rosters.
-                snapshot = try await ChatSessionRosterSnapshot.collect { offset in
-                    let base = OpenClawChatGatewayRequests.sessionsList(
-                        limit: limit,
-                        search: nil,
-                        archived: archived,
-                        agentID: sourceAgentID,
-                        offset: offset)
-                    // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
-                    var params = base.params
-                    params["includeDerivedTitles"] = AnyCodable(true)
-                    let request = OpenClawChatGatewayRequest(
-                        method: base.method, params: params, timeoutMs: base.timeoutMs)
-                    let data = try await self.operatorSession.request(request, ifCurrentRoute: route)
-                    let response: Result<OpenClawChatSessionsListResponse, Error>
-                    do {
-                        response = try await .success(GatewayPayloadDecoding.decode(
-                            OpenClawChatSessionsListResponse.self, from: data))
-                    } catch {
-                        response = .failure(error)
-                    }
-                    // Decoding suspends this owner; a retired page or error cannot publish a partial roster.
-                    guard await self.operatorSession.currentRoute(ifGatewayID: sourceGatewayID) == route else {
-                        throw CancellationError()
-                    }
-                    return try response.get()
-                }
+                snapshot = try await self.fetchChatSessionRoster(
+                    gatewayID: sourceGatewayID, agentID: sourceAgentID, limit: limit, archived: archived)
                 guard GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID),
                       self.chatDeliveryAgentId == sourceAgentID
                 else {
