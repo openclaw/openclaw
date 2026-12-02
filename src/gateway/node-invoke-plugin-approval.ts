@@ -133,8 +133,7 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
         severity: input.severity ?? "warning",
         ...(allowedDecisions === undefined ? {} : { allowedDecisions }),
         toolName: sanitizeOptionalMeta(input.toolName),
-        toolCallId:
-          callerIdentity?.nodeInvokeToolCallId ?? normalizeOptionalString(input.toolCallId) ?? null,
+        toolCallId: normalizeOptionalString(input.toolCallId) ?? null,
         agentId:
           callerIdentity?.agentId ??
           scopedAuthority?.agentId ??

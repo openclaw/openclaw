@@ -129,7 +129,7 @@ describe("applyPluginNodeInvokePolicy", () => {
         const approval = await ctx.approvals?.request({
           title: "Inspect document",
           description: "Request access",
-          toolCallId: "untrusted-input",
+          toolCallId: "plugin-correlation",
         });
         return { ok: true, payload: { approval, toolCallId: ctx.toolCallId, runId: ctx.runId } };
       });
@@ -140,7 +140,7 @@ describe("applyPluginNodeInvokePolicy", () => {
         idempotencyKey: "forged:call-id",
         params: { toolCallId: "forged", runId: "run-forged" },
       });
-      expect(record.request.toolCallId).toBe("call-bound");
+      expect(record.request.toolCallId).toBe("plugin-correlation");
       expect(
         await fixture.manager.resolve(record.id, "deny", "fake display name", {
           operatorReview: { reviewerId: "reviewer-7" },

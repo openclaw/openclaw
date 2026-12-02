@@ -107,7 +107,8 @@ export function publishApprovalDecision(
     }),
   });
   // Invoke observers synchronously. Discard failures without logging private metadata.
-  for (const listener of [...state.listeners]) {
+  const listenersAtSettlement = [...state.listeners];
+  for (const listener of listenersAtSettlement) {
     if (!state.listeners.has(listener)) {
       continue;
     }

@@ -532,9 +532,7 @@ describe("exec approval signed agent runtime", () => {
           deviceId: "reviewer",
           scopes: ["operator.admin", "operator.approvals"],
         });
-        if (method === "approval.resolve") {
-          client.authenticatedUserId = "reviewer-user";
-        }
+        client.authenticatedUserId = "reviewer-user";
         client.connect.client.displayName = "forged name";
         const body = {
           id: record.id,
@@ -572,15 +570,11 @@ describe("exec approval signed agent runtime", () => {
             resolvedAtMs: expect.any(Number),
           },
         });
-        if (method === "approval.resolve") {
-          expect(events[0]?.data.reviewerId).toBe("reviewer-user");
-        } else {
-          expect(events[0]?.data).not.toHaveProperty("reviewerId");
-        }
+        expect(events[0]?.data.reviewerId).toBe("reviewer-user");
         expect(JSON.stringify(events)).not.toMatch(/echo ok|forged name|forged-session-id/);
-        expect(JSON.stringify(vi.mocked(context.broadcast).mock.calls)).not.toContain(
-          "reviewer-user",
-        );
+        const broadcasts = vi.mocked(context.broadcastToConnIds).mock.calls;
+        expect(broadcasts).toHaveLength(1);
+        expect(JSON.stringify([broadcasts, respond.mock.calls])).not.toContain("reviewer-user");
       });
     },
   );
