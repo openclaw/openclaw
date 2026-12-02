@@ -4,10 +4,16 @@ import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compa
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
-import { cronTestDeps, cronTestJob } from "../cron/service.fixture-builders.test-support.js";
+import {
+  cronTestDeps,
+  cronTestInput,
+  cronTestJob,
+} from "../cron/service.fixture-builders.test-support.js";
+import { CronService } from "../cron/service.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
-import { resetSystemEventsForTest } from "../infra/system-events.js";
+import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
+import { peekSystemEvents, resetSystemEventsForTest } from "../infra/system-events.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
   installRequesterCronAuthorityTestHooks,
@@ -90,6 +96,41 @@ it("keeps a saved notice through an occurrence that ends without starting", asyn
   expect(await occurrenceNotices(job, slot, { starts: false })).toEqual([NOTICE]);
   restart();
   expect(await occurrenceNotices(job, slot + DAY_MS)).toEqual([NOTICE]);
+});
+
+it("withdraws only the disabled reminder's queued notices", async () => {
+  const adapter = gateway();
+  const discard = vi.fn(adapter.discardDeferredSessionEvents);
+  const deps = cronTestDeps({
+    storePath: resolveDefaultCronStorePath(process.env),
+    cronEnabled: false,
+    defaultAgentId: "main",
+    ...adapter,
+    discardDeferredSessionEvents: discard,
+  });
+  const cron = new CronService(deps);
+  const job = await cron.add(
+    cronTestInput({ agentId: "main", sessionTarget: `session:${SESSION}` }),
+  );
+  const { slot } = await deferNotice();
+  await adapter.deferSessionEvent("Cancelled", job, undefined, () => {}, slot);
+
+  await cron.update(job.id, { enabled: false });
+  expect(peekSystemEvents(SESSION)).toEqual([NOTICE]);
+
+  await cron.update(job.id, { enabled: true });
+  discard.mockRejectedValueOnce(new Error("disk full"));
+  await expect(cron.update(job.id, { enabled: false })).resolves.toMatchObject({ enabled: false });
+  expect(deps.log.warn).toHaveBeenCalledWith(
+    { jobId: job.id, error: "Error: disk full" },
+    "cron: saved deferred notices were not removed",
+  );
+});
+
+it("does not restore a notice an older Gateway left on a disabled reminder", async () => {
+  const { job, slot } = await deferNotice();
+  restart();
+  expect(await occurrenceNotices({ ...job, enabled: false }, slot)).toEqual([]);
 });
 
 it("keeps a saved notice through a slot skipped outside active hours", async () => {

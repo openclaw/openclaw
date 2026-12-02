@@ -202,7 +202,7 @@ export function createGatewayCronTargetResolver(
   return {
     resolveCronAgent,
     resolveCronTarget,
-    ...createScheduledNoticeOwner(env, storeKey, resolveReceiverTarget, log),
+    ...createScheduledNoticeOwner(env, storeKey, resolveReceiverTarget),
     enqueueSessionEvent,
   };
 }

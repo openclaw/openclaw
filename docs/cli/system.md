@@ -41,6 +41,7 @@ targets the **main** session by default and waits behind existing work. The
 legacy default mode, `next-heartbeat`, attaches the event to a suitable scheduled
 automation for that session; it reports an error if no eligible job exists.
 If the Gateway restarts before that job runs, the notice stays with the job.
+Disabling or removing the job discards its pending notices.
 It does not move to another reminder or to the next user message.
 Use an explicit automation schedule when you need delayed work.
 

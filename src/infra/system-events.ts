@@ -94,6 +94,8 @@ type PreparedAutomationNotice = {
 };
 type AutomationNoticeOwner = {
   jobId: string;
+  /** Identifies the receiving job within its cron store, across changes of session target. */
+  receiverKey?: string;
   /** The selected scheduled slot, independent of a later manual or early occurrence. */
   notBeforeRunAtMs?: number;
   /** The saved record a restored notice came from; one queued occurrence per record. */
@@ -488,7 +490,7 @@ export function enqueueAutomationSystemEvent(
   return "queued";
 }
 
-/** Withdraws a deferred notice whose acceptance failed before any turn adopted it. */
+/** Withdraws one queued notice before a turn adopts it. */
 export function withdrawAutomationSystemEvent(sessionKey: string, durableKey: string): void {
   const event = getSessionQueue(sessionKey)?.queue.find((candidate) => {
     const owner = turnOwners.get(candidate);
@@ -496,6 +498,18 @@ export function withdrawAutomationSystemEvent(sessionKey: string, durableKey: st
   });
   if (event) {
     consumeSelectedSystemEventEntries(sessionKey, [event]);
+  }
+}
+
+/** A receiver can still have queued notices at an earlier session target. */
+export function withdrawAutomationReceiverNotices(receiverKey: string): void {
+  for (const [sessionKey, { queue }] of queues) {
+    const notices = queue.filter(
+      (event) => turnOwners.get(event)?.automation?.receiverKey === receiverKey,
+    );
+    if (notices.length) {
+      consumeSelectedSystemEventEntries(sessionKey, notices);
+    }
   }
 }
 
