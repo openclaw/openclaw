@@ -1,10 +1,16 @@
 // Decides whether a change to the SQLite or PostgreSQL schema raises a store's reader floor.
 // The floor rules come from the store owners; this file only compares base and head facts.
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import {
+  projectCompatiblePostgresCatalog,
+  type PostgresCatalogFact,
+} from "../../src/infra/database-engine/postgres-catalog.ts";
 import { isValidSchemaMinReader } from "../../src/infra/database-engine/schema-floor.ts";
 import { parseSqliteTableDefinition } from "../../src/infra/sqlite-schema-contract-assembly.ts";
 import {
   collectSqliteSchemaIssues,
+  compareTableDefinitions,
   type SqliteSchemaCompatibility,
   type SqliteSchemaIssue,
 } from "../../src/infra/sqlite-schema-contract.ts";
@@ -19,6 +25,7 @@ export type FloorSide = {
   /** Every exported compatibility object of the family's allowlist modules. */
   compatibility: CompatibilityExports;
   postgresSteps: readonly PostgresStep[];
+  postgresCatalog: readonly PostgresCatalogFact[];
 };
 export type FloorInput = {
   base: Record<SchemaFamily, FloorSide>;
@@ -173,6 +180,68 @@ function findAllowlistBypasses(
   return found;
 }
 
+/** Feed generated PostgreSQL facts to the same base-reader definition classifier as SQLite. */
+function postgresIssues(
+  before: readonly PostgresCatalogFact[],
+  after: readonly PostgresCatalogFact[],
+  compatibility: SqliteSchemaCompatibility,
+): SqliteSchemaIssue[] {
+  const projected = new Set(projectCompatiblePostgresCatalog(after, before));
+  const definitions = (catalog: readonly PostgresCatalogFact[]) => {
+    const tables = new Map<string, { columns: Map<string, string>; constraints: string[] }>();
+    for (const fact of catalog) {
+      if (!tables.has(fact.table)) {
+        tables.set(fact.table, { columns: new Map(), constraints: [] });
+      }
+      const table = tables.get(fact.table)!;
+      if (
+        fact.kind === "column" &&
+        fact.value &&
+        typeof fact.value === "object" &&
+        "name" in fact.value
+      ) {
+        table.columns.set(String(fact.value.name), JSON.stringify(fact.value));
+      } else if (fact.kind !== "table") {
+        table.constraints.push(JSON.stringify({ kind: fact.kind, value: fact.value }));
+      }
+    }
+    for (const table of tables.values()) {
+      table.constraints.sort();
+    }
+    return tables;
+  };
+  const expected = definitions(before);
+  const actual = definitions(after);
+  const additive = new Set(
+    after
+      .filter((fact) => fact.kind === "column" && !projected.has(fact))
+      .map((fact) => JSON.stringify(fact.value)),
+  );
+  const issues: SqliteSchemaIssue[] = [];
+  for (const [name, definition] of expected) {
+    if (compatibility.excludedTables?.includes(name)) {
+      continue;
+    }
+    const head = actual.get(name);
+    if (!head) {
+      if (!compatibility.allowedMissingTables?.includes(name)) {
+        issues.push({
+          code: "missing-table",
+          objectName: name,
+          message: `table ${name} is removed or renamed`,
+        });
+      }
+      continue;
+    }
+    issues.push(
+      ...compareTableDefinitions(name, head, definition, compatibility, (column) =>
+        additive.has(column),
+      ),
+    );
+  }
+  return issues;
+}
+
 /** One paragraph per floor raise or unchecked floor risk; empty when every store keeps its floor. */
 export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
   const messages: string[] = [];
@@ -196,11 +265,6 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
             /^fragment-.*\.postgres\.sql$/.test(name) ||
             name === "runtime.ts";
     });
-    if (changedCatalogs.length > 0 && after.version === before.version) {
-      messages.push(
-        `schema-reader-floor: this PR changes the generated PostgreSQL schema catalog (\`${changedCatalogs.join("`, `")}\`) without a schema version bump for the ${family} family. Nothing checks whether a PostgreSQL catalog change is additive, so existing PostgreSQL databases may fail admission after it (old floor ${before.version}; new floor unknown). The additive way: keep the existing catalog as it is and add a table that its owner creates on first use; a change to existing tables needs a version step with its migration. If the change is additive, a maintainer lands this PR by hand.`,
-      );
-    }
     // Readers at the old floor run the base classifier, so the base allowlists decide.
     const compatibility = before.compatibility[store.compatibility];
     if (!compatibility) {
@@ -241,6 +305,22 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     );
     // The base store's PostgreSQL floor is the one its newest step declares.
     const oldFloor = baseFloors.get(before.version) ?? before.version;
+    const pgIssues = postgresIssues(before.postgresCatalog, after.postgresCatalog, compatibility);
+    const newStep = after.postgresSteps.findLast((step) => step.version === after.version);
+    const newFloor = newStep
+      ? (newStep.minReader ?? newStep.version)
+      : after.version > before.version
+        ? after.version
+        : oldFloor;
+    const floorMoves = isValidSchemaMinReader(after.version, newFloor) && newFloor > oldFloor;
+    const unclassifiedCatalogEdit =
+      changedCatalogs.length > 0 &&
+      isDeepStrictEqual(before.postgresCatalog, after.postgresCatalog);
+    if (!floorMoves && (pgIssues.length > 0 || unclassifiedCatalogEdit)) {
+      messages.push(
+        `schema-reader-floor: the ${store.postgres} catalog change is not additive or cannot be classified from generated facts (\`${changedCatalogs.join("`, `")}\`); schema ${before.version} -> ${after.version}, reader floor ${oldFloor} -> ${newFloor}. ${pgIssues.map((issue) => `${issue.code}: ${issue.objectName}`).join("; ") || "generated DDL changes without corresponding catalog facts"}. Raise the family's reader floor with an incompatible change, or keep its existing objects and add nullable columns or new tables. ${LANDING}`,
+      );
+    }
     for (const { version, minReader } of after.postgresSteps) {
       // The migration adapter records a floor below the version; the runtime refuses to read an invalid one.
       if (

@@ -49,10 +49,19 @@ or changes existing tables without a version bump: a per-agent step the classifi
 of the base build rejects (the base allowlists decide, because older readers run
 them), every shared-state version bump, a new PostgreSQL step without a supported
 `minReader` at or below the floor of the base's newest step, a raised `minReader`
-on an existing PostgreSQL step, a generated PostgreSQL catalog change without its
-owning family's schema version bump, a new allowlist entry for an existing table,
-column or index, and any edit to the classifier itself. The check has no in-repo
-bypass; maintainers land an intended floor raise by hand.
+on an existing PostgreSQL step, and a non-additive generated PostgreSQL catalog
+change that retains the old reader floor, even when the schema version advances.
+PostgreSQL facts use the same base-reader definition classifier and allowances
+as SQLite, with PostgreSQL's admission owner deciding nullable additions.
+Generated DDL edits with unchanged catalog facts cannot be classified and also
+fail if the floor does not advance. New allowlist entries for existing objects
+and classifier edits remain guarded. The check has no in-repo bypass;
+maintainers land an intended floor raise by hand.
+
+An edit to an existing PostgreSQL migration is detected only when its generated
+catalog or DDL changes. SQL-only edits with unchanged generated outputs, data
+transforms, and reader behavior outside catalog facts are not checked; this
+check does not parse migration SQL.
 
 Catalog checks permit unknown tables and nullable columns while validating known
 objects. A column-local `CHECK` is additive only if it accepts both explicit NULL

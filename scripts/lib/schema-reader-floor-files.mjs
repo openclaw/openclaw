@@ -23,6 +23,7 @@ export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "src/state/openclaw-agent-db-schema-helpers.ts",
   "src/state/openclaw-agent-db-schema.ts",
   "src/state/openclaw-state-schema-publication.ts",
+  "src/infra/database-engine/postgres-catalog.ts",
   "scripts/check-schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor-files.mjs",

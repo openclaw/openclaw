@@ -621,11 +621,12 @@ function compareTablePragmaFacts(
   return issues;
 }
 
-function compareTableDefinitions(
+export function compareTableDefinitions(
   tableName: string,
   actual: SqliteTableDefinition | null,
   expected: SqliteTableDefinition | null,
   compatibility: SqliteSchemaCompatibility,
+  isAdditiveColumn: (definition: string) => boolean = isCompatibleAdditiveColumnDefinition,
 ): SqliteSchemaIssue[] {
   const issues: SqliteSchemaIssue[] = [];
   const add = (code: SqliteSchemaIssueCode, objectName: string) => {
@@ -645,10 +646,7 @@ function compareTableDefinitions(
       if (allowedDefinitions.some((allowed) => normalizeSqlWhitespace(allowed) === definition)) {
         continue;
       }
-      if (
-        compatibility.allowCompatibleAdditiveColumns &&
-        isCompatibleAdditiveColumnDefinition(definition)
-      ) {
+      if (compatibility.allowCompatibleAdditiveColumns && isAdditiveColumn(definition)) {
         continue;
       }
       add("unexpected-column", objectName);

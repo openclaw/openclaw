@@ -1363,6 +1363,7 @@ const schemaReaderFloorPaths = [
   "src/state/openclaw-agent-db-schema-helpers.ts",
   "src/state/openclaw-agent-db-schema.ts",
   "src/state/openclaw-state-schema-publication.ts",
+  "src/infra/database-engine/postgres-catalog.ts",
 ];
 const runSchemaReaderFloor =
   existsSync("scripts/check-schema-reader-floor.mts") &&
