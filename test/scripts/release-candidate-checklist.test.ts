@@ -1853,6 +1853,14 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         pullRequests: new Set([...shippedPullRequests].slice(1)),
       })),
     ).toThrow("lists PRs absent from shipped baseline v2026.6.11: #101");
+    // Work shipped through a beta row or backport is accepted from baseline tag evidence.
+    expect(
+      checkProvenance(changelog, {
+        targetSha: recordedTarget,
+        loadShippedBaseline: () => ({ ref: "v2026.6.11", pullRequests: new Set([102]) }),
+        loadShippedHistoryPullRequests: () => new Set([101]),
+      }).status,
+    ).toBe("passed");
     expect(() =>
       validate(
         changelog.replace("- **PR #123** fix: example.", "- **PR #101** fix: already shipped."),

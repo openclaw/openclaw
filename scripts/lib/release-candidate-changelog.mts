@@ -20,6 +20,7 @@ import {
 import {
   canonicalMainHistoryFor,
   loadChangelogShippedBaseline,
+  loadShippedBaselineEvidencePullRequests,
 } from "./release-changelog-baseline.mts";
 
 type StringFields<K extends string> = Record<K, string>;
@@ -80,6 +81,7 @@ export function validateCandidateChangelogProvenance({
   rootDir = process.cwd(),
   isAncestor = (ancestor, target) => gitIsAncestor(ancestor, target, rootDir),
   loadShippedBaseline,
+  loadShippedHistoryPullRequests = (ref) => loadShippedBaselineEvidencePullRequests(ref, rootDir),
 }: {
   changelog: string;
   version: string;
@@ -88,6 +90,7 @@ export function validateCandidateChangelogProvenance({
   rootDir?: string;
   isAncestor?: (ancestor: string, target: string) => boolean;
   loadShippedBaseline?: (ref: string) => { pullRequests: Set<number>; diagnostics?: string[] };
+  loadShippedHistoryPullRequests?: (ref: string) => Set<number>;
 }) {
   // Beta and correction tags may carry their own changelog heading.
   let section: string | undefined;
@@ -171,7 +174,14 @@ export function validateCandidateChangelogProvenance({
         `release contribution record repeats shipped PR exclusions across baselines: ${duplicateExclusions.map((number) => `#${number}`).join(", ")}`,
       );
     }
-    const absent = baseline.pullRequests.filter((number) => !loaded.pullRequests.has(number));
+    // Stable records can omit work that shipped through a beta row or backport. Accept
+    // the exclusion when the immutable baseline tag history or its records prove it.
+    let history: Set<number> | undefined;
+    const absent = baseline.pullRequests.filter(
+      (number) =>
+        !loaded.pullRequests.has(number) &&
+        !(history ??= loadShippedHistoryPullRequests(baseline.ref)).has(number),
+    );
     if (absent.length > 0) {
       throw new Error(
         `release contribution record lists PRs absent from shipped baseline ${baseline.ref}: ${absent.map((number) => `#${number}`).join(", ")}`,
@@ -181,6 +191,12 @@ export function validateCandidateChangelogProvenance({
     if (retained.length > 0) {
       throw new Error(
         `release contribution record still contains shipped PRs from ${baseline.ref}: ${retained.map((number) => `#${number}`).join(", ")}`,
+      );
+    }
+    const credited = baseline.pullRequests.filter((number) => recordedPullRequests.has(number));
+    if (credited.length > 0) {
+      throw new Error(
+        `release contribution record both credits and excludes PRs from shipped baseline ${baseline.ref}: ${credited.map((number) => `#${number}`).join(", ")}`,
       );
     }
     for (const number of baseline.pullRequests) {
