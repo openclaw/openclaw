@@ -1,0 +1,264 @@
+import { sql } from "kysely";
+import {
+  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+  type BackgroundResultPlacement,
+  isPendingBackgroundResultMessage,
+  readBackgroundResultPlacement,
+} from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
+import { jsonPathValue } from "../../infra/database-engine/json-values.js";
+import {
+  executeSqliteQueryTakeFirstSync,
+  iterateSqliteQuerySync,
+} from "../../infra/kysely-sync.js";
+import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { chunkItems } from "../../utils/chunk-items.js";
+import {
+  getActiveTranscriptKysely,
+  readCurrentProjectionSnapshot,
+  selectActiveTranscriptIdentityRows,
+} from "./session-accessor.sqlite-projection-read.js";
+import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
+import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
+import {
+  MODEL_CONTEXT_PAGE_SIZE,
+  type ModelContextNavigationRow,
+} from "./session-model-context-pages.js";
+import type { ContextEntry } from "./session-model-context-window.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
+
+export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
+
+/** Borrow the active-path owner before projecting payloads in a compacted model window. */
+export function readCompactedModelContextNavigation(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
+  readRows: (
+    after: number,
+    end: number,
+    sequences?: number[],
+  ) => Iterable<ModelContextNavigationRow>,
+) {
+  try {
+    const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+      // Opaque imported ancestry needs the full tree's retained-anchor normalization.
+      if (projection.hasUnindexedPrefix) {
+        return undefined;
+      }
+      const boundary = readLatestActiveBoundaryMetadata(projection, "context");
+      // Resets use paired retention; absent boundaries still need exact prefix byte costs.
+      if (boundary?.event_type !== "compaction") {
+        return undefined;
+      }
+      const boundaryRow = Array.from(readRows(boundary.seq - 1, boundary.seq))[0];
+      if (boundaryRow?.entry.type !== "compaction") {
+        return undefined;
+      }
+      const sessionId = resolved.sessionId;
+      const keepId = boundaryRow.entry.firstKeptEntryId;
+      const start =
+        keepId === undefined
+          ? boundary.active_position
+          : executeSqliteQueryTakeFirstSync(
+              database.db,
+              selectActiveTranscriptIdentityRows(database)
+                .select("active.active_position")
+                .where("identity.session_id", "=", sessionId)
+                .where("identity.event_id", "=", keepId),
+            )?.active_position;
+      // Unknown/off-branch keep markers retain the canonical reader's behavior.
+      if (start === undefined || start > boundary.active_position) {
+        return undefined;
+      }
+      const db = getActiveTranscriptKysely(database);
+      const activeRows = db
+        .selectFrom("session_transcript_active_events as active")
+        .leftJoin("transcript_event_identities as identity", (join) =>
+          join
+            .onRef("identity.session_id", "=", "active.session_id")
+            .onRef("identity.seq", "=", "active.event_seq"),
+        )
+        .select([
+          "active.event_seq",
+          "active.active_position",
+          "identity.event_id",
+          "identity.event_type",
+        ])
+        .where("active.session_id", "=", sessionId)
+        .orderBy("active.active_position", "asc");
+      const window = Array.from(
+        iterateSqliteQuerySync(
+          database.db,
+          activeRows.where("active.active_position", ">=", start),
+        ),
+      );
+      const dependency = /* kysely-allow-raw: fixed stored dependency navigation column. */ sql.ref(
+        "facts.dependency_navigation_json",
+      );
+      // The discarded prefix reaches the window only through unplaced background results,
+      // placements of those results, and the latest thinking level. Select just those rows,
+      // plus any row whose dependency facts cannot be certified.
+      const prefix = iterateSqliteQuerySync(
+        database.db,
+        activeRows
+          .leftJoin("session_transcript_active_event_facts as facts", (join) =>
+            join
+              .onRef("facts.session_id", "=", "active.session_id")
+              .onRef("facts.seq", "=", "active.event_seq"),
+          )
+          .select("facts.dependency_navigation_json")
+          .where("active.active_position", "<", start)
+          .where((eb) =>
+            eb.or([
+              eb("identity.event_type", "is", null),
+              eb("identity.event_type", "in", ["thinking_level_change", "reset", "branch_summary"]),
+              // Context-eligible messages never carry dependency navigation.
+              eb.and([
+                eb("facts.seq", "is", null),
+                eb.or([
+                  eb("identity.event_type", "!=", "message"),
+                  eb("active.context_eligible", "is not", 1),
+                ]),
+              ]),
+              eb.and([
+                eb("identity.event_type", "=", "message"),
+                eb(
+                  jsonPathValue(
+                    database.db,
+                    dependency,
+                    sql.lit("$.message.openclawModelPlacement"),
+                  ),
+                  "=",
+                  "pending",
+                ),
+              ]),
+              eb.and([
+                eb("identity.event_type", "=", "custom"),
+                eb(
+                  jsonPathValue(database.db, dependency, sql.lit("$.customType")),
+                  "=",
+                  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                ),
+              ]),
+            ]),
+          ),
+      );
+      // Mirror canonical pending-result retention over the discarded prefix.
+      const pending = new Map<string, (typeof window)[number]>();
+      let thinking: (typeof window)[number] | undefined;
+      for (const row of prefix) {
+        if (row.event_id === null || row.event_type === null) {
+          return undefined;
+        }
+        if (row.event_type === "reset" || row.event_type === "branch_summary") {
+          pending.clear();
+          continue;
+        }
+        if (row.event_type === "thinking_level_change") {
+          thinking = row;
+          continue;
+        }
+        // Missing identities or dependency facts cannot certify what the prefix omits.
+        if (row.dependency_navigation_json === null) {
+          return undefined;
+        }
+        // SAFETY: Stored dependency navigation is produced by the transcript facts owner.
+        const entry = JSON.parse(row.dependency_navigation_json) as ContextEntry;
+        if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
+          pending.set(row.event_id, row);
+          continue;
+        }
+        let placement: BackgroundResultPlacement | undefined;
+        try {
+          placement = readBackgroundResultPlacement(entry);
+        } catch {
+          // The canonical reader owns invalid-placement errors.
+          return undefined;
+        }
+        for (const id of placement?.resultEntryIds ?? []) {
+          pending.delete(id);
+        }
+      }
+      if (window.some((row) => row.event_type === "thinking_level_change")) {
+        thinking = undefined;
+      }
+      const carried = [...(thinking ? [thinking] : []), ...pending.values()].toSorted(
+        (left, right) => left.active_position - right.active_position,
+      );
+      const rows = new Map([[boundary.seq, boundaryRow]]);
+      for (const batch of chunkItems(
+        [...carried, ...window].filter((row) => row.event_seq !== boundary.seq),
+        MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
+      )) {
+        for (const row of readRows(
+          -1,
+          projection.state.indexedSeq,
+          batch.map((identity) => identity.event_seq),
+        )) {
+          rows.set(row.entry.seq, row);
+        }
+      }
+      const hasModel = window.some((identity) => {
+        const entry = rows.get(identity.event_seq)?.entry;
+        return (
+          (entry?.type === "model_change" && !isTranscriptArtifactProvider(entry.provider)) ||
+          (entry?.type === "message" &&
+            entry.message.role === "assistant" &&
+            !isTranscriptArtifactProvider(entry.message.provider))
+        );
+      });
+      // Without a model state in the window, inference may still depend on an old assistant.
+      if (!hasModel) {
+        return undefined;
+      }
+      const ids = new Set([...carried, ...window].map((row) => row.event_id));
+      const entries: ContextEntry[] = [];
+      for (const identity of [...carried, ...window]) {
+        const entry = rows.get(identity.event_seq)?.entry;
+        // Native duplicate-member semantics must agree with the recorded identity.
+        if (!entry || entry.id !== identity.event_id || entry.type !== identity.event_type) {
+          return undefined;
+        }
+        let placement: BackgroundResultPlacement | undefined;
+        try {
+          placement = readBackgroundResultPlacement(entry);
+        } catch {
+          return undefined;
+        }
+        // A window placement naming an already placed prefix result needs the full path.
+        if (placement?.resultEntryIds.some((id) => !ids.has(id))) {
+          return undefined;
+        }
+        entry.parentId = entries.at(-1)?.id ?? null;
+        entries.push(entry);
+      }
+      // Page receipts must cover the certified prefix; one row per occupied page keeps sparse
+      // imported sequences from enumerating empty pages.
+      const prefixPages = iterateSqliteQuerySync(
+        database.db,
+        db
+          .selectFrom("session_transcript_active_events as active")
+          .select((eb) => eb.fn.min("active.event_seq").as("seq"))
+          .where("active.session_id", "=", sessionId)
+          .where("active.active_position", "<", start)
+          .groupBy((eb) => eb("active.event_seq", "/", sql.lit(MODEL_CONTEXT_PAGE_SIZE))),
+      );
+      return {
+        rows,
+        entries,
+        observedSeqs: [
+          ...Array.from(prefixPages, (page) => page.seq),
+          ...window.map((row) => row.event_seq),
+        ],
+      };
+    });
+    // Stale projections keep the original read path; readers never reconcile the writer.
+    return result.kind === "value" ? result.value : undefined;
+  } catch (error) {
+    // Cold storage retains the original reader's payload and error contract.
+    if (error instanceof SessionTranscriptColdError) {
+      return undefined;
+    }
+    throw error;
+  }
+}

@@ -13,6 +13,7 @@ import {
 } from "../../../../extensions/qa-lab/api.js";
 import type { SessionsListResult } from "../../../../src/gateway/session-utils.types.js";
 import {
+  isCompletionCheckRequest,
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../../helpers/openai-responses-sse.js";
@@ -52,7 +53,7 @@ type ToolReceipt = {
   delivery?: { status: string };
 };
 type RequestEvidence = {
-  kind: "title" | "parent" | "child";
+  kind: "title" | "parent" | "parent-check" | "child";
   replyStep: boolean;
   announceStep: boolean;
 };
@@ -109,7 +110,9 @@ async function startProofProvider() {
         ? "title"
         : body.model === "qa-child"
           ? "child"
-          : "parent";
+          : isCompletionCheckRequest(rawBody)
+            ? "parent-check"
+            : "parent";
       const evidence: RequestEvidence = {
         kind,
         replyStep: developerText.includes(REPLY_STEP_MARKER),
@@ -125,6 +128,8 @@ async function startProofProvider() {
         });
       if (kind === "title") {
         reply("Visible child send proof");
+      } else if (kind === "parent-check") {
+        reply("NO_REPLY");
       } else if (evidence.replyStep || evidence.announceStep) {
         reply(evidence.replyStep ? "REPLY_SKIP" : "ANNOUNCE_SKIP");
       } else if (kind === "child") {
@@ -236,7 +241,6 @@ it("returns the waited reply inline without an announce run against the child", 
   cleanups.push(async () => expect((await owner.stop()).errors).toEqual([]));
   const gateway = await owner.start({
     repoRoot: REPO_ROOT,
-    initializeCurrentRuntimeState: true,
     // Source-mode startup exceeds the child Gateway's listen deadline.
     command: {
       executablePath: process.execPath,
@@ -300,6 +304,7 @@ it("returns the waited reply inline without an announce run against the child", 
   await waitForRun(provider.spawn);
   await waitUntilIdle();
   expect(provider.requests.filter((request) => request.kind === "child")).toHaveLength(1);
+  expect(provider.requests.filter((request) => request.kind === "parent-check")).toHaveLength(1);
 
   await sendTurn(PROMPT_SEND, PARENT_DONE);
   await waitForRun(provider.send);
@@ -318,6 +323,7 @@ it("returns the waited reply inline without an announce run against the child", 
   });
   expect(provider.requests.filter((request) => request.kind === "child")).toHaveLength(2);
   expect(provider.requests.filter((request) => request.kind === "parent")).toHaveLength(4);
+  expect(provider.requests.filter((request) => request.kind === "parent-check")).toHaveLength(2);
   expect(
     provider.requests.filter((request) => request.replyStep || request.announceStep),
   ).toHaveLength(0);

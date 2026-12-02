@@ -1,5 +1,5 @@
 /** Reserves session-entry keys so plugin extension slots cannot collide with core session state. */
-import type { InternalSessionEntryCore as SessionEntry } from "../config/sessions/types.js";
+import type { SessionEntryWithForkRequesterInput as SessionEntry } from "../config/sessions/session-entry-lineage.js";
 
 const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "__proto__",
@@ -11,6 +11,8 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "heartbeatTaskState",
   "pluginExtensions",
   "initializationPending",
+  "templateInitialization",
+  "templateSetup",
   "pluginExtensionSlotKeys",
   "pluginNextTurnInjections",
   "sessionId",
@@ -55,6 +57,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "parentSessionId",
   "parentSessionLifecycleRevision",
   "createdVia",
+  "createdIndependently",
   "createdSurface",
   "createdActor",
   "inheritedGitContributorProfileIds",
@@ -66,6 +69,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "participantCount",
   "createdAt",
   "forkSource",
+  "forkRequesterUserEntryId",
   "previousSessionId",
   "forkedFromParent",
   "spawnDepth",
@@ -77,13 +81,17 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "blindPrompt",
   "inheritedToolPolicyVersion",
   "inheritedToolPolicySource",
+  "delegatedOperatorSource",
   "inheritedToolDeny",
+  "inheritedTelegramPostingRestrictions",
   "inheritedToolAllow",
   "delegatedToolPolicy",
   "lifecycleRunId",
+  "lifecycleRestartScope",
   "lastRunId",
   "activeWriterRunId",
   "resumeAfterRestart",
+  "pendingShellCalls",
   "operatorSources",
   "mainRestartRecovery",
   "pluginOwnerId",
@@ -125,6 +133,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "modelOverride",
   "lastSubmittedModel",
   "agentRuntimeOverride",
+  "agentRuntimeOverrideSource",
   "modelOverrideSource",
   "modelOverrideRouteResolution",
   "modelOverrideFallbackOriginProvider",
@@ -164,6 +173,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "compactionQualityDegraded",
   "transcriptByteCompactionLatch",
   "memoryFlush",
+  "promptCacheKeepWarm",
   "cliHistoryBoundary",
   "cliSessionIds",
   "cliSessionBindings",
@@ -177,6 +187,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "boardFace",
   "boardPresentation",
   "displayName",
+  "titleFallbackReady",
   "delivery",
   "groupId",
   "subject",
@@ -184,7 +195,9 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "groupChannel",
   "space",
   "skillsSnapshot",
+  "toolUsageRankingSeed",
   "skillLibrarySelections",
+  "skillLibraryAuthoringPresentation",
   "systemPromptReport",
   "pluginDebugEntries",
   "hookExternalContentSource",
@@ -196,6 +209,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "publicShare",
   "profileInvolvement",
   "priorWorkspace",
+  "scheduledMemoryParent",
 ] as const satisfies ReadonlyArray<
   keyof SessionEntry | "__proto__" | "constructor" | "prototype" | "sessionFile" | "transcriptPath"
 >;

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createComponent } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { inlineControlUiStatusSidebar } from "../../config/control-ui-status-sidebar.ts";
 import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 
@@ -105,6 +106,24 @@ describe("Control UI document shell", () => {
       "rgb(244, 244, 245)",
     );
     win.frameElement?.remove();
+  });
+
+  it("reuses the recovery sidebar artwork in the connecting frame", () => {
+    const source = new DOMParser()
+      .parseFromString(inlineControlUiStatusSidebar(html), "text/html")
+      .getElementById("openclaw-status-sidebar")!;
+    const recoverySidebar = document.importNode(source, true);
+    document.body.append(recoverySidebar);
+    const mounted = mountSolid(() => createComponent(ConnectingSplash, {}));
+    try {
+      const connectingSidebar = mounted.container.querySelector(".connect-splash__sidebar");
+      expect(connectingSidebar?.innerHTML.trim()).toBe(recoverySidebar.innerHTML.trim());
+      expect(connectingSidebar?.querySelector('[data-status-rail-item="pages"]')).not.toBeNull();
+      expect(recoverySidebar.children.length).toBe(2);
+    } finally {
+      mounted.unmount();
+      recoverySidebar.remove();
+    }
   });
 
   it.each([
@@ -293,7 +312,7 @@ describe("Control UI mount fallback", () => {
     }
   });
 
-  it("does not begin recovery while the unsupported browser screen is loading", async () => {
+  it("keeps browser guidance recovery manual and preserves fallback artwork", async () => {
     const fetch = vi.fn().mockResolvedValue({ ok: true });
     const win = boot(fetch);
 
@@ -302,6 +321,13 @@ describe("Control UI mount fallback", () => {
 
     expect(fetch).not.toHaveBeenCalled();
     expect(win.document.getElementById("openclaw-mount-fallback")?.hidden).toBe(true);
+    win.dispatchEvent(new win.Event("openclaw-control-ui-unsupported-browser-failed"));
+
+    expect(fallbackElement(win).hidden).toBe(false);
+    expect(win.document.body.textContent).toContain("Browser guidance didn’t load");
+    for (const use of win.document.querySelectorAll("svg use")) {
+      expect(win.document.querySelector(use.getAttribute("href")!)).not.toBeNull();
+    }
   });
 
   it.each(["first render", "unsupported browser"])(

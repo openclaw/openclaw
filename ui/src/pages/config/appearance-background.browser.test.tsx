@@ -65,7 +65,7 @@ async function mount(
   const settings = patchSettings({
     gatewayUrl: gateway.gateway.connection.gatewayUrl,
     themeMode: "dark",
-    background: { ...DEFAULT_BACKGROUND_PREFERENCE, ...preference },
+    background: { ...DEFAULT_BACKGROUND_PREFERENCE, source: { kind: "theme" }, ...preference },
   });
   const theme = createApplicationTheme(settings, gateway.gateway);
   onTestFinished(() => theme.dispose());
@@ -155,6 +155,7 @@ function activate(range: HTMLInputElement, gesture: "drag" | "Home" | "ArrowRigh
 type Preview = Awaited<ReturnType<typeof mount>>;
 const disabledPlacement = { showOnNewSession: false, showInSessions: false };
 it("holds during a drag, settles 1.2 seconds after release, and keeps focused controls opaque", async () => {
+  host.style.setProperty("--shell-nav-width", "52px");
   const preference = { ...disabledPlacement, presentation: "full-bleed" } as const;
   const { element, range, preview } = await mount(preference);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -184,7 +185,7 @@ it("holds during a drag, settles 1.2 seconds after release, and keeps focused co
   const canvas = host.getBoundingClientRect();
   expect(preview.getBoundingClientRect()).toMatchObject({
     top: canvas.top,
-    left: canvas.left,
+    left: canvas.left + 52,
     width: host.clientWidth,
     height: host.clientHeight,
   });
@@ -268,7 +269,8 @@ it.each([
 
 it("passes live preferences to the shared renderer without enabling disabled placement", async () => {
   const { range, preview } = await mount({ ...disabledPlacement, visibility: 0 });
-  activate(range);
+  // Hold the preview open while the shared renderer loads at nonzero visibility.
+  activate(range, "drag");
   await preview.updateComplete;
   expect(preview.preferenceOverride?.visibility).toBe(0);
   expect(preview.querySelector(".session-background__image")).toBeNull();
@@ -279,6 +281,7 @@ it("passes live preferences to the shared renderer without enabling disabled pla
   await preview.updateComplete;
   expect(preview.preferenceOverride).toMatchObject({ ...disabledPlacement, visibility: 0.8 });
   expect(range.getAttribute("aria-valuetext")).toBe("80%");
+  await vi.dynamicImportSettled();
   await waitForSolid(() => {
     expect(preview.querySelector(".session-background__image")).not.toBeNull();
   });

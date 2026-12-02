@@ -234,9 +234,7 @@ async function readCredential(params: {
       tokenEndpoint: TOKEN_ENDPOINT,
       grantedScope: scope,
       authFlow: sharing ? TOKEN_SHARING_AUTH_FLOW : IDENTITY_AUTH_FLOW,
-      displayName: sharing
-        ? "Sign in with ChatGPT (Beta)"
-        : "Sign in with ChatGPT (Beta, identity only)",
+      displayName: sharing ? "Sign in with ChatGPT" : "Sign in with ChatGPT (identity only)",
     },
   };
 }
@@ -373,7 +371,7 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
     await withOAuthLoginAbort(
       ctx.prompter.note(
         [
-          "Authorize eligible Responses API calls using your Codex allowance. Token sharing does not grant access to conversations, Codex history, or connected apps.",
+          "Choose whether OpenClaw can use your ChatGPT plan for eligible Responses API requests. Token sharing does not grant access to conversations, Codex history, or connected apps.",
           ...(registering
             ? []
             : [
@@ -386,7 +384,7 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
             : []),
           ...(ctx.prompter.openUrl ? [] : [`Sign-in URL: ${url.toString()}`]),
         ].join("\n\n"),
-        "Sign in with ChatGPT (Beta)",
+        "Sign in with ChatGPT",
       ),
       owner.signal,
     );
@@ -453,7 +451,7 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
       contentType: "text/html; charset=utf-8",
       body: oauthSuccessHtml(
         sharing
-          ? "ChatGPT token sharing is connected. You can return to OpenClaw."
+          ? "ChatGPT token sharing is connected. You can close this tab and return to OpenClaw."
           : "ChatGPT sign-in succeeded. Token sharing is disabled; return to OpenClaw to choose inference access.",
       ),
     });
@@ -471,7 +469,7 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
       ...(sharing ? {} : { configPatch: {} }),
       notes: [
         sharing
-          ? "ChatGPT token sharing is connected. Eligible Responses requests use your Codex allowance."
+          ? "Account connected. Eligible Responses API requests with this account use your ChatGPT plan."
           : "ChatGPT sign-in succeeded, but token sharing is disabled. Sign in again and enable sharing, or explicitly choose another inference credential.",
       ],
     });
@@ -489,7 +487,7 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
     await callback.complete({
       status: 400,
       contentType: "text/html; charset=utf-8",
-      body: oauthErrorHtml("Sign-in did not complete. Return to OpenClaw for details and retry."),
+      body: oauthErrorHtml("Return to OpenClaw for details and retry."),
     });
     throw error;
   } finally {

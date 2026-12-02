@@ -11,6 +11,7 @@ import { registerListener } from "../../../src/shared/listeners.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { RouteId } from "../app-route-paths.ts";
+import { createApplicationRouter } from "../app-routes.ts";
 import { createApplicationNavigationPreferences } from "../app/bootstrap-navigation-preferences.ts";
 import { createChatSubmissions } from "../app/chat-submissions.ts";
 import { createApplicationConfigCapability } from "../app/config.ts";
@@ -191,6 +192,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     notify,
     archiveProvenance,
   );
+  const groupsCreate = vi.fn<SessionCapability["groupsCreate"]>(async () => "completed");
   const groupsPut = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsRename = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsDelete = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
@@ -304,6 +306,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     groupsLoad: () => Promise.resolve(),
     groupsStatus: () => "ready",
     groupsInvalidate: () => undefined,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,
@@ -340,6 +343,13 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
         return refresh(options);
       }
       return scopedSessions!.refreshList(options);
+    },
+    wakeList(scope: Parameters<SessionCapability["wakeList"]>[0]) {
+      if (usesPrimarySessionList(scope)) {
+        void refresh({ ...scope, force: true });
+      } else {
+        scopedSessions!.wakeList(scope);
+      }
     },
     reconcile,
     captureReconcile: () => reconcile,
@@ -441,6 +451,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       );
     },
     sessions,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,
@@ -504,13 +515,18 @@ export function createContext(
   };
   const lifecycle = createSidebarContextLifecycle(gateway, agents, selectedAgentId);
   sidebarSessionGatewayBindings.get(sessions)?.(gateway, lifecycle.agentSelection);
+  const router = createApplicationRouter();
+  onTestFinished(() => router.stop());
   return {
+    basePath: "",
+    resourceBasePath: "",
     config: createApplicationConfigCapability({ resourceBasePath: "" }),
     gateway,
     ...lifecycle,
     chatSubmissions: createChatSubmissions(),
     navigation: createApplicationNavigationPreferences(lifecycle.theme),
     navigate: vi.fn(),
+    router,
     sessions,
     plugins: {
       registrations: () => [],

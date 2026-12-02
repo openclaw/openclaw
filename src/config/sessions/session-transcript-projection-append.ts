@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import type { SessionTranscriptActiveFacts } from "./session-transcript-active-facts.js";
 import type { PreparedTranscriptPayload, TranscriptPayloadRecord } from "./transcript-payload.js";
 import {
@@ -83,10 +84,12 @@ export function extractTranscriptIndexEntry(
   const message = isRecord(event.message) ? event.message : undefined;
   const role = message?.role;
   const id = event.id.trim();
-  if (!id || (role !== "user" && role !== "assistant")) {
+  if (!message || !id || (role !== "user" && role !== "assistant")) {
     return undefined;
   }
-  const text = readMessageText(message);
+  // Derived search text only: PostgreSQL text cannot hold NUL, and both engines index alike.
+  // Search indexes what the chat shows, never model-only blocks such as an interruption tag.
+  const text = readMessageText(projectAssistantDisplayContent(message))?.replaceAll("\0", " ");
   if (!text) {
     return undefined;
   }
@@ -112,6 +115,17 @@ export function hasTranscriptMessage(event: unknown): boolean {
 export function transcriptEventContextEligibility(event: unknown): 0 | 1 {
   const message = isRecord(event) && (event.type === "custom_message" ? event : event.message);
   return isRecord(message) && message.excludeFromContext === true ? 0 : 1;
+}
+
+/**
+ * Context byte accounting charges what can reach the model. A `custom` entry holds host or
+ * plugin state (for example the saved system-prompt checkpoint) and never projects into a
+ * model message, so it stays in bounded acquisition but is not charged.
+ */
+export function transcriptEventChargesContextBytes(event: unknown): boolean {
+  return (
+    transcriptEventContextEligibility(event) === 1 && !(isRecord(event) && event.type === "custom")
+  );
 }
 
 export function shouldProjectActiveEvent(event: unknown): boolean {

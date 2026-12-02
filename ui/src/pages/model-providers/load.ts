@@ -8,12 +8,13 @@ import type {
   ModelCatalogProviderOutcome,
   ModelCatalogResult,
 } from "../../api/types.ts";
+import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { loadModelAuthStatus } from "../../lib/model-auth.ts";
-import { loadModelCatalog, modelCatalogRefreshError } from "../../lib/model-catalog-store.ts";
+import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 
 registerSettingsEnglish();
@@ -110,26 +111,17 @@ export type ModelProvidersCatalogData = Pick<
   "providerOutcomes" | "pendingProviders" | "catalogRequestFailed" | "catalogError"
 >;
 
-export async function loadModelProvidersData(
-  client: GatewayBrowserClient,
-  opts: { agentId: string; refresh?: boolean; signal?: AbortSignal },
-): Promise<ModelProvidersData> {
-  const read = startModelProvidersData(client, opts);
-  const [auth, catalog] = await Promise.all([read.auth, read.catalog]);
-  return { ...EMPTY_MODEL_PROVIDERS_DATA, ...auth, ...catalog };
-}
-
 /** Names the providers whose listing failed, so the warning points at its cause. */
 export function catalogDiscoveryError(result: ModelCatalogResult): string | null {
+  if (!result.refreshFailed) {
+    return null;
+  }
   const failed = new Set(
     (result.providerOutcomes ?? [])
       .filter((outcome) => outcome.status === "unavailable")
-      .map((outcome) => outcome.provider),
+      .map((outcome) => providerDisplayLabel(outcome.provider)),
   );
-  return modelCatalogRefreshError(
-    result,
-    failed.size
-      ? t("modelProviders.defaults.discoverFailedFor", { providers: [...failed].join(", ") })
-      : t("modelProviders.defaults.discoverFailed"),
-  );
+  return failed.size
+    ? t("modelProviders.defaults.discoverFailedFor", { providers: [...failed].join(", ") })
+    : t("modelProviders.defaults.discoverFailed");
 }

@@ -106,7 +106,7 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
     "keeps the stop unsettled for $name",
     async ({ bind, refused, abort, reusableSessionId, unflushed, noOperator }) => {
       transcriptProbe.mockResolvedValue(!unflushed);
-      const reason = abort ?? createAgentRunDirectAbortError();
+      const reason = abort ?? createAgentRunDirectAbortError("rpc");
       const stop = new AbortController();
       const persist = vi.fn(async (_binding: CliSessionBinding) => {
         if (refused) {

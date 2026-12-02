@@ -358,6 +358,28 @@ describe("createVideoGenerateTool", () => {
     },
   );
 
+  it.each(["minimax", "minimax-portal"] as const)(
+    "exposes reference-audio params when %s is the sole configured video provider",
+    (providerId) => {
+      const config: OpenClawConfig = {
+        plugins: { allow: ["minimax"], entries: { minimax: { enabled: true } } },
+        agents: {
+          defaults: { mediaModels: { video: { primary: `${providerId}/MiniMax-H3` } } },
+        },
+        models: {
+          providers: {
+            [providerId]: {
+              apiKey: "test-minimax-key",
+              baseUrl: "https://api.minimax.io/anthropic",
+              models: [],
+            },
+          },
+        },
+      };
+      expectAudioReferences(createTool({ config }), true);
+    },
+  );
+
   it("runs explicit deployment refs and preserves timeout-only video defaults", async () => {
     const provider = mockProvider({ models: [], isConfigured: () => true });
     vi.spyOn(videoGenerationRuntime, "listRuntimeVideoGenerationProviders").mockImplementation(
@@ -659,7 +681,6 @@ describe("createVideoGenerateTool", () => {
     createTool: createTaskTool,
     requesterOrigin: { channel: "discord", to: "channel:1" },
     references: ["./first.png", "./second.png"],
-    referenceSignal: "caller",
     loadMedia: () => vi.spyOn(webMedia, "loadWebMedia"),
     setup: (phase) => {
       if (phase === "reference") {
@@ -739,6 +760,14 @@ describe("createVideoGenerateTool", () => {
       },
       absent: [],
       message: "Duration normalized: requested 5s; used 6s.",
+    },
+    {
+      name: "changed aspect ratio",
+      output: { normalization: { aspectRatio: { requested: "1:1", applied: "16:9" } } },
+      args: { aspectRatio: "1:1" },
+      details: { aspectRatio: "16:9" },
+      absent: [],
+      message: "Used 16:9 instead of the requested 1:1.",
     },
     {
       name: "normalized geometry",

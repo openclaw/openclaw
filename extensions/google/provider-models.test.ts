@@ -6,6 +6,7 @@ import {
   isGoogleTextGenerationModelId,
   isModernGoogleModel,
   resolveGoogleGeminiForwardCompatModel,
+  splitGoogleThinkingLevelModelId,
 } from "./provider-models.js";
 
 const google = "google";
@@ -180,6 +181,28 @@ it.each(["gemini-4-flash", "gemini-4.1-flash-lite-preview", "gemini-4.1-pro-prev
   },
 );
 
+it.each([
+  ["gemini-4-neon-medium", "gemini-4-neon", "medium"],
+  ["google/gemini-4-hydrogen-xhigh", "gemini-4-hydrogen", "xhigh"],
+  ["gemini-3.8-flash-low", "gemini-3.8-flash", "low"],
+])("does not send thinking-level id %s to Google", (id, baseModelId, thinkingLevel) => {
+  expect(
+    resolveModel(google, id, [template(google, "gemini-4-argon"), template(google, flash)]),
+  ).toBeUndefined();
+  expect(splitGoogleThinkingLevelModelId(id)).toEqual({ baseModelId, thinkingLevel });
+});
+
+it("keeps Antigravity's own -low/-high model ids", () => {
+  expectResolution(
+    antigravity,
+    "gemini-3-pro-high",
+    [template(antigravity, "gemini-3-pro-high", antigravityModel)],
+    {
+      api: antigravityApi,
+    },
+  );
+});
+
 it.each([cli, vertex, antigravity])("keeps %s Flash on its existing transport", (provider) => {
   const api = provider === vertex ? "google-vertex" : provider === cli ? cli : antigravityApi;
   const id = provider === antigravity ? "gemini-3-flash" : flash;
@@ -267,6 +290,7 @@ it.each([
 it("keeps non-chat Gemini surfaces out of text discovery and forward compatibility", () => {
   for (const modelId of [
     "gemini-3.1-flash-image",
+    "gemini-nano-banana-2.1",
     "gemini-3.1-flash-tts-preview",
     "gemini-3.1-flash-live-preview",
     "gemini-2.5-flash-preview-native-audio-dialog",

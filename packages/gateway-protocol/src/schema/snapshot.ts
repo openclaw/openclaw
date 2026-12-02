@@ -127,6 +127,8 @@ const HealthSnapshotSchema = closedObject({
           queueName: Type.String(),
           count: Type.Integer({ minimum: 0 }),
           oldestFailedAt: Type.Optional(Type.Integer({ minimum: 0 })),
+          retainedCount: Type.Optional(Type.Integer({ minimum: 0 })),
+          oldestUnresolvedAt: Type.Optional(Type.Integer({ minimum: 0 })),
         }),
       ),
       ingressFailed: Type.Optional(
@@ -174,8 +176,7 @@ const HealthSnapshotSchema = closedObject({
       hotReloadStatus: stringLiteralUnion(["active", "disabled"]),
     }),
   ),
-  // The running process reports the Node binary it will use for child workers.
-  // A deleted Homebrew Cellar path stays reachable at the Gateway port.
+  // Readers see runtime availability; only admins receive the Node binary path.
   childRuntime: Type.Optional(
     closedObject({
       execPath: Type.String(),
