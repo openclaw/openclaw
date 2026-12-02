@@ -3,10 +3,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { runBarnacleAutoResponse } from "../../scripts/github/barnacle-auto-response.mjs";
 import { evaluatePullRequestContext } from "../../scripts/github/real-behavior-proof-policy.mjs";
-import {
-  readWorkflow as readWorkflowDocument,
-  requiredWorkflowStep,
-} from "./ci-workflow.test-support.js";
+import { readWorkflow as readWorkflowDocument } from "./ci-workflow.test-support.js";
 
 type ManualPolicy =
   | { mode: "absent" }
@@ -81,7 +78,6 @@ type Job = {
   concurrency?: Concurrency;
   outputs?: Record<string, string>;
   steps: {
-    name?: string;
     id?: string;
     if?: string;
     uses?: string;
@@ -242,10 +238,8 @@ function expression(source: string, context: Record<string, unknown>): unknown {
       always: () => true,
       cancelled: () => context.cancelled === true,
       fromJSON: JSON.parse,
-      contains: (values: string[] | string, value: string) =>
-        typeof values === "string"
-          ? values.toLowerCase().includes(value.toLowerCase())
-          : values.some((item) => item.toLowerCase() === value.toLowerCase()),
+      contains: (values: string[], value: string) =>
+        values.some((item) => item.toLowerCase() === value.toLowerCase()),
       startsWith: (value: string, prefix: string) =>
         value.toLowerCase().startsWith(prefix.toLowerCase()),
       endsWith: (value: string, suffix: string) =>
@@ -578,32 +572,18 @@ describe("PR context admission", () => {
     ["automation", "Bot", "NONE"],
     ["automation[bot]", "User", "NONE"],
     ["app/automation", "User", "NONE"],
-  ])(
-    "checks visual layout for %s/%s/%s without changing context exemptions",
-    async (login, type, association) => {
-      const github = event(100, "opened");
-      const pullRequest = {
-        ...github.event.pull_request!,
-        user: { login, type },
-        author_association: association,
-        body: "![Screenshot](capture.png)",
-      };
-      github.event.pull_request = pullRequest;
-      expect((await eligibleJobs(workflow, github)).jobs["real-behavior-proof"]).toBe(true);
-      const steps = workflow.jobs["real-behavior-proof"].steps;
-      expect(
-        evaluate(
-          requiredWorkflowStep(steps, "Check visual proof tables for every author").if!,
-          { github },
-          true,
-        ),
-      ).toBe(true);
-      const contextCheck = requiredWorkflowStep(steps, "Check PR context and evidence");
-      expect(evaluate(contextCheck.if!, { github }, true)).toBe(
-        evaluatePullRequestContext({ pullRequest }).applies,
-      );
-    },
-  );
+  ])("matches the owner exemption for %s/%s/%s", async (login, type, association) => {
+    const github = event(100, "opened");
+    const pullRequest = {
+      ...github.event.pull_request!,
+      user: { login, type },
+      author_association: association,
+    };
+    github.event.pull_request = pullRequest;
+    expect((await eligibleJobs(workflow, github)).jobs["real-behavior-proof"]).toBe(
+      evaluatePullRequestContext({ pullRequest }).applies,
+    );
+  });
 
   it("replaces body validation without allowing a skipped title edit into its group", async () => {
     const old = await admission(workflow, event(100, "opened"));

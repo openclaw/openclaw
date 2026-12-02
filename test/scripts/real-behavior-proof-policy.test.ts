@@ -1,8 +1,6 @@
 // PR Context And Evidence Policy tests cover GitHub PR-body policy behavior.
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { toErrorObject as toLintErrorObject } from "@openclaw/normalization-core/error-coercion";
-import MarkdownIt from "markdown-it";
 import { describe, expect, it, vi } from "vitest";
 import {
   NEEDS_PR_CONTEXT_LABEL,
@@ -102,33 +100,6 @@ function chunkedResponse(chunks: Uint8Array[]) {
 }
 
 describe("real-behavior-proof-policy", () => {
-  it("checks each rendered capture, not code examples, comments or status badges", () => {
-    const render = new MarkdownIt({ html: true });
-    const check = (body: string) =>
-      spawnSync(
-        process.platform === "win32" ? "python" : "python3",
-        ["scripts/github/visual-proof-tables.py"],
-        {
-          input: render.render(body),
-          encoding: "utf8",
-        },
-      );
-    const table = [
-      "| Scenario | Main | PR head |",
-      "| --- | --- | --- |",
-      "| Setup | ![Old](before.png) | <img src='after.png'> |",
-    ].join("\n");
-    const incidental =
-      "`![example](sample.png)`\n\n<!-- <img src='hidden.png'> -->\n\n![CI](https://img.shields.io/badge/CI-green)";
-    expect(check([table, incidental].join("\n\n"))).toMatchObject({ status: 0 });
-    expect(
-      check([table, "![Clean](clean.png)", "<video src='run.mp4'></video>"].join("\n\n")),
-    ).toMatchObject({
-      status: 1,
-      stderr: expect.stringContaining("2 embedded"),
-    });
-  });
-
   it("passes CRLF-formatted external PRs with screenshot proof", () => {
     const evaluation = evaluatePullRequestContext({
       pullRequest: externalPr(

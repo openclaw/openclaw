@@ -124,7 +124,7 @@ must declare their own development dependencies rather than rely on hoisting.
 - Check that CI checks pass
 - Keep PRs focused (one thing per PR; do not mix unrelated concerns)
 - Describe what & why
-- **Put visual proof in tables on every PR**, including maintainer PRs. Use adjacent Before and After cells, one row per scenario, instead of stacking images down the page. The [PR visual-proof standard](.agents/skills/openclaw-pr-maintainer/references/media.md#comparison-layout) has a copyable example and guidance for wide captures.
+- **Make visual changes easy to review** — follow the [PR visual-proof standard](.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof) for visible clean and annotated before/after comparisons of the affected web or native UI.
 - Use American English spelling and grammar in code, comments, docs, and UI strings
 
 ## Security-sensitive changes
