@@ -177,8 +177,15 @@ export function MicrophoneMenu(props: {
       // Sections meet at a divider; rows inside a section never draw their own.
       const separator = (id: string) =>
         entries.push({ kind: "content", id, content: <div role="separator" /> });
-      if (capabilities.length > 0) {
+      if (capabilities.length > 0 || props.picker.onStartTalk) {
         separator("capabilities-separator");
+      }
+      if (props.picker.onStartTalk) {
+        entries.push({
+          id: "start-talk",
+          label: t("chat.composer.realtimeTalkCapability"),
+          icon: <Icon name="audioLines" />,
+        });
       }
       for (const capability of capabilities) {
         const detail =

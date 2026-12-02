@@ -409,6 +409,39 @@ See [Restart handoff](/cli/update/how-updates-run#restart-handoff).
 
 Channel policies and explicit command allowlists still apply, including to native commands. Cosmetic profile changes do not cancel an authorized request; changing its identity link or role requires a fresh request.
 
+### Connect your own channel account
+
+A signed-in person can link their own channel account from **Profile → Channel accounts** in the Control UI, without an administrator. The list shows every configured channel account and any accounts already linked to you.
+
+1. Click **Connect** next to the channel account. The Gateway issues a single-use code, such as `ABCD-EFGH`, bound to your profile and that exact channel account.
+2. In a direct message to the bot on that account, send `link ABCD-EFGH` as the whole message. The hyphen and letter case are optional.
+3. The bot confirms the link. The message does not start an agent turn, and the new link appears in your profile.
+
+Click **Remove** to delete your own link on an account.
+
+The proof is the sender's ability to send the code from the account itself:
+
+- Codes expire after 10 minutes and work once. Issuing a new code for the same account replaces the previous one. Each profile can request five codes per 15 minutes.
+- Codes live in Gateway memory. Restarting the Gateway invalidates every outstanding code.
+- Only direct messages redeem a code. A code posted in a group or channel conversation is spent without linking anything; the message is handled normally.
+- The code is accepted only from senders the channel's existing access policy already admits, such as `dmPolicy` allowlists or approved pairing. A sender the policy blocks never reaches the code check. With an open direct-message policy, anyone who obtains the code can redeem it, so don't share it.
+- The channel must verify the sender's immutable native ID at ingress. Otherwise the bot replies that it can't verify the account and links nothing.
+- The link uses the native sender ID on the account that received the message, never a display name or a pasted ID.
+- A sender already linked to a profile is refused; the link is never moved. Remove the existing link first.
+- The shared **Owner** profile can't issue or redeem codes.
+
+A linked account acts with your permissions. If your role includes `operator.admin`, the linked account also receives channel-owner authority, as described above. The Control UI states this next to the list.
+
+These operations use the `users.channelIdentity` method, which requires `operator.sessions.read` on your own authenticated profile and never accepts a target profile:
+
+| `action`     | Parameters               | Result                                                           |
+| ------------ | ------------------------ | ---------------------------------------------------------------- |
+| `status`     | optional `channelId`     | `accounts` with `channelId`, `label`, `accountId` and your links |
+| `code`       | `channelId`, `accountId` | `status: "pending"`, `code`, `expiresAt` (epoch milliseconds)    |
+| `disconnect` | `channelId`, `accountId` | Removes your links and any outstanding code on that account      |
+
+Without `channelId`, `status` covers every configured channel. Discord can also use its browser sign-in actions (`start`, `poll`, `cancel`) when that sign-in is configured.
+
 These records use the existing shared-state identity table without changing its schema version. Older builds ignore the channel binding namespace; downgrading disables this recognition without converting the links into login accounts. Upgrading does not guess or backfill channel identities. Administrators can inspect and remove the links through the same methods after upgrading again.
 
 ### Assign to me from a channel

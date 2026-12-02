@@ -18,6 +18,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import {
   ADMIN_SCOPE,
   DEFAULT_PARTICIPANT_TOOLS,
+  acceptsInvitations,
   buildRoleEdit,
   normalizeRoleDefinition,
   participantTools,
@@ -350,147 +351,177 @@ export function RoleEditor(props: {
         description={t("rolesPage.invitedDescription")}
       >
         <Show
-          when={view().sessions.others === "invited"}
+          when={acceptsInvitations(view().sessions.others)}
           fallback={<SettingsEmpty message={t("rolesPage.invitedUnused")} />}
         >
-          <SettingsRow
-            setting="role.sessions.maxInvitedAccess"
-            title={t("rolesPage.maxInvitedAccess")}
-            description={
-              <>
-                {t("rolesPage.maxInvitedAccessDescription")}{" "}
-                <RawId>sessions.maxInvitedAccess</RawId>
-              </>
-            }
-            stackedOnNarrow
-            control={
-              <SettingsSegmented
-                ariaLabel={t("rolesPage.maxInvitedAccess")}
-                value={view().sessions.maxInvitedAccess ?? "read"}
-                disabled={!editable()}
-                options={ACCESS.map((value) => ({
-                  value,
-                  label: t("rolesOptions.access." + value + ".label"),
-                  title: t("rolesOptions.access." + value + ".description"),
-                }))}
-                onChange={(value) => edit((role) => void (role.sessions.maxInvitedAccess = value))}
-              />
-            }
-          />
-          <Show when={view().sessions.maxInvitedAccess === "send"}>
-            <SettingsRow
-              setting="role.sessions.invitedPermission"
-              title={t("rolesPage.invitedPermission")}
+          <Show when={view().sessions.others !== "invited"}>
+            <SettingsToggleRow
+              setting="role.sessions.invitations"
+              title={t("rolesPage.invitations")}
               description={
                 <>
-                  {t(
-                    "rolesOptions.permission." +
-                      PERMISSION_KEYS[view().sessions.invitedPermission ?? "workspace"] +
-                      ".description",
-                  )}{" "}
-                  {t("rolesPage.invitedPermissionDescription")}{" "}
-                  <RawId>sessions.invitedPermission</RawId>
+                  {t("rolesPage.invitationsDescription")} <RawId>sessions.maxInvitedAccess</RawId>
+                </>
+              }
+              checked={view().sessions.maxInvitedAccess !== undefined}
+              disabled={!editable()}
+              onChange={(on) =>
+                edit((role) => {
+                  if (on) {
+                    role.sessions.maxInvitedAccess = "read";
+                  } else {
+                    delete role.sessions.maxInvitedAccess;
+                  }
+                })
+              }
+            />
+          </Show>
+          <Show
+            when={
+              view().sessions.others === "invited" || view().sessions.maxInvitedAccess !== undefined
+            }
+          >
+            <SettingsRow
+              setting="role.sessions.maxInvitedAccess"
+              title={t("rolesPage.maxInvitedAccess")}
+              description={
+                <>
+                  {t("rolesPage.maxInvitedAccessDescription")}{" "}
+                  <RawId>sessions.maxInvitedAccess</RawId>
                 </>
               }
               stackedOnNarrow
               control={
-                <SettingsSelect
-                  aria-label={t("rolesPage.invitedPermission")}
-                  value={view().sessions.invitedPermission ?? "workspace"}
+                <SettingsSegmented
+                  ariaLabel={t("rolesPage.maxInvitedAccess")}
+                  value={view().sessions.maxInvitedAccess ?? "read"}
                   disabled={!editable()}
-                  options={PERMISSIONS.map((value) => ({
+                  options={ACCESS.map((value) => ({
                     value,
-                    label: t("rolesOptions.permission." + PERMISSION_KEYS[value] + ".label"),
+                    label: t("rolesOptions.access." + value + ".label"),
+                    title: t("rolesOptions.access." + value + ".description"),
                   }))}
-                  onChange={(event) => {
-                    const value = PERMISSIONS.find(
-                      (option) => option === event.currentTarget.value,
-                    );
-                    if (!value) {
-                      return;
-                    }
-                    edit((role) => {
-                      if (value === "workspace") {
-                        delete role.sessions.invitedPermission;
-                      } else {
-                        role.sessions.invitedPermission = value;
-                      }
-                    });
-                  }}
+                  onChange={(value) =>
+                    edit((role) => void (role.sessions.maxInvitedAccess = value))
+                  }
                 />
               }
             />
-            <SettingsRow
-              setting="role.sessions.invitedTools"
-              title={t("rolesPage.tools")}
-              description={t("rolesPage.toolsDescription", { count: String(tools().length) })}
-              stacked
-              control={
-                <div class="roles-tools">
-                  <SettingsSegmented
-                    ariaLabel={t("rolesPage.tools")}
-                    value={view().sessions.invitedTools ? "custom" : "default"}
+            <Show when={view().sessions.maxInvitedAccess === "send"}>
+              <SettingsRow
+                setting="role.sessions.invitedPermission"
+                title={t("rolesPage.invitedPermission")}
+                description={
+                  <>
+                    {t(
+                      "rolesOptions.permission." +
+                        PERMISSION_KEYS[view().sessions.invitedPermission ?? "workspace"] +
+                        ".description",
+                    )}{" "}
+                    {t("rolesPage.invitedPermissionDescription")}{" "}
+                    <RawId>sessions.invitedPermission</RawId>
+                  </>
+                }
+                stackedOnNarrow
+                control={
+                  <SettingsSelect
+                    aria-label={t("rolesPage.invitedPermission")}
+                    value={view().sessions.invitedPermission ?? "workspace"}
                     disabled={!editable()}
-                    options={[
-                      { value: "default", label: t("rolesPage.toolsDefault") },
-                      { value: "custom", label: t("rolesPage.toolsCustom") },
-                    ]}
-                    onChange={(value) =>
+                    options={PERMISSIONS.map((value) => ({
+                      value,
+                      label: t("rolesOptions.permission." + PERMISSION_KEYS[value] + ".label"),
+                    }))}
+                    onChange={(event) => {
+                      const value = PERMISSIONS.find(
+                        (option) => option === event.currentTarget.value,
+                      );
+                      if (!value) {
+                        return;
+                      }
                       edit((role) => {
-                        if (value === "custom") {
-                          // The explicit list replaces defaults plus additions; both can't be set.
-                          role.sessions.invitedTools = [...participantTools(role)];
-                          delete role.sessions.invitedAlsoAllow;
+                        if (value === "workspace") {
+                          delete role.sessions.invitedPermission;
                         } else {
-                          delete role.sessions.invitedTools;
+                          role.sessions.invitedPermission = value;
                         }
-                      })
-                    }
+                      });
+                    }}
                   />
-                  <p class="roles-hint">
-                    {view().sessions.invitedTools
-                      ? t("rolesPage.toolsCustomHint")
-                      : t("rolesPage.toolsDefaultHint")}{" "}
-                    <RawId>sessions.invitedTools</RawId>
-                  </p>
-                  <div class="roles-tools__grid">
-                    <For each={DEFAULT_PARTICIPANT_TOOLS}>
-                      {(tool) => (
-                        <label class="roles-tool">
-                          <Checkbox
-                            checked={tools().includes(tool)}
-                            disabled={!editable() || !view().sessions.invitedTools}
-                            onChange={(event) => {
-                              const on = event.currentTarget.checked;
-                              edit((role) => {
-                                role.sessions.invitedTools = toggle(
-                                  role.sessions.invitedTools ?? [],
-                                  tool,
-                                  on,
-                                );
-                              });
-                            }}
-                          />
-                          <span class="roles-tool__text">
-                            <span>
-                              {t("rolesTools." + tool)} <RawId>{tool}</RawId>
-                            </span>
-                            <Show when={TOOL_WARNINGS[tool] && tools().includes(tool)}>
-                              <span class="roles-warning">
-                                <Icon name="alertTriangle" /> {t(TOOL_WARNINGS[tool] ?? "")}
+                }
+              />
+              <SettingsRow
+                setting="role.sessions.invitedTools"
+                title={t("rolesPage.tools")}
+                description={t("rolesPage.toolsDescription", { count: String(tools().length) })}
+                stacked
+                control={
+                  <div class="roles-tools">
+                    <SettingsSegmented
+                      ariaLabel={t("rolesPage.tools")}
+                      value={view().sessions.invitedTools ? "custom" : "default"}
+                      disabled={!editable()}
+                      options={[
+                        { value: "default", label: t("rolesPage.toolsDefault") },
+                        { value: "custom", label: t("rolesPage.toolsCustom") },
+                      ]}
+                      onChange={(value) =>
+                        edit((role) => {
+                          if (value === "custom") {
+                            // The explicit list replaces defaults plus additions; both can't be set.
+                            role.sessions.invitedTools = [...participantTools(role)];
+                            delete role.sessions.invitedAlsoAllow;
+                          } else {
+                            delete role.sessions.invitedTools;
+                          }
+                        })
+                      }
+                    />
+                    <p class="roles-hint">
+                      {view().sessions.invitedTools
+                        ? t("rolesPage.toolsCustomHint")
+                        : t("rolesPage.toolsDefaultHint")}{" "}
+                      <RawId>sessions.invitedTools</RawId>
+                    </p>
+                    <div class="roles-tools__grid">
+                      <For each={DEFAULT_PARTICIPANT_TOOLS}>
+                        {(tool) => (
+                          <label class="roles-tool">
+                            <Checkbox
+                              checked={tools().includes(tool)}
+                              disabled={!editable() || !view().sessions.invitedTools}
+                              onChange={(event) => {
+                                const on = event.currentTarget.checked;
+                                edit((role) => {
+                                  role.sessions.invitedTools = toggle(
+                                    role.sessions.invitedTools ?? [],
+                                    tool,
+                                    on,
+                                  );
+                                });
+                              }}
+                            />
+                            <span class="roles-tool__text">
+                              <span>
+                                {t("rolesTools." + tool)} <RawId>{tool}</RawId>
                               </span>
-                            </Show>
-                          </span>
-                        </label>
-                      )}
-                    </For>
+                              <Show when={TOOL_WARNINGS[tool] && tools().includes(tool)}>
+                                <span class="roles-warning">
+                                  <Icon name="alertTriangle" /> {t(TOOL_WARNINGS[tool] ?? "")}
+                                </span>
+                              </Show>
+                            </span>
+                          </label>
+                        )}
+                      </For>
+                    </div>
+                    <p class="roles-hint roles-hint--locked">
+                      <Icon name="lock" /> {t("rolesPage.toolsLockedHint")}
+                    </p>
                   </div>
-                  <p class="roles-hint roles-hint--locked">
-                    <Icon name="lock" /> {t("rolesPage.toolsLockedHint")}
-                  </p>
-                </div>
-              }
-            />
+                }
+              />
+            </Show>
           </Show>
         </Show>
       </SettingsSection>

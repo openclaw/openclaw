@@ -156,6 +156,9 @@ it("renders identity before Usage statistics and opens the usage page", async ()
         "users.self",
         "users.listModelAccounts",
         "users.prefs.get",
+        // The Discord row and the Channel accounts list each read their status.
+        "users.channelIdentity",
+        "users.channelIdentity",
         "users.channelIdentity",
         "users.channelIdentity",
       ].toSorted(),

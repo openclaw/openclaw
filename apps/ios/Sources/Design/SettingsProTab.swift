@@ -90,6 +90,11 @@ struct SettingsProTab: View {
         self.onGatewaySetupRequestHandled = onGatewaySetupRequestHandled
     }
 
+    /// The fallback root also owns the Gateway destinations in its navigation stack.
+    var usesGatewaySettingsState: Bool {
+        self.directRoute == nil || self.directRoute == .gateway || self.directRoute == .gatewayDetails
+    }
+
     var body: some View {
         self.settingsModalPresentation(
             self.settingsLifecycle(
@@ -134,7 +139,9 @@ struct SettingsProTab: View {
     }
 
     private func settingsLifecycle(_ content: some View) -> some View {
-        content
+        let registryChanges = NotificationCenter.default.publisher(for: GatewaySettingsStore.gatewayRegistryDidChange)
+            .receive(on: DispatchQueue.main)
+        return content
             .onDisappear {
                 self.invalidateGatewaySetupAttempt()
             }
@@ -157,8 +164,9 @@ struct SettingsProTab: View {
                     self.refreshNotificationSettings()
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: GatewaySettingsStore.gatewayRegistryDidChange)
-                .receive(on: DispatchQueue.main)) { _ in self.refreshGatewayRegistry() }
+            .onReceive(registryChanges) { _ in
+                if self.usesGatewaySettingsState { self.refreshGatewayRegistry() }
+            }
             .onChange(of: self.appModel.isLocalGatewayFixtureEnabled) { _, _ in
                 // Leaving a fixture must reload the saved registry and credentials before they are editable.
                 self.syncSettingsState()

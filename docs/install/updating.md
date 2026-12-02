@@ -131,8 +131,10 @@ entrypoint starts the Gateway directly; boot migrates supported state in place.
 
 For distro packages and image-based systems (bootc, rpm-ostree), see
 [System-package and image-based installs](/install/updating/update-methods#system-package-and-image-based-installs).
-Nothing OpenClaw-managed runs Doctor for these, and an image-based host starts the
-Gateway on the new release before anyone can.
+These installs do not run full Doctor. On the first start of a new build, the
+Gateway applies supported deterministic config and automation migrations before
+serving, including when you replaced the package manually. It reports repairs
+that need `openclaw doctor` without blocking a valid config.
 
 Before upgrading, follow the [preflight checklist](/install/updating/rollback-and-recovery#before-you-upgrade).
 Before a significant update, [create a verified backup](#before-updating-create-a-verified-backup).
@@ -183,6 +185,12 @@ to identify which installation it runs. A root update then refuses before
 package replacement or state maintenance and prints the stop, install,
 reset-failed, and start commands for that unit. Follow those commands and the
 backup steps below; the updater does not interpret the wrapper or change the unit.
+
+If the wrapper only loads secrets or environment values, keep a direct
+Node/OpenClaw `ExecStart` and put those values in an operator-owned systemd
+`EnvironmentFile=` drop-in instead. `LoadCredential=` works only where your
+secret configuration reads the credential file. Updates can then identify and
+manage the unit without interpreting a wrapper.
 
 Before a significant update, create a verified backup as the service account
 with its existing selectors (see [Before updating](#before-updating-create-a-verified-backup)).
@@ -270,6 +278,13 @@ keep these invariants. Implementation details and rationale are
   intentional schema, durability, retention, or permission changes, as required
   by `AGENTS.md`. Owners: `AGENTS.md`, `src/update/AGENTS.md`,
   `src/update/run.ts`, `src/update/store.ts`.
+- **Keep the updater small.** Non-test TypeScript under `src/update/` has a
+  line budget in `config/update-lines-baseline.txt`, enforced by
+  `pnpm check:update-lines-ratchet` and allowed only to fall.
+  Count literal LF lines, including blanks and comments, but exclude tests and
+  test-support files.
+  A change adding lines must name what it removes; lower the baseline whenever
+  the total shrinks.
 - **Prepare while the old Gateway serves.** Prepare the candidate separately
   and check it at its serving path with its own loader; candidate checks must
   not write live state the running build still reads.

@@ -715,7 +715,9 @@ const enSettings = {
     catalogFallback: "Couldn’t load the tool catalog. Showing built-in tools instead.",
     previewTitle: "Tool preview",
     previewSubtitle:
-      "Based on saved session settings and discovered tools. Availability is checked before each reply, when more tools may become available. Saved changes may take time to appear; unsaved edits aren’t included. Session:",
+      "Based on saved session settings and discovered tools. Availability is checked before each reply, when more tools may become available. Saved changes may take time to appear; unsaved edits aren’t included.",
+    previewSession: "Session:",
+    previewSessionKey: "Session key:",
     noSession: "No session",
     switchAgent: "Switch to this agent’s session to view its tool preview.",
     previewLoading: "Loading preview…",
@@ -1980,6 +1982,12 @@ const enSettings = {
       accountSecurity: "Account security",
       lockScreenDetail: "Lock-screen detail",
       lockScreenDetailHint: "Private hides names; detailed content is sanitized.",
+      sessionScope: "Sessions",
+      sessionScopeHint:
+        "Which sessions' agent replies and questions notify you. Mentions and approvals for you always do.",
+      sessionScopeInvolvingMe: "Sessions involving me",
+      sessionScopeAll: "All sessions",
+      inheritSessionScope: "Use account sessions setting",
       private: "Private",
       namesOnly: "Names only",
       detailed: "Detailed",
@@ -2008,6 +2016,7 @@ const enSettings = {
       chatAppsHint:
         "Send notifications as direct messages to your linked chat accounts. Each account is off until you turn it on, and uses the account defaults above unless you override them.",
       chatAppsAccountHint: "Direct messages from the {account} account",
+      chatAppsUnreachable: "Not delivered: {reason}",
       chatAppsDetail: "Message detail",
       chatAppsNone: "No linked chat accounts",
       chatAppsNoneHint: "Link a chat account to your profile to receive notifications there.",

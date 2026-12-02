@@ -4,7 +4,7 @@ import { matchesGlob, resolve } from "node:path";
 import { vitestDeclaredInputs } from "../../test/vitest/vitest.declared-inputs.ts";
 import { isPlainRepoRelativePath } from "../../test/vitest/vitest.include-patterns.ts";
 import { resolveUiTypeScriptPath } from "../../test/vitest/vitest.ui-paths.mjs";
-import { isTestFileTarget } from "./changed-path-facts.mjs";
+import { isTestFileTarget, isTestOnlyPath } from "./changed-path-facts.mjs";
 import {
   NODE_WORKER_E2E_OWNER_GLOBS,
   NODE_WORKER_E2E_TEST_FILES,
@@ -13,6 +13,7 @@ import { UI_E2E_OWNER_WATCHES } from "./ci-ui-e2e-owner-inventory.mts";
 
 type PolicyTestWatch = {
   addedOnly?: boolean;
+  excludeTestOnly?: boolean;
   includeDotPaths?: boolean;
   missingOnly?: boolean;
   ownerGlobs?: readonly string[];
@@ -110,7 +111,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   ...NODE_WORKER_E2E_TEST_FILES.map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: NODE_WORKER_E2E_OWNER_GLOBS,
-    sourceOnly: true,
+    // Packaged processes do not consume the unit fixtures under these owners.
+    excludeTestOnly: true,
   })),
   // Busy fixture hubs stop the aggressive import walk at one hop. These
   // consumers enter through the manifest fixture, so retain their second hop.
@@ -2267,11 +2269,13 @@ export function resolvePolicyTestTargets(
     literal: isPlainRepoRelativePath(changedPath),
   }));
   return policyTestWatches
-    .filter(({ watchGlobs, ownerGlobs, sourceOnly, includeDotPaths, missingOnly, addedOnly }) => {
+    .filter((watch) => {
+      const { watchGlobs, ownerGlobs, sourceOnly, includeDotPaths, missingOnly, addedOnly } = watch;
       const matchingPaths = paths.filter(
         ({ changedPath, literal }) =>
           (!addedOnly || literal) &&
           (!sourceOnly || !isTestFileTarget(changedPath)) &&
+          (!watch.excludeTestOnly || !isTestOnlyPath(changedPath)) &&
           watchGlobs.some((watchGlob) =>
             matchesPolicyPattern(changedPath, watchGlob, literal, includeDotPaths),
           ) &&

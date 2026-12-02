@@ -13,8 +13,11 @@ type LockState =
   | { kind: "foreign"; reason: string };
 
 export async function lockState(record: ManagedWorktreeRecord): Promise<LockState> {
+  const checkout = path.resolve(record.path);
+  // Git writes canonical registrations, with forward slashes on Windows.
+  const gitCheckout = path.sep === "\\" ? checkout.replaceAll("\\", "/") : checkout;
   const entry = (await listGitWorktrees(record.repoRoot)).find(
-    (candidate) => path.resolve(candidate.path) === path.resolve(record.path),
+    (candidate) => candidate.path === gitCheckout || candidate.path === checkout,
   );
   return classifyLockReason(entry?.lockedReason);
 }
