@@ -33,6 +33,8 @@ vi.mock("../../media/read-capability.js", () => ({
 // mock-isolation: Capture destination history without a session store.
 vi.mock("../../sessions/confirmed-visible-message.js", () => ({
   commitConfirmedVisibleMessage: mocks.commit,
+  pluginActionSendRecorded: () => false,
+  runPluginActionHistoryScope: (run: () => Promise<unknown>) => run(),
 }));
 
 type Send = Parameters<typeof executeSendAction>[0];
@@ -158,6 +160,19 @@ it("forces durable core delivery and accepts the route before publishing its rec
   });
   expect(order).toEqual(["route", "receipt"]);
   expect(onDeliveryResult).toHaveBeenCalledWith(evidence);
+});
+
+it("marks message-action controls once before core queue persistence", async () => {
+  const buttons = (value: string): ReplyPayload["presentation"] => ({
+    blocks: [{ type: "buttons", buttons: [{ label: "A", action: { type: "callback", value } }] }],
+  });
+  await send(
+    { input: { requireQueuePersistence: true } },
+    { message: "", payload: { text: "", presentation: buttons("::pick:a") } },
+  );
+  expectCall(mocks.send, {
+    payloads: [expect.objectContaining({ presentation: buttons("::::pick:a") })],
+  });
 });
 
 it.each([

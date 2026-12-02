@@ -570,10 +570,22 @@ describe("required Git output", () => {
     },
   );
 
-  it("rejects incomplete buffered output from a real Git blob", async () => {
+  it("returns required Git bytes past the runner's default output cap", async () => {
     const blob = Buffer.alloc(17 * 1024 * 1024, "x");
     await withGitBlob(blob, async (root, args) => {
-      await expect(requireGitBuffer(root, args)).rejects.toThrow("output limit exceeded");
+      expect((await requireGitBuffer(root, args)).equals(blob)).toBe(true);
+    });
+  });
+
+  it("keeps capped Git stdout out of required-output errors", async () => {
+    await withGitBlob(Buffer.alloc(4096, "x"), async (root, args) => {
+      const buffered = requireGitBuffer(root, args, { maxOutputBytes: { stdout: 1024 } });
+      await expect(buffered).rejects.toThrow("output limit exceeded");
+      await expect(buffered).rejects.not.toThrow("xxxxxxxx");
+      const text = await executeGitCommand(root, args, { maxOutputBytes: 1024 });
+      expect(() => requireGitCommandOutput("git cat-file blob", text)).toThrow(
+        /^git cat-file blob failed \(output limit exceeded\)$/u,
+      );
     });
   });
 });

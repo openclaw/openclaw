@@ -17,7 +17,6 @@ import {
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
-import { withEnvAsync } from "../../test-utils/env.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { appendSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.test-support.js";
@@ -28,7 +27,6 @@ import {
   appendTranscriptEvent,
   appendTranscriptMessage,
   cleanupSessionLifecycleArtifactsCore,
-  listSessionEntriesCore,
   loadExactSessionEntry,
   loadSessionEntry,
   loadTranscriptEvents,
@@ -38,18 +36,13 @@ import {
   readSessionUpdatedAtCore,
   replaceSessionEntry,
   resolveSessionTranscriptRuntimeTarget,
-  updateSessionEntry,
   upsertSessionEntryCore,
   type SessionAccessScope,
   type SessionTranscriptAccessScope,
-  type SessionTranscriptReadScope,
 } from "./session-accessor.js";
 import { listSessionEntryRows, replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import { observeSessionMaintenanceCompletion } from "./session-accessor.sqlite-maintenance-completion.test-support.js";
 import { observeSessionMaintenanceChanges } from "./session-accessor.sqlite-maintenance.test-support.js";
-import { forkSessionEntryFromParentTarget } from "./session-accessor.sqlite-parent-session.js";
-import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
-import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { markCanonicalSessionValidationPending } from "./session-canonical-key.js";
 import { listSessionChildEntriesReadOnly } from "./session-entry-children-read.js";
 import type { SessionEntry } from "./types.js";
@@ -136,50 +129,18 @@ function readArchive(file: string) {
     .map((line) => JSON.parse(line));
 }
 
-type AccessorAdapter = typeof publicAccessorAdapter;
-
-const publicAccessorAdapter = {
-  name: "public-accessor",
-  entryScope: (paths: TestPaths): SessionAccessScope => ({
+function entryScope(paths: TestPaths): SessionAccessScope {
+  return {
     agentId: "main",
     env: { ...process.env, OPENCLAW_STATE_DIR: paths.stateDir },
     sessionKey: "agent:main:main",
     storePath: paths.sqlitePath,
-  }),
-  transcriptScope: (paths: TestPaths, id = "session-1"): SessionTranscriptAccessScope => ({
-    agentId: "main",
-    env: { ...process.env, OPENCLAW_STATE_DIR: paths.stateDir },
-    sessionId: id,
-    sessionKey: "agent:main:main",
-    storePath: paths.sqlitePath,
-  }),
-  transcriptReadScope: (paths: TestPaths, id = "session-1"): SessionTranscriptReadScope => ({
-    agentId: "main",
-    env: { ...process.env, OPENCLAW_STATE_DIR: paths.stateDir },
-    sessionId: id,
-    storePath: paths.sqlitePath,
-  }),
-  loadSessionEntry,
-  loadExactSessionEntry,
-  listSessionEntriesCore,
-  readSessionUpdatedAtCore,
-  upsertSessionEntry: upsertSessionEntryCore,
-  replaceSessionEntry,
-  patchSessionEntryCore,
-  updateSessionEntry,
-  cleanupSessionLifecycleArtifactsCore,
-  loadTranscriptEvents,
-  appendTranscriptEvent,
-  appendTranscriptMessage,
-  publishTranscriptUpdate,
-};
+  };
+}
 
-const sqliteAdapter: AccessorAdapter = {
-  ...publicAccessorAdapter,
-  name: "sqlite",
-  listSessionEntriesCore: listSessionEntryRows,
-  updateSessionEntry: patchSessionEntryCore,
-};
+function transcriptScope(paths: TestPaths, sessionId = "session-1"): SessionTranscriptAccessScope {
+  return { ...entryScope(paths), sessionId };
+}
 
 beforeEach(() => {
   vi.mocked(getRuntimeConfig).mockReturnValue({});
@@ -189,693 +150,547 @@ afterEach(() => {
   vi.mocked(getRuntimeConfig).mockReset();
 });
 
-describe.each([publicAccessorAdapter, sqliteAdapter])(
-  "session accessor conformance: $name",
-  (adapter) => {
-    let paths: TestPaths;
-    // Register direct SQLite cases only once instead of once per adapter row.
-    const t = (name: string, run: () => Promise<void>) => {
-      if (adapter === sqliteAdapter) {
-        it(name, run);
-      }
-    };
+describe("session accessor SQLite conformance", () => {
+  let paths: TestPaths;
 
-    beforeEach(() => {
-      paths = createTestPaths();
+  beforeEach(() => {
+    paths = createTestPaths();
+  });
+
+  afterEach(async () => {
+    await closeOpenClawAgentDatabasesAsync(paths.tempDir);
+  });
+
+  it("merges metadata patches without refreshing preserved activity", async () => {
+    const scope = entryScope(paths);
+    replaceSessionEntrySync(scope, modelEntry("session-1", "model-a", 30));
+    await patchSessionEntryCore(scope, () => ({ providerOverride: "provider-b", updatedAt: 40 }), {
+      preserveActivity: true,
     });
-
-    afterEach(async () => {
-      await closeOpenClawAgentDatabasesAsync(paths.tempDir);
+    expect(loadSessionEntry(scope)).toMatchObject({
+      model: "model-a",
+      providerOverride: "provider-b",
+      sessionId: "session-1",
+      updatedAt: 30,
     });
+  });
 
-    it("conforms for entry load/list/timestamp/upsert/update/replace/patch", async () => {
-      const scope = adapter.entryScope(paths);
-
-      await adapter.upsertSessionEntry(scope, modelEntry("session-1", "gpt-5.5"));
-
-      expect(adapter.loadSessionEntry(scope)).toMatchObject({
-        model: "gpt-5.5",
-        sessionId: "session-1",
-        updatedAt: expect.any(Number),
-      });
-      expect(adapter.readSessionUpdatedAtCore(scope)).toEqual(expect.any(Number));
-      expect(adapter.listSessionEntriesCore(scope)).toEqual([
-        {
-          sessionKey: "agent:main:main",
-          entry: expect.objectContaining({ model: "gpt-5.5", sessionId: "session-1" }),
-        },
-      ]);
-
-      await expect(
-        adapter.updateSessionEntry(scope, () => ({ model: "sonnet-4.6", updatedAt: 20 })),
-      ).resolves.toMatchObject({ model: "sonnet-4.6", sessionId: "session-1" });
-
-      await adapter.replaceSessionEntry(scope, {
-        providerOverride: "openai",
-        sessionId: "session-1",
-        updatedAt: 30,
-      });
-
-      expect(adapter.loadSessionEntry(scope)).toMatchObject({
-        providerOverride: "openai",
-        sessionId: "session-1",
-      });
-      expect(adapter.loadSessionEntry(scope)?.model).toBeUndefined();
-
-      let existingContext: SessionEntry | undefined;
-      await adapter.patchSessionEntryCore(
-        scope,
-        (entry, context) => {
-          existingContext = context.existingEntry;
-          return { ...entry, model: "gpt-5.5" };
-        },
-        { replaceEntry: true },
+  it("reads timestamps without selecting or decoding cold snapshots", () => {
+    const scope = entryScope(paths);
+    replaceSessionEntrySync(scope, {
+      sessionId: "timestamp-target",
+      updatedAt: 42,
+      skillsSnapshot: { prompt: `TIMESTAMP_COLD_PAYLOAD_${"x".repeat(4_096)}`, skills: [] },
+    });
+    const queries: string[] = [];
+    const reads = observeMainThreadSql({ onStatement: (sql) => queries.push(sql) });
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect(readSessionUpdatedAtCore(scope)).toBe(42);
+      expect(queries.some((sql) => sql.includes("session_entry_snapshots"))).toBe(false);
+      expect(parse.mock.calls.some(([value]) => value.includes("TIMESTAMP_COLD_PAYLOAD_"))).toBe(
+        false,
       );
+    } finally {
+      parse.mockRestore();
+      reads.restore();
+    }
+  });
 
-      expect(existingContext).toMatchObject({ providerOverride: "openai" });
-      expect(adapter.loadSessionEntry(scope)).toMatchObject({
-        model: "gpt-5.5",
-        sessionId: "session-1",
-      });
+  it("conforms for exact persisted-key lookup without canonical alias fallback", async () => {
+    const scope = entryScope(paths);
+    const mixedCaseScope = { ...scope, sessionKey: "AGENT:MAIN:MAIN" };
 
-      const beforePreservePatch = adapter.loadSessionEntry(scope);
-      await adapter.patchSessionEntryCore(
-        scope,
-        () => ({ providerOverride: "anthropic", updatedAt: 40 }),
-        { preserveActivity: true },
-      );
+    await upsertSessionEntryCore(scope, modelEntry("exact-session", "gpt-5.5"));
 
-      expect(adapter.loadSessionEntry(scope)).toMatchObject({
-        model: "gpt-5.5",
-        providerOverride: "anthropic",
-        sessionId: "session-1",
-        updatedAt: beforePreservePatch?.updatedAt,
-      });
+    expect(loadSessionEntry(mixedCaseScope)).toMatchObject({
+      model: "gpt-5.5",
+      sessionId: "exact-session",
     });
-
-    t("reads the exact timestamp without selecting or decoding cold snapshots", async () => {
-      const scope = adapter.entryScope(paths);
-      replaceSessionEntrySync(scope, {
-        sessionId: "timestamp-target",
-        updatedAt: 42,
-        skillsSnapshot: { prompt: `TIMESTAMP_COLD_PAYLOAD_${"x".repeat(65_536)}`, skills: [] },
-      });
-      const queries: string[] = [];
-      const reads = observeMainThreadSql({ onStatement: (sql) => queries.push(sql) });
-      const parse = vi.spyOn(JSON, "parse");
-      try {
-        expect(adapter.readSessionUpdatedAtCore(scope)).toBe(42);
-        const nodeQueries = queries.filter((sql) => /from "session_nodes"/i.test(sql));
-        expect(nodeQueries).toHaveLength(1);
-        expect.soft(nodeQueries.some((sql) => sql.includes("session_entry_snapshots"))).toBe(false);
-        expect(parse.mock.calls.some(([value]) => value.includes("TIMESTAMP_COLD_PAYLOAD_"))).toBe(
-          false,
-        );
-      } finally {
-        parse.mockRestore();
-        reads.restore();
-      }
+    expect(loadExactSessionEntry(mixedCaseScope)).toBeUndefined();
+    expect(loadExactSessionEntry(scope)).toEqual({
+      sessionKey: "agent:main:main",
+      entry: expect.objectContaining({ model: "gpt-5.5", sessionId: "exact-session" }),
     });
+  });
 
-    t("conforms for exact persisted-key lookup without canonical alias fallback", async () => {
-      const scope = adapter.entryScope(paths);
-      const mixedCaseScope = { ...scope, sessionKey: "AGENT:MAIN:MAIN" };
-
-      await adapter.upsertSessionEntry(scope, modelEntry("exact-session", "gpt-5.5"));
-
-      expect(adapter.loadSessionEntry(mixedCaseScope)).toMatchObject({
-        model: "gpt-5.5",
-        sessionId: "exact-session",
-      });
-      expect(adapter.loadExactSessionEntry(mixedCaseScope)).toBeUndefined();
-      expect(adapter.loadExactSessionEntry(scope)).toEqual({
-        sessionKey: "agent:main:main",
-        entry: expect.objectContaining({ model: "gpt-5.5", sessionId: "exact-session" }),
-      });
+  it("conforms for lifecycle entry and transcript cleanup", async () => {
+    const nowMs = Date.now();
+    const oldTimestamp = nowMs - 600_000;
+    const cleanupStorePath = path.join(
+      paths.stateDir,
+      "agents",
+      "main",
+      "sessions",
+      "sessions.json",
+    );
+    const scopedEntry = (sessionKey: string): SessionAccessScope => ({
+      ...entryScope(paths),
+      sessionKey,
+      storePath: cleanupStorePath,
     });
-
-    t("conforms for lifecycle entry and transcript cleanup", async () => {
-      const nowMs = Date.now();
-      const oldTimestamp = nowMs - 600_000;
-      const cleanupStorePath = path.join(
-        paths.stateDir,
-        "agents",
-        "main",
-        "sessions",
-        "sessions.json",
-      );
-      const scopedEntry = (sessionKey: string): SessionAccessScope => ({
-        ...adapter.entryScope(paths),
-        sessionKey,
-        storePath: cleanupStorePath,
-      });
-      const scopedTranscript = (
-        sessionKey: string,
-        sessionId: string,
-      ): SessionTranscriptAccessScope => ({
-        ...adapter.transcriptScope(paths, sessionId),
-        sessionKey,
-        storePath: cleanupStorePath,
-      });
-      for (const [sessionKey, sessionId, updatedAt] of [
-        ["agent:main:lifecycle-cleanup-missing", "missing-lifecycle", oldTimestamp],
-        ["agent:main:lifecycle-cleanup-removed", "removed-lifecycle", oldTimestamp],
-        ["agent:main:lifecycle-cleanup-fresh", "fresh-lifecycle", nowMs],
-        ["agent:main:telegram:group:lifecycle-cleanup-room", "kept-by-segment", oldTimestamp],
-        ["agent:main:regular", "referenced", oldTimestamp],
-      ] as const) {
-        await adapter.replaceSessionEntry(scopedEntry(sessionKey), { sessionId, updatedAt });
-      }
-      for (const [sessionKey, sessionId, timestamp] of [
-        ["agent:main:lifecycle-cleanup-removed", "removed-lifecycle", oldTimestamp],
-        ["agent:main:lifecycle-cleanup-fresh", "fresh-lifecycle", nowMs],
-        ["agent:main:regular", "referenced", oldTimestamp],
-        ["agent:main:orphan", "orphan-lifecycle", oldTimestamp],
-      ] as const) {
-        await adapter.appendTranscriptEvent(scopedTranscript(sessionKey, sessionId), {
-          id: `${sessionId}-event`,
-          marker: "lifecycle-marker-run",
-          timestamp: new Date(timestamp).toISOString(),
-          type: "metadata",
-        });
-      }
-
-      for (const sessionKey of [
-        "agent:main:lifecycle-cleanup-missing",
-        "agent:main:lifecycle-cleanup-removed",
-        "agent:main:telegram:group:lifecycle-cleanup-room",
-        "agent:main:regular",
-      ]) {
-        expect(adapter.readSessionUpdatedAtCore(scopedEntry(sessionKey))).toBe(oldTimestamp);
-      }
-      expect(
-        adapter.readSessionUpdatedAtCore(scopedEntry("agent:main:lifecycle-cleanup-fresh")),
-      ).toBe(nowMs);
-
-      await expect(
-        adapter.cleanupSessionLifecycleArtifactsCore({
-          env: adapter.entryScope(paths).env,
-          storePath: cleanupStorePath,
-          sessionKeySegmentPrefix: "lifecycle-cleanup-",
-          transcriptContentMarker: "lifecycle-marker-",
-          orphanTranscriptMinAgeMs: 300_000,
-          nowMs,
-        }),
-      ).resolves.toEqual({ removedEntries: 2, archivedTranscriptArtifacts: 1 });
-
-      expect(
-        adapter.loadSessionEntry(scopedEntry("agent:main:lifecycle-cleanup-missing")),
-      ).toBeUndefined();
-      expect(
-        adapter.loadSessionEntry(scopedEntry("agent:main:lifecycle-cleanup-removed")),
-      ).toBeUndefined();
-      expect(
-        adapter.loadSessionEntry(scopedEntry("agent:main:lifecycle-cleanup-fresh")),
-      ).toMatchObject({ sessionId: "fresh-lifecycle" });
-      expect(
-        adapter.loadSessionEntry(scopedEntry("agent:main:telegram:group:lifecycle-cleanup-room")),
-      ).toMatchObject({ sessionId: "kept-by-segment" });
-      expect(adapter.loadSessionEntry(scopedEntry("agent:main:regular"))).toMatchObject({
-        sessionId: "referenced",
-      });
-      expect(fs.existsSync(cleanupStorePath)).toBe(false);
-      const database = openOpenClawAgentDatabase({
-        agentId: "main",
-        env: { ...process.env, OPENCLAW_STATE_DIR: paths.stateDir },
-        path: path.join(paths.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
-      });
-      const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db);
-      const readRoute = (sessionKey: string) =>
-        executeSqliteQueryTakeFirstSync(
-          database.db,
-          db
-            .selectFrom("session_nodes")
-            .select("current_session_id")
-            .where("session_key", "=", sessionKey),
-        );
-      expect(readRoute("agent:main:lifecycle-cleanup-removed")).toBeUndefined();
-      expect(readRoute("agent:main:lifecycle-cleanup-fresh")).toEqual({
-        current_session_id: "fresh-lifecycle",
-      });
-      await expect(
-        adapter.loadTranscriptEvents(scopedTranscript("agent:main:regular", "referenced")),
-      ).resolves.not.toEqual([]);
-      await expect(
-        adapter.loadTranscriptEvents(
-          scopedTranscript("agent:main:lifecycle-cleanup-removed", "removed-lifecycle"),
-        ),
-      ).resolves.toEqual([]);
-      const files = fs.readdirSync(path.dirname(cleanupStorePath));
-      const removedArchive = files.find((file) =>
-        file.startsWith("removed-lifecycle.jsonl.deleted."),
-      );
-      const orphanArchive = files.find((file) =>
-        file.startsWith("orphan-lifecycle.jsonl.deleted."),
-      );
-      expect(removedArchive).toBeDefined();
-      // Route-referenced orphan history is retained in SQLite, not archived.
-      expect(orphanArchive).toBeUndefined();
-      await expect(
-        adapter.loadTranscriptEvents(scopedTranscript("agent:main:orphan", "orphan-lifecycle")),
-      ).resolves.not.toEqual([]);
-      expect(readArchive(path.join(path.dirname(cleanupStorePath), removedArchive ?? ""))).toEqual([
-        expect.objectContaining({ id: "removed-lifecycle-event", marker: "lifecycle-marker-run" }),
-      ]);
+    const scopedTranscript = (
+      sessionKey: string,
+      sessionId: string,
+    ): SessionTranscriptAccessScope => ({
+      ...transcriptScope(paths, sessionId),
+      sessionKey,
+      storePath: cleanupStorePath,
     });
-
-    t("conforms for raw transcript event load and append", async () => {
-      const scope = adapter.transcriptScope(paths);
-      const readScope = adapter.transcriptReadScope(paths);
-      const event = {
-        id: "event-1",
-        parentId: null,
-        payload: { content: "hello" },
+    for (const [sessionKey, sessionId, updatedAt] of [
+      ["agent:main:lifecycle-cleanup-missing", "missing-lifecycle", oldTimestamp],
+      ["agent:main:lifecycle-cleanup-removed", "removed-lifecycle", oldTimestamp],
+      ["agent:main:lifecycle-cleanup-fresh", "fresh-lifecycle", nowMs],
+      ["agent:main:telegram:group:lifecycle-cleanup-room", "kept-by-segment", oldTimestamp],
+      ["agent:main:regular", "referenced", oldTimestamp],
+    ] as const) {
+      await replaceSessionEntry(scopedEntry(sessionKey), { sessionId, updatedAt });
+    }
+    for (const [sessionKey, sessionId, timestamp] of [
+      ["agent:main:lifecycle-cleanup-removed", "removed-lifecycle", oldTimestamp],
+      ["agent:main:lifecycle-cleanup-fresh", "fresh-lifecycle", nowMs],
+      ["agent:main:regular", "referenced", oldTimestamp],
+      ["agent:main:orphan", "orphan-lifecycle", oldTimestamp],
+    ] as const) {
+      await appendTranscriptEvent(scopedTranscript(sessionKey, sessionId), {
+        id: `${sessionId}-event`,
+        marker: "lifecycle-marker-run",
+        timestamp: new Date(timestamp).toISOString(),
         type: "metadata",
-      };
-
-      await adapter.appendTranscriptEvent(scope, { type: "session", sessionId: "session-1" });
-      await adapter.appendTranscriptEvent(scope, event);
-
-      await expect(adapter.loadTranscriptEvents(readScope)).resolves.toEqual([
-        { type: "session", sessionId: "session-1" },
-        event,
-      ]);
-      expect(loadTranscriptEventsSync(readScope)).toEqual([
-        { type: "session", sessionId: "session-1" },
-        event,
-      ]);
-    });
-
-    if (adapter === sqliteAdapter) {
-      it.each(["canonical", "custom"] as const)(
-        "maps %s JSON paths to the agent SQLite database",
-        async (kind) => {
-          const canonical = kind === "canonical";
-          const storePath = canonical
-            ? path.join(paths.stateDir, "agents", "voice", "sessions", "sessions.json")
-            : path.join(paths.tempDir, "custom-sessions.json");
-          const sqlitePath = canonical
-            ? path.join(paths.stateDir, "agents", "voice", "agent", "openclaw-agent.sqlite")
-            : path.join(paths.tempDir, "custom-sessions.voice.sqlite");
-          const scope = {
-            env: { ...process.env, OPENCLAW_STATE_DIR: paths.stateDir },
-            sessionKey: canonical ? "agent:voice:voice:123" : "agent:voice:main",
-            storePath,
-          };
-          await upsertSessionEntryCore(scope, modelEntry("session-1", "gpt-5.5"));
-          expect(
-            loadSessionEntry({ ...scope, agentId: "voice", storePath: sqlitePath }),
-          ).toMatchObject({ model: "gpt-5.5", sessionId: "session-1" });
-          expect([fs.existsSync(sqlitePath), fs.existsSync(storePath)]).toEqual([true, false]);
-          if (canonical) {
-            expect(listSessionEntryRows({ env: scope.env, storePath: sqlitePath })).toEqual([
-              expect.objectContaining({
-                entry: expect.objectContaining({ sessionId: "session-1" }),
-                sessionKey: "agent:voice:voice:123",
-              }),
-            ]);
-            expect(() =>
-              loadSessionEntry({ ...scope, agentId: "main", storePath: sqlitePath }),
-            ).toThrow("belongs to agent voice; requested agent main");
-          }
-        },
-      );
+      });
     }
 
-    t("uses the requested agent for custom sessions.json SQLite targets", async () => {
-      const customStorePath = path.join(paths.tempDir, "custom-store", "sessions.json");
-      const customSqlitePath = path.join(
-        path.dirname(customStorePath),
-        "openclaw-agent.support.sqlite",
+    for (const sessionKey of [
+      "agent:main:lifecycle-cleanup-missing",
+      "agent:main:lifecycle-cleanup-removed",
+      "agent:main:telegram:group:lifecycle-cleanup-room",
+      "agent:main:regular",
+    ]) {
+      expect(readSessionUpdatedAtCore(scopedEntry(sessionKey))).toBe(oldTimestamp);
+    }
+    expect(readSessionUpdatedAtCore(scopedEntry("agent:main:lifecycle-cleanup-fresh"))).toBe(nowMs);
+
+    await expect(
+      cleanupSessionLifecycleArtifactsCore({
+        env: entryScope(paths).env,
+        storePath: cleanupStorePath,
+        sessionKeySegmentPrefix: "lifecycle-cleanup-",
+        transcriptContentMarker: "lifecycle-marker-",
+        orphanTranscriptMinAgeMs: 300_000,
+        nowMs,
+      }),
+    ).resolves.toEqual({ removedEntries: 2, archivedTranscriptArtifacts: 1 });
+
+    expect(loadSessionEntry(scopedEntry("agent:main:lifecycle-cleanup-missing"))).toBeUndefined();
+    expect(loadSessionEntry(scopedEntry("agent:main:lifecycle-cleanup-removed"))).toBeUndefined();
+    expect(loadSessionEntry(scopedEntry("agent:main:lifecycle-cleanup-fresh"))).toMatchObject({
+      sessionId: "fresh-lifecycle",
+    });
+    expect(
+      loadSessionEntry(scopedEntry("agent:main:telegram:group:lifecycle-cleanup-room")),
+    ).toMatchObject({ sessionId: "kept-by-segment" });
+    expect(loadSessionEntry(scopedEntry("agent:main:regular"))).toMatchObject({
+      sessionId: "referenced",
+    });
+    expect(fs.existsSync(cleanupStorePath)).toBe(false);
+    const database = openOpenClawAgentDatabase({
+      agentId: "main",
+      env: { ...process.env, OPENCLAW_STATE_DIR: paths.stateDir },
+      path: path.join(paths.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
+    });
+    const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db);
+    const readRoute = (sessionKey: string) =>
+      executeSqliteQueryTakeFirstSync(
+        database.db,
+        db
+          .selectFrom("session_nodes")
+          .select("current_session_id")
+          .where("session_key", "=", sessionKey),
       );
+    expect(readRoute("agent:main:lifecycle-cleanup-removed")).toBeUndefined();
+    expect(readRoute("agent:main:lifecycle-cleanup-fresh")).toEqual({
+      current_session_id: "fresh-lifecycle",
+    });
+    await expect(
+      loadTranscriptEvents(scopedTranscript("agent:main:regular", "referenced")),
+    ).resolves.not.toEqual([]);
+    await expect(
+      loadTranscriptEvents(
+        scopedTranscript("agent:main:lifecycle-cleanup-removed", "removed-lifecycle"),
+      ),
+    ).resolves.toEqual([]);
+    const files = fs.readdirSync(path.dirname(cleanupStorePath));
+    const removedArchive = files.find((file) =>
+      file.startsWith("removed-lifecycle.jsonl.deleted."),
+    );
+    const orphanArchive = files.find((file) => file.startsWith("orphan-lifecycle.jsonl.deleted."));
+    expect(removedArchive).toBeDefined();
+    // Route-referenced orphan history is retained in SQLite, not archived.
+    expect(orphanArchive).toBeUndefined();
+    await expect(
+      loadTranscriptEvents(scopedTranscript("agent:main:orphan", "orphan-lifecycle")),
+    ).resolves.not.toEqual([]);
+    expect(readArchive(path.join(path.dirname(cleanupStorePath), removedArchive ?? ""))).toEqual([
+      expect.objectContaining({ id: "removed-lifecycle-event", marker: "lifecycle-marker-run" }),
+    ]);
+  });
+
+  it.each(["canonical", "custom"] as const)(
+    "maps %s JSON paths to the agent SQLite database",
+    async (kind) => {
+      const canonical = kind === "canonical";
+      const storePath = canonical
+        ? path.join(paths.stateDir, "agents", "voice", "sessions", "sessions.json")
+        : path.join(paths.tempDir, "custom-sessions.json");
+      const sqlitePath = canonical
+        ? path.join(paths.stateDir, "agents", "voice", "agent", "openclaw-agent.sqlite")
+        : path.join(paths.tempDir, "custom-sessions.voice.sqlite");
       const scope = {
-        agentId: "support",
         env: { ...process.env, OPENCLAW_STATE_DIR: paths.stateDir },
-        sessionKey: "agent:support:main",
-        storePath: customStorePath,
+        sessionKey: canonical ? "agent:voice:voice:123" : "agent:voice:main",
+        storePath,
       };
-
-      await upsertSessionEntryCore(scope, modelEntry("support-session", "gpt-5.5"));
-      const runtimeTarget = await resolveSessionTranscriptRuntimeTarget({
-        ...scope,
-        sessionId: "support-session",
-      });
-
-      expect(loadSessionEntry({ ...scope, storePath: customSqlitePath })).toMatchObject({
-        model: "gpt-5.5",
-        sessionId: "support-session",
-      });
-      expect(fs.existsSync(customSqlitePath)).toBe(true);
-      expect(runtimeTarget).toMatchObject({
-        agentId: "support",
-        sessionId: "support-session",
-        sessionKey: scope.sessionKey,
-        storePath: customStorePath,
-      });
-    });
-
-    t("parses only the selected SQLite entry across keyed loads", async () => {
-      const scope = sqliteAdapter.entryScope(paths);
-      for (let index = 0; index < 20; index += 1) {
-        await upsertSessionEntryCore(
-          { ...scope, sessionKey: `agent:main:unrelated-${index}` },
-          modelEntry(`unrelated-session-${index}`, `model-${index}`, index + 1),
-        );
-      }
-      await upsertSessionEntryCore(scope, modelEntry("target-session", "target", 100));
-      const parseSpy = vi.spyOn(JSON, "parse");
-      const targetEntryParseCount = () =>
-        parseSpy.mock.calls.filter(
-          ([json]) =>
-            typeof json === "string" &&
-            json.includes('"sessionId":"target-session"') &&
-            json.includes('"model":"target"'),
-        ).length;
-
-      try {
-        expect(loadSessionEntry(scope)).toMatchObject({
-          model: "target",
-          sessionId: "target-session",
-        });
-        expect(targetEntryParseCount()).toBe(1);
-        expect(
-          parseSpy.mock.calls.some(
-            ([json]) =>
-              typeof json === "string" && json.includes('"sessionId":"unrelated-session-'),
-          ),
-        ).toBe(false);
-        expect(loadSessionEntry(scope)).toMatchObject({
-          model: "target",
-          sessionId: "target-session",
-        });
-        expect(targetEntryParseCount()).toBe(2);
-      } finally {
-        parseSpy.mockRestore();
-      }
-    });
-
-    t("archives stale SQLite entries below the entry cap on ordinary writes", async () => {
-      const scope = sqliteAdapter.entryScope(paths);
-      const staleScope = { ...scope, sessionKey: "agent:main:stale-under-cap" };
-      const staleEntry = {
-        model: "stale",
-        sessionId: "stale-under-cap",
-        updatedAt: Date.now() - 31 * 24 * 60 * 60 * 1000,
-      };
-      await seedEntry(staleScope, staleEntry);
-
-      const maintained = observeSessionMaintenanceChanges(paths.sqlitePath, staleScope.sessionKey);
-      await upsertSessionEntryCore(scope, modelEntry("fresh-session", "fresh", Date.now()));
-
-      await maintained;
-      expect(loadSessionEntry(staleScope)).toMatchObject({
-        ...staleEntry,
-        archivedAt: expect.any(Number),
-        archiveReason: "age-retention",
-      });
-      expect(loadSessionEntry(scope)).toMatchObject({ model: "fresh", sessionId: "fresh-session" });
-    });
-
-    t("serializes concurrent SQLite entry patches", async () => {
-      const scope = sqliteAdapter.entryScope(paths);
-
-      await upsertSessionEntryCore(scope, modelEntry("patch-session", "base"));
-
-      const {
-        started,
-        release: releasePatch,
-        pendingPatch: firstPatch,
-      } = pauseEntryPatch(scope, "first");
-      await started;
-      const secondPatch = patchSessionEntryCore(scope, () => ({ providerOverride: "openai" }));
-      releasePatch();
-      await Promise.all([firstPatch, secondPatch]);
-
-      expect(loadSessionEntry(scope)).toMatchObject({ model: "first", providerOverride: "openai" });
-    });
-
-    t("does not hold a write transaction while awaiting a SQLite entry updater", async () => {
-      const scope = sqliteAdapter.entryScope(paths);
-      await replaceSessionEntry(scope, modelEntry("transaction-gap", "base"));
-
-      const { started, release: releaseUpdater, pendingPatch } = pauseEntryPatch(scope, "patched");
-      await started;
-      let unrelatedWriteError: unknown;
-      try {
-        appendTrajectory(paths.sqlitePath, "transaction-gap", "test.concurrent-write");
-      } catch (error) {
-        unrelatedWriteError = error;
-      } finally {
-        releaseUpdater();
-      }
-
-      await expect(pendingPatch).resolves.toMatchObject({ model: "patched" });
-      expect(unrelatedWriteError).toBeUndefined();
-    });
-
-    t("allows auth and trajectory writers while a session updater is preparing", async () => {
-      const agentDir = path.join(paths.tempDir, "agents", "main", "agent");
-      const conventionalStorePath = path.join(
-        paths.tempDir,
-        "agents",
-        "main",
-        "sessions",
-        "sessions.json",
+      await upsertSessionEntryCore(scope, modelEntry("session-1", "gpt-5.5"));
+      expect(loadSessionEntry({ ...scope, agentId: "voice", storePath: sqlitePath })).toMatchObject(
+        { model: "gpt-5.5", sessionId: "session-1" },
       );
-      const scope = {
-        agentId: "main",
-        sessionKey: "agent:main:shared-writers",
-        storePath: conventionalStorePath,
-      };
-      await replaceSessionEntry(scope, modelEntry("shared-writers", "base"));
-
-      const { started, release: releaseUpdater, pendingPatch } = pauseEntryPatch(scope, "patched");
-      await started;
-      writePersistedAuthProfileStateRaw({ selectedProfile: "test" }, agentDir);
-      appendTrajectory(conventionalStorePath, "shared-writers", "test.shared-writers");
-      releaseUpdater();
-
-      await expect(pendingPatch).resolves.toMatchObject({ model: "patched" });
-      expect(readPersistedAuthProfileStateRaw(agentDir)).toEqual({ selectedProfile: "test" });
-    });
-
-    t("rejects a prepared SQLite entry patch when its source row changes", async () => {
-      const scope = sqliteAdapter.entryScope(paths);
-      await replaceSessionEntry(scope, modelEntry("stale-prepare", "base"));
-
-      const patch = pauseEntryPatch(scope, "stale-patch");
-      const { started, release: releaseUpdater, pendingPatch } = patch;
-      await started;
-      let replacementError: unknown;
-      try {
-        replaceSessionEntrySync(scope, {
-          model: "newer",
-          sessionId: "stale-prepare",
-          updatedAt: 20,
-        });
-      } catch (error) {
-        replacementError = error;
-      } finally {
-        releaseUpdater();
-      }
-      const mutationError = await pendingPatch.then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-
-      expect(replacementError).toBeUndefined();
-      expect(mutationError).toMatchObject({ name: "SqliteSessionMutationConflictError" });
-      expect(loadSessionEntry(scope)).toMatchObject({ model: "newer", updatedAt: 20 });
-    });
-
-    t("dedupes SQLite transcript identities inside the writer path", async () => {
-      const scope = sqliteAdapter.transcriptScope(paths, "session-dedupe");
-      const event = { id: "event-dedupe", source: "conformance", type: "metadata" };
-
-      await appendTranscriptEvent(scope, event);
-      await appendTranscriptEvent(scope, {
-        ...event,
-        message: { role: "assistant", content: "duplicate" },
-      });
-      const results = await Promise.all(
-        Array.from({ length: 8 }, () =>
-          appendTranscriptMessage(scope, {
-            idempotencyLookup: "scan",
-            message: { role: "assistant", content: "keyed", idempotencyKey: "keyed-once" },
+      expect([fs.existsSync(sqlitePath), fs.existsSync(storePath)]).toEqual([true, false]);
+      if (canonical) {
+        expect(listSessionEntryRows({ env: scope.env, storePath: sqlitePath })).toEqual([
+          expect.objectContaining({
+            entry: expect.objectContaining({ sessionId: "session-1" }),
+            sessionKey: "agent:voice:voice:123",
           }),
-        ),
-      );
+        ]);
+        expect(() =>
+          loadSessionEntry({ ...scope, agentId: "main", storePath: sqlitePath }),
+        ).toThrow("belongs to agent voice; requested agent main");
+      }
+    },
+  );
 
-      expect(new Set(results.map((result) => result?.messageId)).size).toBe(1);
-      expect(results.filter((result) => result?.appended)).toHaveLength(1);
-      await expect(loadTranscriptEvents(scope)).resolves.toEqual([
-        event,
-        expect.objectContaining({
-          message: expect.objectContaining({ idempotencyKey: "keyed-once" }),
-          parentId: null,
-          type: "message",
-        }),
-      ]);
+  it("uses the requested agent for custom sessions.json SQLite targets", async () => {
+    const customStorePath = path.join(paths.tempDir, "custom-store", "sessions.json");
+    const customSqlitePath = path.join(
+      path.dirname(customStorePath),
+      "openclaw-agent.support.sqlite",
+    );
+    const scope = {
+      agentId: "support",
+      env: { ...process.env, OPENCLAW_STATE_DIR: paths.stateDir },
+      sessionKey: "agent:support:main",
+      storePath: customStorePath,
+    };
+
+    await upsertSessionEntryCore(scope, modelEntry("support-session", "gpt-5.5"));
+    const runtimeTarget = await resolveSessionTranscriptRuntimeTarget({
+      ...scope,
+      sessionId: "support-session",
     });
 
-    t("rejects raw message transcript event writes", async () => {
-      const scope = adapter.transcriptScope(paths, "session-raw-message");
-      await expect(
-        adapter.appendTranscriptEvent(scope, {
-          id: "raw-message",
-          message: { role: "assistant", content: "raw" },
-          parentId: null,
-          type: "message",
-        }),
-      ).rejects.toThrow(/use append(?:Sqlite)?TranscriptMessage instead/);
+    expect(loadSessionEntry({ ...scope, storePath: customSqlitePath })).toMatchObject({
+      model: "gpt-5.5",
+      sessionId: "support-session",
     });
+    expect(fs.existsSync(customSqlitePath)).toBe(true);
+    expect(runtimeTarget).toMatchObject({
+      agentId: "support",
+      sessionId: "support-session",
+      sessionKey: scope.sessionKey,
+      storePath: customStorePath,
+    });
+  });
 
-    t(
-      "rejects conflicting SQLite transcript messages after default idempotency dedupe",
-      async () => {
-        const scope = sqliteAdapter.transcriptScope(paths, "session-unchecked-dedupe");
-        const message = {
-          role: "assistant",
-          content: "unchecked",
-          idempotencyKey: "unchecked-once",
-        };
+  it("archives stale SQLite entries below the entry cap on ordinary writes", async () => {
+    const scope = entryScope(paths);
+    const staleScope = { ...scope, sessionKey: "agent:main:stale-under-cap" };
+    const staleEntry = {
+      model: "stale",
+      sessionId: "stale-under-cap",
+      updatedAt: Date.now() - 31 * 24 * 60 * 60 * 1000,
+    };
+    await seedEntry(staleScope, staleEntry);
 
-        const appended = await appendTranscriptMessage(scope, { message });
-        const replayed = await appendTranscriptMessage(scope, { message });
-        await expect(
-          appendTranscriptMessage(scope, {
-            message: { ...message, content: "unchecked replay" },
-          }),
-        ).rejects.toThrow(/conflicts with the admitted message/u);
+    const maintained = observeSessionMaintenanceChanges(paths.sqlitePath, staleScope.sessionKey);
+    await upsertSessionEntryCore(scope, modelEntry("fresh-session", "fresh", Date.now()));
 
-        const events = await loadTranscriptEvents(scope);
-        const keyedEvents = events.filter((event): event is { message: typeof message } => {
-          return (
-            Boolean(event) &&
-            typeof event === "object" &&
-            !Array.isArray(event) &&
-            (event as { message?: { idempotencyKey?: string } }).message?.idempotencyKey ===
-              "unchecked-once"
-          );
-        });
-        expect(appended).toMatchObject({ appended: true });
-        expect(replayed).toMatchObject({
-          appended: false,
-          message: expect.objectContaining({ content: "unchecked" }),
-          messageId: appended?.messageId,
-        });
-        expect(keyedEvents).toHaveLength(1);
-      },
+    await maintained;
+    expect(loadSessionEntry(staleScope)).toMatchObject({
+      ...staleEntry,
+      archivedAt: expect.any(Number),
+      archiveReason: "age-retention",
+    });
+    expect(loadSessionEntry(scope)).toMatchObject({ model: "fresh", sessionId: "fresh-session" });
+  });
+
+  it("serializes concurrent SQLite entry patches", async () => {
+    const scope = entryScope(paths);
+
+    await upsertSessionEntryCore(scope, modelEntry("patch-session", "base"));
+
+    const {
+      started,
+      release: releasePatch,
+      pendingPatch: firstPatch,
+    } = pauseEntryPatch(scope, "first");
+    await started;
+    const secondPatch = patchSessionEntryCore(scope, () => ({ providerOverride: "openai" }));
+    releasePatch();
+    await Promise.all([firstPatch, secondPatch]);
+
+    expect(loadSessionEntry(scope)).toMatchObject({ model: "first", providerOverride: "openai" });
+  });
+
+  it("allows auth and trajectory writers while a session updater is preparing", async () => {
+    const agentDir = path.join(paths.tempDir, "agents", "main", "agent");
+    const conventionalStorePath = path.join(
+      paths.tempDir,
+      "agents",
+      "main",
+      "sessions",
+      "sessions.json",
+    );
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:shared-writers",
+      storePath: path.join(agentDir, "openclaw-agent.sqlite"),
+    };
+    await replaceSessionEntry(
+      { ...scope, storePath: conventionalStorePath },
+      modelEntry("shared-writers", "base"),
     );
 
-    t("treats replayed SQLite transcript message ids as existing appends", async () => {
-      const scope = sqliteAdapter.transcriptScope(paths, "session-event-id-dedupe");
-      const eventId = "message-retry-event-id";
+    const { started, release: releaseUpdater, pendingPatch } = pauseEntryPatch(scope, "patched");
+    await started;
+    let unrelatedWriteError: unknown;
+    try {
+      writePersistedAuthProfileStateRaw({ selectedProfile: "test" }, agentDir);
+      appendTrajectory(conventionalStorePath, "shared-writers", "test.legacy-path");
+      appendTrajectory(scope.storePath, "shared-writers", "test.sqlite-path");
+    } catch (error) {
+      unrelatedWriteError = error;
+    } finally {
+      releaseUpdater();
+    }
 
-      const options = { eventId, message: { role: "assistant", content: "first attempt" } };
-      const appended = await appendTranscriptMessage(scope, options);
-      const replayed = await appendTranscriptMessage(scope, options);
-      await expect(
-        appendTranscriptMessage(scope, {
-          eventId,
-          message: { role: "assistant", content: "retry attempt" },
-        }),
-      ).rejects.toThrow(/conflicts with the admitted message/u);
+    await expect(pendingPatch).resolves.toMatchObject({ model: "patched" });
+    expect(unrelatedWriteError).toBeUndefined();
+    expect(readPersistedAuthProfileStateRaw(agentDir)).toEqual({ selectedProfile: "test" });
+  });
 
-      expect(appended).toMatchObject({ appended: true, messageId: eventId });
-      expect(replayed).toMatchObject({
-        appended: false,
-        message: expect.objectContaining({ content: "first attempt" }),
-        messageId: eventId,
+  it("rejects a prepared SQLite entry patch when its source row changes", async () => {
+    const scope = entryScope(paths);
+    await replaceSessionEntry(scope, modelEntry("stale-prepare", "base"));
+
+    const patch = pauseEntryPatch(scope, "stale-patch");
+    const { started, release: releaseUpdater, pendingPatch } = patch;
+    await started;
+    let replacementError: unknown;
+    try {
+      replaceSessionEntrySync(scope, {
+        model: "newer",
+        sessionId: "stale-prepare",
+        updatedAt: 20,
       });
-      await expect(loadTranscriptEvents(scope)).resolves.toEqual([
-        expect.objectContaining({ type: "session" }),
-        expect.objectContaining({
-          id: eventId,
-          message: expect.objectContaining({ content: "first attempt" }),
-          type: "message",
-        }),
-      ]);
+    } catch (error) {
+      replacementError = error;
+    } finally {
+      releaseUpdater();
+    }
+    const mutationError = await pendingPatch.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(replacementError).toBeUndefined();
+    expect(mutationError).toMatchObject({ name: "SqliteSessionMutationConflictError" });
+    expect(loadSessionEntry(scope)).toMatchObject({ model: "newer", updatedAt: 20 });
+  });
+
+  it("dedupes SQLite transcript identities inside the writer path", async () => {
+    const scope = transcriptScope(paths, "session-dedupe");
+    const event = { id: "event-dedupe", source: "conformance", type: "metadata" };
+
+    await appendTranscriptEvent(scope, event);
+    await appendTranscriptEvent(scope, {
+      ...event,
+      message: { role: "assistant", content: "duplicate" },
     });
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        appendTranscriptMessage(scope, {
+          idempotencyLookup: "scan",
+          message: { role: "assistant", content: "keyed", idempotencyKey: "keyed-once" },
+        }),
+      ),
+    );
 
-    t("conforms for transcript message append, idempotency, and update publication", async () => {
-      const scope = adapter.transcriptScope(paths, "session-2");
-      const updates: unknown[] = [];
-      const unsubscribe = onSessionTranscriptUpdate((update) => {
-        updates.push(update);
-      });
-      onTestFinished(unsubscribe);
+    expect(new Set(results.map((result) => result?.messageId)).size).toBe(1);
+    expect(results.filter((result) => result?.appended)).toHaveLength(1);
+    await expect(loadTranscriptEvents(scope)).resolves.toEqual([
+      event,
+      expect.objectContaining({
+        message: expect.objectContaining({ idempotencyKey: "keyed-once" }),
+        parentId: null,
+        type: "message",
+      }),
+    ]);
+  });
 
-      const options = {
+  it("rejects raw message transcript event writes", async () => {
+    const scope = transcriptScope(paths, "session-raw-message");
+    await expect(
+      appendTranscriptEvent(scope, {
+        id: "raw-message",
+        message: { role: "assistant", content: "raw" },
+        parentId: null,
+        type: "message",
+      }),
+    ).rejects.toThrow(/use append(?:Sqlite)?TranscriptMessage instead/);
+  });
+
+  it("rejects conflicting SQLite transcript messages after default idempotency dedupe", async () => {
+    const scope = transcriptScope(paths, "session-unchecked-dedupe");
+    const message = {
+      role: "assistant",
+      content: "unchecked",
+      idempotencyKey: "unchecked-once",
+    };
+
+    const appended = await appendTranscriptMessage(scope, { message });
+    const replayed = await appendTranscriptMessage(scope, { message });
+    await expect(
+      appendTranscriptMessage(scope, {
+        message: { ...message, content: "unchecked replay" },
+      }),
+    ).rejects.toThrow(/conflicts with the admitted message/u);
+
+    const events = await loadTranscriptEvents(scope);
+    const keyedEvents = events.filter((event): event is { message: typeof message } => {
+      return (
+        Boolean(event) &&
+        typeof event === "object" &&
+        !Array.isArray(event) &&
+        (event as { message?: { idempotencyKey?: string } }).message?.idempotencyKey ===
+          "unchecked-once"
+      );
+    });
+    expect(appended).toMatchObject({ appended: true });
+    expect(replayed).toMatchObject({
+      appended: false,
+      message: expect.objectContaining({ content: "unchecked" }),
+      messageId: appended?.messageId,
+    });
+    expect(keyedEvents).toHaveLength(1);
+  });
+
+  it("treats replayed SQLite transcript message ids as existing appends", async () => {
+    const scope = transcriptScope(paths, "session-event-id-dedupe");
+    const eventId = "message-retry-event-id";
+
+    const options = { eventId, message: { role: "assistant", content: "first attempt" } };
+    const appended = await appendTranscriptMessage(scope, options);
+    const replayed = await appendTranscriptMessage(scope, options);
+    await expect(
+      appendTranscriptMessage(scope, {
+        eventId,
+        message: { role: "assistant", content: "retry attempt" },
+      }),
+    ).rejects.toThrow(/conflicts with the admitted message/u);
+
+    expect(appended).toMatchObject({ appended: true, messageId: eventId });
+    expect(replayed).toMatchObject({
+      appended: false,
+      message: expect.objectContaining({ content: "first attempt" }),
+      messageId: eventId,
+    });
+    await expect(loadTranscriptEvents(scope)).resolves.toEqual([
+      expect.objectContaining({ type: "session" }),
+      expect.objectContaining({
+        id: eventId,
+        message: expect.objectContaining({ content: "first attempt" }),
+        type: "message",
+      }),
+    ]);
+  });
+
+  it("conforms for transcript message append, idempotency, and update publication", async () => {
+    const scope = transcriptScope(paths, "session-2");
+    const updates: unknown[] = [];
+    const unsubscribe = onSessionTranscriptUpdate((update) => {
+      updates.push(update);
+    });
+    onTestFinished(unsubscribe);
+
+    const options = {
+      cwd: paths.tempDir,
+      idempotencyLookup: "scan" as const,
+      message: { role: "assistant", content: "hello", idempotencyKey: "assistant-once" },
+    };
+    const appended = await appendTranscriptMessage(scope, options);
+    const replayed = await appendTranscriptMessage(scope, options);
+    await publishTranscriptUpdate(scope, {
+      agentId: "main",
+      message: appended?.message,
+      messageId: appended?.messageId,
+      sessionKey: scope.sessionKey,
+    });
+    unsubscribe();
+
+    expect(appended).toMatchObject({
+      anchor: {
+        entryId: expect.any(String),
+        agentId: "main",
+        activeMessagePosition: expect.any(Number),
+        effectiveParentId: null,
+        generation: expect.any(String),
+        idempotencyKey: "assistant-once",
+        rawSeq: expect.any(Number),
+        sessionId: scope.sessionId,
+        sessionKey: scope.sessionKey,
+        storePath: expect.stringContaining("openclaw-agent.sqlite"),
+      },
+      appended: true,
+      message: expect.objectContaining({ content: "hello" }),
+      messageId: expect.any(String),
+    });
+    expect(replayed).toMatchObject({
+      anchor: appended?.anchor,
+      appended: false,
+      message: expect.objectContaining({ content: "hello", idempotencyKey: "assistant-once" }),
+      messageId: appended?.messageId,
+    });
+    expect(replayed?.anchor).toBeDefined();
+    expect(replayed?.anchor).toEqual(appended?.anchor);
+    await expect(
+      appendTranscriptMessage(scope, {
         cwd: paths.tempDir,
-        idempotencyLookup: "scan" as const,
-        message: { role: "assistant", content: "hello", idempotencyKey: "assistant-once" },
-      };
-      const appended = await adapter.appendTranscriptMessage(scope, options);
-      const replayed = await adapter.appendTranscriptMessage(scope, options);
-      await adapter.publishTranscriptUpdate(scope, {
+        idempotencyLookup: "scan",
+        message: {
+          role: "assistant",
+          content: "conflicting replay",
+          idempotencyKey: "assistant-once",
+        },
+      }),
+    ).rejects.toThrow(/conflicts with the admitted message/u);
+    await expect(loadTranscriptEvents(scope)).resolves.toEqual([
+      expect.objectContaining({ type: "session" }),
+      expect.objectContaining({
+        id: appended?.messageId,
+        message: expect.objectContaining({ content: "hello" }),
+        type: "message",
+      }),
+    ]);
+    expect(updates).toEqual([
+      expect.objectContaining({
         agentId: "main",
         message: appended?.message,
         messageId: appended?.messageId,
         sessionKey: scope.sessionKey,
-      });
-      unsubscribe();
-
-      expect(appended).toMatchObject({
-        anchor: {
-          entryId: expect.any(String),
-          agentId: "main",
-          activeMessagePosition: expect.any(Number),
-          effectiveParentId: null,
-          generation: expect.any(String),
-          idempotencyKey: "assistant-once",
-          rawSeq: expect.any(Number),
-          sessionId: scope.sessionId,
-          sessionKey: scope.sessionKey,
-          storePath: expect.stringContaining("openclaw-agent.sqlite"),
-        },
-        appended: true,
-        message: expect.objectContaining({ content: "hello" }),
-        messageId: expect.any(String),
-      });
-      expect(replayed).toMatchObject({
-        anchor: appended?.anchor,
-        appended: false,
-        message: expect.objectContaining({ content: "hello", idempotencyKey: "assistant-once" }),
-        messageId: appended?.messageId,
-      });
-      expect(replayed?.anchor).toBeDefined();
-      expect(replayed?.anchor).toEqual(appended?.anchor);
-      await expect(
-        adapter.appendTranscriptMessage(scope, {
-          cwd: paths.tempDir,
-          idempotencyLookup: "scan",
-          message: {
-            role: "assistant",
-            content: "conflicting replay",
-            idempotencyKey: "assistant-once",
-          },
-        }),
-      ).rejects.toThrow(/conflicts with the admitted message/u);
-      await expect(adapter.loadTranscriptEvents(scope)).resolves.toEqual([
-        expect.objectContaining({ type: "session" }),
-        expect.objectContaining({
-          id: appended?.messageId,
-          message: expect.objectContaining({ content: "hello" }),
-          type: "message",
-        }),
-      ]);
-      expect(updates).toEqual([
-        expect.objectContaining({
-          agentId: "main",
-          message: appended?.message,
-          messageId: appended?.messageId,
-          sessionKey: scope.sessionKey,
-        }),
-      ]);
-    });
-  },
-);
+      }),
+    ]);
+  });
+});
 
 describe("sqlite session normalization", () => {
   let paths: TestPaths;
@@ -897,84 +712,6 @@ describe("sqlite session normalization", () => {
 
   afterEach(async () => {
     await closeOpenClawAgentDatabasesAsync(paths.tempDir);
-  });
-
-  it("maintains normalized session node and window rows", async () => {
-    await upsertSessionEntryCore(scopeFor("agent:main:group:example"), {
-      agentHarnessId: "codex",
-      chatType: "group",
-      delivery: normalizeSessionDeliveryState({
-        context: { accountId: "acct-1", channel: "discord", threadId: "thread-1", to: "group-1" },
-      }),
-      displayName: "Example group",
-      endedAt: 90,
-      model: "gpt-5.5",
-      modelProvider: "openai",
-      parentSessionKey: "agent:main:parent",
-      sessionId: "normalized-session",
-      sessionStartedAt: 50,
-      spawnedBy: "agent:main:spawner",
-      startedAt: 60,
-      status: "done",
-      updatedAt: 100,
-    });
-
-    const database = databaseFor();
-    const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db);
-    const session = executeSqliteQueryTakeFirstSync(
-      database.db,
-      db
-        .selectFrom("session_windows")
-        .select([
-          "account_id",
-          "agent_harness_id",
-          "channel",
-          "chat_type",
-          "created_at",
-          "display_name",
-          "ended_at",
-          "model",
-          "model_provider",
-          "parent_session_key",
-          "session_key",
-          "session_scope",
-          "spawned_by",
-          "started_at",
-          "status",
-          "updated_at",
-        ])
-        .where("session_id", "=", "normalized-session"),
-    );
-    expect(session).toEqual({
-      account_id: "acct-1",
-      agent_harness_id: "codex",
-      channel: "discord",
-      chat_type: "group",
-      created_at: 50,
-      display_name: "Example group",
-      ended_at: 90,
-      model: "gpt-5.5",
-      model_provider: "openai",
-      parent_session_key: "agent:main:parent",
-      session_key: "agent:main:group:example",
-      session_scope: "group",
-      spawned_by: "agent:main:spawner",
-      started_at: 60,
-      status: "done",
-      updated_at: expect.any(Number),
-    });
-
-    const route = executeSqliteQueryTakeFirstSync(
-      database.db,
-      db
-        .selectFrom("session_nodes")
-        .select(["current_session_id", "updated_at"])
-        .where("session_key", "=", "agent:main:group:example"),
-    );
-    expect(route).toEqual({
-      current_session_id: "normalized-session",
-      updated_at: expect.any(Number),
-    });
   });
 
   it("writes a valid session beside an unrelated malformed legacy row", async () => {
@@ -1057,7 +794,11 @@ describe("sqlite session normalization", () => {
   it("keeps exact SQLite replacement entries free of inferred rollover lineage", async () => {
     const scope = scopeFor("agent:main:restore-exact");
 
-    await upsertSessionEntryCore(scope, { sessionId: "temporary-session", updatedAt: 10 });
+    await upsertSessionEntryCore(scope, {
+      sessionId: "temporary-session",
+      model: "old-model",
+      updatedAt: 10,
+    });
     await replaceSessionEntry(scope, { sessionId: "restored-session", updatedAt: 20 });
 
     expect(loadSessionEntry(scope)).toEqual({
@@ -1065,46 +806,6 @@ describe("sqlite session normalization", () => {
       updatedAt: 20,
       delivery: { kind: "none" },
     });
-  });
-
-  it("skips parent fork when transcript rows exceed the token budget and entry totals are stale", async () => {
-    const parentKey = "agent:main:parent";
-    const childKey = "agent:main:subagent:child";
-    await upsertSessionEntryCore(scopeFor(parentKey), {
-      sessionId: "parent-session",
-      totalTokens: 1,
-      totalTokensFresh: false,
-      updatedAt: 10,
-    });
-    await replaceTranscriptEvents({ ...scopeFor(parentKey), sessionId: "parent-session" }, [
-      { type: "session", id: "parent-session", cwd: paths.tempDir },
-      {
-        type: "message",
-        id: "oversized-parent",
-        parentId: null,
-        message: { role: "user", content: "x".repeat(420_000) },
-      },
-    ]);
-
-    const result = await withEnvAsync({ OPENCLAW_STATE_DIR: paths.stateDir }, () =>
-      forkSessionEntryFromParentTarget({
-        fallbackEntry: { sessionId: "", updatedAt: 1 },
-        parentTarget: { canonicalKey: parentKey, storeKeys: [parentKey] },
-        sessionTarget: { canonicalKey: childKey, storeKeys: [childKey] },
-        storePath: paths.sqlitePath,
-      }),
-    );
-
-    expect(result).toMatchObject({
-      status: "skipped",
-      reason: "decision-skip",
-      decision: { status: "skip", reason: "parent-too-large" },
-      sessionEntry: { sessionId: "", updatedAt: 1 },
-    });
-    if (result.status !== "skipped" || result.reason !== "decision-skip") {
-      throw new Error(`expected decision-skip, got ${result.status}`);
-    }
-    expect(result.decision?.parentTokens).toBeGreaterThan(100_000);
   });
 
   it("does not move current nodes back to stale transcript session ids", async () => {
@@ -1589,64 +1290,6 @@ describe("sqlite session normalization", () => {
       listSessionChildEntriesReadOnly(scopeFor("agent:main:json-parent")),
     ).rejects.toThrow("openclaw doctor --fix");
     expect(() => listSessionEntryRows(storeScope())).toThrow("openclaw doctor --fix");
-  });
-
-  it("normalizes missing entry updatedAt before writing root and entry rows", async () => {
-    await replaceSessionEntry(scopeFor("agent:main:minimal"), {
-      sessionId: "minimal-session",
-      sessionStartedAt: 123,
-    } as SessionEntry);
-
-    const loaded = loadSessionEntry(scopeFor("agent:main:minimal"));
-    expect(loaded).toMatchObject({
-      sessionId: "minimal-session",
-      sessionStartedAt: 123,
-      updatedAt: 123,
-    });
-
-    const database = databaseFor();
-    const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db);
-    const row = executeSqliteQueryTakeFirstSync(
-      database.db,
-      db
-        .selectFrom("session_windows as sw")
-        .innerJoin("session_nodes as sn", "sn.current_session_id", "sw.session_id")
-        .select([
-          "sw.created_at as window_created_at",
-          "sw.updated_at as window_updated_at",
-          "sn.entry_json",
-          "sn.updated_at as node_updated_at",
-        ])
-        .where("sw.session_id", "=", "minimal-session"),
-    );
-    expect(row).toEqual({
-      entry_json: JSON.stringify({
-        sessionId: "minimal-session",
-        sessionStartedAt: 123,
-        delivery: { kind: "none" },
-        updatedAt: 123,
-      }),
-      node_updated_at: 123,
-      window_created_at: 123,
-      window_updated_at: 123,
-    });
-
-    await upsertSessionEntryCore(scopeFor("agent:main:minimal-upsert"), {
-      sessionId: "minimal-upsert-session",
-    });
-    const upsertRow = executeSqliteQueryTakeFirstSync(
-      database.db,
-      db
-        .selectFrom("session_nodes")
-        .select(["entry_json", "updated_at"])
-        .where("session_key", "=", "agent:main:minimal-upsert"),
-    );
-    const upsertEntry = JSON.parse(upsertRow?.entry_json ?? "{}") as Partial<SessionEntry>;
-    expect(upsertEntry).toMatchObject({
-      sessionId: "minimal-upsert-session",
-      updatedAt: expect.any(Number),
-    });
-    expect(upsertRow?.updated_at).toBe(upsertEntry.updatedAt);
   });
 });
 

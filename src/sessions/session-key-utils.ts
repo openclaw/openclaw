@@ -6,6 +6,7 @@ import {
 import { parseAgentSessionKey } from "@openclaw/session-url-contract/session-key-normalization";
 
 export {
+  matrixDmThreadEventId,
   normalizeSessionKeyPreservingOpaquePeerIds,
   normalizeSessionPeerId,
   parseAgentSessionKey,

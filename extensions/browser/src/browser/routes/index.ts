@@ -69,6 +69,7 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
       res,
       ctx,
       targetId: normalizeOptionalString(body.targetId),
+      preserveWarmup: true,
       enforceCurrentUrlAllowed: true,
       run: async ({ profileCtx, tab, cdpUrl, signal, resolveTabUrl }) => {
         if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
@@ -118,6 +119,8 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
         try {
           const { token, expiresAtMs } = mintBrowserScreencastToken({
             profileName,
+            observePasskeys:
+              runtime.running?.headless === false && profileCtx.profile.engine === "chromium",
             targetId: tab.targetId,
             cdpUrl,
             ssrfPolicy: state.resolved.ssrfPolicy,

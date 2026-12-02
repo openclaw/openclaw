@@ -147,6 +147,8 @@ it.each<[string, Plan, RouteOptions, object]>([
       reason: "configured-auth",
       source: { profileId: "openai:wrong-route" },
       route: { authRequirement: "api-key" },
+      message:
+        "Configured openai authentication has no compatible credential source for the selected model route. Selected model route requires api-key authentication (openai-responses); configured profiles support subscription authentication. Select a model route compatible with the configured account, or select a compatible account.",
     },
   ],
 ])("%s", (_name, plan, options, expected) => {
@@ -172,6 +174,76 @@ it.each(["remembered", "explicit-order", "profile-priority"])(
     );
   },
 );
+
+it.each([
+  ["automatic billing fence", true, false],
+  ["explicit auth order", true, true],
+  ["unfenced subscription backup", false, false],
+] as const)("keeps cooldown billing policy for %s", (_name, keepAuthRequirement, explicitOrder) => {
+  const decision = selectRoute(
+    {
+      profiles: [profile("openai:chatgpt", "oauth", "ready", "active"), api],
+      fallback: { ...direct(), evidence: "environment" },
+      explicitOrder,
+    },
+    {
+      resolution: {
+        ...routes,
+        preferredAuthRequirement: "subscription",
+        keepAuthRequirement,
+      },
+    },
+  );
+  if (keepAuthRequirement && !explicitOrder) {
+    expect(decision).toMatchObject({
+      kind: "rejected",
+      reason: "all-cooldown",
+      source: { profileId: "openai:chatgpt" },
+    });
+    expect(decision).not.toHaveProperty("attempts");
+  } else {
+    expect(
+      decision.kind === "selected" && decision.attempts.map((attempt) => attempt.kind),
+    ).toEqual(["profile", "direct"]);
+    expect(decision).toMatchObject(selected("openai:platform", "api-key"));
+  }
+});
+
+it.each([
+  [true, false, ["subscription"]],
+  [true, true, ["subscription", "api-key", "api-key"]],
+  [false, false, ["subscription", "api-key", "api-key"]],
+] as const)(
+  "allows cross-class attempts only when authorized (fence=%s, order=%s)",
+  (keepAuthRequirement, explicitOrder, requirements) => {
+    const decision = selectRoute(
+      { profiles: [subscription, api], fallback: direct(), explicitOrder },
+      { resolution: { ...routes, keepAuthRequirement } },
+    );
+    expect(
+      decision.kind === "selected" &&
+        decision.attempts.map((attempt) => attempt.route.authRequirement),
+    ).toEqual(requirements);
+  },
+);
+
+it("does not replace an unavailable preferred class with a direct API key", () => {
+  expect(
+    selectRoute(
+      { profiles: [api, profile("openai:chatgpt", "oauth", "unavailable")], fallback: direct() },
+      {
+        resolution: {
+          ...routes,
+          keepAuthRequirement: true,
+          preferredAuthRequirement: "subscription",
+        },
+      },
+    ),
+  ).toMatchObject({
+    kind: "rejected",
+    source: { profileId: "openai:chatgpt" },
+  });
+});
 
 it.each([
   ["api-key", "api-key", "api_key"],
@@ -201,6 +273,25 @@ it.each([
     reason: "explicit-order",
   });
 });
+
+it.each([
+  ["token-sharing on a subscription route", shared, 1, true],
+  ["unavailable token-sharing on its API route", { ...shared, readiness: "unavailable" }, 0, false],
+  ["identity-only OAuth on Platform", { ...subscription, authRequirement: null }, 0, true],
+  ["identity-only OAuth on subscription", { ...subscription, authRequirement: null }, 1, true],
+] as const)(
+  "classifies auth compatibility from the profile contract: %s",
+  (_name, source, route, incompatible) => {
+    const decision = selectRoute({ profiles: [source] }, { resolution: singleRoute(route) });
+    expect(decision.kind).toBe("rejected");
+    expect(decision.kind === "rejected" && decision.authModeIncompatible === true).toBe(
+      incompatible,
+    );
+    if (source.authRequirement === null && decision.kind === "rejected") {
+      expect(decision.message).not.toContain("profiles support subscription");
+    }
+  },
+);
 
 it.each<[string, RouteOptions, object]>([
   [

@@ -56,7 +56,14 @@ export function memoryStore() {
           id: previous?.id ?? `profile:${input.accountId}`,
           displayName: previous?.displayName ?? input.name ?? null,
           email: input.email ?? previous?.email ?? null,
+          effectiveRole: previous?.effectiveRole,
         });
+      },
+      setRole: async (accountId: string, role: string, onlyIfUnassigned: boolean) => {
+        const profile = profiles.get(accountId);
+        if (profile && (!onlyIfUnassigned || !profile.effectiveRole)) {
+          profile.effectiveRole = role;
+        }
       },
       read: async (accountIds: readonly string[]) =>
         Object.fromEntries(
@@ -180,6 +187,7 @@ export function serviceFor(
   authority: LinkedClaw["authority"],
   config: GatewayOpenClawIdConfig = { enabled: true },
   stateDir = clawStateDirs.get(authority) ?? "/nonexistent/openclaw-id-test",
+  options: Pick<Parameters<typeof createOpenClawIdService>[0], "onOwnerAttention"> = {},
 ) {
   const effects: OpenClawIdEffects = {
     captureConnections: vi.fn((keys: readonly string[]) =>
@@ -210,6 +218,7 @@ export function serviceFor(
     getGatewayServer: () => undefined,
     log,
     createAuthority: async () => authority,
+    ...options,
   });
   service.bindEffects(async () => effects);
   return { service, effects, log };
@@ -218,7 +227,7 @@ export function serviceFor(
 /** An InviteCap signed by D1 for `email`, with its proof key and link secret. */
 export async function ownerInvite(
   claw: LinkedClaw,
-  params: { email: string; role?: "operator" | "viewer"; expiresIn?: number },
+  params: { email: string; role?: string; expiresIn?: number },
 ) {
   const { invite_id, secret } = generateInviteSecret();
   const proofKey = await deriveInviteProofKey(secret);

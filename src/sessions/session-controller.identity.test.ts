@@ -88,7 +88,7 @@ afterEach(async () => {
     entry.active?.complete();
     const mailbox = entry.mailbox;
     if (mailbox) {
-      clearMailbox(mailbox, () => {});
+      clearMailbox(mailbox, () => {}, "reset");
       if (mailbox.claim) {
         receipts.push(mailbox.claim.settlement.promise);
         releaseClaim(mailbox.claim);
@@ -131,7 +131,7 @@ it("treats equal active identities in two stores as busy and mutates only the se
     target: a,
     kind: "reset",
     policy: "preempt",
-    preempt: { activeRun: "abort", waitingInputs: "cancel" },
+    preempt: { activeRun: "abort", waitingInputs: "cancel", cause: "reset" },
     prepare: async ({ operations }) => {
       expect(operations).toEqual([ownerA]);
       preparation.resolve();
@@ -147,6 +147,21 @@ it("treats equal active identities in two stores as busy and mutates only the se
   runB.done();
   await runB.run;
   await expect(idleReceipt).resolves.toBe(true);
+});
+
+it("explains an ambiguous session even when the store is known", () => {
+  const storeScope = "/stores/overlap.sqlite";
+  const current = reserve(target(storeScope, key, "current"));
+  const previous = reserve(target(storeScope, key + ":previous", "previous"));
+  try {
+    const overlap = captureTarget({ storeScope, sessionKey: key, aliases: ["previous"] });
+    expect(() => reserve(overlap)).toThrow(
+      "OpenClaw found conflicting session records and couldn’t tell which session to use. Try again in a moment.",
+    );
+  } finally {
+    retireInput(current);
+    retireInput(previous);
+  }
 });
 
 it("aliases of one physical incarnation share the same selector", async () => {
@@ -363,7 +378,7 @@ it("retains claimed source adoption until the callback settles", async () => {
   const claim = await claimTask(input, () => {});
   const adoption = createDeferredCore();
   input.custody.adopting = adoption.promise;
-  clearMailbox(input.mailbox, () => {});
+  clearMailbox(input.mailbox, () => {}, "reset");
   releaseClaim(claim);
   expect(claim.released).toBe(false);
   expect(input.mailbox.claim).toBe(claim);
@@ -380,7 +395,7 @@ it("cancels atomically while holding selection and refuses unavailable withdrawa
   const pending = claimTask(input, selected);
   const reason = new Error("Source cancelled by request");
   const rejection = expect(pending).rejects.toBe(reason);
-  expect(abortInput(input)).toBe(false);
+  expect(abortInput(input, undefined)).toBe(false);
   expect(hold.cancel(() => {}, reason)).toBe(true);
   hold();
   await rejection;
@@ -399,7 +414,7 @@ it("stale disposal cannot delete a successor created by settlement callbacks", a
     },
   });
   const mailbox = input.mailbox;
-  clearMailbox(mailbox, () => {});
+  clearMailbox(mailbox, () => {}, "reset");
   await sourceSettlement(input);
   expect(successor).toMatchObject({ phase: "preparing", abortSignal: { aborted: false } });
   mailbox.wake();

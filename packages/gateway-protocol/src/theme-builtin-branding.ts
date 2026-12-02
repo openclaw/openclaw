@@ -45,4 +45,5 @@ export function builtinThemeBrandingOverrides(theme: ThemeId | "custom") {
       lobsterdex: false,
     } as const;
   }
+  return undefined;
 }
