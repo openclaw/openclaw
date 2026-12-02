@@ -29,6 +29,9 @@ const streamApproval = "src/gateway/server-methods/cron-stream-approval.integrat
 const recapFreshness = "src/gateway/session-activity-summaries.freshness.test.ts";
 const statusText = "src/status/status-text.test.ts";
 const updateFailure = "src/update/prepare-failure.test.ts";
+const pluginUpdate = "src/plugins/update.test.ts";
+const pluginVersionDrift =
+  "src/commands/doctor/shared/missing-configured-plugin-install.version-drift.test.ts";
 const unitSrc = "test/vitest/vitest.unit-src.config.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
@@ -180,6 +183,13 @@ it.each([
     runtime: false,
   },
   { name: "Doctor commands", config: commands, files: doctorCommandFiles, runtime: true },
+  {
+    name: "plugin update",
+    config: "test/vitest/vitest.infra.config.ts",
+    files: [pluginUpdate],
+    runtime: true,
+  },
+  { name: "plugin version drift", config: commands, files: [pluginVersionDrift], runtime: true },
   {
     name: "Doctor infra",
     config: "test/vitest/vitest.infra.config.ts",
@@ -386,6 +396,8 @@ it.each([
     targets: [updateFailure],
     config: "test/vitest/vitest.infra.config.ts",
   },
+  { name: "plugin updates", targets: [pluginUpdate], config: "test/vitest/vitest.infra.config.ts" },
+  { name: "plugin version drift", targets: [pluginVersionDrift], config: commands },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
   { name: "recap freshness", targets: [recapFreshness], config: gatewayDatabase },
@@ -435,6 +447,10 @@ it.each([
   { targets: [updateFailure], extraArgs: false, preset: "runtime" },
   { targets: [updateFailure, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [updateFailure], extraArgs: true, preset: "full" },
+  { targets: [pluginUpdate, pluginVersionDrift], extraArgs: false, preset: "runtime" },
+  { targets: [pluginUpdate, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [pluginVersionDrift, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [pluginUpdate, pluginVersionDrift], extraArgs: true, preset: "full" },
   { targets: ciVolumeTargets, extraArgs: false, preset: "runtime" },
   { targets: [...ciVolumeTargets, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [githubReadTarget], extraArgs: false, preset: "runtime" },
