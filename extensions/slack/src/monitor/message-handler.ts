@@ -90,8 +90,12 @@ export function createSlackMessageHandler(params: {
     resolveDebounceMs: (entry) => entry.debounceMs,
     buildKey: (entry) =>
       buildSlackDebounceKey(entry.message, ctx.accountId, entry.opts.eventScope?.teamId),
+    // A tap's button acknowledgement belongs to its own flush, so taps never join a batch.
     shouldDebounce: (entry) =>
-      !entry.retry && !entry.opts.eventScope && shouldDebounceSlackMessage(entry.message, ctx.cfg),
+      !entry.retry &&
+      !entry.opts.eventScope &&
+      entry.opts.source !== "block_action" &&
+      shouldDebounceSlackMessage(entry.message, ctx.cfg),
     onFlush: (entries, createFlush) =>
       createFlush({
         lifecycle: {
@@ -438,7 +442,10 @@ export function createSlackMessageHandler(params: {
     // Pending-key tracking and enqueue must agree even if flushing another key awaits.
     const debounceMs = resolveInboundDebounceMs({ cfg: readConfig(), channel: "slack" });
     const canDebounce =
-      !opts.eventScope && debounceMs > 0 && shouldDebounceSlackMessage(resolvedMessage, ctx.cfg);
+      !opts.eventScope &&
+      opts.source !== "block_action" &&
+      debounceMs > 0 &&
+      shouldDebounceSlackMessage(resolvedMessage, ctx.cfg);
     if (!canDebounce && conversationKey) {
       const pendingKeys = pendingTopLevelDebounceKeys.get(conversationKey);
       if (pendingKeys && pendingKeys.size > 0) {

@@ -38,10 +38,10 @@ afterEach(() => {
 });
 
 let tapId = 0;
-function setup() {
+function setup({ debounceMs = 0 } = {}) {
   const cfg: OpenClawConfig = {
     session: { store: store.makeTmpStorePath().storePath },
-    messages: { inbound: { debounceMs: 0 } },
+    messages: { inbound: { debounceMs } },
     channels: {
       slack: {
         enabled: true,
@@ -86,7 +86,7 @@ function setup() {
   ctx.resolveChannelName = async (id) => ({ name: id.toLowerCase(), type: "channel" });
   registerSlackInteractionEvents({ ctx, handleSlackMessage: createSlackMessageHandler({ ctx }) });
   const actionTs = `1700000000.${String(++tapId).padStart(6, "0")}`;
-  const tap = (userId: string, channelId: string) =>
+  const tap = (userId: string, channelId: string, tapTs = actionTs) =>
     handler!({
       ack: async () => {},
       respond,
@@ -112,13 +112,23 @@ function setup() {
         type: "button",
         action_id: "openclaw:callback_button:1:1",
         block_id: "choices",
-        action_ts: actionTs,
+        action_ts: tapTs,
         value: "::pick:a",
         text: { type: "plain_text", text: "A" },
       },
     } as unknown as SlackBlockActionHandlerArgs);
   return { tap, respond, update: vi.mocked(app.client.chat.update) };
 }
+
+it("acknowledges every tap when inbound debouncing would batch them", async () => {
+  const { tap, update } = setup({ debounceMs: 500 });
+  await Promise.all([
+    tap(OWNER, "D0OWNER", "1700000001.000001"),
+    tap(OWNER, "D0OWNER", "1700000001.000002"),
+  ]);
+  expect(dispatched).toHaveBeenCalledTimes(2);
+  expect(update).toHaveBeenCalledTimes(2);
+});
 
 it("runs the owner's DM tap as the owner's command-authorized message", async () => {
   const { tap } = setup();

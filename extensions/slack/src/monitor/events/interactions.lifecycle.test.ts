@@ -123,7 +123,7 @@ describe("Slack interaction lifecycle", () => {
         text: "callback_data: /pick a",
         ts: "1700000000.000100",
       }),
-      expect.objectContaining({ source: "message", wasMentioned: true, awaitDispatch: true }),
+      expect.objectContaining({ source: "block_action", wasMentioned: true, awaitDispatch: true }),
     );
     expect(dispatchPluginInteractiveHandlerMock.mock.calls[0]?.[0].data).toBe("::/pick a");
     expect(enqueueSessionEventMock).not.toHaveBeenCalled();

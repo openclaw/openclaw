@@ -60,7 +60,7 @@ export async function deliverSlackAgentButtonTap(params: {
         ...(threadTs ? { thread_ts: threadTs } : {}),
       },
       {
-        source: "message",
+        source: "block_action",
         wasMentioned: true,
         senderAuthentication: params.senderAuthentication,
         eventScope,
