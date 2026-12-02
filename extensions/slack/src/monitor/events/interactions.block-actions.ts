@@ -541,9 +541,10 @@ export function registerSlackBlockActionHandler(params: {
       }
     }
     const agentText = agentControlText(pluginInteractionData);
-    const runAgentTap = async (text: string) => {
+    const runAgentTap = async (auth: SlackBlockActionAuthorization, text: string) => {
       const refusedSilently = await deliverSlackAgentButtonTap({
         action: actionContext,
+        auth,
         text,
         senderAuthentication: resolveSlackSenderAuthentication(args.context),
         handleSlackMessage: params.handleSlackMessage,
@@ -564,7 +565,7 @@ export function registerSlackBlockActionHandler(params: {
       if (agentText !== undefined) {
         // The interactive gate admits plugin handlers only; the message owner still
         // admits the tap as that person's typed text.
-        await runAgentTap(agentText);
+        await runAgentTap(auth, agentText);
         return;
       }
       await respondEphemeral(respond, "You are not authorized to use this control.");
@@ -658,7 +659,7 @@ export function registerSlackBlockActionHandler(params: {
       }
     }
     if (agentText !== undefined) {
-      await runAgentTap(agentText);
+      await runAgentTap(auth, agentText);
       return;
     }
     if (!route || !runtimeContext.isRuntimePolicyCurrent()) {

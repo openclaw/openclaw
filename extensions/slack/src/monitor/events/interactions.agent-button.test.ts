@@ -167,16 +167,27 @@ it.each([
   ["a room in reply mode all", "C0THREADS", false, "1699999999.000001"],
   ["an Agent View DM", "D0OWNER", true, "1699999999.000001"],
 ] as const)(
-  "anchors a top-level tap in %s on the button's real message",
+  "threads a top-level tap in %s under the button's message only where replies thread",
   async (_place, channelId, agentView, replyThreadTs) => {
     const { tap } = setup({ agentView });
     await tap(OWNER, channelId);
     expect(dispatched).toHaveBeenCalledOnce();
     const prepared = dispatched.mock.calls[0]![0];
-    expect(prepared.message.ts).toBe("1699999999.000001");
+    expect(prepared.message.thread_ts).toBe(replyThreadTs);
     expect(prepared.forcedReplyThreadTs ?? prepared.ctxPayload.MessageThreadId).toBe(replyThreadTs);
   },
 );
+
+it("gives two taps on one message their own identities downstream", async () => {
+  const { tap } = setup();
+  await tap("U0OTHER", "C0OPEN", "1700000002.000001");
+  await tap("U0OTHER", "C0OPEN", "1700000002.000002");
+  expect(dispatched).toHaveBeenCalledTimes(2);
+  expect(dispatched.mock.calls.map(([prepared]) => prepared.ctxPayload.MessageSid)).toEqual([
+    "1700000002.000001",
+    "1700000002.000002",
+  ]);
+});
 
 it("cancels a running tap turn when its Slack account stops", async () => {
   const { tap, stopAccount } = setup();

@@ -1,5 +1,9 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveSlackReplyToMode } from "../../account-reply-mode.js";
+import { resolveSlackAccount } from "../../accounts.js";
+import { resolveSlackChannelConfig } from "../channel-config.js";
+import { resolveSlackChatType } from "../channel-type.js";
 import type { SlackMessageHandler } from "../message-handler.js";
 import type { SlackBlockActionContext } from "./interactions.block-actions.context.js";
 
@@ -14,15 +18,42 @@ import type { SlackBlockActionContext } from "./interactions.block-actions.conte
  */
 export async function deliverSlackAgentButtonTap(params: {
   action: SlackBlockActionContext;
+  auth: { channelType?: "im" | "mpim" | "channel" | "group"; channelName?: string };
   text: string;
   senderAuthentication: "verified" | "asserted";
   handleSlackMessage: SlackMessageHandler;
   onAdmitted: () => Promise<void>;
 }): Promise<boolean | undefined> {
   const { ctx, eventScope, parsed } = params.action;
-  if (!parsed.channelId || !parsed.messageTs) {
+  if (!parsed.channelId) {
     return undefined;
   }
+  // action_ts is the tap's own identity (message id, replay and inbound dedupe), so two
+  // taps on one message stay two turns and a redelivered action stays one. A tap has no
+  // Slack message of its own: where this conversation threads replies (reply mode
+  // first/all, Agent View), the button's message is the thread they anchor on.
+  const isRoom = params.auth.channelType === "channel" || params.auth.channelType === "group";
+  const replyToMode =
+    (isRoom
+      ? resolveSlackChannelConfig({
+          teamId: eventScope?.teamId ?? ctx.teamId,
+          allowUnscoped: ctx.installationIdentity?.kind !== "enterprise",
+          channelId: parsed.channelId,
+          channelName: params.auth.channelName,
+          channels: ctx.channelsConfig,
+          channelKeys: ctx.channelsConfigKeys,
+          defaultRequireMention: ctx.defaultRequireMention,
+          allowNameMatching: ctx.allowNameMatching,
+        })?.replyToMode
+      : undefined) ??
+    resolveSlackReplyToMode(
+      resolveSlackAccount({ cfg: ctx.cfg, accountId: ctx.accountId }),
+      resolveSlackChatType(params.auth.channelType ?? "channel"),
+    );
+  const repliesThread =
+    replyToMode !== "off" ||
+    (params.auth.channelType === "im" && !eventScope && (await ctx.isSlackAgentView()));
+  const threadTs = parsed.threadTs ?? (repliesThread ? parsed.messageTs : undefined);
   try {
     return await params.handleSlackMessage(
       {
@@ -30,11 +61,8 @@ export async function deliverSlackAgentButtonTap(params: {
         channel: parsed.channelId,
         user: parsed.userId,
         text: params.text,
-        // The button's message anchors every reply, thread and reaction; the tap's own
-        // event time (action_ts) is its identity, so a redelivered action dedupes.
-        ts: parsed.messageTs,
-        event_ts: normalizeOptionalString(parsed.typedActionWithText.action_ts),
-        ...(parsed.threadTs ? { thread_ts: parsed.threadTs } : {}),
+        ts: normalizeOptionalString(parsed.typedActionWithText.action_ts),
+        ...(threadTs ? { thread_ts: threadTs } : {}),
       },
       {
         source: "block_action",
