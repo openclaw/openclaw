@@ -65,18 +65,13 @@ suite.define(() => {
               });
             });
           }
-          const createdKey = "agent:main:notification-onboarding";
-          const createdRun = "notification-onboarding-run";
+          const createdRun = { key: "agent:main:notification-onboarding", runId: "first-reply" };
           const gateway = await installMockGateway(page, {
             // Observe gesture-free native startup before Playwright readiness evaluation.
             awaitInitialRoster: native ? false : undefined,
             historyMessages: [],
             methodResponses: {
-              "sessions.create": {
-                key: createdKey,
-                runStarted: true,
-                runId: createdRun,
-              },
+              "sessions.create": { ...createdRun, runStarted: true },
             },
           });
           await page.goto(`${suite.server.baseUrl}${route}`);
@@ -132,30 +127,30 @@ suite.define(() => {
           );
           expect(request.params).toMatchObject({ message: "Check notification startup." });
           if (native) {
-            const messages = () =>
-              page.evaluate(
-                () =>
-                  (window as typeof window & { notificationProof: NotificationProof[] })
-                    .notificationProof,
+            const permissionRequests = () =>
+              page.evaluate(() =>
+                (
+                  window as typeof window & { notificationProof: NotificationProof[] }
+                ).notificationProof.filter((message) => message.type === "request-permission"),
               );
             if (background) {
-              expect(await messages()).toContainEqual({
-                type: "request-permission",
-                event: "keydown",
-                userActivation: true,
-              });
+              expect(await permissionRequests()).toEqual([
+                { type: "request-permission", event: "keydown", userActivation: true },
+              ]);
             } else {
-              const permission = expect.objectContaining({ type: "request-permission" });
-              expect(await messages()).not.toContainEqual(permission);
               const params = requireRecord(request.params);
+              const sessionKey =
+                route === "new" ? createdRun.key : requireString(params.sessionKey, "session key");
+              const runId =
+                route === "new" ? createdRun.runId : requireString(params.idempotencyKey, "run id");
               await gateway.emitChatFinal({
-                runId:
-                  route === "new" ? createdRun : requireString(params.idempotencyKey, "run ID"),
-                sessionKey:
-                  route === "new" ? createdKey : requireString(params.sessionKey, "session key"),
-                text: "Ready.",
+                sessionKey,
+                runId: "other-run",
+                text: "Another reply.",
               });
-              await expect.poll(messages).toContainEqual(permission);
+              expect(await permissionRequests()).toHaveLength(0);
+              await gateway.emitChatFinal({ sessionKey, runId, text: "First reply finished." });
+              await expect.poll(permissionRequests).toHaveLength(1);
             }
           }
           expect(notificationModules).toHaveLength(native ? 1 : 0);

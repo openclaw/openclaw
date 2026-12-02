@@ -27,10 +27,14 @@ responses through their own operations.
 
 - **List rows** (connections, records, search, lookup, timeline) carry the
   record ID, revision, and the first 16 characters of its hash. Pages add title
-  and type; claims add kind, one day (occurrence, else recorded), their text
+  and type; claim rows include kind and text
   without HTML comments (`truncated: true` past 4,000 characters), linked page
   titles, and source page; relationships add `from` and `to`. `lifecycle` and
   `assertionOrigin` appear only when not `active` or `source`.
+- `knowledge_record`, `knowledge_records`, and `knowledge_connections` expose a
+  known year, month, or day for a claim. Follow a search or lookup hit's ID
+  with `knowledge_record` for its occurrence. A standalone year or month
+  has no day to place on the occurrence timeline.
 - **Single records** (`knowledge_record`) return the full hash, the body or claim
   text, aliases, tags, dependencies, non-empty domain fields, and linked pages.
 - **Write receipts** return the record `id`, new `revision` and full `hash`,
@@ -211,7 +215,31 @@ The server:
    text, kind, linked subjects, assertion origin, occurrence/due/validity dates,
    and commitment owner. Dates keep their original precision and explicit offset;
    a date-only occurrence is not the same as a timestamp on that date. Different
-   dates or origins remain separate claims.
+   dates or origins remain separate claims. Use `YYYY` or `YYYY-MM` when that
+   is the source's full precision. Knowledge stores the partial date in the
+   `period` field of a `claim_occurrence` block tagged `knowledge-occurrence-v1`.
+   An `originalPeriod` requires both the passage key (`citation`) and the excerpt
+   digest (`excerptSha256`). A date-only correction can preserve it when the original
+   passage is identifiable and the replacement retains it. Knowledge verifies
+   the stored digest against the cited passage before using it for a fresh save.
+   Read from explicit `offset: 0` when copying the authored claim body into a correction.
+   Knowledge retains a digest for a bounded excerpt, including when it occupies only part
+   of a transcript. A fresh save of that passage can match the corrected claim.
+   Multiple citations without an existing passage key do not identify which
+   one supplied the date.
+   A duplicate-only result without a receipt or returned request ID has no
+   journal entry for recovery. Repeating that call after a withdrawal can
+   create a new claim.
+   For an accepted batch containing a year or month, the SQLite mutation plan
+   stores each item's original subject and duplicate decision in `rememberPlan`.
+   An exact retry returns those decisions even after a later correction.
+   An older journal without these decisions returns the original receipt and
+   an empty `items` list. A fresh request compares its claims with current records.
+   A precise `occurred_at` or legacy `fields.occurred_at` takes precedence
+   over a partial period. Legacy years and months keep their precision in
+   record and verification results. Diagnostics flag a malformed tagged period
+   while preserving the claim. Chronicle requires a known day or timestamp.
+   For partial periods, use `knowledge_records` without a date filter.
 4. Retains the excerpt as `artifacts/<requestId>/excerpt.txt` and cites it from
    every inserted claim.
 5. Publishes the inserted claims as one batch with one receipt.
