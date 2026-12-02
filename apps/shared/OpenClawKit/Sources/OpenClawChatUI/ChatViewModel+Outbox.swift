@@ -85,6 +85,8 @@ extension OpenClawChatViewModel {
         var connectionHistoryFloor: UInt64 = 0
         /// Newest live (not cached) history request applied to the visible session.
         var latestLiveHistoryRequestID: UInt64 = 0
+        /// Shared across outbox refreshes until the person opens another chat.
+        var olderHistoryLoads = 0
         /// Reported by the presenting view: on screen, unobscured, and the app active.
         var isComposerPresentationActive = false
     }
@@ -408,6 +410,7 @@ extension OpenClawChatViewModel {
     public func setComposerPresentationActive(_ active: Bool) {
         guard self.outboxRestoreEvidence.isComposerPresentationActive != active else { return }
         self.outboxRestoreEvidence.isComposerPresentationActive = active
+        self.syncSessionPresence()
         if active {
             self.restoreRejectedOutboxMessageIfProven()
         }
@@ -736,6 +739,7 @@ extension OpenClawChatViewModel {
     /// that session's persisted queue.
     func resetOutboxPresentationForSessionSwitch() {
         self.hasRestoredOutboxMessages = false
+        self.outboxRestoreEvidence.olderHistoryLoads = 0
         self.outboxCommandIDsByMessageID.removeAll()
         self.outboxMessageIDsByCommandID.removeAll()
         self.outboxStatesByMessageID.removeAll()
@@ -760,7 +764,8 @@ extension OpenClawChatViewModel {
                     // snapshot. Reload so unrelated surviving rows still paint.
                     continue
                 }
-                self.presentOutboxCommands(commands.filter { self.commandMatchesTarget($0, session: session) })
+                let visible = commands.filter { self.commandMatchesTarget($0, session: session) }
+                self.presentOutboxCommands(visible)
                 // The FIFO send gate assumes a backlog until this point.
                 self.hasRestoredOutboxMessages = true
                 self.restoreRejectedOutboxMessageIfProven()
@@ -769,30 +774,44 @@ extension OpenClawChatViewModel {
                 if self.healthOK, commands.contains(where: { $0.status == .queued }) {
                     self.reconcilePendingOutboxBranchScopes()
                 }
+                // Only a previously attempted send can have a receipt on an older page.
+                // Read at most two older batches on open, even across repeated refreshes.
+                // Scrolling can find a more distant receipt; a miss never authorizes a send.
+                let attempted = visible.filter { $0.status != .queued || $0.attemptVersion > 1 || $0.retryCount > 0 }
+                while self.isCurrentSession(session), !self.isTransportDetached, !Task.isCancelled,
+                      self.outboxRestoreEvidence.olderHistoryLoads < 2, !self.olderHistoryLoadFailed,
+                      let cursor = self.historyOlderCursor,
+                      attempted.contains(where: { self.outboxMessageIDsByCommandID[$0.id] != nil &&
+                              !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey($0.id))
+                      })
+                {
+                    if self.olderHistoryLoad == nil { self.outboxRestoreEvidence.olderHistoryLoads += 1 }
+                    await self.loadOlderHistory()
+                    if self.historyOlderCursor == cursor { break }
+                }
                 return
             }
         }
     }
 
-    /// Canonical history is the durable acceptance boundary. Any matching
-    /// outbox row—including a delivery-unconfirmed row—is now safe to remove
-    /// without replaying the user turn.
-    func confirmOutboxCommands(in messages: [OpenClawChatMessage]) {
+    /// A canonical message keeps its bubble. An explicitly cancelled input loses its bubble.
+    /// An absent key proves neither outcome.
+    func confirmOutboxCommands(in messages: [OpenClawChatMessage], cancelledRunIDs: Set<String> = []) {
         self.observeCanonicalOutboxMessageKeys(in: messages)
         Task { [weak self] in
-            await self?.confirmOutboxCommandsNow(in: messages)
+            await self?.confirmOutboxCommandsNow(in: messages, cancelledRunIDs: cancelledRunIDs)
         }
     }
 
-    func confirmOutboxCommandsNow(in messages: [OpenClawChatMessage]) async {
+    func confirmOutboxCommandsNow(in messages: [OpenClawChatMessage], cancelledRunIDs: Set<String> = []) async {
         self.observeCanonicalOutboxMessageKeys(in: messages)
         guard let outbox else { return }
         let confirmedKeys = Set(messages.compactMap { ChatPayloadDecoding.trimmedNonEmptyString($0.idempotencyKey) })
-        guard !confirmedKeys.isEmpty else { return }
+        guard !confirmedKeys.isEmpty || !cancelledRunIDs.isEmpty else { return }
         let commands = await outbox.loadCommands().filter { command in
             // Command UUIDs are gateway-global. Match the durable identity,
             // not a presentation alias (`main` vs `agent:<id>:main`).
-            confirmedKeys.contains(Self.outboxUserIdempotencyKey(command.id))
+            confirmedKeys.contains(Self.outboxUserIdempotencyKey(command.id)) || cancelledRunIDs.contains(command.id)
         }
         for command in commands {
             if let canonicalMessage = messages.first(where: {
@@ -800,6 +819,9 @@ extension OpenClawChatViewModel {
                     Self.outboxUserIdempotencyKey(command.id)
             }) {
                 await self.persistCanonicalOutboxEvidence(canonicalMessage, for: command)
+            } else if !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey(command.id)) {
+                _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
+                continue
             }
             let result = await outbox.confirmCommand(id: command.id, attemptVersion: command.attemptVersion)
             if result == .updated || result == .confirmed {
@@ -875,13 +897,12 @@ extension OpenClawChatViewModel {
             OpenClawChatMessageContent(type: "text", text: command.text),
         ]
         content.append(contentsOf: command.attachments.map { attachment in
-            OpenClawChatMessageContent(
+            .sentAttachment(
                 type: attachment.type,
                 mimeType: attachment.mimeType,
                 fileName: attachment.fileName,
-                sizeBytes: attachment.data.count,
-                durationSeconds: attachment.durationSeconds,
-                content: AnyCodable(attachment.data.base64EncodedString()))
+                data: attachment.data,
+                durationSeconds: attachment.durationSeconds)
         })
         return OpenClawChatMessage(
             role: "user",
@@ -1094,17 +1115,16 @@ extension OpenClawChatViewModel {
             self.applyTransportHealth(false)
             return
         }
-        var confirmationTargets: Set<OutboxDeliveryTarget> = []
+        var confirmationTargets: [OutboxDeliveryTarget: Set<String>] = [:]
         flushLoop: while self.healthOK {
             let presentationGeneration = self.outboxPresentationGeneration
             let commands = await outbox.loadCommands()
             if presentationGeneration != self.outboxPresentationGeneration {
                 continue
             }
-            confirmationTargets.formUnion(
-                commands.lazy
-                    .filter(Self.needsOutboxDeliveryReconciliation)
-                    .map(Self.deliveryTarget))
+            for command in commands where Self.needsOutboxDeliveryReconciliation(command) {
+                confirmationTargets[Self.deliveryTarget(for: command), default: []].insert(command.id)
+            }
             let visibleSession = self.currentSessionSnapshot()
             self.presentOutboxCommands(commands.filter { self.commandMatchesTarget($0, session: visibleSession) })
             guard let next = await outbox.claimNextCommand() else { break }
@@ -1137,20 +1157,16 @@ extension OpenClawChatViewModel {
             case .continueFlush:
                 continue
             case let .continueAndReconcile(target):
-                confirmationTargets.insert(target)
+                confirmationTargets[target, default: []].insert(next.id)
                 continue
             case .stop:
                 break flushLoop
             case let .stopAndReconcile(target):
-                confirmationTargets.insert(target)
+                confirmationTargets[target, default: []].insert(next.id)
                 break flushLoop
             }
         }
-        if !confirmationTargets.isEmpty {
-            await self.refreshHistoriesAfterOutboxFlush(
-                targets: confirmationTargets,
-                routeLease: routeLease)
-        }
+        await self.refreshHistoriesAfterOutboxFlush(targets: confirmationTargets, routeLease: routeLease)
     }
 
     private func deliverOutboxCommand(

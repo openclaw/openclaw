@@ -40,7 +40,6 @@ export async function prepareLocalWorkspaceReconciliation(params: {
 
   return async (snapshot: {
     stagingRoot: string;
-    base: WorkerWorkspaceManifest;
     current: WorkerWorkspaceManifest;
     baseRaw: string;
     currentRaw: string;
@@ -59,13 +58,14 @@ export async function prepareLocalWorkspaceReconciliation(params: {
           assertCurrent: () => request.assertCurrent?.(),
         })
       : undefined;
+    // Both transports authenticate the documents before handing them to this owner.
     const inspected =
       snapshot.currentManifestRef === request.baseManifestRef
         ? await runLocal(() =>
             inspectAcceptedWorkerWorkspace({
               root: request.localPath,
               expectedManifestRef: request.baseManifestRef,
-              reconciliation: prepareWorkspaceReconciliation(snapshot.base, snapshot.current),
+              reconciliation: prepareWorkspaceReconciliation(snapshot.current, snapshot.current),
               current: snapshot.current,
               additionalPaths,
             }),

@@ -14,7 +14,7 @@ import {
   type McpAppFileOpenEventDetail,
   type McpAppContextEventDetail,
   type WidgetPromptEventDetail,
-} from "../../components/mcp-app-security.ts";
+} from "../../components/mcp-app-pane-events.ts";
 import { t } from "../../i18n/index.ts";
 import { registerMcpAppEnglish } from "../../i18n/locales/en-mcp-app.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";

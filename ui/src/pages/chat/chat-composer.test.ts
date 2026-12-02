@@ -42,7 +42,7 @@ const voiceButton = (container: Element) =>
 
 async function mountTalk(
   catalog: { transcription: { ready: boolean }; realtime?: { ready: boolean } },
-  overrides: Parameters<typeof props>[0] = {},
+  overrides: Parameters<typeof props>[0],
   session = false,
 ) {
   vi.useFakeTimers();

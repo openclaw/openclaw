@@ -625,6 +625,7 @@ export function createWhatsAppReplyPlan(params: {
           resolveWebMonitorConfigSnapshot({ cfg, accountId: params.route.accountId }).cfg,
         to: conversationId,
         replyToId: quoting.durableTarget(payload, info.kind),
+        replyToMode: params.transport.replyToMode,
         formatting: {
           textLimit,
           tableMode,

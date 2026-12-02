@@ -485,6 +485,8 @@ const enPluginManagement = {
     optionalCapability: "Optional OpenClaw capability.",
     enabled: "Enabled",
     disabled: "Disabled",
+    enabling: "Enabling",
+    disabling: "Disabling",
     needsAttention: "Needs attention",
     needsSetup: "Needs setup",
     included: "Included",

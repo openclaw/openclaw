@@ -152,6 +152,7 @@ export class SqliteDatabaseCleanCloseSeals {
     prepared?: {
       seal: ReturnType<typeof readSqliteCleanCloseSeal>;
       refusal?: import("./sqlite-clean-close-seal.js").SqliteCleanCloseSealRefusal;
+      checkpointedSchemaVersion?: number;
     },
   ): void {
     // Only descriptor custody can admit restart proof. Workers consume the host's
@@ -251,10 +252,11 @@ export class SqliteDatabaseCleanCloseSeals {
       if (!(schema.tableSql instanceof Map)) {
         return;
       }
-      if (
-        !matchesCheckpointedCatalog(record.descriptor, schema) ||
-        hasPendingAgentStartupColumns(schema.tableSql)
-      ) {
+      const matchesCatalog = prepared
+        ? typeof prepared.checkpointedSchemaVersion === "number" &&
+          prepared.checkpointedSchemaVersion === schema.schemaVersion
+        : matchesCheckpointedCatalog(record.descriptor, schema);
+      if (!matchesCatalog || hasPendingAgentStartupColumns(schema.tableSql)) {
         record.cleanCloseRefusal = "schema-mismatch";
         return;
       }
