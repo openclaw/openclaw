@@ -191,6 +191,7 @@ export async function executeJobCore(
         sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget),
       });
       if (target?.agentId && target.sessionKey) {
+        await state.deps.restoreDeferredSessionEvents?.(job, job.state.runningAtMs);
         const { prepareAutomationSystemEvents } = await import("../../infra/system-events.js");
         sessionPreparation = {
           agentId: target.agentId,

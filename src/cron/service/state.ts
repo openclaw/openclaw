@@ -231,6 +231,9 @@ export type CronServiceDeps = {
     },
     createIfMissing?: true,
   ) => void | Promise<void>;
+  /** Requeues deferred notices saved for this job before a restart, once its slot is due. */
+  restoreDeferredSessionEvents?: (job: CronStoredJob, runAtMs: number | undefined) => Promise<void>;
+  discardDeferredSessionEvents?: (jobId: string) => void;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {
     agentId?: string;
@@ -550,6 +553,9 @@ export function prepareCronServiceStore(state: CronServiceState): Promise<void> 
 
 /** Dispatches a cron event without letting subscriber errors escape scheduler work. */
 export function emit(state: CronServiceState, evt: CronEvent, context?: CronEventContext) {
+  if (evt.action === "removed") {
+    state.deps.discardDeferredSessionEvents?.(evt.jobId);
+  }
   try {
     const publicEvent = evt.job ? { ...evt, job: toPublicCronJob(evt.job) } : evt;
     if (context) {

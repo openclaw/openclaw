@@ -1,13 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveAgentEntry, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { wrapUntrustedPromptDataBlock } from "../agents/sanitize-for-prompt.js";
-import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
-import {
-  assertSessionEventTargetCurrent,
-  captureSessionEventTargetForHost,
-  enqueueSessionEventForHost,
-} from "../auto-reply/reply/session-event-handoff.js";
-import { prepareSessionEventTargetForHost } from "../auto-reply/reply/session-event-target.js";
+import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { getRuntimeConfig } from "../config/io.js";
 import {
@@ -20,12 +14,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
+import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
+import type { CronStoredJob } from "../cron/types.js";
 import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing.js";
-import {
-  resolveSystemEventQueueKey,
-  withSystemEventOwner,
-} from "../infra/system-event-ownership.js";
-import { enqueueAutomationSystemEvent, enqueueSystemEvent } from "../infra/system-events.js";
+import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
+import { enqueueSystemEvent } from "../infra/system-events.js";
 import {
   normalizeAgentId,
   resolveEventSessionKey,
@@ -34,6 +27,7 @@ import {
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import { assertAgentDatabaseAdmitted } from "../state/agent-database-admission.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
+import { createScheduledNoticeOwner } from "./server-cron-deferred-notices.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 
 /** Resolve and admit scheduler events against the current roster and canonical session owner. */
@@ -41,6 +35,7 @@ export function createGatewayCronTargetResolver(
   env: NodeJS.ProcessEnv,
   log: Pick<ReturnType<typeof import("../logging/logger.js").getChildLogger>, "warn">,
   resolveGatewayContext?: () => GatewayRequestContext | undefined,
+  storeKey = () => resolveDefaultCronStorePath(env),
 ) {
   const resolveCronAgent = (requested?: string | null) => {
     const runtimeConfig = getRuntimeConfig();
@@ -142,86 +137,11 @@ export function createGatewayCronTargetResolver(
     return { runtimeConfig, agentId, sessionKey };
   };
 
-  const deferSessionEvent: NonNullable<CronServiceDeps["deferSessionEvent"]> = (
-    text,
-    job,
-    expectedTarget,
-    assertCurrent,
-    notBeforeRunAtMs,
-    coalescing,
-    createIfMissing,
-  ) => {
-    const { agentId, sessionKey } = resolveCronTarget({
+  const resolveReceiverTarget = (job: CronStoredJob) =>
+    resolveCronTarget({
       agentId: job.agentId,
       sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget),
     });
-    if (!agentId || !sessionKey) {
-      throw new Error("Deferred automation has no configured session destination");
-    }
-    const enqueue = (target: SessionEventTarget) => {
-      assertCurrent();
-      if (target.agentId !== agentId || target.sessionKey !== sessionKey) {
-        throw new Error("Deferred automation target does not match its scheduled receiver");
-      }
-      assertSessionEventTargetCurrent(target);
-      const receiver = coalescing && {
-        revision: coalescing.revision,
-        assertCurrent: coalescing.assertCurrent,
-      };
-      const outcome = enqueueAutomationSystemEvent(
-        text,
-        withSystemEventOwner({ sessionKey: target.sessionKey }, target.agentId),
-        {
-          jobId: job.id,
-          notBeforeRunAtMs,
-          assertCurrent: () => assertSessionEventTargetCurrent(target),
-          prepare: () => prepareSessionEventTargetForHost(target),
-          ...(receiver
-            ? {
-                coalescing: {
-                  key: JSON.stringify([
-                    receiver.revision,
-                    target.agentId,
-                    target.sessionKey,
-                    target.storePath,
-                    target.sessionId,
-                    target.lifecycleRevision,
-                    target.generation,
-                  ]),
-                  assertCurrent: () => {
-                    receiver.assertCurrent();
-                    assertSessionEventTargetCurrent(target);
-                  },
-                },
-              }
-            : {}),
-        },
-      );
-      coalescing?.onOutcome(outcome);
-    };
-    const admit = async (target: SessionEventTarget) => {
-      if (!target.sessionId && !createIfMissing) {
-        throw new Error("Deferred session event origin no longer exists");
-      }
-      const prepared = await prepareSessionEventTargetForHost(target, {
-        createIfMissing,
-        assertAcceptanceCurrent: assertCurrent,
-      });
-      try {
-        prepared.assertCurrent();
-        enqueue(target);
-      } finally {
-        prepared.release();
-      }
-    };
-    if (expectedTarget) {
-      return admit(expectedTarget);
-    }
-    return captureSessionEventTargetForHost(agentId, sessionKey, {
-      env,
-      assertCaptureCurrent: assertCurrent,
-    }).then(admit);
-  };
 
   const enqueueSessionEvent: NonNullable<CronServiceDeps["enqueueSessionEvent"]> = (text, opts) => {
     const { agentId, sessionKey } = resolveCronTarget(opts);
@@ -279,7 +199,12 @@ export function createGatewayCronTargetResolver(
     // A notice about a job acts for the job's requester, like the job's own runs.
     return captureCronJobTurnTarget({ job, agentId, sessionKey, context }).then(enqueue);
   };
-  return { resolveCronAgent, resolveCronTarget, deferSessionEvent, enqueueSessionEvent };
+  return {
+    resolveCronAgent,
+    resolveCronTarget,
+    ...createScheduledNoticeOwner(env, storeKey, resolveReceiverTarget, log),
+    enqueueSessionEvent,
+  };
 }
 
 /**
