@@ -15,12 +15,21 @@ if [[ "${1:-}" == --worker ]]; then
 fi
 fail() { printf 'Preflight: %s\n' "$*" >&2; exit 1; }
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail 'Use an Apple Silicon Mac, not Rosetta.'
-for tool in python3 xcodebuild xcrun pnpm node ruby gem bundle rustup cargo zstd; do command -v "$tool" >/dev/null || fail "Missing $tool (see GPU-TRACE.md)"; done
+ruby_version=4.0.7
+if [[ $(ruby -e 'print RUBY_VERSION' 2>/dev/null || :) != "$ruby_version" ]] && command -v mise >/dev/null; then
+  if ruby_dir=$(mise where "ruby@$ruby_version" 2>/dev/null); then
+    export PATH="$ruby_dir/bin:$PATH"
+  fi
+fi
+[[ $(ruby -e 'print RUBY_VERSION' 2>/dev/null || :) == "$ruby_version" ]] || fail 'Install Ruby with mise install ruby@4.0.7, or select Ruby 4.0.7 on PATH.'
+for tool in python3 xcodebuild xcrun pnpm node rustup cargo zstd; do command -v "$tool" >/dev/null || fail "Missing $tool (see GPU-TRACE.md)"; done
 python3 -c 'import sys; assert sys.version_info >= (3,9)' || fail 'Python 3.9+ required'
-[[ $(ruby -e 'print RUBY_VERSION') == 4.0.7 ]] || fail 'Select Ruby 4.0.7 on PATH.'
-bundle _4.0.23_ --version >/dev/null || fail 'Install Bundler 4.0.23.'
+bundle _4.0.23_ --version >/dev/null 2>&1 || fail 'Install Bundler in the selected Ruby: gem install bundler -v 4.0.23 (with mise: mise exec ruby@4.0.7 -- gem install bundler -v 4.0.23).'
 [[ $(pnpm --version) == 12.15.0 ]] || fail 'Use pnpm 12.15.0.'
-xv=$(xcodebuild -version); [[ "$(xcodebuild -version | head -n 1)" == 'Xcode 27.1' ]] || fail 'Select Xcode 27.1 with DEVELOPER_DIR (see GPU-TRACE.md).'
+xv=$(xcodebuild -version)
+xcode_line=${xv%%$'\n'*}
+[[ "$xcode_line" =~ ^Xcode[[:space:]]27[.][12]([.][0-9]+)?$ ]] || fail "Expected Xcode 27.1 or 27.2; selected: $xcode_line. See GPU-TRACE.md."
+printf 'Trace toolchain: %s; iOS 27.2 simulator; Ruby %s (%s)\n' "$xcode_line" "$ruby_version" "$(command -v ruby)"
 xcrun --find xctrace >/dev/null
 xcrun --sdk watchsimulator --show-sdk-version >/dev/null || fail 'Install the watchOS SDK as well.'
 xcrun simctl list runtimes -j | python3 -c 'import json,sys; assert any(r["identifier"]=="com.apple.CoreSimulator.SimRuntime.iOS-27-2" and r["isAvailable"] for r in json.load(sys.stdin)["runtimes"])' || fail 'Install the iOS 27.2 simulator runtime.'
