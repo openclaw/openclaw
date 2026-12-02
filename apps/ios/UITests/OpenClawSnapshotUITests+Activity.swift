@@ -732,6 +732,59 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.buttons["Back"].firstMatch.isHittable)
     }
 
+    func testBrowseLinkedPullRequestsFromPill() throws {
+        let fixture = ["--openclaw-activity-fixture", "--openclaw-activity-fixture-pr-only"]
+        for style in ["light", "dark"] {
+            self.launchApp(for: Self.activityTarget, appearance: style, additionalArguments: fixture)
+            let app = try XCTUnwrap(self.app)
+            let first = self.activityPill("pr-paper-trail/review-notes#148", in: app)
+            XCTAssertTrue(first.waitForExistence(timeout: 8))
+            first.tap()
+            let title = app.staticTexts["chat-activity-pr-title"]
+            XCTAssertTrue(title.waitForExistence(timeout: 5))
+            self.attachScreenshot(named: "pr-entry-" + style)
+            let back = app.navigationBars["Pull request"].buttons.element(boundBy: 0)
+            XCTAssertNotEqual(back.identifier, "chat-activity-sheet-close")
+            back.tap()
+            let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat-pr-list-"))
+            let draft = rows["chat-pr-list-paper-trail/review-notes#32"]
+            XCTAssertTrue(draft.waitForExistence(timeout: 5))
+            XCTAssertTrue(draft.label.contains("Draft"))
+            XCTAssertTrue(draft.label.contains("paperbird"))
+            XCTAssertTrue(rows["chat-pr-list-paper-trail/review-notes#148"].label.contains("Open"))
+            XCTAssertTrue(rows["chat-pr-list-paper-trail/review-notes#9"].label.contains("Merged"))
+            self.attachScreenshot(named: "pr-list-" + style)
+            draft.tap()
+            XCTAssertEqual(title.label, "Describe the review preview")
+            self.attachScreenshot(named: "pr-next-" + style)
+            if style == "dark" {
+                app.buttons["chat-activity-pr-menu"].tap()
+                app.buttons["Hide"].tap()
+                XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                XCTAssertFalse(self.activityPill("pr-paper-trail/review-notes#32", in: app).exists)
+                first.tap()
+                back.tap()
+                XCTAssertTrue(draft.waitForExistence(timeout: 5))
+                app.buttons["chat-activity-sheet-close"].tap()
+                app.buttons["Chat actions"].tap()
+                app.buttons["Pull requests"].tap()
+                app.buttons["Show #32"].tap()
+                XCTAssertTrue(self.activityPill("pr-paper-trail/review-notes#32", in: app).waitForExistence(timeout: 5))
+            }
+        }
+        self.launchApp(
+            for: Self.activityTarget,
+            additionalArguments: fixture + ["--openclaw-activity-fixture-single-pr"])
+        let app = try XCTUnwrap(self.app)
+        let only = self.activityPill("pr-paper-trail/review-notes#148", in: app)
+        XCTAssertTrue(only.waitForExistence(timeout: 8))
+        only.tap()
+        let close = app.buttons["chat-activity-sheet-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(only.isHittable)
+    }
+
     func testReopeningPullRequestKeepsReaderDetails() throws {
         let numbers = [148, 32, 32, 7, 148]
         let date = try Date.ISO8601FormatStyle().parse("2026-03-18T12:00:00Z")
@@ -762,6 +815,7 @@ extension OpenClawSnapshotUITests {
             if !seen.insert(number).inserted, !dateLabel.exists { missingOnRevisit.append(number) }
             if index == 2 { self.attachScreenshot(named: "pr-revisit") }
             XCTAssertTrue(dateLabel.waitForExistence(timeout: 8))
+            app.navigationBars["Pull request"].buttons.element(boundBy: 0).tap()
             app.buttons["chat-activity-sheet-close"].tap()
         }
         XCTAssertEqual(missingOnRevisit, [], "Opening a previously read PR should include its date immediately")
@@ -860,6 +914,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(last.isHittable)
         XCTAssertEqual(action.frame, frame)
         attachScreenshot(named: "activity-sheet-pr")
+        app.navigationBars["Pull request"].buttons.element(boundBy: 0).tap()
         app.buttons["chat-activity-sheet-close"].tap()
     }
 }

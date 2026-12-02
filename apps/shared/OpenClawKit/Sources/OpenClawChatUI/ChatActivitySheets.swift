@@ -11,9 +11,26 @@ struct ChatActivitySheetView: View {
     let onOpenChild: (String, String) -> Void
     let onHideProgress: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var path = NavigationPath()
+    @State private var path: [String]
     @State private var expanded: Bool?
     @State private var fittedHeight: CGFloat?
+
+    init(
+        viewModel: OpenClawChatViewModel,
+        sheet: ChatActivitySheet,
+        onOpenChild: @escaping (String, String) -> Void,
+        onHideProgress: @escaping () -> Void)
+    {
+        self.viewModel = viewModel
+        self.sheet = sheet
+        self.onOpenChild = onOpenChild
+        self.onHideProgress = onHideProgress
+        if case let .pullRequest(id, true) = sheet {
+            self._path = State(initialValue: [id])
+        } else {
+            self._path = State(initialValue: [])
+        }
+    }
 
     var body: some View {
         if self.sheet == .goal {
@@ -90,10 +107,28 @@ struct ChatActivitySheetView: View {
                 onTurnOff: { self.dismiss() })
         case .subagents:
             ChatActivitySubagentsPage(onOpen: self.onOpenChild, viewModel: self.viewModel)
-        case let .pullRequest(id):
-            ChatActivityPullRequestPage(viewModel: self.viewModel, pullRequestID: id)
-                .modifier(ChatPRSheetActions(viewModel: self.viewModel, id: id))
+        case .pullRequest(_, true):
+            List(self.viewModel.linkedPullRequests, id: \.url) { pr in
+                ChatPRListRow(pr: pr, showsAuthor: true) { self.path.append(pr.id) }
+                    .listRowInsets(EdgeInsets())
+                    .accessibilityIdentifier("chat-pr-list-\(pr.id)")
+            }
+            .navigationTitle(Text("Pull requests"))
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .navigationDestination(for: String.self) { id in
+                self.pullRequestPage(id)
+                    .contentMargins(.top, self.listTopMargin, for: .scrollContent)
+                    .containerBackground(Color(uiColor: .systemGroupedBackground), for: .navigation)
+            }
+        case let .pullRequest(id, false):
+            self.pullRequestPage(id)
         }
+    }
+
+    private func pullRequestPage(_ id: String) -> some View {
+        ChatActivityPullRequestPage(viewModel: self.viewModel, pullRequestID: id)
+            .navigationBarTitleDisplayMode(.inline)
+            .modifier(ChatPRSheetActions(viewModel: self.viewModel, id: id, dismiss: self.dismiss))
     }
 }
 

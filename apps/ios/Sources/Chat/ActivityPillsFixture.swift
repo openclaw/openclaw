@@ -568,7 +568,7 @@ enum ActivityPillsFixture {
                         title: "Update review notes"),
                 ])
             }
-            return .init(pullRequests: [
+            let linked = [
                 pr(
                     148,
                     "open",
@@ -585,7 +585,9 @@ enum ActivityPillsFixture {
                     "Restore preview titles when a reviewer switches branches and reopens an archived conversation",
                     .init(state: "failing", passed: 2, failed: 1, skipped: 0, running: 0)),
                 pr(9, alternate ? "closed" : "merged", "fix/review-links", "Keep the original review link"),
-            ])
+            ]
+            let single = ProcessInfo.processInfo.arguments.contains("--openclaw-activity-fixture-single-pr")
+            return .init(pullRequests: single ? Array(linked.prefix(1)) : linked)
         }
         return OpenClawSessionPullRequestSnapshot(
             pullRequests: [
