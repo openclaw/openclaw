@@ -40,6 +40,19 @@ export class TalkRealtimeRelayHeldOutput {
     }
   }
 
+  /**
+   * Playback is being cleared. Held audio would be flushed unheard, so it is dropped;
+   * everything else held is delivered first, as it would have been without the hold.
+   */
+  clearAudio(): void {
+    for (const output of this.take()) {
+      if (!output.audio) {
+        output.deliver();
+      }
+    }
+    this.replying = false;
+  }
+
   /** The relay asked the provider to speak: that reply is not delayed unless output is held. */
   settle(): void {
     this.requested = true;
@@ -81,15 +94,15 @@ export class TalkRealtimeRelayHeldOutput {
             request.onTranscript?.(role, ...transcript);
           },
           onClearAudio: (reason) => {
-            for (const output of this.take()) {
-              if (!output.audio) {
-                output.deliver();
-              }
-            }
-            this.replying = false;
+            this.clearAudio();
             request.onClearAudio(reason);
           },
-          onEvent: deliverBefore(request.onEvent),
+          onEvent: deliverBefore((event) => {
+            // Forced routing turns automatic replies off. A provider that announces its
+            // responses honours that, so a response it announces was asked for.
+            this.requested ||= event.direction === "server" && event.type === "response.created";
+            request.onEvent?.(event);
+          }),
           onResponseDone: deliverBefore((outcome) => {
             this.replying = false;
             request.onResponseDone?.(outcome);

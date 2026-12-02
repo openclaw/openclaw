@@ -173,3 +173,15 @@ it("does not hold the start of a reply the relay asked for", () => {
     "done:completed",
   ]);
 });
+
+it("does not hold the start of a reply the provider announces as a response", () => {
+  const { log, provider, reply, delivered } = createHeldProvider(200);
+  provider.onEvent?.({ direction: "server", type: "response.created" });
+  reply("requested");
+  expect(log).toEqual(["event:response.created", ...delivered("requested")]);
+  provider.onResponseDone?.({ status: "completed" });
+  // Any other event says nothing about who asked.
+  provider.onEvent?.({ direction: "server", type: "session.updated" });
+  reply("automatic");
+  expect(log.slice(5)).toEqual(["event:session.updated"]);
+});

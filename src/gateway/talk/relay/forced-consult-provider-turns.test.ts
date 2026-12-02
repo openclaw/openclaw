@@ -6,7 +6,11 @@ import {
   createRelayEventRecorder,
   makeRelayTransport,
 } from "./index.test-support.js";
-import { submitTalkRealtimeRelayToolResult } from "./operations.js";
+import {
+  cancelTalkRealtimeRelayTurn,
+  stopTalkRealtimeRelaySession,
+  submitTalkRealtimeRelayToolResult,
+} from "./operations.js";
 
 const createRelay = useRelayFixtures();
 
@@ -68,6 +72,8 @@ async function createForcedRelay({ continuesResults = true } = {}) {
       await vi.advanceTimersByTimeAsync(250);
       return String(forcedCalls().at(-1)?.callId);
     },
+    cancel: () => cancelTalkRealtimeRelayTurn({ relaySessionId: relay.id, connId: relay.connId }),
+    stop: () => stopTalkRealtimeRelaySession({ relaySessionId: relay.id, connId: relay.connId }),
     submit: (callId: string, result: Record<string, unknown>, willContinue = false) =>
       submitTalkRealtimeRelayToolResult({
         relaySessionId: relay.id,
@@ -117,6 +123,25 @@ it.each([
   expect(relay.heard()).toEqual(["Paris."]);
   // It went out before whatever the settling signal itself caused.
   expect(relay.types().slice(relay.types().indexOf("audio") + 1)).not.toContain("audio");
+});
+
+it.each([
+  ["cancels the turn", "clear", [], (relay: ForcedRelay) => relay.cancel()],
+  ["stops the session", "close", ["Paris."], (relay: ForcedRelay) => relay.stop()],
+] as const)("shows a held caption before the person %s", async (_label, signal, heard, endTurn) => {
+  const relay = await createForcedRelay();
+  await relay.ask("What is the capital of France?", "Paris.");
+  relay.provider().onTranscript?.("assistant", "Paris.", true);
+  const captions = () => relay.payloads("transcript").filter(({ role }) => role === "assistant");
+  expect(captions()).toEqual([]);
+
+  void endTurn(relay);
+  // Past the end of the hold: nothing is left to arrive behind the signal.
+  await vi.advanceTimersByTimeAsync(900);
+  expect(captions()).toHaveLength(1);
+  const types = relay.types();
+  expect(types.lastIndexOf("transcript")).toBeLessThan(types.indexOf(signal));
+  expect(relay.heard()).toEqual(heard);
 });
 
 it("never delays or drops what the consult asks the provider to say", async () => {
