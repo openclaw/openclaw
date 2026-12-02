@@ -16,6 +16,7 @@ type ChatInputDraft = {
 
 type ChatInputRecall = {
   sessionKey: string;
+  sessionId?: string | null;
   items: string[];
   index: number;
   draft: ChatInputDraft;
@@ -27,6 +28,7 @@ export type ChatDraftWithRecall = ChatInputDraft & {
 };
 
 export type ChatInputHistoryState = ChatDraftWithRecall & {
+  currentSessionId?: string | null;
   chatLoading: boolean;
   chatMessages: unknown[];
   chatLocalInputHistoryBySession: Record<string, ChatLocalInputHistoryEntry[]>;
@@ -147,6 +149,7 @@ export function handleChatInputHistoryKey(
   const up = input.key === "ArrowUp";
   const round = recall ?? {
     sessionKey: state.sessionKey,
+    sessionId: state.currentSessionId,
     items: collectChatInputHistory(state),
     index: -1,
     draft: { chatMessage: state.chatMessage, chatMentions: state.chatMentions },
