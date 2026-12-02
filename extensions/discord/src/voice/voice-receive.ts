@@ -179,11 +179,17 @@ export class DiscordVoiceReceive {
       entry,
       userId,
       enqueuePlayback: (playbackEntry: VoiceSessionEntry, task: () => Promise<void>) => {
-        playbackEntry.playbackQueue = playbackEntry.playbackQueue
+        const playback = (playbackEntry.playbackQueue ?? Promise.resolve())
           .then(task)
           .catch((err: unknown) =>
             logger.warn(`discord voice: playback failed: ${formatErrorMessage(err)}`),
           );
+        playbackEntry.playbackQueue = playback;
+        void playback.then(() => {
+          if (playbackEntry.playbackQueue === playback) {
+            playbackEntry.playbackQueue = undefined;
+          }
+        });
       },
     };
   }
