@@ -42,7 +42,9 @@ export async function expectSessionStreamFanout({
         typeof payload?.runId === "string"
       ) {
         const events = runs.get(payload.runId) ?? [];
-        events.push(`${frame.event}:${frame.event === "chat" ? payload.state : payload.stream}`);
+        events.push(
+          `${frame.event}:${String(frame.event === "chat" ? payload.state : payload.stream)}`,
+        );
         runs.set(payload.runId, events);
       }
     });
