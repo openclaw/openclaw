@@ -131,6 +131,7 @@ export function createCronPromptExecutor(
   }) =>
     finalizeCronPromptForResolvedTools({
       prompt,
+      execution: "detached",
       messageToolAvailable,
       deliveryRequested: params.deliveryRequested,
       resolvedDelivery: params.resolvedDelivery,
