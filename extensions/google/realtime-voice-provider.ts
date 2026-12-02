@@ -4,7 +4,6 @@ import {
   Behavior,
   EndSensitivity,
   type FunctionDeclaration,
-  type FunctionResponse,
   type LiveConnectConfig,
   type LiveServerContent,
   type LiveServerMessage,
@@ -72,10 +71,10 @@ import {
   supportsClientContentInterrupt,
 } from "./realtime-voice-model-contract.js";
 import { GoogleLiveOutputAudio } from "./realtime-voice-output-audio.js";
+import { GoogleLiveToolResponseOutbox } from "./realtime-voice-tool-calls.js";
 import {
   buildGoogleLiveFunctionResponse,
   type GoogleLiveSerializedFunctionResponse,
-  silenceGoogleLiveFunctionResponse,
 } from "./realtime-voice-tool-response.js";
 
 const GOOGLE_REALTIME_DEFAULT_VOICE = "Kore";
@@ -90,8 +89,6 @@ const GOOGLE_REALTIME_RECONNECT_MAX_ATTEMPTS = 3;
 const GOOGLE_REALTIME_RECONNECT_BASE_DELAY_MS = 250;
 const GOOGLE_REALTIME_RECONNECT_MAX_DELAY_MS = 2_000;
 const GOOGLE_REALTIME_MAX_TOOL_CALL_IDS = 1_024;
-const GOOGLE_REALTIME_MAX_PENDING_TOOL_RESPONSES = 1_024;
-const GOOGLE_REALTIME_MAX_PENDING_TOOL_RESPONSE_BYTES = 1024 * 1024;
 const GOOGLE_REALTIME_MAX_PENDING_TRANSCRIPT_BYTES = 256 * 1024;
 const GOOGLE_REALTIME_TRANSCRIPT_OVERFLOW_MESSAGE =
   "Google Live transcript exceeded the 256 KiB UTF-8 pending buffer limit";
@@ -350,12 +347,6 @@ type GoogleLiveConnectionAttempt = {
   cancel: () => void;
 };
 
-type GooglePendingToolResponse = {
-  payload: FunctionResponse;
-  byteLength: number;
-  consultAnswer?: object;
-};
-
 class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   readonly supportsToolResultContinuation: boolean;
   readonly supportsToolResultSuppression = false;
@@ -376,11 +367,8 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   // also reflects audio that follows the call in the same turn.
   private modelTurn = { spoke: false };
   private pendingFunctionCalls = new Map<string, { name: string; turn: { spoke: boolean } }>();
-  /** Final consult results sent, by identity: the host submits one result to every call of a consult. */
-  private submittedConsultAnswers = new WeakSet<object>();
   private seenFunctionCallIds = new Set<string>();
-  private pendingToolResponses: GooglePendingToolResponse[] = [];
-  private pendingToolResponseBytes = 0;
+  private toolResponses = new GoogleLiveToolResponseOutbox();
   private readonly audioFormat: RealtimeVoiceAudioFormat;
   private readonly model: string;
   private resumptionHandle: string | undefined;
@@ -684,9 +672,9 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     try {
       const session = this.session;
       if (session && (!this.resumingSession || this.sessionConfigured)) {
-        this.sendToolResponse(session, response.payload, consultAnswer);
+        this.toolResponses.send(session, response.payload, consultAnswer);
       } else {
-        this.queueToolResponseForReconnect(response.payload, response.serialized, consultAnswer);
+        this.toolResponses.queue(response.payload, response.serialized, consultAnswer);
       }
       if (!interim) {
         this.pendingFunctionCalls.delete(callId);
@@ -999,7 +987,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         continue;
       }
       const removedPendingCall = this.pendingFunctionCalls.delete(callId);
-      const removedQueuedResponse = this.removePendingToolResponses(callId);
+      const removedQueuedResponse = this.toolResponses.removeQueued(callId);
       if (!removedPendingCall && !removedQueuedResponse) {
         continue;
       }
@@ -1015,57 +1003,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   private resetToolCallOwnership(): void {
     this.pendingFunctionCalls.clear();
     this.seenFunctionCallIds.clear();
-    this.pendingToolResponses = [];
-    this.pendingToolResponseBytes = 0;
-  }
-
-  /**
-   * Sends one function response. A consult answer counts as submitted only once it was
-   * sent: a response still queued for a reconnect can be cancelled with its call.
-   */
-  private sendToolResponse(
-    session: Session,
-    payload: FunctionResponse,
-    consultAnswer: object | undefined,
-  ): void {
-    if (consultAnswer && this.submittedConsultAnswers.has(consultAnswer)) {
-      silenceGoogleLiveFunctionResponse(payload);
-    }
-    session.sendToolResponse({ functionResponses: [payload] });
-    if (consultAnswer) {
-      this.submittedConsultAnswers.add(consultAnswer);
-    }
-  }
-
-  private queueToolResponseForReconnect(
-    payload: FunctionResponse,
-    serialized: string,
-    consultAnswer: object | undefined,
-  ): void {
-    const payloadBytes = Buffer.byteLength(serialized, "utf8");
-    if (
-      this.pendingToolResponses.length >= GOOGLE_REALTIME_MAX_PENDING_TOOL_RESPONSES ||
-      this.pendingToolResponseBytes + payloadBytes > GOOGLE_REALTIME_MAX_PENDING_TOOL_RESPONSE_BYTES
-    ) {
-      throw new Error("Google Live reconnect tool-response buffer limit exceeded");
-    }
-    this.pendingToolResponses.push({ payload, byteLength: payloadBytes, consultAnswer });
-    this.pendingToolResponseBytes += payloadBytes;
-  }
-
-  private removePendingToolResponses(callId: string): boolean {
-    const retained: GooglePendingToolResponse[] = [];
-    let removed = false;
-    for (const response of this.pendingToolResponses) {
-      if (response.payload.id === callId) {
-        this.pendingToolResponseBytes -= response.byteLength;
-        removed = true;
-      } else {
-        retained.push(response);
-      }
-    }
-    this.pendingToolResponses = retained;
-    return removed;
+    this.toolResponses.clearQueued();
   }
 
   private flushPendingToolResponses(): boolean {
@@ -1074,15 +1012,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       return false;
     }
     try {
-      while (this.pendingToolResponses.length > 0) {
-        const response = this.pendingToolResponses[0];
-        if (!response) {
-          break;
-        }
-        this.sendToolResponse(session, response.payload, response.consultAnswer);
-        this.pendingToolResponses.shift();
-        this.pendingToolResponseBytes -= response.byteLength;
-      }
+      this.toolResponses.flush(session);
       return true;
     } catch (error) {
       this.failConnection(
