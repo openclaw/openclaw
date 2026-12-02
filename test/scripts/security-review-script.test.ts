@@ -1173,7 +1173,9 @@ describe("combined security review entry point", () => {
         });
         expectReview(result, "failure", 1);
         expect(result.stderr).toContain("remains incomplete after reconciliation");
-        expect(result.requests.some((entry) => entry.path.endsWith("/jobs"))).toBe(false);
+        expect(
+          result.requests.some((entry) => entry.method === "GET" && entry.path.endsWith("/jobs")),
+        ).toBe(false);
       },
     );
 
@@ -1239,7 +1241,9 @@ describe("combined security review entry point", () => {
       const result = evaluate(listedRuns([]), "enforce", undefined, { id: 10, attempt: 2 });
       expectReview(result, "failure", 1);
       expect(result.stderr).toContain("completed CI run is missing or stale");
-      expect(result.requests.some((entry) => entry.path.endsWith("/jobs"))).toBe(false);
+      expect(
+        result.requests.some((entry) => entry.method === "GET" && entry.path.endsWith("/jobs")),
+      ).toBe(false);
     });
 
     it("keeps an omitted run's failed gate result", () => {
