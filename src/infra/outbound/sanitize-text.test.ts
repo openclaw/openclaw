@@ -19,6 +19,13 @@ describe("sanitizeForPlainText", () => {
     expect(sanitizeForPlainText(input)).toBe(expected);
   });
 
+  it("preserves visible text after a long run of empty wrappers", () => {
+    const empty = "<u>".repeat(2000) + "</u>".repeat(2000);
+    const started = performance.now();
+    expect(sanitizeForPlainText("before " + empty + " after")).toBe("before  after");
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it("converts attributed inline tags without matching tag-name prefixes", () => {
     const attributed = `<strong title="b>"><em title='i>'><del data-note="s>"><code class='c>'>x</code></del></em></strong>`;
     expect(sanitizeForPlainText(attributed)).toBe("*_~`x`~_*");
