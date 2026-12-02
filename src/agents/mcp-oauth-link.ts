@@ -99,12 +99,12 @@ export async function startOperatorMcpOAuthLink(
           usesPublicOrigin: Boolean(resolveGatewayPublicOrigin(params.cfg)),
         };
   } catch (error) {
-    // Client settings errors name the fix and carry no provider text or secrets.
+    // Only operator-fixable client errors may cross this boundary. Discard provider text and its cause.
     if (error instanceof McpOAuthClientConfigError) {
       throw error;
     }
-    throw new Error("MCP sign-in could not be started. Try connecting again.");
   }
+  throw new Error("MCP sign-in could not be started. Try connecting again.");
 }
 
 /** Complete only a link-flow callback for this shared identity, never a Settings attempt. */

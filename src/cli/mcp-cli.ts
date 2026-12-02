@@ -258,10 +258,10 @@ async function collectMcpDoctorIssues(params: {
     if (resolved?.kind === "http") {
       if (server.auth === "oauth") {
         if (asRecord(server.oauth)?.identity !== "per-requester") {
-          const authStatus = await readMcpOAuthCredentialsStatus(
-            operatorMcpOAuthIdentity(name, resolved.url),
-            resolved.oauth,
-          );
+          const authStatus = await readMcpOAuthCredentialsStatus({
+            ...operatorMcpOAuthIdentity(name, resolved.url),
+            oauth: resolved.oauth,
+          });
           if (authStatus.state !== "authorized") {
             const state =
               authStatus.state === "requires-authorization"
@@ -393,7 +393,7 @@ async function buildMcpStatusEntries(
         resolved?.kind === "http" &&
         asRecord(server.oauth)?.identity !== "per-requester"
       ) {
-        const identity = operatorMcpOAuthIdentity(name, resolved.url);
+        const identity = { ...operatorMcpOAuthIdentity(name, resolved.url), oauth: resolved.oauth };
         // Documented `mcp status --json` contract: the six legacy authStatus
         // booleans stay for existing scripts; `state` is the additive shape.
         const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
@@ -405,7 +405,7 @@ async function buildMcpStatusEntries(
           hasCodeVerifier: Boolean(store.codeVerifier),
           hasDiscoveryState: Boolean(store.discoveryState),
           hasLastAuthorizationUrl: Boolean(store.lastAuthorizationUrl),
-          ...(await readMcpOAuthCredentialsStatus(identity, resolved.oauth, store)),
+          ...(await readMcpOAuthCredentialsStatus(identity, store)),
         };
       } else {
         entry.connectedPrincipals = await countConnectedMcpPrincipals(name, server);

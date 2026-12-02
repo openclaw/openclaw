@@ -330,9 +330,11 @@ export async function countMcpOAuthPrincipals(identity: McpOAuthIdentity): Promi
   );
 }
 
+type McpOAuthStatusIdentity = McpOAuthIdentity & { oauth?: McpOAuthConfig };
+
 /** Read one ordered principal set within a single current storage lifetime. */
 export async function readMcpOAuthCredentialsStatuses(
-  identities: readonly (McpOAuthIdentity & { oauth?: McpOAuthConfig })[],
+  identities: readonly McpOAuthStatusIdentity[],
 ): Promise<McpOAuthPrincipalStatus[]> {
   return readMcpOAuthStoreStatuses(
     identities.map(({ storeKey, oauth }) => ({
@@ -344,12 +346,13 @@ export async function readMcpOAuthCredentialsStatuses(
 
 /** Reads stored OAuth credential presence without exposing values or creating state. */
 export async function readMcpOAuthCredentialsStatus(
-  identity: McpOAuthIdentity,
-  oauth?: McpOAuthConfig,
+  { storeKey, oauth }: McpOAuthStatusIdentity,
   preparedStore?: McpOAuthStore,
 ): Promise<McpOAuthPrincipalStatus> {
-  const store = preparedStore ?? (await readMcpOAuthStoreReadOnly(identity.storeKey));
-  return projectMcpOAuthCredentialsStatus(store, { client: configuredMcpOAuthClient(oauth) });
+  const store = preparedStore ?? (await readMcpOAuthStoreReadOnly(storeKey));
+  return projectMcpOAuthCredentialsStatus(store, {
+    client: configuredMcpOAuthClient(oauth),
+  });
 }
 
 async function runMcpOAuthAuthorizationAttempt(

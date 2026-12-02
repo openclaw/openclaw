@@ -713,7 +713,9 @@ describe("MCP OAuth provider", () => {
       await expect(
         resolveRemoteToken({ config, allowMissingToken: true }),
       ).resolves.toBeUndefined();
-      await expect(readMcpOAuthCredentialsStatus(REMOTE_IDENTITY, config)).resolves.toMatchObject({
+      await expect(
+        readMcpOAuthCredentialsStatus({ ...REMOTE_IDENTITY, oauth: config }),
+      ).resolves.toMatchObject({
         state: "requires-authorization",
       });
     }
