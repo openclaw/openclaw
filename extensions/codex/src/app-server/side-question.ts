@@ -750,13 +750,11 @@ export async function runCodexAppServerSideQuestion(
               const threadConfig = await buildCodexSideForkThreadConfig({
                 webSearchThreadConfig: webSearchPlan.threadConfig,
                 nativeToolSurfaceEnabled,
+                parentHasDeferredTools: binding.dynamicToolsContainDeferred === true,
                 appServer,
                 model: modelSelection.model,
-                request: <T>({
-                  method,
-                  requestParams,
-                }: Parameters<CodexAppServerScopedRequest>[0]) =>
-                  forkClient.request<T>(method, requestParams, currentRequestOptions()),
+                request: <T>(req: Parameters<CodexAppServerScopedRequest>[0]) =>
+                  forkClient.request<T>(req.method, req.requestParams, currentRequestOptions()),
                 nativeHookRelayConfig,
                 pluginAppsConfigPatch,
               }).finally(assertCurrentBinding);

@@ -12,6 +12,7 @@ import {
 export async function buildCodexSideForkThreadConfig(params: {
   webSearchThreadConfig: JsonObject;
   nativeToolSurfaceEnabled: boolean;
+  parentHasDeferredTools: boolean;
   appServer: Pick<CodexAppServerRuntimeOptions, "codeModeOnly" | "networkProxy">;
   model: string;
   request: CodexAppServerScopedRequest;
@@ -22,9 +23,11 @@ export async function buildCodexSideForkThreadConfig(params: {
     nativeCodeModeEnabled: params.nativeToolSurfaceEnabled,
     nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
   });
+  // Forks cannot replace inherited deferred declarations; those still need code mode.
   const codeModeAvailable =
     !params.nativeToolSurfaceEnabled ||
     params.appServer.codeModeOnly ||
+    params.parentHasDeferredTools ||
     (await isCodexModelListedForCodeMode({ model: params.model, request: params.request }));
   // Fork reloads native config; refresh ask overrides before replaying the
   // bound app policy, including when /btw is the first run after restart.

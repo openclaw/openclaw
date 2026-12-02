@@ -37,7 +37,11 @@ import {
   mergeCodexThreadConfigs,
   shouldBuildCodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
-import { isJsonObject, type CodexDynamicToolSpec } from "./protocol.js";
+import {
+  flattenCodexDynamicToolFunctions,
+  isJsonObject,
+  type CodexDynamicToolSpec,
+} from "./protocol.js";
 import {
   isCodexModelListedForCodeMode,
   resolveCodexProviderWebSearchSupportForClient,
@@ -130,6 +134,7 @@ export async function prepareCanonicalCodexFork(params: {
   assertCurrent();
   const codeModeAvailable =
     appServer.codeModeOnly ||
+    flattenCodexDynamicToolFunctions(dynamicTools).some((tool) => tool.deferLoading === true) ||
     (await isCodexModelListedForCodeMode({
       model: params.model,
       request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>

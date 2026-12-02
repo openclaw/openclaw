@@ -19,6 +19,7 @@ it.each([
   const config = await buildCodexSideForkThreadConfig({
     webSearchThreadConfig: {},
     nativeToolSurfaceEnabled: true,
+    parentHasDeferredTools: false,
     appServer: { codeModeOnly: false },
     model: "glm-5.3",
     request,
