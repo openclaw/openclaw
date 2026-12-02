@@ -67,6 +67,8 @@ type DoctorConfigResult = {
   preflightLegacyStateConfig?: OpenClawConfig;
 };
 
+export type DoctorConfigWriteReport = { originalBackup?: string; backupPath?: string };
+
 export type DoctorHealthFlowContext = {
   /** Cleared when a retained owner discovers work requiring the full pass. */
   retirementOnly?: boolean;
@@ -88,6 +90,9 @@ export type DoctorHealthFlowContext = {
   postConfigWriteRepairsCommitted?: boolean;
   sourceConfigValid: boolean;
   configPath: string;
+  /** The latest committed write per physical file, drained by the repair summary. */
+  configWriteReports?: Map<string, DoctorConfigWriteReport>;
+  readOriginalConfigBackupPath?: (writtenIncludePath?: string) => Promise<string | undefined>;
   /** Whether the selected state directory already existed before doctor startup work. */
   stateDirExistedAtStart?: boolean;
   env?: NodeJS.ProcessEnv;

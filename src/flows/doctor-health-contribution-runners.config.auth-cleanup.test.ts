@@ -53,11 +53,6 @@ vi.mock("../config/config.js", async (importOriginal) => ({
   },
 }));
 
-vi.mock("../config/logging.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../config/logging.js")>()),
-  logConfigUpdated: vi.fn(),
-}));
-
 vi.mock("../commands/onboard-helpers.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../commands/onboard-helpers.js")>()),
   applyWizardMetadata: mocks.applyWizardMetadata,

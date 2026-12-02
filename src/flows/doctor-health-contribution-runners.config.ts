@@ -18,7 +18,10 @@ import {
   hasInitialConfigWrite,
   planConfigWrite,
 } from "./doctor-health-contribution-runners.config-plan.js";
-import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
+import type {
+  DoctorConfigWriteReport,
+  DoctorHealthFlowContext,
+} from "./doctor-health-contribution-types.js";
 import {
   isUpdateDoctorRun,
   noteDoctorRepairResult,
@@ -64,13 +67,12 @@ export async function runWriteConfigHealth(
     await import("../config/config.js");
   const { collectChangedConfigPaths } = await import("../config/include-write-boundary.js");
   const { hashConfigRaw } = await import("../config/io.read-helpers.js");
-  const { resolveConfigIncludeWriteBoundary } = await import("../config/mutate.js");
+  const configMutation = await import("../config/mutate.js");
   const { isDeepStrictEqual } = await import("node:util");
   const { getDeferredPluginMigrationConfigFacts, preserveDeferredPluginMigrationConfig } =
     await import("../config/deferred-plugin-migration-config.js");
   const { createSubsystemLogger } = await import("../logging/subsystem.js");
   const { recordDoctorHealthWarnings } = await import("./doctor-health-contribution.js");
-  const { logConfigUpdated } = await import("../config/logging.js");
   const { shortenHomePath } = await import("../utils.js");
   const providerRenames = ctx.configResult.providerRenames ?? [];
   const { providerRenamePending, configResultWritePending, shouldWriteConfig } =
@@ -125,6 +127,8 @@ export async function runWriteConfigHealth(
     }
   }
   if (shouldWriteConfig) {
+    // Staged include repairs share this map with the outer run, including on partial failure.
+    ctx.configWriteReports ??= new Map();
     const updateDoctorRun = isUpdateDoctorRun(ctx.env ?? process.env);
     const { readDeferredPluginMigrationsAsync } =
       await import("../infra/deferred-plugin-migrations.js");
@@ -287,7 +291,7 @@ export async function runWriteConfigHealth(
       const resolveIncludeBoundary = (
         snapshot: Awaited<ReturnType<typeof readConfigFileSnapshot>>,
       ) =>
-        resolveConfigIncludeWriteBoundary({
+        configMutation.resolveConfigIncludeWriteBoundary({
           snapshot,
           nextConfig,
           persistCanonicalAgentRoster: configResultWritePending
@@ -531,8 +535,18 @@ export async function runWriteConfigHealth(
       ctx.configResultWriteCommitted = true;
     }
     delete ctx.configResult.providerRenames;
-    // logConfigUpdated already prints the `.bak` backup line when it exists.
-    logConfigUpdated(ctx.runtime);
+    const { includePath, backupPath } = committed[configMutation.configMutationWrittenFile] ?? {};
+    const writtenPath = includePath
+      ? nodePath.join(nodePath.dirname(committed.path), includePath)
+      : committed.path;
+    const report = ctx.configWriteReports.get(writtenPath);
+    if (report) {
+      report.backupPath = backupPath;
+    } else {
+      const firstReport: DoctorConfigWriteReport = { backupPath };
+      ctx.configWriteReports.set(writtenPath, firstReport);
+      firstReport.originalBackup = await ctx.readOriginalConfigBackupPath?.(includePath);
+    }
     const preUpdateSnapshotPath = `${ctx.configPath}.pre-update`;
     if (updateDoctorRun && fs.existsSync(preUpdateSnapshotPath)) {
       ctx.runtime.log(

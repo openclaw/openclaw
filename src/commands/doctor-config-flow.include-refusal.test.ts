@@ -5,8 +5,10 @@ import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.j
 import * as configModule from "../config/config.js";
 import { readConfigFileSnapshot, transformConfigFile } from "../config/config.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
+import { formatConfigFilePath } from "../config/logging.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
 import { runWriteConfigHealth } from "../flows/doctor-health-contribution-runners.config.js";
+import { showDoctorHealthSummary } from "../flows/doctor-health-contribution.js";
 import { beginGatewayBootLifecycle } from "../infra/gateway-boot-lifecycle.js";
 import { captureUpdateDoctorConfigWrites } from "../infra/update-doctor-result.js";
 import { UpdateRequesterRevokedError } from "../infra/update-requester-authority.js";
@@ -212,6 +214,11 @@ describe("doctor config persistence", () => {
           }
           if (scenario === "include drift") {
             expect(ctx.configWriteRefusal).toBe("config-conflict");
+            vi.mocked(ctx.runtime.log).mockClear();
+            showDoctorHealthSummary(ctx);
+            expect(ctx.runtime.log).toHaveBeenCalledWith(
+              expect.stringContaining(formatConfigFilePath(includePath + ".bak")),
+            );
             expect(ctx.configResultWriteCommitted).not.toBe(true);
             expect(await fs.readFile(configPath, "utf8")).toBe(rootRaw);
             expect(JSON.parse(await fs.readFile(includePath, "utf8"))).toEqual(canonical);

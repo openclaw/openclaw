@@ -1,4 +1,5 @@
 import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
+import { formatConfigUpdatedMessage } from "../config/logging.js";
 import { normalizeUpdatePostInstallDoctorWarnings } from "../infra/update-doctor-result.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type {
@@ -252,8 +253,21 @@ export function renderStructuredHealthFindings(
 }
 
 export function showDoctorHealthSummary(
-  ctx: Pick<DoctorHealthFlowContext, "runtime" | "healthFindings">,
+  ctx: Pick<DoctorHealthFlowContext, "runtime" | "healthFindings" | "configWriteReports">,
 ): void {
+  for (const [path, { originalBackup, backupPath }] of ctx.configWriteReports ?? []) {
+    ctx.runtime.log(
+      formatConfigUpdatedMessage(
+        path,
+        {
+          backupPath: originalBackup ?? backupPath ?? false,
+          suffix: originalBackup ? undefined : "(original backup unavailable)",
+        },
+        originalBackup ? "Backup" : "Previous config",
+      ),
+    );
+  }
+  ctx.configWriteReports?.clear();
   const findings = ctx.healthFindings?.splice(0) ?? [];
   const log = createSubsystemLogger("doctor");
   for (const finding of findings) {

@@ -22,6 +22,7 @@ export function formatConfigFilePath(
 export function formatConfigUpdatedMessage(
   path: string,
   opts: LogConfigUpdatedOptions = {},
+  backupLabel: "Backup" | "Previous config" = "Backup",
 ): string {
   const displayConfigPath = theme.muted(formatConfigFilePath(path));
   const suffix = opts.suffix ? terminalText` ${opts.suffix}` : "";
@@ -30,7 +31,7 @@ export function formatConfigUpdatedMessage(
   if (backupPath && fs.existsSync(backupPath)) {
     // Only mention backups that were actually written; callers can pass `false` for flows that
     // intentionally skip backup creation.
-    lines.push(`  Backup: ${theme.muted(formatConfigFilePath(backupPath))}`);
+    lines.push(`  ${backupLabel}: ${theme.muted(formatConfigFilePath(backupPath))}`);
   }
   return lines.join("\n");
 }

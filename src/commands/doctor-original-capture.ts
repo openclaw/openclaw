@@ -9,6 +9,7 @@ import {
   DoctorMaintenanceRefusalError,
   type UpdateDoctorWriteAuthority,
 } from "../infra/update-doctor-result.js";
+import type { UpdateRecoveryBaselineRef } from "../infra/update-recovery-baseline-capture.js";
 import { readUpdateRunDriver } from "../infra/update-run-driver.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -25,7 +26,11 @@ export async function preserveDoctorOriginalState(params: {
   assertCurrent: () => void;
   writeAuthority?: UpdateDoctorWriteAuthority;
   fullIntegrityCheck?: boolean;
-}): Promise<{ findings: readonly HealthFinding[]; warnings: readonly string[] }> {
+}): Promise<{
+  findings: readonly HealthFinding[];
+  warnings: readonly string[];
+  originalCapture?: UpdateRecoveryBaselineRef;
+}> {
   const log = createSubsystemLogger("doctor");
   const findings: HealthFinding[] = [];
   const warnings: string[] = [];
@@ -74,7 +79,7 @@ export async function preserveDoctorOriginalState(params: {
           ? `Original update recovery copy retained. For manual recovery: ${retained.ref.manifestPath}.`
           : "Original update recovery copy is unavailable. Doctor will continue without creating another copy or replacing retained originals.",
       );
-      return { findings, warnings };
+      return { findings, warnings, originalCapture: retained?.ref };
     }
     const { captureUpdateRecoveryBaseline } =
       await import("../infra/update-recovery-baseline-capture.js");
@@ -204,6 +209,7 @@ export async function preserveDoctorOriginalState(params: {
           "Keep the saved recovery copy. Check disk space and stop other OpenClaw processes before creating another verified backup; inspect the named database snapshot before manual restoration.",
       })),
     );
+    return { findings, warnings, originalCapture: captured.ref };
   } catch (error) {
     assertCurrent();
     if (

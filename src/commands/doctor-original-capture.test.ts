@@ -83,7 +83,7 @@ it("retains an original capture that completes after the former ten-minute deadl
       });
     const result = await preserveDoctorOriginalState({ ...captureDefaults(), env: state.env });
     expect(capture).toHaveBeenCalledOnce();
-    expect(result).toEqual({ findings: [], warnings: [] });
+    expect(result).toMatchObject({ findings: [], warnings: [] });
   });
 });
 

@@ -541,7 +541,7 @@ export async function writeConfigFileFromContext(
       publication.phase = "published";
       return published;
     };
-    const result = databaseAccessAllowed
+    const { method, backupPath } = databaseAccessAllowed
       ? withDeferredPluginMigrationsCurrent(
           { env: deps.env, configPath, expectedPending: pendingMigrations },
           publish,
@@ -558,11 +558,8 @@ export async function writeConfigFileFromContext(
     await recordConfigWriteMetadata(deps, acceptedStateSelection);
     logConfigOverwrite();
     logConfigWriteAnomalies();
-    await appendWriteAudit(
-      result.method,
-      undefined,
-      await deps.fs.promises.stat(configPath).catch(() => null),
-    );
+    const publishedStat = await deps.fs.promises.stat(configPath).catch(() => null);
+    await appendWriteAudit(method, undefined, publishedStat);
     const healthBaselineCompensation = await withConfigWriteState(acceptedStateSelection, () =>
       advanceConfigHealthBaselineForAcceptedWrite(deps, healthBaselineCapture, {
         sourceSnapshot: snapshot,
@@ -638,6 +635,7 @@ export async function writeConfigFileFromContext(
       persistedSourceConfig: sourceConfigForPreflight,
       [configWriteCommittedSnapshot]: {
         hash: committedRevision,
+        backupPath,
         sourceConfig: sourceConfigForPreflight,
       },
       [configWritePostCommitRollback]: {

@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDoctorPrompter } from "../commands/doctor-prompter.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
+import { formatConfigFilePath } from "../config/logging.js";
 import {
   readDeferredPluginMigrations,
   recordDeferredPluginMigrations,
@@ -16,18 +18,20 @@ import {
   runInitialConfigWriteHealth,
   runWriteConfigHealth,
 } from "./doctor-health-contribution-runners.config.js";
+import { showDoctorHealthSummary } from "./doctor-health-contribution.js";
 import { createDoctorHealthFlowContext } from "./doctor-health-contributions.test-support.js";
 
 afterEach(() => vi.useRealTimers());
 
 it.each([
-  { deferred: false, include: false },
-  { deferred: true, include: false },
-  { deferred: false, include: true },
-  { deferred: true, include: true },
+  { deferred: false, include: false, backupBlocked: false },
+  { deferred: true, include: false, backupBlocked: false },
+  { deferred: false, include: true, backupBlocked: false },
+  { deferred: true, include: true, backupBlocked: false },
+  { deferred: false, include: true, backupBlocked: true },
 ])(
-  "persists Doctor repairs once (deferred: $deferred, include: $include)",
-  async ({ deferred, include }) => {
+  "persists Doctor repairs once (deferred: $deferred, include: $include, backup blocked: $backupBlocked)",
+  async ({ deferred, include, backupBlocked }) => {
     // The lease worker uses real time; keep the controlled config clock nearby.
     const startedAt = Date.now();
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -51,6 +55,9 @@ it.each([
           plugins: include ? { $include: "./plugins.json" } : plugins,
         });
         const outputPath = include ? state.statePath("plugins.json") : state.configPath;
+        if (backupBlocked) {
+          await fs.mkdir(outputPath + ".bak");
+        }
         const retiredPath = `${include ? "" : "plugins."}entries.codex.config.codexDynamicToolsProfile`;
         if (deferred) {
           await recordDeferredPluginMigrations({
@@ -90,7 +97,9 @@ it.each([
         const beforeFirstWrite = await read();
         const rootBefore = await read(state.configPath);
         const assertPersisted = async (backup: string) => {
-          expect(await read(outputPath + ".bak")).toBe(backup);
+          if (!backupBlocked) {
+            expect(await read(outputPath + ".bak")).toBe(backup);
+          }
           if (include) {
             expect(await read(state.configPath)).toBe(rootBefore);
           }
@@ -145,6 +154,16 @@ it.each([
         }
         await assertPersisted(deferred ? firstRaw : beforeFirstWrite);
         expect(JSON.parse(finalRaw)).not.toHaveProperty(retiredPath);
+        showDoctorHealthSummary(ctx);
+        const lines = stripVTControlCharacters(
+          vi.mocked(ctx.runtime.log).mock.calls.flat().join("\n"),
+        ).split("\n");
+        expect(lines.filter((line) => line.startsWith("Updated config:"))).toEqual([
+          `Updated config: ${formatConfigFilePath(outputPath)} (original backup unavailable)`,
+        ]);
+        expect(lines.filter((line) => line.trimStart().startsWith("Previous config:"))).toEqual(
+          backupBlocked ? [] : [`  Previous config: ${formatConfigFilePath(outputPath + ".bak")}`],
+        );
         expect(ctx.cfg.agents?.defaults?.workspace).toBe(state.home);
         if (!deferred) {
           expect(finalRaw).toBe(firstRaw);

@@ -375,7 +375,7 @@ describe("whole-archive credential relocation", () => {
               root: process.cwd(),
               runtime,
               reportFindings: () => {},
-            }),
+            }).beforeStateMutation,
           });
           try {
             await maintenance!.run(() =>
