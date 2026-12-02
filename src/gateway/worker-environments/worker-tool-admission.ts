@@ -148,9 +148,6 @@ export function prepareWorkerToolAdmission(params: {
           authority.assertCurrent();
         };
         assertCurrent();
-        if (request.runId !== params.turn.runId) {
-          throw new Error("Worker tool admission runId does not match the active turn");
-        }
         const toolName = normalizeToolPolicyName(request.toolName);
         if (!params.scope.allowedTools.has(toolName)) {
           return {
@@ -195,7 +192,7 @@ export function prepareWorkerToolAdmission(params: {
               signal,
               approvalMode: "request",
             },
-            authority.owner.operationalRunInstance,
+            authority.operationalRunInstance,
           ),
         );
         assertCurrent();
@@ -334,7 +331,12 @@ export function createWorkerToolAdmissionRpc(
           workerTurnExecutionIdentityCapability: source,
           ...(signal ? { approvalSignals: [signal] } : {}),
         },
-        () => toolAdmission.admit(request, { owner, assertCurrent, signal }),
+        () =>
+          toolAdmission.admit(request, {
+            operationalRunInstance: owner.operationalRunInstance,
+            assertCurrent,
+            signal,
+          }),
       ),
     );
     assertCurrent();

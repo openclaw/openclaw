@@ -2,7 +2,7 @@ import type {
   WorkerToolAdmissionParams,
   WorkerToolAdmissionResult,
 } from "../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
-import type { WorkerTurnExecutionIdentity } from "./placement-turn-claim-events.js";
+import type { OperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 
 export type WorkerToolAdmissionOwner = Readonly<{
   matchAll: boolean;
@@ -10,7 +10,7 @@ export type WorkerToolAdmissionOwner = Readonly<{
   admit(
     request: WorkerToolAdmissionParams,
     authority: {
-      owner: WorkerTurnExecutionIdentity;
+      operationalRunInstance: OperationalRunInstanceRef;
       assertCurrent(): void;
       signal?: AbortSignal;
     },

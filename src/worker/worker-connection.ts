@@ -232,21 +232,25 @@ export class WorkerConnection {
     return this.frames.request("computer", params, undefined, params.timeoutMs);
   }
 
-  captureExecApprovalAuthority(): () => void {
-    const generation = this.generation;
+  private captureFeatureAuthority(feature: string, operation: string): () => void {
+    const readyState = this.stateValue;
     const assertCurrent = () => {
       if (
-        this.stateValue.kind !== "ready" ||
-        this.generation !== generation ||
-        !this.stateValue.hello.protocolFeatures.includes(WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE)
+        readyState.kind !== "ready" ||
+        this.stateValue !== readyState ||
+        !readyState.hello.protocolFeatures.includes(feature)
       ) {
         throw new WorkerConnectionInterruptedError(
-          "Worker exec approval lost Gateway admission. Reconnect to an updated Gateway and retry.",
+          `Worker ${operation} lost Gateway admission. Reconnect to an updated Gateway and retry.`,
         );
       }
     };
     assertCurrent();
     return assertCurrent;
+  }
+
+  captureExecApprovalAuthority(): () => void {
+    return this.captureFeatureAuthority(WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE, "exec approval");
   }
 
   requestExecApproval(params: WorkerExecApprovalParams): Promise<WorkerExecApprovalResponseFrame> {
@@ -261,20 +265,7 @@ export class WorkerConnection {
   }
 
   captureToolAdmissionAuthority(): () => void {
-    const generation = this.generation;
-    const assertCurrent = () => {
-      if (
-        this.stateValue.kind !== "ready" ||
-        this.generation !== generation ||
-        !this.stateValue.hello.protocolFeatures.includes(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE)
-      ) {
-        throw new WorkerConnectionInterruptedError(
-          "Worker tool admission lost Gateway admission. Reconnect to an updated Gateway and retry.",
-        );
-      }
-    };
-    assertCurrent();
-    return assertCurrent;
+    return this.captureFeatureAuthority(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE, "tool admission");
   }
 
   admitToolCall(

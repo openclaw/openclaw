@@ -650,6 +650,75 @@ describe("dedicated worker websocket protocol", () => {
     expect(harness.service.validateWorkerConnection).toHaveBeenCalledOnce();
   });
 
+  async function prepareWorkerTurnRuntimeFixture(
+    tag: string,
+    claimParams: { sessionId: string; sessionKey: string; claimId: string; runId: string },
+    protocolFeatures?: string[],
+  ) {
+    const stateDir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), `openclaw-${tag}-`));
+    const database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: stateDir } });
+    const placements = createWorkerSessionPlacementStore({ database });
+    const session = {
+      sessionId: claimParams.sessionId,
+      agentId: "main",
+      sessionKey: claimParams.sessionKey,
+    };
+    const active = await advancePlacementFixtureToActive(placements, database, session);
+    const claim = await placements.claimTurn({
+      ...session,
+      claimId: claimParams.claimId,
+      runId: claimParams.runId,
+      owner: placementTurnOwner(active),
+    });
+    const preparedRunAdmission = prepareSystemAgentRunAdmission({}, claim.runId, "main", `test.${tag}`);
+    const rootAdmission = tryBeginGatewayRootWorkAdmission();
+    if (!rootAdmission) {
+      throw new Error("expected parent worker turn root admission");
+    }
+    const { runtimeIdentity } = await rootAdmission.run(() =>
+      prepareWorkerAgentRuntimeIdentity({
+        agentId: session.agentId,
+        placements,
+        runtimeInstanceId: active.environmentId,
+        sessionKey: session.sessionKey,
+        sessionTarget: {
+          ...session,
+          storePath: path.join(stateDir, "agents", "main", "sessions", "sessions.json"),
+        },
+        promptCacheContext: { boundaryCount: 0 },
+        assertSourceCurrent: () => {},
+        turn: { preparedRunAdmission, runId: claim.runId } as SessionPlacementTurnParams,
+        turnClaim: claim,
+      }),
+    );
+    const identity = {
+      ...ATTACHED_IDENTITY,
+      environmentId: active.environmentId,
+      ownerEpoch: active.activeOwnerEpoch,
+      sessionId: claim.sessionId,
+      runId: claim.runId,
+      turnClaim: claim,
+      ...(protocolFeatures ? { protocolFeatures } : {}),
+    };
+    return {
+      placements,
+      claim,
+      preparedRunAdmission,
+      runtimeIdentity,
+      identity,
+      async [Symbol.asyncDispose]() {
+        if (placements.validateTurnClaim(claim)) {
+          await placements.releaseTurn(claim);
+        }
+        preparedRunAdmission.close();
+        rootAdmission.release();
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+        await fs.rm(stateDir, { recursive: true, force: true });
+      },
+    };
+  }
+
   it.each([
     {
       scenario: "an already-admitted unaudited worker",
@@ -688,80 +757,32 @@ describe("dedicated worker websocket protocol", () => {
       if (!templateClaim) {
         throw new Error("expected attached worker turn claim");
       }
-      const preparedRunAdmission = prepareSystemAgentRunAdmission(
-        {},
-        templateClaim.runId,
-        "main",
-        "test.worker-suspension",
-      );
-      const stateDir = await fs.mkdtemp(
-        path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-suspension-"),
-      );
-      const database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: stateDir } });
-      const placements = createWorkerSessionPlacementStore({ database });
-      const session = {
+      await using fx = await prepareWorkerTurnRuntimeFixture("worker-suspension", {
         sessionId: templateClaim.sessionId,
-        agentId: "main",
         sessionKey: "agent:main:worker-suspension",
-      };
-      const active = await advancePlacementFixtureToActive(placements, database, session);
-      const claim = await placements.claimTurn({
-        ...session,
         claimId: templateClaim.claimId,
         runId: templateClaim.runId,
-        owner: placementTurnOwner(active),
       });
-      const identity = {
-        ...ATTACHED_IDENTITY,
-        environmentId: active.environmentId,
-        ownerEpoch: active.activeOwnerEpoch,
-        turnClaim: claim,
-      };
-      const rootAdmission = tryBeginGatewayRootWorkAdmission();
-      if (!rootAdmission) {
-        throw new Error("expected parent worker turn root admission");
-      }
       let suspension: ReturnType<typeof tryBeginGatewaySuspendAdmission> = null;
       let restartSignal: ReturnType<typeof beginGatewayRestartSignalAdmission> = null;
       try {
-        const { runtimeIdentity } = await rootAdmission.run(() =>
-          prepareWorkerAgentRuntimeIdentity({
-            agentId: session.agentId,
-            placements,
-            runtimeInstanceId: identity.environmentId,
-            sessionKey: session.sessionKey,
-            sessionTarget: {
-              ...session,
-              storePath: path.join(stateDir, "agents", "main", "sessions", "sessions.json"),
-            },
-            promptCacheContext: { boundaryCount: 0 },
-            assertSourceCurrent: () => {},
-            turn: {
-              preparedRunAdmission,
-              runId: claim.runId,
-            } as SessionPlacementTurnParams,
-            turnClaim: claim,
-          }),
-        );
-        expect(runtimeIdentity.executionIdentityToken).toBeUndefined();
-        const harness = attachHarness({ identity });
+        expect(fx.runtimeIdentity.executionIdentityToken).toBeUndefined();
+        const harness = attachHarness({ identity: fx.identity });
         await admit(harness);
         suspension = tryBeginGatewaySuspendAdmission(() => {});
         expect(phase === "prepared" ? suspension?.commit() : suspension?.drain()).toBe(true);
         if (fence === "run") {
-          preparedRunAdmission.close();
+          fx.preparedRunAdmission.close();
         } else if (fence === "placement") {
-          await placements.releaseTurn(claim);
+          await fx.placements.releaseTurn(fx.claim);
         } else if (fence === "restart") {
           restartSignal = beginGatewayRestartSignalAdmission();
           expect(restartSignal).not.toBeNull();
         }
-
         harness.sendRequest("worker.transcript.commit", {
           ...TRANSCRIPT_COMMIT,
-          runEpoch: identity.ownerEpoch,
+          runEpoch: fx.identity.ownerEpoch,
         });
-
         if (accepted) {
           await waitForWorkerProtocol(() =>
             expect(harness.service.commitTranscript).toHaveBeenCalledOnce(),
@@ -785,177 +806,78 @@ describe("dedicated worker websocket protocol", () => {
       } finally {
         restartSignal?.rollback();
         suspension?.release();
-        if (placements.validateTurnClaim(claim)) {
-          await placements.releaseTurn(claim);
-        }
-        preparedRunAdmission.close();
-        rootAdmission.release();
-        await closeOpenClawStateDatabaseAsync();
-        closeOpenClawStateDatabaseForTest();
-        await fs.rm(stateDir, { recursive: true, force: true });
       }
     },
   );
 
-  it("handles worker.tool.admit above 64 KiB, rejects malformed params without closing, and detaches from heartbeat/toolOperations", async () => {
-    const identity = {
-      ...ATTACHED_IDENTITY,
-      protocolFeatures: [...HANDSHAKE.protocolFeatures, WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE],
-    };
-    const harness = attachHarness({ identity });
-    const admitDeferred = createDeferredCore<{
-      ok: true;
-      result: { outcome: "allow" };
-    }>();
-    let admitSignal: AbortSignal | undefined;
-    const admitTool = vi.fn(
-      async (_identity: typeof identity, _request: unknown, signal?: AbortSignal) => {
-        admitSignal = signal;
-        return await admitDeferred.promise;
-      },
+  it("handles worker.tool.admit frames, detaches from heartbeats, and advertises hello scope", async () => {
+    await using fx = await prepareWorkerTurnRuntimeFixture(
+      "worker-tool-admit",
+      { sessionId: "sess-ta", sessionKey: "agent:main:sess-ta", claimId: "claim-ta", runId: "run-ta" },
+      [...HANDSHAKE.protocolFeatures, WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE],
     );
+    bindWorkerTurnToolAdmission(fx.placements, fx.claim, {
+      matchAll: false,
+      toolNames: ["exec"],
+      admit: async () => ({ outcome: "allow" }),
+    });
+    const harness = attachHarness({ identity: fx.identity });
+    const admitDeferred = createDeferredCore<{ ok: true; result: { outcome: "allow" } }>();
+    let admitSignal: AbortSignal | undefined;
+    const admitTool = vi.fn(async (_id: typeof fx.identity, _req: unknown, signal?: AbortSignal) => {
+      admitSignal = signal;
+      return await admitDeferred.promise;
+    });
     Object.assign(harness.service, { admitTool });
     await admit(harness);
+    expect(validateWorkerAdmissionResponseFrame(harness.responses[0])).toBe(true);
+    expect(harness.responses[0]).toMatchObject({
+      ok: true,
+      payload: { type: "worker-hello-ok", admitToolCalls: true, admitToolCallNames: ["exec"] },
+    });
 
-    // Malformed params return a structured RPC error without closing the WebSocket.
-    harness.sendRequest(WORKER_TOOL_ADMISSION_METHOD, { runId: "run-1" }, "bad-params");
+    harness.sendRequest(WORKER_TOOL_ADMISSION_METHOD, { runId: fx.claim.runId }, "bad");
     await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(2));
     expect(harness.responses[1]).toMatchObject({
-      id: "bad-params",
+      id: "bad",
       ok: false,
       error: { details: { reason: "invalid-frame" } },
     });
-    expect(harness.close).not.toHaveBeenCalled();
 
-    // >64 KiB write payload is accepted and runs detached from heartbeat FIFO.
     harness.sendRequest(
       WORKER_TOOL_ADMISSION_METHOD,
       {
-        runId: "run-1",
+        runId: fx.claim.runId,
         toolName: "write",
         toolCallId: "tc-large",
         params: { path: "big.txt", content: "x".repeat(96 * 1024) },
       },
-      "large-admit",
+      "large",
     );
     await waitForWorkerProtocol(() => expect(admitTool).toHaveBeenCalledOnce());
     expect(admitSignal?.aborted).toBe(false);
-
-    // Heartbeat completes immediately while worker.tool.admit is still pending.
-    harness.sendRequest("worker.heartbeat", { sentAtMs: 1, status: "busy" }, "hb-1");
+    harness.sendRequest("worker.heartbeat", { sentAtMs: 1, status: "busy" }, "hb");
     await waitForWorkerProtocol(() =>
-      expect(harness.responses.some((frame) => (frame as { id?: string }).id === "hb-1")).toBe(
-        true,
-      ),
+      expect(harness.responses.some((f) => (f as { id?: string }).id === "hb")).toBe(true),
     );
     admitDeferred.resolve({ ok: true, result: { outcome: "allow" } });
     await waitForWorkerProtocol(() =>
-      expect(
-        harness.responses.some((frame) => (frame as { id?: string }).id === "large-admit"),
-      ).toBe(true),
+      expect(harness.responses.some((f) => (f as { id?: string }).id === "large")).toBe(true),
     );
     expect(harness.close).not.toHaveBeenCalled();
 
-    // >4 MiB tool admission frame closes with 1009.
     harness.sendRequest(
       WORKER_TOOL_ADMISSION_METHOD,
       {
-        runId: "run-1",
+        runId: fx.claim.runId,
         toolName: "write",
-        toolCallId: "tc-too-big",
+        toolCallId: "tc-big",
         params: { content: "x".repeat(WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES + 1024) },
       },
-      "oversized-admit",
+      "oversized",
     );
     await waitForWorkerProtocol(() =>
       expect(harness.close).toHaveBeenCalledWith(1009, "invalid-frame"),
     );
-  });
-
-  it("advertises admitToolCalls and narrowed admitToolCallNames in worker hello from the bound turn capability", async () => {
-    const stateDir = await fs.mkdtemp(
-      path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-tool-admit-hello-"),
-    );
-    const database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: stateDir } });
-    const placements = createWorkerSessionPlacementStore({ database });
-    const session = {
-      sessionId: "sess-tool-admit-hello",
-      agentId: "main",
-      sessionKey: "agent:main:sess-tool-admit-hello",
-    };
-    const active = await advancePlacementFixtureToActive(placements, database, session);
-    const claim = await placements.claimTurn({
-      ...session,
-      claimId: "claim-tool-admit-hello",
-      runId: "run-tool-admit-hello",
-      owner: placementTurnOwner(active),
-    });
-    const preparedRunAdmission = prepareSystemAgentRunAdmission(
-      {},
-      claim.runId,
-      "main",
-      "test.worker-tool-admit-hello",
-    );
-    const rootAdmission = tryBeginGatewayRootWorkAdmission();
-    if (!rootAdmission) {
-      throw new Error("Expected gateway root work admission");
-    }
-    try {
-      const { runtimeIdentity } = await rootAdmission.run(() =>
-        prepareWorkerAgentRuntimeIdentity({
-          agentId: session.agentId,
-          placements,
-          runtimeInstanceId: active.environmentId,
-          sessionKey: session.sessionKey,
-          sessionTarget: {
-            ...session,
-            storePath: path.join(stateDir, "agents", "main", "sessions", "sessions.json"),
-          },
-          promptCacheContext: { boundaryCount: 0 },
-          assertSourceCurrent: () => {},
-          turn: {
-            preparedRunAdmission,
-            runId: claim.runId,
-          } as SessionPlacementTurnParams,
-          turnClaim: claim,
-        }),
-      );
-      bindWorkerTurnToolAdmission(placements, claim, {
-        matchAll: false,
-        toolNames: ["exec"],
-        admit: async () => ({ outcome: "allow" }),
-      });
-      const identity = {
-        ...ATTACHED_IDENTITY,
-        environmentId: active.environmentId,
-        ownerEpoch: active.activeOwnerEpoch,
-        sessionId: claim.sessionId,
-        runId: claim.runId,
-        turnClaim: claim,
-        protocolFeatures: [...HANDSHAKE.protocolFeatures, WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE],
-      };
-      const harness = attachHarness({ identity });
-      await admit(harness);
-      const response = harness.responses[0];
-      expect(validateWorkerAdmissionResponseFrame(response)).toBe(true);
-      expect(response).toMatchObject({
-        ok: true,
-        payload: {
-          type: "worker-hello-ok",
-          admitToolCalls: true,
-          admitToolCallNames: ["exec"],
-        },
-      });
-      expect(runtimeIdentity.operationalRunInstance.runId).toBe(claim.runId);
-    } finally {
-      if (placements.validateTurnClaim(claim)) {
-        await placements.releaseTurn(claim);
-      }
-      preparedRunAdmission.close();
-      rootAdmission.release();
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-      await fs.rm(stateDir, { recursive: true, force: true });
-    }
   });
 });

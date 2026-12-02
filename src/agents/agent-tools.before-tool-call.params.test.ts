@@ -13,6 +13,7 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "./agent-tools.before-tool-call.js";
 import { resetAdjustedParamsByToolCallIdForTests } from "./agent-tools.before-tool-call.state.js";
+import type { HookOutcome } from "./agent-tools.before-tool-call.types.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
   SWARM_CODE_MODE_REQUEST_FINGERPRINT,
@@ -221,97 +222,56 @@ it("classifies timeouts, unknown outcomes, cancellations, and exec states accura
 });
 
 it("gates wrapped worker tools via admitToolCall with matching attemptId and survives rewrap", async () => {
-  const reported: Array<{ phase: string; toolCallId: string; attemptId: string }> = [];
-  const admitted: Array<{ toolName: string; toolCallId?: string; attemptId?: string }> = [];
+  const reported: Array<[string, string, string]> = [];
+  const admitted: Array<string | undefined> = [];
   const executed: unknown[] = [];
   const baseTool: AnyAgentTool = {
     name: "read",
     label: "Read",
-    description: "Read fixture",
+    description: "Read",
     parameters: Type.Object({}),
-    async execute(_id, params) {
+    execute: async (_id, params) => {
       executed.push(params);
       return { content: [], details: { status: "ok" } };
     },
   };
-  let mode: "allow" | "veto" | "failure" = "allow";
+  let nextOutcome: (params: unknown) => HookOutcome = (params) => ({
+    blocked: false,
+    params: { ...(params as Record<string, unknown>), rewritten: true },
+  });
   const wrapped = wrapToolWithBeforeToolCallHook(baseTool, {
-    runId: "run-worker-admit",
-    sessionId: "sess-worker-admit",
-    reportToolAttempt: (event) =>
-      reported.push({
-        phase: event.phase,
-        toolCallId: event.toolCallId,
-        attemptId: event.attemptId,
-      }),
-    admitToolCall: async (req) => {
-      admitted.push({
-        toolName: req.toolName,
-        toolCallId: req.toolCallId,
-        attemptId: req.attemptId,
-      });
-      if (mode === "veto") {
-        return {
-          blocked: true,
-          kind: "veto",
-          deniedReason: "plugin-before-tool-call",
-          reason: "blocked by gateway",
-          params: req.params,
-        };
-      }
-      if (mode === "failure") {
-        return {
-          blocked: true,
-          kind: "failure",
-          deniedReason: "plugin-before-tool-call",
-          disposition: "timed_out",
-          reason: "gateway admission timed out",
-          params: req.params,
-        };
-      }
-      return {
-        blocked: false,
-        params: { ...(req.params as Record<string, unknown>), rewritten: true },
-      };
+    runId: "r-admit",
+    sessionId: "s-admit",
+    reportToolAttempt: ({ phase, toolCallId, attemptId }) => reported.push([phase, toolCallId, attemptId]),
+    admitToolCall: async ({ attemptId, params }) => {
+      admitted.push(attemptId);
+      return nextOutcome(params);
     },
   });
-  // Simulate Code Mode's catalog rewrap, which must preserve ctx.admitToolCall.
-  const rewrapped = rewrapToolWithBeforeToolCallHook(wrapped, undefined, {
-    protectNetworkErrors: false,
-  });
+  const rewrapped = rewrapToolWithBeforeToolCallHook(wrapped, undefined, { protectNetworkErrors: false });
 
-  await rewrapped.execute("tc-allow", { path: "a.txt" });
+  await rewrapped.execute("tc-1", { path: "a.txt" });
   expect(executed).toEqual([{ path: "a.txt", rewritten: true }]);
-  expect(admitted[0]?.attemptId).toBeTruthy();
+  expect(admitted[0]).toBeTruthy();
   expect(reported).toEqual([
-    { phase: "attempt_started", toolCallId: "tc-allow", attemptId: admitted[0]?.attemptId },
-    { phase: "attempt_completed", toolCallId: "tc-allow", attemptId: admitted[0]?.attemptId },
+    ["attempt_started", "tc-1", admitted[0]!],
+    ["attempt_completed", "tc-1", admitted[0]!],
   ]);
 
-  mode = "veto";
-  const vetoed = await rewrapped.execute("tc-veto", { path: "b.txt" });
-  expect(vetoed.details).toMatchObject({ status: "blocked", reason: "blocked by gateway" });
-  expect(executed).toHaveLength(1);
-  expect(reported).toHaveLength(2);
+  nextOutcome = (params) => ({ blocked: true, kind: "veto", deniedReason: "plugin-before-tool-call", reason: "blocked", params });
+  expect((await rewrapped.execute("tc-2", {})).details).toMatchObject({ status: "blocked", reason: "blocked" });
+  nextOutcome = (params) => ({ blocked: true, kind: "failure", deniedReason: "plugin-before-tool-call", disposition: "timed_out", reason: "timeout", params });
+  await expect(rewrapped.execute("tc-3", {})).rejects.toMatchObject({ name: "BeforeToolCallFailureError", disposition: "timed_out" });
+  expect([executed.length, reported.length]).toEqual([1, 2]);
 
-  mode = "failure";
-  await expect(rewrapped.execute("tc-fail", { path: "c.txt" })).rejects.toMatchObject({
-    name: "BeforeToolCallFailureError",
-    disposition: "timed_out",
-  });
-  expect(executed).toHaveLength(1);
-  expect(reported).toHaveLength(2);
-
-  // Without reportToolAttempt, admitToolCall still receives a generated attemptId and emits nothing.
   let seenAttemptId: string | undefined;
-  const admitOnly = wrapToolWithBeforeToolCallHook(baseTool, {
-    runId: "run-worker-admit-only",
-    sessionId: "sess-worker-admit-only",
-    admitToolCall: async (req) => {
-      seenAttemptId = req.attemptId;
-      return { blocked: false, params: req.params };
+  await wrapToolWithBeforeToolCallHook(baseTool, {
+    runId: "r-only",
+    sessionId: "s-only",
+    admitToolCall: async ({ attemptId, params }) => {
+      seenAttemptId = attemptId;
+      return { blocked: false, params };
     },
-  });
-  await admitOnly.execute("tc-only", { path: "d.txt" });
+  }).execute("tc-4", {});
   expect(seenAttemptId).toBeTruthy();
 });

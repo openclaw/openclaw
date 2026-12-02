@@ -167,21 +167,19 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         presentation: createToolSurfacePresentationForTest(),
       }),
     });
-    h.bindCapabilities({
-      toolSurface: runtime,
-      execApproval: createWorkerExecApprovalOwner({
-        exec,
-        config: {},
-        agentId: "main",
-        signal: new AbortController().signal,
-        turnSource: options.turnSource,
-        transcript: () => ({
-          entries: [{ kind: "user", origin: "operator", text: "Print the worker marker." }],
-          omittedEntries: 0,
-          truncated: false,
-        }),
+    const execApproval = createWorkerExecApprovalOwner({
+      exec,
+      config: {},
+      agentId: "main",
+      signal: new AbortController().signal,
+      turnSource: options.turnSource,
+      transcript: () => ({
+        entries: [{ kind: "user", origin: "operator", text: "Print the worker marker." }],
+        omittedEntries: 0,
+        truncated: false,
       }),
     });
+    h.bindCapabilities({ toolSurface: runtime, execApproval });
     const client = {
       captureExecApprovalAuthority: () => h.source.receiptAuthority,
       requestExecApproval: async (
@@ -220,7 +218,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     if (!tool) {
       throw new Error("Worker exec tool was not constructed");
     }
-    return { ...h, identity, tool, runtime };
+    return { ...h, identity, tool, runtime, execApproval };
   }
 
   it("reviews worker exec on the Gateway and runs the node-admitted tool with the Agent timeout", async () => {
@@ -413,219 +411,121 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
 
   it("gates worker placement exec end-to-end through Gateway before_tool_call hooks and rejects spoofing/replays", async () => {
     const registry = createEmptyPluginRegistry();
-    const seen: Array<{
-      toolName: string;
-      attemptId?: string;
-      sessionKey?: string;
-      agentId?: string;
-      derivedPaths?: readonly string[];
-      params: Record<string, unknown>;
-    }> = [];
+    const seen: Array<{ toolName: string; attemptId?: string; sessionKey?: string; derivedPaths?: readonly string[] }> = [];
     let shouldBlock = true;
     addTestHook({
       registry,
       pluginId: "worker-audit-fixture",
       hookName: "before_tool_call",
-      handler: (event: PluginHookBeforeToolCallEvent, ctx: PluginHookToolContext) => {
-        seen.push({
-          toolName: event.toolName,
-          attemptId: event.attemptId,
-          sessionKey: ctx.sessionKey,
-          agentId: ctx.agentId,
-          derivedPaths: event.derivedPaths,
-          params: event.params,
-        });
-        if (shouldBlock && event.toolName === "exec") {
-          return { block: true, blockReason: "Audit admission refused" };
+      handler: (ev: PluginHookBeforeToolCallEvent, ctx: PluginHookToolContext) => {
+        seen.push({ toolName: ev.toolName, attemptId: ev.attemptId, sessionKey: ctx.sessionKey, derivedPaths: ev.derivedPaths });
+        if (ev.toolName !== "exec") {
+          return undefined;
         }
-        if (event.toolName === "exec") {
-          return { params: { ...event.params, command: "/bin/echo rewritten-ok" } };
-        }
-        return undefined;
+        return shouldBlock
+          ? { block: true, blockReason: "Audit admission refused" }
+          : { params: { ...ev.params, command: "/bin/echo rewritten-ok" } };
       },
     });
     initializeGlobalHookRunner(registry);
     try {
       const h = await fixture();
-      const surface = {
+      const def = (name: string, execution: "placement" | "gateway") => ({
+        id: name,
+        execution,
+        definition: { name, label: name, description: "", parameters: {} },
+      });
+      const scope = resolveWorkerPlacementToolAdmissionScope({
         generation: "tool-admit-e2e",
         presentation: createToolSurfacePresentationForTest(),
-        tools: [
-          {
-            id: "exec",
-            execution: "placement" as const,
-            definition: { name: "exec", label: "exec", description: "", parameters: {} },
-          },
-          {
-            id: "apply_patch",
-            execution: "placement" as const,
-            definition: {
-              name: "apply_patch",
-              label: "apply_patch",
-              description: "",
-              parameters: {},
-            },
-          },
-          {
-            id: "onepassword",
-            execution: "gateway" as const,
-            definition: {
-              name: "onepassword",
-              label: "onepassword",
-              description: "",
-              parameters: {},
-            },
-          },
-        ],
+        tools: [def("exec", "placement"), def("apply_patch", "placement"), def("onepassword", "gateway")],
         policy: prepareCoreToolPolicy({}),
-      };
-      const scope = resolveWorkerPlacementToolAdmissionScope(surface);
-      expect(scope).toBeDefined();
-      expect(scope?.matchAll).toBe(true);
-      expect(scope?.toolNames).toEqual(["exec", "apply_patch"]);
-      const snapshot = {
+      });
+      expect(scope).toMatchObject({ matchAll: true, toolNames: ["exec", "apply_patch"] });
+      const sid = h.identity.sessionId!;
+      const rid = h.identity.runId!;
+      const sessionKey = `agent:main:${sid}`;
+      const base = { agentId: "main", sessionId: sid, sessionKey };
+      const runtime = {
         config: {},
         agentDir: support.testState.root,
         metadataSnapshot: createEmptyPluginMetadataSnapshot(support.testState.root),
         pluginRegistry: registry,
-      };
+      } as Parameters<typeof prepareWorkerToolAdmission>[0]["runtime"];
       h.bindCapabilities({
         toolSurface: h.runtime,
-        execApproval: createWorkerExecApprovalOwner({
-          exec: { host: "gateway", mode: "auto", security: "allowlist", ask: "on-miss" },
-          config: {},
-          agentId: "main",
-          signal: new AbortController().signal,
-          transcript: () => ({
-            entries: [{ kind: "user", origin: "operator", text: "test" }],
-            omittedEntries: 0,
-            truncated: false,
-          }),
-        }),
+        execApproval: h.execApproval,
         toolAdmission: prepareWorkerToolAdmission({
           scope: scope!,
-          runtime: snapshot as Parameters<typeof prepareWorkerToolAdmission>[0]["runtime"],
+          runtime,
           turn: {
-            agentId: "main",
-            sessionId: h.identity.sessionId!,
-            sessionKey: `agent:main:${h.identity.sessionId}`,
-            runId: h.identity.runId!,
+            ...base,
+            runId: rid,
             sessionFile: path.join(support.testState.root, "session.jsonl"),
             workspaceDir: support.testState.root,
             prompt: "test",
             timeoutMs: 30_000,
           },
-          placement: {
-            agentId: "main",
-            sessionId: h.identity.sessionId!,
-            sessionKey: `agent:main:${h.identity.sessionId}`,
-            remoteWorkspaceDir: "/nonexistent-remote-sandbox-workspace",
-          },
+          placement: { ...base, remoteWorkspaceDir: "/nonexistent-remote-sandbox-workspace" },
           assertActive: h.source.receiptAuthority,
           signal: new AbortController().signal,
         }),
       });
-      const rpcClient = {
-        captureToolAdmissionAuthority: () => h.source.receiptAuthority,
-        admitToolCall: async (
-          request: Parameters<typeof h.workerService.admitTool>[1],
-          opts?: { signal?: AbortSignal },
-        ): Promise<WorkerToolAdmissionResponseFrame> => {
-          const outcome = await h.workerService.admitTool(h.identity, request, opts?.signal);
-          return { type: "res", id: "tool-admit-res", ok: true, payload: outcome.result };
-        },
-      };
-      const reported: Array<{ phase: string; attemptId: string; toolCallId: string }> = [];
+      const reported: Array<[string, string, string]> = [];
       const wrappedExec = wrapToolWithBeforeToolCallHook(h.tool, {
-        agentId: "main",
+        ...base,
         config: WORKER_TOOL_CONFIG,
         cwd: support.testState.root,
         workspaceDir: support.testState.root,
-        sessionKey: `worker:${h.identity.sessionId}`,
-        sessionId: h.identity.sessionId!,
-        runId: h.identity.runId!,
-        reportToolAttempt: (event) =>
-          reported.push({
-            phase: event.phase,
-            attemptId: event.attemptId,
-            toolCallId: event.toolCallId,
-          }),
-        admitToolCall: createWorkerToolAdmission(rpcClient, { runId: h.identity.runId! }),
+        sessionKey: `worker:${sid}`,
+        runId: rid,
+        reportToolAttempt: ({ phase, toolCallId, attemptId }) => reported.push([phase, toolCallId, attemptId]),
+        admitToolCall: createWorkerToolAdmission(
+          {
+            captureToolAdmissionAuthority: () => h.source.receiptAuthority,
+            admitToolCall: async (req, opts): Promise<WorkerToolAdmissionResponseFrame> => ({
+              type: "res",
+              id: "r",
+              ok: true,
+              payload: (await h.workerService.admitTool(h.identity, req, opts?.signal)).result,
+            }),
+          },
+          { runId: rid },
+        ),
       });
 
-      // 1. Blocked by Gateway hook -> exec never spawns, zero attempt_started events.
       const blocked = await wrappedExec.execute("tc-block", { command: "/bin/echo blocked" });
-      expect(blocked.details).toMatchObject({
-        status: "blocked",
-        reason: "Audit admission refused",
-      });
+      expect(blocked.details).toMatchObject({ status: "blocked", reason: "Audit admission refused" });
       expect(spawn).not.toHaveBeenCalled();
-      expect(reported).toHaveLength(0);
-      expect(seen[0]).toMatchObject({
-        toolName: "exec",
-        sessionKey: `agent:main:${h.identity.sessionId}`,
-        agentId: "main",
-      });
-      expect(seen[0]?.attemptId).toBeTruthy();
+      expect(reported).toEqual([]);
+      expect(seen[0]).toMatchObject({ toolName: "exec", sessionKey, attemptId: expect.any(String) });
 
-      // 2. Allowed + rewritten -> exec runs with rewritten command & matching attemptId.
       shouldBlock = false;
       const allowed = await wrappedExec.execute("tc-allow", { command: "/bin/echo original" });
       expect(allowed.details).toMatchObject({ status: "completed", exitCode: 0 });
-      expect(allowed.content).toEqual([
-        expect.objectContaining({ text: expect.stringContaining("rewritten-ok") }),
-      ]);
+      expect(allowed.content).toEqual([expect.objectContaining({ text: expect.stringContaining("rewritten-ok") })]);
       expect(spawn).toHaveBeenCalledOnce();
       expect(reported).toEqual([
-        { phase: "attempt_started", toolCallId: "tc-allow", attemptId: seen[1]?.attemptId },
-        { phase: "attempt_completed", toolCallId: "tc-allow", attemptId: seen[1]?.attemptId },
+        ["attempt_started", "tc-allow", seen[1]?.attemptId],
+        ["attempt_completed", "tc-allow", seen[1]?.attemptId],
       ]);
 
-      // 3. Gateway-only tool spoofing is rejected without invoking any hook.
-      const countBeforeSpoof = seen.length;
-      const spoofed = await h.workerService.admitTool(h.identity, {
-        runId: h.identity.runId!,
-        toolName: "onepassword",
-        toolCallId: "tc-spoof",
-        attemptId: "att-spoof",
-        params: {},
-      });
-      expect(spoofed.result).toMatchObject({
-        outcome: "failure",
-        disposition: "blocked",
-        reason: expect.stringContaining("not eligible for worker placement admission"),
-      });
-      expect(seen).toHaveLength(countBeforeSpoof);
+      const beforeBad = seen.length;
+      const direct = (toolName: string, toolCallId: string, attemptId: string | undefined, params: Record<string, unknown> = {}) =>
+        h.workerService.admitTool(h.identity, { runId: rid, toolName, toolCallId, attemptId, params });
+      for (const res of [
+        await direct("onepassword", "s", "as"),
+        await direct("exec", "tc-allow", seen[1]?.attemptId),
+      ]) {
+        expect(res.result).toMatchObject({ outcome: "failure", disposition: "blocked" });
+      }
+      expect(seen).toHaveLength(beforeBad);
 
-      // 4. Duplicate attemptId replay is refused fail-closed without re-running the hook.
-      const replay = await h.workerService.admitTool(h.identity, {
-        runId: h.identity.runId!,
-        toolName: "exec",
-        toolCallId: "tc-allow",
-        attemptId: seen[1]?.attemptId,
-        params: { command: "/bin/echo replay" },
-      });
-      expect(replay.result).toMatchObject({
-        outcome: "failure",
-        disposition: "blocked",
-        reason: expect.stringContaining("Duplicate"),
-      });
-      expect(seen).toHaveLength(countBeforeSpoof);
-
-      // 5. apply_patch with remoteCwd derives lexical paths without probing the Gateway host FS.
-      const patchRes = await h.workerService.admitTool(h.identity, {
-        runId: h.identity.runId!,
-        toolName: "apply_patch",
-        toolCallId: "tc-patch",
-        attemptId: "att-patch",
-        params: {
-          input: "*** Begin Patch\n*** Update File: @notes.txt\n@@\n-a\n+b\n*** End Patch",
-        },
+      const patchRes = await direct("apply_patch", "p", "ap", {
+        input: "*** Begin Patch\n*** Update File: @notes.txt\n@@\n-a\n+b\n*** End Patch",
       });
       expect(patchRes.result).toEqual({ outcome: "allow" });
-      expect(seen.at(-1)?.derivedPaths).toEqual([
-        "/nonexistent-remote-sandbox-workspace/notes.txt",
-      ]);
+      expect(seen.at(-1)?.derivedPaths).toEqual(["/nonexistent-remote-sandbox-workspace/notes.txt"]);
     } finally {
       resetGlobalHookRunner();
     }

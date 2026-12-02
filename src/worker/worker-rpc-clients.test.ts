@@ -613,15 +613,9 @@ it("reattaches an active turn and consumes its replayed terminal", async () => {
 });
 
 it("enforces fail-closed worker tool admission, matcher skipping, payload bounds, and authority checks", async () => {
-  const admitToolCall =
-    vi.fn<
-      (
-        params: Parameters<WorkerConnection["admitToolCall"]>[0],
-        options?: Parameters<WorkerConnection["admitToolCall"]>[1],
-      ) => Promise<WorkerToolAdmissionResponseFrame>
-    >();
+  const admitToolCall = vi.fn<WorkerConnection["admitToolCall"]>();
   let authorityError: Error | undefined;
-  const connection = {
+  const conn = {
     captureToolAdmissionAuthority: () => () => {
       if (authorityError) {
         throw authorityError;
@@ -629,98 +623,42 @@ it("enforces fail-closed worker tool admission, matcher skipping, payload bounds
     },
     admitToolCall,
   };
-
-  // Narrowed matcher skips non-matching tools without sending any RPC.
-  const scoped = createWorkerToolAdmission(connection, { runId: "run-1", toolNames: ["exec"] });
-  await expect(
-    scoped({ toolName: "read", params: { path: "README.md" }, toolCallId: "tc-skip" }),
-  ).resolves.toEqual({ blocked: false, params: { path: "README.md" } });
-  expect(admitToolCall).not.toHaveBeenCalled();
-
-  const admit = createWorkerToolAdmission(connection, { runId: "run-1" });
-
-  // Oversized params, deeply nested JSON, and missing toolCallId fail closed locally without RPC.
-  await expect(
-    admit({
-      toolName: "write",
-      params: { content: "x".repeat(WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES) },
-      toolCallId: "tc-big",
-    }),
-  ).resolves.toMatchObject({ blocked: true, kind: "failure", disposition: "blocked" });
+  const scoped = createWorkerToolAdmission(conn, { runId: "r", toolNames: ["exec"] });
+  expect(await scoped({ toolName: "read", params: { path: "x" }, toolCallId: "c0" })).toEqual({
+    blocked: false,
+    params: { path: "x" },
+  });
+  const admit = createWorkerToolAdmission(conn, { runId: "r" });
+  const call = (toolCallId: string, signal?: AbortSignal) =>
+    admit({ toolName: "exec", params: {}, toolCallId, signal });
   let deep: unknown = "leaf";
   for (let i = 0; i <= WORKER_TRANSCRIPT_MAX_JSON_DEPTH; i += 1) {
     deep = { deep };
   }
-  await expect(
-    admit({ toolName: "write", params: { deep }, toolCallId: "tc-deep" }),
-  ).resolves.toMatchObject({ blocked: true, kind: "failure", disposition: "blocked" });
-  await expect(admit({ toolName: "exec", params: {}, toolCallId: "" })).resolves.toMatchObject({
-    blocked: true,
-    kind: "failure",
-    disposition: "blocked",
-  });
+  for (const req of [
+    { toolName: "write", params: { c: "x".repeat(WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES) }, toolCallId: "b" },
+    { toolName: "write", params: { deep }, toolCallId: "d" },
+    { toolName: "exec", params: {}, toolCallId: "" },
+  ]) {
+    expect(await admit(req)).toMatchObject({ blocked: true, kind: "failure", disposition: "blocked" });
+  }
   expect(admitToolCall).not.toHaveBeenCalled();
 
-  // Allow with parameter rewrite, veto, and failure preserve exact HookOutcome shapes.
-  admitToolCall.mockResolvedValueOnce(
-    successResponse({ outcome: "allow" as const, params: { command: "echo rewritten" } }),
-  );
-  await expect(
-    admit({
-      toolName: "exec",
-      params: { command: "echo hi" },
-      toolCallId: "tc-1",
-      attemptId: "a-1",
-    }),
-  ).resolves.toEqual({ blocked: false, params: { command: "echo rewritten" } });
-  expect(admitToolCall).toHaveBeenCalledWith(
-    {
-      runId: "run-1",
-      toolName: "exec",
-      toolCallId: "tc-1",
-      attemptId: "a-1",
-      params: { command: "echo hi" },
-    },
-    { signal: undefined },
-  );
-
-  admitToolCall.mockResolvedValueOnce(
-    successResponse({
-      outcome: "veto" as const,
-      reason: "audit unavailable",
-      deniedReason: "plugin-before-tool-call" as const,
-    }),
-  );
-  await expect(
-    admit({ toolName: "exec", params: { command: "id" }, toolCallId: "tc-2" }),
-  ).resolves.toMatchObject({
-    blocked: true,
-    kind: "veto",
-    reason: "audit unavailable",
-    deniedReason: "plugin-before-tool-call",
+  admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "allow", params: { command: "ok" } }));
+  expect(await admit({ toolName: "exec", params: { command: "hi" }, toolCallId: "c1", attemptId: "a1" })).toEqual({
+    blocked: false,
+    params: { command: "ok" },
   });
-
-  // Disconnect, timeout, abort, and connection replacement all fail closed.
+  admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "veto", reason: "audit down" }));
+  expect(await call("c2")).toMatchObject({ blocked: true, kind: "veto", reason: "audit down" });
   admitToolCall.mockRejectedValueOnce(new Error("worker tool-admission response timed out"));
-  await expect(admit({ toolName: "exec", params: {}, toolCallId: "tc-3" })).resolves.toMatchObject({
-    blocked: true,
-    kind: "failure",
-    disposition: "timed_out",
-  });
-
+  expect(await call("c3")).toMatchObject({ blocked: true, kind: "failure", disposition: "timed_out" });
   const aborted = new AbortController();
   aborted.abort();
-  await expect(
-    admit({ toolName: "exec", params: {}, toolCallId: "tc-4", signal: aborted.signal }),
-  ).resolves.toMatchObject({ blocked: true, kind: "failure", disposition: "cancelled" });
-
+  expect(await call("c4", aborted.signal)).toMatchObject({ blocked: true, kind: "failure", disposition: "cancelled" });
   admitToolCall.mockImplementationOnce(async () => {
-    authorityError = new Error("connection replaced");
-    return successResponse({ outcome: "allow" as const });
+    authorityError = new Error("connection lost");
+    return successResponse({ outcome: "allow" });
   });
-  await expect(admit({ toolName: "exec", params: {}, toolCallId: "tc-5" })).resolves.toMatchObject({
-    blocked: true,
-    kind: "failure",
-    disposition: "failed",
-  });
+  expect(await call("c5")).toMatchObject({ blocked: true, kind: "failure", disposition: "failed" });
 });

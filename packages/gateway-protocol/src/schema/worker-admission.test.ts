@@ -465,81 +465,19 @@ describe("worker protocol schemas", () => {
       credentialExpiresAtMs: 1_000,
       policy: { heartbeatIntervalMs: 15_000, maxPayload: MAX_PAYLOAD_BYTES },
     };
-    const helloFrame = (extra: Record<string, unknown>) => ({
-      type: "res" as const,
-      id: "req-1",
-      ok: true as const,
-      payload: { ...hello, ...extra },
-    });
-    check((value) => Value.Check(AdmissionResponse, value), helloFrame({ admitToolCalls: true }));
-    check(
-      (value) => Value.Check(AdmissionResponse, value),
-      helloFrame({ admitToolCalls: true, admitToolCallNames: ["exec", "read"] }),
-    );
-    checkAll(
-      (value) => Value.Check(AdmissionResponse, value),
-      [
-        helloFrame({ admitToolCalls: false }),
-        helloFrame({ admitToolCalls: true, admitToolCallNames: [] }),
-        helloFrame({ admitToolCalls: true, admitToolCallNames: ["exec", "exec"] }),
-      ],
-      false,
-    );
-    check(validateToolAdmission, {
-      runId: "run-1",
-      toolName: "exec",
-      toolCallId: "call-1",
-      attemptId: "attempt-1",
-      params: { command: "echo ok" },
-    });
-    check(validateToolAdmission, { runId: "run-1", toolName: "read", toolCallId: "call-2" });
+    const res = (payload: unknown) => ({ type: "res" as const, id: "r", ok: true as const, payload });
+    const chkH = (v: unknown) => Value.Check(AdmissionResponse, v);
+    const chkR = (v: unknown) => Value.Check(ToolAdmissionResponse, v);
+    checkAll(chkH, [res({ ...hello, admitToolCalls: true }), res({ ...hello, admitToolCalls: true, admitToolCallNames: ["exec"] })]);
+    checkAll(chkH, [res({ ...hello, admitToolCalls: false }), res({ ...hello, admitToolCalls: true, admitToolCallNames: [] }), res({ ...hello, admitToolCalls: true, admitToolCallNames: ["e", "e"] })], false);
+    checkAll(validateToolAdmission, [{ runId: "r", toolName: "exec", toolCallId: "c1", attemptId: "a1", params: { command: "ok" } }, { runId: "r", toolName: "read", toolCallId: "c2" }]);
     let deep: unknown = "leaf";
     for (let i = 0; i <= WORKER_TRANSCRIPT_MAX_JSON_DEPTH; i += 1) {
       deep = { deep };
     }
-    checkAll(
-      validateToolAdmission,
-      [
-        { toolName: "exec", toolCallId: "call-1" },
-        { runId: "run-1", toolName: "exec", toolCallId: "call-1", extra: true },
-        { runId: "run-1", toolName: "exec", toolCallId: "call-1", params: { deep } },
-        { runId: "run-1", toolName: "exec", toolCallId: "call-1", params: { bad: Infinity } },
-      ],
-      false,
-    );
-    const toolRes = (payload: unknown) => ({
-      type: "res" as const,
-      id: "req-2",
-      ok: true as const,
-      payload,
-    });
-    checkAll(
-      (value) => Value.Check(ToolAdmissionResponse, value),
-      [
-        toolRes({ outcome: "allow" }),
-        toolRes({ outcome: "allow", params: { command: "echo safe" } }),
-        toolRes({
-          outcome: "veto",
-          reason: "denied by audit",
-          deniedReason: "plugin-before-tool-call",
-        }),
-        toolRes({
-          outcome: "failure",
-          reason: "hook timed out",
-          disposition: "timed_out",
-        }),
-      ],
-    );
-    checkAll(
-      (value) => Value.Check(ToolAdmissionResponse, value),
-      [
-        toolRes({ outcome: "allow", extra: true }),
-        toolRes({ outcome: "veto", reason: "" }),
-        toolRes({ outcome: "failure", reason: "boom" }),
-        toolRes({ outcome: "failure", reason: "boom", disposition: "unknown" }),
-      ],
-      false,
-    );
+    checkAll(validateToolAdmission, [{ toolName: "exec", toolCallId: "c1" }, { runId: "r", toolName: "exec", toolCallId: "c1", extra: true }, { runId: "r", toolName: "exec", toolCallId: "c1", params: { deep } }, { runId: "r", toolName: "exec", toolCallId: "c1", params: { bad: Infinity } }], false);
+    checkAll(chkR, [res({ outcome: "allow" }), res({ outcome: "allow", params: { a: 1 } }), res({ outcome: "veto", reason: "d", deniedReason: "plugin-before-tool-call" }), res({ outcome: "failure", reason: "t", disposition: "timed_out" })]);
+    checkAll(chkR, [res({ outcome: "allow", extra: true }), res({ outcome: "veto", reason: "" }), res({ outcome: "failure", reason: "b" }), res({ outcome: "failure", reason: "b", disposition: "x" })], false);
   });
 });
 

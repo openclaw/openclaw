@@ -349,13 +349,6 @@ export function registerWorkerTurnInferenceTests(): void {
       const launchTurn = vi.fn(async () => {
         throw new WorkerRunnerCapacityError();
       });
-      const tunnel = createWorkerTurnTunnel({
-        launchTurn,
-        runWorkspaceCommand: vi.fn(),
-        syncWorkspace: vi.fn(),
-        reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace),
-        stop: vi.fn(async () => {}),
-      });
       const reconcileActivePlacement = vi.fn(async () => {});
       const provider = createWorkerSessionTurnPlacementProvider({
         placements,
@@ -364,30 +357,20 @@ export function registerWorkerTurnInferenceTests(): void {
           ...unusedEnvironments(),
           get: () => environment,
           acquireTurnCredential: async () => credential(),
-          startTunnel: async () => tunnel,
+          startTunnel: async () =>
+            createWorkerTurnTunnel({ launchTurn, reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace) }),
         },
       });
       try {
         await expect(
           provider.executeTurn(
             { ...sessionTarget, runId: input.runId },
-            {
-              ...input,
-              pluginGeneration: runtime.pluginGeneration,
-              toolsAllow: ["exec", "sessions_spawn"],
-            },
+            { ...input, pluginGeneration: runtime.pluginGeneration, toolsAllow: ["exec", "sessions_spawn"] },
             vi.fn(),
           ),
         ).rejects.toBeInstanceOf(expectStale ? StaleWorkerBuildError : WorkerRunnerCapacityError);
-        if (expectStale) {
-          expect(reconcileActivePlacement).toHaveBeenCalledExactlyOnceWith(
-            environment.environmentId,
-          );
-          expect(launchTurn).not.toHaveBeenCalled();
-        } else {
-          expect(reconcileActivePlacement).not.toHaveBeenCalled();
-          expect(launchTurn).toHaveBeenCalledOnce();
-        }
+        expect(reconcileActivePlacement).toHaveBeenCalledTimes(expectStale ? 1 : 0);
+        expect(launchTurn).toHaveBeenCalledTimes(expectStale ? 0 : 1);
       } finally {
         registry.typedHooks.length = initialHookCount;
         resetGlobalHookRunner();
