@@ -1,2 +1,2 @@
 # Non-test TypeScript LF lines under src/update; this budget must match the current count.
-4643
+4642

@@ -304,6 +304,7 @@ describe("cross-region Home composer ownership", () => {
         controls: dock.controller.attachmentInputProps(dock.current),
         showInputs: false,
       });
+      await vi.dynamicImportSettled();
       await waitForSolid(() =>
         expect(container.querySelector('.chat-attachment-thumb[aria-busy="true"]')).not.toBeNull(),
       );

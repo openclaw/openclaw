@@ -172,6 +172,161 @@ enum AutoRestoreBlocker: String, CaseIterable, Sendable {
 }
 
 extension ChatViewModelOutboxTests {
+    @Test @MainActor func `discard receipt retires interrupted video before replay`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: false)
+        let video = fileAttachment("clip.mp4", bytes: 12)
+        let command = queuedCommand(id: "clip", text: "one clip", attachments: [video])
+        try #require(await store.enqueueCommand(command))
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        let messageID = try outboxMessageID(model, text: command.text)
+        let sendGate = OutboxTestGate()
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.socketLossesRemaining = 1
+            $0.sendGate = sendGate
+        }
+        await transport.goOnline()
+        await sendGate.waitUntilStarted()
+        let flush = try #require(model.outboxFlushTask)
+        await sendGate.release()
+        await flush.value
+        let retained = try #require(await store.loadCommands().first)
+        #expect(retained.id == command.id && retained.status == .queued && retained.attachments == [video])
+        #expect(retained.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+        #expect(!model.canEditOutboxMessage(messageID))
+
+        // History returns before the reconnect flush. Only an exact receipt exposes this older discard.
+        let history = Data(#"""
+        {"sessionKey":"main","sessionId":"sess-live","messages":[],
+         "inputReceipts":[{"runId":"clip","state":"pending","cancelled":true}]}
+        """#.utf8)
+        await transport.state.update { $0.historyForRequestedInput = (command.id, history) }
+        _ = await model.refreshHistoryAfterRun()
+        try #require(await transport.state.historyForRequestedInput == nil)
+        try await waitForOutboxState { !model.messages.contains { $0.id == messageID } }
+        #expect(await store.loadCommands().isEmpty)
+        await transport.goOnline()
+        try await waitForOutboxState { model.healthOK }
+        await settleOutboxFlushes(model)
+        #expect(await transport.state.socketLossKeys == [command.id])
+        #expect(await transport.state.sentAttachmentFileNames == [[video.fileName]])
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        #expect(model.messages.isEmpty && model.input.isEmpty && model.attachments.isEmpty)
+    }
+
+    @Test @MainActor func `gateway cancellation retires only the matching outbox rows`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let unconfirmed = OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
+        for command in [
+            queuedCommand(id: "acked", text: "same text", status: .awaitingConfirmation),
+            queuedCommand(id: "lost-ack", text: "same text", status: .failed, lastError: unconfirmed),
+            queuedCommand(id: "unsent", text: "same text", status: .failed, lastError: "settings_changed"),
+        ] {
+            try #require(await store.enqueueCommand(command))
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        // The display page contains only the newer cancellation. The older one needs its exact receipt.
+        let history = Data(#"""
+        {"sessionKey":"main","sessionId":"sess-live","messages":[],
+         "pendingInputs":{"items":[{"runId":"lost-ack","state":"cancelled"}],"total":2},
+         "inputReceipts":[{"runId":"acked","state":"pending","cancelled":true}]}
+        """#.utf8)
+        await transport.state.update { $0.historyForRequestedInput = ("acked", history) }
+        _ = await model.refreshHistoryAfterRun()
+        try #require(
+            await transport.state.historyForRequestedInput == nil,
+            "History did not request the acknowledged outbox ID")
+        try await waitForOutboxState { model.messages.count == 1 }
+        #expect(await store.loadCommands().map(\.id) == ["unsent"])
+        let retained = try #require(model.messages.first)
+        #expect(retained.idempotencyKey == "unsent:user")
+        #expect(model.outboxState(for: retained.id)?.isFailed == true)
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `uncertain video cannot become A new draft`(permissionChangedOffline: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(
+            healthy: false,
+            sessions: [outboxSessionEntry(key: "main", thinkingLevels: ["off"], sessionID: "s", permissionMode: .full)],
+            supportsSessionSettingsCAS: true,
+            composerCapabilityCatalog: OpenClawChatComposerCapabilityCatalog(
+                sessionSettingsAvailable: true, permissionMutationAvailable: true, sessionSettingsCASAvailable: true))
+        let video = fileAttachment("clip.mp4", bytes: 12)
+        let command = queuedCommand(id: "video", text: "one clip", attachments: [video])
+        #expect(await store.enqueueCommand(command))
+        let vm = try await loadedModel(store, transport: transport)
+        defer { vm.detachTransport() }
+        let messageID = try outboxMessageID(vm, text: command.text)
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.socketLossesRemaining = 1
+            $0.sendGate = gate
+        }
+        await transport.goOnline()
+        await gate.waitUntilStarted()
+        let flush = try #require(vm.outboxFlushTask)
+        await gate.release()
+        await flush.value
+        #expect(await transport.state.socketLossKeys == [command.id])
+
+        if permissionChangedOffline {
+            vm.sessions = [outboxSessionEntry(
+                key: "main",
+                thinkingLevels: ["off"],
+                sessionID: "s",
+                permissionMode: .full)]
+            vm.sessionId = "s"
+            await vm.loadComposerCapabilities()
+            let target = vm.currentModelPatchTarget()
+            vm.selectComposerPermissionMode(.guarded)
+            await vm.waitForPendingSessionSettings(for: target)
+        } else {
+            await transport.state.update { $0.sendSettingsChanged = true }
+            await transport.goOnline()
+        }
+        try await waitForOutboxState { vm.outboxState(for: messageID)?.isFailed == true }
+        await settleOutboxFlushes(vm)
+        let unconfirmed = OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
+        #expect(await store.loadCommands().first?.lastError == unconfirmed)
+        #expect(!vm.canEditOutboxMessage(messageID))
+        vm.editOutboxMessage(messageID)
+        await settleOutboxMoves(vm)
+        #expect(vm.input.isEmpty && vm.attachments.isEmpty)
+        let retained = try #require(await store.loadCommands().first)
+        #expect(retained.id == command.id && retained.attachments == [video])
+
+        // Even an explicit retry's refusal describes that attempt, not the lost first reply.
+        await transport.state.update { $0.sendSettingsChanged = false
+            $0.sendRejects = true
+        }
+        vm.retryOutboxMessage(messageID)
+        await transport.goOnline()
+        try await waitForOutboxState { vm.outboxState(for: messageID)?.isFailed == true &&
+            vm.outboxFailuresByMessageID[messageID]?.version.attemptVersion != retained.attemptVersion
+        }
+        await settleOutboxFlushes(vm)
+        #expect(await store.loadCommands().first?.lastError == unconfirmed)
+        #expect(!vm.canEditOutboxMessage(messageID))
+        vm.editOutboxMessage(messageID)
+        await settleOutboxMoves(vm)
+        #expect(vm.input.isEmpty && vm.attachments.isEmpty)
+        #expect(await store.loadCommands().map(\.id) == [command.id])
+
+        await transport.state.update { $0.staleHistoryRows = [canonicalRow("one clip", idempotencyKey: "video:user")] }
+        await reloadHistory(vm)
+        #expect(await store.loadCommands().isEmpty)
+        #expect(vm.messages.filter { $0.idempotencyKey == "video:user" }.count == 1)
+    }
+
     @Test @MainActor func `edit moves a queued message into the composer and drops both bubbles`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
