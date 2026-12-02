@@ -158,6 +158,58 @@ it("fails a declared PostgreSQL floor above the base version", () => {
   expect(message).toContain(`floor rises from ${agent} to ${agent + 1}`);
 });
 
+it("fails a raised floor on an existing PostgreSQL step and names it", () => {
+  const steps = current.agent.postgresSteps;
+  const target = steps.findLast(
+    (step) =>
+      step.minReader !== undefined &&
+      step.minReader < step.version &&
+      step.version <= current.agent.version,
+  )!;
+  const [message, ...rest] = evaluate("agent", {
+    postgresSteps: steps.map((step) =>
+      step === target ? { version: step.version, minReader: step.version } : step,
+    ),
+  });
+  expect(rest).toEqual([]);
+  expect(message).toContain(
+    `migration to schema ${target.version} raises its declared floor from ${target.minReader} to ${target.version}`,
+  );
+});
+
+it("judges a new column by the base reader's allowances", () => {
+  const compatibility = current.agent.compatibility;
+  const name = "AGENT_SCHEMA_COMPATIBILITY";
+  const definition = "floor_probe TEXT NOT NULL DEFAULT ''";
+  const [message, ...rest] = evaluate("agent", {
+    sql: (sql) => addColumn(sql, "session_windows", definition),
+    compatibility: {
+      ...compatibility,
+      [name]: {
+        ...compatibility[name],
+        allowedColumnDefinitions: {
+          ...compatibility[name]?.allowedColumnDefinitions,
+          "session_windows.floor_probe": [definition],
+        },
+      },
+    },
+  });
+  expect(rest).toEqual([]);
+  expect(message).toContain("without a version bump");
+  expect(message).toContain(`\`${definition}\` on table \`session_windows\``);
+});
+
+it("passes an additive step with a version bump next to unchanged existing steps", () => {
+  const agent = current.agent.version;
+  expect(
+    evaluate("agent", {
+      bump: 1,
+      sql: (sql) => addColumn(sql, "session_windows", "floor_probe TEXT"),
+      postgresSteps: [...current.agent.postgresSteps, { version: agent + 1, minReader: agent }],
+    }),
+  ).toEqual([]);
+});
+
 it("fails any classifier edit", () => {
   const [message] = evaluate("agent", {}, ["src/infra/sqlite-schema-contract.ts"]);
   expect(message).toContain("cannot be decided cheaply");

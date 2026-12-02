@@ -38,6 +38,7 @@ import {
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { NODE_WORKER_E2E_TEST_FILES } from "../../scripts/lib/ci-node-worker-e2e-inventory.mts";
 import { createWindowsTestShards } from "../../scripts/lib/ci-windows-test-plan.mts";
+import { SCHEMA_READER_FLOOR_PATHS } from "../../scripts/lib/schema-reader-floor-files.mjs";
 import {
   BOUNDARY_CHECKS,
   selectChecksForShard,
@@ -402,6 +403,7 @@ describe("PostgreSQL conformance selection", () => {
     [["src/state/openclaw-agent-schema.sql"], true],
     [["src/state/openclaw-state-db-additive-columns.ts"], true],
     [["src/infra/sqlite-schema-contract.ts"], true],
+    [["src/state/openclaw-agent-member-access-schema.ts"], true],
     [["src/infra/unrelated.ts"], false],
     [["src/state/openclaw-agent-schema.sql"], false, { eventName: "push" }],
     [["src/state/openclaw-agent-schema.sql"], false, { targetFiles: [] }],
@@ -415,6 +417,20 @@ describe("PostgreSQL conformance selection", () => {
     });
     expect(result.status, result.output).toBe(0);
     expect(result.outputs.run_schema_reader_floor).toBe(String(selected));
+  });
+
+  it("selects the reader-floor check for every file the check reads", () => {
+    const missed = SCHEMA_READER_FLOOR_PATHS.filter((file) => {
+      const result = runCiManifestFixture({
+        bundledPlanner: true,
+        eventName: "pull_request",
+        changedPaths: [file],
+        targetFiles: ["scripts/check-schema-reader-floor.mts"],
+      });
+      expect(result.status, result.output).toBe(0);
+      return result.outputs.run_schema_reader_floor !== "true";
+    });
+    expect(missed).toEqual([]);
   });
 
   it.each([

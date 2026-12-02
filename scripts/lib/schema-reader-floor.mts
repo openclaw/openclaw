@@ -16,10 +16,11 @@ export type FloorSide = {
   sql: string;
   /** Every exported compatibility object of the family's allowlist modules. */
   compatibility: CompatibilityExports;
+  postgresSteps: readonly PostgresStep[];
 };
 export type FloorInput = {
   base: Record<SchemaFamily, FloorSide>;
-  head: Record<SchemaFamily, FloorSide & { postgresSteps: readonly PostgresStep[] }>;
+  head: Record<SchemaFamily, FloorSide>;
   /** Classifier or check files that exist on the base and differ on the head. */
   changedGuardFiles: readonly string[];
 };
@@ -48,33 +49,6 @@ const LIST_KEYS = {
 const LANDING = "If the raise is intended, a maintainer lands this PR by hand.";
 const STATE_GREEN_PATH =
   "The shared-state store raises its floor on every version bump, even an additive one, so keep the version and add a table that its owner creates on first use, or a nullable column through the startup-additive owner (`CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS` in `src/state/openclaw-state-db-additive-columns.ts`).";
-
-/** Classifier and check sources: any edit counts as a possible floor raise. */
-export const SCHEMA_READER_FLOOR_GUARD_FILES = [
-  "src/infra/sqlite-additive-column.ts",
-  "src/infra/sqlite-schema-catalog.ts",
-  "src/infra/sqlite-schema-catalog-types.ts",
-  "src/infra/sqlite-schema-contract.ts",
-  "src/infra/sqlite-schema-contract-assembly.ts",
-  "src/infra/sqlite-schema-fingerprint.ts",
-  "src/infra/sqlite-schema-issues.ts",
-  "src/infra/sqlite-schema-sql.ts",
-  "scripts/check-schema-reader-floor.mts",
-  "scripts/lib/schema-reader-floor.mts",
-] as const;
-
-/** Modules whose exported compatibility objects decide what the classifier tolerates. */
-export const SCHEMA_READER_FLOOR_ALLOWLIST_FILES = {
-  agent: [
-    "src/state/openclaw-agent-db-schema-compatibility.ts",
-    "src/state/openclaw-agent-db-additive-columns.ts",
-  ],
-  state: [
-    "src/state/openclaw-state-schema-compatibility.ts",
-    "src/state/openclaw-state-db-additive-columns.ts",
-    "src/state/openclaw-state-db-contract.ts",
-  ],
-} as const satisfies Record<SchemaFamily, readonly string[]>;
 
 type Catalog = {
   db: DatabaseSync;
@@ -208,7 +182,8 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     const before = input.base[family];
     const after = input.head[family];
     const stateGreenPath = family === "state" ? ` ${STATE_GREEN_PATH}` : "";
-    const compatibility = after.compatibility[store.compatibility];
+    // Readers at the old floor run the base classifier, so the base allowlists decide.
+    const compatibility = before.compatibility[store.compatibility];
     if (!compatibility) {
       throw new Error(`Missing ${store.compatibility} for the ${store.sqlite}.`);
     }
@@ -237,9 +212,20 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
         `schema-reader-floor: the ${store.sqlite}'s allowlists change: ${bypasses.join("; ")}. These entries name tables, columns or indexes the store already has, so a removed or changed object would pass as compatible, and builds at the old floor ${before.version} could meet a store they cannot read; the new floor cannot be checked. The additive way: leave the allowlist entries for existing objects as they are, and add new data as a nullable column with no default or a new table that its owner creates on first use.${stateGreenPath} ${LANDING}`,
       );
     }
-    for (const { version, minReader } of after.postgresSteps.filter(
-      (step) => step.version > before.version,
-    )) {
+    const baseFloors = new Map(
+      before.postgresSteps.map((step) => [step.version, step.minReader ?? step.version]),
+    );
+    for (const { version, minReader } of after.postgresSteps) {
+      if (version <= before.version) {
+        const old = baseFloors.get(version);
+        const floor = minReader ?? version;
+        if (old !== undefined && floor > old) {
+          messages.push(
+            `schema-reader-floor: the ${store.postgres} migration to schema ${version} raises its declared floor from ${old} to ${floor}, so OpenClaw builds older than schema ${floor} can no longer open a store that took this step. Keep the step's \`minReader\` at ${old}. ${LANDING}`,
+          );
+        }
+        continue;
+      }
       let reason: string | undefined;
       if (minReader === undefined || minReader >= version) {
         reason = `declares no lower floor (\`minReader\`), so its floor rises from ${before.version} to ${version}`;

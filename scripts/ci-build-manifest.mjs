@@ -1330,12 +1330,15 @@ const runPostgresConformance =
                     isTestFileTarget(pattern)),
               )),
         ))));
-// Reader floors: catalogs, versions, PostgreSQL steps, classifier allowlists, the classifier, the check.
+// Reader floors: every file the check reads (scripts/lib/schema-reader-floor-files.mjs), plus
+// generated PostgreSQL schemas. The harness copies only listed modules, so the list stays inline;
+// test/scripts/ci-workflow-planning.test.ts proves it covers the check's files.
 const schemaReaderFloorPaths = [
   "src/state/openclaw-agent-schema.sql",
   "src/state/openclaw-state-schema.sql",
   "src/state/openclaw-schema-versions.ts",
   "src/state/openclaw-agent-db-engine.ts",
+  "src/state/openclaw-agent-member-access-schema.ts",
   "src/state/openclaw-state-db-engine.ts",
   "src/state/postgres-schema.generated/**",
   "src/state/openclaw-agent-db-schema-compatibility.ts",
@@ -1351,6 +1354,7 @@ const schemaReaderFloorPaths = [
   "src/infra/sqlite-schema-sql.ts",
   "scripts/check-schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor.mts",
+  "scripts/lib/schema-reader-floor-files.mjs",
 ];
 const runSchemaReaderFloor =
   existsSync("scripts/check-schema-reader-floor.mts") &&

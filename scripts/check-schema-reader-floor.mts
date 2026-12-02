@@ -7,26 +7,34 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { StoreSchema } from "../src/infra/database-engine/contract.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import {
-  evaluateSchemaReaderFloor,
   SCHEMA_READER_FLOOR_ALLOWLIST_FILES,
+  SCHEMA_READER_FLOOR_ENGINE_FILES,
   SCHEMA_READER_FLOOR_GUARD_FILES,
+  SCHEMA_READER_FLOOR_SQL_FILES,
+  SCHEMA_READER_FLOOR_STEP_FILES,
+  SCHEMA_READER_FLOOR_VERSION_FILE,
+} from "./lib/schema-reader-floor-files.mjs";
+import {
+  evaluateSchemaReaderFloor,
   type CompatibilityExports,
   type FloorSide,
   type SchemaFamily,
 } from "./lib/schema-reader-floor.mts";
 
+type Modules = Map<string, Record<string, unknown>>;
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SQL_FILES = {
-  agent: "src/state/openclaw-agent-schema.sql",
-  state: "src/state/openclaw-state-schema.sql",
-} as const;
-const VERSION_FILE = "src/state/openclaw-schema-versions.ts";
 const VERSION_NAMES = {
   agent: "OPENCLAW_AGENT_SCHEMA_VERSION",
   state: "OPENCLAW_STATE_SCHEMA_VERSION",
+} as const;
+const ENGINE_EXPORTS = {
+  agent: "agentEngineSchema",
+  state: "stateEngineSchema",
 } as const;
 const COMPATIBILITY_KEYS = [
   "allowCompatibleAdditiveColumns",
@@ -51,17 +59,19 @@ function readVersion(source: string, family: SchemaFamily): number {
   const pattern = new RegExp(`^export const ${VERSION_NAMES[family]} = (\\d+);\\s*$`, "gmu");
   const [match, ...rest] = source.matchAll(pattern);
   if (!match || rest.length > 0) {
-    throw new Error(`Expected one ${VERSION_NAMES[family]} declaration in ${VERSION_FILE}.`);
+    throw new Error(
+      `Expected one ${VERSION_NAMES[family]} declaration in ${SCHEMA_READER_FLOOR_VERSION_FILE}.`,
+    );
   }
   return Number(match[1]);
 }
 
 function pickCompatibilityExports(
-  modules: readonly Record<string, unknown>[],
+  modules: readonly (Record<string, unknown> | undefined)[],
 ): CompatibilityExports {
   const picked: Record<string, CompatibilityExports[string]> = {};
   for (const module of modules) {
-    for (const [name, value] of Object.entries(module)) {
+    for (const [name, value] of Object.entries(module ?? {})) {
       if (isRecord(value) && COMPATIBILITY_KEYS.some((key) => key in value)) {
         picked[name] = value;
       }
@@ -70,21 +80,51 @@ function pickCompatibilityExports(
   return picked;
 }
 
-/** Load the base allowlist modules; their imports outside the allowlist resolve to head code. */
-async function importBaseAllowlists(
+function familyFiles(family: SchemaFamily): string[] {
+  return [
+    ...SCHEMA_READER_FLOOR_ALLOWLIST_FILES[family],
+    SCHEMA_READER_FLOOR_ENGINE_FILES[family],
+    ...SCHEMA_READER_FLOOR_STEP_FILES[family],
+  ];
+}
+
+function floorSide(
+  family: SchemaFamily,
+  versions: string,
+  sql: string,
+  modules: Modules,
+): FloorSide {
+  const engine = modules.get(SCHEMA_READER_FLOOR_ENGINE_FILES[family])?.[ENGINE_EXPORTS[family]] as
+    | Pick<StoreSchema, "postgresMigrations">
+    | undefined;
+  return {
+    version: readVersion(versions, family),
+    sql,
+    compatibility: pickCompatibilityExports(
+      SCHEMA_READER_FLOOR_ALLOWLIST_FILES[family].map((file) => modules.get(file)),
+    ),
+    postgresSteps: (engine?.postgresMigrations ?? []).map(({ version, minReader }) =>
+      minReader === undefined ? { version } : { version, minReader },
+    ),
+  };
+}
+
+/** Load the family's base modules; their imports outside these files resolve to head code. */
+async function importBaseModules(
   base: string,
   family: SchemaFamily,
   directory: string,
-): Promise<CompatibilityExports> {
-  const files: readonly string[] = SCHEMA_READER_FLOOR_ALLOWLIST_FILES[family];
+): Promise<Modules> {
+  const files = familyFiles(family);
   // `.mts` keeps the copies ES modules outside the repo's package.json scope.
   const copies = new Map(
     files.map((file) => [file, path.join(directory, file.replace(/\.ts$/u, ".mts"))]),
   );
-  const modules: Record<string, unknown>[] = [];
+  const modules: Modules = new Map();
   for (const file of files) {
     const source = gitShow(base, file);
     if (source === undefined) {
+      copies.delete(file);
       continue;
     }
     const rewritten = source.replace(
@@ -102,56 +142,39 @@ async function importBaseAllowlists(
     fs.mkdirSync(path.dirname(copy), { recursive: true });
     fs.writeFileSync(copy, rewritten);
   }
-  for (const copy of copies.values()) {
-    if (fs.existsSync(copy)) {
-      modules.push(await import(pathToFileURL(copy).href));
-    }
+  for (const [file, copy] of copies) {
+    modules.set(file, await import(pathToFileURL(copy).href));
   }
-  return pickCompatibilityExports(modules);
+  return modules;
 }
 
-export async function readHeadFloorSides() {
-  const [agentEngine, stateEngine, ...allowlists] = await Promise.all([
-    import("../src/state/openclaw-agent-db-engine.ts"),
-    import("../src/state/openclaw-state-db-engine.ts"),
-    ...[
-      ...SCHEMA_READER_FLOOR_ALLOWLIST_FILES.agent,
-      ...SCHEMA_READER_FLOOR_ALLOWLIST_FILES.state,
-    ].map((file) => import(pathToFileURL(path.join(repoRoot, file)).href)),
-  ]);
-  const versions = fs.readFileSync(path.join(repoRoot, VERSION_FILE), "utf8");
-  const agentModules = allowlists.slice(0, SCHEMA_READER_FLOOR_ALLOWLIST_FILES.agent.length);
-  const stateModules = allowlists.slice(SCHEMA_READER_FLOOR_ALLOWLIST_FILES.agent.length);
-  const side = (
-    family: SchemaFamily,
-    modules: Record<string, unknown>[],
-    schema: typeof agentEngine.agentEngineSchema,
-  ) => ({
-    version: readVersion(versions, family),
-    sql: fs.readFileSync(path.join(repoRoot, SQL_FILES[family]), "utf8"),
-    compatibility: pickCompatibilityExports(modules),
-    postgresSteps: (schema.postgresMigrations ?? []).map(({ version, minReader }) =>
-      minReader === undefined ? { version } : { version, minReader },
-    ),
-  });
-  return {
-    agent: side("agent", agentModules, agentEngine.agentEngineSchema),
-    state: side("state", stateModules, stateEngine.stateEngineSchema),
+export async function readHeadFloorSides(): Promise<Record<SchemaFamily, FloorSide>> {
+  const versions = fs.readFileSync(path.join(repoRoot, SCHEMA_READER_FLOOR_VERSION_FILE), "utf8");
+  const side = async (family: SchemaFamily) => {
+    const files = familyFiles(family);
+    const loaded = await Promise.all(
+      files.map((file) => import(pathToFileURL(path.join(repoRoot, file)).href)),
+    );
+    const sql = fs.readFileSync(path.join(repoRoot, SCHEMA_READER_FLOOR_SQL_FILES[family]), "utf8");
+    return floorSide(family, versions, sql, new Map(files.map((file, i) => [file, loaded[i]])));
   };
+  return { agent: await side("agent"), state: await side("state") };
 }
 
 async function readBaseFloorSides(base: string): Promise<Record<SchemaFamily, FloorSide>> {
-  const versions = gitShow(base, VERSION_FILE);
+  const versions = gitShow(base, SCHEMA_READER_FLOOR_VERSION_FILE);
   if (versions === undefined) {
-    throw new Error(`Cannot read ${VERSION_FILE} at ${base}.`);
+    throw new Error(`Cannot read ${SCHEMA_READER_FLOOR_VERSION_FILE} at ${base}.`);
   }
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "schema-reader-floor-"));
   try {
-    const side = async (family: SchemaFamily): Promise<FloorSide> => ({
-      version: readVersion(versions, family),
-      sql: gitShow(base, SQL_FILES[family]) ?? "",
-      compatibility: await importBaseAllowlists(base, family, directory),
-    });
+    const side = async (family: SchemaFamily) =>
+      floorSide(
+        family,
+        versions,
+        gitShow(base, SCHEMA_READER_FLOOR_SQL_FILES[family]) ?? "",
+        await importBaseModules(base, family, directory),
+      );
     return { agent: await side("agent"), state: await side("state") };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
