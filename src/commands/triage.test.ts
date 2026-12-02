@@ -349,6 +349,7 @@ describe("triageCommand", () => {
             ...failedUpdate,
             runId: id,
             steps: [
+              { name: "preflight doctor", exitCode: 0, doctorLintFindings: [] },
               {
                 name: "candidate doctor lint",
                 exitCode: 1,
@@ -356,6 +357,17 @@ describe("triageCommand", () => {
                   { checkId: "fixture/check", severity: "warning", message: "Advice" },
                 ],
                 advisory: { kind: "recoverable-maintenance", message: "Policy advice" },
+              },
+              {
+                name: "post-update doctor",
+                exitCode: 1,
+                doctorLintFindings: [
+                  {
+                    checkId: "fixture/failure",
+                    severity: "error",
+                    message: "Expected  two values",
+                  },
+                ],
               },
             ],
           },
@@ -369,6 +381,7 @@ describe("triageCommand", () => {
         },
       );
       const original = await fs.readFile(updateResult, "utf8");
+      expect(original).toContain("preflight doctor");
       expect(original).toContain("Policy advice");
 
       await withTriageTerminal(false, async () => {

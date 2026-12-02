@@ -307,11 +307,11 @@ async function runTriage(
   try {
     // Private handoff inputs can be deleted by their caller. Saved commands use a
     // sanitized support export that remains readable after the updater completes.
-    updateResultPath =
-      artifact?.savedPath ??
-      (updateFailure
+    updateResultPath = artifact
+      ? await artifact.save()
+      : updateFailure
         ? await writeTriageUpdateFailure(updateFailure, { env: targetEnv })
-        : undefined);
+        : undefined;
     if (!isCurrent()) {
       return;
     }
