@@ -7,7 +7,17 @@ import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 
 export const MAX_HISTORY_DIFF_FIELDS = 8;
 // Persistence-only metadata is absent from provider messages; content is hashed separately.
-const MESSAGE_ENVELOPE_OMITTED_FIELDS = new Set(["content", "__openclaw", "display", "provenance"]);
+// idempotencyKey is omitted because it is a persistence/deduplication key that changes
+// when messages are reloaded from the transcript database. It does not appear in the
+// prompt sent to the LLM. Including it in the envelope digest caused false-positive
+// cache drops on session resume.
+const MESSAGE_ENVELOPE_OMITTED_FIELDS = new Set([
+  "content",
+  "__openclaw",
+  "display",
+  "provenance",
+  "idempotencyKey",
+]);
 
 export type PromptHistoryFingerprint = {
   role: string;
