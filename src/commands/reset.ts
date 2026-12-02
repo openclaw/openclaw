@@ -84,7 +84,6 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   const previewPlan =
     dryRun && scope !== "config" ? await resolveCleanupPlanForDryRun() : undefined;
   let skipped: IncompatibleOpenClawDatabase[] = [];
-  let confirmPartial = false;
   if (scope === "config+creds+sessions") {
     const { preflightOpenClawDatabaseSchemas } =
       await import("../state/openclaw-database-preflight.js");
@@ -101,34 +100,21 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
       "runtime",
     );
     skipped = schemas.incompatible;
-    if (skipped.length) {
-      runtime.log("This version of OpenClaw cannot reset data in the following newer databases:");
-      for (const db of skipped) {
-        runtime.log(
-          terminalText`  ${db.path} (schema ${db.foundVersion}; this build supports ${db.supportedVersion})`,
-        );
-      }
-      runtime.log(
-        skipped.some((db) => db.kind === "state")
-          ? "Continuing removes config and credentials. All session history will be kept because it depends on the newer shared database."
-          : "Continuing removes config, credentials, and compatible session history. Session history in the listed databases will be kept.",
-      );
-      if (!dryRun && !opts.allowPartial) {
-        if (!interactive || !process.stdin.isTTY || !process.stdout.isTTY) {
-          runtime.error("Nothing was reset. To accept the partial reset, pass --allow-partial.");
-          runtime.exit(1);
-          return;
-        }
-        confirmPartial = true;
-      }
-    }
+  }
+  const confirmPartial = skipped.length > 0 && !dryRun && !opts.allowPartial;
+  if (confirmPartial && (!interactive || !process.stdin.isTTY || !process.stdout.isTTY)) {
+    runtime.error("Nothing was reset. To accept the partial reset, pass --allow-partial.");
+    runtime.exit(1);
+    return;
   }
 
   if (confirmPartial || (interactive && !opts.yes)) {
     const ok = await confirm(
       confirmPartial
         ? {
-            message: stylePromptMessage("Continue with the partial reset?"),
+            message: stylePromptMessage(
+              "You're on an older version, so this may lead to a partial reset. Do you want to continue?",
+            ),
             active: "Continue",
             inactive: "Cancel",
             initialValue: false,
@@ -151,6 +137,11 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     return;
   }
 
+  for (const db of skipped) {
+    runtime.log(
+      terminalText`Skipping ${db.path} (schema ${db.foundVersion}; this build supports ${db.supportedVersion}).`,
+    );
+  }
   runtime.log(`Recommended first: ${formatCliCommand("openclaw backup create")}`);
   if (dryRun) {
     runtime.log("[dry-run] stop gateway service");
