@@ -87,3 +87,33 @@ it.each([
     assertion.not.toThrow();
   }
 });
+
+// A bare "unreadable" hid a transient NAS EIO on 2026-12-02; the refusal must name the
+// concrete path and errno code so a failed export stays diagnosable after the fact.
+function failOnePathWithEio(targetPath: string): void {
+  const lstat = fs.lstatSync;
+  const eio = Object.assign(new Error(`EIO: i/o error, lstat '${targetPath}'`), { code: "EIO" });
+  vi.spyOn(fs, "lstatSync").mockImplementation((pathname, options) => {
+    if (pathname === targetPath) {
+      throw eio;
+    }
+    return lstat(pathname, options);
+  });
+}
+
+it("names the marker path and errno code when the marker cannot be stat'ed", () => {
+  failOnePathWithEio(marker);
+  expect(() => assertNotUpdateCapturePath(source, stateDir)).toThrow(
+    `Private update capture marker is unreadable; export refused. (path: ${marker}, code: EIO)`,
+  );
+});
+
+it("names the failing path component and errno code when resolution cannot stat it", () => {
+  const unreadableComponent = path.join(root, "hidden");
+  failOnePathWithEio(unreadableComponent);
+  expect(() =>
+    assertNotUpdateCapturePath(path.join(unreadableComponent, "raw.txt"), stateDir),
+  ).toThrow(
+    `Private update capture marker is unreadable; export refused. (path: ${unreadableComponent}, code: EIO)`,
+  );
+});

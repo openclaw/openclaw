@@ -11,6 +11,40 @@ import {
 
 const MARKER_BYTES = Buffer.from(UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT);
 
+/** Raw errno code carried directly or on the wrapped cause, when present. */
+function readErrnoCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) {
+    return undefined;
+  }
+  // SAFETY: reads only an optional `code` slot off a non-null object; non-strings are rejected below.
+  const direct = (error as { code?: unknown }).code;
+  if (typeof direct === "string" && direct.length > 0) {
+    return direct;
+  }
+  // SAFETY: reads only an optional `cause` slot off a non-null object; a non-object cause is ignored below.
+  const cause = (error as { cause?: unknown }).cause;
+  if (typeof cause === "object" && cause !== null) {
+    // SAFETY: reads only an optional `code` slot off the non-null cause; non-strings are rejected below.
+    const causeCode = (cause as { code?: unknown }).code;
+    if (typeof causeCode === "string" && causeCode.length > 0) {
+      return causeCode;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Refusal stays as strict as before, but names the concrete path and errno code so a
+ * failed export can be diagnosed later (a bare "unreadable" hid a transient NAS EIO).
+ */
+function markerUnreadableError(scopePath: string, error: unknown): Error {
+  const code = readErrnoCode(error);
+  const detail = code ? `path: ${scopePath}, code: ${code}` : `path: ${scopePath}`;
+  return new Error(`Private update capture marker is unreadable; export refused. (${detail})`, {
+    cause: error,
+  });
+}
+
 function hasPrivacyMarker(directory: string): boolean {
   const markerPath = path.join(directory, UPDATE_CAPTURE_PRIVACY_MARKER);
   let before: fs.BigIntStats;
@@ -20,9 +54,7 @@ function hasPrivacyMarker(directory: string): boolean {
     if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
       return false;
     }
-    throw new Error("Private update capture marker is unreadable; export refused.", {
-      cause: error,
-    });
+    throw markerUnreadableError(markerPath, error);
   }
   try {
     if (!before.isFile()) {
@@ -94,9 +126,7 @@ function resolveCapturePath(
         if (["ENOENT", "ENOTDIR", "ELOOP"].some((code) => hasErrnoCode(error, code))) {
           return undefined;
         }
-        throw new Error("Private update capture marker is unreadable; export refused.", {
-          cause: error,
-        });
+        throw markerUnreadableError(entry, error);
       }
       if (stat.isSymbolicLink()) {
         inspected.set(entry, false);
