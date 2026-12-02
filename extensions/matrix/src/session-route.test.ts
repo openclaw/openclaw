@@ -197,6 +197,20 @@ describe("resolveMatrixOutboundSessionRoute", () => {
     expect(route.sessionKey).toBe(`agent:main:matrix:channel:!ops:example.org:thread:${threadId}`);
   });
 
+  it("does not open a thread session for a reply target that is not a Matrix event", async () => {
+    const route = expectRoute(
+      await resolveMatrixOutboundSessionRoute({
+        cfg: {},
+        agentId: "main",
+        target: "room:!ops:example.org",
+        replyToId: "4f1c2d3e-0000-4000-8000-00000000abcd",
+      }),
+    );
+
+    expect(route.threadId).toBeUndefined();
+    expect(route.sessionKey).toBe("agent:main:matrix:channel:!ops:example.org");
+  });
+
   it("claims a room version 12 room id (no :server suffix) as canonical when DMs are room-scoped", async () => {
     // Room version 12 (MSC4291) dropped the trailing ":server" from room IDs.
     const route = await resolveMatrixOutboundSessionRoute({
