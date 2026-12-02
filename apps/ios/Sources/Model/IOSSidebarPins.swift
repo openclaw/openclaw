@@ -185,7 +185,7 @@ extension NodeAppModel {
         }
     }
 
-    private func applyConfirmedSidebarPins(_ pins: IOSSidebarPins, owner: IOSSidebarOwner?) async {
+    func applyConfirmedSidebarPins(_ pins: IOSSidebarPins, owner: IOSSidebarOwner?) async {
         self.personalSidebarPins = pins
         // Change only an existing confirmed snapshot. A pin event cannot establish a roster after Clear Cache.
         guard let owner, let cached = await self.loadConfirmedSidebar(), cached.owner == owner,

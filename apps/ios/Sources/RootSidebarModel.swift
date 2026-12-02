@@ -472,15 +472,18 @@ final class RootSidebarModel {
 
         let loadedPins = retainingRows ? await pins : startupPins
         guard isCurrentDrawer() else { return }
-        // A pin change made while the roster was loading takes precedence over the earlier read.
-        if let loadedPins, appModel.personalSidebarPins == previousPins {
-            appModel.personalSidebarPins = loadedPins
-        }
         self.loadedDrawerPinsAuthority = authority
-        if let owner, loadedPins != nil, rosterGeneration == self.rosterGeneration,
-           case let .success(roster) = loadedRoster, !roster.isCached, roster.isComplete
-        {
-            await appModel.storeConfirmedSidebar(roster.sessions, pins: appModel.personalSidebarPins, owner: owner)
+        if let loadedPins {
+            // A pin change made while the roster was loading takes precedence over the earlier read.
+            let pins = appModel.personalSidebarPins == previousPins ? loadedPins : appModel.personalSidebarPins
+            if let owner, rosterGeneration == self.rosterGeneration,
+               case let .success(roster) = loadedRoster, !roster.isCached, roster.isComplete
+            {
+                appModel.personalSidebarPins = pins
+                await appModel.storeConfirmedSidebar(roster.sessions, pins: pins, owner: owner)
+            } else {
+                await appModel.applyConfirmedSidebarPins(pins, owner: owner)
+            }
         }
 
         let loadedCronJobs = await cronJobs

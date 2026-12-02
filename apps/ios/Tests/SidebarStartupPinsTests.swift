@@ -220,6 +220,9 @@ final class SidebarStartupPinsTests: XCTestCase {
         }
         await app.refreshPersonalSidebarPins()
         await checkRelaunch(pins: [added])
+        drawer.testRosterLoad = { .init(sessions: [], isCached: false, isComplete: false) }
+        await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
+        await checkRelaunch(pins: [])
         XCTAssertTrue(drawer.isSessionRosterComplete)
         await app.operatorSession.disconnect()
     }
