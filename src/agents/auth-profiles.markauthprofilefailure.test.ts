@@ -195,7 +195,9 @@ describe("provider-driven rate-limit cooldowns", () => {
     await fail(1_000, "sibling");
     const shared = reload(auth.agentDir);
     expect(getStoredRateLimitReset(shared, [profileId], model).rateLimitResetAt).toBe(extended);
-    expect(getStoredRateLimitReset(shared, [profileId], "sibling").rateLimitResetAt).toBeUndefined();
+    expect(
+      getStoredRateLimitReset(shared, [profileId], "sibling").rateLimitResetAt,
+    ).toBeUndefined();
   });
 
   it("releases a profile locked by the retired local rate-limit backoff on upgrade", async () => {
