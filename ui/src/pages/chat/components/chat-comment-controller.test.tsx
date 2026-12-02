@@ -12,8 +12,9 @@ import {
 import { createComposerContainer } from "../chat-composer.test-support.ts";
 import { createChatProps, renderChatPropsInto } from "../chat-view.test-helpers.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
+import type { ChatCommentAction } from "./chat-comment-action.ts";
 import { ChatCommentController } from "./chat-comment-controller.ts";
-import { ChatSelectionAnnotations, type ChatCommentAction } from "./chat-selection-annotations.tsx";
+import { ChatSelectionAnnotations } from "./chat-selection-annotations.tsx";
 import { createChatSelectionAttachment } from "./chat-selection-attachment.ts";
 import { removeChatSelectionPopup } from "./chat-selection-popup.tsx";
 
@@ -42,10 +43,7 @@ const dispatchAction = (root: HTMLElement, detail: ChatCommentAction) =>
     new CustomEvent("openclaw-comment-action", { bubbles: true, composed: true, detail }),
   );
 
-function mountChat(
-  attachments: ChatAttachment[],
-  extra: Parameters<typeof createChatProps>[0] = {},
-) {
+function mountChat(attachments: ChatAttachment[], extra: Parameters<typeof createChatProps>[0]) {
   const container = createComposerContainer();
   document.body.append(container);
   const props = createChatProps({ attachments, ...extra });

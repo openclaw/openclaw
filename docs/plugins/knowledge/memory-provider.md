@@ -75,7 +75,10 @@ agent to:
   preferences, corrections, commitments, explicit remember requests and final
   outcomes) with `knowledge_remember` before the final reply, without being
   prompted, worded no more broadly than the supporting excerpt, in one call with
-  a fresh `requestId` and the claims in `items`. The user's own words come
+  the claims in `items`. Omit `requestId` for an ordinary new save. To retry a
+  known save, pass its original ID and identical input. If recovery must work
+  even when the reply is lost, generate and retain a UUID before the first call
+  and pass it on each attempt. The user's own words come
   before the agent's observations, which are saved only when they are a final
   outcome. Progress toward an outcome (steps taken, intermediate results,
   routine waiting, "as of" snapshots) is not saved, as claims or page content;
@@ -246,7 +249,10 @@ sessions that get the standing index):
    that read like instructions or contain markup are skipped.
    - `keyword` (default): BM25 keyword search over each page's title and body,
      with a boost for title matches, keeps the top `maxCandidates` pages that
-     share at least one word (any script) with the message. For each page it
+     share at least one word (any script) with the message. English
+     inflections share a word through light suffix folding (`deploying` and
+     `deployed`, `changes` and `changed`); other scripts fold only a trailing
+     `s`. For each page it
      quotes the best-matching passages (blank-line separated): at most
      `excerpts` passages of `excerptChars` characters, `pageChars` per page. A
      longer passage is clipped to the window around its matching words. Pages
@@ -365,8 +371,19 @@ writes disabled the provider returns no flush plan, which also prevents a
   or as their owner grant directs; a read-only grant's flush saves nothing.
   The flush grants no additional authority.
 - During a flush, `knowledge_save_page` and `knowledge_remember` may omit
-  `requestId`. Knowledge derives a stable ID from the host flush ID and the page
-  title or claim texts, so an identical retry returns the original receipt.
+  `requestId`. Pages use the host flush ID and normalized title. Remembered
+  claims use a separate key for the full input, including attribution,
+  excerpt, and each item's kind and dates. Exact redelivery reuses its receipt. When the flush omits
+  the request ID, an older batch-only receipt cannot confirm the full input.
+  Knowledge reports the original ID for explicit recovery. For an older receipt
+  that verifies the full input, Knowledge recovers an inserted claim's original
+  subject from its stored entity ID, even if that page has since been withdrawn.
+  When an exact published replay cannot reconstruct an unlinked subject or a
+  duplicate target, it returns the original receipt with an empty item list.
+  An interrupted legacy flush reuses its retained excerpt when its bytes and
+  attribution match the redelivery.
+  Use `knowledge_resume` with that ID to recover the publication, or supply a
+  fresh ID for a deliberate new save.
 
 The flush never runs for CLI-backend sessions such as `claude-cli/*`, or for
 backends that compact natively. For those sessions, the prompt's "before your

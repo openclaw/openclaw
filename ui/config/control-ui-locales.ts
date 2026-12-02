@@ -373,7 +373,7 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
                 source,
               });
               for (const [member] of group) {
-                const load = `import(/* @vite-ignore */ import.meta.ROLLUP_FILE_URL_${ref})`;
+                const load = `loadLocaleAsset(import.meta.ROLLUP_FILE_URL_${ref})`;
                 namespaceImports[member] = grouped
                   ? `${load}.then((catalog) => ({ default: catalog.${member} }))`
                   : load;
@@ -400,7 +400,13 @@ const loadRuntimeErrors = () => getOrCreatePromise(pendingErrors, "errors", () =
             }
             return `${JSON.stringify(namespace)}: () => ${load}`;
           });
+          // The browser resolves each emitted URL. Share Vite's dynamic-import wrapper
+          // across these lazy namespaces without changing their URLs or preload behavior.
+          const assetLoader = building
+            ? "const loadLocaleAsset = (url) => import(/* @vite-ignore */ url);"
+            : "";
           return `import { createLazyLocaleCatalog } from ${JSON.stringify(path.join(repoRoot, "ui/src/i18n/lib/lazy-catalog.ts"))};
+${assetLoader}
 ${sharedErrorImport}
 export default createLazyLocaleCatalog(${JSON.stringify(partition.base)}, {${loaders.join(",")}});`;
         }

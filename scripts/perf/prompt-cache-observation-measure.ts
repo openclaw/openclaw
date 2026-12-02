@@ -33,7 +33,6 @@ import {
   recordToolResultPromptProjection,
 } from "../../src/agents/embedded-agent-runner/session-prompt-state.js";
 import { bindToolResultPromptProjectionKeys } from "../../src/agents/embedded-agent-runner/tool-result-projection-key.js";
-import { projectToolResultMessages } from "../../src/agents/embedded-agent-runner/tool-result-truncation.js";
 import { convertToLlm } from "../../src/agents/sessions/messages.js";
 import { normalizeTranscriptJsonValue } from "../../src/config/sessions/transcript-json-normalize.js";
 import { isOwnedTranscriptPayload } from "../../src/config/sessions/transcript-json.js";
@@ -85,14 +84,25 @@ const {
       ? pathToFileURL(values["observer-owner"]).href
       : "../../src/agents/embedded-agent-runner/prompt-cache-request-observer.js"
   );
-const {
-  normalizeMessagesForLlmBoundary,
-}: typeof import("../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js") =
-  await import(
-    values["boundary-owner"]
-      ? pathToFileURL(values["boundary-owner"]).href
-      : "../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js"
-  );
+const boundary:
+  | typeof import("../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js")
+  | undefined =
+  values.envelopes === "projected" || values["boundary-owner"] !== undefined
+    ? await import(
+        values["boundary-owner"]
+          ? pathToFileURL(values["boundary-owner"]).href
+          : "../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js"
+      )
+    : undefined;
+const projection =
+  values.envelopes === "projected" && boundary
+    ? {
+        normalizeMessagesForLlmBoundary: boundary.normalizeMessagesForLlmBoundary,
+        projectToolResultMessages: (
+          await import("../../src/agents/embedded-agent-runner/tool-result-truncation.js")
+        ).projectToolResultMessages,
+      }
+    : undefined;
 
 function fixture(index: number): AgentMessage {
   const text = `Synthetic transcript ${index}: ${"sample text ".repeat(100)}`;
@@ -209,9 +219,9 @@ function hydrate(session: ReturnType<typeof createSession>) {
     session.retainedMessages = messages;
   }
   session.messages = convertToLlm(
-    values.envelopes === "projected"
-      ? normalizeMessagesForLlmBoundary(
-          projectToolResultMessages({
+    projection
+      ? projection.normalizeMessagesForLlmBoundary(
+          projection.projectToolResultMessages({
             messages: bindToolResultPromptProjectionKeys(
               messages,
               createToolResultPromptProjectionState(session.projections),

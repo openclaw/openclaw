@@ -37,7 +37,9 @@ import {
 } from "../../gateway/operator-run-recovery.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import {
   bindGatewayContextResolver,
@@ -71,6 +73,7 @@ const targetScopes = resolveGlobalSingleton(
         operatorAuthority?: AdmittedRunOperatorAuthority;
         operatorSource?: RestartRecoveryOperatorSource;
         hasOriginatingCaller?: true;
+        scheduledOrigin?: true;
         /** The captured requester keys the authority, whose source label is shared by owners. */
         commandOwner?: {
           authority: PreparedCommandOwnerAuthority;
@@ -130,6 +133,8 @@ export async function captureSessionEventTargetForHost(
      * The identity comes from the host-owned caller, never from the producer.
      */
     retainRequesterOwner?: true;
+    /** Retain the producing run's scheduling provenance for a detached exec completion. */
+    retainScheduledOrigin?: true;
     /** A source-less scheduled job's requester, admitted when the event starts; a known caller. */
     scheduledRequester?: SessionEventScheduledRequester["requester"];
   } = {},
@@ -148,6 +153,8 @@ export async function captureSessionEventTargetForHost(
   const generation = getAgentEventLifecycleGeneration();
   const caller = getGatewayToolCallerIdentity();
   const callerAgentMatches = caller?.agentId === agentId;
+  const callerRunId = callerAgentMatches ? caller.operationalRunInstance?.runId : undefined;
+  const callerRun = callerRunId ? getAgentRunContext(callerRunId) : undefined;
   if (callerAgentMatches) {
     // Validate producer ownership even when routing selects another session of this agent.
     resolveSessionEventKey(agentId, caller.sessionKey);
@@ -155,10 +162,14 @@ export async function captureSessionEventTargetForHost(
   // Routing can remap a completion without widening its originating delivery policy.
   const deliver =
     callerAgentMatches &&
-    (caller.sessionEventDelivery === false ||
-      (caller.operationalRunInstance &&
-        getAgentRunContext(caller.operationalRunInstance.runId)?.sessionEventDelivery === false))
+    (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false)
       ? false
+      : undefined;
+  const scheduledOrigin =
+    options.retainScheduledOrigin &&
+    ((callerRun?.agentId === agentId && callerRun.sessionEventScheduledOrigin === true) ||
+      lookupCronRunExecSource(callerRunId)?.agentId === agentId)
+      ? true
       : undefined;
   const preparedCaller =
     callerAgentMatches && caller?.operationalRunInstance
@@ -203,9 +214,12 @@ export async function captureSessionEventTargetForHost(
         caller.sessionEventToolsAllowSessionScoped === true &&
         resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey;
       if (caller.sessionEventToolsAllow && !sessionScopedSurface) {
+        // A host-prepared capture keeps its full ceiling even for large catalogs, mirroring the
+        // producer-policy channel; the bound only guards adapter-supplied surfaces.
         if (
-          caller.sessionEventToolsAllow.length > 512 ||
-          caller.sessionEventToolsAllow.some((name) => name.length > 256)
+          !caller.sessionEventToolsAllowHostPrepared &&
+          (caller.sessionEventToolsAllow.length > 512 ||
+            caller.sessionEventToolsAllow.some((name) => name.length > 256))
         ) {
           throw new Error("Session event producer tool surface exceeds the supported bound");
         }
@@ -236,13 +250,26 @@ export async function captureSessionEventTargetForHost(
             { env },
           )
         : undefined;
+    // A hidden subagent reports to its requester through the completion handoff, so its event
+    // turns (an exec wake after sessions_yield) stay out of the chat. A session bound to its own
+    // conversation (a thread-bound spawn, a persistent ACP session) still replies there.
+    // Loaded lazily: subagent capabilities import this module's graph (runtime import cycle).
+    const { isSubagentEnvelopeSession, isVisibleSpawnedSession } =
+      await import("../../agents/subagents/spawn/subagent-capabilities.js");
+    const hiddenSubagent =
+      deliver === undefined &&
+      isSubagentEnvelopeSession(sessionKey, { cfg, entry }) &&
+      !isVisibleSpawnedSession(sessionKey, { cfg, entry }) &&
+      !(await listSessionBindingsBySessionAsync(sessionKey)).some(
+        (binding) => binding.status === "active",
+      );
     assertCaptureCurrent();
     const target: SessionEventTarget = {
       agentId,
       sessionKey,
       storePath,
       toolsAllow,
-      deliver,
+      deliver: hiddenSubagent ? false : deliver,
       assertCurrent: options.assertCurrent,
       // Empty identity pins absence until normal admission creates the first session.
       sessionId: entry?.sessionId ?? "",
@@ -259,6 +286,7 @@ export async function captureSessionEventTargetForHost(
       env,
       operatorAuthority,
       operatorSource: options.operatorSource,
+      scheduledOrigin,
       ...(options.scheduledRequester ||
       options.operatorSource ||
       (callerAgentMatches &&
@@ -497,6 +525,12 @@ export function readSessionEventTargetOperatorAuthority(
   return targetScopes.get(target)?.operatorAuthority;
 }
 
+export function readSessionEventTargetScheduledOrigin(
+  target: SessionEventTarget,
+): true | undefined {
+  return targetScopes.get(target)?.scheduledOrigin;
+}
+
 /** A host-recorded requester and the grant the event's start admitted it with. */
 export type SessionEventScheduledRequester = Readonly<{
   requester: Extract<ScheduledRequesterRef, { kind: "channel" | "profile" }>;
@@ -565,6 +599,8 @@ export function combineSessionEventTargetsForHost(
       readSessionEventTargetOperatorAuthority(target) !==
         readSessionEventTargetOperatorAuthority(first) ||
       hasSessionEventOriginatingCaller(target) !== hasSessionEventOriginatingCaller(first) ||
+      readSessionEventTargetScheduledOrigin(target) !==
+        readSessionEventTargetScheduledOrigin(first) ||
       commandOwnerRequesterKey(target) !== commandOwnerRequesterKey(first) ||
       readSessionEventTargetScheduledRequester(target) !==
         readSessionEventTargetScheduledRequester(first) ||

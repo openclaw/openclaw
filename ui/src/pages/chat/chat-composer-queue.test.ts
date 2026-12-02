@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { i18n, t } from "../../i18n/index.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
+import { replaceSlashCommands, SLASH_COMMANDS } from "../../lib/chat/commands.ts";
 import { createFrameQueue } from "../../test-helpers/animation-frame-queue.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -49,6 +50,60 @@ afterEach(async () => {
 });
 
 describe("chat composer steering queue", () => {
+  it("highlights selected people and known skills without promoting plain tokens", async () => {
+    const originalCommands = [...SLASH_COMMANDS];
+    onTestFinished(() => replaceSlashCommands(originalCommands));
+    const source = "  @Alex check $review-pr, not `$review-pr`, $unknown, or @Alex  ";
+    const mentions = [{ profileId: "alex", start: 2, end: 7 }];
+    const container = renderQueue({ queue: [waiting("a", 1, { text: source, mentions })] });
+    const preview = find(container, "text")!;
+    expect(preview.title).toBe(source.trim());
+    expect(all(preview, "mention").map((node) => node.textContent)).toEqual(["@Alex"]);
+    expect(container.textContent).not.toContain("Notify or invite");
+    expect(preview.textContent).toBe(source.trim());
+
+    replaceSlashCommands([
+      ...originalCommands,
+      {
+        key: "review-pr",
+        name: "review-pr",
+        description: "Review a pull request",
+        source: "skill",
+        skillDisplayName: "PR Review",
+        skillReferenceable: true,
+      },
+    ]);
+    await waitForSolid(() =>
+      expect(preview.querySelectorAll(".chat-composer-skill")).toHaveLength(1),
+    );
+    expect(preview.textContent).toBe("@Alex check PR Review, not `$review-pr`, $unknown, or @Alex");
+  });
+
+  it("keeps inline mentions on the server-backed queue without editing controls", () => {
+    const displayQueue = buildPendingInputQueueItems([
+      {
+        id: "server",
+        acceptedAt: 1,
+        state: "queued",
+        queued: true,
+        runId: "server-run",
+        message: {
+          role: "user",
+          content: "  Ask @Alex about the plan",
+          __openclaw: { humanMentions: [{ profileId: "alex", start: 6, end: 11 }] },
+        },
+      },
+    ]);
+    const container = renderQueue({
+      queue: [],
+      displayQueue,
+      queuedEdit: queueEdit({ onEdit: vi.fn() }),
+    });
+    expect(text(container, "mention")).toBe("@Alex");
+    expect(text(container, "text")).toBe("Ask @Alex about the plan");
+    expect(find(container, "more")).toBeNull();
+  });
+
   it("keeps held messages inline while failed local commands retain retry and discard", () => {
     const onQueueRetry = vi.fn();
     const onQueueRemove = vi.fn();
@@ -106,7 +161,6 @@ describe("chat composer steering queue", () => {
     });
 
     const rows = all(container, "item");
-    expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.getAttribute("data-chat-queue-item"))).toEqual(["failed", "held"]);
     expect(rows[0]?.classList.contains("chat-queue__item--failed")).toBe(true);
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
@@ -216,7 +270,6 @@ describe("chat composer queue reordering", () => {
     const rows = all(container, "item");
     const grips = rows.map((row) => find(row, "grip"));
     if (editing) {
-      expect(grips.every((grip) => grip !== null)).toBe(true);
       expect(grips.map((grip) => grip!.hasAttribute("disabled"))).toEqual([true, true, true]);
       expect(rows[1]?.classList.contains("chat-queue__item--editing")).toBe(true);
     }
@@ -345,7 +398,7 @@ describe("chat composer queue reordering", () => {
       new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }),
     );
     expect(editingMentions).toEqual([{ profileId: "second-alex", start: 0, end: 5 }]);
-    expect(container.textContent).toContain("Notify or invite: @Alex");
+    expect(container.textContent).not.toContain("Notify or invite:");
     container.querySelector<HTMLButtonElement>('button[aria-label="Remove mention"]')!.click();
     expect(editingMentions).toEqual([]);
     expect(editor.value).toBe("@Alex");

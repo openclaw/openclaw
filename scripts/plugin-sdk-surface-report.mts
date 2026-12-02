@@ -243,7 +243,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: shared Decisions HTTP execution subpath (#195641), captured in the feature cut.
       // +1: read-only host resource-profile subpath (#202478).
       // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
-      165,
+      // +1: native embedding codecs shared by provider adapters and ClawRouter (#191874).
+      166,
       env,
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
@@ -346,9 +347,10 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
       // +1: hasReplyRestartResume, so channels report a restart-owned reply instead of a failure (#206839).
       // +1: compactCatalogForSkillRead, the Codex harness's names-only skills catalog (#206995).
+      // +20: shared native embedding codecs expose 15 functions, two constants, and three types (#191874).
       // +2: operatorRefusalText and OperatorRefusalCause, so memory-lancedb refuses owner-private
       // recall in the shared operator wording (#200282, pending owner approval).
-      3934,
+      3954,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -417,9 +419,10 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
       // +1: hasReplyRestartResume, so channels report a restart-owned reply instead of a failure (#206839).
       // +1: compactCatalogForSkillRead, the Codex harness's names-only skills catalog (#206995).
+      // +15: shared native embedding codec functions for provider adapters and ClawRouter (#191874).
       // +1: operatorRefusalText, the shared operator refusal wording for owner-private memory
       // (#200282, pending owner approval).
-      2261,
+      2276,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(

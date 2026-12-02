@@ -94,7 +94,7 @@ export type PreparedCronRunContext = Extract<
 type CronRunPreparationParams = {
   input: RunCronAgentTurnParams;
   isFastTestEnv: boolean;
-  onLifecycleInterrupt: () => void;
+  onLifecycleInterrupt: (reason?: unknown) => void;
 };
 
 export async function resolveCronRunPreparation(params: CronRunPreparationParams) {

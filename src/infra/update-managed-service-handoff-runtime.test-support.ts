@@ -45,6 +45,8 @@ export async function prepareManagedServiceRuntimeFixture({
     | "operatorRestart"
     | "olderMark"
     | "finalizeFailure"
+    | "candidateWorker"
+    | "finalizerTimeout"
   >;
 }) {
   const appendRuntime = (source: string) => fs.appendFile(recoveryModulePath, source);
@@ -76,6 +78,8 @@ export async function prepareManagedServiceRuntimeFixture({
           operatorRestart: options.operatorRestart,
           olderMark: options.olderMark,
           finalizeFailure: options.finalizeFailure,
+          candidateWorker: options.candidateWorker,
+          finalizerTimeout: options.finalizerTimeout,
         })
       : undefined;
   if (options?.requester) {
@@ -106,7 +110,7 @@ export async function prepareManagedServiceRuntimeFixture({
           }
         }
         return true;`
-            : `const runtime = await import(${JSON.stringify(new URL("../../dist/cli/daemon-cli.js", import.meta.url).href)});
+            : `const runtime = await import(${JSON.stringify(resolveRuntimeWorkerUrl(triageTestRuntimeEntrypoints.daemonCli).href)});
         return runtime.isManagedUpdateRequesterOwner(requester);`
         }
       }
@@ -289,6 +293,8 @@ export async function prepareManagedServiceBoundaryFiles({
       const fault = ${JSON.stringify(options?.gatewayHealth)};
       if (fault === "throw") throw new Error("readiness probe unavailable");
       return { healthy: !["unready", "wrong-version", "wrong-build", "exited"].includes(fault),
+        gatewayBootId: fault === "http-only" ? undefined : "fixture-boot",
+        operatorScopeWarning: fault === "missing-read-scope" ? "missing operator.read" : undefined,
         runtime: { status: fault === "exited" ? "stopped" : "running", pid: fault === "exited" ? null : ${process.pid} },
         gatewayVersion: fault === "wrong-version" ? "0.0.1" : expectedVersion,
         gatewayBuildId: fault === "wrong-build" ? "another-build-same-version" : expectedBuildId };

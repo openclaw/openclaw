@@ -101,7 +101,9 @@ export async function recordUpdateRunMutationAsync(
       command.input.pluginCohort = pluginCohort;
     }
     return runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
-      existingOnly: command.type !== "updateRuns.create",
+      // Existing update history must not initialize the candidate's runtime schema.
+      existingOnly:
+        command.type !== "updateRuns.create" || context.admission.identity.key.startsWith("file:"),
       assertCurrent,
       createAdmission: createSqliteWorkerWriteAdmission(
         assertCurrent,

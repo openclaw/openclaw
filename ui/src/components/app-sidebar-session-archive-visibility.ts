@@ -11,7 +11,36 @@ import type {
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 
-export function projectSidebarArchiveVisibility(input: {
+/** The roster, pin descriptors and adopted catalog rows share one visibility policy. */
+export function projectSidebarAgentVisibility(
+  host: {
+    readonly sessionData: SessionDataOwner;
+    readonly sessionDataContext:
+      | { sessions: Pick<SessionCapability, "deletionState" | "archiveVisibility"> }
+      | undefined;
+    readonly sessionsStatusFilter: SidebarSessionStatusFilter;
+    readonly sessionsShowSystem: boolean;
+    readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
+  },
+  selectedAgentId: string,
+  sourceRows: readonly GatewaySessionRow[],
+  deletionAgent?: (key: string) => string,
+) {
+  return projectSidebarArchiveVisibility({
+    sessionData: host.sessionData,
+    sourceRows,
+    selectedAgentId,
+    statusFilter: host.sessionsStatusFilter,
+    showSystem: host.sessionsShowSystem,
+    now: Date.now(),
+    gatewayTimeForSavedPin: host.gatewayTimeForSavedPin,
+    deletionState: (key) =>
+      host.sessionDataContext?.sessions.deletionState(key, deletionAgent?.(key) ?? selectedAgentId),
+    archiveVisibility: (key) => host.sessionDataContext?.sessions.archiveVisibility(key),
+  });
+}
+
+function projectSidebarArchiveVisibility(input: {
   sessionData: Pick<
     SessionDataOwner,
     | "childSessionRowsByParent"

@@ -188,6 +188,33 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     expect(f.view.dom.getBoundingClientRect().height).toBe(24);
   });
 
+  it("types at the caret when WebKit targets the other side of a mention separator", () => {
+    const f = fixture(kind, "@Alex ", 230, [{ profileId: "alex-one", start: 0, end: 5 }]);
+    focusComposerInput(f.input);
+    selectComposerInput(f.input, 6, 6);
+    const { node, offset } = f.view.domAtPos(5);
+    const event = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "a",
+      targetRanges: [
+        new StaticRange({
+          startContainer: node,
+          startOffset: offset,
+          endContainer: node,
+          endOffset: offset,
+        }),
+      ],
+    });
+
+    f.content.dispatchEvent(event);
+    expect(f.raw()).toBe("@Alex a");
+    expect(event.defaultPrevented).toBe(true);
+    expect(f.input.selectionStart).toBe(7);
+    expect(f.mentions()).toEqual([{ profileId: "alex-one", start: 0, end: 5 }]);
+  });
+
   it("keeps required separators when deleting whitespace beside a chip", async () => {
     const f = fixture(kind);
     focusComposerInput(f.input);

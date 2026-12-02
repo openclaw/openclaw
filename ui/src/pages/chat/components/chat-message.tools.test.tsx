@@ -54,7 +54,12 @@ describe("grouped chat rendering", () => {
       label: "Worker01",
       status: "done",
     };
-    const second = { ...worker, runId: "child-two", label: "Worker02" };
+    const second = {
+      ...worker,
+      runId: "child-two",
+      sessionKey: "agent:main:subagent:worker-two",
+      label: "Worker02",
+    };
     const output = JSON.stringify({
       completed: [worker, second, { ...worker, runId: "failed", status: "failed" }],
     });
@@ -139,6 +144,167 @@ describe("grouped chat rendering", () => {
     ]);
     expect(harness.view.textContent).toContain("Worker03 finished");
     expect(harness.view.textContent).toContain("Worker01 and Worker02 finished");
+  });
+
+  it("shows an agent that settles twice in a row once", async () => {
+    const sessionKey = "agent:main:subagent:composer";
+    const receipt = (runId: string, timestamp: number, extra?: TestMessage): TestMessage => ({
+      role: "assistant",
+      phase: "commentary",
+      timestamp,
+      content: [{ type: "subagent_completion" }],
+      subagentCompletions: [{ runId, sessionKey, label: "Composer fix" }],
+      ...extra,
+    });
+    await renderToolGroups(
+      groupsOf(
+        buildItems({
+          messages: [
+            { role: "user", content: "Fix the composer", timestamp: 1 },
+            createAssistantMessage("Handed off.", { timestamp: 2, runId: "ask" }),
+            // The first settle wakes the parent's run; the next one steers into it.
+            receipt("child-one", 10, { runId: "announce:child-one" }),
+            receipt("child-two", 11, { runId: "announce:child-one" }),
+          ],
+        }),
+      ),
+      {},
+    );
+    expect(harness.view.textContent!.match(/Composer fix finished/g)).toHaveLength(1);
+  });
+
+  it.each(["notice", "wait", "grouped", "live"] as const)(
+    "shows a stopped child's name once (%s)",
+    async (kind) => {
+      const runId = "parent";
+      const sessionKey = "agent:main:subagent:cinder";
+      const childRun = "child-run";
+      const stopOutput = (key: string) =>
+        JSON.stringify({
+          found: true,
+          killed: true,
+          sessionKey: key,
+          targetState: { state: "terminal", task: { status: "cancelled" } },
+        });
+      const stop = (id: string, child: string, key: string) => [
+        createAssistantMessage(
+          [createToolCall(id, "subagents", { action: "cancel", runId: child })],
+          { timestamp: 2, runId },
+        ),
+        createToolResultMessage(id, "subagents", stopOutput(key), {
+          timestamp: 3,
+          runId,
+          isError: false,
+        }),
+      ];
+      const completions = [
+        { runId: childRun, sessionKey, label: "Cinder", outcome: "killed" },
+        {
+          runId: "side-run",
+          sessionKey: "agent:main:subagent:atlas",
+          label: "Atlas",
+          outcome: "killed",
+        },
+      ];
+      const waitOutput = JSON.stringify({
+        completed: completions.map(({ outcome, ...child }) => ({ ...child, status: outcome })),
+      });
+      const user = { role: "user", content: "Stop the search.", timestamp: 1 };
+      const messages = [
+        user,
+        ...stop("stop", childRun, sessionKey),
+        ...(kind === "grouped"
+          ? stop("other-stop", "unlisted-run", "agent:main:subagent:other")
+          : []),
+        kind === "wait"
+          ? createToolResultMessage("wait", "agents_wait", waitOutput, {
+              timestamp: 4,
+              runId,
+              isError: false,
+            })
+          : createAssistantMessage([{ type: "subagent_completion" }], {
+              timestamp: 4,
+              runId,
+              subagentCompletions: completions,
+            }),
+      ];
+      const live = (id: string, name: string, args: object, text: string, timestamp: number) =>
+        createAssistantMessage(
+          [createToolCall(id, name, args), { type: "tool_result", id, name, text, timestamp }],
+          {
+            runId,
+            timestamp,
+            __openclawToolStreamLive: true,
+            __openclawToolStreamResultReceived: true,
+            activity: [
+              projectAgentToolActivity({
+                toolCallId: id,
+                name,
+                args,
+                phase: "result",
+                isError: false,
+              }),
+            ],
+          },
+        );
+      const items =
+        kind === "live"
+          ? buildItems({
+              messages: [user],
+              runId,
+              runWorking: true,
+              toolMessages: [
+                live(
+                  "stop",
+                  "subagents",
+                  { action: "cancel", runId: childRun },
+                  stopOutput(sessionKey),
+                  2,
+                ),
+                live("wait", "agents_wait", { ids: [childRun] }, waitOutput, 4),
+              ],
+            })
+          : buildItems({
+              messages: attachHistoryActivity(prepareChatHistoryFixture(messages)).messages,
+            });
+      await renderToolGroups(groupsOf(items), {});
+      expect(harness.view.textContent).toContain("Stopped Cinder");
+      expect(harness.view.textContent).toContain("Atlas stopped");
+      expect(harness.view.textContent!.match(/Cinder/g)).toHaveLength(1);
+    },
+  );
+
+  it("shows interrupted tracking after a nested collector result is capped", async () => {
+    const activity = createNestedToolActivity({
+      runId: "parent",
+      scopeId: "scope",
+      afterEntryId: null,
+      startOrder: 0,
+      toolCallId: "collect",
+      toolName: "agents_wait",
+      input: { ids: ["child"] },
+      result: {
+        content: [],
+        details: {
+          completed: [
+            {
+              runId: "child",
+              sessionKey: "agent:main:subagent:atlas",
+              label: "Atlas",
+              status: "interrupted",
+              result: "x".repeat(40_000),
+            },
+          ],
+        },
+      },
+      isError: false,
+      startedAt: 10,
+      timestamp: 20,
+    });
+    const history = attachHistoryActivity(prepareChatHistoryFixture([activity]));
+    await renderToolGroups(groupsOf(buildItems({ messages: history.messages })), {});
+    expectCount('[aria-label="Tracking interrupted for Atlas"]', 1);
+    expectCount("button.chat-tool-msg-summary", 0);
   });
 
   function toolResultEntry(key: string, ...args: Parameters<typeof createToolResultMessage>) {
@@ -547,6 +713,17 @@ describe("grouped chat rendering", () => {
           { status: "accepted", runId: "child", childSessionKey: "agent:main:subagent:w" },
         ],
         ["roster", "subagents", { action: "list" }, { status: "ok", action: "list" }],
+        [
+          "cancel",
+          "subagents",
+          { action: "cancel", runId: "child" },
+          {
+            found: true,
+            killed: true,
+            sessionKey: "agent:main:subagent:w",
+            targetState: { state: "terminal", task: { status: "cancelled" } },
+          },
+        ],
       ] as const
     ).flatMap(([id, name, args, output], index): TestMessage[] => {
       const rows: TestMessage[] = [
@@ -592,6 +769,19 @@ describe("grouped chat rendering", () => {
       );
       return rows;
     });
+    messages.push(
+      createAssistantMessage([{ type: "subagent_completion" }], {
+        runId,
+        subagentCompletions: [
+          {
+            runId: "child",
+            sessionKey: "agent:main:subagent:w",
+            label: "Worker01",
+            outcome: "killed",
+          },
+        ],
+      }),
+    );
     const history = attachHistoryActivity(prepareChatHistoryFixture(messages));
     const items = buildItems({ paneId: "dispatch", messages: history.messages });
     renderActivityGroup(
@@ -603,7 +793,7 @@ describe("grouped chat rendering", () => {
       [
         ...harness.view.querySelectorAll(".chat-tool-msg-summary, .chat-activity-group__summary"),
       ].map((row) => row.textContent?.replace(/\s+/g, " ").trim()),
-    ).toEqual(["Launched Worker01", "Listed subagents"]);
+    ).toEqual(["Launched Worker01", "Listed subagents", "Stopped Worker01"]);
   });
 
   it.each([false, true])(

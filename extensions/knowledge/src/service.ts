@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type {
   FeatureHandlers,
   FeatureEventEmitter,
@@ -27,6 +27,7 @@ import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
 import { locatePluginFiles } from "./plugin-files.js";
+import { deriveMemoryFlushRequestId, rememberRequest } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import type { StorageOperations } from "./storage-host.js";
@@ -56,6 +57,7 @@ type StoreHandlers = Omit<
 >;
 const WRITE_TOOLS = new Set([
   "knowledge_remember",
+  "knowledge_finish_conversation",
   "knowledge_memory_import_progress",
   "knowledge_relink",
   "knowledge_edit_body",
@@ -75,24 +77,6 @@ const operatorOnly = () =>
   new Error(
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
-
-const normalizeFlushTitle = (title: string) =>
-  title.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-
-/** Derive a stable UUIDv8 request ID for one title within one host memory flush. */
-export function deriveMemoryFlushRequestId(flushId: string, title: string): string {
-  const bytes = createHash("sha256")
-    .update("knowledge-memory-flush\0")
-    .update(flushId)
-    .update("\0")
-    .update(normalizeFlushTitle(title))
-    .digest()
-    .subarray(0, 16);
-  bytes[6] = (bytes[6]! & 0x0f) | 0x80;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 export function createKnowledgeService(
   api: OpenClawPluginApi,
@@ -354,25 +338,59 @@ export function createKnowledgeService(
           context,
         );
       },
-      // Same flush rule as save_page; the claim texts stand in for the title.
-      remember: (input, context) => {
-        const flushId = context.source === "tool" ? context.tool.memoryFlush?.flushId : undefined;
-        if (input.requestId === undefined && !flushId) {
-          return Promise.reject(
-            new Error(
-              "knowledge_remember requires requestId outside a host pre-compaction memory flush.",
-            ),
-          );
+      remember: async (input, context) => {
+        if (context.source !== "tool") {
+          throw chatOnly();
         }
-        return agentChange("remember")(
-          {
-            ...input,
-            requestId:
-              input.requestId ??
-              deriveMemoryFlushRequestId(flushId!, input.items.map((i) => i.text).join("\n")),
-          },
-          context,
-        );
+        const request = rememberRequest(input, context);
+        try {
+          return await call("remember", true)(request, context);
+        } catch (error) {
+          if (
+            input.requestId !== undefined ||
+            !(error instanceof Error) ||
+            context.signal?.aborted
+          ) {
+            throw error;
+          }
+          const recovery = request.legacyFlushRequestId
+            ? "If acceptance is uncertain, the original host flush can redeliver the same input."
+            : `This call used request ID ${request.value.requestId}. If acceptance is uncertain, check this ID with knowledge_mutation. Use knowledge_resume for an accepted receipt.`;
+          throw new Error(`${error.message} ${recovery}`, {
+            cause: error,
+          });
+        }
+      },
+      plan_conversations: (input, context) => {
+        if (context.source !== "tool") {
+          return Promise.reject(chatOnly());
+        }
+        const listed = context.tool.toolBindings?.knowledge_plan_conversations;
+        const sources =
+          typeof listed === "function"
+            ? input.sources.filter((row) => listed(row.sessionKey, row.updatedAt) === true)
+            : input.sources;
+        return call("planConversations")({ sources }, context);
+      },
+      finish_conversation: async (input, context) => {
+        if (context.source !== "tool") {
+          throw chatOnly();
+        }
+        const window = context.tool.toolBindings?.knowledge_finish_conversation;
+        const observed: unknown =
+          typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+        return {
+          ...(await agentChange("finishConversation")(
+            {
+              input,
+              ...(typeof observed === "number" ? { listedAt: observed } : {}),
+              recoverOnly: observed === "covered",
+            },
+            context,
+          )),
+          sessionKey: input.sessionKey,
+          through: input.through,
+        };
       },
       memory_import_progress: async (input, context) => {
         if (context.source !== "tool") {

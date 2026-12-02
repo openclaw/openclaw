@@ -461,6 +461,54 @@ describe("sessions.changed coalescing", () => {
     expect(drains[0]?.[2]).toEqual(new Set(["list-reader", "message-reader", "both"]));
   });
 
+  it.each(["row", "transport"] as const)(
+    "does not repeat a reset drain or a started publication after a %s failure",
+    async (failure) => {
+      const context = createContext();
+      if (failure === "row") {
+        mocks.loadRow.mockImplementationOnce(() => {
+          throw new Error("synthetic row presentation failure");
+        });
+      } else {
+        vi.mocked(context.broadcastToConnIds).mockImplementation((event) => {
+          if (event === "sessions.changed") {
+            throw new Error("synthetic transport failure");
+          }
+        });
+      }
+      emitSessionsChanged(context, { reason: "reset", sessionKey: "agent:main:main" });
+      await flushPendingSessionsChangedEvents(context);
+      expect(broadcasts(context).map(([event, , recipients]) => [event, recipients.size])).toEqual(
+        failure === "row"
+          ? [
+              ["socket.drain", 1],
+              ["sessions.changed", 0],
+              ["sessions.changed", 1],
+            ]
+          : [
+              ["socket.drain", 1],
+              ["sessions.changed", 1],
+            ],
+      );
+    },
+  );
+
+  it("leaves synchronous row failure with the caller that owns the prepared publication", () => {
+    const context = createContext();
+    const error = new Error("synthetic row presentation failure");
+    mocks.loadRow.mockImplementationOnce(() => {
+      throw error;
+    });
+    expect(() =>
+      emitSessionsChanged(
+        context,
+        { reason: "patch", sessionKey: "agent:main:main" },
+        { preparedPublication: true },
+      ),
+    ).toThrow(error);
+    expect(context.broadcastToConnIds).not.toHaveBeenCalled();
+  });
+
   it("joins a different session admitted while shutdown is draining", async () => {
     const context = createContext();
     const first = createDeferred();

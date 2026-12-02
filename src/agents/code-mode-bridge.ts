@@ -23,6 +23,7 @@ import {
 } from "./code-mode-session-store.js";
 import { createCodeModeToolApiFile } from "./code-mode-tool-api.js";
 import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
+import { isErrorFromAgentRunStop } from "./run-termination.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import { formatSkillInstructions } from "./skill-instruction-result.js";
 import { isCollectorSpawnTool } from "./subagents/swarm/swarm-collector-capability.js";
@@ -562,6 +563,7 @@ export async function runBridgeRequest(params: {
           : (getToolContractFailureCode(classified) ??
             (isTrustedToolInputError(classified) ? "invalid_input" : "tool_error"));
     logCodeModeFailure(error, {
+      stoppedByOwner: isErrorFromAgentRunStop(error, params.signal),
       sessionId: params.ctx.sessionId,
       sessionKey: params.ctx.sessionKey,
       runId: params.ctx.runId,

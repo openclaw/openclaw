@@ -2,6 +2,7 @@ import type { ChatAccountSelection } from "../../../../packages/gateway-protocol
 import type { SessionObserverDigest } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import type {
   AgentsListResult,
+  CyberAccessProgram,
   ModelAuthStatusResult,
   ModelCatalogResult,
   SessionsListResult,
@@ -13,9 +14,11 @@ import type {
   ChatGuardianNotice,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
+import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import type { DraftPreferenceState } from "../new-session/draft-preference-state.ts";
 import type { PendingChatAbort } from "./chat-abort-request.ts";
 import type { ChatErrorState } from "./chat-error-state.ts";
+import type { InlineCommandPresentation } from "./chat-inline-command-presentation.ts";
 import type { PullRequestRefreshHost } from "./chat-pull-request-refresh.ts";
 import type { ChatRealtimeState } from "./chat-realtime.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
@@ -37,19 +40,36 @@ import type {
 
 export type { ChatComposerMemoryFallback } from "../../lib/chat/chat-types.ts";
 
+export type ChatPageElement = {
+  inlineCommandPresentation?: InlineCommandPresentation;
+  inlineCommandPreparationError?: string;
+  isCurrent?: () => boolean;
+  sessionKey?: string;
+  agentId?: string;
+  dispatchEvent: (event: Event) => boolean;
+  getBoundingClientRect?: () => DOMRect;
+  transcriptLoadingChanged?: () => void;
+};
+
 export type ChatPageHost = ChatHost &
   ChatErrorState &
   ChatRealtimeState &
   PullRequestRefreshHost &
   Omit<SessionWorkspaceHost, "handleOpenSidebar"> & {
-    inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandPresentation;
+    inlineCommandPresentation?: InlineCommandPresentation;
     prepareInlineCommands: (isCurrent: () => boolean, onReady: () => void) => Promise<void>;
     clearInlineCommandError: () => void;
     handleOpenSidebar: (content: SidebarSelection | null) => SidebarOpenResult;
     reviewQueuedMessageEdit?: () => void;
     captureComposerRecoveryReload?: () => () => Promise<boolean>;
     chatMetadataIsPresented?: () => boolean;
+    chatSessionCommandCatalog?: { scope: string; commands: readonly SlashCommandDef[] };
     accessPreferences?: DraftPreferenceState;
+    rememberAccessProgram?: (
+      agentId: string,
+      program: CyberAccessProgram,
+      isCurrent: () => boolean,
+    ) => Promise<void>;
     assistantName: string;
     assistantAvatar: string | null;
     assistantAvatarStatus: "none" | "local" | "remote" | "data" | null;

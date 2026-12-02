@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { createHeadlessDeadlineScope } from "../agents/code-mode-headless.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
+import { isCronScriptClonerSource } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { isCronOperatorSourceParent } from "../cron/session-target.js";
@@ -16,6 +17,7 @@ import {
   intersectOperatorScopes,
 } from "../shared/operator-scope-compat.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   hasAutomationAdminDelegation,
   decodeGatewayOperatorRecoverySource,
@@ -38,6 +40,11 @@ export async function restoreCronOperatorSource(params: {
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
 }) {
   if (!params.job.operatorSource) {
+    if (params.job.requiresOperatorSource) {
+      throw new CronOperatorSourceError(
+        operatorRefusalText("automation-script-source-required", "run this script"),
+      );
+    }
     return undefined;
   }
   let operator: RestoredGatewayOperatorAuthority | undefined;
@@ -59,13 +66,23 @@ export async function restoreCronOperatorSource(params: {
     let admitted = false;
     const assertCurrent = () => {
       params.signal?.throwIfAborted();
-      // Admission may force-run an already paused job; later disable/remove edits
+      // Ordinary jobs can be forced while paused; later disable/remove edits
       // revoke this exact occurrence through its existing cancellation owner.
       fence.assertCurrent();
       if (admitted) {
         return;
       }
       const current: CronStoredJob | undefined = context.cron.getJob(params.job.id);
+      if (
+        current?.requiresOperatorSource &&
+        (!current.enabled ||
+          current.state.autoDisabled ||
+          !isCronScriptClonerSource(current, source))
+      ) {
+        throw new Error(
+          operatorRefusalText("automation-script-source-required", "run this script"),
+        );
+      }
       const policy = current?.scheduledToolPolicy;
       if (
         context.resolveGatewayContext?.() !== context ||
@@ -169,7 +186,9 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   const processDefinition =
     params.patch.schedule !== undefined &&
     (params.job.schedule.kind === "stream" || params.patch.schedule.kind === "stream");
+  // Script copies reach fresh capture only for effective executable changes.
   const controlOnly =
+    !params.job.requiresOperatorSource &&
     !processDefinition &&
     Object.keys(params.patch).every((key) =>
       ["schedule", "enabled", "description", "displayName"].includes(key),

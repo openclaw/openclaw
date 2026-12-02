@@ -39,16 +39,16 @@ or connection results, not sign-out instructions.
 
 Check results carry a `status` bucket (`ok`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`) plus a stable `reasonCode` when the check never reached a model call:
 
-| `reasonCode`             | Meaning                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| `excluded_by_auth_order` | Profile omitted from the explicit auth order for its provider.               |
-| `missing_credential`     | No inline credential or SecretRef is configured.                             |
-| `expired`                | Token `expires` is in the past, or an OAuth refresh is still in progress.    |
-| `refresh_failed`         | An OAuth refresh failed terminally; only a fresh sign-in recovers.           |
-| `invalid_expires`        | `expires` is not a valid positive Unix ms timestamp.                         |
-| `unresolved_ref`         | Configured SecretRef could not be resolved.                                  |
-| `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input). |
-| `no_model`               | Credentials exist but no model candidate that can be tested resolved.        |
+| `reasonCode`             | Meaning                                                                             |
+| ------------------------ | ----------------------------------------------------------------------------------- |
+| `excluded_by_auth_order` | Profile omitted from the explicit auth order for its provider.                      |
+| `missing_credential`     | No inline credential or SecretRef is configured.                                    |
+| `expired`                | Token or OAuth refresh grant has expired, or an OAuth refresh is still in progress. |
+| `refresh_failed`         | An OAuth refresh failed terminally; only a fresh sign-in recovers.                  |
+| `invalid_expires`        | `expires` is not a valid positive Unix ms timestamp.                                |
+| `unresolved_ref`         | Configured SecretRef could not be resolved.                                         |
+| `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input).        |
+| `no_model`               | Credentials exist but no model candidate that can be tested resolved.               |
 
 Eligibility checks report `ok` as the reason code for usable credentials.
 
@@ -114,6 +114,13 @@ and first-run noninteractive setup retain their existing behavior.
 Agent auth inheritance is read-through. When an agent has no local profile, it resolves profiles from the shared auth store at runtime without copying secret material into its own credential store (`agents/<agentId>/agent/openclaw-agent.sqlite`). The shared store lives in `state/openclaw.sqlite` after `openclaw doctor --fix` performs the one-time relocation. Until then, doctor reports the legacy `agents/main/agent/openclaw-agent.sqlite` owner and leaves that agent undeletable.
 
 When `agents.defaults.authInheritance.agentId` names another agent, Doctor relocates that agent's credentials if `main` has none. If both stores contain credentials, Doctor leaves both untouched and reports a recoverable warning: keep the credentials agents should share in one store, then rerun `openclaw doctor --fix`. Agent-private credentials stay local. This repair applies during relocation; it does not change stores that have already completed the shared-state cutover.
+
+When `main` has left the agent roster and `agents.defaults.authInheritance.agentId`
+still names `main`, `openclaw models auth login --agent main --provider <id>` signs in
+to the shared credential store, and every agent without its own profile for that
+provider uses the new sign-in. This sign-in saves credentials only: it changes no
+agent's model or model policy, rejects `--set-default`, and leaves agent-private
+credentials in place. Other unknown agent IDs are still rejected.
 
 OAuth sibling synchronization writes the selected primary profile first, then the discovered shared owner before other siblings. This preserves read-through inheritance regardless of filesystem directory order. A shared owner outside the selected agents tree is not added to the synchronization targets.
 
@@ -236,6 +243,12 @@ Explicit copy flows, such as `openclaw agents add`, use this portability policy:
 - `api_key` and `token` profiles are portable unless `copyToAgents: false`.
 - `oauth` profiles are not portable by default because refresh tokens can be single-use or rotation-sensitive.
 - Provider-owned OAuth flows may opt in with `copyToAgents: true` only when copying refresh material across agents is known safe; the opt-in only applies when the profile carries inline access/refresh material.
+
+OAuth accounts may store `dpop`, an RFC 9449 device key bound to the refresh token.
+These accounts never copy to other agents, even with `copyToAgents: true`.
+Secret-free account inventories and refresh markers omit the key.
+The optional `refreshExpiresAt` is the refresh grant's end time in epoch milliseconds.
+Once it expires, the account is ineligible and cannot refresh: sign in again.
 
 Non-portable profiles remain available through the shared read-through base unless the target agent signs in separately and creates its own local profile.
 
@@ -427,8 +440,9 @@ existing credential owner:
   Control UI **Models** page (shown for `refresh_failed`), or run
   `openclaw models auth login --provider <id>` for the affected agent/profile. Personal model accounts reconnect from
   **Settings → Profile → Connected accounts**, not the system auth store.
-- Shared MCP OAuth: run `openclaw mcp logout <name>`, then
-  `openclaw mcp login <name>`. Per-requester MCP users use their own sign-in flow.
+- Shared MCP OAuth: ask the agent to connect `<name>` in a direct chat, or run
+  `openclaw mcp login <name>`. The saved tokens stay until the new sign-in
+  completes. Per-requester MCP users use their own sign-in flow.
 - GitHub accounts: reconnect the affected shared or personal connection through
   its existing account setup, preserving the intended account identity.
 - Twitch: reauthorize the configured bot account and replace its configured
