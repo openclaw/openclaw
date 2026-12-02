@@ -236,7 +236,9 @@ export function projectResetBoundaryNavigationSql(
   };
   const role = jsonObjectValue(db, { role: jsonPathValue(db, event, sql.lit("$.message.role")) });
   // PostgreSQL's CASE needs one result type; both branches cross as JSON text.
-  const roleOnly = isPostgresSqlConnection(db) ? sql<string>`${role}::text` : role;
+  const roleOnly = isPostgresSqlConnection(db)
+    ? /* kysely-allow-raw: the role object crosses as text so both CASE branches share one type. */ sql<string>`${role}::text`
+    : role;
   // A preserved tail resolves background result placements, so it needs their ids and pending flags.
   const message = /* kysely-allow-raw: only placement flags join the role; payload text stays out. */ sql<string>`CASE
     WHEN ${jsonPathValue(db, event, sql.lit("$.message.openclawModelPlacement"))} = 'pending'
