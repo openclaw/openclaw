@@ -90,12 +90,13 @@ function writeSessions(
   }, options);
 }
 
-function reset(runtime: Parameters<typeof resetCommand>[0], dryRun = false) {
+function reset(runtime: Parameters<typeof resetCommand>[0], dryRun = false, allowPartial = false) {
   return resetCommand(runtime, {
     scope: "config+creds+sessions",
     yes: true,
     nonInteractive: true,
     dryRun,
+    allowPartial,
   });
 }
 
@@ -362,7 +363,7 @@ describe("reset canonical sessions", () => {
   );
 
   it.each(["state", "agent"] as const)(
-    "refuses a newer %s schema before removing anything",
+    "keeps the newer %s database and requires consent before removing other data",
     (kind) =>
       withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
         const credentials = await state.writeText("credentials/fixture", "keep credentials");
@@ -380,11 +381,14 @@ describe("reset canonical sessions", () => {
 
         await expect(reset(runtime)).rejects.toMatchObject({ name: "ExitError", code: 1 });
 
-        expect(error).toHaveBeenCalledWith(
-          expect.stringContaining("uses newer schema version 9999"),
-        );
+        expect(error).toHaveBeenCalledWith(expect.stringContaining("--allow-partial"));
         await expectFileText(state.configPath, config);
         await expectFileText(credentials, "keep credentials");
+
+        const before = await fs.readFile(databasePath);
+        await reset(runtime, false, true);
+        await expectMissing(state.configPath, credentials);
+        expect(await fs.readFile(databasePath)).toEqual(before);
       }),
   );
 
