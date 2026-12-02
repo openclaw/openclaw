@@ -195,7 +195,9 @@ describe("worker protocol schemas", () => {
     ]) {
       check(validateConnect, request("connect", { ...connectParams, admission }), false);
     }
-    checkSchema(AdmissionResponse, response(workerHello));
+    const hello = (extra?: Record<string, unknown>) => response({ ...workerHello, ...extra });
+    checkSchema(AdmissionResponse, hello(), hello({ reportModelCalls: true }));
+    expect(Value.Check(AdmissionResponse, hello({ reportModelCalls: false }))).toBe(false);
   });
 
   it("validates heartbeat status frames", () => {

@@ -609,7 +609,20 @@ private struct ChatGoalScrollRegion<Content: View>: View {
     }
 }
 
-/// Running goals tick each second. Stopped goals hold at the time of their last change.
+/// Elapsed labels show seconds for the first minute, then only whole minutes.
+struct ChatGoalElapsedSchedule: TimelineSchedule {
+    let start: Date
+
+    func entries(from startDate: Date, mode _: Mode) -> some Sequence<Date> {
+        sequence(first: startDate) { date in
+            let elapsed = max(0, date.timeIntervalSince(self.start))
+            let unit: TimeInterval = elapsed < 60 ? 1 : 60
+            return self.start.addingTimeInterval((floor(elapsed / unit) + 1) * unit)
+        }
+    }
+}
+
+/// Stopped goals hold at the time of their last change.
 private struct ChatActivityElapsed: View {
     let since: Double
     let until: Double?
@@ -619,7 +632,7 @@ private struct ChatActivityElapsed: View {
         if let until {
             self.label(at: until)
         } else {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(ChatGoalElapsedSchedule(start: Date(timeIntervalSince1970: self.since / 1000))) { context in
                 self.label(at: context.date.timeIntervalSince1970 * 1000)
             }
         }

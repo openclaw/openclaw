@@ -132,6 +132,41 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun offlineRefreshThenPhoneAgentSwitchSendsFollowUpToTheNewAgentsChat() =
+    withFlow { flow ->
+      flow.sessionList = """[{"key":"agent:main:proof","displayName":"Chat A"},{"key":"agent:main:chat-b","displayName":"Chat B"}]"""
+      flow.vm.refresh()
+      flow.idle()
+      flow.vm.openSession(flow.state.sessions.single { it.key == "agent:main:chat-b" })
+      flow.idle()
+
+      // Gateway outage, then Refresh on the watch.
+      flow.gatewayConnected = false
+      flow.connection(false)
+      flow.vm.refresh()
+      flow.idle()
+
+      // Meanwhile the phone switches to agent "other", whose roster holds only chat X.
+      flow.phoneActiveChat = "other" to "agent:other:x"
+      flow.sessionList = """[{"key":"agent:other:x","displayName":"Chat X"}]"""
+      flow.gatewayConnected = true
+      val status = CompletableDeferred<Unit>()
+      flow.statusGate = status
+      flow.connection(true)
+      // The same phone delivers a final for old chat B before the reconnect status answers.
+      flow.emit("final", eventRunId = null, sessionKey = "agent:main:chat-b")
+      status.complete(Unit)
+      flow.idle()
+
+      val accepted = flow.vm.sendReply("Follow-up")
+      flow.idle()
+      assertEquals(
+        "accepted=true selected=agent:other:x roster=[agent:other:x] sent=[agent:other:x]",
+        "accepted=$accepted selected=${flow.state.selectedSession?.key} roster=${flow.state.sessions.map { it.key }} sent=${flow.sentSessionKeys}",
+      )
+    }
+
+  @Test
   fun disconnectCancelsStaleIncompatibleStatusBeforeCompatibleReconnect() =
     withFlow { flow ->
       flow.gatewayConnected = false
@@ -153,6 +188,102 @@ class WearChatEventFlowTest {
       assertTrue(flow.state.connected)
       assertNull(flow.state.failure)
     }
+
+  @Test
+  fun watchChatSurvivesFailedAndOfflineRefreshesUntilAConnectedListRejectsIt() =
+    withFlow { flow ->
+      flow.sessionList = """[{"key":"agent:main:proof","displayName":"Chat A"},{"key":"agent:main:chat-b","displayName":"Chat B"}]"""
+      flow.vm.refresh()
+      flow.idle()
+      flow.vm.openSession(flow.state.sessions.single { it.key == "agent:main:chat-b" })
+      flow.idle()
+      flow.historyMessages = """[{"role":"assistant","content":"Watch chat B reply"}]"""
+
+      // A reconnect snapshot request fails transiently (on device: models.list while chat metadata starts).
+      flow.sessionsFails = true
+      flow.connection(true)
+      assertNull(flow.state.selectedSession)
+      flow.sessionsFails = false
+      flow.emit("final", eventRunId = null, sessionKey = "agent:main:chat-b", eventSequence = 10)
+      assertEquals("phone-a", flow.state.phoneNodeId)
+      assertTrue(flow.state.connected)
+      assertEquals("agent:main:chat-b", flow.state.selectedSession?.key)
+      assertEquals(listOf("Watch chat B reply"), flow.state.messages.map { it.text })
+
+      // Controls Refresh while the Gateway is offline returns no roster.
+      flow.gatewayConnected = false
+      flow.connection(false)
+      flow.vm.refresh()
+      flow.idle()
+      assertNull(flow.state.selectedSession)
+      flow.gatewayConnected = true
+      flow.connection(true)
+      assertEquals("agent:main:chat-b", flow.state.selectedSession?.key)
+      assertEquals(listOf("Watch chat B reply"), flow.state.messages.map { it.text })
+
+      // A connected roster that no longer lists the chat still falls back to the phone's chat.
+      flow.sessionList = """[{"key":"agent:main:proof","displayName":"Chat A"}]"""
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals("agent:main:proof", flow.state.selectedSession?.key)
+    }
+
+  @Test
+  fun nextInOrderFinalRecoversTheWatchChatAfterOneTransientHistoryOrRosterFailure() {
+    val outcomes =
+      listOf("history", "roster").map { failure ->
+        var outcome = ""
+        withFlow { flow ->
+          flow.sessionList = """[{"key":"agent:main:proof","displayName":"Chat A"},{"key":"agent:main:chat-b","displayName":"Chat B"}]"""
+          flow.historyMessages = """[{"role":"assistant","content":"Watch chat B reply"}]"""
+          flow.vm.refresh()
+          flow.idle()
+          flow.vm.openSession(flow.state.sessions.single { it.key == "agent:main:chat-b" })
+          flow.idle()
+          assertEquals("agent:main:chat-b", flow.state.selectedSession?.key)
+
+          var inFlightRoster = ""
+          if (failure == "history") {
+            // Phone and Gateway stay connected; one chat.history answers unavailable.
+            flow.historyFails = true
+            flow.historyErrorCode = "unavailable"
+            flow.emit("final", eventRunId = null, sessionKey = "agent:main:chat-b")
+            flow.historyFails = false
+          } else {
+            // Let the reconnect roster request actually fail before delivering the next event.
+            flow.gatewayConnected = false
+            flow.connection(false)
+            flow.gatewayConnected = true
+            flow.sessionsFails = true
+            flow.rpcs.clear()
+            flow.connection(true)
+            flow.sessionsFails = false
+            inFlightRoster = " inFlightRoster=${flow.rpcs}"
+          }
+
+          // The next strictly in-order event for chat B: no tap, connection event or gap.
+          flow.rpcs.clear()
+          flow.emit("final", eventRunId = null, sessionKey = "agent:main:chat-b")
+          val recovery = flow.rpcs.toList()
+          val accepted = flow.vm.sendReply("Follow-up")
+          flow.idle()
+          val repeated =
+            recovery
+              .groupingBy { it }
+              .eachCount()
+              .filterValues { it > 1 }
+              .keys
+          outcome = "$failure:$inFlightRoster connected=${flow.state.connected} selected=${flow.state.selectedSession?.key} messages=${flow.state.messages.map { it.text }} accepted=$accepted sent=${flow.sentSessionKeys} repeatedRecoveryRpcs=$repeated recoveryEndsWithHistory=${recovery.lastOrNull() == WearRpcMethod.ChatHistory} | recoveryRpcs=$recovery"
+        }
+        outcome
+      }
+    val settled = "connected=true selected=agent:main:chat-b messages=[Watch chat B reply] accepted=true sent=[agent:main:chat-b] repeatedRecoveryRpcs=[] recoveryEndsWithHistory=true"
+    assertEquals(
+      outcomes.joinToString("\n"),
+      listOf("history: $settled", "roster: inFlightRoster=[ProxyStatus, SessionsList] $settled"),
+      outcomes.map { it.substringBefore(" | ") },
+    )
+  }
 
   private val terminalHistoryOutcomes =
     listOf(
@@ -2996,6 +3127,7 @@ class WearChatEventFlowTest {
     private var sequence = 0L
     var runId = "stream-run"
     var historyRequests = 0
+    val rpcs = mutableListOf<WearRpcMethod>()
     var sendRequests = 0
     var sendFails = false
     var sendErrorCode = "internal_error"
@@ -3006,9 +3138,11 @@ class WearChatEventFlowTest {
     var connectionStatus = "Offline"
     var statusGate: CompletableDeferred<Unit>? = null
     var statusFails = false
+    var sessionsFails = false
     var historyErrorCode = "internal_error"
     var abortFails = false
     var abortAccepted = true
+    var phoneActiveChat: Pair<String, String>? = null
     var abortGate: CompletableDeferred<Unit>? = null
     var sessionList = """[{"key":"agent:main:proof","displayName":"Test chat","hasActiveRun":false}]"""
     var sessionSearchList: String? = null
@@ -3288,10 +3422,11 @@ class WearChatEventFlowTest {
 
     private suspend fun respond(bytes: ByteArray) {
       val request = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Request
+      rpcs += request.method
       val responseSequence = sequence
       val historyError = request.method == WearRpcMethod.ChatHistory && historyFails
       val sendError = WearRpcError(sendErrorCode, "Send result unavailable").takeIf { request.method == WearRpcMethod.ChatSend && sendFails }
-      val failed = historyError || sendError != null || (request.method == WearRpcMethod.ChatAbort && abortFails) || (request.method == WearRpcMethod.ProxyStatus && statusFails)
+      val failed = historyError || sendError != null || (request.method == WearRpcMethod.ChatAbort && abortFails) || (request.method == WearRpcMethod.ProxyStatus && statusFails) || (request.method == WearRpcMethod.SessionsList && sessionsFails)
       val result =
         when (request.method) {
           WearRpcMethod.ProxyStatus -> {
@@ -3304,6 +3439,10 @@ class WearChatEventFlowTest {
                 if (gatewayRoute != null) put("activeAgentId", "main")
                 put("activeSessionKey", "agent:main:proof")
                 if (sessionSearchList != null) put("capabilities", Json.parseToJsonElement("""["session-search-pagination"]"""))
+                phoneActiveChat?.let { (agent, chat) ->
+                  put("activeAgentId", agent)
+                  put("activeSessionKey", chat)
+                }
               }
             statusGate?.await()
             snapshot

@@ -15,6 +15,7 @@ import type {
   CliToolResultDelta,
   CliToolUseStartDelta,
 } from "../cli-output-contracts.js";
+import { getProgressPost } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
 import {
   isDeliveredMessageToolOnlySourceReplyResult,
@@ -54,12 +55,14 @@ import {
   extractCliMessagingContent,
   extractCliMessagingTarget,
   isPreparedCliInternalSourceReply,
+  projectVisibleCliMessagingEvidence,
 } from "./execute-messaging.js";
 import {
   type CliTerminalSourceReply,
   createCliTurnInterruptRequest,
   createCliYieldTurnEnd,
 } from "./execute-turn-interrupt.js";
+import { recordCliMcpSkillRead } from "./skills-prompt.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const CLI_LOOPBACK_CORRELATION_MAX_CALLS = 64;
@@ -301,11 +304,14 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           : undefined;
     }
     if (isMessagingSend) {
-      appendUniqueCliMessagingEvidence(messagingToolSentTexts, content.text ? [content.text] : []);
+      if (content.text && !getProgressPost(confirmedTarget)) {
+        appendUniqueCliMessagingEvidence(messagingToolSentTexts, [content.text]);
+      }
       appendUniqueCliMessagingEvidence(messagingToolSentMediaUrls, content.mediaUrls ?? []);
     }
     if (deliveredCurrentSourceReply || (sourceReplyPayload && sourceReplyFinal)) {
-      didDeliverSourceReplyViaMessageTool ||= deliveredCurrentSourceReply;
+      didDeliverSourceReplyViaMessageTool ||=
+        deliveredCurrentSourceReply && !getProgressPost(confirmedTarget);
       yieldTurnEnd.markDelivered(deliveredCurrentSourceReply);
       const payload = isMessagingSend
         ? sourceReplyPayload
@@ -441,6 +447,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
               : undefined;
         } else if (candidates.length > 1) {
           markCliLoopbackCallsAmbiguous(candidates);
+        }
+        if (call.toolName === "read" && call.outcome === "completed") {
+          recordCliMcpSkillRead(context, call);
         }
         const acceptedSessionSpawn =
           toolName === "sessions_spawn" && call.outcome === "completed"
@@ -655,12 +664,14 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   };
 
   const evidence = () => ({
+    ...projectVisibleCliMessagingEvidence(
+      messagingToolSentTargets.values(),
+      messagingToolSentTexts,
+      didDeliverSourceReplyViaMessageTool,
+    ),
     didSendViaMessagingTool,
-    didDeliverSourceReplyViaMessageTool,
     sourceReplyDelivered,
-    messagingToolSentTexts: [...messagingToolSentTexts],
     messagingToolSentMediaUrls: [...messagingToolSentMediaUrls],
-    messagingToolSentTargets: [...messagingToolSentTargets.values()],
     messagingToolSourceReplyPayloads,
     toolMediaUrls: [...toolMediaUrls],
     toolAudioAsVoice,

@@ -14,6 +14,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
+import {
+  readTimingCapture,
+  writeTimingCapture,
+} from "../../scripts/lib/ci-test-timings-capture.mts";
 import { refitTestTimings, type CiTimingRun } from "../../scripts/lib/ci-test-timings-refit.mts";
 import {
   CI_TIMING_PROFILES,
@@ -246,6 +250,10 @@ type SamplerFixture = {
   packedReleaseRuns?: ReturnType<typeof samplerRun>[];
   toolingRuns?: ReturnType<typeof samplerRun>[];
   runPages?: ReturnType<typeof samplerRun>[][];
+  workflowPages?: Record<
+    string,
+    { total_count: number; workflow_runs: ReturnType<typeof samplerRun>[] }[]
+  >;
   jobPages?: Record<string, ReturnType<typeof samplerJob>[][]>;
   jobTotals?: Record<string, number>;
   baseline?: CiTestTimings;
@@ -255,6 +263,7 @@ function createSamplerFixture(fixture: SamplerFixture) {
   const directory = realpathSync(mkdtempSync(path.join(tmpdir(), "openclaw-ci-refit-")));
   const fakeGh = path.join(directory, "gh");
   const output = path.join(directory, "timings.json");
+  const capturePath = path.join(directory, "capture.json");
   const requests = path.join(directory, "requests.jsonl");
   const clock = path.join(directory, "clock.cjs");
   const original = `${JSON.stringify(fixture.baseline ?? baseline, null, 2)}\n`;
@@ -307,7 +316,8 @@ if (args[1] === "--help") {
   const main = ci && !tooling && !packedRelease;
   const rows = tooling ? fixture.toolingRuns || [] : packedRelease ? fixture.packedReleaseRuns || [] : main ? endpoint.searchParams.get("event") === "push" ? fixture.pushRuns || [] : fixture.runs : endpoint.pathname.includes("/openclaw-release-checks.yml/") ? fixture.releaseRuns || [] : [];
   const selected = main && fixture.runPages ? fixture.runPages[page - 1] || [] : slice(rows);
-  console.log(JSON.stringify(args.at(-1).startsWith("[.workflow_runs") ? selected : {total_count: rows.length, workflow_runs: selected}));
+  const suppliedPage = fixture.workflowPages?.[endpoint.pathname.split("/").at(-2)]?.[page - 1];
+  console.log(JSON.stringify(args.at(-1).startsWith("[.workflow_runs") ? selected : suppliedPage ?? {total_count: rows.length, workflow_runs: selected}));
 } else if (endpoint.pathname.endsWith("/jobs")) {
   const match = endpoint.pathname.match(/\\/runs\\/(\\d+)(?:\\/attempts\\/(\\d+))?\\/jobs$/);
   if (!match) process.exit(2);
@@ -334,13 +344,24 @@ if (args[1] === "--help") {
   return {
     original,
     contents: () => readFileSync(output, "utf8"),
+    replaceBaseline: (contents: string) => writeFileSync(output, contents),
+    captureContents: () => readFileSync(capturePath, "utf8"),
+    capturePath,
+    readCapture: () => readTimingCapture(capturePath),
+    replaceCapture: (contents: string) => writeFileSync(capturePath, contents),
+    hasCapture: () => fs.existsSync(capturePath),
     requestUrls: () =>
       readFileSync(requests, "utf8")
         .trim()
         .split("\n")
         .filter(Boolean)
         .map((line) => (JSON.parse(line) as string[])[1] ?? ""),
-    invoke: (dryRun = false, count = 2, toolingRunIds: number[] = []) =>
+    invoke: (
+      dryRun = false,
+      count = 2,
+      toolingRunIds: number[] = [],
+      mode: "default" | "capture" | "replay" = "default",
+    ) =>
       spawnSync(
         process.execPath,
         [
@@ -358,12 +379,17 @@ if (args[1] === "--help") {
           output,
           ...toolingRunIds.flatMap((id) => ["--tooling-run", String(id)]),
           ...(dryRun ? ["--dry-run"] : []),
+          ...(mode === "default" ? [] : [`--${mode}`, capturePath]),
         ],
         {
           cwd: fixture.gitDirectory ?? fileURLToPath(new URL("../../", import.meta.url)),
           encoding: "utf8",
           timeout: 30_000,
-          env: { ...process.env, OPENCLAW_GH_BIN: fakeGh, GH_TOKEN: "fixture-token" },
+          env: {
+            ...process.env,
+            OPENCLAW_GH_BIN: mode === "replay" ? path.join(directory, "missing-gh") : fakeGh,
+            GH_TOKEN: "fixture-token",
+          },
         },
       ),
   };
@@ -494,10 +520,13 @@ describe("CI timing sampler provenance", () => {
     expect(new URL(url, "https://api.github.com").searchParams.get("created")).toBe(
       `2026-08-21T12:00:00.000Z..${sampleNow}`,
     );
-  it("retries an upstream 502 and retains the complete timing inventory", () => {
+  it.each([
+    "error: github returned status 502",
+    "stream error: stream ID 1; CANCEL; received from peer",
+  ])("retries %s and retains the complete timing inventory", (message) => {
     const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
     const fixture = makeFixture({
-      failedRequest: { endpoint, message: "error: github returned status 502", attempts: 1 },
+      failedRequest: { endpoint, message, attempts: 1 },
     });
     invoke(fixture);
     expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(2);
@@ -549,6 +578,7 @@ describe("CI timing sampler provenance", () => {
     { message: "gh: Forbidden (HTTP 403)", attempts: 1 },
     { message: "gh: Too Many Requests (HTTP 429)", attempts: 4 },
     { message: "read ETIMEDOUT", attempts: 4 },
+    { message: "stream error: stream ID 1; CANCEL; received from peer", attempts: 4 },
     {
       message: "error: github returned status 502\nerror: github returned status 403",
       attempts: 4,
@@ -1115,6 +1145,97 @@ describe("CI timing sampler provenance", () => {
     },
   );
 
+  it("replays complete captures byte-for-byte without GitHub and rejects invalid cohorts", async () => {
+    const jobs = pair().jobs;
+    for (const job of jobs) {
+      job.log += "\n\u001b[31mUnicode 雪 🦊\u2028line\u2029paragraph\u001b[0m\r\n".repeat(2_048);
+    }
+    const fixture = makeFixture({ jobs });
+    invoke(fixture, false, 2, [], "capture");
+    expect(fixture.contents()).toBe(fixture.original);
+    const streamed = fixture.captureContents();
+    const captured = await fixture.readCapture();
+    expect(captured.runs.map((run) => run.logs.map((log) => log.text))).toEqual(
+      jobs.map((job) => [`${job.log}\n`]),
+    );
+    const requests = fixture.requestUrls();
+    invoke(fixture);
+    const expected = fixture.contents();
+    const afterCollection = fixture.requestUrls();
+    expect(afterCollection.length).toBeGreaterThan(requests.length);
+    fixture.replaceBaseline(fixture.original);
+    invoke(fixture, false, 2, [], "replay");
+    expect(fixture.contents()).toBe(expected);
+    expect(fixture.requestUrls()).toEqual(afterCollection);
+    // A collector started before an upgrade can hand its v1 JSON to newer replay code.
+    fixture.replaceCapture(JSON.stringify(captured, null, 2));
+    fixture.replaceBaseline(fixture.original);
+    invoke(fixture, false, 2, [], "replay");
+    expect(fixture.contents()).toBe(expected);
+    expect(fixture.requestUrls()).toEqual(afterCollection);
+    for (const patch of [
+      { complete: false },
+      { repository: "other/repo" },
+      { version: 2 },
+      { runs: captured.runs.slice(0, 1) },
+      {
+        runs: captured.runs.map((run) => ({ ...run, logs: [] })),
+      },
+    ]) {
+      fixture.replaceCapture(JSON.stringify({ ...captured, ...patch }));
+      fixture.replaceBaseline(fixture.original);
+      const result = fixture.invoke(false, 2, [], "replay");
+      expect(result.status).toBe(1);
+      expect(result.stderr).not.toContain("GitHub read failed");
+      expect(fixture.contents()).toBe(fixture.original);
+      expect(fixture.requestUrls()).toEqual(afterCollection);
+    }
+    const records = streamed.trimEnd().split("\n");
+    for (const invalid of [
+      records.slice(0, -1).join("\n"),
+      [...records.slice(0, -1), JSON.stringify({ ...JSON.parse(records.at(-1)!), logs: 999 })].join(
+        "\n",
+      ),
+      `${streamed}${records[0]}\n`,
+      records.slice(1).join("\n"),
+    ]) {
+      fixture.replaceCapture(invalid);
+      fixture.replaceBaseline(fixture.original);
+      expect(fixture.invoke(false, 2, [], "replay").status).toBe(1);
+      expect(fixture.contents()).toBe(fixture.original);
+      expect(fixture.requestUrls()).toEqual(afterCollection);
+    }
+  });
+
+  it("preserves a completed capture when replacement fails", async () => {
+    const fixture = makeFixture({});
+    invoke(fixture, false, 2, [], "capture");
+    const original = fixture.captureContents();
+    const captured = await fixture.readCapture();
+    const rename = vi.spyOn(fs, "renameSync").mockImplementation(() => {
+      throw new Error("injected capture rename failure");
+    });
+    syncBuiltinESMExports();
+    try {
+      expect(() => writeTimingCapture(fixture.capturePath, captured)).toThrow(
+        "injected capture rename failure",
+      );
+    } finally {
+      rename.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(fixture.captureContents()).toBe(original);
+  });
+
+  it("does not write a capture when collection lacks independent main evidence", () => {
+    const fixture = makeFixture({ runs: [samplerRun(1)] });
+    const result = fixture.invoke(false, 2, [], "capture");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Found 1 independent main compact contributors");
+    expect(fixture.hasCapture()).toBe(false);
+    expect(fixture.contents()).toBe(fixture.original);
+  });
+
   it("refits unchanged UI neighbors without fetching historical blobs for moved tests", () => {
     const directory = realpathSync(mkdtempSync(path.join(tmpdir(), "openclaw-refit-history-")));
     onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
@@ -1124,11 +1245,13 @@ describe("CI timing sampler provenance", () => {
     const newFile = "extensions/demo/new.e2e.test.ts";
     const changed = "ui/src/changed.e2e.test.ts";
     const deleted = "ui/src/deleted.e2e.test.ts";
+    const laterChanged = "ui/src/later.e2e.test.ts";
     const prices = {
       [oldFile]: 8,
       [newFile]: 9,
       [changed]: 10,
       [deleted]: 11,
+      [laterChanged]: 12,
       [measuredFile]: 100,
     };
     const git = (cwd: string, ...args: string[]) => {
@@ -1154,7 +1277,7 @@ describe("CI timing sampler provenance", () => {
     git(origin, "config", "user.email", "fixture@example.com");
     git(origin, "config", "uploadpack.allowFilter", "true");
     const content = Array.from({ length: 100 }, (_, index) => `line ${index}\n`).join("");
-    for (const file of [oldFile, changed, deleted, measuredFile]) {
+    for (const file of [oldFile, changed, deleted, laterChanged, measuredFile]) {
       write(file, file === oldFile ? content : `${file}\n${content}`);
     }
     const beforeMove = commit("measured source");
@@ -1207,14 +1330,46 @@ describe("CI timing sampler provenance", () => {
             [id < 3 ? oldFile : newFile]: 69,
             [changed]: 69,
             [deleted]: 69,
+            [laterChanged]: 69,
             [measuredFile]: 130,
           },
           { head_sha },
         ),
       ]),
     });
+    invoke(fixture, false, 4, [], "capture");
     invoke(fixture, false, 4);
-    expect(readTimings(fixture).uiE2e.fileSeconds).toEqual({ ...prices, [measuredFile]: 130 });
+    expect(readTimings(fixture).uiE2e.fileSeconds).toEqual({
+      ...prices,
+      [laterChanged]: 69,
+      [measuredFile]: 130,
+    });
+    writeFileSync(path.join(checkout, laterChanged), "new source after collection\n");
+    git(checkout, "add", laterChanged);
+    git(
+      checkout,
+      "-c",
+      "user.name=Timing Fixture",
+      "-c",
+      "user.email=fixture@example.com",
+      "commit",
+      "-qm",
+      "advance replay source",
+    );
+    fixture.replaceBaseline(
+      JSON.stringify({
+        ...baseline,
+        uiE2e: { ...baseline.uiE2e, fileSeconds: { ...prices, [laterChanged]: 77 } },
+      }),
+    );
+    const requests = fixture.requestUrls();
+    invoke(fixture, false, 4, [], "replay");
+    expect(readTimings(fixture).uiE2e.fileSeconds).toEqual({
+      ...prices,
+      [laterChanged]: 77,
+      [measuredFile]: 130,
+    });
+    expect(fixture.requestUrls()).toEqual(requests);
     expect(missing()).toEqual(absent);
   });
 
@@ -1261,7 +1416,7 @@ describe("CI timing sampler provenance", () => {
     },
   );
 
-  it("samples exact split extension job names across retry attempts", () => {
+  it("samples exact split extension job names across retry attempts", async () => {
     const log = (runtime: string) =>
       [
         "2026-08-27T23:00:00Z OPENCLAW_CI_TEST_RUNTIME_POLICY: dual-all",
@@ -1287,7 +1442,18 @@ describe("CI timing sampler provenance", () => {
       ]),
       baseline: compactBaseline({ "dual-all:split-extension": 100 }),
     });
-    invoke(fixture);
+    const collected = invoke(fixture, false, 2, [], "capture");
+    const rows = collected.stdout.split("\n").filter((line) => line.startsWith("| main |"));
+    expect(rows).toEqual(
+      [1, 2].map(
+        (id) =>
+          `| main | ${id} | 1-2 | ${"a".repeat(40)} | 2026-08-27T22:00:00Z | success | blacksmith | 2 |`,
+      ),
+    );
+    expect(
+      (await fixture.readCapture()).runs.map((run) => run.logs.map(({ text }) => text)),
+    ).toEqual([1, 2].map(() => [`${log("node")}\n`, `${log("bun")}\n`]));
+    invoke(fixture, false, 2, [], "replay");
     expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
       "dual-all:split-extension": 100,
       "split-extension": 40,
@@ -1350,6 +1516,57 @@ describe("CI timing sampler provenance", () => {
         : { jobPages: { "1:1": [[job], []] }, jobTotals: { "1:1": 2 } }),
     });
     reject(fixture, "pagination incomplete", false);
+  });
+
+  it("finishes the original release sample when successful-run totals increase", async () => {
+    const releases = samplerRuns([3, 4], { event: "workflow_dispatch" });
+    const fixture = makeFixture({
+      releaseRuns: releases,
+      workflowPages: {
+        "openclaw-release-checks.yml": [
+          { total_count: 2, workflow_runs: [releases[0]!] },
+          { total_count: 3, workflow_runs: releases },
+          { total_count: 3, workflow_runs: [] },
+        ],
+      },
+      jobs: [
+        ...pair().jobs,
+        ...releases.map((run) =>
+          samplerJob(run.id * 10, run.id, { name: "Repo E2E (Gateway 1/1)", log: "" }),
+        ),
+      ],
+    });
+    invoke(fixture, false, 2, [], "capture");
+    expect(fixture.contents()).toBe(fixture.original);
+    expect((await fixture.readCapture()).runs.map((run) => run.id)).toEqual([1, 2]);
+    const requests = fixture.requestUrls();
+    const pages = requests
+      .filter((url) => url.includes("/openclaw-release-checks.yml/runs?"))
+      .map((url) => new URL(url, "https://api.github.com").searchParams);
+    expect(pages.map((params) => params.get("page"))).toEqual(["1", "2"]);
+    expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100"]);
+    expect(requests.filter((url) => url.endsWith("/jobs/30/logs"))).toHaveLength(1);
+  });
+
+  it("rejects an empty release page before reaching the original total", () => {
+    const release = samplerRun(3, { event: "workflow_dispatch" });
+    const fixture = makeFixture({
+      workflowPages: {
+        "openclaw-release-checks.yml": [
+          { total_count: 3, workflow_runs: [release] },
+          { total_count: 4, workflow_runs: [] },
+        ],
+      },
+    });
+    reject(fixture, "Run pagination incomplete", false);
+  });
+
+  it.each([
+    { total_count: 1, workflow_runs: samplerRuns([1, 2]) },
+    { total_count: 101, workflow_runs: Array.from({ length: 101 }, () => samplerRun(1)) },
+  ])("rejects an impossible run page envelope", (page) => {
+    const fixture = makeFixture({ workflowPages: { "ci.yml": [page] } });
+    reject(fixture, "Run page exceeds", false);
   });
 
   it("keeps the 25-page job budget across all captured attempts", () => {

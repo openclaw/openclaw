@@ -46,7 +46,7 @@ import {
   resolveServiceTiers,
 } from "./provider-policy-api.js";
 import { buildClawRouterSpeechProvider } from "./speech-provider.js";
-import type { wrapClawRouterStream } from "./stream-runtime.js";
+import type { resolveOpenCodeProxyTurnState, wrapClawRouterStream } from "./stream-runtime.js";
 import { fetchClawRouterUsage } from "./usage.js";
 import { createClawRouterWebSearchProvider } from "./web-search-provider.js";
 
@@ -485,6 +485,15 @@ export default defineSingleProviderPluginEntry({
         // Isolated completions share routing/auth but must remain tool-free.
         wrapClawRouterProviderStream({ ...ctx, nativeWebSearchAllowedByToolPolicy: false }),
       wrapStreamFn: wrapClawRouterProviderStream,
+      resolveTransportTurnState: (ctx) => {
+        if (!ctx.model || ctx.transport !== "stream") {
+          return undefined;
+        }
+        return loadBundledEntryExportSync<typeof resolveOpenCodeProxyTurnState>(import.meta.url, {
+          specifier: "./stream-runtime.js",
+          exportName: "resolveOpenCodeProxyTurnState",
+        })(ctx);
+      },
       buildReplayPolicy: (ctx) => {
         if (ctx.modelApi === "openai-completions" && ctx.modelId?.startsWith("mistral/")) {
           return mistralReplay.buildReplayPolicy?.(ctx);
