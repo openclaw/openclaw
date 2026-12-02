@@ -1,19 +1,13 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { stripInboundMetadata } from "../../../../src/auto-reply/reply/strip-inbound-meta.js";
 import { resolveToolUseId } from "../../../../src/chat/tool-content.js";
-import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
-import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import type { SlashCommandDef } from "../../lib/chat/commands.ts";
-import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractTextCached, readTranscriptMediaEntries } from "../../lib/chat/message-extract.ts";
 import {
   canvasPreviewsMatch,
   readCanvasContentPreview,
   normalizeRoleForGrouping,
-  normalizeMessage,
 } from "../../lib/chat/message-normalizer.ts";
 import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import {
@@ -21,14 +15,6 @@ import {
   extractToolPreview,
   type CanvasToolPreview,
 } from "../../lib/chat/tool-cards.ts";
-import { stripThinkingTags } from "../../lib/strip-thinking-tags.ts";
-import { phraseQueryPattern } from "../../lib/text-match.ts";
-import {
-  messageRecoveryKey,
-  resolveFullMessageRecovery,
-  type ChatMessageRecovery,
-} from "./chat-message-recovery.ts";
-import { subagentCompletionText } from "./chat-spawned-subagent.ts";
 import { chatItemStartsUserTurn, safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { copyLiveTerminalIdentity } from "./terminal-message-identity.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -76,64 +62,6 @@ export function appendCanvasBlockToAssistantMessage(
   };
   copyLiveTerminalIdentity(message, projection);
   return projection;
-}
-
-export function createChatSearchMatcher(
-  query: string,
-  recovery?: ChatMessageRecovery,
-  skillCommands?: readonly SlashCommandDef[],
-): (message: unknown) => boolean {
-  const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
-  const phrase = normalizedQuery && phraseQueryPattern(query);
-  if (!phrase) {
-    return () => true;
-  }
-  const phraseMatches = (text: string) => text.search(phrase) >= 0;
-  const sourceMatches = (markdown: string | null) =>
-    normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
-  return (message) => {
-    const completions = messageSubagentCompletions(message);
-    if (
-      completions.length &&
-      (sourceMatches(completions.map((entry) => entry.label ?? "").join("\n")) ||
-        sourceMatches(subagentCompletionText(completions)))
-    ) {
-      return true;
-    }
-    const role = recovery ? normalizeRoleForGrouping(normalizeMessage(message).role) : "";
-    const expansion = recovery
-      ? resolveFullMessageRecovery(message, role, {
-          displayFacts: recovery.displayFacts,
-          canFetchFullMessage: recovery.canFetchFullMessage ?? true,
-          getAssistantMessageExpansion: (id) =>
-            recovery.messages.get(messageRecoveryKey(recovery.agentId, id)),
-        })?.state
-      : undefined;
-    // Keep source syntax and link destinations searchable, then compare the same
-    // display preparation used by message rendering.
-    if (expansion?.status === "loaded") {
-      const markdown =
-        role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
-      return (
-        sourceMatches(markdown) ||
-        markdownVisibleTexts(expansion, markdown, {
-          mode: "document",
-          prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
-          assistant: role === "assistant",
-          userSkillCommands: role === "user" ? skillCommands : undefined,
-        }).some(phraseMatches)
-      );
-    }
-    if (sourceMatches(extractTextCached(message))) {
-      return true;
-    }
-    const prepared = prepareChatMessageRender(message);
-    return markdownVisibleTexts(message, prepared.displayMarkdown, {
-      prepared,
-      assistant: prepared.normalizedMessage.role === "assistant",
-      userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
-    }).some(phraseMatches);
-  };
 }
 
 type ChatMessagePreview = NonNullable<ReturnType<typeof readChatMessagePreview>>;

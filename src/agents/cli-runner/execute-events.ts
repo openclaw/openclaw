@@ -10,9 +10,11 @@ import { isAgentPlanProgressToolName } from "../../session-cards/progress-card-i
 import { projectAgentActivityItem } from "../agent-activity-presentation.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import {
+  findSkillUsageMatch,
   recordSkillUsed,
   resolvedSkillUsageMatch,
 } from "../agent-tools.before-tool-call.diagnostics.js";
+import { peekAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
 import type {
   CliCompactionDelta,
   CliOutput,
@@ -183,6 +185,22 @@ export function createCliEventHandlers(params: {
     typeof args?.skill === "string"
       ? context.claudeSkillsPlugin.skillCommands?.get(args.skill.trim())
       : undefined;
+  // Native reads bypass the OpenClaw read wrapper, so its skill matcher never runs for
+  // them; resolve the same match here from the terminal result of the CLI's own Read tool.
+  const readNativeSkillUsage = (args: Record<string, unknown> | undefined) => {
+    if (typeof args?.file_path !== "string") {
+      return undefined;
+    }
+    return findSkillUsageMatch({
+      toolName: "read",
+      toolParams: { path: args.file_path },
+      ctx: {
+        ...(context.cwd ? { cwd: context.cwd } : {}),
+        workspaceDir: context.workspaceDir,
+        ...(runParams.skillsSnapshot ? { skillsSnapshot: runParams.skillsSnapshot } : {}),
+      },
+    });
+  };
   const emitToolResult = (event: CliToolResultDelta, tracked: boolean) => {
     observedCliActivity = true;
     // Claude reports content blocks bare; OpenClaw tool results carry them as `content`.
@@ -240,6 +258,32 @@ export function createCliEventHandlers(params: {
         toolName: event.name,
         toolCallId: event.toolCallId,
       });
+    }
+    // Native file reads also skip the OpenClaw read wrapper; successful reads of a known
+    // skill's SKILL.md still owe a usage receipt. Bridged loopback tools keep their mcp__
+    // name and are already recorded by the gateway wrapper, so only native names count.
+    if (
+      normalizeCliToolName(event.name) === "read" &&
+      event.name === stripOpenClawMcpToolPrefix(event.name) &&
+      firstTerminal &&
+      !event.isError
+    ) {
+      // A before_tool_call hook may rewrite the request before execution; the approved
+      // arguments name the file that was actually read, so prefer them over the streamed
+      // start arguments and fall back when no approved snapshot exists. The non-consuming
+      // peek preserves the later after-tool bookkeeping that owns the retained snapshot.
+      const nativeReadSkill = readNativeSkillUsage(
+        asOptionalRecord(peekAdjustedParamsForToolCall(event.toolCallId, runParams.runId)) ??
+          startedCall?.args,
+      );
+      if (nativeReadSkill) {
+        recordSkillUsed({
+          ctx: runParams,
+          match: nativeReadSkill,
+          toolName: event.name,
+          toolCallId: event.toolCallId,
+        });
+      }
     }
     // Gateway owns loopback completion even when CLI correlation is absent or ambiguous.
     if (

@@ -195,7 +195,10 @@ describe("web push Gateway reconciliation", () => {
     ]);
     const capability = createWebPushCapability(harness.gateway);
     try {
-      autoPromptNotificationsOnSend({ nativeNotifications: null, webPush: capability });
+      autoPromptNotificationsOnSend(
+        { gateway: harness.gateway, nativeNotifications: null, webPush: capability },
+        { afterReply: true },
+      );
       expect(requestPermission).not.toHaveBeenCalled();
       await expect(capability.run({ kind: "enable" })).rejects.toThrow("Gateway access");
       expect(requestPermission).not.toHaveBeenCalled();
