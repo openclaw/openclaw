@@ -134,7 +134,6 @@ vi.mock("./auth-profiles.runtime.js", async () => {
   return {
     ...authRuntimeMock.runtime,
     getSoonestCooldownExpiry: usage.getSoonestCooldownExpiry,
-    getStoredRateLimitResetAt: usage.getStoredRateLimitResetAt,
     isProfileInCooldown: usage.isProfileInCooldown,
     resolveProfilesUnavailableReason: usage.resolveProfilesUnavailableReason,
   };

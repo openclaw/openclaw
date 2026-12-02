@@ -146,6 +146,7 @@ export function renderRateLimitRecoveryStopped(retries: number): string {
 
 type RateLimitResetContext = {
   rateLimitResetAt?: number;
+  rateLimitAccounts?: FallbackAttemptRecord["rateLimitAccounts"];
   provider?: string;
   model?: string;
   locale?: string;
@@ -155,37 +156,37 @@ type RateLimitResetContext = {
 
 /** Provider deadlines outrank generic retry advice; diagnostic bodies never become this copy. */
 export function renderRateLimitResetCopy(params: RateLimitResetContext): string | undefined {
+  const { nowMs = Date.now(), rateLimitAccounts: accounts } = params;
   const resetAt = params.rateLimitResetAt ?? 0;
-  const remainingMs = resetAt - (params.nowMs ?? Date.now());
-  if (remainingMs <= 60_000 || !Number.isFinite(remainingMs)) {
+  if (resetAt - nowMs <= 60_000 || !Number.isFinite(resetAt - nowMs)) {
     return undefined;
   }
-  const unit = remainingMs >= 86_400_000 ? "day" : remainingMs >= 3_600_000 ? "hour" : "minute";
-  const divisor = unit === "day" ? 86_400_000 : unit === "hour" ? 3_600_000 : 60_000;
-  const options: Intl.DateTimeFormatOptions = {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-    timeZone: params.timeZone,
+  const format = (at: number) => {
+    const remainingMs = at - nowMs;
+    const unit = remainingMs >= 86_400_000 ? "day" : remainingMs >= 3_600_000 ? "hour" : "minute";
+    const divisor = unit === "day" ? 86_400_000 : unit === "hour" ? 3_600_000 : 60_000;
+    const options: Intl.DateTimeFormatOptions = {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+      timeZone: params.timeZone,
+    };
+    try {
+      return `${new Intl.RelativeTimeFormat(params.locale).format(Math.ceil(remainingMs / divisor), unit)} (${new Intl.DateTimeFormat(params.locale, options).format(at)})`;
+    } catch {
+      // Invalid saved display preferences must not hide the provider's reset.
+      return `${new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit)} (${new Date(at).toISOString()})`;
+    }
   };
-  let absolute: string;
-  let relative: string;
-  try {
-    absolute = new Intl.DateTimeFormat(params.locale, options).format(resetAt);
-    relative = new Intl.RelativeTimeFormat(params.locale).format(
-      Math.ceil(remainingMs / divisor),
-      unit,
-    );
-  } catch {
-    // Invalid saved display preferences must not hide the provider's reset.
-    absolute = new Date(resetAt).toISOString();
-    relative = new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit);
-  }
   const route = [params.provider, params.model].filter(Boolean).join("/") || "This model";
-  return `⚠️ ${route} is rate-limited. The provider says to retry ${relative} (${absolute}). Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
+  // The enforced reset stays the latest; account facts only add which account resets first.
+  if (accounts && accounts.earliest.at > nowMs) {
+    return `⚠️ Retry with account ${accounts.earliest.account} ${format(accounts.earliest.at)}. Account ${accounts.latest.account} resets ${format(accounts.latest.at)}. To try sooner, choose another model or set up fallbacks in Settings.`;
+  }
+  return `⚠️ ${route} is rate-limited. The provider says to retry ${format(resetAt)}. Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
 }
 
 /** Render rate-limit versus overload copy from the canonical classified reason. */

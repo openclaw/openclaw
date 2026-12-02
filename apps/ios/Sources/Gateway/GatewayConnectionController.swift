@@ -735,6 +735,7 @@ extension GatewayConnectionController {
             ShareGatewayRelaySettings.clearConfig()
         }
 
+        IOSShareSuggestion.forget(gateway: stableID)
         Self.clearDeviceAuthTokens(gatewayID: stableID)
         _ = appModel.commitChatOfflineDataRemoval(gatewayID: stableID)
         return true

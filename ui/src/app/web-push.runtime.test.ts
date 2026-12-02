@@ -176,7 +176,7 @@ it.each(["loading", "native denied", "storage unavailable"])(
         run: enable,
       },
     } as unknown as Parameters<typeof autoPromptNotificationsOnSend>[0];
-    expect(() => autoPromptNotificationsOnSend(context)).not.toThrow();
+    expect(() => autoPromptNotificationsOnSend(context, { afterReply: true })).not.toThrow();
     expect([browserPermission.mock.calls, nativePermission.mock.calls, enable.mock.calls]).toEqual([
       [],
       [],

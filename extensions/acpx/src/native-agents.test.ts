@@ -57,7 +57,9 @@ it.skipIf(process.platform === "win32")(
   "falls back to the registry runtime without the CLI",
   () => {
     const par = path.join(hostPath(registryRuntime), "agy_acp_server.par");
-    expect(launchOf({})).toEqual({ kind: "installed", argv: [par] });
+    // The registry launch adds platform arguments (Linux: `--uid=`); only the executable matters.
+    const launch = launchOf({});
+    expect(launch?.kind === "installed" ? launch.argv[0] : launch).toBe(par);
     const [agent] = listAcpxNativeAgents({}, antigravity);
     expect(agent).toMatchObject({ installation: "installed" });
     expect(agent).not.toHaveProperty("signInCommand");

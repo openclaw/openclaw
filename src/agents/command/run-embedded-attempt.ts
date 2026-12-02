@@ -530,6 +530,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               onAgentEvent: attemptLifecycleCallbacks.onAgentEvent,
               onAttemptStart: attemptLifecycleCallbacks.onAttemptStart,
               onAttemptTerminalReplaced: attemptLifecycleCallbacks.onAttemptTerminalReplaced,
+              emitLifecycleStart: () => lifecycle.emitStart(),
               deferTerminalLifecycle: true,
               deferredLifecycle,
             });

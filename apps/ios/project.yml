@@ -178,6 +178,8 @@ targets:
           - remote-notification
         BGTaskSchedulerPermittedIdentifiers:
           - "$(PRODUCT_BUNDLE_IDENTIFIER).bgrefresh"
+        NSUserActivityTypes:
+          - INSendMessageIntent
         NSLocalNetworkUsageDescription: OpenClaw discovers and connects to your OpenClaw gateway on the local network.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoadsInWebContent: true
@@ -224,6 +226,7 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: ShareExtension
+      - path: Sources/Chat/IOSShareSuggestion.swift
       - path: Resources/Localizable.xcstrings
         buildPhase: resources
     dependencies:
@@ -262,11 +265,14 @@ targets:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
           NSExtensionAttributes:
+            IntentsSupported:
+              - INSendMessageIntent
             NSExtensionActivationRule:
               NSExtensionActivationSupportsText: true
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
               # Match ShareViewController.maxImageAttachments; videos are not sent yet.
               NSExtensionActivationSupportsImageWithMaxCount: 3
+              NSExtensionActivationSupportsFileWithMaxCount: 1
 
   OpenClawActivityWidget:
     type: app-extension
@@ -516,6 +522,8 @@ targets:
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/TalkConfigParsingTests.swift
         group: Shared
       - path: ShareExtension/ShareDraftComposer.swift
+        group: ShareExtension
+      - path: ShareExtension/ShareDocument.swift
         group: ShareExtension
       - path: ShareExtension/ShareContentExtractor.swift
         group: ShareExtension
