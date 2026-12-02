@@ -4,8 +4,13 @@
  * full strict patch parser.
  */
 import path from "node:path";
+import { isWindowsDrivePath } from "@openclaw/fs-safe/archive";
 import { relativePathEscapesRoot } from "../infra/path-guards.js";
-import { preserveAtPrefixedRelativePath, resolvePathFromInput } from "./path-policy.js";
+import {
+  literalAtPathCandidate,
+  preserveAtPrefixedRelativePath,
+  resolvePathFromInput,
+} from "./path-policy.js";
 import { normalizeFileReferencePrefix, resolveSandboxInputPath } from "./sandbox-paths.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 
@@ -153,10 +158,7 @@ function normalizePatchPath(
   }
   const cwd = options.cwd ?? options.sandbox?.root ?? process.cwd();
   try {
-    const filePath =
-      options.remoteCwd && !options.sandbox
-        ? normalizeFileReferencePrefix(raw)
-        : preserveAtPrefixedRelativePath(raw, cwd);
+    const filePath = preserveAtPrefixedRelativePath(raw, cwd);
     const resolved = options.sandbox
       ? options.sandbox.bridge.resolvePath({
           filePath,
@@ -174,11 +176,40 @@ function normalizePatchPath(
   }
 }
 
+// Only the worker can tell whether an @-prefixed file or directory exists.
+// Include both possible destinations in remote hints, even after a policy rewrite.
+function remotePatchTargetPaths(input: unknown, cwd: string): string[] {
+  const syntax = path.posix.isAbsolute(cwd) ? path.posix : path.win32;
+  if (!syntax.isAbsolute(cwd) || syntax.parse(cwd).root === "\\") {
+    return [];
+  }
+  const paths = new Set<string>();
+  for (const { path: raw } of extractApplyPatchTargets(input)) {
+    const referenced = normalizeFileReferencePrefix(raw);
+    const literal = literalAtPathCandidate(raw);
+    for (const candidate of [referenced, literal]) {
+      if (!candidate || candidate === "~" || candidate.startsWith("~/")) {
+        continue;
+      }
+      // A drive-relative path can make win32.resolve consult the Gateway's per-drive cwd.
+      const targetSyntax = isWindowsDrivePath(candidate) ? path.win32 : syntax;
+      if (targetSyntax === path.win32 && targetSyntax.parse(candidate).root.endsWith(":")) {
+        continue;
+      }
+      paths.add(targetSyntax.resolve(cwd, candidate));
+    }
+  }
+  return [...paths];
+}
+
 /** Resolve distinct target paths without admitting or executing the patch. */
 export function extractApplyPatchTargetPaths(
   input: unknown,
   options: ApplyPatchPathExtractionOptions = {},
 ): string[] {
+  if (options.remoteCwd && !options.sandbox) {
+    return options.cwd ? remotePatchTargetPaths(input, options.cwd) : [];
+  }
   const paths = new Set<string>();
   for (const target of extractApplyPatchTargets(input)) {
     const normalized = normalizePatchPath(target.path, options);
@@ -194,6 +225,9 @@ export async function extractResolvedApplyPatchTargetPaths(
   input: unknown,
   options: ApplyPatchPathExtractionOptions = {},
 ): Promise<string[]> {
+  if (options.remoteCwd && !options.sandbox) {
+    return options.cwd ? remotePatchTargetPaths(input, options.cwd) : [];
+  }
   const paths = new Set<string>();
   const cwd = options.cwd ?? options.sandbox?.root ?? process.cwd();
   for (const target of extractApplyPatchTargets(input)) {

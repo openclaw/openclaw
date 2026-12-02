@@ -59,6 +59,24 @@ describe("extractApplyPatchTargetPaths", () => {
     expect(extractApplyPatchTargetPaths(input)).toEqual(expected.map((file) => cwdPath(file)));
   });
 
+  it.each([
+    ["/work", ["/work/notes/new.md", "/work/@notes/new.md"]],
+    ["C:\\work", ["C:\\work\\notes\\new.md", "C:\\work\\@notes\\new.md"]],
+    [
+      "\\\\host\\share\\work",
+      ["\\\\host\\share\\work\\notes\\new.md", "\\\\host\\share\\work\\@notes\\new.md"],
+    ],
+    ["relative", []],
+  ] as const)(
+    "derives remote hints without the Gateway filesystem or cwd (%s)",
+    async (cwd, expected) => {
+      const patch = envelope("*** Update File: @notes/new.md", "*** Move to: D:other");
+      const remote = { cwd, remoteCwd: true };
+      expect(extractApplyPatchTargetPaths(patch, remote)).toEqual(expected);
+      await expect(extractResolvedApplyPatchTargetPaths(patch, remote)).resolves.toEqual(expected);
+    },
+  );
+
   it("normalizes derived paths before de-duplicating them", () => {
     const patch = envelope(
       "*** Add File: safe/../secret.ts\n+x",

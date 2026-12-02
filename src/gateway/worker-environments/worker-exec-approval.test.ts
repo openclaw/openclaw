@@ -604,7 +604,10 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       ).toEqual({
         outcome: "allow",
       });
-      expect(seen.at(-1)?.derivedPaths).toEqual(["/nonexistent-remote-sandbox/notes.txt"]);
+      expect(seen.at(-1)?.derivedPaths).toEqual([
+        "/nonexistent-remote-sandbox/notes.txt",
+        "/nonexistent-remote-sandbox/@notes.txt",
+      ]);
     } finally {
       clearReceipts();
       resetGlobalHookRunner();

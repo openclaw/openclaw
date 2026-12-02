@@ -116,6 +116,28 @@ export function resolvePathFromInput(filePath: string, cwd: string): string {
   return path.normalize(resolveSandboxInputPath(filePath, cwd));
 }
 
+/** The second possible spelling when a relative @ mention names a literal file. */
+export function literalAtPathCandidate(filePath: string): string | undefined {
+  if (!filePath.startsWith("@")) {
+    return undefined;
+  }
+  const stripped = filePath.slice(1);
+  if (
+    !stripped ||
+    stripped === "~" ||
+    stripped.startsWith("~/") ||
+    stripped.startsWith("~\\") ||
+    /^file:\/\//i.test(stripped) ||
+    path.posix.isAbsolute(stripped) ||
+    path.win32.isAbsolute(stripped)
+  ) {
+    // Absolute/home/URL mentions must reach existing workspace guards unchanged.
+    return undefined;
+  }
+  // `./` preserves literal @ through legacy resolvers without breaking TUI mentions.
+  return `./${filePath}`;
+}
+
 /** Disambiguate an existing literal relative filename from `@` file-reference shorthand. */
 export function preserveAtPrefixedRelativePath(filePath: string, cwd: string): string;
 export function preserveAtPrefixedRelativePath(
@@ -130,24 +152,10 @@ export function preserveAtPrefixedRelativePath(
   bridge?: SandboxFsBridge,
   signal?: AbortSignal,
 ): string | Promise<string> {
-  if (!filePath.startsWith("@")) {
+  const literalPath = literalAtPathCandidate(filePath);
+  if (!literalPath) {
     return filePath;
   }
-  const stripped = filePath.slice(1);
-  if (
-    !stripped ||
-    stripped === "~" ||
-    stripped.startsWith("~/") ||
-    stripped.startsWith("~\\") ||
-    /^file:\/\//i.test(stripped) ||
-    path.posix.isAbsolute(stripped) ||
-    path.win32.isAbsolute(stripped)
-  ) {
-    // Absolute/home/URL mentions must reach existing workspace guards unchanged.
-    return filePath;
-  }
-  // `./` preserves literal @ through legacy resolvers without breaking TUI mentions.
-  const literalPath = `./${filePath}`;
   let literalAncestor = filePath;
   while (true) {
     const parent = path.dirname(literalAncestor);
