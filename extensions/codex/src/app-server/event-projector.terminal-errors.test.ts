@@ -695,7 +695,7 @@ describe("CodexAppServerEventProjector terminal errors", () => {
         recent ? "Next reset in" : "Codex says to try again at May 11th, 2026 9:00 AM.",
       );
       if (!recent) {
-        expect(message).not.toContain("Codex did not return a reset time");
+        expect(message).toContain("https://chatgpt.com/codex/settings/usage");
       }
       expect(terminal.promptErrorSource).toBe("prompt");
     },

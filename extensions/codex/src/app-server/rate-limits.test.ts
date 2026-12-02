@@ -73,6 +73,14 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       rejected: /try again in 1\. /,
     },
     {
+      name: "keeps diagnostic prose out of retry advice",
+      options: {
+        message: "You’ve hit your usage limit. Fixture detail, or try again at fixture detail.",
+      },
+      expected: /could not determine a reset time/,
+      rejected: /fixture detail/i,
+    },
+    {
       name: "names the exhausted window whose reset it reports",
       options: {
         message:
@@ -93,25 +101,32 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     },
     {
       name: "names the 5-hour limit when its window is exhausted",
-      options: { rateLimits: bucket({ primary: window(100, nowSeconds + 3600) }), nowMs },
+      options: {
+        message: "You’ve hit your usage limit.",
+        rateLimits: byLimitId(bucket({ primary: window(100, nowSeconds + 3600) }), {
+          premium: { limitId: "premium", rateLimitReachedType: "workspace_owner_credits_depleted" },
+        }),
+        nowMs,
+      },
       expected: /You’ve reached your 5-hour Codex limit\. Next reset in 1 hour/,
       rejected: /short-term/,
     },
     {
       name: "keeps the native billing cause despite unrelated exhausted windows",
       options: {
-        message: "Quota exceeded. Check your plan and billing details.",
+        message: "Quota exceeded. Check your plan and billing details. Internal diagnostic detail.",
         rateLimits: byLimitId(bucket({ primary: window(100, nowSeconds + 3 * 3600) }), {
           reserve: { limitId: "gpt-reserve", secondary: window(100, nowSeconds + 86_400, 10_080) },
         }),
         nowMs,
       },
       expected: /Quota exceeded\. Check your plan and billing details\./,
-      rejected: /Next reset|Wait until|Reserve/,
+      rejected: /Next reset|Wait until|Reserve|Internal diagnostic/,
     },
     {
       name: "names an exhausted model-specific limit",
       options: {
+        rateLimitsAuthoritative: true,
         message:
           "You’ve hit your usage limit for Codex-Spark. Switch to another model now, or try again at Dec 2nd, 2026 12:50 AM.",
         rateLimits: byLimitId(bucket({ primary: window(13, nowSeconds + 4 * 3600) }), {
@@ -261,6 +276,7 @@ describe("summarizeCodexRateLimits", () => {
         resolveCodexUsageLimitNotice({
           codexErrorInfo: "usageLimitExceeded",
           rateLimits: payload,
+          rateLimitsAuthoritative: true,
           nowMs,
         })?.resetAtMs,
       ).toBe(resetsAt * 1000);

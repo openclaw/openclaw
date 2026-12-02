@@ -35,6 +35,29 @@ const CODEX_USAGE_LIMIT_MESSAGE_PREFIX = "Codex reported a usage or quota limit.
 const CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE =
   "Codex rejected the request with a usage-limit error, but its current account usage does not report an exhausted limit.";
 
+// These are the recovery messages emitted by Codex's UsageLimitReachedError.
+const workspaceLimitMessages = [
+  [
+    "workspace_owner_credits_depleted",
+    "Your workspace is out of credits. Add credits to continue.",
+  ],
+  [
+    "workspace_member_credits_depleted",
+    "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
+  ],
+  [
+    "workspace_owner_usage_limit_reached",
+    "You hit your spend cap set in your workspace. Increase your spend cap to continue.",
+  ],
+  [
+    "workspace_member_usage_limit_reached",
+    "You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue.",
+  ],
+] as const;
+const billingMessage = "Quota exceeded. Check your plan and billing details.";
+const planUpgradeMessage =
+  "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.";
+
 // Sparse updates may omit fields; an invalid optional value must not discard
 // the other window or account metadata.
 const optionalNumber = z.number().optional().catch(undefined);
@@ -101,11 +124,13 @@ type CodexUsageLimitInput = {
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
   rateLimitsAuthoritative?: boolean;
+  rateLimitsFromRequest?: boolean;
   nowMs?: number;
 };
 
 export type CodexUsageLimitNotice = {
   message: string;
+  nativeUsageLimit?: string;
   resetAtMs?: number;
   needsRateLimits: boolean;
   code?: string;
@@ -121,47 +146,62 @@ export function resolveCodexUsageLimitNotice(
   const nowMs = params.nowMs ?? Date.now();
   const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
   const snapshots = collectCodexRateLimitSnapshots(params.rateLimits);
-  const types = snapshots.flatMap((s) => (s.rateLimitReachedType ? [s.rateLimitReachedType] : []));
-  const code = types.find((type) => type !== "rate_limit_reached") ?? types[0];
   const visible = snapshots.filter(snapshotHasDisplayableData);
-  const accountBlock = selectBlockingRateLimitSnapshot(visible, ordinaryUsageAllowed);
-  const mismatch =
-    params.rateLimitsAuthoritative &&
-    !accountBlock &&
-    (ordinaryUsageAllowed === true || (ordinaryUsageAllowed === undefined && visible.length > 0));
-  // Native QuotaExceeded, UsageNotIncluded and workspace spending failures share
-  // usageLimitExceeded with timed usage windows. Their remedies do not expire at a window reset.
-  const timedUsage =
-    (!code || code === "rate_limit_reached") &&
-    (!message || /^you[’']ve (?:hit|reached) your usage limit\b/iu.test(message));
-  if (!timedUsage) {
-    return {
-      message: `${mismatch ? CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE : CODEX_USAGE_LIMIT_MESSAGE_PREFIX} ${message && !/^you[’']ve (?:hit|reached) your usage limit[.!]?$/iu.test(message) ? message : "Check your plan and billing details."}`,
-      needsRateLimits: false,
-      code,
-    };
-  }
   const named = /^you[’']ve hit your usage limit for (.+?)\. (?=Switch to another model)/iu.exec(
     message ?? "",
   );
-  const blocking = named
-    ? visible.find((s) => s.limitName === named[1] && snapshotHasLimitBlock(s))
-    : accountBlock && (!message || isCodexLimitSnapshot(accountBlock))
-      ? accountBlock
-      : undefined;
-  const entries = blocking ? readWindowEntries(blocking) : [];
+  const candidates = named
+    ? visible.filter((snapshot) => snapshot.limitName === named[1])
+    : message
+      ? visible.filter(isCodexLimitSnapshot)
+      : visible;
+  const blocking = selectBlockingRateLimitSnapshot(candidates, ordinaryUsageAllowed);
+  const workspaceReason = workspaceLimitMessages.find(([, text]) => message?.startsWith(text));
+  // A workspace remedy identifies its own typed reason even on a named credits bucket.
+  const code =
+    workspaceReason &&
+    snapshots.some((snapshot) => snapshot.rateLimitReachedType === workspaceReason[0])
+      ? workspaceReason[0]
+      : (blocking ?? candidates[0])?.rateLimitReachedType;
+  const mismatch =
+    params.rateLimitsAuthoritative &&
+    !blocking &&
+    (named
+      ? candidates.length > 0
+      : ordinaryUsageAllowed === true ||
+        (ordinaryUsageAllowed === undefined && candidates.length > 0));
+  const prefix = mismatch
+    ? CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE
+    : CODEX_USAGE_LIMIT_MESSAGE_PREFIX;
+  // Native QuotaExceeded, UsageNotIncluded and workspace spending failures share
+  // usageLimitExceeded with timed usage windows. Their remedies do not expire at a window reset.
+  const nativeUsageLimit = message?.match(/^you[’']ve (?:hit|reached) your usage limit\b/iu)?.[0];
+  const timedUsage = (!code || code === "rate_limit_reached") && (!message || nativeUsageLimit);
+  if (!timedUsage) {
+    const advice =
+      [billingMessage, planUpgradeMessage].find((text) => message?.startsWith(text)) ??
+      workspaceReason?.[1] ??
+      workspaceLimitMessages.find(([reason]) => reason === code)?.[1] ??
+      "Check your plan and billing details.";
+    return { message: `${prefix} ${advice}`, needsRateLimits: false, code };
+  }
+  // Only the ordinary bucket has an in-turn update marker. Other cached buckets
+  // can survive that update unchanged and need a request-bound snapshot or a fresh read.
+  const entries =
+    blocking &&
+    (isCodexLimitSnapshot(blocking) ||
+      params.rateLimitsFromRequest ||
+      params.rateLimitsAuthoritative)
+      ? readWindowEntries(blocking)
+      : [];
   const exhausted = selectRateLimitWindowEntry(
     entries.filter(({ window }) => (window.usedPercent ?? 0) >= 100),
     nowMs,
   );
   const resetAtMs =
     exhausted && exhausted.window.resetsAtMs > nowMs ? exhausted.window.resetsAtMs : undefined;
-  const { retryHint, detail } = splitCodexUsageLimitMessage(
-    exhausted && named ? message?.slice(named[0].length) : message,
-  );
-  const parts = [
-    mismatch ? CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE : CODEX_USAGE_LIMIT_MESSAGE_PREFIX,
-  ];
+  const retryHint = readCodexUsageRetryHint(message);
+  const parts: string[] = [prefix];
   if (exhausted && blocking && (isCodexLimitSnapshot(blocking) || named)) {
     const period =
       exhausted.window.windowDurationMins === 5 * 60
@@ -181,17 +221,16 @@ export function resolveCodexUsageLimitNotice(
   }
   // Keep the recovery action ahead of promotional prose. The 300-character
   // reply budget also has to fit the host’s tool-side-effect note.
-  const upgrade = detail?.match(/\bupgrade to (Plus|Pro)\b/iu);
-  if (detail && /\b(?:purchase|buy) (?:more )?credits\b/iu.test(detail)) {
+  const upgrade = message?.match(/\bupgrade to (Plus|Pro)\b/iu);
+  if (message && /\b(?:purchase|buy) (?:more )?credits\b/iu.test(message)) {
+    const url = message.match(/https:\/\/chatgpt\.com\/(?:codex\/)?settings\/usage(?=\s|$)/u)?.[0];
     parts.push(
-      detail.includes("https://chatgpt.com/settings/usage")
-        ? "To purchase more credits, visit https://chatgpt.com/settings/usage."
-        : "You can purchase more credits in ChatGPT.",
+      url ? `To purchase more credits, visit ${url}.` : "You can purchase more credits in ChatGPT.",
     );
   } else if (upgrade) {
     parts.push(`You can upgrade to ${upgrade[1]} in ChatGPT.`);
-  } else if (detail && parts.join(" ").length + detail.length < 210) {
-    parts.push(detail);
+  } else if (message?.includes("send a request to your admin")) {
+    parts.push("Ask your admin for more access.");
   } else if (mismatch && !retryHint) {
     parts.push("Retry the request, switch Codex accounts, or choose another model.");
   } else {
@@ -199,6 +238,7 @@ export function resolveCodexUsageLimitNotice(
   }
   return {
     message: parts.join(" "),
+    nativeUsageLimit,
     resetAtMs,
     needsRateLimits: !params.rateLimitsAuthoritative && resetAtMs === undefined,
     code,
@@ -652,27 +692,10 @@ function hasWeeklySecondaryResetCadence(
   );
 }
 
-function splitCodexUsageLimitMessage(message: string | undefined): {
-  retryHint?: string;
-  detail?: string;
-} {
-  if (!message) {
-    return {};
-  }
-  // Codex appends its retry time after the plan-specific recovery instruction.
-  // Only remove that trailing clause. A decimal point is part of a duration.
-  const retry =
-    /\btry again\s+((?:at\s+|in\s+|tomorrow\b|later\b)(?:[^.!?\n]|\.(?=\d))*)[.!?]?$/iu.exec(
-      message,
-    );
-  const detail = (
-    retry ? message.slice(0, retry.index).replace(/(?:,?\s+or|[,;])?\s*$/iu, "") : message
-  )
-    .replace(/^you[’']ve (?:hit|reached) your usage limit(?:[.;]\s*|$)/iu, "")
-    .trim();
-  const retryHint = retry?.[1]?.trim();
-  return {
-    retryHint: retryHint === "later" ? undefined : retryHint,
-    detail: detail && !/[.!?]$/u.test(detail) ? `${detail}.` : detail || undefined,
-  };
+function readCodexUsageRetryHint(message: string | undefined): string | undefined {
+  // Codex emits a local clock time, optionally preceded by a month, day and year.
+  // Older servers also return relative durations. Keep only the time itself.
+  return message?.match(
+    /\btry again (at (?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(?:st|nd|rd|th)?, \d{4} )?\d{1,2}:\d{2} [AP]M|in \d+(?:\.\d+)? (?:seconds?|minutes?|hours?|days?|weeks?)|tomorrow)[.!]?$/iu,
+  )?.[1];
 }

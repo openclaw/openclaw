@@ -329,6 +329,27 @@ export function registerCodexUsageLimitTests() {
       },
     );
 
+    it("does not confirm a cached Spark reset with an ordinary in-turn update", async () => {
+      const resetsAt = Math.ceil(Date.now() / 1000) + 3600;
+      const spark = { ...exhaustedLimit(resetsAt, "spark"), limitName: "Codex-Spark" };
+      const harness = createStartedThreadHarness(async () => undefined);
+      rememberCodexRateLimitsRead(harness.client, { rateLimits: spark });
+      const params = createUsageParams("spark-limit-agent");
+      const run = runCodexAppServerAttempt(params);
+      await waitForRequest(harness, run, "turn/start");
+      await harness.notify(rateLimitsUpdated(resetsAt));
+      const error = {
+        ...usageError,
+        message:
+          "You’ve hit your usage limit for Codex-Spark. Switch to another model now, or try again later.",
+      };
+      await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error }));
+      const result = await run;
+      expect(expectUsageLimitPromptError(result).message).not.toContain("Next reset");
+      expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
+      expectRateRead(harness, true);
+    });
+
     it.each([true, null])(
       "does not block a refreshed account with ordinary permission %s and 100%% usage",
       async (ordinaryUsageAllowed) => {

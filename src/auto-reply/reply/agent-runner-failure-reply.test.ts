@@ -53,6 +53,18 @@ it("preserves a public account-state mismatch even without a retry-time hint", (
   expect(knownReply(error)?.text).toBe(`⚠️ ${message}`);
 });
 
+it("explains exhausted retries when a provider notice has no reset time", () => {
+  const error = new FailoverError("Quota reached", {
+    reason: "rate_limit",
+    providerAuthoredUserMessage: true,
+    userMessage: "Check your account usage.",
+    rateLimitRetriesExhausted: 2,
+  });
+  expect(knownReply(error)?.text).toContain(
+    "Rate-limit recovery stopped after 2 automatic retries",
+  );
+});
+
 it("shows unshrinkable request guidance without verbose diagnostics", () => {
   const reason =
     "The estimated foreground request budget still exceeds the 32768-token model window " +

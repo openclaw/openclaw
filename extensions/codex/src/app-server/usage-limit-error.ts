@@ -72,7 +72,8 @@ type CodexUsageLimitErrorSource = {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
-  rateLimitsTrustedForProfile?: boolean;
+  rateLimitsFromRequest?: boolean;
+  primaryUpdatedDuringTurnStart?: boolean;
 };
 
 type CodexUsageLimitErrorResult = {
@@ -94,7 +95,11 @@ export class CodexUsageLimitPromptError extends Error {
     readonly notice: CodexUsageLimitNotice,
     readonly nativeMessage?: string | null,
   ) {
-    super(notice.message);
+    // The retry controller reads Error.message. Retain the native usage-limit
+    // cause there even when the public notice only names the window and reset.
+    super(
+      notice.nativeUsageLimit ? `${notice.nativeUsageLimit}. ${notice.message}` : notice.message,
+    );
     this.userMessage = `⚠️ ${notice.message}`;
     this.code = notice.code;
   }
@@ -338,7 +343,7 @@ async function refreshCodexUsageLimitError(params: {
     message: notice.message,
     promptError,
     blockedUntil:
-      fresh || params.source.rateLimitsTrustedForProfile
+      fresh || params.source.rateLimitsFromRequest || params.source.primaryUpdatedDuringTurnStart
         ? promptError.confirmWindowReset()
         : undefined,
   };
@@ -401,8 +406,8 @@ function readCodexTurnStartUsageLimitErrorSource(
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
     rateLimits,
-    rateLimitsTrustedForProfile:
-      errorPayload.rateLimits !== undefined || cacheUpdatedDuringTurnStart,
+    rateLimitsFromRequest: errorPayload.rateLimits != null,
+    primaryUpdatedDuringTurnStart: cacheUpdatedDuringTurnStart,
   };
 }
 

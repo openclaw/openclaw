@@ -39,6 +39,7 @@ export function resolveReplyFailoverFacts(
   // The public notice describes one real provider failure. A fallback chain
   // or a skipped route keeps the requested route's own presentation.
   const publicCopy =
+    (described.reason !== "rate_limit" || described.rateLimitRetriesExhausted === undefined) &&
     (failover?.attempts?.length ?? 0) <= 1 &&
     (!requested || (route && route.code !== MODEL_FALLBACK_SKIPPED_CODE))
       ? readProviderAuthoredErrorCopy(error)
