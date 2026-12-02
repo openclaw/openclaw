@@ -466,7 +466,8 @@ export function McpServersCard(props: McpServersCardProps) {
   const canSignIn = (server: McpServerSummary) =>
     server.enabled &&
     server.signIn === "operator" &&
-    auth.offersSignIn(server.name) &&
+    !auth.pending() &&
+    auth.signedIn(server.name) === false &&
     canCallGatewayMethod(gateway.read().snapshot, "mcp.authLogin", "operator.admin");
   const signIn = (server: McpServerSummary) => {
     if (mutationPending || !canMutate() || !canSignIn(server)) {

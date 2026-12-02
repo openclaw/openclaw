@@ -4,19 +4,15 @@ import { createMemo, Errored, Loading } from "solid-js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import { createSettingsStatus } from "./settings-status.ts";
 import { ConfigReadError } from "./view-readiness.tsx";
 
 export function createMcpSettingsAuth(context: ApplicationContext) {
-  const method = "mcp.authStatus";
   const expiry = createTimeout(() => auth.refresh());
   const auth = createSettingsStatus<McpAuthStatusResult>(context, {
-    method,
-    access: (access) =>
-      hasOperatorReadAccess(access) &&
-      isGatewayMethodAdvertised(context.gateway.snapshot, method) === true,
+    method: "mcp.authStatus",
+    access: hasOperatorReadAccess,
     configHash: "appliedConfigHash",
     onConnectionChange: () => expiry.cancel(),
     onStatus: ({ recheckAfterMs }) => {
@@ -56,13 +52,5 @@ export function createMcpSettingsAuth(context: ApplicationContext) {
       </Errored>
     );
   }
-  return {
-    ...auth,
-    signedIn: (name: string) => grants()?.get(name),
-    offersSignIn: (name: string) =>
-      isGatewayMethodAdvertised(auth.gatewayProjection.read().snapshot, method) === false
-        ? !auth.configProjection.read().state.configNeedsApply
-        : !auth.pending() && grants()?.get(name) === false,
-    ReadError,
-  };
+  return { ...auth, signedIn: (name: string) => grants()?.get(name), ReadError };
 }

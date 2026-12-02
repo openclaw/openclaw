@@ -256,10 +256,12 @@ it.each(["initial", "load", "patch refusal"])(
     expect(harness.patch.mock.calls[1]?.[0].raw).toEqual(configWith({ other: { enabled: null } }));
   },
 );
-it("starts sign-in without a status method and keeps a usable popup link", async () => {
-  const { card, request, open, connection } = await mountLoginCard({ methods: ["mcp.authLogin"] });
+it("starts the selected connector and keeps a usable link when the popup is blocked", async () => {
+  const { card, request, open, connection } = await mountLoginCard();
   request.mockImplementation(async (method) => {
     switch (method) {
+      case "mcp.authStatus":
+        return { servers: [{ serverName: "docs", state: "unauthenticated" }] };
       case "mcp.authLogin":
         return { done: false, status: "running" };
       case "wizard.next":
@@ -271,7 +273,7 @@ it("starts sign-in without a status method and keeps a usable popup link", async
         throw new Error(`Unexpected request: ${method}`);
     }
   });
-  expect(request).not.toHaveBeenCalled();
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["mcp.authStatus"]);
   expect(open).not.toHaveBeenCalled();
   expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull();
   openRow(card, "docs");
@@ -302,42 +304,33 @@ it("starts sign-in without a status method and keeps a usable popup link", async
   await waitForFast(() => expect(card.querySelector("openclaw-modal-dialog")).toBeNull());
   await waitForFast(() => expect(actionButton(card, "Sign in").disabled).toBe(false));
 });
-it.each([false, true])(
-  "shows a saved sign-in independently of tool discovery (retry: %s)",
-  async (retry) => {
-    const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
-    const status = {
+it("shows a failed grant read and the saved sign-in on retry", async () => {
+  const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
+  vi.spyOn(client, "request")
+    .mockRejectedValueOnce(new Error("unknown method: mcp.authStatus"))
+    .mockResolvedValue({
       servers: [
         { serverName: "calendar", state: "authorized" },
         { serverName: "docs", state: "requires-authorization" },
       ],
-    };
-    const request = vi.spyOn(client, "request").mockResolvedValue(status);
-    if (retry) {
-      request.mockRejectedValueOnce(new Error("Could not read saved MCP sign-in status."));
-    }
-    const { card } = await mountCard({
-      client,
-      methods: ["mcp.authStatus", "mcp.authLogin"],
-      servers: { calendar: oauthServer, docs: oauthServer },
     });
-    openRow(card, "calendar");
-    if (retry) {
-      await waitForFast(() =>
-        expect(card.textContent).toContain("Could not read saved MCP sign-in status."),
-      );
-      expect(card.querySelector('[aria-label="Sign in to calendar"]')).toBeNull();
-      actionButton(card, "Retry").click();
-    }
-    await waitForFast(() => {
-      expect(card.querySelector('[data-mcp-name="calendar"]')?.textContent).toContain("Signed in");
-      expect(card.querySelector('[aria-label="Sign in to calendar"]')).toBeNull();
-      expect(card.textContent).not.toContain("once you have signed in");
-    });
-    openRow(card, "docs");
-    expectNamedAction(card, "Sign in to docs", "Sign in");
-  },
-);
+  const { card } = await mountCard({
+    client,
+    methods: ["mcp.authLogin"],
+    servers: { calendar: oauthServer, docs: oauthServer },
+  });
+  openRow(card, "calendar");
+  await waitForFast(() => expect(card.textContent).toContain("unknown method: mcp.authStatus"));
+  expect(card.querySelector('[aria-label="Sign in to calendar"]')).toBeNull();
+  actionButton(card, "Retry").click();
+  await waitForFast(() => {
+    expect(card.querySelector('[data-mcp-name="calendar"]')?.textContent).toContain("Signed in");
+    expect(card.querySelector('[aria-label="Sign in to calendar"]')).toBeNull();
+    expect(card.textContent).not.toContain("once you have signed in");
+  });
+  openRow(card, "docs");
+  expectNamedAction(card, "Sign in to docs", "Sign in");
+});
 const unavailableLoginCases: [NonNullable<Parameters<typeof mountLoginCard>[0]>, string][] = [
   [{ methods: [] }, loginCommand],
   [{ admin: false }, loginCommand],
@@ -375,9 +368,7 @@ it.each(unavailableLoginCases)(
       expect(harness.patch).not.toHaveBeenCalled();
     }
     expect(card.querySelector("openclaw-modal-dialog")).toBeNull();
-    expect(request.mock.calls.map(([method]) => method)).toEqual(
-      options.methods ? [] : ["mcp.authStatus"],
-    );
+    expect(request.mock.calls.map(([method]) => method)).toEqual(["mcp.authStatus"]);
     expect(open).not.toHaveBeenCalled();
   },
 );
