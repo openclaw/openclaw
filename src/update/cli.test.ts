@@ -417,7 +417,7 @@ it.each([true, false])(
       expect(log).not.toHaveBeenCalled();
     } else {
       expect(log.mock.calls.map(([message]) => message)).toContain(
-        "The CLI's update time limit ended. The update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result.",
+        "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result.",
       );
       expect(log.mock.calls.flat().join("\n")).not.toMatch(
         /notice:activating|starts the next time/,
@@ -427,21 +427,34 @@ it.each([true, false])(
   },
 );
 
-it.each([true, false])(
-  "reserves next-start guidance for --no-restart (restart=%s)",
-  async (restart) => {
+it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restart"] as const)(
+  "reserves next-start guidance for --no-restart (%s)",
+  async (scenario) => {
+    const restart = scenario !== "no-restart";
     install.kind = "package";
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const deadline = Date.now() + 5_000;
     localRun.status = "running";
     localRun.phase = "activating";
-    prepareReply.mockResolvedValueOnce({
-      status: "pending",
-      target: { version: VERSION },
-      releaseRoot: root,
+    vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(
+      createUpdateRunRecordFixture("run-cli", { ...localRun, after: { version: VERSION } }),
+    );
+    prepareReply.mockImplementationOnce(async () => {
+      if (scenario === "expired-before-restart") {
+        vi.setSystemTime(deadline);
+      }
+      return { status: "pending", target: { version: VERSION }, releaseRoot: root };
     });
-    if (restart) {
+    if (scenario === "restart-unconfirmed") {
+      restartReply.mockRejectedValueOnce(
+        new GatewayCredentialsRequiredError({
+          method: "gateway.restart.request",
+          configPath: "/tmp/openclaw-package/openclaw.json",
+        }),
+      );
+    }
+    if (scenario === "followed") {
       runsGet.push(() => {
         vi.setSystemTime(deadline);
         return { run: { status: "running", phase: "activating", steps: [] } };
@@ -458,7 +471,18 @@ it.each([true, false])(
     expect(
       log.mock.calls.flat().join("\n").includes("starts the next time the Gateway starts."),
     ).toBe(!restart);
-    if (restart) {
+    if (scenario === "expired-before-restart") {
+      expect(log).toHaveBeenCalledWith(
+        "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result.",
+      );
+      expect(sent).toEqual([]);
+    } else if (scenario === "restart-unconfirmed") {
+      expect(log).toHaveBeenCalledWith(
+        "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
+      );
+      expect(log.mock.calls.flat().join("\n")).not.toContain("continues without the CLI");
+      expect(sent).toEqual([expect.objectContaining({ method: "gateway.restart.request" })]);
+    } else if (restart) {
       expect(log).toHaveBeenCalledWith(expect.stringContaining("continues without the CLI"));
       expect(sent).toEqual([expect.objectContaining({ method: "gateway.restart.request" })]);
     }

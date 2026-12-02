@@ -367,11 +367,13 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.restart && !opts.tag ? await requestGatewayUpdate(target, opts, deadline) : null;
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
+  let expiredBeforeRestart = false;
   try {
     record = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
       : await updateWithoutGateway(opts, deadline);
     if (opts.tag && opts.restart && record && isPendingActivation(record)) {
+      expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
         // Publication already succeeded; its pending trial remains valid for the
         // launcher's next start even when this client's restart budget expires.
@@ -415,16 +417,20 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   }
   if (opts.json) {
     defaultRuntime.writeJson(
-      record ?? { status: "unknown", ...(request ? { runId: request.runId } : {}) },
+      record ?? { status: "unknown", ...(request?.runId ? { runId: request.runId } : {}) },
     );
   } else if (!record || (record.status === "running" && !isPendingActivation(record))) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
-    if (followedActivation) {
-      defaultRuntime.log(
-        "The CLI's update time limit ended. The update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result.",
-      );
-    }
+    defaultRuntime.log(
+      !opts.restart
+        ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
+        : followedActivation
+          ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
+          : expiredBeforeRestart
+            ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
+            : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
+    );
   } else {
     const summary = renderUpdateRunSummary(record);
     if (record.status === "failed" || record.status === "rolled-back") {
@@ -651,11 +657,6 @@ async function updateWithoutGateway(
       }
       throw error;
     });
-  }
-  if (outcome.status === "pending" && !opts.json && !opts.restart) {
-    defaultRuntime.log(
-      `OpenClaw ${outcome.target.version} is ready and starts the next time the Gateway starts.`,
-    );
   }
   return await getUpdateRunAsync(run.runId);
 }
