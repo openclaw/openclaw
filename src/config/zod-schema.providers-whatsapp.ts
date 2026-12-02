@@ -62,6 +62,12 @@ export const WhatsAppConfigSchema = z
         sendMessage: z.boolean().optional(),
         polls: z.boolean().optional(),
         calls: z.boolean().optional(),
+        /**
+         * Allow editing and deleting the bot's own WhatsApp messages. Off by
+         * default; only messages the bot authored (`fromMe === true`) can be
+         * touched, and WhatsApp itself limits how long a message stays editable.
+         */
+        messages: z.boolean().optional(),
       })
       .optional(),
   })

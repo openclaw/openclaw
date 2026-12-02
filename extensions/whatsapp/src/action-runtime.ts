@@ -8,11 +8,13 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveAuthorizedWhatsAppOutboundTarget } from "./action-runtime-target-auth.js";
 import { resolveWhatsAppReactionLevel } from "./reaction-level.js";
-import { sendReactionWhatsApp } from "./send.js";
+import { deleteMessageWhatsApp, editMessageWhatsApp, sendReactionWhatsApp } from "./send.js";
 
 export const whatsAppActionRuntime = {
   resolveAuthorizedWhatsAppOutboundTarget,
   sendReactionWhatsApp,
+  editMessageWhatsApp,
+  deleteMessageWhatsApp,
 };
 
 export async function handleWhatsAppAction(
@@ -67,6 +69,55 @@ export async function handleWhatsAppAction(
       return jsonResult({ ok: true, added: emoji });
     }
     return jsonResult({ ok: true, removed: true });
+  }
+
+  if (action === "edit" || action === "delete") {
+    // Off unless `channels.whatsapp.actions.messages` is enabled.
+    if (!whatsAppConfig || !isActionEnabled("messages", false)) {
+      throw new Error(
+        action === "edit"
+          ? "WhatsApp message edits are disabled."
+          : "WhatsApp message deletes are disabled.",
+      );
+    }
+    const accountId = readStringParam(params, "accountId");
+    const chatJid = readStringParam(params, "chatJid", { required: true });
+    const messageId = readStringParam(params, "messageId", { required: true });
+    // Only the bot's own messages can be changed. Reject an explicit claim that
+    // the target belongs to someone else; the send key is always forced to
+    // `fromMe: true`, so a foreign message id can never be matched.
+    if (params.fromMe === false) {
+      throw new Error("WhatsApp can only edit or delete the bot's own messages.");
+    }
+    const participant = readStringParam(params, "participant");
+    const resolved = whatsAppActionRuntime.resolveAuthorizedWhatsAppOutboundTarget({
+      cfg,
+      chatJid,
+      accountId,
+      actionLabel: action,
+    });
+    if (action === "edit") {
+      const content = readStringParam(params, "content", {
+        required: true,
+        allowEmpty: true,
+        trim: false,
+        label: "message",
+      });
+      await whatsAppActionRuntime.editMessageWhatsApp(resolved.to, messageId, content, {
+        verbose: false,
+        participant,
+        accountId: resolved.accountId,
+        cfg,
+      });
+      return jsonResult({ ok: true, edited: true });
+    }
+    await whatsAppActionRuntime.deleteMessageWhatsApp(resolved.to, messageId, {
+      verbose: false,
+      participant,
+      accountId: resolved.accountId,
+      cfg,
+    });
+    return jsonResult({ ok: true, deleted: true });
   }
 
   throw new Error(`Unsupported WhatsApp action: ${action}`);

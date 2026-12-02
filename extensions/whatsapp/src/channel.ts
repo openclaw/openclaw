@@ -242,12 +242,21 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           if (gate("polls")) {
             actions.push("poll");
           }
+          if (gate("messages", false)) {
+            actions.push("edit", "delete");
+          }
           actions.push("upload-file");
           return { actions };
         },
-        supportsAction: ({ action }) => action === "react" || action === "upload-file",
+        supportsAction: ({ action }) =>
+          action === "react" ||
+          action === "upload-file" ||
+          action === "edit" ||
+          action === "delete",
         resolveExecutionMode: ({ action }) =>
-          action === "react" || action === "upload-file" ? "gateway" : "local",
+          action === "react" || action === "upload-file" || action === "edit" || action === "delete"
+            ? "gateway"
+            : "local",
         handleAction: async (params) =>
           await (await loadWhatsAppChannelReactAction()).handleWhatsAppMessageAction(params),
       },

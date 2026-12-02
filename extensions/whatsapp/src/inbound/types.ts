@@ -42,6 +42,24 @@ export type ActiveWebListener = {
     participant?: string,
   ) => Promise<WhatsAppSendResult>;
   sendComposingTo: (to: string) => Promise<void>;
+  /**
+   * Edit a message the account authored. Optional so existing listener mocks
+   * keep working; callers must handle a listener that lacks the capability.
+   */
+  editMessage?: (
+    chatJid: string,
+    messageId: string,
+    text: string,
+    fromMe: boolean,
+    participant?: string,
+  ) => Promise<void>;
+  /** Revoke a message the account authored. Optional for the same reason. */
+  deleteMessage?: (
+    chatJid: string,
+    messageId: string,
+    fromMe: boolean,
+    participant?: string,
+  ) => Promise<void>;
   close?: () => Promise<void>;
 };
 

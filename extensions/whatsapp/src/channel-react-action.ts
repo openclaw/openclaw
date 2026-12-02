@@ -154,6 +154,28 @@ export async function handleWhatsAppMessageAction(params: WhatsAppMessageActionP
   if (params.action === "upload-file") {
     return await handleWhatsAppUploadFileAction(params);
   }
+  if (params.action === "edit" || params.action === "delete") {
+    const messageId = readStringOrNumberParam(params.params, "messageId", { required: true });
+    return await handleWhatsAppAction(
+      {
+        action: params.action,
+        chatJid:
+          readWhatsAppActionChatJid(params) ??
+          readStringParam(params.params, "to", { required: true }),
+        messageId,
+        // The message tool carries the new text in `message`.
+        ...(params.action === "edit"
+          ? {
+              content: readStringParam(params.params, "message", { allowEmpty: true, trim: false }),
+            }
+          : {}),
+        participant: readStringParam(params.params, "participant"),
+        accountId: params.accountId ?? undefined,
+        fromMe: typeof params.params.fromMe === "boolean" ? params.params.fromMe : undefined,
+      },
+      params.cfg,
+    );
+  }
   if (params.action !== "react") {
     throw new Error(`Action ${params.action} is not supported for provider ${WHATSAPP_CHANNEL}.`);
   }

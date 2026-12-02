@@ -6,14 +6,23 @@ import { handleWhatsAppAction, whatsAppActionRuntime } from "./action-runtime.js
 
 const originalWhatsAppActionRuntime = { ...whatsAppActionRuntime };
 const sendReactionWhatsApp = vi.fn(async () => undefined);
+const editMessageWhatsApp = vi.fn(async () => undefined);
+const deleteMessageWhatsApp = vi.fn(async () => undefined);
 
 const enabledConfig = {
   channels: { whatsapp: { actions: { reactions: true } } },
 } as OpenClawConfig;
 
+const messagesEnabledConfig = {
+  channels: { whatsapp: { actions: { messages: true }, allowFrom: ["*"] } },
+} as OpenClawConfig;
+
+const DM_CHAT_JID = "123@s.whatsapp.net";
+const GROUP_CHAT_JID = "12345@g.us";
+
 const reaction = {
   action: "react",
-  chatJid: "123@s.whatsapp.net",
+  chatJid: DM_CHAT_JID,
   messageId: "msg1",
   emoji: "✅",
 };
@@ -50,6 +59,8 @@ describe("handleWhatsAppAction", () => {
     vi.clearAllMocks();
     Object.assign(whatsAppActionRuntime, originalWhatsAppActionRuntime, {
       sendReactionWhatsApp,
+      editMessageWhatsApp,
+      deleteMessageWhatsApp,
     });
   });
 
@@ -120,14 +131,14 @@ describe("handleWhatsAppAction", () => {
     await handleWhatsAppAction(
       {
         ...reaction,
-        chatJid: "12345@g.us",
+        chatJid: GROUP_CHAT_JID,
         emoji: "🎉",
         participant: "123@lid",
       },
       enabledConfig,
     );
     expectLastReactionSend({
-      chat: "12345@g.us",
+      chat: GROUP_CHAT_JID,
       messageId: "msg1",
       emoji: "🎉",
       accountId: DEFAULT_ACCOUNT_ID,
@@ -195,7 +206,7 @@ describe("handleWhatsAppAction", () => {
           actions: { reactions: true },
           accounts: {
             work: {
-              allowFrom: ["123@s.whatsapp.net"],
+              allowFrom: [DM_CHAT_JID],
             },
           },
         },
@@ -209,6 +220,84 @@ describe("handleWhatsAppAction", () => {
       messageId: "msg1",
       emoji: "✅",
       accountId: "work",
+    });
+  });
+
+  describe("edit and delete", () => {
+    it.each(["edit", "delete"] as const)("is disabled by default for %s", async (action) => {
+      await expect(
+        handleWhatsAppAction(
+          { action, chatJid: DM_CHAT_JID, messageId: "msg1", content: "fixed" },
+          enabledConfig,
+        ),
+      ).rejects.toThrow(
+        action === "edit"
+          ? /WhatsApp message edits are disabled/
+          : /WhatsApp message deletes are disabled/,
+      );
+      expect(editMessageWhatsApp).not.toHaveBeenCalled();
+      expect(deleteMessageWhatsApp).not.toHaveBeenCalled();
+    });
+
+    it("stays disabled when WhatsApp is not configured", async () => {
+      await expect(
+        handleWhatsAppAction(
+          { action: "edit", chatJid: DM_CHAT_JID, messageId: "msg1", content: "x" },
+          {} as OpenClawConfig,
+        ),
+      ).rejects.toThrow(/WhatsApp message edits are disabled/);
+    });
+
+    it("edits the bot's own message when the messages switch is enabled", async () => {
+      await handleWhatsAppAction(
+        { action: "edit", chatJid: DM_CHAT_JID, messageId: "msg1", content: "fixed" },
+        messagesEnabledConfig,
+      );
+      expect(editMessageWhatsApp).toHaveBeenLastCalledWith("+123", "msg1", "fixed", {
+        verbose: false,
+        participant: undefined,
+        accountId: DEFAULT_ACCOUNT_ID,
+        cfg: messagesEnabledConfig,
+      });
+      expect(deleteMessageWhatsApp).not.toHaveBeenCalled();
+    });
+
+    it("deletes the bot's own message", async () => {
+      await handleWhatsAppAction(
+        { action: "delete", chatJid: GROUP_CHAT_JID, messageId: "msg1" },
+        messagesEnabledConfig,
+      );
+      expect(deleteMessageWhatsApp).toHaveBeenLastCalledWith(GROUP_CHAT_JID, "msg1", {
+        verbose: false,
+        participant: undefined,
+        accountId: DEFAULT_ACCOUNT_ID,
+        cfg: messagesEnabledConfig,
+      });
+    });
+
+    it("refuses to mutate a message the caller marks as another author's", async () => {
+      await expect(
+        handleWhatsAppAction(
+          {
+            action: "delete",
+            chatJid: DM_CHAT_JID,
+            messageId: "msg1",
+            fromMe: false,
+          },
+          messagesEnabledConfig,
+        ),
+      ).rejects.toThrow(/only edit or delete the bot's own messages/);
+      expect(deleteMessageWhatsApp).not.toHaveBeenCalled();
+    });
+
+    it("requires the new text when editing", async () => {
+      await expect(
+        handleWhatsAppAction(
+          { action: "edit", chatJid: DM_CHAT_JID, messageId: "msg1" },
+          messagesEnabledConfig,
+        ),
+      ).rejects.toThrow(/message required/);
+      expect(editMessageWhatsApp).not.toHaveBeenCalled();
     });
   });
 });

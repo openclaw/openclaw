@@ -39,13 +39,22 @@ vi.mock("./channel-react-action.runtime.js", async () => {
       args: Record<string, unknown>;
       toolContext?: { currentMessageId?: string | number | null };
     }) => args.messageId ?? toolContext?.currentMessageId ?? null,
-    readStringOrNumberParam: (params: Record<string, unknown>, key: string) => {
+    readStringOrNumberParam: (
+      params: Record<string, unknown>,
+      key: string,
+      options?: { required?: boolean },
+    ) => {
       const value = params[key];
       if (typeof value === "number" && Number.isFinite(value)) {
-        return value;
+        return String(value);
       }
       if (typeof value === "string" && value.trim()) {
         return value;
+      }
+      if (options?.required) {
+        const err = new Error(`${key} required`);
+        err.name = "ToolInputError";
+        throw err;
       }
       return undefined;
     },
@@ -486,5 +495,49 @@ describe("whatsapp react action messageId resolution", () => {
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).name).toBe("ToolInputError");
     expect(hoisted.handleWhatsAppAction).not.toHaveBeenCalled();
+  });
+
+  describe("edit and delete routing", () => {
+    const edit = (params: Record<string, unknown>, options?: ActionOptions) =>
+      action("edit", params, options);
+    const remove = (params: Record<string, unknown>, options?: ActionOptions) =>
+      action("delete", params, options);
+
+    it("maps the tool's message field to edit content", async () => {
+      await edit({ to: "+1555", messageId: "msg-1", message: "fixed" });
+      expect(hoisted.handleWhatsAppAction).toHaveBeenCalledWith(
+        {
+          action: "edit",
+          chatJid: "+1555",
+          messageId: "msg-1",
+          content: "fixed",
+          participant: undefined,
+          accountId: "default",
+          fromMe: undefined,
+        },
+        baseCfg,
+      );
+    });
+
+    it("forwards delete without content and preserves fromMe", async () => {
+      await remove({ to: "+1555", messageId: 42, fromMe: true });
+      expect(hoisted.handleWhatsAppAction).toHaveBeenCalledWith(
+        {
+          action: "delete",
+          chatJid: "+1555",
+          messageId: "42",
+          participant: undefined,
+          accountId: "default",
+          fromMe: true,
+        },
+        baseCfg,
+      );
+    });
+
+    it("requires a messageId for edit and delete", async () => {
+      await expect(edit({ to: "+1555", message: "fixed" })).rejects.toThrow(/messageId required/);
+      await expect(remove({ to: "+1555" })).rejects.toThrow(/messageId required/);
+      expect(hoisted.handleWhatsAppAction).not.toHaveBeenCalled();
+    });
   });
 });

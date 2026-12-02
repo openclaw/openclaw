@@ -149,7 +149,7 @@ export async function handleDiscordMessageManagementAction(ctx: DiscordMessaging
               account: resolveDiscordAccount({ cfg: ctx.cfg, accountId: ctx.accountId }),
             },
           ).textWithMentions;
-      await ctx.assertReadTargetAllowed({ channelId });
+      await ctx.assertOwnMessageMutationAllowed({ channelId, messageId });
       const message = await discordMessagingActionRuntime.editMessageDiscord(
         channelId,
         messageId,
@@ -169,7 +169,11 @@ export async function handleDiscordMessageManagementAction(ctx: DiscordMessaging
       }
       const channelId = ctx.resolveChannelId();
       const messageId = readStringParam(ctx.params, "messageId", { required: true });
-      await ctx.assertReadTargetAllowed({ channelId });
+      if (deleting) {
+        await ctx.assertOwnMessageMutationAllowed({ channelId, messageId });
+      } else {
+        await ctx.assertReadTargetAllowed({ channelId });
+      }
       const mutate = deleting
         ? discordMessagingActionRuntime.deleteMessageDiscord
         : ctx.action === "pinMessage"

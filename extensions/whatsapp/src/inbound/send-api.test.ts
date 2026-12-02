@@ -26,6 +26,7 @@ import {
 const DM_JID = "1555@s.whatsapp.net";
 const GROUP_JID = "120363000000000000@g.us";
 const LID_JID = "277038292303944@lid";
+const PARTICIPANT_JID = "1999@s.whatsapp.net";
 const MEDIA = Buffer.from("media");
 
 const recordChannelActivity = vi.hoisted(() => vi.fn());
@@ -272,10 +273,28 @@ describe("createWebSendApi", () => {
       remoteJid: DM_JID,
       id: "msg-2",
       fromMe: false,
-      participant: "1999@s.whatsapp.net",
+      participant: PARTICIPANT_JID,
     };
     expectSend({ react: { text: "👍", key } });
     expectAccepted(res, "reaction", "msg-1");
+  });
+
+  it("edits and deletes with an own-message key", async () => {
+    await api.editMessage("+1555", "msg-2", "fixed", true);
+    expect(sendMessage).toHaveBeenNthCalledWith(1, DM_JID, {
+      text: "fixed",
+      edit: { remoteJid: DM_JID, id: "msg-2", fromMe: true, participant: undefined },
+    });
+
+    await api.deleteMessage("+1555", "msg-2", true, "+1999");
+    expect(sendMessage).toHaveBeenNthCalledWith(2, DM_JID, {
+      delete: {
+        remoteJid: DM_JID,
+        id: "msg-2",
+        fromMe: true,
+        participant: PARTICIPANT_JID,
+      },
+    });
   });
 
   it("rejects an unaccepted Baileys voice send without recording outbound activity", async () => {

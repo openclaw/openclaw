@@ -247,6 +247,42 @@ export function createWebSendApi(params: {
       });
       return normalizeWhatsAppSendResult(result, "reaction");
     },
+    editMessage: async (
+      chatJid: string,
+      messageId: string,
+      text: string,
+      fromMe: boolean,
+      participant?: string,
+    ): Promise<void> => {
+      // Resolve DM targets through the same LID-aware path as normal sends so
+      // the edit targets the delivered WhatsApp message key.
+      const jid = resolveOutboundJid(chatJid);
+      await params.sock.sendMessage(jid, {
+        text,
+        edit: {
+          remoteJid: jid,
+          id: messageId,
+          fromMe,
+          participant: participant ? toWhatsappJid(participant) : undefined,
+        },
+      });
+    },
+    deleteMessage: async (
+      chatJid: string,
+      messageId: string,
+      fromMe: boolean,
+      participant?: string,
+    ): Promise<void> => {
+      const jid = resolveOutboundJid(chatJid);
+      await params.sock.sendMessage(jid, {
+        delete: {
+          remoteJid: jid,
+          id: messageId,
+          fromMe,
+          participant: participant ? toWhatsappJid(participant) : undefined,
+        },
+      });
+    },
     sendComposingTo: async (to: string): Promise<void> => {
       const jid = resolveOutboundJid(to);
       if (isWhatsAppNewsletterJid(jid)) {

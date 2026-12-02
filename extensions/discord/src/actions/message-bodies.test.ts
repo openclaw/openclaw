@@ -16,7 +16,10 @@ const channelId = "123456789012345678";
 const messageId = "223456789012345678";
 const guildId = "323456789012345678";
 const threadId = "623456789012345678";
-const token = "synthetic-message-body-token";
+// A Discord bot token whose leading segment base64-decodes to the bot user id,
+// so delegated edits can prove the message is the bot's own without a network probe.
+const botUserId = "123456789012345678";
+const token = "MTIzNDU2Nzg5MDEyMzQ1Njc4.synthetic.message-body-token";
 const attachment = { id: "423456789012345678", filename: "example.txt", size: 4 };
 const config = (overrides: DiscordConfig = {}): OpenClawConfig => ({
   channels: { discord: { token, groupPolicy: "open", ...overrides } },
@@ -64,7 +67,7 @@ beforeAll(async () => {
                 }
             : { id: messageId, channel_id: channelId, ...current, ...body };
         if (method === "GET" && path === `${messagePath()}/${messageId}`) {
-          result = { id: messageId, reactions: [] };
+          result = { id: messageId, author: { id: botUserId }, reactions: [] };
         } else if (method === "POST" && path === "/v10/users/@me/channels") {
           result = {
             id: body.recipient_id === "523456789012345678" ? channelId : "723456789012345678",

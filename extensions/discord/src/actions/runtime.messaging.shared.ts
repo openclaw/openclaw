@@ -9,7 +9,12 @@ import type {
   OpenClawConfig,
 } from "openclaw/plugin-sdk/config-contracts";
 import { resolveOpenProviderRuntimeGroupPolicy } from "openclaw/plugin-sdk/runtime-group-policy";
-import { mergeDiscordAccountConfig, resolveDefaultDiscordAccountId } from "../accounts.js";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  mergeDiscordAccountConfig,
+  resolveDefaultDiscordAccountId,
+  resolveDiscordAccount,
+} from "../accounts.js";
 import { isDiscordThreadChannelType } from "../channel-type.js";
 import { createDiscordRuntimeAccountContext } from "../client.js";
 import {
@@ -20,6 +25,7 @@ import {
   resolveDiscordChannelConfigWithFallback,
   type DiscordGuildEntryResolved,
 } from "../monitor/allow-list.js";
+import { parseApplicationIdFromToken } from "../probe.js";
 import * as discordMessagingActionRuntime from "../send.js";
 import { resolveDiscordTargetChannelId } from "../send.shared.js";
 import type { DiscordReactOpts } from "../send.types.js";
@@ -68,6 +74,16 @@ export type DiscordMessagingActionContext = {
     guildId?: string;
     channelId: string;
     requireGuildMetadata?: boolean;
+    /**
+     * Allows a delegated edit/delete to reach a DM/GroupDM target that the
+     * conversation-read gate would otherwise block. Callers must still prove
+     * ownership of the target message (see `assertOwnMessageMutationAllowed`).
+     */
+    allowOwnMessageTarget?: boolean;
+  }) => Promise<void>;
+  assertOwnMessageMutationAllowed: (params: {
+    channelId: string;
+    messageId: string;
   }) => Promise<void>;
   assertGuildReadTargetAllowed: (params: {
     guildId: string;
@@ -436,6 +452,74 @@ export function createDiscordMessagingActionContext(params: {
     }
     return groupPolicy !== "disabled" && isDiscordGuildReadTargetVisible(guildInfo, target);
   };
+  const resolveReadTargetChannelId = () =>
+    resolveDiscordChannelId(
+      readStringParam(params.input, "channelId", {
+        required: true,
+      }),
+    );
+  const resolveBotUserId = (): string | undefined => {
+    const token = resolveDiscordAccount({ cfg: params.cfg, accountId }).token;
+    return token ? parseApplicationIdFromToken(token) : undefined;
+  };
+  const assertReadTargetAllowed = async ({
+    guildId,
+    channelId,
+    requireGuildMetadata,
+    allowOwnMessageTarget,
+  }: {
+    guildId?: string;
+    channelId: string;
+    requireGuildMetadata?: boolean;
+    allowOwnMessageTarget?: boolean;
+  }): Promise<void> => {
+    const targetChannelId = resolveDiscordChannelId(channelId);
+    const target = await resolveReadTargetContext(targetChannelId);
+    if (requireGuildMetadata && (!guildId || !target.metadataKnown || target.guildId !== guildId)) {
+      throw new Error("Discord active thread parent metadata is unavailable.");
+    }
+    const currentConversation = isCurrentReadTarget(targetChannelId);
+    if (guildId && target.metadataKnown && target.guildId !== guildId) {
+      throw new Error("Discord read target channel is not allowed.");
+    }
+    const targetGuildId = guildId || target.guildId;
+    const guildInfo = targetGuildId ? await resolveReadGuildEntry(targetGuildId) : null;
+    // Known non-guild targets must never borrow a guild wildcard or channel
+    // allowlist. Unknown metadata may use only the helper's fail-closed,
+    // stable-ID path while every plausible non-guild scope remains enabled.
+    const allowedWithoutGuild =
+      !targetGuildId &&
+      !target.metadataKnown &&
+      Object.values(guilds ?? {}).some((candidateGuildInfo) =>
+        isDiscordReadTargetAllowedInGuild({
+          groupPolicy,
+          guildInfo: candidateGuildInfo ?? null,
+          target,
+        }),
+      );
+    // A delegated own-message mutation may reach a non-guild (DM/GroupDM)
+    // target that the read gate blocks, because it returns no content and
+    // later proves the bot authored the message. Guild channels keep the
+    // full guild policy check so blocked channels retain their error.
+    const allowOwnMutatedTarget =
+      allowOwnMessageTarget === true &&
+      !directOperator &&
+      !target.guildId &&
+      isExpandedReadTargetEnabled(null, target, false);
+    if (
+      (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
+      (currentConversation && isExpandedReadTargetEnabled(guildInfo, target, true)) ||
+      allowOwnMutatedTarget
+    ) {
+      return;
+    }
+    const allowed = targetGuildId
+      ? isDiscordReadTargetAllowedInGuild({ groupPolicy, guildInfo, target })
+      : allowedWithoutGuild;
+    if (!allowed) {
+      throw new Error("Discord read target channel is not allowed.");
+    }
+  };
   return {
     action: params.action,
     params: params.input,
@@ -444,51 +528,43 @@ export function createDiscordMessagingActionContext(params: {
     accountConfig,
     options: params.options,
     accountId,
-    resolveChannelId: () =>
-      resolveDiscordChannelId(
-        readStringParam(params.input, "channelId", {
-          required: true,
-        }),
-      ),
-    assertReadTargetAllowed: async ({ guildId, channelId, requireGuildMetadata }) => {
-      const targetChannelId = resolveDiscordChannelId(channelId);
-      const target = await resolveReadTargetContext(targetChannelId);
-      if (
-        requireGuildMetadata &&
-        (!guildId || !target.metadataKnown || target.guildId !== guildId)
-      ) {
-        throw new Error("Discord active thread parent metadata is unavailable.");
-      }
-      const currentConversation = isCurrentReadTarget(targetChannelId);
-      if (guildId && target.metadataKnown && target.guildId !== guildId) {
-        throw new Error("Discord read target channel is not allowed.");
-      }
-      const targetGuildId = guildId || target.guildId;
-      const guildInfo = targetGuildId ? await resolveReadGuildEntry(targetGuildId) : null;
-      // Known non-guild targets must never borrow a guild wildcard or channel
-      // allowlist. Unknown metadata may use only the helper's fail-closed,
-      // stable-ID path while every plausible non-guild scope remains enabled.
-      const allowedWithoutGuild =
-        !targetGuildId &&
-        !target.metadataKnown &&
-        Object.values(guilds ?? {}).some((candidateGuildInfo) =>
-          isDiscordReadTargetAllowedInGuild({
-            groupPolicy,
-            guildInfo: candidateGuildInfo ?? null,
-            target,
-          }),
-        );
-      if (
-        (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
-        (currentConversation && isExpandedReadTargetEnabled(guildInfo, target, true))
-      ) {
+    resolveChannelId: resolveReadTargetChannelId,
+    assertReadTargetAllowed,
+    // Mutating an existing message (edit/delete) never returns content. A
+    // delegated (agent) call may only touch a message the bot itself authored,
+    // even when the read-target gate would allow reads in that channel (for
+    // example a guild channel where the bot can manage messages).
+    assertOwnMessageMutationAllowed: async ({ channelId, messageId }) => {
+      if (directOperator) {
+        // Direct operator behavior is unchanged: only the read gate applies.
+        await assertReadTargetAllowed({ channelId });
         return;
       }
-      const allowed = targetGuildId
-        ? isDiscordReadTargetAllowedInGuild({ groupPolicy, guildInfo, target })
-        : allowedWithoutGuild;
-      if (!allowed) {
-        throw new Error("Discord read target channel is not allowed.");
+      // Keep the read gate (and its error) for blocked guild channels while
+      // letting the ownership check below reach the bot's own DM messages.
+      await assertReadTargetAllowed({ channelId, allowOwnMessageTarget: true });
+      const botUserId = resolveBotUserId();
+      if (!botUserId) {
+        throw new Error(
+          "Discord message edit/delete is unavailable: the bot's own user id could not be resolved.",
+        );
+      }
+      let message: unknown;
+      try {
+        message = await discordMessagingActionRuntime.fetchMessageDiscord(
+          channelId,
+          messageId,
+          withOpts(),
+        );
+      } catch {
+        throw new Error(
+          "Discord message edit/delete is unavailable: the target message could not be read.",
+        );
+      }
+      const author = isRecord(message) ? message.author : undefined;
+      const authorId = isRecord(author) ? readDiscordChannelStringField(author, "id") : undefined;
+      if (!authorId || authorId !== botUserId) {
+        throw new Error("Discord message edit/delete is only allowed for the bot's own messages.");
       }
     },
     assertGuildReadTargetAllowed: async ({

@@ -334,6 +334,77 @@ export async function sendReactionWhatsApp(
   );
 }
 
+/**
+ * Edit a message the account authored. Only `fromMe` messages are editable, so
+ * the key is always built with `fromMe: true`; a foreign message id can never
+ * match. WhatsApp also expires editability after a short window.
+ */
+export async function editMessageWhatsApp(
+  chatJid: string,
+  messageId: string,
+  text: string,
+  options: {
+    verbose: boolean;
+    participant?: string;
+    accountId?: string;
+    cfg: OpenClawConfig;
+  },
+): Promise<void> {
+  const cfg = requireRuntimeConfig(options.cfg, "WhatsApp message edit");
+  const { listener: active } = requireOutboundActiveWebListener({
+    cfg,
+    accountId: options.accountId,
+  });
+  const editMessage = active.editMessage;
+  if (!editMessage) {
+    throw new PlatformMessageNotDispatchedError(
+      "The active WhatsApp listener does not support editing messages.",
+      { cause: undefined, retryable: false },
+    );
+  }
+  try {
+    await editMessage(chatJid, messageId, text, true, options.participant);
+  } catch (error) {
+    throw new Error(
+      "WhatsApp could not edit the message. Only the bot's own messages can be edited, and WhatsApp limits how long a sent message stays editable.",
+      { cause: error },
+    );
+  }
+}
+
+/** Revoke a message the account authored (same `fromMe: true` guarantee as edits). */
+export async function deleteMessageWhatsApp(
+  chatJid: string,
+  messageId: string,
+  options: {
+    verbose: boolean;
+    participant?: string;
+    accountId?: string;
+    cfg: OpenClawConfig;
+  },
+): Promise<void> {
+  const cfg = requireRuntimeConfig(options.cfg, "WhatsApp message delete");
+  const { listener: active } = requireOutboundActiveWebListener({
+    cfg,
+    accountId: options.accountId,
+  });
+  const deleteMessage = active.deleteMessage;
+  if (!deleteMessage) {
+    throw new PlatformMessageNotDispatchedError(
+      "The active WhatsApp listener does not support deleting messages.",
+      { cause: undefined, retryable: false },
+    );
+  }
+  try {
+    await deleteMessage(chatJid, messageId, true, options.participant);
+  } catch (error) {
+    throw new Error(
+      "WhatsApp could not delete the message. Only the bot's own messages can be deleted, and WhatsApp limits how long a sent message stays revocable.",
+      { cause: error },
+    );
+  }
+}
+
 export async function sendPollWhatsApp(
   to: string,
   poll: PollInput,
