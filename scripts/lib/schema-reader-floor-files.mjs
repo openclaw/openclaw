@@ -25,10 +25,22 @@ export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "src/state/openclaw-state-schema-publication.ts",
   "src/infra/database-engine/postgres-catalog.ts",
   "scripts/check-schema-reader-floor.mts",
+  "scripts/generate-postgres-schema.mts",
+  "scripts/lib/postgres-runtime-source.mts",
+  "scripts/lib/postgres-schema-catalog.mts",
+  "scripts/lib/postgres-schema-triggers.mts",
   "scripts/lib/schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor-files.mjs",
   "scripts/lib/sqlite-schema-catalog.mts",
 ];
+
+/** Existing generated migration programs need the same handling as classifier source. */
+export function isSchemaReaderFloorGuardFile(file) {
+  return (
+    SCHEMA_READER_FLOOR_GUARD_FILES.includes(file) ||
+    /^src\/state\/postgres-schema\.generated\/(?:agent|state)-v\d+-v\d+\.postgres\.sql$/.test(file)
+  );
+}
 
 /** Modules whose exported compatibility objects decide what the classifier tolerates. */
 export const SCHEMA_READER_FLOOR_ALLOWLIST_FILES = {

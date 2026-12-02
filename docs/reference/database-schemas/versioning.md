@@ -55,8 +55,14 @@ PostgreSQL facts use the same base-reader definition classifier and allowances
 as SQLite, with PostgreSQL's admission owner deciding nullable additions.
 Generated DDL edits with unchanged catalog facts cannot be classified and also
 fail if the floor does not advance. New allowlist entries for existing objects
-and classifier edits remain guarded. The check has no in-repo bypass;
-maintainers land an intended floor raise by hand.
+and classifier edits remain guarded. The same classifier-source guard covers
+the PostgreSQL generator, catalog translator, trigger translator, runtime-source
+writer, and edits to already-existing versioned generated migration DDL files.
+A benign refactor in those owners or an edit to existing migration DDL therefore
+needs the same explicit handling as a classifier edit, even beside an additive
+catalog change. Newly added migration DDL files are classified through their
+catalog and declared floor instead. The check has no in-repo bypass; maintainers
+land an intended floor raise by hand.
 
 An edit to an existing PostgreSQL migration is detected only when its generated
 catalog or DDL changes. SQL-only edits with unchanged generated outputs, data
