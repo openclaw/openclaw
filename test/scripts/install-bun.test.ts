@@ -42,27 +42,47 @@ function fixture() {
     bun,
     `#!/bin/bash
 set -eu
+archive_manifest() {
+  tar -xOzf "$1" package/package.json 2>/dev/null || tar -xOzf "$1" ./package.json
+}
 case "$1" in
   --revision) echo '${revision}' ;;
+  info) exit 1 ;; # Synthetic registry uses Bun's scriptless resolution fallback.
   pm)
     if [[ "$2" == bin ]]; then echo "$HOME/.bun/bin"; exit 0; fi
+    if [[ "$2" == ls ]]; then
+      mkdir -p "$HOME/bun-global"
+      echo "$HOME/bun-global node_modules (1 installed)"
+      exit 0
+    fi
     [[ "$2" == pack && "$3" == --ignore-scripts ]] || exit 78
-    mkdir -p "$FIXTURE_ROOT/archive"
-    cp -R "$7" "$FIXTURE_ROOT/archive/package"
-    tar -czf "$9" -C "$FIXTURE_ROOT/archive" package
+    pack="$(mktemp -d "$FIXTURE_ROOT/archive.XXXXXXXX")"
+    cp -R "$7" "$pack/package"
+    tar -czf "$9" -C "$pack" package
     ;;
   -e) exec "$REAL_NODE" "$@" ;;
   add)
     if [[ "$3" == --ignore-scripts ]]; then
       pkg="$BUN_INSTALL_GLOBAL_DIR/node_modules/openclaw"
       mkdir -p "$pkg"
-      cp "$FIXTURE_ROOT/target-manifest.json" "$pkg/package.json"
-      echo '{"name":"openclaw","version":"0.0.0"}' > "$FIXTURE_ROOT/target-manifest.json"
-      # A data-only compatibility check can inspect this package without parsing JavaScript.
-      printf 'not a JavaScript module!\\n' > "$pkg/node-sqlite-capabilities.mjs"
+      if [[ -f "$4" ]]; then
+        archive_manifest "$4" > "$pkg/package.json" || exit 86
+      else
+        cp "$FIXTURE_ROOT/target-manifest.json" "$pkg/package.json"
+        echo '{"name":"openclaw","version":"0.0.0"}' > "$FIXTURE_ROOT/target-manifest.json"
+        # Package metadata must be readable even when a module is invalid JavaScript.
+        printf 'not a JavaScript module!\\n' > "$pkg/node-sqlite-capabilities.mjs"
+      fi
       exit 0
     fi
-    if [[ -f "$4" ]]; then printf '%s' "$4" > "$FIXTURE_ROOT/live-archive"; fi
+    if [[ "\${LIVE_ADD_FAIL:-0}" == 1 ]]; then exit 79; fi
+    if [[ -f "$4" ]]; then
+      printf '%s' "$4" > "$FIXTURE_ROOT/live-archive"
+      archive_manifest "$4" > "$FIXTURE_ROOT/live-manifest.json"
+      printf '{"dependencies":{"openclaw":"%s"}}' "$4" > "$HOME/bun-global/package.json"
+    else
+      printf '{"dependencies":{"openclaw":"2026.10.1"}}' > "$HOME/bun-global/package.json"
+    fi
     printf 'add:%s launcher:%s\\n' "$*" "$OPENCLAW_PACKAGE_BUN_LAUNCHER" >> "$FIXTURE_ROOT/effects"
     if command -v node >/dev/null; then echo 'Node visible during Bun install' >&2; exit 77; fi
     mkdir -p "$HOME/.bun/bin" "$HOME/package/scripts/lib"
@@ -472,6 +492,7 @@ describe("install.sh Bun runtime", () => {
     { spec: "github:example/openclaw#release", declaration: false, accepted: true },
     { spec: "github:example/openclaw#release", declaration: true, accepted: false },
     { spec: "./custom.tgz", declaration: undefined, accepted: false },
+    { spec: "./invalid.tgz", declaration: "invalid", accepted: false },
   ])(
     "checks the exact SQLite target for $spec ($declaration)",
     ({ spec, declaration, accepted }) => {
@@ -499,18 +520,36 @@ describe("install.sh Bun runtime", () => {
       expect(result.status, output(result)).toBe(accepted ? 0 : 1);
       if (accepted) {
         const file = readFileSync(join(f.root, "live-archive"), "utf8");
-        expect(file).toBe(
-          join(f.home, ".openclaw/tools/bun-packages", sha(readFileSync(file)) + ".tgz"),
+        const store = join(f.home, "bun-global/.openclaw-archives");
+        expect(readdirSync(store).map((name) => join(store, name))).toEqual([file]);
+        expect(readFileSync(join(f.root, "live-manifest.json"), "utf8")).toBe(
+          JSON.stringify(manifest),
         );
-        const saved = spawnSync("tar", ["-xOzf", file, "package/package.json"], {
-          encoding: "utf8",
-        });
-        expect(saved.stdout).toBe(JSON.stringify(manifest));
+        if (declaration === false) {
+          writeFileSync(join(f.root, "target-manifest.json"), JSON.stringify(manifest));
+          const failed = f.run(
+            ["--runtime", "bun", "--bun-path", f.bun, "--version", spec, "--no-onboard"],
+            {
+              NODE_OPTIONS: `--require=${preload}`,
+              LIVE_ADD_FAIL: "1",
+            },
+          );
+          expect(failed.status, output(failed)).not.toBe(0);
+          expect(readdirSync(store).map((name) => join(store, name))).toEqual([file]);
+          const replacement = f.run(["--runtime", "bun", "--bun-path", f.bun, "--no-onboard"]);
+          expect(replacement.status, output(replacement)).toBe(0);
+          expect(readdirSync(store)).toEqual([]);
+        }
       } else {
-        expect(output(result)).toContain(
-          declaration ? "cannot recover a mapped WAL index" : "Cannot verify",
-        );
-        expect(output(result)).toContain("--runtime node");
+        if (declaration === "invalid") {
+          expect(output(result)).toContain("Select a valid OpenClaw package");
+          expect(output(result)).not.toContain("--runtime node");
+        } else {
+          expect(output(result)).toContain(
+            declaration ? "cannot recover a mapped WAL index" : "Cannot verify",
+          );
+          expect(output(result)).toContain("--runtime node");
+        }
         expect(existsSync(join(f.root, "effects"))).toBe(false);
       }
     },

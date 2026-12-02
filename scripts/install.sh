@@ -3602,38 +3602,49 @@ ensure_bun_sqlite() {
     fi
     [[ -n "$target_sqlite" ]] || return 0
 
-    # Resolve mutable specs once, with lifecycle scripts disabled. Inspect the same
-    # archive Bun will install; never import a module from the candidate.
-    local stage="$TMPDIR/target-policy" archive_dir snapshot
-    archive_dir="$(resolve_openclaw_user_path "$(resolve_openclaw_effective_home)/.openclaw/tools/bun-packages")"
-    mkdir -p "$archive_dir"
-    snapshot="$(mktemp -d "$archive_dir/.stage.XXXXXX")"
-    TMPFILES+=("$snapshot")
-    run_quiet_step "Resolving the selected OpenClaw package" env \
-        BUN_INSTALL_GLOBAL_DIR="$stage" BUN_INSTALL_BIN="$stage/bin" \
-        "$BUN_PATH" add -g --ignore-scripts "$1" || return 1
-    : > "$snapshot/empty.toml"
-    run_quiet_step "Preparing the package archive" "$BUN_PATH" pm pack --ignore-scripts \
-        --config "$snapshot/empty.toml" --cwd "$stage/node_modules/openclaw" \
-        --filename "$snapshot/openclaw.tgz" || return 1
-    if ! tar -xOzf "$snapshot/openclaw.tgz" package/package.json | (
-        cd "$snapshot" && "$BUN_PATH" -e '
-            const manifest = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-            const [publishedVersion, sqlite] = process.argv.slice(-2);
-            if (manifest.name !== "openclaw" || typeof manifest.version !== "string" || !manifest.version ||
-                (publishedVersion && manifest.version !== publishedVersion)) {
-                throw new Error("Unexpected package identity in the selected archive");
-            }
-            const required = manifest.openclaw?.requiresMappedWalRecovery;
-            // Published releases predating the declaration used the WAL-reset check.
-            if (required !== false && !(required === undefined && publishedVersion)) {
-                console.error(required === true
-                    ? "SQLite " + sqlite + " cannot recover a mapped WAL index on Windows; this package requires that fix."
-                    : "Cannot verify that the selected package supports SQLite " + sqlite + ".");
-                process.exitCode = 1;
-            }
-        ' -- "$2" "$target_sqlite"
-    ); then
+    check_bun_package_archive "$1" "$2" "$target_sqlite"
+}
+
+# Capture the input before inspecting it. A package archive stays byte-for-byte
+# intact; a directory or Git spec needs Bun to produce its single installable archive.
+check_bun_package_archive() {
+    local spec="$1" published="$2" sqlite="$3" scratch="$TMPDIR/target-policy"
+    local archive="$scratch/openclaw.tgz" staged="$scratch/inspection" compatible
+    mkdir "$scratch"
+    capture_bun_package_archive "$spec" "$published" "$scratch" || return 1
+
+    # Use Bun's archive interpretation for both this scriptless read and the trusted install.
+    if ! run_quiet_step "Reading the selected package manifest" env \
+        BUN_INSTALL_GLOBAL_DIR="$staged" BUN_INSTALL_BIN="$staged/bin" \
+        "$BUN_PATH" add -g --ignore-scripts "$archive"; then
+        ui_error "Select a valid OpenClaw package archive or a published OpenClaw version."
+        return 1
+    fi
+    if ! compatible="$(cd "$scratch" && "$BUN_PATH" -e '
+        const fs = require("node:fs");
+        const [file, published] = process.argv.slice(-2);
+        if (!fs.lstatSync(file).isFile()) throw new Error("Expected a regular package.json");
+        const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (manifest.name !== "openclaw" || typeof manifest.version !== "string" ||
+            !manifest.version || (published && manifest.version !== published)) {
+            throw new Error("Unexpected package name or version");
+        }
+        const requirement = manifest.openclaw?.requiresMappedWalRecovery;
+        if (requirement !== undefined && typeof requirement !== "boolean") {
+            throw new Error("Invalid requiresMappedWalRecovery declaration");
+        }
+        console.log(requirement === false || (requirement === undefined && published) ? "accepted" :
+            requirement === true ? "requires-fix" : "unknown");
+    ' -- "$staged/node_modules/openclaw/package.json" "$published")"; then
+        ui_error "Select a valid OpenClaw package archive or a published OpenClaw version."
+        return 1
+    fi
+    if [[ "$compatible" != accepted ]]; then
+        if [[ "$compatible" == requires-fix ]]; then
+            ui_error "SQLite $sqlite cannot recover a mapped WAL index on Windows; this package requires that fix."
+        else
+            ui_error "Cannot verify that the selected package supports SQLite $sqlite."
+        fi
         if [[ "$OS" == macos ]]; then
             ui_error "Upgrade Homebrew SQLite with brew upgrade sqlite, or select a supported library with OPENCLAW_SQLITE_LIBRARY."
         else
@@ -3641,11 +3652,125 @@ ensure_bun_sqlite() {
         fi
         return 1
     fi
-    # Bun records local archive paths in its global manifest. Keep the accepted
-    # bytes at a content-addressed path after installer scratch is removed.
-    BUN_CHECKED_PACKAGE="$archive_dir/$(bun_sha256 "$snapshot/openclaw.tgz").tgz"
-    chmod 600 "$snapshot/openclaw.tgz"
-    mv -f "$snapshot/openclaw.tgz" "$BUN_CHECKED_PACKAGE"
+    BUN_CHECKED_PACKAGE="$archive"
+}
+
+capture_bun_package_archive() {
+    local spec="$1" published="$2" scratch="$3" archive="$3/openclaw.tgz"
+    local remote_archive=false archive_url="${spec%%[?#]*}"
+    if [[ -n "$published" ]]; then
+        if "$BUN_PATH" info "$spec" dist --json > "$scratch/dist.json"; then
+            remote_archive=true
+        fi
+    elif [[ "$archive_url" == http://* || "$archive_url" == https://* ]]; then
+        if [[ "$archive_url" == *.tgz || "$archive_url" == *.tar.gz ]]; then remote_archive=true; fi
+    fi
+    if [[ "$remote_archive" == true ]]; then
+        local download_status=0
+        (cd "$scratch" && "$BUN_PATH" -e '
+            (async () => {
+                const fs = require("node:fs");
+                const dist = fs.existsSync("dist.json") ? JSON.parse(fs.readFileSync("dist.json", "utf8")) : null;
+                const url = new URL(dist ? dist.tarball : process.argv.at(-1));
+                if (!["https:", "http:"].includes(url.protocol)) throw new Error("Expected a package archive URL");
+                    if (url.username || url.password) { process.exitCode = 3; return; }
+                const response = await fetch(url);
+                // Let Bun handle authenticated registries and legacy integrity formats.
+                if (dist && !/(?:^|\s)sha512-/.test(dist.integrity ?? "")) { process.exitCode = 3; return; }
+                if (response.status === 401 || response.status === 403) { process.exitCode = 3; return; }
+                if (!response.ok) throw new Error("Package download returned HTTP " + response.status);
+                const hash = dist && require("node:crypto").createHash("sha512");
+                const fd = fs.openSync("openclaw.tgz", "wx", 0o600);
+                try {
+                    for await (const chunk of response.body) {
+                        if (hash) hash.update(chunk);
+                        fs.writeFileSync(fd, chunk);
+                    }
+                } finally { fs.closeSync(fd); }
+                if (hash && !String(dist.integrity).split(/\s+/).includes("sha512-" + hash.digest("base64"))) {
+                    throw new Error("Package archive does not match its registry integrity");
+                }
+            })().catch(err => { console.error(err.message); process.exitCode = 1; });
+        ' -- "$spec") || download_status=$?
+        if [[ "$download_status" != 0 && "$download_status" != 3 ]]; then
+            ui_error "Cannot verify the selected package archive. Check the package source or supply a local tarball."
+            return 1
+        fi
+    elif [[ -f "${spec#file:}" ]]; then
+        cp -- "${spec#file:}" "$archive" || return 1
+    fi
+    if [[ ! -f "$archive" ]]; then
+        local source="$scratch/source"
+        run_quiet_step "Resolving the selected OpenClaw source" env \
+            BUN_INSTALL_GLOBAL_DIR="$source" BUN_INSTALL_BIN="$source/bin" \
+            "$BUN_PATH" add -g --ignore-scripts "$spec" || return 1
+        if [[ -n "$published" || "$remote_archive" == true ]]; then
+            # An authenticated resolver already materialized this archive. Applying
+            # the package's packlist again can omit files shipped in the release.
+            COPYFILE_DISABLE=1 tar --exclude=./.bun-tag -czf "$archive" -C "$source/node_modules/openclaw" . || return 1
+        else
+            : > "$scratch/empty.toml"
+            run_quiet_step "Preparing the package archive" "$BUN_PATH" pm pack --ignore-scripts \
+                --config "$scratch/empty.toml" --cwd "$source/node_modules/openclaw" \
+                --filename "$archive" || return 1
+        fi
+    fi
+}
+
+# Bun records file specs in its global project. Keep the checked bytes there and
+# release only this operation's archives that its settled manifest no longer references.
+install_global_bun_package() {
+    local spec="$1" project
+    project="$(NO_COLOR=1 "$BUN_PATH" pm ls -g | sed -n '1s/ node_modules ([0-9][0-9]* installed)$//p')" || project=""
+    local -a args=(add -g --trust "$spec")
+    if [[ -n "$BUN_CHECKED_PACKAGE" || ( -n "$project" && -d "$project/.openclaw-archives" ) ]]; then
+        if [[ "$project" != /* || ! -d "$project" ]]; then
+            ui_error "Cannot locate the Bun global project. Check the output of bun pm ls -g and retry."
+            return 1
+        fi
+        args=(-e '
+            const fs = require("node:fs"), path = require("node:path");
+            const [project, spec, snapshot] = process.argv.slice(-3);
+            const store = path.join(project, ".openclaw-archives");
+            function manifest() {
+                try { return JSON.parse(fs.readFileSync(path.join(project, "package.json"), "utf8")); }
+                catch (err) { if (err.code === "ENOENT") return {}; throw err; }
+            }
+            const previous = manifest().dependencies?.openclaw;
+            const candidate = snapshot ? path.join(store, require("node:crypto").randomUUID() + ".tgz") : null;
+            try {
+                if (candidate) {
+                    fs.mkdirSync(store, { recursive: true, mode: 0o700 });
+                    fs.copyFileSync(snapshot, candidate, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+                    fs.chmodSync(candidate, 0o600);
+                }
+                const result = require("node:child_process").spawnSync(process.env.OPENCLAW_PACKAGE_BUN_LAUNCHER,
+                    ["add", "-g", "--trust", candidate ?? spec], { stdio: "inherit" });
+                if (result.error) throw result.error;
+                process.exitCode = result.status ?? 1;
+            } finally {
+                try {
+                    const current = manifest();
+                    const asPath = value => path.resolve(project, value.replace(/^file:/, ""));
+                    function references(value, file) {
+                        if (typeof value === "string") return asPath(value) === file;
+                        return value && typeof value === "object" && Object.values(value).some(v => references(v, file));
+                    }
+                    // Another installation may be staging its own archive in the same store.
+                    for (const ref of [previous, candidate]) {
+                        if (typeof ref !== "string") continue;
+                        const file = asPath(ref);
+                        if (path.dirname(file) === store && /^[0-9a-f-]{36}\.tgz$/.test(path.basename(file)) &&
+                            !references(current, file)) fs.rmSync(file, { force: true });
+                    }
+                } catch (err) {
+                    console.error("Could not verify Bun archive cleanup: " + err.message);
+                }
+            }
+        ' -- "$project" "$spec" "$BUN_CHECKED_PACKAGE")
+    fi
+    run_quiet_step "Installing OpenClaw with Bun" env PATH="$BUN_PACKAGE_PATH" \
+        OPENCLAW_PACKAGE_BUN_LAUNCHER="$BUN_PATH" "$BUN_PATH" "${args[@]}"
 }
 
 # Package lifecycle deliberately retains a Node launcher when Node is visible.
@@ -3772,9 +3897,7 @@ install_with_bun() {
     ensure_bun_sqlite "$package_spec" "$resolved"
     old_claw="$(command -v openclaw || true)"
     bun_package_path
-    run_quiet_step "Installing OpenClaw with Bun" env PATH="$BUN_PACKAGE_PATH" \
-        OPENCLAW_PACKAGE_BUN_LAUNCHER="$BUN_PATH" "$BUN_PATH" add -g --trust \
-        "${BUN_CHECKED_PACKAGE:-$package_spec}"
+    install_global_bun_package "$package_spec"
     local bin_dir
     bin_dir="$("$BUN_PATH" pm bin -g)"
     if [[ "$bin_dir" != /* || "$bin_dir" == *$'\n'* || "$bin_dir" == *$'\r'* ]]; then

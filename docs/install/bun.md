@@ -97,9 +97,11 @@ their historical WAL-reset requirement. A custom package must declare
 A package that requires
 mapped-WAL recovery needs a supported runtime.
 
-Bun installs the archive that passed this check and records its path in the
-global manifest. Keep that archive in the OpenClaw home's
-`.openclaw/tools/bun-packages/` directory while the global install references it.
+Bun installs the exact archive that passed the check. The installer keeps it in
+`.openclaw-archives/` inside Bun's global project while the global manifest
+references it. Removing OpenClaw state leaves the archive available. On a
+later install the installer removes the replaced archive once Bun no longer
+references it.
 
 Use `--version <version-or-dist-tag>` to select a release, `--dry-run` to inspect
 its runtime plan (only metadata is fetched), or `--no-onboard` to skip setup.
