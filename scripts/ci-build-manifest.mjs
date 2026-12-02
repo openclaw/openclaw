@@ -92,6 +92,11 @@ if (!sourceChannelTestEnv) {
   };
 }
 
+const uiTestPlanPath = frozenTarget
+  ? "./lib/ci-ui-test-plan.mts"
+  : fromTarget("./scripts/lib/ci-ui-test-plan.mts");
+const uiTestPlan = await import(uiTestPlanPath);
+
 const importTargetPlan = async (targetPath) => {
   if (existsSync(targetPath)) {
     return import(fromTarget(targetPath));
@@ -244,8 +249,6 @@ const npmQualification = releaseScope === "npm-beta" || releaseScope === "npm-st
 // Stable tags also ship the macOS app, and its post-tag validation is too late
 // to block the tag, so only beta defers macOS Swift proof.
 const deferMacosSwift = releaseScope === "npm-beta";
-const fullNativeValidation =
-  eventName === "workflow_dispatch" && !mainValidation && !releaseGate && releaseScope === "full";
 if (releaseScope !== "full" && !npmQualification) {
   throw new Error("release_scope must be full, npm-beta, or npm-stable");
 }
@@ -449,6 +452,7 @@ const runMacosSwift =
 const supportsIosBuild = hasPackageScript("ios:build");
 const supportsCurrentIosCi = supportsIosBuild && supportsCurrentMacosSwiftCi;
 const iosBuildScope =
+  (eventName !== "workflow_dispatch" || releaseGate || mainValidation) &&
   !nativeGeneratedOnly &&
   scopeEnabled(process.env.OPENCLAW_CI_RUN_IOS_BUILD) &&
   !releaseFastLane &&
@@ -458,6 +462,7 @@ const iosBuildScope =
   (!frozenTarget || supportsCurrentIosCi || (releaseCandidateTarget && supportsIosBuild));
 const runIosBuild = !ordinaryPullRequest && iosBuildScope;
 const runAndroid =
+  (eventName !== "workflow_dispatch" || releaseGate || mainValidation) &&
   !nativeGeneratedOnly &&
   scopeEnabled(process.env.OPENCLAW_CI_RUN_ANDROID) &&
   !npmQualification &&
@@ -490,25 +495,6 @@ let runUiTests =
     !docsOnly &&
     !nodeDataOnly &&
     !releaseFastLane);
-// The UI owner graph also covers protocol and Gateway-served inputs
-// outside ui/. Ordinary UI test leaves retain their cheaper unit owner.
-const selectUiE2eFamily = (family) =>
-  fullUiPullRequest ||
-  (!docsOnly &&
-    !nodeDataOnly &&
-    !releaseFastLane &&
-    (runtimePullRequest &&
-    (!frozenTarget || releaseGate) &&
-    !compatibilityTarget &&
-    changedPaths !== null &&
-    typeof changedNodeTestPlan.hasUiE2eAffectingChange === "function"
-      ? changedNodeTestPlan.hasUiE2eAffectingChange(changedPaths, { family })
-      : runUiTests));
-let runControlUiE2e = selectUiE2eFamily("control-ui");
-let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
-let runUiRealGateway =
-  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
-let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const nodeRunnerBackend = process.env.OPENCLAW_CI_NODE_RUNNER_BACKEND || runnerProfile;
 const boatNodeJobLimit = process.env.OPENCLAW_CI_BOAT_NODE_JOB_LIMIT;
 let remainingBoatNodeJobs = boatNodeJobLimit ? Number(boatNodeJobLimit) : 0;
@@ -569,7 +555,7 @@ const supportsPublishedDriverUpdate = targetWorkflow.includes(
   "published-driver-update-contract-v1",
 );
 const useCompatibleAndroidCi = compatibilityTarget && !supportsCurrentAndroidCi;
-const androidTestTier = !fullNativeValidation && !useCompatibleAndroidCi;
+const androidTestTier = !useCompatibleAndroidCi;
 // Wear production strings feed the phone generator; only its test/debug inputs
 // are independent. Shared modules, build inputs and missing paths keep all rows.
 const narrowAndroidUnitTests =
@@ -721,6 +707,26 @@ if (runtimePullRequest && runNodeFull) {
     },
   });
 }
+// Node selection prepares shared source facts before UI queries traverse their own edges.
+// The UI owner graph also covers protocol and Gateway-served inputs
+// outside ui/. Ordinary UI test leaves retain their cheaper unit owner.
+const selectUiE2eFamily = (family) =>
+  fullUiPullRequest ||
+  (!docsOnly &&
+    !nodeDataOnly &&
+    !releaseFastLane &&
+    (runtimePullRequest &&
+    (!frozenTarget || releaseGate) &&
+    !compatibilityTarget &&
+    changedPaths !== null &&
+    typeof changedNodeTestPlan.hasUiE2eAffectingChange === "function"
+      ? changedNodeTestPlan.hasUiE2eAffectingChange(changedPaths, { family })
+      : runUiTests));
+let runControlUiE2e = selectUiE2eFamily("control-ui");
+let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
+let runUiRealGateway =
+  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
+let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const fullIosSimulatorPr = parseCiEnvFlag(process.env.OPENCLAW_CI_IOS_SIMULATOR_FULL);
 const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
   enabled: runIosBuild,
@@ -731,8 +737,15 @@ const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
       ? "compatibility target"
       : "scheduled, main, or release validation",
 });
+const onlyUnsharedUiE2eChanges =
+  ordinaryPullRequest &&
+  !fullUiPullRequest &&
+  Array.isArray(selectedTestTargets) &&
+  changedPaths !== null &&
+  typeof changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges === "function" &&
+  changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges(changedPaths);
 const uiOwnerScope = {
-  unit: runUiTests,
+  unit: runUiTests && !onlyUnsharedUiE2eChanges,
   mocked: runControlUiE2e,
   browser: runBrowserExtensionE2e,
   realGateway: runUiRealGateway,
@@ -753,8 +766,8 @@ let uiTestGroups =
   (runUiTests || runUiE2e || runUiRealGateway || selectedTestTargets) &&
   !compatibilityTarget &&
   (!frozenTarget || releaseGate) &&
-  typeof nodeTestPlan.createUiTestShardGroups === "function"
-    ? nodeTestPlan.createUiTestShardGroups({
+  typeof uiTestPlan.createUiTestShardGroups === "function"
+    ? uiTestPlan.createUiTestShardGroups({
         // Only edited test files opt into the release-only UI tier on automatic CI.
         includeReleaseOnlyTests: includeReleaseOnlyUiTests,
         ...(typeof nodeTestPlan.resolveUiE2ePrTestSelection === "function"
@@ -1208,7 +1221,9 @@ const postgresConformancePaths = [
   "src/gateway/server-methods/cron-add.ts",
   "src/gateway/server-methods/cron-run.ts",
   "src/infra/gateway-lock.ts",
+  "src/infra/gateway-lock-payload.ts",
   "src/infra/gateway-lock-recovery*.ts",
+  "src/infra/gateway-owner-lease*.ts",
   "src/infra/gateway-postgres-*.ts",
   "src/cli/gateway-cli/run.ts",
   "src/commands/*preflight*.ts",
@@ -1258,8 +1273,10 @@ const postgresConformancePaths = [
   "src/infra/kysely-sync*.ts",
   "src/infra/sqlite-transaction.ts",
   "src/plugin-state/**",
+  "src/transcripts/meeting-chronology.postgres.test-support.ts",
   "src/transcripts/sqlite-schema.ts",
   "src/transcripts/store-read*.ts",
+  "src/transcripts/store-sqlite-read.ts",
   "src/transcripts/store-sqlite-write*.ts",
   "extensions/workboard/**",
   "extensions/logbook/src/store*.ts",
@@ -1419,15 +1436,15 @@ const encodeNodeTestGroups = (groups) => {
 if (
   selectedTestTargets &&
   runUiRealGateway &&
-  typeof nodeTestPlan.createUiRealGatewayTestShards !== "function"
+  typeof uiTestPlan.createUiRealGatewayTestShards !== "function"
 ) {
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
 const plannedUiRealGatewayShards =
   uiTestGroups &&
   (!frozenTarget || releaseGate) &&
-  typeof nodeTestPlan.createUiRealGatewayTestShards === "function"
-    ? nodeTestPlan.createUiRealGatewayTestShards(uiTestGroups.e2e)
+  typeof uiTestPlan.createUiRealGatewayTestShards === "function"
+    ? uiTestPlan.createUiRealGatewayTestShards(uiTestGroups.e2e)
     : selectedTestTargets
       ? []
       : [{ shard: 1, shard_count: 1, run_desktop: true, groups: uiTestGroups?.e2e }];
@@ -1506,7 +1523,7 @@ const workerPresetOwner =
 const workerCachePreset = (shard) => {
   if (
     shard.requiresDist ||
-    shard.pretestBuildMode ||
+    (shard.pretestBuildMode && shard.pretestBuildMode !== "runtime") ||
     !workerPresetOwner?.resolveCiVitestWorkerPreset
   ) {
     return undefined;
@@ -1982,7 +1999,9 @@ const manifest = {
   run_macos: runMacos,
   run_android: runAndroid,
   run_android_screenshots:
-    !ordinaryPullRequest && parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_ANDROID_SCREENSHOTS),
+    (eventName !== "workflow_dispatch" || releaseGate) &&
+    !ordinaryPullRequest &&
+    parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_ANDROID_SCREENSHOTS),
   run_skills_python: runSkillsPython,
   run_windows: runWindows,
   run_build_artifacts: runBuildArtifacts,
@@ -2036,7 +2055,9 @@ const manifest = {
   changed_root_test_paths_json:
     runCheck && runtimePullRequest && !frozenTarget && !compatibilityTarget
       ? JSON.stringify(
-          (changedPaths ?? []).filter((file) => getHarnessChangedPathFacts(file).isRootTestSource),
+          (changedPaths ?? []).filter(
+            (file) => getHarnessChangedPathFacts(file).isRootTestLintSource,
+          ),
         )
       : "[]",
   run_check_plan: runCheckPlan,
@@ -2187,15 +2208,12 @@ const manifest = {
             ? [
                 {
                   check_name: "android-build-play",
-                  task: useCompatibleAndroidCi ? "build-play-compat" : "build-play",
+                  task: "build-play-compat",
                 },
               ]
             : []),
           ...(!useCompatibleAndroidCi
             ? [
-                ...(!androidTestTier
-                  ? [{ check_name: "android-build-wear", task: "build-wear" }]
-                  : []),
                 {
                   check_name: "android-ktlint",
                   task: "ktlint",
@@ -2296,7 +2314,7 @@ if (hybridHostedEligible) {
     "check-docs": count(manifest.run_check_docs),
     "postgres-conformance": count(
       manifest.run_postgres_conformance,
-      workflowEventName === "pull_request" ? 5 : 4,
+      workflowEventName === "pull_request" ? 7 : 6,
     ),
     "skills-python": count(manifest.run_skills_python_job),
     "checks-windows": count(
@@ -2308,8 +2326,15 @@ if (hybridHostedEligible) {
     // and release rows require a different dispatch admission.
     "macos-swift": count(manifest.run_macos_swift, 3),
     "ios-build": count(manifest.run_ios_build),
-    "ios-screenshot-capture": count(parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_IOS_SCREENSHOTS), 1),
-    "ios-screenshot-evidence": count(parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_IOS_SCREENSHOTS)),
+    "ios-screenshot-capture": count(
+      (eventName !== "workflow_dispatch" || releaseGate) &&
+        parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_IOS_SCREENSHOTS),
+      1,
+    ),
+    "ios-screenshot-evidence": count(
+      (eventName !== "workflow_dispatch" || releaseGate) &&
+        parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_IOS_SCREENSHOTS),
+    ),
     "android-screenshots": count(manifest.run_android_screenshots),
     "android-access-native": count(manifest.run_android_access_native, 2),
     "docker-seed-e2e": count(

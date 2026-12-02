@@ -5,7 +5,11 @@ import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { renderStorageFailureSummary } from "../../agents/failover/assistant-request-failure-copy.js";
-import { getFailoverErrorCode } from "../../agents/failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  getFailoverErrorCode,
+  isFailoverError,
+} from "../../agents/failover/error.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
@@ -105,8 +109,10 @@ export function createAgentLifecycleTerminalBackstop(params: {
   // Preparation can fail before a lifecycle start. Capture its real boundary
   // without signaling readiness; an observed model start replaces it below.
   let startedAt = params.startedAt ?? Date.now();
+  let observedBackendStart = false;
   const beginAttempt = () => {
     if (state.kind !== "emitted") {
+      observedBackendStart = false;
       state = { kind: "pending", metadata: {} };
     }
   };
@@ -118,6 +124,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
     const phase = readStringValue(evt.data.phase);
     if (phase === "start") {
       beginAttempt();
+      observedBackendStart = true;
       if (typeof evt.data.startedAt === "number") {
         startedAt = evt.data.startedAt;
       }
@@ -145,7 +152,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
       : params.resolveTerminationFields(terminalPhase === "error" ? terminalValue : undefined);
     const restartAbort = terminationFields.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON;
     const data: Record<string, unknown> = {
-      ...pending.metadata,
+      ...(workspaceFailure ? {} : pending.metadata),
       phase: restartAbort ? "end" : terminalPhase,
       endedAt: Date.now(),
       startedAt,
@@ -158,7 +165,10 @@ export function createAgentLifecycleTerminalBackstop(params: {
       data.error =
         renderStorageFailureSummary(classifyGatewayStorageFailure(terminalValue)) ??
         renderAgentHarnessPreflightUserMessage(terminalValue) ??
-        renderFailoverCodeUserCopy(getFailoverErrorCode(terminalValue)) ??
+        renderFailoverCodeUserCopy(
+          getFailoverErrorCode(terminalValue),
+          isFailoverError(terminalValue) ? terminalValue.reason : undefined,
+        ) ??
         (oauthFailure?.summary ? `⚠️ ${oauthFailure.summary}` : undefined) ??
         formatErrorMessage(terminalValue);
       if (oauthFailure?.summary) {
@@ -178,6 +188,16 @@ export function createAgentLifecycleTerminalBackstop(params: {
       ) {
         // The saved sign-in needs a new login; clients offer their sign-in action for it.
         data.errorObservation = { provider: terminalValue.provider, failoverReason: "auth" };
+      } else if (
+        isFailoverError(terminalValue) &&
+        terminalValue.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+        terminalValue.provider
+      ) {
+        // A cooldown refusal names its stored cause, as the provider's own refusal did.
+        data.errorObservation = {
+          provider: terminalValue.provider,
+          failoverReason: terminalValue.reason,
+        };
       } else if (terminalValue instanceof AgentHarnessModelRequestPolicyError) {
         data.errorObservation = {
           ...(isRecord(data.errorObservation) ? data.errorObservation : {}),
@@ -204,17 +224,12 @@ export function createAgentLifecycleTerminalBackstop(params: {
         data.stopReason = terminationFields.stopReason;
       }
     }
-    Object.assign(data, extraData);
-    if (workspaceFailure) {
-      // Cancellation stops inference; preparation's original error owns the
-      // one terminal outcome, rather than reporting a user-requested Stop.
-      data.phase = "error";
-      data.error = workspaceFailure.message;
-      delete data.aborted;
-      delete data.stopReason;
-      delete data.timeoutPhase;
-      delete data.providerStarted;
-      delete data.yielded;
+    if (!workspaceFailure) {
+      Object.assign(data, extraData);
+      // Admission also has a run ID. Only the backend start identifies an executing attempt at shutdown.
+      if (observedBackendStart && data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON) {
+        data.executionStarted ??= true;
+      }
     }
     return {
       runId: params.runId,

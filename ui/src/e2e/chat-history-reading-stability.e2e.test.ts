@@ -24,6 +24,7 @@ const suite = createControlUiE2eSuite({
 const IPHONE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
 const LOADED = 190;
+const MAX_READING_SHIFT_PX = 2;
 
 // Real answers range from one line to several screens; uniform rows hide estimate errors.
 function answer(seq: number): string {
@@ -106,6 +107,48 @@ suite.define(() => {
       expect(await page.evaluate(() => document.getSelection()?.toString().trim())).toContain(
         "this message without painting",
       );
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("selects list text without selecting or painting the space between items in WebKit", async () => {
+    const context = await webkitBrowser.newContext(createControlUiE2eContextOptions());
+    try {
+      const page = await context.newPage();
+      await installMockGateway(page, {
+        historyMessages: [chatMessage("assistant", "- **First** item.\n- **Second** item.")],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const items = page.locator(".chat-text li");
+      await items.last().waitFor();
+      const first = (await items.first().boundingBox())!;
+      const second = (await items.last().boundingBox())!;
+      const x = first.x + 12;
+      const y = Math.floor(second.y - 1);
+      const selection = () => page.evaluate(() => document.getSelection()?.toString());
+      await page.mouse.dblclick(x, y);
+      expect.soft(await selection(), "blank spacing is not a word").toBe("");
+      await page.mouse.click(x, first.y + first.height / 2);
+      await page.keyboard.press("Escape");
+
+      // Include the edges of both line boxes: WebKit can paint thin full-width
+      // stripes there even when the middle of the margin stays transparent.
+      const clip = {
+        x: Math.floor(first.x + first.width - 8),
+        y: Math.floor(first.y + first.height - 2),
+        width: 6,
+        height: Math.ceil(second.y + 2) - Math.floor(first.y + first.height - 2),
+      };
+      const neutral = await page.screenshot({ clip });
+      await page.mouse.move(first.x + 1, first.y + first.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(second.x + second.width - 1, second.y + second.height / 2, {
+        steps: 6,
+      });
+      expect(await selection()).toBe("First item.\nSecond item.");
+      expect(await page.screenshot({ clip })).toEqual(neutral);
+      await page.mouse.up();
     } finally {
       await context.close();
     }
@@ -203,7 +246,7 @@ suite.define(() => {
           )
           .toEqual({ messageCount: LOADED, prefixCommitted: true, readingRunwayReady: true });
         // Programmatic steps now sample reading through the loaded history.
-        const frames = await thread.evaluate(async (element) => {
+        const frames = await thread.evaluate(async (element, maxShift) => {
           const pane = element.closest(".chat-pane-cache__pane--active") as HTMLElement & {
             state: { chatMessages: unknown[] };
           };
@@ -259,16 +302,53 @@ suite.define(() => {
             };
           };
           const boundaries = [{ stage: "measurement-entry", geometry: snapshot() }];
-          const tops = () =>
-            new Map(
-              [...element.querySelectorAll<HTMLElement>(".chat-bubble[data-message-id]")].map(
-                (bubble) => [bubble.dataset.messageId!, bubble.getBoundingClientRect().top],
-              ),
+          const composer = pane.querySelector(".agent-chat__composer-shell");
+          const sampleBubbles = () => {
+            const viewport = element.getBoundingClientRect();
+            const bottom = Math.min(
+              viewport.bottom,
+              composer?.getBoundingClientRect().top ?? Infinity,
             );
-          const readerTop = element.getBoundingClientRect().top;
+            const bubbles = new Map<
+              string,
+              { top: number; paintedFrom: number | null; bubble: HTMLElement }
+            >();
+            for (const bubble of element.querySelectorAll<HTMLElement>(
+              ".chat-bubble[data-message-id]",
+            )) {
+              if (
+                !bubble.checkVisibility({
+                  contentVisibilityAuto: true,
+                  opacityProperty: true,
+                  visibilityProperty: true,
+                })
+              ) {
+                continue;
+              }
+              const rect = bubble.getBoundingClientRect();
+              const row = bubble.closest<HTMLElement>(".chat-virtual-row")!;
+              const box = row.getBoundingClientRect();
+              // A forecast row can paint while inert, but only inside its measured slot.
+              const rowBottom = row.style.clip.startsWith("rect")
+                ? Math.min(box.bottom, box.top + Number(row.dataset.rowSize))
+                : box.bottom;
+              const start = Math.max(rect.top, box.top, viewport.top);
+              const painted =
+                Math.min(rect.right, viewport.right) > Math.max(rect.left, viewport.left) &&
+                Math.min(rect.bottom, rowBottom, bottom) > start;
+              bubbles.set(bubble.dataset.messageId!, {
+                top: rect.top,
+                paintedFrom: painted ? start : null,
+                bubble,
+              });
+            }
+            return { bubbles, bottom };
+          };
           const residuals: number[] = [];
           const samples = [];
-          let previous = tops();
+          let previous = sampleBubbles();
+          let comparableFrames = 0;
+          const unexpectedlyLost = new Set<string>();
           for (let frame = 0; frame < 240 && element.scrollTop > 0; frame++) {
             const before = element.scrollTop;
             const requested = before - 24;
@@ -278,19 +358,36 @@ suite.define(() => {
             // Resize delivery corrects layout after animation callbacks; read the painted frame.
             await nextFrame();
             await wait(0);
-            const current = tops();
-            // Follow the first message whose top was visible in the previous frame.
-            const watched = [...previous]
-              .filter(([id, top]) => top >= readerTop && current.has(id))
-              .toSorted((left, right) => left[1] - right[1])[0];
-            residuals.push(
-              watched ? Math.abs(current.get(watched[0])! - watched[1] - readerDelta) : 0,
-            );
-            const watchedBubble = watched
-              ? [...element.querySelectorAll<HTMLElement>(".chat-bubble[data-message-id]")].find(
-                  (bubble) => bubble.dataset.messageId === watched[0],
-                )
-              : undefined;
+            const current = sampleBubbles();
+            let sharedPaint = false;
+            let watched:
+              | { bubble: HTMLElement; previous: number; top: number; residual: number }
+              | undefined;
+            for (const [id, prior] of previous.bubbles) {
+              if (prior.paintedFrom === null) {
+                continue;
+              }
+              const next = current.bubbles.get(id);
+              if (next && next.paintedFrom !== null) {
+                sharedPaint = true;
+              } else if (prior.paintedFrom + readerDelta < current.bottom - maxShift) {
+                // An upward reader step moves text down. It cannot explain this disappearance.
+                unexpectedlyLost.add(id);
+              }
+              if (next) {
+                const residual = Math.abs(next.top - prior.top - readerDelta);
+                if (!watched || residual > watched.residual) {
+                  watched = { bubble: next.bubble, previous: prior.top, top: next.top, residual };
+                }
+              }
+            }
+            if (sharedPaint) {
+              comparableFrames++;
+            }
+            if (watched) {
+              residuals.push(watched.residual);
+            }
+            const watchedBubble = watched?.bubble;
             const fixtureIndex = /(?:Question|Answer) (\d+)[?.]/.exec(
               watchedBubble?.textContent ?? "",
             );
@@ -301,9 +398,9 @@ suite.define(() => {
               immediate,
               painted: element.scrollTop,
               readerDelta,
-              watchedPreviousTop: watched?.[1] ?? null,
-              watchedPaintedTop: watched ? current.get(watched[0])! : null,
-              residual: residuals.at(-1)!,
+              watchedPreviousTop: watched?.previous ?? null,
+              watchedPaintedTop: watched?.top ?? null,
+              residual: watched?.residual ?? null,
               watchedFixtureIndex: fixtureIndex ? Number(fixtureIndex[1]) : null,
               watchedVirtualRowIndex: numeric(
                 watchedBubble?.closest<HTMLElement>(".chat-virtual-row")?.dataset.index,
@@ -314,20 +411,28 @@ suite.define(() => {
           }
           return {
             count: pane.state.chatMessages.length,
+            comparableFrames,
+            unexpectedlyLost: [...unexpectedlyLost],
             residuals,
             diagnostic: { boundaries, samples },
           };
-        });
+        }, MAX_READING_SHIFT_PX);
         console.info(
           "history-reading-geometry",
           JSON.stringify({ engine, width, ...frames.diagnostic }),
         );
         expect(frames.count).toBe(LOADED);
-        expect(frames.residuals.length).toBeGreaterThan(200);
         expect(
-          frames.residuals.filter((residual) => residual > 2),
+          frames.comparableFrames,
+          "frame pairs with a message painted in both",
+        ).toBeGreaterThan(200);
+        expect(
+          frames.residuals.filter((residual) => residual > MAX_READING_SHIFT_PX),
           "visible messages must only move with the reader",
         ).toEqual([]);
+        expect(frames.unexpectedlyLost, "reader motion must explain messages leaving view").toEqual(
+          [],
+        );
       } finally {
         await (engine === "chromium" ? suite.closeBrowserContext(context) : context.close());
       }

@@ -55,6 +55,8 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   pairedClientId?: string;
   usesSharedGatewayAuth: boolean;
   sharedGatewaySessionGeneration?: string;
+  /** Opaque operator recovery identity issued in this connection's hello; never read from RPC params. */
+  recoveryScope?: string;
   authPolicy?: GatewayAuthPolicy;
   presenceKey?: string;
   /** Last projected roster handed to this transport; absent after a drop or reset request. */
@@ -102,7 +104,8 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
     openclawIdPeerKey?: string;
     /** Original peer admission; every later grant checks the live membership owner. */
     openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
-    /** Definition used for this member's hello; reload reconnects when it changes. */
+    /** Scopes this connection held before its role capped them; reload reconnects it when a role would grant more. */
+    roleCappedScopes?: readonly string[];
     /** Authenticated Control UI operator ingress; never accepted from wire params. */
     authenticatedControlUi?: true;
     /** Authenticated Control UI admin admission; never accepted from wire params. */

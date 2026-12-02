@@ -123,7 +123,7 @@ type ExecutePreparedReplyAgentRunInput = Omit<
 > &
   Pick<
     RunReplyAgentParams,
-    "blockReplyChunking" | "toolProgressDetail" | "transcriptCommandBody" | "typing" | "typingMode"
+    "blockReplyChunking" | "toolProgressDetail" | "transcriptCommandBody" | "typingMode"
   > & {
     admitUserTurn: (recorder?: UserTurnTranscriptRecorder) => Promise<void>;
     applyReplyToMode: (payload: ReplyPayload) => ReplyPayload;
@@ -205,7 +205,6 @@ async function executePreparedReplyAgentRunWithCompletion(
     storePath,
     toolProgressDetail,
     traceAgentPhase,
-    typing,
     typingMode,
   } = context;
   let activeSessionEntry = getActiveSessionEntry();
@@ -214,7 +213,6 @@ async function executePreparedReplyAgentRunWithCompletion(
   const runFollowupTurn = createFollowupRunner({
     resolveGatewayContext: getGatewayContextResolver(replyOperation),
     opts,
-    typing,
     typingMode,
     sessionEntry: activeSessionEntry,
     sessionStore: activeSessionStore,
@@ -232,11 +230,7 @@ async function executePreparedReplyAgentRunWithCompletion(
   // Adoption transfers the accepted input into ordinary execution custody.
   await admitFollowupRunLifecycle(followupRun);
   const runWithGoalReturn = createGoalContinuationReturn(
-    sessionKey &&
-      storePath &&
-      activeSessionEntry &&
-      (activeSessionEntry.agentHarnessId === undefined ||
-        activeSessionEntry.agentHarnessId === "openclaw")
+    sessionKey && storePath && activeSessionEntry
       ? {
           base: followupRun,
           initialGoalId:

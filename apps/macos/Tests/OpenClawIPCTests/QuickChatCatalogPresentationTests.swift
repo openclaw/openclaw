@@ -107,10 +107,15 @@ struct QuickChatCatalogPresentationTests {
             effort = try await self.waitForEffort(in: panel, value: "Thorough, Fast")
             let fastEffortValue: Any? = effort.accessibilityValue?()
             #expect(fastEffortValue as? String == "Thorough, Fast")
-            let defaults = try await AppKitTestSupport.accessibilityElements(in: popover.window)
-                .filter { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Use session default" }
-            #expect(defaults.count == 2, "Thinking and speed each have their own inheritance control")
-            #expect(try #require(defaults.last).accessibilityPerformPress?() == true)
+            let speedDefault = try await AppKitTestSupport.waitForAccessibilityElement(
+                in: popover.window, description: "separate thinking and speed inheritance controls")
+            { elements in
+                let defaults = elements.filter {
+                    $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Use session default"
+                }
+                return defaults.count == 2 ? defaults.last : nil
+            }
+            #expect(speedDefault.accessibilityPerformPress?() == true)
             try await TestWait.observed("inherited fast mode") { !model.isUpdatingModel }
             #expect(model.speed.override == nil)
             #expect(!model.speed.isEnabled)

@@ -172,10 +172,13 @@ Standard links do not use `?session=` or `?face=`. Released links such as
 migration aid and immediately rewritten, without adding browser history, to the
 standard path. The released `?face=dashboard` companion selects the
 `/dashboard` namespace during that rewrite. Loaders and page code never read the
-query-form identity, and new links must not emit it. The Sessions list keeps its
-own `?session=` parameter because that parameter expands a row; it is not a
-session deep link. The one-shot composer value `?draft=` remains supported on
-chat and dashboard session paths.
+query-form identity, and new links must not emit it. In chat, an older link opens
+the session without reloading the Control UI if it points to this Gateway and
+contains a full `agent:` session key.
+
+The Sessions list keeps its own `?session=` parameter because that parameter
+expands a row; it is not a session deep link. The one-shot composer value
+`?draft=` remains supported on chat and dashboard session paths.
 
 ### Native catalog links
 
@@ -605,8 +608,8 @@ no route-specific URL parameters.
 | Labs                | `/settings/labs`                               | -                         | Shared settings parameters below                                                                 |
 | About               | `/settings/about`                              | -                         | Shared settings parameters below                                                                 |
 | AI and agents       | `/settings/ai-agents`                          | `/ai-agents`              | Shared settings parameters below                                                                 |
-| Models              | `/settings/model-setup`                        | `/model-setup`            | `?firstRun=1`                                                                                    |
-| Model providers     | `/settings/model-providers`                    | `/model-providers`        | Shared settings parameters below                                                                 |
+| Model setup         | `/settings/model-setup`                        | `/model-setup`            | Redirects to Model providers                                                                     |
+| Model providers     | `/settings/model-providers`                    | `/model-providers`        | `?firstRun=1`; shared settings parameters below                                                  |
 | Import memory       | `/memory-import`                               | `/settings/memory-import` | -                                                                                                |
 | Workboard           | `/workboard`                                   | -                         | `/workboard/<boardId>`                                                                           |
 | Worktrees           | `/worktrees`                                   | `/settings/worktrees`     | -                                                                                                |
@@ -639,11 +642,40 @@ Settings routes that use schema-backed deep links accept `?section=<section>`,
 `?advanced=1`, and `#<setting-id>`. These values select content within the page;
 they do not change the route identity.
 
+A setting ID is the setting's config path, such as
+`/settings/infrastructure#gateway.publicOrigin`. The link opens the section and
+advanced group that hold the setting, centers the row, moves keyboard focus to
+it, and briefly highlights it in your accent color. The highlight clears on its
+own, or sooner if you click, tap, or press a key. With reduced motion, the page
+jumps to the setting and the highlight stays still until it clears. Opening the
+link does not change any setting or saved preference. If the config does not
+define the setting's parent yet, the link lands on the nearest enclosing setting.
+
+Quote an MCP server name that contains a literal dot with the bracket syntax used for config paths.
+For example, `/settings/mcp#mcp.servers.docs.command` opens the Command row for
+the server named `docs`. The Command row for a server named `docs.command` is at
+`/settings/mcp#mcp.servers["docs.command"].command`.
+
+`/settings/cloud-workers#cloudWorkersPage.profile.ttl` opens **Max lifetime** in
+the current profile draft. If you can edit profiles and have no draft open, the
+link opens an unsaved **Add profile** form.
+
+Models and Agents rows take the same form:
+`/settings/model-providers#agents.defaults.model.fallbacks` opens the default
+fallback model, and `/settings/agents/<agent-id>#agent.model.fallbacks` opens one
+agent's fallbacks.
+
+Settings that plugins draw use the IDs their manifests declare.
+`/settings/channels?channel=<channel-id>` opens that channel's detail, so
+`/settings/channels?channel=whatsapp#plugin.whatsapp.linkedPhone` opens WhatsApp and
+marks the linked phone, and `/settings/memory#plugin.memory-core.dreamingPhase.deep`
+marks the deep dreaming phase.
+
 Links to Settings sections that moved to another page replace the old URL with
 the current destination while keeping the setting anchor. Back returns to the
 page before the link, and Forward returns to the current destination.
 
-Model setup links with `?firstRun=1` or `?firstRun=explicit` retain the first-run onboarding flow. Without either marker, `/settings/model-setup` and `/model-setup` redirect to `/settings/model-providers?connect=1`, which opens the connection dialog on Models. The Models page otherwise stays in place while connecting a provider or reviewing Gateway discovery.
+First-run setup opens `/settings/model-providers?firstRun=1`: the Models page with detected ready-to-use models and activation recovery above **Connect a provider**, and **Find local models** for local model servers. Model setup links with `?firstRun=1` or `?firstRun=explicit` redirect there and keep the marker. Without either marker, `/settings/model-setup` and `/model-setup` redirect to `/settings/model-providers?connect=1`, which opens the connection dialog on Models. The Models page otherwise stays in place while connecting a provider or reviewing Gateway discovery.
 
 After provider sign-in, Models refreshes credentials and the shared model catalog
 without reloading its existing rows, usage, or cost requests. If credentials were

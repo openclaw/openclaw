@@ -43,7 +43,6 @@ export async function prepareManagedServiceRuntimeFixture({
     | "interruptedUpdate"
     | "updaterStopped"
     | "operatorRestart"
-    | "pluginCohort"
     | "olderMark"
     | "finalizeFailure"
   >;
@@ -75,7 +74,6 @@ export async function prepareManagedServiceRuntimeFixture({
           cut: options.interruptedUpdate,
           updaterStopped: options.updaterStopped,
           operatorRestart: options.operatorRestart,
-          pluginCohort: options.pluginCohort,
           olderMark: options.olderMark,
           finalizeFailure: options.finalizeFailure,
         })
@@ -108,7 +106,7 @@ export async function prepareManagedServiceRuntimeFixture({
           }
         }
         return true;`
-            : `const runtime = await import(${JSON.stringify(new URL("../../dist/cli/daemon-cli.js", import.meta.url).href)});
+            : `const runtime = await import(${JSON.stringify(resolveRuntimeWorkerUrl(triageTestRuntimeEntrypoints.daemonCli).href)});
         return runtime.isManagedUpdateRequesterOwner(requester);`
         }
       }

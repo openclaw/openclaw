@@ -119,6 +119,7 @@ export function createChatSendMessageInjectionStarter(params: {
   userTurnTranscriptRecorder: NonNullable<
     ReplyBackendQueueMessageOptions["userTurnTranscriptRecorder"]
   >;
+  replaceQuestion?: () => void;
   logGateway: GatewayRequestContext["logGateway"];
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -137,7 +138,6 @@ export function createChatSendMessageInjectionStarter(params: {
     const assertCurrent = () => {
       params.abortSignal.throwIfAborted();
       params.assertCurrent?.();
-      params.operatorAuthority?.assertCurrent();
       assertSendNowCurrent?.();
     };
     const target = params.target;
@@ -265,6 +265,10 @@ export function createChatSendMessageInjectionStarter(params: {
         return undefined;
       }
       const preparedJoin = join.kind === "prepared" ? join : undefined;
+      const replaceQuestion =
+        preparedJoin && preparedJoin.allowPendingUserInputAnswer !== false
+          ? params.replaceQuestion
+          : undefined;
       phase?.mark("detail.run_admission.steer_delivery");
       try {
         await delivery.prepareCurrent();
@@ -352,7 +356,25 @@ export function createChatSendMessageInjectionStarter(params: {
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }
             : {}),
-          allowPendingUserInputAnswer: preparedJoin?.allowPendingUserInputAnswer,
+          allowPendingUserInputAnswer: replaceQuestion
+            ? false
+            : preparedJoin?.allowPendingUserInputAnswer,
+          ...(replaceQuestion
+            ? {
+                onQueueAccepted: (accepted: boolean) => {
+                  if (accepted && !params.abortSignal.aborted) {
+                    // Admit the actual message before waking the waiting tool.
+                    try {
+                      replaceQuestion();
+                    } catch {
+                      params.logGateway.warn(
+                        "Could not replace the pending question with chat input.",
+                      );
+                    }
+                  }
+                },
+              }
+            : {}),
           allowCollaborativeSteering:
             cfg.messages?.queue?.allowCollaborativeSteering === true &&
             (!ctx.InputProvenance || ctx.InputProvenance.kind === "external_user"),
