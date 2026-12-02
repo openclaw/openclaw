@@ -79,6 +79,7 @@ const trustedProxyAuth = {
 const tokenAuth = { mode: "token", allowTailscale: false, token: "shared-secret" } as const;
 const authorityMethods = {
   hasCurrentClientAuthority: expect.any(Function),
+  validateCredentialIssuance: expect.any(Function),
 };
 const guestAuth = { ok: true, method: "trusted-proxy", user: "guest@example.test" } as const;
 const mockAuth = (result: Awaited<ReturnType<typeof authorizeHttpGatewayConnect>> = guestAuth) =>
@@ -175,7 +176,7 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
           trustedProxies: ["127.0.0.1"],
         }),
       ).resolves.toEqual({
-        hasCurrentClientAuthority: expect.any(Function),
+        ...authorityMethods,
         authMethod: method,
         trustDeclaredOperatorScopes: false,
         authenticatedUserProfile: ownerProfile,

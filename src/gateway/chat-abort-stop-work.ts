@@ -3,11 +3,15 @@ import { captureExecRequestCancellation } from "../agents/bash-process-control.j
 import { abortControlledSubagents } from "../agents/subagents/cancel-descendants.js";
 import { isSessionDeliveryGenerationRevokedError } from "../config/sessions/session-delivery-generation-errors.js";
 import type { TranscriptPin } from "../config/sessions/session-delivery-generation.types.js";
+import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import {
   acquireTranscriptLease,
   type TranscriptLease,
 } from "../config/sessions/transcript-lease.js";
-import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
+import {
+  matchesSessionTranscriptAddress,
+  sameSessionTranscriptStorePath,
+} from "../config/sessions/transcript-store-identity.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   matchesOperatorStartedWork,
@@ -81,11 +85,7 @@ export async function stopWorkStartedBy(
   ) =>
     matchesOperatorStartedWork(params, initiator) &&
     (!params.lostWriteAccess || Boolean(initiator && params.lostWriteAccess(initiator))) &&
-    (selectedSession === undefined ||
-      (identity.sessionKey === selectedSession.sessionKey &&
-        identity.agentId === selectedSession.agentId &&
-        identity.sessionId === selectedSession.sessionId &&
-        sameSessionTranscriptStorePath(identity.storePath, selectedSession.storePath)));
+    (selectedSession === undefined || matchesSessionTranscriptAddress(identity, selectedSession));
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   // Queued input is not started work; its own start is admitted again.
   const registered = listRpcSourceEntries();
@@ -306,8 +306,9 @@ async function stopRun(
   const stoppedStorePath = stoppedIn?.readSource?.path ?? stoppedIn?.storePath;
   const conversation: StoppedConversation | undefined =
     stoppedStorePath &&
+    stoppedIn?.entry &&
     sessionId !== undefined &&
-    stoppedIn?.entry?.sessionId === sessionId &&
+    captureSessionEntryView({ sessionId }, ["sessionId"]).matches(stoppedIn?.entry) &&
     sameSessionTranscriptStorePath(storePath, stoppedStorePath)
       ? {
           chat: chatRef({

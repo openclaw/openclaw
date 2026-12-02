@@ -8,6 +8,7 @@ import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { sessionEntryViewPrecondition } from "../../config/sessions/session-entry-view.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { dispatchGatewayMethodInProcess } from "../../gateway/server-plugin-in-process-dispatch.js";
@@ -138,9 +139,10 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
                             {
                               key: params.sessionKey,
                               agentId: targetAgentId,
-                              expectedSessionId: sessionTarget.sessionId,
-                              expectedLifecycleRevision:
-                                targetSessionEntry?.lifecycleRevision ?? null,
+                              ...sessionEntryViewPrecondition({
+                                sessionId: sessionTarget.sessionId,
+                                lifecycleRevision: targetSessionEntry?.lifecycleRevision,
+                              }),
                               permissionMode: request.permissionMode,
                             },
                             {

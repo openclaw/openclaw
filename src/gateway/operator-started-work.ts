@@ -1,4 +1,4 @@
-import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
+import { matchesSessionTranscriptAddress } from "../config/sessions/transcript-store-identity.js";
 import {
   matchesOperatorStartedWork,
   type OperatorStartedWorkSelector,
@@ -53,14 +53,7 @@ export function cancelOperatorStartedWork(
       continue;
     }
     const target = params.session;
-    if (
-      target &&
-      (!work.session ||
-        work.session.agentId !== target.agentId ||
-        work.session.sessionKey !== target.sessionKey ||
-        work.session.sessionId !== target.sessionId ||
-        !sameSessionTranscriptStorePath(work.session.storePath, target.storePath))
-    ) {
+    if (target && !matchesSessionTranscriptAddress(work.session, target)) {
       continue;
     }
     active.delete(work);

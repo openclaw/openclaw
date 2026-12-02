@@ -2,7 +2,6 @@ import type { IncomingMessage } from "node:http";
 import net from "node:net";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveControlUiAllowedOrigins } from "../config/gateway-control-ui-origins.js";
-import { getRuntimeConfig } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeLowercaseStringSet } from "../shared/normalized-string-set.js";
 import { getHeader } from "./http-header-value.js";
@@ -204,11 +203,4 @@ function isTrustedSameOriginHost(hostHeader: string, isLocalClient?: boolean): b
     return isPrivateOrLoopbackAddress(hostname);
   }
   return hostname.endsWith(".local") || hostname.endsWith(".ts.net");
-}
-
-export function resolveHttpBrowserOriginPolicy(
-  req: IncomingMessage,
-  cfg = getRuntimeConfig(),
-): ReturnType<typeof resolveBrowserOriginPolicy> {
-  return resolveBrowserOriginPolicy({ req, cfg });
 }

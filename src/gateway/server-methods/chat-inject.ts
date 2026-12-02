@@ -9,6 +9,7 @@ import {
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import type { SessionTranscriptTurnPersistOptions } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
@@ -106,8 +107,7 @@ export async function injectGatewayAssistantMessage(
   if (
     expected &&
     (agentId !== expected.agentId ||
-      sessionId !== expected.sessionId ||
-      entry?.lifecycleRevision !== expected.lifecycleRevision ||
+      !captureSessionEntryView(expected, ["sessionId", "lifecycleRevision"]).matches(entry) ||
       !sameSessionTranscriptStorePath(readSource?.path ?? storePath, expected.storePath))
   ) {
     retained?.release();

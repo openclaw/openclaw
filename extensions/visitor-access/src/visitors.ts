@@ -218,7 +218,7 @@ export class VisitorAccessService {
     const key = visitorTargetKey(visitorGrantTarget(grant));
     const previous = this.grants.get(key);
     if (previous && previous.grant.grantId !== grant.grantId) {
-      await this.endGrant(previous, "Visitor access was replaced.");
+      await this.endGrant(previous, "Visitor access ended after replacement.");
     }
     if (previous && previous.grant.expiresAt !== null && previous.grant.expiresAt <= Date.now()) {
       await this.endGrant(previous, "Visitor access expired.");
@@ -282,7 +282,7 @@ export class VisitorAccessService {
     if (previous && previous.grant.grantId !== grant.grantId) {
       // Keep the ended grant durable until its work settles, so a failed
       // replacement can retry settlement and cannot activate after restart.
-      await this.endGrant(previous, "Visitor access was replaced.");
+      await this.endGrant(previous, "Visitor access ended after replacement.");
     }
     await store.register(key, grant);
     await this.publishGrant(grant);

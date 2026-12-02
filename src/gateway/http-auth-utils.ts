@@ -67,7 +67,7 @@ import {
   authorizeOperatorScopesForMethod,
 } from "./method-scopes.js";
 import { hasCurrentGatewayOperatorAccess } from "./operator-access-policy.js";
-import { resolveHttpBrowserOriginPolicy } from "./origin-check.js";
+import { resolveBrowserOriginPolicy } from "./origin-check.js";
 import { withSerializedCredentialFallbackAttempt } from "./rate-limit-attempt-serialization.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { prepareSessionCreatorProfile } from "./session-creator.js";
@@ -78,7 +78,12 @@ import {
 } from "./trusted-proxy-delegation.js";
 
 export { getBearerToken, getHeader } from "./http-header-value.js";
-export { resolveHttpBrowserOriginPolicy } from "./origin-check.js";
+export function resolveHttpBrowserOriginPolicy(
+  req: IncomingMessage,
+  cfg = getRuntimeConfig(),
+): ReturnType<typeof resolveBrowserOriginPolicy> {
+  return resolveBrowserOriginPolicy({ req, cfg });
+}
 
 export type AuthorizedGatewayHttpRequest = AuthenticatedHttpUserProfile & {
   authMethod?: GatewayAuthResult["method"];

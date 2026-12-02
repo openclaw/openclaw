@@ -1,3 +1,4 @@
+import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
 import type {
   OperatorStartedWorkSelector,
@@ -6,6 +7,7 @@ import type {
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { prepareChatAbortSessionSnapshot } from "../server-methods/chat-aborted-partial.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
+import { matchesWorkerPlacementTarget } from "./placement-target.js";
 
 /** The existing placement and node process owners retain source facts after a turn ends. */
 export async function stopWorkerProcessesStartedBy(
@@ -37,7 +39,7 @@ export async function stopWorkerProcessesStartedBy(
         (target &&
           (candidate.agentId !== target.agentId ||
             candidate.sessionKey !== target.sessionKey ||
-            candidate.sessionId !== target.sessionId))
+            !captureSessionEntryView(target, ["sessionId"]).matches(candidate)))
       ) {
         continue;
       }
@@ -49,7 +51,7 @@ export async function stopWorkerProcessesStartedBy(
         });
         if (
           !snapshot.ok ||
-          snapshot.value.entry?.sessionId !== target.sessionId ||
+          !captureSessionEntryView(target, ["sessionId"]).matches(snapshot.value.entry) ||
           !sameSessionTranscriptStorePath(snapshot.value.readSource?.path, target.storePath)
         ) {
           continue;
@@ -63,9 +65,7 @@ export async function stopWorkerProcessesStartedBy(
           !owner ||
           owner.state !== "active" ||
           owner.executionMode !== "worker-turn" ||
-          owner.environmentId !== candidate.environmentId ||
-          owner.activeOwnerEpoch !== candidate.activeOwnerEpoch ||
-          owner.generation !== candidate.generation
+          !matchesWorkerPlacementTarget(owner, candidate)
         ) {
           continue;
         }

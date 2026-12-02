@@ -607,7 +607,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     withExecRequestTurn: grant.withExecRequestTurn
       ? <T>(run: () => Promise<T>): Promise<T> => {
           if (!isCurrent()) {
-            throw new Error("MCP exec request grant is no longer active");
+            throw new Error("MCP exec request grant ended");
           }
           return grant.withExecRequestTurn!(run);
         }

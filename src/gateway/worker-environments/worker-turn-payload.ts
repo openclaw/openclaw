@@ -671,7 +671,9 @@ export function prepareWorkerExecutionAssignment(params: {
                     },
                   }
                 : {}),
-              principalKind: operator.openclawIdPrincipal?.kind,
+              ...(operator.openclawIdPrincipal
+                ? { principalKind: operator.openclawIdPrincipal.kind }
+                : {}),
               admittedSend: wasSessionSendAdmitted(operator, {
                 agentId: params.session.agentId,
                 canonicalKey: params.session.sessionKey,

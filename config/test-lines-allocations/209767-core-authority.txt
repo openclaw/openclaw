@@ -5,4 +5,5 @@
 # Includes the approved durable-grant and remote-worker lifetime regressions.
 # Includes required settlement failure/retry and revoked-grant restart controls.
 # Includes reconciled worker-retirement requester-stop controls.
-1560
+# Includes the hosted-CI requester wire-identity regression.
+1600

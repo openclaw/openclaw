@@ -22,6 +22,7 @@ import {
   prepareCommandOwnerAuthority,
 } from "../auto-reply/command-owner-facts.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { isSessionParticipationSourceTarget } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import {
@@ -96,10 +97,15 @@ export function admitOperatorSessionTarget(
 ): void {
   const policy = authority?.rolePolicy;
   const ceiling = authority?.participationCeiling;
-  const invited =
-    ceiling?.sessionKey === target.sessionKey &&
-    ceiling.source.agentId === target.agentId &&
-    ceiling.source.sessionId === target.sessionId;
+  const invited = Boolean(
+    ceiling &&
+    target.sessionId &&
+    isSessionParticipationSourceTarget(ceiling, {
+      agentId: target.agentId,
+      canonicalKey: target.sessionKey,
+      entry: { sessionId: target.sessionId },
+    }),
+  );
   const agents = policy?.agents;
   if (!invited && agents && agents !== "*" && !agents.includes(target.agentId)) {
     throw new OperatorRefusalError("agent-not-in-role");

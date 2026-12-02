@@ -14,7 +14,10 @@ import {
   waitForExecScope,
 } from "../agents/bash-process-registry.js";
 import { toErrorObject } from "../infra/errors.js";
-import { matchesOperatorStartedWork } from "../infra/exec-request-context.js";
+import {
+  matchesExecRequestTurn,
+  matchesOperatorStartedWork,
+} from "../infra/exec-request-context.js";
 import { createBoundedLineFramer } from "../process/bounded-line-framer.js";
 import type { WorkerBrowserRuntime } from "./browser-runtime.js";
 import { parseWorkerLaunchDescriptor, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
@@ -177,7 +180,10 @@ async function runManagedWorkerCommand(
                 (identity) =>
                   (operation.action !== "stop-requester" ||
                     operation.runId === undefined ||
-                    identity.runId === operation.runId) &&
+                    matchesExecRequestTurn(identity, {
+                      runId: operation.runId,
+                      sessionId: owner.sessionId,
+                    })) &&
                   matchesOperatorStartedWork(
                     operation.requester,
                     identity.initiatingPersonalOperator ?? identity.workerRequester,

@@ -18,7 +18,6 @@ export const gatewayPluginTestFiles = [
 
 // Native database consumers retain lifecycle cleanup within each forked process.
 export const gatewayDatabaseWorkerTestFiles = [
-  "src/gateway/credential-issuance.http.test.ts",
   "src/gateway/agent-runtime-identity-token.test.ts",
   "src/gateway/agent-turn/agent-run-execution-phase.owner.test.ts",
   "src/gateway/agent-turn/agent-run-media.test.ts",
@@ -55,6 +54,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/control-ui.response-authority.test.ts",
   "src/gateway/conversation-send.test.ts",
   "src/gateway/conversation-turn.test.ts",
+  "src/gateway/credential-issuance.http.test.ts",
   "src/gateway/cron-command-source.test.ts",
   "src/gateway/cron-stream-sandbox-authority.test.ts",
   "src/gateway/cron-stream-source-authority.test.ts",

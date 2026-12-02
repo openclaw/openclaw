@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES as MAX_BYTES,
   WORKER_INFERENCE_MAX_CONTEXT_MESSAGES as MAX_MESSAGES,
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import type { OperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
-import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
+import {
+  createTestAdmittedRunContext,
+  createTestOperatorAuthority,
+} from "../../agents/admitted-run-context.test-support.js";
 import { buildRuntimeContextCustomMessage } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { prepareParticipationTestRun } from "../../agents/participation-ceiling.test-support.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
@@ -16,15 +20,37 @@ import {
   parseWorkerLaunchPlan,
   type WorkerLaunchPlan,
 } from "../../worker/launch-descriptor.js";
-import { parseNodeWorkerLaunchInput } from "../../worker/node-supervisor-protocol.js";
+import {
+  nodeWorkerPlanHash,
+  parseNodeWorkerLaunchInput,
+} from "../../worker/node-supervisor-protocol.js";
 import { createWorkerImageHistory } from "../../worker/replay-images.test-support.js";
 import { parseWorkerProcessRequest } from "../../worker/worker-process-protocol.js";
 import { measureNodeWorkerLaunchBytes } from "./node-launch-adapter.js";
 import {
   assertSupportedTurn,
   fitLaunchDescriptorWithRuntimeIdentity,
+  prepareWorkerExecutionAssignment,
   windowInitialMessages,
 } from "./worker-turn-payload.js";
+
+it("preserves the worker plan identity across the requester wire encoding", () => {
+  const plan = testWorkerDescriptor("/tmp/workspace", "prompt", "turn");
+  Object.assign(
+    plan.assignment,
+    prepareWorkerExecutionAssignment({
+      operator: createTestOperatorAuthority({ profileId: "person", scopes: ["operator.admin"] }),
+      protocolFeatures: [WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE],
+      permissionMode: undefined,
+      workspaceDir: "/tmp/workspace",
+      session: { agentId: "main", sessionKey: "agent:main:proof", sessionId: "session" },
+    }),
+  );
+  const input = launchInput(plan);
+  expect(nodeWorkerPlanHash(parseNodeWorkerLaunchInput(JSON.stringify(input)))).toBe(
+    nodeWorkerPlanHash(input),
+  );
+});
 
 it("refuses participating input at direct worker execution preflight", () => {
   expect(() =>

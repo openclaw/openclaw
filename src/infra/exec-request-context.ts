@@ -111,16 +111,20 @@ export function readInheritedExecRequestOwners(): readonly ExecRequestOwnerRef[]
   return refs.length ? Object.freeze(refs) : undefined;
 }
 
+/** Compare a process origin inside its custody owner, including the original transcript. */
+export function matchesExecRequestTurn(
+  left: Pick<ExecRequestIdentity, "runId" | "sessionId">,
+  right: Pick<ExecRequestIdentity, "runId" | "sessionId">,
+): boolean {
+  return left.runId === right.runId && left.sessionId === right.sessionId;
+}
+
 /** Restore only the minting request's process ownership across later host callbacks. */
 export function bindExecRequestTurn(
   identity: ExecRequestIdentity,
 ): (<T>(run: () => Promise<T>) => Promise<T>) | undefined {
   const turn = state.context.getStore();
-  if (
-    !turn ||
-    turn.identity.runId !== identity.runId ||
-    turn.identity.sessionId !== identity.sessionId
-  ) {
+  if (!turn || !matchesExecRequestTurn(turn.identity, identity)) {
     return undefined;
   }
   return (run) =>
@@ -196,11 +200,7 @@ export function captureExecRequestOwners(
   identity: ExecRequestIdentity,
 ): readonly ExecRequestOwner[] | undefined {
   const turn = state.context.getStore();
-  return turn &&
-    turn.identity.runId === identity.runId &&
-    turn.identity.sessionId === identity.sessionId
-    ? turn.owners
-    : undefined;
+  return turn && matchesExecRequestTurn(turn.identity, identity) ? turn.owners : undefined;
 }
 
 export function captureExecRequestCustody(
@@ -323,10 +323,7 @@ export async function withExecRequestTurn<T>(
 ): Promise<T> {
   const outer = state.context.getStore();
   const sameTurn =
-    outer?.identity.runId === params.identity.runId &&
-    outer?.identity.sessionId === params.identity.sessionId
-      ? outer
-      : undefined;
+    outer && matchesExecRequestTurn(outer.identity, params.identity) ? outer : undefined;
   const identity = sameTurn?.identity ?? params.identity;
   const inherited = params.owners ?? sameTurn?.owners;
   const owners = inherited?.length ? inherited : [createExecRequestOwner(identity)];
