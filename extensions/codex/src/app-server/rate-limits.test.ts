@@ -37,6 +37,17 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     expect(formatCodexUsageLimitErrorMessage({ message: "Workspace usage limit" })).toBeUndefined();
   });
 
+  it("keeps the refusal’s retry deadline when an exhausted window reports a different reset", () => {
+    const notice = resolveCodexUsageLimitNotice({
+      codexErrorInfo: "usageLimitExceeded",
+      message: "You’ve hit your usage limit. Try again in 2 hours.",
+      rateLimits: bucket({ primary: window(100, nowSeconds + 600) }),
+      nowMs,
+    });
+    expect(notice?.message).toMatch(/5-hour Codex limit.*try again in 2 hours/i);
+    expect(notice?.resetAtMs).toBe(nowMs + 2 * 3_600_000);
+  });
+
   it.each([
     {
       name: "preserves provider retry hints",
@@ -86,7 +97,7 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         message:
           "You’ve hit your usage limit. " +
           "Your account has used its included allowance, ".repeat(5) +
-          "visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 2nd, 2026 12:50 AM.",
+          "visit https://chatgpt.com/settings/usage to purchase more credits or try again later.",
         rateLimits: {
           rateLimits: bucket({
             primary: window(13, nowSeconds + 4 * 3600),
@@ -126,9 +137,9 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     {
       name: "names an exhausted model-specific limit",
       options: {
-        rateLimitsAuthoritative: true,
+        rateLimitsSource: "account" as const,
         message:
-          "You’ve hit your usage limit for Codex-Spark. Switch to another model now, or try again at Dec 2nd, 2026 12:50 AM.",
+          "You’ve hit your usage limit for Codex-Spark. Switch to another model now, or try again later.",
         rateLimits: byLimitId(bucket({ primary: window(13, nowSeconds + 4 * 3600) }), {
           spark: {
             limitId: "spark",
@@ -174,7 +185,7 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         rateLimits: {
           rateLimits: bucket({ primary: window(0, null, null), rateLimitReachedType: null }),
         },
-        rateLimitsAuthoritative: true,
+        rateLimitsSource: "account" as const,
       },
       expected:
         /current account usage does not report an exhausted limit.*Quota exceeded\. Check your plan and billing details\./,
@@ -184,7 +195,7 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       name: "does not infer availability from empty authoritative usage",
       options: {
         rateLimits: { rateLimits: bucket({ rateLimitReachedType: null }) },
-        rateLimitsAuthoritative: true,
+        rateLimitsSource: "account" as const,
       },
       expected: /could not determine a reset time/,
       rejected: /current account usage does not report an exhausted limit|Retry the request/,
@@ -291,7 +302,7 @@ describe("summarizeCodexRateLimits", () => {
         resolveCodexUsageLimitNotice({
           codexErrorInfo: "usageLimitExceeded",
           rateLimits: payload,
-          rateLimitsAuthoritative: true,
+          rateLimitsSource: "account",
           nowMs,
         })?.resetAtMs,
       ).toBe(resetsAt * 1000);
@@ -300,7 +311,7 @@ describe("summarizeCodexRateLimits", () => {
       );
       const errorMessage = usageError({
         rateLimits: payload,
-        rateLimitsAuthoritative: true,
+        rateLimitsSource: "account",
         nowMs,
       });
       expect(errorMessage).toContain("Next reset in 1 hour");

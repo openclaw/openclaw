@@ -72,7 +72,7 @@ type CodexUsageLimitErrorSource = {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
-  rateLimitsFromRequest?: boolean;
+  rateLimitsSource?: "request";
   primaryUpdatedDuringTurnStart?: boolean;
 };
 
@@ -102,15 +102,18 @@ export class CodexUsageLimitPromptError extends Error {
     );
     this.userMessage = `⚠️ ${notice.message}`;
     this.code = notice.code;
+    this.setRetryDeadline(notice.retryAtMs);
+  }
+
+  private setRetryDeadline(atMs: number | undefined): void {
+    if (atMs !== undefined) {
+      this.headers = { "retry-after": new Date(Math.ceil(atMs / 1000) * 1000).toUTCString() };
+    }
   }
 
   confirmWindowReset(): number | undefined {
-    const reset = this.notice.resetAtMs;
-    if (reset !== undefined) {
-      // An observed window deadline is also the existing retry controller’s floor.
-      this.headers = { "retry-after": new Date(reset).toUTCString() };
-    }
-    return reset;
+    this.setRetryDeadline(this.notice.resetAtMs);
+    return this.notice.resetAtMs;
   }
 }
 
@@ -324,7 +327,8 @@ async function refreshCodexUsageLimitError(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
-  const initial = resolveCodexUsageLimitNotice(params.source);
+  const nowMs = Date.now();
+  const initial = resolveCodexUsageLimitNotice({ ...params.source, nowMs });
   if (!initial) {
     return undefined;
   }
@@ -335,7 +339,8 @@ async function refreshCodexUsageLimitError(params: {
     ? (resolveCodexUsageLimitNotice({
         ...params.source,
         rateLimits: fresh,
-        rateLimitsAuthoritative: true,
+        rateLimitsSource: "account",
+        nowMs,
       }) ?? initial)
     : initial;
   const promptError = new CodexUsageLimitPromptError(notice, params.source.message);
@@ -343,7 +348,9 @@ async function refreshCodexUsageLimitError(params: {
     message: notice.message,
     promptError,
     blockedUntil:
-      fresh || params.source.rateLimitsFromRequest || params.source.primaryUpdatedDuringTurnStart
+      fresh ||
+      params.source.rateLimitsSource === "request" ||
+      params.source.primaryUpdatedDuringTurnStart
         ? promptError.confirmWindowReset()
         : undefined,
   };
@@ -406,7 +413,7 @@ function readCodexTurnStartUsageLimitErrorSource(
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
     rateLimits,
-    rateLimitsFromRequest: errorPayload.rateLimits != null,
+    rateLimitsSource: errorPayload.rateLimits != null ? "request" : undefined,
     primaryUpdatedDuringTurnStart: cacheUpdatedDuringTurnStart,
   };
 }

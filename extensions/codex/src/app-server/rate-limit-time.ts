@@ -1,4 +1,6 @@
-/** Human-readable Codex quota reset times; no account or routing decisions. */
+/** Format Codex reset times and interpret native retry instructions. */
+import { resolveExpiresAtMsFromDurationMs } from "openclaw/plugin-sdk/number-runtime";
+
 const ONE_SECOND_MS = 1000;
 const ONE_MINUTE_MS = 60_000;
 const ONE_HOUR_MS = 60 * ONE_MINUTE_MS;
@@ -59,4 +61,41 @@ export function formatResetDuration(resetsAtMs: number, nowMs: number): string {
     return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
   }
   return `${seconds}s`;
+}
+
+const RETRY_UNIT_MS = new Map([
+  ["second", ONE_SECOND_MS],
+  ["minute", ONE_MINUTE_MS],
+  ["hour", ONE_HOUR_MS],
+  ["day", ONE_DAY_MS],
+  ["week", 7 * ONE_DAY_MS],
+]);
+
+export function readCodexUsageRetry(
+  message: string | undefined,
+  nowMs: number,
+  windowReset: number | undefined,
+): { hint: string; atMs?: number } | undefined {
+  const match = message?.match(
+    /\btry again (at (?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(?:st|nd|rd|th)?, \d{4} )?\d{1,2}:\d{2} [AP]M|in (\d+(?:\.\d+)?) (second|minute|hour|day|week)s?|tomorrow)[.!]?$/iu,
+  );
+  if (!match?.[1]) {
+    return undefined;
+  }
+  const hint = match[1];
+  const unitMs = RETRY_UNIT_MS.get(match[3]?.toLowerCase() ?? "");
+  if (unitMs !== undefined) {
+    const delay = Number(match[2]) * unitMs;
+    return { hint, atMs: resolveExpiresAtMsFromDurationMs(Math.ceil(delay), { nowMs }) };
+  }
+  // Native clock times are in the app-server's local zone and omit seconds.
+  // Only attach an absolute deadline if the matching epoch confirms that minute.
+  if (windowReset !== undefined && /^at /iu.test(hint)) {
+    const clock = hint.slice(3).replace(/(\d)(?:st|nd|rd|th)\b/iu, "$1");
+    const local = /^\d/u.test(clock) ? `${new Date(nowMs).toDateString()} ${clock}` : clock;
+    if (Math.floor(Date.parse(local) / ONE_MINUTE_MS) === Math.floor(windowReset / ONE_MINUTE_MS)) {
+      return { hint, atMs: windowReset };
+    }
+  }
+  return { hint };
 }

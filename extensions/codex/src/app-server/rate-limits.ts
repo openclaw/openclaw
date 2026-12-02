@@ -18,6 +18,7 @@ import {
   formatCalendarResetTime,
   formatRelativeDuration,
   formatResetDuration,
+  readCodexUsageRetry,
 } from "./rate-limit-time.js";
 
 const CODEX_LIMIT_ID = "codex";
@@ -123,8 +124,8 @@ type CodexUsageLimitInput = {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
-  rateLimitsAuthoritative?: boolean;
-  rateLimitsFromRequest?: boolean;
+  /** Omitted for a cached snapshot. */
+  rateLimitsSource?: "request" | "account";
   nowMs?: number;
 };
 
@@ -132,6 +133,7 @@ export type CodexUsageLimitNotice = {
   message: string;
   nativeUsageLimit?: string;
   resetAtMs?: number;
+  retryAtMs?: number;
   needsRateLimits: boolean;
   code?: string;
 };
@@ -165,10 +167,10 @@ export function resolveCodexUsageLimitNotice(
     nativeUsageLimit &&
     snapshotCode &&
     snapshotCode !== "rate_limit_reached" &&
-    !params.rateLimitsFromRequest;
+    params.rateLimitsSource !== "request";
   const code = workspaceReason?.[0] ?? (conflictingSnapshot ? undefined : snapshotCode);
   const mismatch =
-    params.rateLimitsAuthoritative &&
+    params.rateLimitsSource === "account" &&
     !blocking &&
     (named
       ? candidates.length > 0
@@ -198,12 +200,10 @@ export function resolveCodexUsageLimitNotice(
   // The in-turn update marker covers ordinary Codex only. A named bucket can
   // still supply display context without setting Retry-After or blocking a profile.
   const windowMatchesRequest =
-    blocking &&
-    (isCodexLimitSnapshot(blocking) ||
-      params.rateLimitsFromRequest ||
-      params.rateLimitsAuthoritative);
-  const resetAtMs = windowMatchesRequest ? observedReset : undefined;
-  const retryHint = readCodexUsageRetryHint(message);
+    blocking && (isCodexLimitSnapshot(blocking) || params.rateLimitsSource !== undefined);
+  const windowReset = windowMatchesRequest ? observedReset : undefined;
+  const retry = readCodexUsageRetry(message, nowMs, windowReset);
+  const resetAtMs = windowMatchesRequest && exhausted && retry ? retry.atMs : windowReset;
   const parts: string[] = [prefix];
   if (exhausted && blocking && (isCodexLimitSnapshot(blocking) || named)) {
     const period =
@@ -215,12 +215,12 @@ export function resolveCodexUsageLimitNotice(
       .join(" ");
     parts.push(`You’ve reached your ${limit} limit.`);
   }
-  if (resetAtMs !== undefined) {
+  if (retry && (resetAtMs === undefined || /^in /iu.test(retry.hint))) {
+    parts.push(`Codex says to try again ${retry.hint}.`);
+  } else if (resetAtMs !== undefined) {
     parts.push(
       `Next reset in ${formatRelativeDuration(resetAtMs - nowMs)}, ${formatCalendarResetTime(resetAtMs, nowMs)}.`,
     );
-  } else if (retryHint) {
-    parts.push(`Codex says to try again ${retryHint}.`);
   } else if (named && observedReset !== undefined) {
     parts.push(`Codex last reported a reset for ${formatCalendarResetTime(observedReset, nowMs)}.`);
   } else if (!mismatch) {
@@ -238,7 +238,7 @@ export function resolveCodexUsageLimitNotice(
     parts.push(`You can upgrade to ${upgrade[1]} in ChatGPT.`);
   } else if (message?.includes("send a request to your admin")) {
     parts.push("Ask your admin for more access.");
-  } else if (mismatch && !retryHint) {
+  } else if (mismatch && !retry) {
     parts.push("Retry the request, switch Codex accounts, or choose another model.");
   } else {
     parts.push("You can switch Codex accounts or choose another model.");
@@ -247,7 +247,8 @@ export function resolveCodexUsageLimitNotice(
     message: parts.join(" "),
     nativeUsageLimit,
     resetAtMs,
-    needsRateLimits: !params.rateLimitsAuthoritative && resetAtMs === undefined,
+    retryAtMs: retry?.atMs,
+    needsRateLimits: params.rateLimitsSource !== "account" && resetAtMs === undefined,
     code,
   };
 }
@@ -594,7 +595,6 @@ function formatCodexCreditSummary(credits: RateLimitSnapshot["credits"]): string
 function selectRateLimitWindowEntry(
   entries: RateLimitWindowEntry[],
   nowMs: number,
-  selection: "blocking" | "next" = "blocking",
 ): RateLimitWindowEntry | undefined {
   const futureEntries = entries.filter((entry) => entry.window.resetsAtMs > nowMs);
   const exhaustedFutureEntries = futureEntries.filter(
@@ -604,13 +604,10 @@ function selectRateLimitWindowEntry(
     exhaustedFutureEntries.length > 0 ? exhaustedFutureEntries : futureEntries;
   if (resetCandidates.length > 0) {
     return resetCandidates.toSorted((left, right) =>
-      selection === "blocking" && exhaustedFutureEntries.length > 0
+      exhaustedFutureEntries.length > 0
         ? right.window.resetsAtMs - left.window.resetsAtMs
         : left.window.resetsAtMs - right.window.resetsAtMs,
     )[0];
-  }
-  if (selection === "next") {
-    return undefined;
   }
   const exhaustedEntries = entries.filter(
     (entry) => entry.window.usedPercent !== undefined && entry.window.usedPercent >= 100,
@@ -697,12 +694,4 @@ function hasWeeklySecondaryResetCadence(
     entry.window.resetsAtMs > 0 &&
     entry.window.resetsAtMs - primaryResetMs >= WEEKLY_RESET_GAP_MS
   );
-}
-
-function readCodexUsageRetryHint(message: string | undefined): string | undefined {
-  // Codex emits a local clock time, optionally preceded by a month, day and year.
-  // Older servers also return relative durations. Keep only the time itself.
-  return message?.match(
-    /\btry again (at (?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(?:st|nd|rd|th)?, \d{4} )?\d{1,2}:\d{2} [AP]M|in \d+(?:\.\d+)? (?:seconds?|minutes?|hours?|days?|weeks?)|tomorrow)[.!]?$/iu,
-  )?.[1];
 }
