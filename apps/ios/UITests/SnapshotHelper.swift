@@ -228,6 +228,9 @@ open class Snapshot: NSObject {
     }
 
     class func getCacheDirectory() throws -> URL {
+        if let traceCache = ProcessInfo.processInfo.environment["OPENCLAW_GPU_TRACE_CACHE"] {
+            return URL(fileURLWithPath: traceCache, isDirectory: true)
+        }
         let cachePath = "Library/Caches/tools.fastlane"
         // on OSX config is stored in /Users/<username>/Library
         // and on iOS/tvOS/WatchOS it's in simulator's home dir
