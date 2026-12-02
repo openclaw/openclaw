@@ -193,17 +193,20 @@ describe("Google AI Ultra plan routes", () => {
       : resolution;
   };
 
-  it.each(["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"])(
-    "allows a key for %s without moving plan turns onto it",
-    (modelId) => {
-      expect(authRequirements(modelId)).toEqual({
-        kind: "routes",
-        routes: ["subscription", "api-key"],
-        preferredAuthRequirement: "subscription",
-        keepAuthRequirement: true,
-      });
-    },
-  );
+  it.each([
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+  ])("serves plan model %s on the plan first and on a Gemini API key", (modelId) => {
+    expect(authRequirements(modelId)).toEqual({
+      kind: "routes",
+      routes: ["subscription", "api-key"],
+      preferredAuthRequirement: "subscription",
+      keepAuthRequirement: true,
+    });
+  });
 
   it.each([
     ["gemini-4-argon", "google-interactions"],
