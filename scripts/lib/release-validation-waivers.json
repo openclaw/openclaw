@@ -84,6 +84,70 @@
       "jobName": "Kova mock provider performance",
       "reason": "Operator-waived 2026-12-01: Kova performance gate.",
       "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "targetSha": "6a27c358fd6ccffdaa274b0760eb99085835b588",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-35 (bun)",
+      "reason": "Operator-waived 2026-12-02 (Dallin): Node test shard cancelled on candidate 6a27c35; same shard passed in CI 46752140458.",
+      "step": "Run Node test shard"
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "targetSha": "6a27c358fd6ccffdaa274b0760eb99085835b588",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-38 (node)",
+      "reason": "Operator-waived 2026-12-02 (Dallin): CI shard failure on candidate 6a27c35 that passed on the same candidate in CI 46752140458.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "targetSha": "6a27c358fd6ccffdaa274b0760eb99085835b588",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-42 (node)",
+      "reason": "Operator-waived 2026-12-02 (Dallin): CI shard failure on candidate 6a27c35 that passed on the same candidate in CI 46752140458.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "targetSha": "6a27c358fd6ccffdaa274b0760eb99085835b588",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (1/3)",
+      "reason": "Operator-waived 2026-12-02 (Dallin): CI shard failure on candidate 6a27c35 that passed on the same candidate in CI 46752140458.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "targetSha": "6a27c358fd6ccffdaa274b0760eb99085835b588",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (3/3)",
+      "reason": "Operator-waived 2026-12-02 (Dallin): CI shard failure on candidate 6a27c35 that passed on the same candidate in CI 46752140458.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "targetSha": "6a27c358fd6ccffdaa274b0760eb99085835b588",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Docker product acceptance (artifact-only) / Docker E2E targeted lanes (update-first-hop-compat-2026.10.1-beta.2)",
+      "reason": "Operator-waived 2026-12-02 (Dallin): Docker updater first-hop 2026.10.1-beta.2 lane failed (owned-work cleanup unconfirmed); passed on the same candidate in 46755818094.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "targetSha": "6a27c358fd6ccffdaa274b0760eb99085835b588",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Operator-waived 2026-12-02 (Dallin): Docker updater first-hop 2026.10.1-beta.2 lane failed (owned-work cleanup unconfirmed); passed on the same candidate in 46755818094.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "targetSha": "6a27c358fd6ccffdaa274b0760eb99085835b588",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Operator-waived 2026-12-02 (Dallin): Docker updater first-hop 2026.10.1-beta.2 lane failed (owned-work cleanup unconfirmed); passed on the same candidate in 46755818094.",
+      "aggregates": []
     }
   ]
 }
