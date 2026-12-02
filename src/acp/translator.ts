@@ -33,7 +33,7 @@ import type { GatewayClient } from "../gateway/client.js";
 import type { SessionsListResult } from "../gateway/session-utils.js";
 import { createFixedWindowBudget } from "../infra/fixed-window-rate-limit.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-import type { AcpEventLedger, AcpEventLedgerReplay } from "./event-ledger.js";
+import type { AcpEventLedger } from "./event-ledger.js";
 import { parseSessionMeta } from "./session-mapper.js";
 import type { SessionSnapshot } from "./translator.presentation.js";
 import type { AcpPendingApprovalRelay } from "./translator.prompt-state.js";
@@ -265,57 +265,39 @@ export class AcpGatewayAgent {
     }
 
     const meta = parseSessionMeta(params["_meta"]);
-    const hasExplicitRouting = Boolean(
-      meta.sessionKey ||
-      meta.sessionLabel ||
-      this.opts.defaultSessionKey ||
-      this.opts.defaultSessionLabel,
-    );
-    const exactLedgerReplay: AcpEventLedgerReplay = hasExplicitRouting
-      ? { complete: false, events: [] }
-      : await this.sessionUpdates.readLedgerReplayBySessionId(params.sessionId);
-    const listedLedgerReplay: AcpEventLedgerReplay =
-      !hasExplicitRouting && !exactLedgerReplay.complete
-        ? await this.sessionUpdates.readLedgerReplayBySessionKey(params.sessionId)
-        : { complete: false, events: [] };
-    const routedLedgerReplay = exactLedgerReplay.complete ? exactLedgerReplay : listedLedgerReplay;
-    // Trimmed replay history still keeps the bridge session's binding.
-    const ledgerSessionKey =
-      routedLedgerReplay.sessionKey ??
-      (hasExplicitRouting
-        ? undefined
-        : await this.sessionUpdates.readLedgerSessionKey(params.sessionId));
-    const sessionKey = await this.resolveSessionKeyFromMeta({
-      meta,
-      fallbackKey: ledgerSessionKey ?? params.sessionId,
+    // The ledger row keeps an ACP ID's Gateway key even after its events are trimmed.
+    const binding = await this.sessionUpdates.readLedgerSessionBinding({
+      handle: params.sessionId,
     });
-    const ledgerReplay =
-      exactLedgerReplay.complete && exactLedgerReplay.sessionKey === sessionKey
-        ? exactLedgerReplay
-        : listedLedgerReplay.complete && listedLedgerReplay.sessionKey === sessionKey
-          ? listedLedgerReplay
-          : await this.sessionUpdates.readLedgerReplay({
-              sessionId: params.sessionId,
-              sessionKey,
-            });
-
+    const boundKey = binding?.sessionKey ?? params.sessionId;
+    const sessionKey = await this.resolveSessionKeyFromMeta({ meta, fallbackKey: boundKey });
+    const ledgerSessionId = binding?.sessionKey === sessionKey ? binding.sessionId : undefined;
+    const ledgerReplay = ledgerSessionId
+      ? await this.sessionUpdates.readLedgerReplay({ sessionId: ledgerSessionId, sessionKey })
+      : { complete: false, events: [] };
+    const [sessionSnapshot, transcript] = await Promise.all([
+      this.sessionState.getSnapshot(sessionKey),
+      (ledgerReplay.complete ? Promise.resolve([]) : this.getSessionTranscript(sessionKey)).catch(
+        async (err: unknown) => {
+          this.log(`session transcript read failed for ${sessionKey}: ${String(err)}`);
+          throw (await loadAcpSdkModule()).RequestError.internalError(
+            undefined,
+            "Could not load this session's Gateway history. Reconnect to the Gateway and reload the session.",
+          );
+        },
+      ),
+    ]);
     const session = this.sessionStore.createSession({
       sessionId: params.sessionId,
       sessionKey,
-      ...(ledgerReplay.sessionId ? { ledgerSessionId: ledgerReplay.sessionId } : {}),
+      ledgerSessionId,
       cwd: params.cwd,
     });
-    await this.sessionUpdates.startLedgerSession(session, { complete: ledgerReplay.complete });
+    // Only a new route needs a stored binding, so a later resume by ACP ID can find it.
+    if (sessionKey !== boundKey) {
+      await this.sessionUpdates.startLedgerSession(session, { complete: false });
+    }
     this.log(`loadSession: ${session.sessionId} -> ${session.sessionKey}`);
-    const [sessionSnapshot, transcript] = await Promise.all([
-      this.sessionState.getSnapshot(session.sessionKey),
-      ledgerReplay.complete
-        ? Promise.resolve([])
-        : this.getSessionTranscript(session.sessionKey).catch((err: unknown) => {
-            this.log(`session transcript fallback for ${session.sessionKey}: ${String(err)}`);
-            return [];
-          }),
-    ]);
     const replaySessionId = session.sessionId;
     if (ledgerReplay.complete) {
       for (const event of ledgerReplay.events) {
@@ -421,14 +403,16 @@ export class AcpGatewayAgent {
     let fallbackKey = existingSession?.sessionKey ?? params.sessionId;
     if (!existingSession && !hasExplicitRouting) {
       // Resume needs the binding even when bounded replay history is incomplete.
-      const ledgerKey = await this.sessionUpdates.readLedgerSessionKey(params.sessionId);
-      if (ledgerKey) {
+      const binding = await this.sessionUpdates.readLedgerSessionBinding({
+        sessionId: params.sessionId,
+      });
+      if (binding) {
         // Gateway owns canonicalization of the bridge alias into its agent namespace.
         const resolved = await this.gateway.request<{ ok: true; key: string }>("sessions.resolve", {
-          key: ledgerKey,
+          key: binding.sessionKey,
         });
         if (!resolved?.key) {
-          throw new Error(`Session key not found: ${ledgerKey}`);
+          throw new Error(`Session key not found: ${binding.sessionKey}`);
         }
         fallbackKey = resolved.key;
       }
@@ -447,6 +431,7 @@ export class AcpGatewayAgent {
     const session = this.sessionStore.createSession({
       sessionId: params.sessionId,
       sessionKey,
+      ledgerSessionId: shouldRequireGatewaySession ? undefined : existingSession.ledgerSessionId,
       cwd: params.cwd,
     });
     await this.sessionUpdates.startLedgerSession(session, { complete: false });
