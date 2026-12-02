@@ -18,6 +18,8 @@ import {
   waitForRunningGateway,
   monotonicClock,
   callGateway,
+  readActiveGatewayLockIdentity,
+  resolveGatewayProbeAuthSafeWithSecretInputs,
   gatewayResponseError,
   gatewayProtocolMismatchError,
   gatewayVerifiedUserRequiredError,
@@ -39,6 +41,45 @@ const running = { status: "running", pid: 8000 } as const;
 describe("restart health", () => {
   beforeEach(resetRestartHealthMocks);
   afterEach(restoreRestartHealthMocks);
+
+  it("uses the configured credential after startup maintenance releases the store", async () => {
+    const token = "fixture-startup-token";
+    let maintaining = true;
+    inspectPortUsage.mockImplementation(async () => {
+      if (maintaining) {
+        return portUsage([]);
+      }
+      return ownedPortUsage;
+    });
+    readActiveGatewayLockIdentity.mockResolvedValue({ pid: 8000, port: 18789 });
+    sleep.mockImplementationOnce(async () => {
+      maintaining = false;
+    });
+    resolveGatewayProbeAuthSafeWithSecretInputs.mockImplementation(async () => ({
+      auth: maintaining ? {} : { token },
+    }));
+    callGateway.mockImplementation(async (options) => {
+      if (options.token !== token) {
+        throw new GatewayCredentialsRequiredError({ method: "health", configPath: "fixture.json" });
+      }
+      return gatewayHealthResponse()(options);
+    });
+
+    await expect(
+      waitForRunningGateway({
+        config: {
+          gateway: {
+            auth: {
+              mode: "token",
+              token: { source: "store", provider: "default", id: "OPENCLAW_GATEWAY_TOKEN" },
+            },
+          },
+        },
+        attempts: 3,
+      }),
+    ).resolves.toMatchObject({ healthy: true, waitOutcome: "healthy" });
+    expect(resolveGatewayProbeAuthSafeWithSecretInputs).toHaveBeenCalledOnce();
+  });
 
   it.each([
     { ready: true, version: "2026.11.25", build: "candidate", outcome: "healthy" },
