@@ -16,6 +16,7 @@ import type {
   CronCreatorAuthorityRunScope,
   CronManagementEntitlement,
 } from "../gateway/cron-creator-authority-grant.types.js";
+import { automationManagementOnlyText } from "../gateway/operator-refusal.js";
 import {
   getAgentRunContext,
   validateAgentRunDelegatedAuthority,
@@ -192,9 +193,7 @@ export function bindCronManagementGrant(runId: string | undefined, config?: Open
     mint: (method: string, signal?: AbortSignal) => {
       if (!CRON_MANAGEMENT_METHODS.some((allowed) => allowed === method)) {
         if (managementOnly) {
-          throw new Error(
-            "This management-only turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
-          );
+          throw new Error(automationManagementOnlyText(method));
         }
         return undefined;
       }

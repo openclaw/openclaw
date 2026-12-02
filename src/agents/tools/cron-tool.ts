@@ -15,6 +15,7 @@ import type { CronDelivery, CronJob } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { CRON_MANAGEMENT_METHODS } from "../../gateway/cron-creator-authority-grant.js";
+import { automationManagementOnlyText } from "../../gateway/operator-refusal.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
@@ -151,7 +152,11 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const tool: AnyAgentTool = {
     label: "Automations",
     name: AUTOMATIONS_TOOL_NAME,
-    displaySummary: CRON_TOOL_DISPLAY_SUMMARY,
+    displaySummary: selfRemoveOnly
+      ? "Work on the current automation only."
+      : management === "only"
+        ? "Manage existing automations only."
+        : CRON_TOOL_DISPLAY_SUMMARY,
     description: buildCronToolDescription({
       triggersEnabled,
       callerScoped,
@@ -188,9 +193,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         managementAuthority?.managementOnly &&
         !CRON_MANAGEMENT_METHODS.some((method) => method === `cron.${action}`)
       ) {
-        throw new Error(
-          "This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
-        );
+        throw new Error(automationManagementOnlyText(`cron.${action}`));
       }
       assertCronSelfRemoveScope(opts, action, params);
       if (action === "plan") {

@@ -99,9 +99,11 @@ it("retains the owner's declaration on a relay, not the owner's management grant
   const managementRunId = "schema-management-only";
   await withCronManagementCaller(managementRunId, async () => {
     const manager = createCronTool({ ...session, runId: managementRunId });
+    expect(manager.displaySummary).toMatch(/existing automations only/i);
+    expect(manager.description).toMatch(/new message in the original chat/i);
     for (const action of ["plan", "add", "wake"]) {
       await expect(manager.execute(action, { action })).rejects.toThrow(
-        "can only list, get, update, run, remove, or bind automations",
+        action === "wake" ? "can only list" : "new message in the original chat",
       );
     }
     expect(manager.parameters).toHaveProperty("properties.action.enum", [
@@ -150,7 +152,7 @@ it("does not expose stream creation through a management grant", async () => {
           payload: { kind: "agentTurn", message: "handle events" },
         },
       }),
-    ).rejects.toThrow("can only list, get, update, run, remove, or bind automations");
+    ).rejects.toThrow("new message in the original chat");
     expect(calls).toEqual([]);
   });
 });

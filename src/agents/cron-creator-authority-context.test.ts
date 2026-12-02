@@ -198,14 +198,13 @@ it.each([
           expect(management.mint(method)).toBeUndefined();
         } else {
           expect(() => management.mint(method)).toThrow(
-            "Use the Automations page for other actions",
+            method === "cron.add" ? "new message in the original chat" : "management-only",
           );
         }
       }
       const requester = bindCronRequesterGrant(runId);
       if (kind === "unknown" && !callerScopedCreation) {
         expect(requester).toBeUndefined();
-        expect(() => management.mint("cron.add")).toThrow("management-only");
       } else if (callerScopedCreation) {
         const grant = requester!();
         expect(resolveCronCreatorAuthorityGrantProvenance(grant, runId)).toEqual({

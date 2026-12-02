@@ -58,6 +58,7 @@ describe("cron model schema regressions", () => {
     for (const field of ["job", "text", "mode", "runMode", "sessionKey", "contextMessages"]) {
       expect(restricted.parameters).not.toHaveProperty(`properties.${field}`);
     }
+    expect(restricted.displaySummary).toMatch(/current automation only/i);
     expect(restricted.description).not.toContain("ADD: job");
     expect(restricted.description).not.toContain("Schedule saved reminders");
     expect(restricted.description).toContain("remove");

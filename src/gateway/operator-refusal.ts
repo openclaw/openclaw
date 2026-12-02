@@ -13,6 +13,9 @@ export function gatewayInputOriginScopeError(
     : `${fields} fields require admin scope`;
 }
 
+export const automationCreationRecovery =
+  "To create or replace an automation, send a new message in the original chat or use the Automations page.";
+
 const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
 
 /**
@@ -71,6 +74,10 @@ const refusalCauses = {
     nextStep:
       "Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
   },
+  "automation-creation-needs-fresh-turn": {
+    why: "This turn can manage existing automations only.",
+    nextStep: automationCreationRecovery,
+  },
   "automation-script-source-required": {
     why: "This copy needs the permissions of the person who made it.",
     nextStep: makeNewScriptCopy,
@@ -118,6 +125,12 @@ export type OperatorRefusalCause = keyof typeof refusalCauses;
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   const { why, nextStep } = refusalCauses[cause];
   return `I did not ${action}. ${why} ${nextStep}`;
+}
+
+export function automationManagementOnlyText(method: string): string {
+  return method === "cron.plan" || method === "cron.add"
+    ? operatorRefusalText("automation-creation-needs-fresh-turn", "create an automation")
+    : "This management-only turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.";
 }
 
 /**

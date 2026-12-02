@@ -132,7 +132,7 @@ async function withSuccessor<T>(admin: boolean | "channel-owner", run: Requester
         if (admin) {
           const management = bindCronManagementGrant(runId);
           expect(management?.managementOnly).toBe(true);
-          expect(() => management?.mint("cron.add")).toThrow("management-only");
+          expect(() => management?.mint("cron.add")).toThrow("manage existing automations only");
         }
         await mutateSubagentRuns(
           [child.runId],
@@ -368,7 +368,7 @@ describe("requester continuation persisted automation management", () => {
     });
   });
 
-  it("blocks creation after requester handoff", async () => {
+  it("directs creation back to the original chat after requester handoff", async () => {
     const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };
     setRuntimeConfigSnapshot(config);
     const fixture = createCronFixture(undefined, config);
@@ -384,7 +384,7 @@ describe("requester continuation persisted automation management", () => {
             delivery: { mode: "none" },
           },
         }),
-      ).rejects.toThrow("This turn can only list, get, update, run, remove, or bind automations");
+      ).rejects.toThrow(/new message in the original chat/i);
       expect(await fixture.read()).toEqual([]);
     });
   });

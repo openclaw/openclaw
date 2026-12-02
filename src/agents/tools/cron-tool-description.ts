@@ -1,3 +1,4 @@
+import { automationCreationRecovery } from "../../gateway/operator-refusal.js";
 import { buildCronSelfDescription } from "./cron-tool-presentation.js";
 
 export function buildCronToolDescription(params: {
@@ -25,7 +26,8 @@ export function buildCronToolDescription(params: {
       : "";
   if (params.managementOnly) {
     return (
-      'Manage any existing automation on this Gateway with the admitted automation management authority. Actions: list [includeDisabled,limit,offset] (enabled-only compact summaries by default; follow nextOffset); get jobId (full saved state, including streamStatus for a known watcher); update jobId job (partial patch, null clears); run jobId (runMode:"force" runs now; waits up to timeoutMs, default 60s; unfinished runs return runId); remove jobId (operator removal requests cancellation of an active run; the result reports activeRunCancellationRequested:true); bind jobId (links an automation that names this conversation only by key to its current incarnation). To stop a saved watcher, use update with job:{enabled:false}, or open it on the Automations page and turn off its Active switch. This pauses the watcher without deleting its saved record. The enabled flag alone does not prove source termination; use get jobId to inspect state.streamStatus. Creator attribution and scheduled execution policy stay intact. Use the Automations page for other actions.' +
+      'Manage existing Gateway automations only. Actions: list [includeDisabled,limit,offset] (enabled-only compact summaries by default; follow nextOffset); get jobId (full saved state, including streamStatus for a known watcher); update jobId job (partial patch, null clears); run jobId (runMode:"force" runs now; waits up to timeoutMs, default 60s; unfinished runs return runId); remove jobId (operator removal requests cancellation of an active run; the result reports activeRunCancellationRequested:true); bind jobId (links an automation that names this conversation only by key to its current incarnation). Pause without deleting: update job:{enabled:false} or turn off Active on the Automations page; get jobId to check state.streamStatus. Management preserves creator and execution policy. ' +
+      automationCreationRecovery +
       commandPolicySuffix
     );
   }
@@ -74,7 +76,7 @@ To pause a saved watcher without deleting its record, update job:{enabled:false}
 
 SCOPE: ${scopeDescription}: an empty list or failed list/get/update/remove (including not-found) does not establish global absence, even for IDs from your history. Never recreate or replace a known automation for update/remove/reconciliation based on these results; report the visibility limit and ${adminRecovery}. New requested automations may still be created.
 
-ADD: First call {action:"plan",names:["Morning brief"]} (or ALL requested names in order). Then call {action:"add",job:{...}} for one, or set position:1, position:2, etc. for several. The plan needs no internal IDs from the user. Planning alone does not schedule anything. Each job requires name+schedule+payload.
+ADD: Create or replace in this turn; hidden helpers cannot schedule. Plan {action:"plan",names:["Morning brief"]} with all names in order, then {action:"add",job:{...}} per job (position:1,2,… for several). Only add saves. Each job needs name+schedule+payload; no user-supplied IDs.
 ${watcherSetup}
 
 SCHEDULE:
