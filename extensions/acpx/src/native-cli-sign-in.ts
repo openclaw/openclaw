@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 
 type SignInContext = {
   openUrl: (url: string) => Promise<void>;
-  prompt: (message: string) => Promise<string>;
+  prompt: (message: string, signal?: AbortSignal) => Promise<string>;
   signal: AbortSignal;
   assertCurrent: () => void;
 };
@@ -148,9 +148,28 @@ export async function runNativeCliSignIn(params: {
     }
     ctx.assertCurrent();
     await ctx.openUrl(first);
-    const answer = await ctx.prompt(
-      "Sign in, then paste the code or the full address of the page you land on.",
+    // A login that exits while the person is in the browser retires the question at once.
+    const loginEnded = new AbortController();
+    void exited.promise.then(
+      () => loginEnded.abort(),
+      () => loginEnded.abort(),
     );
+    let answer: string;
+    try {
+      answer = await ctx.prompt(
+        "Sign in, then paste the code or the full address of the page you land on.",
+        loginEnded.signal,
+      );
+    } catch (error) {
+      ctx.signal.throwIfAborted();
+      if (loginEnded.signal.aborted) {
+        throw new Error(
+          `${params.label} sign-in stopped${lastLine ? `: ${lastLine}` : ""}. Start sign-in again.`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
     ctx.assertCurrent();
     child.stdin.end(`${answer.trim()}\n`);
     const code = await exited.promise;

@@ -27,6 +27,10 @@ const url = ${JSON.stringify(SIGN_IN_URL)};
 process.stdout.write("Open this link in a browser to log in with Google:\\n\\n  " + url.slice(0, 50), () => {
   // The second half follows only after the first write is flushed to the parent.
   process.stdout.write(url.slice(50) + "\\n\\nThen paste the authorization code, or the full URL of the page you land on:\\n");
+  if (process.argv.includes("--fake-times-out")) {
+    console.error("login timed out waiting for the authorization code");
+    process.exit(1);
+  }
 });
 let input = "";
 process.stdin.on("data", (chunk) => {
@@ -119,3 +123,28 @@ it.skipIf(process.platform === "win32")("stops the CLI when the dialog closes", 
   const pid = Number(fs.readFileSync(pidFile, "utf8"));
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
 });
+
+it.skipIf(process.platform === "win32")(
+  "retires the code question when the login exits while the person is in the browser",
+  async () => {
+    // The fake login exits right after printing its link, like a CLI-side timeout.
+    const { cli } = fakeCli();
+    // Like the setup dialog's prompt: pending until answered or its signal aborts.
+    const ctx = {
+      ...context(async () => ""),
+      prompt: vi.fn(async (_message: string, signal?: AbortSignal) => {
+        const pending = Promise.withResolvers<string>();
+        signal?.addEventListener("abort", () => pending.reject(signal.reason), { once: true });
+        return await pending.promise;
+      }),
+    };
+
+    await expect(
+      runNativeCliSignIn({
+        command: [cli, "acp", "--login", "--fake-times-out"],
+        label: "Fixture",
+        ctx,
+      }),
+    ).rejects.toThrow(/Fixture sign-in stopped: login timed out.*Start sign-in again/u);
+  },
+);

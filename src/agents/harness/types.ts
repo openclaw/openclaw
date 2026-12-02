@@ -554,8 +554,8 @@ type AgentHarnessSetupVerificationContext = {
 type AgentHarnessSignInContext = {
   /** Shows a sign-in page link to the person in the setup dialog; never to a model. */
   openUrl: (url: string) => Promise<void>;
-  /** Asks the person for text, such as the code or address shown after sign-in. */
-  prompt: (message: string) => Promise<string>;
+  /** Asks the person for text, such as the code or address shown after sign-in; `signal` retires the question. */
+  prompt: (message: string, signal?: AbortSignal) => Promise<string>;
   /** Aborts when the dialog closes, the setup expires or the Gateway stops. */
   signal: AbortSignal;
   assertCurrent: () => void;

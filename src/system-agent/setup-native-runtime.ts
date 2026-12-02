@@ -107,9 +107,12 @@ export async function setupNativeRuntime(params: {
         assertOwnerCurrent();
         await params.prompter.openUrl?.(url);
       },
-      prompt: async (message) => {
+      prompt: async (message, signal) => {
         assertOwnerCurrent();
-        return await params.prompter.text({ message, signal: params.signal });
+        return await params.prompter.text({
+          message,
+          signal: signal ? AbortSignal.any([params.signal, signal]) : params.signal,
+        });
       },
       signal: params.signal,
       assertCurrent: assertOwnerCurrent,
