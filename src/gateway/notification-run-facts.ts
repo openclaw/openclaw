@@ -1,4 +1,6 @@
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import type { NotificationRunFacts } from "./server-methods/shared-types.js";
 
@@ -16,7 +18,7 @@ export function captureNotificationRunFacts(runId: string): NotificationRunFacts
     // An automation's own session counts even after its run released the automation record; a
     // person's message taking the run over makes its reply an ordinary one.
     automation:
-      !run.acceptedUserReply &&
+      !readReplyOperationAcceptedUserReply(findSessionControllerOperationByRunId(runId)) &&
       (Boolean(run.cronRunsByJobId?.size) || isCronSessionKey(run.sessionKey)),
     ...(run.replyOrigin ? { replyOrigin: run.replyOrigin } : {}),
   };

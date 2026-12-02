@@ -28,6 +28,10 @@ const githubReadTarget = "src/gateway/server-methods/sessions-github-read.target
 const streamApproval = "src/gateway/server-methods/cron-stream-approval.integration.test.ts";
 const recapFreshness = "src/gateway/session-activity-summaries.freshness.test.ts";
 const statusText = "src/status/status-text.test.ts";
+const updateFailure = "src/update/prepare-failure.test.ts";
+const pluginUpdate = "src/plugins/update.test.ts";
+const pluginVersionDrift =
+  "src/commands/doctor/shared/missing-configured-plugin-install.version-drift.test.ts";
 const unitSrc = "test/vitest/vitest.unit-src.config.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
@@ -73,6 +77,10 @@ const ciVolumeTargets = [
   "test/scripts/type-suppression-inventory.test.ts",
 ];
 const ciFailedTests = "test/scripts/ci-failed-tests.test.ts";
+const prProvision = "test/scripts/pr-worktree-provision.test.ts";
+const changedLanes = "test/scripts/changed-lanes.test.ts";
+const lifecycleCheck = "test/scripts/check-runtime-process-lifecycle.test.ts";
+const ciGitChecks = ["test/scripts/ci-git-owner.test.ts", "test/scripts/ci-linux-git.test.ts"];
 
 it.each([
   {
@@ -175,6 +183,13 @@ it.each([
     runtime: false,
   },
   { name: "Doctor commands", config: commands, files: doctorCommandFiles, runtime: true },
+  {
+    name: "plugin update",
+    config: "test/vitest/vitest.infra.config.ts",
+    files: [pluginUpdate],
+    runtime: true,
+  },
+  { name: "plugin version drift", config: commands, files: [pluginVersionDrift], runtime: true },
   {
     name: "Doctor infra",
     config: "test/vitest/vitest.infra.config.ts",
@@ -348,11 +363,41 @@ it.each([
 
 it.each([
   {
+    name: "changed-file check routing",
+    targets: [changedLanes],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "CI Git process fixtures",
+    targets: ciGitChecks,
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "worker lifecycle source checker",
+    targets: [lifecycleCheck],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
     name: "CI failure diagnostics",
     targets: [ciFailedTests],
     config: "test/vitest/vitest.tooling.config.ts",
     preset: "tooling",
   },
+  {
+    name: "native PR provisioning",
+    targets: [prProvision],
+    config: "test/vitest/vitest.infra.config.ts",
+  },
+  {
+    name: "update preparation failures",
+    targets: [updateFailure],
+    config: "test/vitest/vitest.infra.config.ts",
+  },
+  { name: "plugin updates", targets: [pluginUpdate], config: "test/vitest/vitest.infra.config.ts" },
+  { name: "plugin version drift", targets: [pluginVersionDrift], config: commands },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
   { name: "recap freshness", targets: [recapFreshness], config: gatewayDatabase },
@@ -382,9 +427,30 @@ it.each([
 });
 
 it.each([
+  { targets: [changedLanes], extraArgs: false, preset: "tooling" },
+  { targets: [changedLanes, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [changedLanes], extraArgs: true, preset: "full" },
+  { targets: [ciGitChecks[0]!], extraArgs: false, preset: "tooling" },
+  { targets: [ciGitChecks[1]!], extraArgs: false, preset: "tooling" },
+  { targets: ciGitChecks, extraArgs: false, preset: "tooling" },
+  { targets: [...ciGitChecks, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: ciGitChecks, extraArgs: true, preset: "full" },
+  { targets: [lifecycleCheck], extraArgs: false, preset: "tooling" },
+  { targets: [lifecycleCheck, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [lifecycleCheck], extraArgs: true, preset: "full" },
   { targets: [ciFailedTests], extraArgs: false, preset: "tooling" },
   { targets: [ciFailedTests, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [ciFailedTests], extraArgs: true, preset: "full" },
+  { targets: [prProvision], extraArgs: false, preset: "runtime" },
+  { targets: [prProvision, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [prProvision], extraArgs: true, preset: "full" },
+  { targets: [updateFailure], extraArgs: false, preset: "runtime" },
+  { targets: [updateFailure, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [updateFailure], extraArgs: true, preset: "full" },
+  { targets: [pluginUpdate, pluginVersionDrift], extraArgs: false, preset: "runtime" },
+  { targets: [pluginUpdate, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [pluginVersionDrift, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [pluginUpdate, pluginVersionDrift], extraArgs: true, preset: "full" },
   { targets: ciVolumeTargets, extraArgs: false, preset: "runtime" },
   { targets: [...ciVolumeTargets, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [githubReadTarget], extraArgs: false, preset: "runtime" },

@@ -59,7 +59,7 @@ async function armStoppedRun(sessionsDir: string, completed: Promise<unknown>) {
     entry,
     producer: { abortSignal: new AbortController().signal, completed },
   });
-  registration.controller.abort(createAgentRunDirectAbortError());
+  registration.controller.abort(createAgentRunDirectAbortError("rpc"));
   return { scope, text, runId, registration, entry, warn, broadcast, before };
 }
 

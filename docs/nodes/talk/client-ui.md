@@ -95,4 +95,4 @@ Watch background behavior. See [Watch setup and limits](/platforms/ios#standalon
 - Dictation and voice-note recording stop when the app leaves the foreground or
   the user leaves Chat.
 - Talk Mode keeps running until toggled off or the node disconnects, using Android's microphone foreground-service type while active.
-- Android supports `pcm_16000`, `pcm_22050`, `pcm_24000`, and `pcm_44100` output formats for low-latency `AudioTrack` streaming.
+- Android streams `pcm_8000`, `pcm_16000`, `pcm_22050`, `pcm_24000`, `pcm_32000`, `pcm_44100`, and `pcm_48000` through `AudioTrack`.
