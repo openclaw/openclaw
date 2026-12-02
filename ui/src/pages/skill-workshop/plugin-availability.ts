@@ -1,6 +1,7 @@
 import type { PluginsListResult } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { setPluginEnabled } from "../../lib/plugins/index.ts";
+import { waitForPluginMutationAdmission } from "../../lib/plugins/mutation-admission.ts";
 
 const SKILL_WORKSHOP_PLUGIN_ID = "skill-workshop";
 
@@ -56,11 +57,16 @@ export class WorkshopPluginAvailabilityOwner {
       return;
     }
     this.state = { status: "off", enabling: true, error: null };
+    const enabling = this.state;
+    const isCurrent = () => this.client === client && this.state === enabling;
     this.changed();
     try {
-      await setPluginEnabled(client, SKILL_WORKSHOP_PLUGIN_ID, true);
+      await waitForPluginMutationAdmission(
+        () => setPluginEnabled(client, SKILL_WORKSHOP_PLUGIN_ID, true),
+        isCurrent,
+      );
     } catch (error) {
-      if (this.client === client) {
+      if (isCurrent()) {
         this.state = { status: "off", enabling: false, error };
         this.changed();
       }
@@ -68,7 +74,7 @@ export class WorkshopPluginAvailabilityOwner {
     }
     // `plugins.changed` normally loads the Workshop in place; that broadcast may be dropped
     // for a slow client, so recheck instead of leaving the button busy.
-    if (this.client === client) {
+    if (isCurrent()) {
       this.publishTimer = setTimeout(
         () => void this.check(client, true),
         WORKSHOP_PUBLISH_TIMEOUT_MS,
