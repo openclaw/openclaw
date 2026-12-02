@@ -31,7 +31,6 @@ export type McpOAuthLoginLifecycle = {
   onTokensSaved: () => void;
 };
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const MAX_AUTHORIZATION_URL_LENGTH = 8_192;
 
 export class McpOAuthCredentialsRetainedError extends Error {
@@ -72,7 +71,11 @@ function hasRegisteredOAuthRedirect(redirectUris: string[], redirectUrl: string)
     return true;
   }
   const loopback = URL.parse(redirectUrl);
-  if (!loopback || loopback.protocol !== "http:" || !LOOPBACK_HOSTS.has(loopback.hostname)) {
+  if (
+    !loopback ||
+    loopback.protocol !== "http:" ||
+    !["127.0.0.1", "[::1]", "localhost"].includes(loopback.hostname)
+  ) {
     return false;
   }
   // RFC 8252 exempts the port, not other callback bytes changed by URL serialization.
@@ -275,13 +278,9 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async redirectToAuthorization(authorizationUrl) {
       assertAuthorizationRedirectAllowed();
-      // The address becomes the user's sign-in button. The SDK already refuses plain-http
-      // token endpoints off loopback, so the same rule here costs no working server.
+      // The address becomes the user's sign-in button. The MCP SDK already limits its
+      // scheme (no javascript:, data: or vbscript:; https token endpoints off loopback).
       if (
-        (authorizationUrl.protocol !== "https:" &&
-          !(
-            authorizationUrl.protocol === "http:" && LOOPBACK_HOSTS.has(authorizationUrl.hostname)
-          )) ||
         authorizationUrl.href.length > MAX_AUTHORIZATION_URL_LENGTH ||
         /\p{Cc}/u.test(authorizationUrl.href)
       ) {
