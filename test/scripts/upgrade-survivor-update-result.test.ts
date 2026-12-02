@@ -174,7 +174,14 @@ it.each<{
   }) => {
     const root = tempDirs.make("survivor-restart-result-");
     const state = join(root, "state");
-    const receipt = { runId: "prepared-run", phase: "activating", status: "running", steps: [] };
+    const expectedVersion = future ? "2100.1.0" : candidate;
+    const receipt = {
+      runId: "prepared-run",
+      phase: "activating",
+      status: "running",
+      after: { version: expectedVersion, buildId: "fixture-build" },
+      steps: [],
+    };
     const clock = join(root, "expired-clock.mjs");
     if (pendingActivation) {
       mkdirSync(join(state, "git-install", "releases"), { recursive: true });
@@ -203,7 +210,6 @@ it.each<{
       "is_extended_stable_release_version",
       "replace_historical_mobile_pairing_candidate",
     );
-    const expectedVersion = future ? "2100.1.0" : candidate;
     writeFileSync(
       join(root, "config.json"),
       JSON.stringify({ update: { channel: persistedChannel } }),
@@ -225,6 +231,7 @@ PENDING_ACTIVATION="\${11}"
 UPDATE_RESTART_MODE=auto-auth
 [ "$PENDING_ACTIVATION" != 1 ] || UPDATE_RESTART_MODE=manual
 OPENCLAW_STATE_DIR="$ARTIFACT_ROOT/state"
+GATEWAY_AUTH_TOKEN_REF=fixture-token
 COMMAND_TIMEOUT=1
 ROOT_MANAGED_VPS=0
 baseline_spec="$9"
@@ -247,9 +254,19 @@ openclaw_e2e_print_log() { :; }
 start_gateway() { printf 'gateway-ready\n' >>"$ARTIFACT_ROOT/events"; }
 stop_gateway() { printf 'gateway-stop\n' >>"$ARTIFACT_ROOT/events"; }
 openclaw_e2e_maybe_timeout() {
-  if [ "$2" = openclaw ] && [ "$3" = update ] && [ "$4" = status ]; then
-    printf 'update-status\n' >>"$ARTIFACT_ROOT/events"
-    cat "$ARTIFACT_ROOT/status-receipt.json"
+  if [ "$2" = node ] && [ "$3" = "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs" ]; then
+    shift 3
+    case "$*" in
+      "update status --json")
+        printf 'update-status\n' >>"$ARTIFACT_ROOT/events"
+        cat "$ARTIFACT_ROOT/status-receipt.json"
+        ;;
+      "gateway probe --url ws://127.0.0.1:18789 --token fixture-token --json")
+        printf 'gateway-probe\n' >>"$ARTIFACT_ROOT/events"
+        printf '{"targets":[{"url":"ws://127.0.0.1:18789","connect":{"ok":true},"server":{"version":"%s","buildId":"fixture-build"}}]}\n' "$EXPECTED_VERSION"
+        ;;
+      *) return 94 ;;
+    esac
     return
   fi
   printf '%s\n' "$@" >"$ARTIFACT_ROOT/argv"
@@ -263,6 +280,7 @@ openclaw_e2e_maybe_timeout() {
 }
 node() {
   if [ "$1" = --input-type=module ]; then "$FIXTURE_NODE" "$@"; return; fi
+  if [ "$1" = scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs ]; then "$FIXTURE_NODE" "$@"; return; fi
   if [ "$1" = -e ]; then printf 1000; return; fi
   [ "$1" = scripts/e2e/lib/upgrade-survivor/assertions.mjs ] || return 90
   printf '%s|%s\n' "$2" "$4" >>"$ARTIFACT_ROOT/events"
@@ -340,7 +358,9 @@ exit "$result_status"
     const events = readFileSync(join(root, "events"), "utf8").trim().split("\n");
     expect(events).toEqual([
       "update",
-      ...(pendingActivation ? ["gateway-ready", "update-status", "gateway-stop"] : []),
+      ...(pendingActivation
+        ? ["gateway-ready", "update-status", "gateway-probe", "gateway-stop"]
+        : []),
       ...(!future ? [`assert-recoverable-update-json|${expectedVersion}`] : []),
       ...(outcome === "success" ? [`assert-successful-update-json|${expectedVersion}`] : []),
       ...(!pendingActivation ? ["replacement|1234|2"] : []),

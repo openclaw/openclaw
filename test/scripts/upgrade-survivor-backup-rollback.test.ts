@@ -395,7 +395,7 @@ it.skipIf(process.platform === "win32").each([
     printf '%s\\n' "$CURRENT_PHASE" >>"$HOME/events"
     case "$CURRENT_PHASE" in
       install-baseline) baseline_version="$FIXTURE_BASELINE_VERSION" ;;
-      update-candidate) candidate_version="2026.9.5"; installed_version="2026.9.5" ;;
+      update-candidate) candidate_version="2026.9.5"; installed_version="2026.9.5"; last_update_restart_route="" ;;
       verify-backup-rollback)
         if [ "$FIXTURE_FAIL" = "1" ]; then return 43; fi
         printf '{"status":"passed","baselineVersion":"%s"}\\n' "$baseline_version" >"$ARTIFACT_ROOT/backup-rollback.json"
