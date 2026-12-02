@@ -245,9 +245,13 @@ internal class WearSendAttemptTracker(
       reset()
     } else {
       // Delivery is uncertain, but callbacks from the disconnected invocation are retired.
-      latestAttempt = current.copy()
-      ambiguousAttempt = latestAttempt
+      restoreAmbiguous(current.copy())
     }
+  }
+
+  fun restoreAmbiguous(attempt: WearSendAttempt) {
+    latestAttempt = attempt
+    ambiguousAttempt = attempt
   }
 
   fun markAmbiguous(attempt: WearSendAttempt) {
