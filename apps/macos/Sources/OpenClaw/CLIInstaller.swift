@@ -592,7 +592,9 @@ enum CLIInstaller {
         // Reconcile at the update owner; an unreadable version keeps the existing repair path.
         if !repair,
            case let .ready(_, installedVersion) = await self.managedStatus(
-               expectedVersion: nil, installedCLI: installedCLI, usesBundledRuntime: false,
+               expectedVersion: nil,
+               installedCLI: installedCLI,
+               usesBundledRuntime: false,
                homeDirectory: homeDirectory),
            CLIInstallPrompter.isManagedUpgrade(found: targetVersion, required: installedVersion)
         {
@@ -662,7 +664,9 @@ enum CLIInstaller {
             // rather than retrying the obsolete receipt or granting downgrade consent.
             if !repair, reason == "downgrade-confirmation-required",
                case let .ready(_, installedVersion) = await self.managedStatus(
-                   expectedVersion: nil, installedCLI: installedCLI, usesBundledRuntime: false,
+                   expectedVersion: nil,
+                   installedCLI: installedCLI,
+                   usesBundledRuntime: false,
                    homeDirectory: homeDirectory),
                CLIInstallPrompter.isManagedUpgrade(found: targetVersion, required: installedVersion)
             {
