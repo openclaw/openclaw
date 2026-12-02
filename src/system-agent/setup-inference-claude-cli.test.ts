@@ -28,9 +28,10 @@ describe("describeClaudeCliAuthFailure", () => {
 
   it("tells a missing Claude Code login apart from a rejected one", async () => {
     claude.probe.mockResolvedValueOnce(undefined);
-    await expect(describeClaudeCliAuthFailure({}, cliError, undefined)).resolves.toBe(
-      "Claude Code isn’t signed in. Run claude auth login, then try again.",
-    );
+    await expect(describeClaudeCliAuthFailure({}, cliError, undefined)).resolves.toEqual({
+      error: "Claude Code isn’t signed in. Run claude auth login, then try again.",
+      activationRecovery: "claude-code-sign-in",
+    });
 
     claude.probe.mockResolvedValueOnce(nativeLogin("subscription"));
     await expect(
@@ -39,19 +40,22 @@ describe("describeClaudeCliAuthFailure", () => {
         "OAuth session expired and could not be refreshed",
         undefined,
       ),
-    ).resolves.toBe(
-      "Claude Code’s sign-in expired or was revoked. Run claude auth login, then try again.",
-    );
+    ).resolves.toEqual({
+      error: "Claude Code’s sign-in expired or was revoked. Run claude auth login, then try again.",
+      activationRecovery: "claude-code-sign-in",
+    });
     expect(claude.probe).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the original error when Claude Code uses an API key or its status is unknown", async () => {
     claude.probe.mockResolvedValueOnce(nativeLogin("api"));
-    await expect(describeClaudeCliAuthFailure({}, "Invalid API key", undefined)).resolves.toBe(
-      "Invalid API key",
-    );
+    await expect(describeClaudeCliAuthFailure({}, "Invalid API key", undefined)).resolves.toEqual({
+      error: "Invalid API key",
+    });
 
     claude.probe.mockRejectedValueOnce(new Error("probe failed"));
-    await expect(describeClaudeCliAuthFailure({}, cliError, undefined)).resolves.toBe(cliError);
+    await expect(describeClaudeCliAuthFailure({}, cliError, undefined)).resolves.toEqual({
+      error: cliError,
+    });
   });
 });

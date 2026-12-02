@@ -488,9 +488,10 @@ async function verifyAndActivateCandidate(
   if (!verification.ok) {
     if (params.kind === "claude-cli" && verification.status === "auth") {
       const { error } = verification;
-      verification.error = await withGeneration(() =>
+      const diagnosis = await withGeneration(() =>
         describeClaudeCliAuthFailure(route.runConfig, error, params.signal),
       );
+      return failure({ ...verification, ...diagnosis });
     }
     return failure(verification);
   }

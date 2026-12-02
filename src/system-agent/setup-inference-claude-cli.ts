@@ -10,7 +10,7 @@ export async function describeClaudeCliAuthFailure(
   config: OpenClawConfig,
   error: string,
   signal: AbortSignal | undefined,
-): Promise<string> {
+): Promise<{ error: string; activationRecovery?: "claude-code-sign-in" }> {
   const provider = "claude-cli";
   let login: Awaited<ReturnType<typeof prepareProviderSyntheticAuthWithPlugin>>;
   try {
@@ -22,12 +22,15 @@ export async function describeClaudeCliAuthFailure(
       context: { config, provider, providerConfig: config.models?.providers?.[provider] },
     });
   } catch {
-    return error;
+    return { error };
   }
-  if (!login) {
-    return "Claude Code isn’t signed in. Run claude auth login, then try again.";
+  if (login && login.nativeAuth?.display?.kind !== "subscription") {
+    return { error };
   }
-  return login.nativeAuth?.display?.kind === "subscription"
-    ? "Claude Code’s sign-in expired or was revoked. Run claude auth login, then try again."
-    : error;
+  return {
+    error: login
+      ? "Claude Code’s sign-in expired or was revoked. Run claude auth login, then try again."
+      : "Claude Code isn’t signed in. Run claude auth login, then try again.",
+    activationRecovery: "claude-code-sign-in",
+  };
 }

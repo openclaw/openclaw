@@ -1057,7 +1057,8 @@ struct OnboardingAISetupTests {
 
     @Test func `claude code sign-in failure shows the gateway's next step`() {
         let notSignedIn = "Claude Code isn’t signed in. Run claude auth login, then try again."
-        let rejected = OnboardingAISetupError.activationRejected(status: "auth", error: notSignedIn)
+        let rejected = OnboardingAISetupError.activationRejected(
+            status: "auth", error: notSignedIn, recovery: "claude-code-sign-in")
         let failure = OnboardingAISetupModel.activationFailure(rejected, label: "Claude Code", kind: "claude-cli")
 
         #expect(failure.summary == notSignedIn)
@@ -1068,6 +1069,22 @@ struct OnboardingAISetupTests {
             .claudeCodeSignIn)
         #expect(!OnboardingAISetupModel.failure(
             label: "Claude Code", status: "timeout", error: "slow", kind: "claude-cli").claudeCodeSignIn)
+    }
+
+    @Test func `Claude Code API key rejection does not offer interactive sign-in`() {
+        let result = OnboardingAISetupModel.activationWizardResult(
+            done: true, status: "error", error: "Invalid API key", preparedModelRef: nil,
+            modelActivation: nil, activationRejection: [
+                "disposition": AnyCodable("rejected-before-promotion"),
+                "status": AnyCodable("auth"),
+            ])
+        guard case let .failure(error) = result else {
+            Issue.record("Expected the Gateway to reject the key")
+            return
+        }
+        let failure = OnboardingAISetupModel.activationFailure(error, label: "Claude Code", kind: "claude-cli")
+        #expect(!failure.claudeCodeSignIn)
+        #expect(failure.summary == "Invalid API key")
     }
 
     @Test func `candidate failure omits empty detail`() {
