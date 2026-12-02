@@ -4,7 +4,7 @@ import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-
 import { createAcpPromptUpdates, type AcpEventLedger } from "./event-ledger.types.js";
 import type { AcpReplayWorkerOperations } from "./event-ledger.worker-contract.js";
 
-export type { AcpEventLedger, AcpEventLedgerReplay } from "./event-ledger.types.js";
+export type { AcpEventLedger } from "./event-ledger.types.js";
 
 export function createSqliteAcpEventLedger(
   params: OpenClawStateDatabaseOptions = {},
