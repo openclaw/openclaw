@@ -113,7 +113,7 @@ describe("Code Mode MCP namespace", () => {
         namespace: getPreparedCodeModeCatalog(entries).namespaceRuntime,
         directNamespace: getPreparedCodeModeCatalog(
           entries.map((entry) =>
-            entry.source === "mcp" ? { ...entry, directVisible: true } : entry,
+            entry.source === "mcp" ? Object.assign({}, entry, { directVisible: true }) : entry,
           ),
         ).namespaceRuntime,
       };
