@@ -2,6 +2,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { waitForControlUiInitialRoster } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { installMockGateway, startControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
+import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 type NotificationProof = {
@@ -64,14 +65,17 @@ suite.define(() => {
               });
             });
           }
+          const createdKey = "agent:main:notification-onboarding";
+          const createdRun = "notification-onboarding-run";
           const gateway = await installMockGateway(page, {
             // Observe gesture-free native startup before Playwright readiness evaluation.
             awaitInitialRoster: native ? false : undefined,
             historyMessages: [],
             methodResponses: {
               "sessions.create": {
-                key: "agent:main:notification-onboarding",
-                initialRun: { status: "idle" },
+                key: createdKey,
+                runStarted: true,
+                runId: createdRun,
               },
             },
           });
@@ -128,17 +132,31 @@ suite.define(() => {
           );
           expect(request.params).toMatchObject({ message: "Check notification startup." });
           if (native) {
-            const messages = await page.evaluate(
-              () =>
-                (window as typeof window & { notificationProof: NotificationProof[] })
-                  .notificationProof,
-            );
-            expect(messages).toContainEqual({ type: "status", event: null, userActivation: false });
-            expect(messages).toContainEqual({
-              type: "request-permission",
-              event: background ? "keydown" : "click",
-              userActivation: true,
-            });
+            const messages = () =>
+              page.evaluate(
+                () =>
+                  (window as typeof window & { notificationProof: NotificationProof[] })
+                    .notificationProof,
+              );
+            if (background) {
+              expect(await messages()).toContainEqual({
+                type: "request-permission",
+                event: "keydown",
+                userActivation: true,
+              });
+            } else {
+              const permission = expect.objectContaining({ type: "request-permission" });
+              expect(await messages()).not.toContainEqual(permission);
+              const params = requireRecord(request.params);
+              await gateway.emitChatFinal({
+                runId:
+                  route === "new" ? createdRun : requireString(params.idempotencyKey, "run ID"),
+                sessionKey:
+                  route === "new" ? createdKey : requireString(params.sessionKey, "session key"),
+                text: "Ready.",
+              });
+              await expect.poll(messages).toContainEqual(permission);
+            }
           }
           expect(notificationModules).toHaveLength(native ? 1 : 0);
           expect(errors).toEqual([]);

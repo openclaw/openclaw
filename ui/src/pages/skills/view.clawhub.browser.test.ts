@@ -49,7 +49,7 @@ it("appends grouped inventory without moving focus and completes later filters",
   expect(rows().length).toBeGreaterThan(0);
   expect(rows().length).toBeLessThan(skills.length);
   expect(container.querySelectorAll(".skills-group")).toHaveLength(1);
-  const firstGroup = container.querySelector(".skills-group")!;
+  const firstGroup = container.querySelector<HTMLDetailsElement>("details.skills-group")!;
   expect(firstGroup.querySelector(".settings-count")?.textContent).toBe("500");
   expect(firstGroup.getAttribute("aria-busy")).toBe("true");
   const first = rows()[0]!;
