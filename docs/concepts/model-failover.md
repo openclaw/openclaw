@@ -691,6 +691,18 @@ When chat skips its only model, it shows a provider reset date if the stored
 provider deadline matches the cooldown for that account and model. Older
 cooldowns without a recorded provider deadline still enforce their saved wait.
 
+A provider entry bound to one saved account reports only that account’s reset;
+a different saved key becoming available does not make the bound route usable.
+When every eligible account for that model is rate-limited and each has its own
+provider reset, chat names the account that resets first and the one that
+resets last, for example "Retry with account 1 in 10 minutes. Account 2 resets
+in 60 minutes." To try sooner, choose another model or set up fallbacks in Settings.
+Accounts are numbered in auth profile ID order among the
+accounts OpenClaw could use for that model; `openclaw models auth list --provider <id>`
+lists saved profiles in the same ID order. Chat never shows profile IDs, emails,
+or keys. With a single account, a direct credential, a missing provider reset,
+or another block such as billing, chat keeps the single model-wide reset above.
+
 ## Related config
 
 See [Gateway configuration](/gateway/configuration) for:

@@ -116,7 +116,11 @@ it.each<[string, Plan, RouteOptions, object]>([
   [
     "wrong-route profile cannot hide cooldown",
     {
-      profiles: [subscription, profile("openai:platform", "api_key", "ready", "active")],
+      profiles: [
+        subscription,
+        profile("openai:other-sub", "oauth", "ready", "active"),
+        profile("openai:platform", "api_key", "ready", "active"),
+      ],
       fallback: direct(),
     },
     { resolution: singleRoute(0) },
@@ -124,6 +128,7 @@ it.each<[string, Plan, RouteOptions, object]>([
       kind: "rejected",
       reason: "all-cooldown",
       source: { profileId: "openai:platform" },
+      cooldownProfiles: [{ profileId: "openai:platform" }],
     },
   ],
   [
