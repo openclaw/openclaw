@@ -190,19 +190,24 @@ describe("chat submission handoff", () => {
   }
 
   it("starts normally when history confirms idle during the input yield", async () => {
-    const history = createDeferred<ReturnType<typeof idleChatHistory>>();
+    const idle = idleChatHistory();
+    idle.sessionInfo.sessionId = "idle-session";
+    const history = createDeferred<typeof idle>();
     const host = makeChatHost({
       chatMessage: "Start the next task",
       settings: { chatFollowUpMode: "steer" },
       requestHandlers: {
         "chat.startup": () => history.promise,
+        "chat.history": () => Promise.reject(new Error("Refresh unavailable")),
         "chat.send": { status: "started", messageSeq: 1 },
       },
     });
     const loading = loadChatHistory(host, { startup: true, deferBranches: true });
     await submitAcrossBrowserInput(host, async () => {
-      history.resolve(idleChatHistory(host.sessionKey));
+      history.resolve(idle);
       await loading;
+      // A later failed refresh retains the accepted startup session.
+      await loadChatHistory(host, { deferBranches: true });
     });
     expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
   });

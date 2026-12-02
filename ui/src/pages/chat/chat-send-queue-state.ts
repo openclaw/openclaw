@@ -9,6 +9,7 @@ import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
+  getAcceptedChatHistorySession,
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
@@ -72,7 +73,7 @@ export function waitForQueuedChatHistory(
   const sessions = host.sessions;
   const history = getChatHistoryLoadState(host);
   // Background outbox wakeups cannot take over the transcript's visible Retry action.
-  if (history.phase === "failed") {
+  if (!historyReady && history.phase === "failed") {
     return Promise.resolve(null);
   }
   // The outbox already owns the draft. Join startup before reusing cached
@@ -101,11 +102,10 @@ export function waitForQueuedChatHistory(
     // The follow-up mode was captured before initial history knew whether a
     // run existed. An idle conversation starts normally, just like a ready pane.
     const settled = getChatHistoryLoadState(host);
+    const session =
+      settled.phase === "committed" ? settled.sessionInfo : getAcceptedChatHistorySession(host);
     const ready =
-      current.queueMode &&
-      settled.phase === "committed" &&
-      settled.sessionInfo?.hasActiveRun === false &&
-      !hasDirectSessionRun(host)
+      current.queueMode && session?.hasActiveRun === false && !hasDirectSessionRun(host)
         ? updateQueuedSendItem(host, options?.storageMode ?? "durable", current.id, (entry) => ({
             ...entry,
             queueMode: undefined,
