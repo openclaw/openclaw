@@ -95,7 +95,14 @@ describeLive("Codex automations run survives the dynamic-tool watchdog (live)", 
             // a staged live-auth file; drop it so config/read resolves inside the isolated HOME.
             .replace(/^model_catalog_json\s*=.*$/m, "")
             .replace(/^base_url\s*=\s*"[^"]*"/m, `base_url = "${liveBaseUrl}"`)
-            .replace(/^model\s*=\s*"[^"]*"/m, `model = "${configuredModel}"`),
+            .replace(/^model\s*=\s*"[^"]*"/m, `model = "${configuredModel}"`)
+            // Prevent inherited provider credentials from reaching the live endpoint:
+            // Codex reads env_key from the provider section and sends it as bearer auth;
+            // dropping it ensures only the explicitly supplied auth.json key is used.
+            .replace(/^env_key\s*=.*$/m, "")
+            // Codex also falls back to auth.json OPENAI_API_KEY when requires_openai_auth
+            // is true; disabling it prevents the original provider's key from leaking.
+            .replace(/^requires_openai_auth\s*=.*$/m, "requires_openai_auth = false"),
           "utf8",
         );
         if (liveApiKey) {
@@ -104,6 +111,10 @@ describeLive("Codex automations run survives the dynamic-tool watchdog (live)", 
             JSON.stringify({ OPENAI_API_KEY: liveApiKey }),
             "utf8",
           );
+        } else {
+          // No live key supplied — remove staged auth.json so inherited credentials
+          // cannot reach the substituted endpoint.
+          await fs.rm(path.join(stagedCodexDir, "auth.json"), { force: true });
         }
 
         const runtime = resolveCodexAppServerRuntimeOptions({
