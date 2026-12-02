@@ -8,8 +8,12 @@ describe("isolated Vitest build selection", () => {
       "src/plugins/source-checkout-runtime.test.ts",
     ].map((file) => ({
       args: ["--config", "test/vitest/vitest.unit-fast.config.ts", file],
-      expected: { profile: "qaRuntime", privateQa: false },
+      expected: undefined,
     })),
+    {
+      args: ["--config", "test/vitest/vitest.bundled.config.ts", "src/plugins/loader.test.ts"],
+      expected: { profile: "qaRuntime", privateQa: false },
+    },
     {
       args: ["--config", "test/vitest/vitest.unit-fast.config.ts", "src/polls.test.ts"],
       expected: undefined,
