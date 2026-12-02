@@ -3,7 +3,6 @@ import type {
   WizardStartResult,
   WizardStatusResult,
 } from "../../../../packages/gateway-protocol/src/schema/wizard.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   ProviderLoginOption,
   SystemAgentSetupActivateParams,
@@ -17,7 +16,6 @@ import {
   resolveSafeExternalUrl,
 } from "../../lib/open-external-url.ts";
 import { generateUUID } from "../../lib/uuid.ts";
-import type { FirstRunSetup } from "./first-run-setup.ts";
 import {
   MODEL_SETUP_AUTH_START_TIMEOUT_MS,
   MODEL_SETUP_WIZARD_NEXT_TIMEOUT_MS,
@@ -27,57 +25,13 @@ import {
   type ModelSetupWizardState,
   wizardStateFromResult,
 } from "./state.ts";
-
-export type ModelSetupWizardCompletion = {
-  startMethod: ModelSetupWizardStartMethod;
-  preparedModelRef?: string;
-  activationTargetId?: string;
-  modelActivation?: WizardNextResult["modelActivation"];
-  isCurrent?: () => boolean;
-};
-
-type WizardTerminalObserver = (result: ModelSetupWizardResult) => (() => boolean) | void;
-
-export type WizardRunnerOptions = {
-  getClient: () => GatewayBrowserClient | null;
-  getAgentId: () => string | null;
-  onChange: (state: ModelSetupWizardState) => void;
-  onBackgroundCompletion?: (completion: ModelSetupWizardCompletion) => Promise<void>;
-  onSessionMissing?: () => void;
-  /** Settles a failed `wizard.next`, such as a sign-in the Gateway lost; rejects to keep the failure. */
-  readLostSession?: (error: unknown) => Promise<WizardNextResult>;
-  onStart?: (
-    method: ModelSetupWizardStartMethod,
-    activation?: Parameters<FirstRunSetup["beginActivation"]>[0],
-  ) => WizardTerminalObserver | undefined;
-  requestFailedMessage: () => string;
-  cancelledMessage: () => string;
-  sessionExpiredMessage: () => string;
-  gatewayNotRespondingMessage: () => string;
-};
-
-type WizardSession = {
-  client: GatewayBrowserClient;
-  sessionId: string;
-  authChoice: string;
-  authKind?: ProviderLoginOption["kind"];
-  reservedWindow?: WindowProxy | null;
-  openedUrl?: string;
-  externalInputTimer?: ReturnType<typeof setTimeout>;
-  externalInputRequest?: Promise<ModelSetupWizardCompletion | null>;
-  admitted?: boolean;
-  suspended?: boolean;
-  retired?: boolean;
-  retirementGeneration: number;
-  terminalResult?: ModelSetupWizardResult;
-  cancellationRequested?: boolean;
-  cancellationPromise?: Promise<WizardStatusResult>;
-  inputClosurePromise?: Promise<WizardStatusResult>;
-  abortController: AbortController;
-  startMethod: ModelSetupWizardStartMethod;
-  activationTargetId?: string;
-  onTerminalResult?: WizardTerminalObserver;
-};
+import type {
+  ModelSetupWizardCompletion,
+  WizardRunnerOptions,
+  WizardSession,
+  WizardTerminalObserver,
+} from "./wizard-runner.types.ts";
+export type { ModelSetupWizardCompletion, WizardRunnerOptions } from "./wizard-runner.types.ts";
 
 export class ModelSetupWizardRunner {
   private currentState: ModelSetupWizardState = { phase: "idle" };
@@ -418,7 +372,20 @@ export class ModelSetupWizardRunner {
     // and its outstanding next request so the same auth flow can reach a checkpoint.
     if (result?.status === "running") {
       session.cancellationRequested = false;
-      return "running";
+      const state = this.currentState;
+      if (
+        session.startMethod === "models.authLogin" &&
+        state.phase === "step" &&
+        !state.busy &&
+        !state.externalAuthInput &&
+        state.step.executor === "client" &&
+        ((state.step.type === "text" && !state.step.sensitive) ||
+          (state.step.type === "note" && state.step.format === "plain"))
+      ) {
+        // Skipping a post-sign-in step leaves no active poll for the saved sign-in receipt.
+        await this.completeInBackground(await this.requestNext(session));
+      }
+      return isCurrent() ? "running" : undefined;
     }
     return undefined;
   }
@@ -509,6 +476,7 @@ export class ModelSetupWizardRunner {
         !this.isRetired(session) &&
         !result.done &&
         result.step?.type === "note" &&
+        !(session.startMethod === "models.authLogin" && result.step.format === "plain") &&
         (session.authKind === "oauth" || session.authKind === "device-code")
       ) {
         if (result.step.externalUrl || result.step.deviceCode) {
@@ -647,14 +615,7 @@ export class ModelSetupWizardRunner {
           return;
         }
         session.externalInputRequest = undefined;
-        if (completion) {
-          const completedState = this.currentState;
-          const isCurrent = completion.isCurrent;
-          await this.options.onBackgroundCompletion?.({
-            ...completion,
-            isCurrent: () => this.currentState === completedState && isCurrent?.() !== false,
-          });
-        }
+        await this.completeInBackground(completion);
       } catch (error) {
         if (current()) {
           this.handleError(error, session);
@@ -727,6 +688,17 @@ export class ModelSetupWizardRunner {
         });
     }
     return session[promiseKey];
+  }
+
+  private async completeInBackground(completion: ModelSetupWizardCompletion | null) {
+    if (!completion) {
+      return;
+    }
+    const completedState = this.currentState;
+    await this.options.onBackgroundCompletion?.({
+      ...completion,
+      isCurrent: () => this.currentState === completedState && completion.isCurrent?.() !== false,
+    });
   }
 
   private reportTerminalResult(
