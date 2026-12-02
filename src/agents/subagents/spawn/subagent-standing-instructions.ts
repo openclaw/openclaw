@@ -34,7 +34,9 @@ export async function resolveSubagentStandingInstructions(params: {
         cfg: params.config,
         agentId: params.agentId,
       }),
-    params.spawnMode ? undefined : getLatestSubagentRunByChildSessionKey(sessionKey, params.agentId),
+    params.spawnMode
+      ? undefined
+      : getLatestSubagentRunByChildSessionKey(sessionKey, params.agentId),
   ]);
   // The session records its mode at spawn. Children spawned before that fall back to the run
   // record, then to the launch's cleanup flag (ordinary launches precede registry registration).
