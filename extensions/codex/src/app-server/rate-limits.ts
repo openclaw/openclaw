@@ -157,12 +157,16 @@ export function resolveCodexUsageLimitNotice(
       : visible;
   const blocking = selectBlockingRateLimitSnapshot(candidates, ordinaryUsageAllowed);
   const workspaceReason = workspaceLimitMessages.find(([, text]) => message?.startsWith(text));
-  // A workspace remedy identifies its own typed reason even on a named credits bucket.
-  const code =
-    workspaceReason &&
-    snapshots.some((snapshot) => snapshot.rateLimitReachedType === workspaceReason[0])
-      ? workspaceReason[0]
-      : (blocking ?? candidates[0])?.rateLimitReachedType;
+  const nativeUsageLimit = message?.match(/^you[’']ve (?:hit|reached) your usage limit\b/iu)?.[0];
+  const snapshotCode = (blocking ?? candidates[0])?.rateLimitReachedType;
+  // Account state can outlive the refusal that produced it. Discard a conflicting
+  // bucket until the error's own snapshot or a fresh read supplies a timed window.
+  const conflictingSnapshot =
+    nativeUsageLimit &&
+    snapshotCode &&
+    snapshotCode !== "rate_limit_reached" &&
+    !params.rateLimitsFromRequest;
+  const code = workspaceReason?.[0] ?? (conflictingSnapshot ? undefined : snapshotCode);
   const mismatch =
     params.rateLimitsAuthoritative &&
     !blocking &&
@@ -175,7 +179,6 @@ export function resolveCodexUsageLimitNotice(
     : CODEX_USAGE_LIMIT_MESSAGE_PREFIX;
   // Native QuotaExceeded, UsageNotIncluded and workspace spending failures share
   // usageLimitExceeded with timed usage windows. Their remedies do not expire at a window reset.
-  const nativeUsageLimit = message?.match(/^you[’']ve (?:hit|reached) your usage limit\b/iu)?.[0];
   const timedUsage = (!code || code === "rate_limit_reached") && (!message || nativeUsageLimit);
   if (!timedUsage) {
     const advice =
@@ -185,21 +188,21 @@ export function resolveCodexUsageLimitNotice(
       "Check your plan and billing details.";
     return { message: `${prefix} ${advice}`, needsRateLimits: false, code };
   }
-  // Only the ordinary bucket has an in-turn update marker. Other cached buckets
-  // can survive that update unchanged and need a request-bound snapshot or a fresh read.
-  const entries =
-    blocking &&
-    (isCodexLimitSnapshot(blocking) ||
-      params.rateLimitsFromRequest ||
-      params.rateLimitsAuthoritative)
-      ? readWindowEntries(blocking)
-      : [];
+  const entries = blocking && !conflictingSnapshot ? readWindowEntries(blocking) : [];
   const exhausted = selectRateLimitWindowEntry(
     entries.filter(({ window }) => (window.usedPercent ?? 0) >= 100),
     nowMs,
   );
-  const resetAtMs =
+  const observedReset =
     exhausted && exhausted.window.resetsAtMs > nowMs ? exhausted.window.resetsAtMs : undefined;
+  // The in-turn update marker covers ordinary Codex only. A named bucket can
+  // still supply display context without setting Retry-After or blocking a profile.
+  const windowMatchesRequest =
+    blocking &&
+    (isCodexLimitSnapshot(blocking) ||
+      params.rateLimitsFromRequest ||
+      params.rateLimitsAuthoritative);
+  const resetAtMs = windowMatchesRequest ? observedReset : undefined;
   const retryHint = readCodexUsageRetryHint(message);
   const parts: string[] = [prefix];
   if (exhausted && blocking && (isCodexLimitSnapshot(blocking) || named)) {
@@ -207,7 +210,9 @@ export function resolveCodexUsageLimitNotice(
       exhausted.window.windowDurationMins === 5 * 60
         ? "5-hour"
         : formatBlockingLimitPeriod(exhausted, entries);
-    const limit = [period, formatLimitLabel(blocking)].filter(Boolean).join(" ");
+    const limit = [windowMatchesRequest && period, formatLimitLabel(blocking)]
+      .filter(Boolean)
+      .join(" ");
     parts.push(`You’ve reached your ${limit} limit.`);
   }
   if (resetAtMs !== undefined) {
@@ -216,6 +221,8 @@ export function resolveCodexUsageLimitNotice(
     );
   } else if (retryHint) {
     parts.push(`Codex says to try again ${retryHint}.`);
+  } else if (named && observedReset !== undefined) {
+    parts.push(`Codex last reported a reset for ${formatCalendarResetTime(observedReset, nowMs)}.`);
   } else if (!mismatch) {
     parts.push("OpenClaw could not determine a reset time from Codex.");
   }

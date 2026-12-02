@@ -142,6 +142,21 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       rejected: /Next reset in 4 hours|weekly Codex limit/,
     },
     {
+      name: "shows the last reported reset for a named side-question limit",
+      options: {
+        message:
+          "You’ve hit your usage limit for Codex-Spark. Switch to another model now, or try again later.",
+        rateLimits: bucket({
+          limitId: "spark",
+          limitName: "Codex-Spark",
+          primary: window(100, nowSeconds + 3600),
+        }),
+        nowMs,
+      },
+      expected: /Codex Spark limit.*last reported a reset for/,
+      rejected: /Next reset|could not determine/,
+    },
+    {
       name: "does not borrow a sibling bucket's reset",
       options: {
         rateLimits: byLimitId(bucket({ primary: window(100, null) }), {

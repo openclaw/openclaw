@@ -394,7 +394,7 @@ export function registerCodexUsageLimitTests() {
       },
     );
 
-    it("refreshes Codex account rate limits when a failed turn omits reset details", async () => {
+    it("refreshes a cached billing reason when the current turn reports a usage limit", async () => {
       const resetsAt = Math.ceil(Date.now() / 1000) + 120;
       const harness = createStartedThreadHarness(async (method) => {
         if (method === "account/rateLimits/read") {
@@ -403,6 +403,12 @@ export function registerCodexUsageLimitTests() {
         return undefined;
       });
 
+      rememberCodexRateLimitsRead(harness.client, {
+        rateLimits: {
+          ...exhaustedLimit(resetsAt + 3600),
+          rateLimitReachedType: "workspace_owner_credits_depleted",
+        },
+      });
       const params = createUsageParams("streamed-usage-limit-agent");
       saveAuthProfileStore(params.authProfileStore, params.agentDir);
       const run = runCodexAppServerAttempt(params);

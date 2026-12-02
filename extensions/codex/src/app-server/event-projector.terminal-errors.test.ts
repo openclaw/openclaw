@@ -701,7 +701,7 @@ describe("CodexAppServerEventProjector terminal errors", () => {
     },
   );
 
-  it("carries Codex's typed credit depletion for provider failover classification (#205277)", async () => {
+  it.each([true, false])("carries typed credit depletion with cache %s", async (cached) => {
     const premium = {
       limitId: "premium",
       credits: { hasCredits: false },
@@ -709,7 +709,7 @@ describe("CodexAppServerEventProjector terminal errors", () => {
       rateLimitReachedType: "workspace_owner_credits_depleted",
     };
     const projector = await createProjector(undefined, {
-      readRecentRateLimits: () => ({ rateLimits: premium }),
+      readRecentRateLimits: () => (cached ? { rateLimits: premium } : undefined),
     });
     await fail(
       projector,
