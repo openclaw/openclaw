@@ -15,10 +15,14 @@ import {
   resolveTranscriptPageEnd,
 } from "../sessions/transcript-anchor-page.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
+import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
+import { asRoleContentMessage } from "./chat-display-projection.helpers.js";
 import {
   dropPreSessionStartAnnouncePairs,
+  isDisplayHeartbeatAcknowledgement,
   isPreSessionStartAssistantMessage,
+  openclawAssistantModel,
 } from "./chat-display-projection.history.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import type { CliHistoryIndex } from "./cli-session-history-index-policy.js";
@@ -103,7 +107,7 @@ export async function prepareCliSessionHistoryReader(
       readScope: scope,
       readers,
       effectiveMaxChars: params.effectiveMaxChars,
-      max: params.max,
+      max: params.restoreRange?.fallbackLimit ?? params.max,
       maxBytes: params.maxHistoryBytes,
       offset: params.offset,
       readOnly: true,
@@ -276,14 +280,22 @@ export async function prepareCliSessionHistoryReader(
         : index.localOrdinal(seq);
     return ordinal === undefined ? undefined : ordinal + 1;
   };
-  const readRange = async (start: number, end: number, maxBytes = Number.POSITIVE_INFINITY) => {
+  const readRange = async (
+    start: number,
+    end: number,
+    maxBytes = Number.POSITIVE_INFINITY,
+    allowOversizedFirst = true,
+  ) => {
     const selected = index.rows(start, end);
     let bytes = 0;
     let first = selected.length;
-    while (
-      first > 0 &&
-      (first === selected.length || bytes + selected[first - 1]!.bytes <= maxBytes)
-    ) {
+    while (first > 0) {
+      if (
+        (!allowOversizedFirst || first !== selected.length) &&
+        bytes + selected[first - 1]!.bytes > maxBytes
+      ) {
+        break;
+      }
       bytes += selected[--first]!.bytes;
     }
     const window = selected.slice(first);
@@ -403,6 +415,48 @@ export async function prepareCliSessionHistoryReader(
     },
     readers: {
       ...readers,
+      async resolveOlderPageLimit({
+        startMessageId,
+        fallbackLimit,
+      }: NonNullable<ChatHistoryPageParams["restoreRange"]>) {
+        const cursor = params.pageCursor;
+        if (cursor?.source !== indexCursorSource || params.max === fallbackLimit) {
+          return fallbackLimit;
+        }
+        const end = index.ordinal(cursor.messageId);
+        const start = index.ordinal(startMessageId);
+        if (start === undefined || end === undefined || end - start <= fallbackLimit) {
+          return fallbackLimit;
+        }
+        // Index membership alone is not visibility. Never follow an archive or scan
+        // recovery/announce context just to widen a page: prove at most one bounded row.
+        const [message] = await readRange(start, start + 1, params.maxHistoryBytes, false);
+        const sessionStartedAt = params.entry?.sessionStartedAt;
+        const row = asOptionalRecord(message);
+        const assistant = row && asRoleContentMessage(row);
+        if (
+          !row ||
+          row.provenance ||
+          (row.role !== "user" &&
+            (assistant?.role !== "assistant" ||
+              readSessionTranscriptRunId(row) ||
+              openclawAssistantModel(row) ||
+              row.openclawTtsSupplement ||
+              row.stopReason === "error" ||
+              isPreSessionStartAssistantMessage(row, sessionStartedAt) ||
+              isDisplayHeartbeatAcknowledgement(assistant, true)))
+        ) {
+          return fallbackLimit;
+        }
+        const visible = await filterSessionMessageHistoryVisibility(
+          { found: true, oversized: false, message },
+          scope,
+          startMessageId,
+          { sessionStartedAt, requireVisible: true },
+          readers,
+        );
+        return visible.found ? Math.min(params.max, end - start) : fallbackLimit;
+      },
       readRecentSessionMessagesWithStatsAsync: async (
         _scope: Parameters<Readers["readSessionMessagesPageWithStatsAsync"]>[0],
         options: Parameters<Readers["readRecentSessionMessagesWithStatsAsync"]>[1],

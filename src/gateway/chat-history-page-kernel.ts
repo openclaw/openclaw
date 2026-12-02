@@ -31,7 +31,11 @@ import type {
 } from "./session-transcript-read.types.js";
 
 export type ChatHistoryPageKernelOptions = {
-  readers: SessionTranscriptPageReader;
+  readers: SessionTranscriptPageReader & {
+    resolveOlderPageLimit?: (
+      range: NonNullable<ChatHistoryPageParams["restoreRange"]>,
+    ) => Promise<number>;
+  };
   readOnly?: boolean;
   deferProfileDisplay?: boolean;
   resolveCurrentUserProfileDisplay?: CurrentUserProfileDisplayResolver;
@@ -93,10 +97,14 @@ export async function readChatHistoryPageKernel(
   const readSequence = options.readMessageSequence ?? readChatHistoryMessageSeq;
   if (messageId) {
     const direction = pageCursor?.direction;
+    const pageLimit = params.restoreRange
+      ? ((await options.readers.resolveOlderPageLimit?.(params.restoreRange)) ??
+        params.restoreRange.fallbackLimit)
+      : max;
     const readPage = await readChatHistoryAnchorPage(options.readers, readScope, {
       messageId,
       // Directional pages exclude the anchor; older pages also need preceding turn context.
-      maxMessages: max + (direction === "older" ? 2 : direction === "newer" ? 1 : 0),
+      maxMessages: pageLimit + (direction === "older" ? 2 : direction === "newer" ? 1 : 0),
       direction,
       allowResetArchiveFallback: true,
       readOnly: options.readOnly,
@@ -136,7 +144,7 @@ export async function readChatHistoryPageKernel(
       } else {
         pageMessages = pageMessages.slice(0, start);
         const firstSeq = readSequence(pageMessages[0]);
-        if (anchorSeq !== undefined && firstSeq !== undefined && anchorSeq - firstSeq > max) {
+        if (anchorSeq !== undefined && firstSeq !== undefined && anchorSeq - firstSeq > pageLimit) {
           overreadContextMessage = pageMessages[0];
           pageMessages = [
             overreadContextMessage,

@@ -1,3 +1,4 @@
+import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SerializedJsonArrayIndex } from "../../gateway/serialized-json.js";
 import type {
   SessionArtifactReadQuery,
@@ -117,6 +118,7 @@ export type ChatHistoryPageParams = {
   offset: number | undefined;
   messageId: string | undefined;
   pageCursor?: ChatHistoryPageCursor;
+  restoreRange?: ChatHistoryParams["restoreRange"];
   ignoreCliSessionImports?: boolean;
   cliHistoryProjectsDir?: string;
 };

@@ -328,6 +328,10 @@ it("stays in the retained reset interval after the live session advances", async
       makeMessage("Retained end", { role: "user" }),
     ]);
     const ordinary = await read({ limit: 1 });
+    const restoreRange = { startMessageId: "message-0", fallbackLimit: 1 };
+    expect(
+      messageIds(await read({ cursor: ordinary.olderCursor, limit: 3, restoreRange })),
+    ).toEqual(["message-1"]);
     await appendTranscriptEvent(scope, {
       type: "reset",
       id: "closed-reset",
@@ -340,6 +344,23 @@ it("stays in the retained reset interval after the live session advances", async
       message: { role: "user", content: "Outside the retained interval" },
     });
     const initial = await read({ messageId: "message-1", limit: 1 });
+    for (const params of [
+      { restoreRange, limit: 3 },
+      { restoreRange, limit: 3, cursor: initial.newerCursor },
+      { restoreRange, cursor: ordinary.olderCursor },
+      {
+        restoreRange: { ...restoreRange, fallbackLimit: 4 },
+        limit: 3,
+        cursor: ordinary.olderCursor,
+      },
+      {
+        restoreRange: { ...restoreRange, startMessageId: "" },
+        limit: 3,
+        cursor: ordinary.olderCursor,
+      },
+    ]) {
+      expectHistoryError(await send(params), { code: "INVALID_REQUEST" });
+    }
     await upsertSessionEntryCore(scope, { sessionId: "new-live-session", updatedAt: 2 });
     expect(messageIds(await read({ cursor: ordinary.olderCursor, limit: 1 }))).toEqual([
       "message-1",

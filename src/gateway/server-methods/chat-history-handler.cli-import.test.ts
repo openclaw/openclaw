@@ -656,6 +656,42 @@ it.each([
   },
 );
 
+it("restores a loaded range from fresh merged positions without widening on hidden or lost IDs", () =>
+  withCliHistory(async ({ scope, native, append, write, timestamp }) => {
+    await upsertSessionEntryCore(scope, { sessionStartedAt: timestamp - 1 });
+    await append(
+      "assistant",
+      "Run-owned output",
+      timestamp - 1,
+      { __openclaw: { runId: "private-run" } },
+      "contextual",
+    );
+    await append("user", "Earlier", timestamp, {}, "earlier");
+    await append("assistant", "Hidden", timestamp + 1, { display: false }, "hidden");
+    await append("user", "First loaded", timestamp + 2, {}, "start");
+    await append("user", "Newest", timestamp + 9, {}, "end");
+    const imports = ["a", "b", "c"].map((id, i) =>
+      native(id, i === 0 ? "assistant" : "user", id, timestamp + 3 + i),
+    );
+    await write(imports);
+    const read = await historyReader(scope.sessionKey);
+    const restore = async (startMessageId: string, limit = 6) => {
+      const { olderCursor: cursor } = await read({ limit: 1 });
+      return read({ cursor, limit, restoreRange: { startMessageId, fallbackLimit: 2 } });
+    };
+    const full = await restore("start");
+    expect(ids(full)).toEqual(["start", "a", "b", "c"]);
+    expect(ids(await read({ cursor: full.olderCursor, limit: 2 }))).toEqual(["earlier"]);
+    expect(ids(await restore("start", 3))).toEqual(["a", "b", "c"]);
+    expect(ids(await restore("a"))).toEqual(["a", "b", "c"]);
+    for (const id of ["hidden", "contextual", "missing", "end"]) {
+      expect(ids(await restore(id))).toEqual(["b", "c"]);
+    }
+    await write(imports.slice(1));
+    expect(ids(await restore("start"))).toEqual(["start", "b", "c"]);
+    expect(ids(await restore("a"))).toEqual(["b", "c"]);
+  }));
+
 it("walks a byte-limited history tool anchor across local and imported rows", async () => {
   await withImportedHistory(
     5,
