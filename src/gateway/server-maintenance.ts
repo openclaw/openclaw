@@ -357,9 +357,8 @@ export function startGatewayMaintenanceTimers(params: {
     scheduleTelemetry(generateSecureInt(TELEMETRY_MAINTENANCE_INTERVAL_MS));
   }
   schedulePeriodic("installation", TICK_INTERVAL_MS, () =>
-    checkGatewayInstallationReplacement(params.resolveGatewayContext?.()?.getReadiness).catch(
-      (error: unknown) =>
-        params.logHealth.error(`installation check failed: ${formatError(error)}`),
+    checkGatewayInstallationReplacement().catch((error: unknown) =>
+      params.logHealth.error(`installation check failed: ${formatError(error)}`),
     ),
   );
   schedulePeriodic("host-thaw", TICK_INTERVAL_MS, () =>
@@ -520,7 +519,11 @@ export function startGatewayMaintenanceTimers(params: {
       return entry !== undefined && (entry.adapter.kind === "agent") === key.startsWith("agent:");
     };
     for (const [k, v] of params.dedupe) {
-      if (isActiveRunDedupeKey(k, v) || isPendingAcceptedRunDedupeKey(k, v)) {
+      if (
+        v.retainUntilSettled ||
+        isActiveRunDedupeKey(k, v) ||
+        isPendingAcceptedRunDedupeKey(k, v)
+      ) {
         continue;
       }
       if (now - v.ts > DEDUPE_TTL_MS) {

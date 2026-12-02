@@ -129,7 +129,10 @@ it.each(["unchanged", "revoked", "replaced"] as const)(
       const cfg = {
         plugins: { enabled: false },
         skills: { load: { watch: false } },
-        agents: { entries: { main: { workspace: state.workspaceDir } } },
+        agents: {
+          defaults: { systemAgent: { agentId: "ops" } },
+          entries: { main: { workspace: state.workspaceDir }, ops: {} },
+        },
       };
       setRuntimeConfigSnapshot(cfg);
       const alice = ensureProfileForEmail("alice@example.test");

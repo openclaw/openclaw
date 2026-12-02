@@ -19,6 +19,65 @@ import * as sessionSuspension from "./session-suspension.js";
 import { createModelFallbackConfig } from "./test-helpers/model-fallback-config-fixture.js";
 
 describe("personal account fallback cooldown summaries", () => {
+  it.each([
+    { next: "subscription reset", mixed: false },
+    { next: "local timeout", mixed: true },
+  ])(
+    "attributes only a provider reset when the only model is skipped ($next)",
+    async ({ mixed }) => {
+      await withOpenClawTestState({ layout: "home", prefix: "skipped-quota-" }, async (state) => {
+        const model = "gpt-5.5";
+        const now = Date.now();
+        const resetAt = now + 5 * 86_400_000;
+        const credential = {
+          type: "oauth",
+          provider: "openai",
+          access: "fixture",
+          refresh: "fixture",
+          expires: resetAt,
+        };
+        const quota = {
+          blockedReason: "subscription_limit",
+          blockedSource: "wham",
+          blockedScope: "model",
+          blockedModel: model,
+          blockedUntil: resetAt,
+          lastProbeAt: now,
+        };
+        const usageStats = mixed
+          ? {
+              "openai:a": quota,
+              "openai:b": quota,
+              "openai:c": { cooldownReason: "timeout", cooldownUntil: now + 300_000 },
+            }
+          : { "openai:a": quota };
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: Object.fromEntries(Object.keys(usageStats).map((id) => [id, credential])),
+          usageStats,
+        });
+        const agentDir = state.agentDir();
+        markProbeAttempt(now, resolveProbeThrottleKey("openai", agentDir));
+        const run = vi.fn(async () => "unexpected inference");
+        await expect(
+          runWithModelFallback({
+            cfg: { plugins: { enabled: false } },
+            provider: "openai",
+            model,
+            fallbacksOverride: [],
+            agentDir,
+            manifestPlugins: [],
+            run,
+          }),
+        ).rejects.toMatchObject({
+          reason: "rate_limit",
+          rateLimitResetAt: mixed ? undefined : resetAt,
+        });
+        expect(run).not.toHaveBeenCalled();
+      });
+    },
+  );
+
   it("refreshes selected cooldown with authored order", async () => {
     await withOpenClawTestState(
       { layout: "home", prefix: "fallback-personal-expiry-" },

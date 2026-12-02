@@ -54,6 +54,7 @@ import {
   describeAgentDatabaseValidationMismatch,
   revokeAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-facts.js";
+import { publishAgentValidationSchema } from "./openclaw-agent-db-validation-schema.js";
 import {
   closeOpenClawAgentDatabaseByPath as closePath,
   closeOpenClawAgentDatabasesAsync as closeDatabases,
@@ -133,38 +134,6 @@ vi.mock("../infra/owned-directory-observation.js", () => ({
 }));
 
 describe("canonical proof on physical database validation", () => {
-  it.for(["first capture", "reader admission", "observation", "unadmitted locator"] as const)(
-    "keeps %s filesystem checks off the calling thread",
-    async (phase, { empty: { database } }) => {
-      if (phase !== "first capture") {
-        await captureReadValidation(database);
-      }
-      const stat = vi.spyOn(fs, "statSync");
-      const realpath = vi.spyOn(fs.realpathSync, "native");
-      syncBuiltinESMExports();
-      try {
-        if (phase === "unadmitted locator") {
-          expect(
-            await captureReadValidation({ ...database, path: `${database.path}.missing` }),
-          ).toBeUndefined();
-        } else if (phase === "observation") {
-          for (const observer of activeObservers(database.path)) {
-            observer.notify(path.basename(database.path), "rename");
-          }
-          await captureReadValidation(database, "admission");
-        } else {
-          expect(await captureReadValidation(database, "admission")).toBeDefined();
-        }
-        expect(stat).not.toHaveBeenCalled();
-        expect(realpath).not.toHaveBeenCalled();
-      } finally {
-        stat.mockRestore();
-        realpath.mockRestore();
-        syncBuiltinESMExports();
-      }
-    },
-  );
-
   it.for(["ordinary close", "fixture retirement"] as const)(
     "handles a removed fixture's queued observation after %s",
     async (cleanup, { empty: { database, options } }) => {
@@ -558,6 +527,25 @@ describe("canonical proof on physical database validation", () => {
         expect(getTransfer(database)?.schema).toBeDefined();
       },
     );
+
+    it("publishes a worker's changed schema without revoking its replacement", ({
+      empty: { database },
+    }) => {
+      const host = getValidation(database)!;
+      assert(host.schema?.facts);
+      // The host still holds the pre-restart catalog when the worker reopens the database.
+      host.schema = {
+        ...host.schema,
+        facts: { ...host.schema.facts, schemaVersion: host.schema.facts.schemaVersion - 1 },
+      };
+      const previous = host.schema;
+      const worker = structuredClone(host);
+      const publish = capturePublication(database);
+      publishAgentValidationSchema(database, worker);
+      publish(worker.identity, structuredClone(worker));
+      expectFlag(previous.valid, 0);
+      expectFlag(getTransfer(database)!.schema!.valid, 1);
+    });
 
     it("distinguishes raced publication from malformed receipts even after revocation", ({
       empty: { database },

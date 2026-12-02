@@ -337,14 +337,16 @@ describe("TUI questions", () => {
   });
 
   it("sanitizes terminal controls and bidirectional overrides in authored text", () => {
-    const harness = createHarness(
-      textQuestion({
+    const harness = createHarness({
+      ...textQuestion({
         questionId: "target",
         question: "Question\u001b]52;c;YWJj\u0007\u202e",
         options: [{ label: "Choice\u001b[2J\u2066", description: "Description\u0000" }],
       }),
-    );
+      message: "Move quarterly-draft.txt to trash?\u202e",
+    });
     const rendered = harness.rawRender();
+    expect(rendered).toContain("Move quarterly-draft.txt to trash?");
     expect(rendered).toContain("Question");
     expect(rendered).toContain("Choice");
     for (const control of ["\u001b]52", "\u001b[2J", "\u0000", "\u0007", "\u202e", "\u2066"]) {

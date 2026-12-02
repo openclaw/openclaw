@@ -463,7 +463,7 @@ export async function prepareIsolatedChildAdmissionProof(bound: BoundParent) {
 
 export type RequestCustodySpawnCaseOptions = Pick<
   NativePluginSpawnTestOptions,
-  "closeBoundGateway" | "throwBoundFailures" | "runEmbeddedAgent"
+  "closeBoundGateway" | "throwBoundFailures" | "runEmbeddedAgent" | "settleRootWork"
 > & {
   createBoundParent: () => Promise<BoundParent>;
   createBoundGateway: (bound: BoundParent) => Promise<{ runtime: GatewayRuntime }>;

@@ -186,10 +186,14 @@ The macOS critical-security CodeQL job temporarily stays on `macos-26-intel` wit
 
 The earlier hosted-routing validation used `macos-26`: repeated first attempts left the Blacksmith macOS jobs unassigned while other CI completed. In [run 33616182173](https://github.com/openclaw/openclaw/actions/runs/33616182173), the hosted retry assigned all three waiting Mac jobs within eight seconds; the Debug/simulator job passed in 15m31s. That historical result predates Xcode 27. Complete native evidence remains required for full manual qualification.
 
-Linux Node setup probes Git's `--no-lazy-fetch` support before running checks.
-Capable installations are unchanged. Ubuntu images missing it install current Git
-from the Git project's recommended PPA; other images must provision Git 2.45 or
-newer. Package operations are noninteractive and bounded.
+Linux Node setup keeps the runner's Git if it supports `--no-lazy-fetch`. On
+Ubuntu 24.04 (Noble) x64 and ARM64 runners with older Git, setup downloads a
+checksum-pinned Debian package and extracts Git into the job's temporary directory.
+Those runners need HTTPS access to `deb.debian.org` or `snapshot.debian.org`.
+The fallback does not use APT or Launchpad.
+
+On other Linux images, provision Git 2.45 or newer before running Node setup.
+Verify the image with `git --no-lazy-fetch --version`.
 
 The Node test planner marks only shards that run the real native grep fixture.
 Those Linux jobs install the `ripgrep` package when the selected runner image
@@ -612,8 +616,14 @@ row in Boat mode. Other files retain their Boat placement. The hosted row bypass
 release runner groups and keeps its two-worker limit, preparation, and original
 job deadline; the test's 30-second child limit is unchanged.
 
-Boat uses store-only dependency setup. Scheduled cache warmers stay on hosted
-Ubuntu and retain the existing hosted namespace; a cache miss is valid. The
+Boat uses store-only dependency setup. Code warming stays on hosted Ubuntu.
+Hosted code warming reuses completed compiled-worker generations between its
+collection commands and publishes the source-only worker seed for test shards.
+The dependency warmer also publishes Blacksmith's separate pnpm store for
+Testboxes, without exact dependency archives, Bun, or Chromium. This adds one
+2-class Blacksmith job per admitted warmer run, including the hourly schedule,
+with the existing 20-minute deadline. Testboxes only restore the store; a cache
+miss remains valid. The
 former build and named Node-row pilots are replaced by this general route.
 Failed-job-only retries retain their emitted plan but execute on hosted runners
 without the Boat CPU cap. Mixed ordinary runs retain the existing hybrid retry

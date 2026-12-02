@@ -243,7 +243,7 @@ function createQueuedRequest(
 describe("runReplyAgent stalled turn continuation", () => {
   beforeEach(() => {
     setRuntimeConfigSnapshot({});
-    clearSessionQueues([queueKey]);
+    clearSessionQueues([queueKey], "reset");
     resetSessionControllerStateForTest();
     drainedRuns.mockReset();
     mocks.executeFollowups = false;
@@ -265,7 +265,7 @@ describe("runReplyAgent stalled turn continuation", () => {
   });
 
   afterEach(async () => {
-    clearSessionQueues([queueKey]);
+    clearSessionQueues([queueKey], "reset");
     resetSessionControllerStateForTest();
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();

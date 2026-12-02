@@ -17,8 +17,8 @@ import {
   connectRestartClient,
   connectProxiedRestartOperator,
   readRestartSession,
-  restartEnv,
   restartProviderServer,
+  restartResumeEnv,
   restartToolNames,
   writeRestartJsonText,
   writeRestartToolCall,
@@ -308,7 +308,7 @@ it
           ],
         },
       },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     toolMarker = instance.state.path("long-tool-started");
     const readChildRun = () => {
@@ -777,7 +777,7 @@ it
         }
         if (action === "policy-unavailable") {
           expect(instance.logs()).toContain("RECOVERY_POLICY_UNAVAILABLE_INJECTED");
-          expect(instance.logs()).not.toContain("Restart recovery could not admit this input");
+          expect(instance.logs()).not.toContain("OperatorRefusalError");
         }
       },
       async () => {

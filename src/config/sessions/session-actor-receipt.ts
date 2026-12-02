@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SessionActorCommandContext,
   SessionActorHotState,
@@ -24,6 +25,7 @@ export type SessionActorCommittedWireOutcome<Value> = Extract<
     entryReference?: string;
     entryDelta?: { values: [string, unknown][]; removed: string[] };
     entryMetadataReferences?: number[];
+    appendMessageReference?: number;
   };
 };
 
@@ -33,8 +35,25 @@ export function projectSessionActorCommittedOutcome<
 >(
   outcome: Extract<SessionActorOutcome<Value>, { kind: "committed" }>,
   reference: SessionActorEntryReference | undefined,
+  reusePreparedAppendMessage?: true,
 ): SessionActorCommittedWireOutcome<Value> {
-  const { receipt } = outcome;
+  const { receipt }: SessionActorCommittedWireOutcome<Value> = outcome;
+  if (reusePreparedAppendMessage) {
+    const snapshot = receipt.transcript.append?.value.snapshot;
+    const result = snapshot?.ok && snapshot.value.result;
+    // The append kernel omits result.message only when it used the caller's prepared body.
+    if (result && result.appended && "messageId" in result && result.message === undefined) {
+      for (const [index, row] of (receipt.transcript.appendedEvents ?? []).entries()) {
+        const { event } = row;
+        if (isRecord(event) && event.type === "message" && event.id === result.messageId) {
+          const { message: _message, ...envelope } = event;
+          row.event = envelope;
+          receipt.appendMessageReference = index;
+          break;
+        }
+      }
+    }
+  }
   // Initialization retains entry aliases; turn results are detached by the phase owner.
   if (
     receipt.transcript.append?.initialEntry ||
@@ -88,8 +107,17 @@ export function projectSessionActorCommittedOutcome<
 export function restoreSessionActorCommittedOutcome<Value>(
   outcome: SessionActorCommittedWireOutcome<Value>,
   reference: SessionActorEntryReference | undefined,
+  preparedAppendMessage?: object,
 ): Extract<SessionActorOutcome<Value>, { kind: "committed" }> {
   const { receipt } = outcome;
+  if (receipt.appendMessageReference !== undefined) {
+    const row = receipt.transcript.appendedEvents?.[receipt.appendMessageReference];
+    if (!preparedAppendMessage || !isRecord(row?.event)) {
+      throw new Error("Session actor receipt append message reference is unavailable");
+    }
+    row.event.message = preparedAppendMessage;
+    delete receipt.appendMessageReference;
+  }
   if (receipt.entryReference !== undefined) {
     if (!reference || receipt.entryReference !== reference.writeToken) {
       throw new Error("Session actor receipt entry reference is unavailable");
@@ -139,11 +167,8 @@ function collectAppendedEvents(
     if (!payload) {
       return undefined;
     }
-    events.push({
-      rawSeq,
-      event: structuredClone(payload.event),
-      serializedBytes: payload.serializedBytes,
-    });
+    // Borrow replace-only payloads until native receipt capture detaches them.
+    events.push({ rawSeq, event: payload.event, serializedBytes: payload.serializedBytes });
   }
   return events;
 }
