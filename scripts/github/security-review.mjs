@@ -89,6 +89,16 @@ async function ciState(review) {
     }
   }
   const root = `/repos/${owner}/${repo}/actions`;
+  async function readRun(id) {
+    try {
+      return await api.request(`${root}/runs/${id}`);
+    } catch (error) {
+      if (id === completedRunId && error?.status === 404) {
+        throw new GitHubDiffDataError("The completed CI run is missing from its exact endpoint.");
+      }
+      throw error;
+    }
+  }
   const response = await api.request(
     `${root}/workflows/ci.yml/runs?head_sha=${pullRequest.head.sha}&per_page=100`,
   );
@@ -122,7 +132,7 @@ async function ciState(review) {
     }
     // Completion events can precede the run-list projection. Refresh the exact
     // run before waiting; skipped entries can also already have a new attempt.
-    const current = await api.request(`${root}/runs/${candidate.id}`);
+    const current = await readRun(candidate.id);
     const currentState = ciRunState(current);
     assertCiRunIdentity(current, candidate);
     if (
@@ -137,15 +147,7 @@ async function ciState(review) {
   if (completedRunId && (!run || run.id < completedRunId)) {
     // Listings can omit a completed run even when its exact endpoint is current.
     // Reconcile only after selecting listed CI so newer runs retain precedence.
-    let completed;
-    try {
-      completed = await api.request(`${root}/runs/${completedRunId}`);
-    } catch (error) {
-      if (error?.status === 404) {
-        throw new GitHubDiffDataError("The completed CI run is missing from its exact endpoint.");
-      }
-      throw error;
-    }
+    const completed = await readRun(completedRunId);
     const workflow = await api.request(`${root}/workflows/ci.yml`);
     ciRunState(completed);
     if (
@@ -162,6 +164,12 @@ async function ciState(review) {
     assertCompletedRunObserved(completed);
     if (completed.event === "pull_request" && completed.conclusion === "skipped") {
       throw new GitHubDiffDataError("The completed CI run was skipped.");
+    }
+    // The exact run can fill its own omitted row, but cannot explain other gaps.
+    const observedIds = new Set(response.workflow_runs.map((candidate) => candidate.id));
+    observedIds.add(completed.id);
+    if (observedIds.size < response.total_count) {
+      throw new GitHubDiffDataError("The CI run list remains incomplete after reconciliation.");
     }
     run = completed;
   }
@@ -201,7 +209,7 @@ async function ciState(review) {
       throw new Error("CI did not return the complete job list.");
     }
   }
-  const current = await api.request(`${root}/runs/${run.id}`);
+  const current = await readRun(run.id);
   const currentState = ciRunState(current);
   assertCiRunIdentity(current, run);
   assertCompletedRunObserved(current);

@@ -1155,6 +1155,28 @@ describe("combined security review entry point", () => {
       expectReview(result, ["pending", "success"], 0, []);
     });
 
+    it("accounts for the omitted run in the reported total", () => {
+      const result = reconcile({
+        [runsPath]: { total_count: 2, workflow_runs: [{ ...run, id: 9 }] },
+      });
+      expectReview(result, ["pending", "success"], 0, []);
+    });
+
+    it.each([
+      { name: "missing rows", total_count: 2, listed: [] },
+      { name: "duplicate rows", total_count: 3, listed: [{ ...run, id: 9 }, { ...run, id: 9 }] },
+    ])(
+      "keeps reported but unobserved runs unsettled with $name",
+      ({ listed, total_count }) => {
+        const result = reconcile({
+          [runsPath]: { total_count, workflow_runs: listed },
+        });
+        expectReview(result, "failure", 1);
+        expect(result.stderr).toContain("remains incomplete after reconciliation");
+        expect(result.requests.some((entry) => entry.path.endsWith("/jobs"))).toBe(false);
+      },
+    );
+
     it("recovers when an omitted completed run is temporarily missing by ID", () => {
       const result = reconcile({
         ...listedRuns([]),
@@ -1173,6 +1195,24 @@ describe("combined security review entry point", () => {
       expect(result.stderr).toContain("recovery budget exhausted");
       expect(result.stderr).toContain("missing from its exact endpoint");
       expect(result.waits.reduce((sum, delay) => sum + delay, 0)).toBe(420_000);
+    });
+
+    it("recovers a missing known run during the final verification", () => {
+      const result = reconcile({
+        ...listedRuns([]),
+        [`GET ${actions}/runs/10`]: { responses: [run, { httpError: 404 }, run] },
+      });
+      expectReview(result, "success");
+      expect(result.waits.reduce((sum, delay) => sum + delay, 0)).toBe(60_000);
+    });
+
+    it("keeps an unrelated newer run's missing endpoint fatal", () => {
+      const result = reconcile({
+        ...listedRuns([{ ...run, id: 11 }]),
+        [`GET ${actions}/runs/11`]: { httpError: 404 },
+        [`GET ${actions}/runs/11/attempts/1/jobs`]: jobs,
+      });
+      expectReview(result, ["pending", "failure"], 1, []);
     });
 
     it.each([
