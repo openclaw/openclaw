@@ -636,9 +636,7 @@ A session becomes unread when something you can see is added to it: a run ends w
 
 Reading a parent acknowledges its hidden subagent runs in sequential batches of up to 100. Failed and timed-out hidden runs keep their failure on the child card and do not count toward the parent's unread state. Each run keeps its conditional unread guard, so a manual reminder added during acknowledgement survives. Pending reads clear optimistically and settle from acknowledgement outcomes and admitted Gateway row events. Failed implicit hidden-run reads stay silent; an explicit **Mark as read** action reports its hidden-run failures together.
 
-In grouped lists, **Show more** reveals older sessions in that group without expanding its neighbors. You can **Cancel** a search or **Retry** a failed read there. With **Hide empty groups** on, an empty group disappears once the search rules out older matches.
-
-In the flat list, **Load more sessions** stays disabled while the sidebar list is refreshing or loading another page. It becomes available again when the read finishes and more sessions remain.
+**Load more sessions** stays disabled while the sidebar list is refreshing or loading another page. It becomes available again when the read finishes and more sessions remain.
 
 An older list response preserves newer session names and run status already loaded in another open session list.
 

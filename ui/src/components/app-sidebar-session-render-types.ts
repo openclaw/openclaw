@@ -43,7 +43,7 @@ export interface SessionListHost {
     pathname: string,
     profileRelation?: SessionCatalogProfileRelation,
   ): void;
-  loadMoreSidebarSessions(sectionId?: string): Promise<void>;
+  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void>;
   readonly presencePeople?: Map<string, HTMLElement>;
   readonly sidebarSnapshot?: import("./sidebar-snapshot-model.ts").SidebarSnapshotModel | null;
   readonly sidebarAgentsMode?: "chip" | "roster";
@@ -156,7 +156,6 @@ export interface SessionListHost {
   requestOpenNewSession(agentId: string, target?: NewSessionTarget): void;
   setVisibleSessionLimit(sectionId: string, limit: number): void;
   resetVisibleSessionLimit(sectionId: string): void;
-  showMoreSidebarSessions(section: SidebarVisibleSections["sections"][number]): void;
   clearSessionSelection(): void;
 }
 

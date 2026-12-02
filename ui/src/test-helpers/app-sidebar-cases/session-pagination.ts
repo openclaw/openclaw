@@ -289,15 +289,12 @@ describe("AppSidebar gateway session pagination", () => {
       harness.sessions,
     );
 
-    const more = () => sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
-    // The group shows its loaded rows first, then asks for the next page.
-    for (
-      let page = 0;
-      page < 5 && !refresh.mock.calls.some(([options]) => options?.offset === 50);
-      page += 1
-    ) {
-      expect(more()).not.toBeNull();
-      more()!.click();
+    for (let page = 0; page < 5; page += 1) {
+      const button = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
+      if (!button) {
+        break;
+      }
+      button.click();
       await sidebar.updateComplete;
     }
 
@@ -314,7 +311,7 @@ describe("AppSidebar gateway session pagination", () => {
         force: true,
       }),
     );
-    expect(more()).toBeNull();
+    expect(sidebar.querySelector('button[aria-label="Show more"]')).toBeNull();
   });
 
   it("derives the active page offset when the Gateway omits its optional cursor", async () => {
@@ -459,15 +456,12 @@ describe("AppSidebar gateway session pagination", () => {
       await sidebar.sessionData.refreshSidebarSessions("main");
       await sidebar.updateComplete;
 
-      const more = () => sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
-      // The group shows its loaded rows first, then asks for the next page.
-      for (
-        let page = 0;
-        page < 6 && !harness.list.mock.calls.some(([options]) => options?.offset === 60);
-        page += 1
-      ) {
-        expect(more()).not.toBeNull();
-        more()!.click();
+      for (let page = 0; page < 6; page += 1) {
+        const button = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
+        if (!button) {
+          break;
+        }
+        button.click();
         await sidebar.updateComplete;
       }
 
@@ -484,7 +478,7 @@ describe("AppSidebar gateway session pagination", () => {
       );
       expect(harness.refresh).not.toHaveBeenCalledWith(expect.objectContaining({ offset: 60 }));
       expect(harness.sessions.state.result?.sessions[0]?.key).toBe("agent:main:canonical-active");
-      expect(more()).toBeNull();
+      expect(sidebar.querySelector('button[aria-label="Show more"]')).toBeNull();
     },
   );
 });

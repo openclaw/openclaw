@@ -30,7 +30,22 @@ export default function SessionPagination(params: {
           : "chat.selectors.loadMoreSessions",
     ),
   );
-  const showMore = () => host().showMoreSidebarSessions(section());
+  const showMore = () => host().loadMoreSidebarSessions(section());
+  const activate = async (button: HTMLButtonElement) => {
+    if (document.activeElement !== button) return showMore();
+    const sidebar = button.closest("openclaw-app-sidebar");
+    const heading = button
+      .closest("[data-session-section]")
+      ?.querySelector<HTMLElement>(".sidebar-session-group-toggle");
+    await showMore();
+    requestAnimationFrame(() => {
+      if (button.isConnected || document.activeElement !== document.body) return;
+      (heading?.isConnected
+        ? heading
+        : sidebar?.querySelector<HTMLElement>(".sidebar-session-sort")
+      )?.focus({ preventScroll: true });
+    });
+  };
   const scroll = useContext(SidebarScrollContext);
   let end: HTMLDivElement;
   const onScroll = (delta: number) => {
@@ -51,7 +66,7 @@ export default function SessionPagination(params: {
       bounds.top < viewportBottom &&
       bounds.top + delta >= viewportBottom
     ) {
-      showMore();
+      void showMore();
     }
   };
   onSettled(() => scroll?.subscribeScroll(onScroll));
@@ -63,13 +78,10 @@ export default function SessionPagination(params: {
       aria-label={section().renderHeader ? params.label : undefined}
     >
       <Show when={paging() && (paging() !== "exhausted" || !canShowMore())}>
-        <span class="sidebar-session-pagination__status" role="status">
-          {paging() === "loading" ? (
-            <span class="session-run-spinner" aria-hidden="true" />
-          ) : undefined}
+        <span class="muted" role="status">
           {t(
             paging() === "loading"
-              ? "chat.selectors.searchingSessions"
+              ? "common.loading"
               : paging() === "failed"
                 ? "chat.selectors.loadMoreSessionsFailed"
                 : "chat.selectors.noMoreSessions",
@@ -85,7 +97,7 @@ export default function SessionPagination(params: {
           type="button"
           class="sidebar-session-pagination__button"
           aria-label={action()}
-          onClick={showMore}
+          onClick={(event) => void activate(event.currentTarget)}
         >
           {action()}
         </button>

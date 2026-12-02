@@ -22,18 +22,16 @@ export type SidebarVisibleSections = {
 /** The projection remembers which rows a shared read found for other sections. */
 export class SidebarSectionPaging {
   readonly held = new Set<string>();
-  readonly status = new Map<string, PageStatus>();
-  readonly #revealing = new Set<string>();
+  readonly #status = new Map<string, PageStatus | "reveal">();
 
   constructor(private readonly changed: () => void) {}
 
   reset(sectionId?: string): void {
     if (sectionId === undefined) {
       this.held.clear();
-      this.#revealing.clear();
-      this.status.clear();
+      this.#status.clear();
     } else {
-      this.status.delete(sectionId);
+      this.#status.delete(sectionId);
     }
   }
 
@@ -42,29 +40,29 @@ export class SidebarSectionPaging {
     this.changed();
   }
 
-  reveal(id: string): void {
-    this.#revealing.add(id);
-    this.set(id);
-  }
-
-  project(id: string, rows: readonly { key: string }[]): void {
-    if ((this.#revealing.delete(id) || this.status.get(id) === "loading") && this.held.size) {
-      for (const row of rows) this.held.delete(row.key);
+  project(id: string, rows: readonly { key: string }[]): PageStatus | undefined {
+    const status = this.#status.get(id);
+    if (status !== "reveal" && status !== "loading") return status;
+    let found = false;
+    for (const { key } of rows) {
+      if (this.held.delete(key)) found = true;
     }
+    if (status === "loading" && !found) return status;
+    this.#status.delete(id);
   }
 
-  set(id: string, status?: PageStatus): void {
-    if (status) this.status.set(id, status);
-    else this.status.delete(id);
+  set(id: string, status?: PageStatus | "reveal"): void {
+    if (status) this.#status.set(id, status);
+    else this.#status.delete(id);
     this.changed();
   }
 
   get loading(): boolean {
-    return [...this.status.values()].includes("loading");
+    return [...this.#status.values()].includes("loading");
   }
 
   finish(outcome?: "failed" | "exhausted"): void {
-    for (const [id, status] of this.status) {
+    for (const [id, status] of this.#status) {
       if (status === "loading") this.set(id, outcome);
     }
   }

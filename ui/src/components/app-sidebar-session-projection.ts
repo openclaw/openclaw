@@ -618,7 +618,7 @@ export class SidebarSessionProjection {
     const visibleRows: SidebarRecentSession[] = [];
     const limitedSections: SidebarVisibleSections["sections"] = [];
     for (const section of sections) {
-      this.pages.project(section.id, section.rows);
+      const paging = this.pages.project(section.id, section.rows);
       // totalRowCount is the pre-pagination size: headers and empty-zone
       // checks must not mistake a page-filtered section for an empty one.
       const totalRowCount = section.rows.length;
@@ -676,7 +676,7 @@ export class SidebarSessionProjection {
           renderHeader,
           continuesOnScroll: !input.sections && grouping === "none" && section.id === "ungrouped",
           searchable: pageable && !section.id.startsWith("catalog:"),
-          paging: this.pages.status.get(section.id),
+          paging,
         }),
       );
     }

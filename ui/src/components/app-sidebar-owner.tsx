@@ -378,38 +378,33 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  /** Show more reveals loaded rows, then reads older pages; while reading it cancels. */
-  showMoreSidebarSessions(section: RenderableSessionSection): void {
-    if (section.paging === "loading") {
-      this.sessionProjection.pages.set(section.id);
-      this.invalidate();
-      return;
-    }
-    this.setVisibleSessionLimit(section.id, section.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
-    if (section.searchable && section.visibleRowCount >= section.totalRowCount) {
-      void this.loadMoreSidebarSessions(section.id);
-    } else {
-      this.sessionProjection.pages.reveal(section.id);
-    }
-  }
+  private nextPage?: Promise<void>;
 
-  private loadingMoreSessions = false;
-
-  async loadMoreSidebarSessions(sectionId?: string): Promise<void> {
-    if (sectionId) {
-      this.sessionProjection.pages.set(sectionId, "loading");
+  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void> {
+    const pages = this.sessionProjection.pages;
+    if (section) {
+      if (section.paging === "loading") {
+        pages.set(section.id);
+        this.invalidate();
+        return Promise.resolve();
+      }
+      this.setVisibleSessionLimit(section.id, section.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+      if (!section.searchable || section.visibleRowCount < section.totalRowCount) {
+        pages.set(section.id, "reveal");
+        return Promise.resolve();
+      }
+      pages.set(section.id, "loading");
       this.invalidate();
     }
-    // One read at a time: a group that asks meanwhile joins the running read.
-    if (this.loadingMoreSessions) {
-      return;
-    }
-    this.loadingMoreSessions = true;
-    const outcome = await this.readSidebarPages().finally(() => {
-      this.loadingMoreSessions = false;
-    });
-    this.sessionProjection.pages.finish(outcome);
-    this.invalidate();
+    return (this.nextPage ??= this.readSidebarPages()
+      .then(
+        (outcome) => pages.finish(outcome),
+        () => pages.finish("failed"),
+      )
+      .finally(() => {
+        this.nextPage = undefined;
+        this.invalidate();
+      }));
   }
 
   /** A grouped section reads until it gains a row; the flat list until any row does. */
@@ -427,7 +422,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const mode = this.sidebarAgentsMode;
     const grouping = this.effectiveSessionsGrouping();
     const readRows = () => this.selectedAgentSessionRows(this.getSessionNavigationState());
-    const previousKeys = new Set(readRows().map((row) => row.key));
     // Server pages include workers and scheduled/system sessions hidden by the
     // sidebar projection. One activation must get past a hidden-only page.
     for (;;) {
@@ -450,14 +444,8 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         this.sessionProjection.pages.hold(
           (result?.sessions ?? []).flatMap(({ key }) => (known.has(key) ? [] : [key])),
         );
-        for (const section of this.zonedVisibleSections(readRows()).sections) {
-          if (
-            section.paging === "loading" &&
-            section.rows.some((row) => !previousKeys.has(row.key))
-          ) {
-            this.sessionProjection.pages.set(section.id);
-          }
-        }
+        // Project the new page before deciding whether any group still needs another.
+        this.zonedVisibleSections(readRows());
         if (result?.hasMore && stalled) {
           // Another list read can hold the cursor; only our own stalled read failed.
           return this.sessionData.sessionsLoading ? undefined : "failed";
@@ -470,7 +458,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         }
         continue;
       }
-      if (!result?.hasMore || stalled || readRows().some((row) => !previousKeys.has(row.key))) {
+      if (!result?.hasMore || stalled || readRows().some((row) => !known.has(row.key))) {
         break;
       }
     }
