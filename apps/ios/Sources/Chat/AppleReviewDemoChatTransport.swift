@@ -393,17 +393,6 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
     {
         let response = try await store.sessions()
         var sessions = response.sessions
-        if self.fixture.sessionIDPrefix == "screenshot-fixture",
-           ProcessInfo.processInfo.arguments.contains("--openclaw-subagent-wait-fixture")
-        {
-            sessions[0].hasActiveSubagentRun = true
-            sessions.append(OpenClawChatSessionEntry(
-                key: "agent:main:subagent:fixture-helper",
-                displayName: "Project helper",
-                parentSessionKey: self.fixture.sessionKey,
-                status: "running",
-                hasActiveRun: true))
-        }
         await ActivityPillsFixture.decorate(sessions: &sessions, stoppedAt: self.store.stoppedChildAt)
         if ScreenshotFixtureMode.groupControlsEnabled { sessions += await DrawerGroupFixture.store.sessions() }
         if ScreenshotFixtureMode.sessionStatesEnabled { sessions += ScreenshotFixtureMode.sessionStateRows() }
@@ -597,17 +586,7 @@ actor LocalFixtureChatStore {
         if Self.playsWorkingLineFixture, let runID = self.activeRunID {
             startupSnapshot = OpenClawChatInFlightRun(runId: runID, text: "", events: self.fixtureToolEvents)
         }
-        let historyMessages: [OpenClawChatMessage] = if self.fixture.sessionIDPrefix == "screenshot-fixture",
-                                                        ProcessInfo.processInfo.arguments
-                                                            .contains("--openclaw-subagent-wait-fixture"),
-                                                            normalizedSessionKey == "agent:main:subagent:fixture-helper"
-        {
-            [Self.message(
-                role: "assistant",
-                text: "OPENCLAW_HELPER_SESSION",
-                timestamp: 1,
-                transcriptMessageID: "fixture-helper-answer")]
-        } else if ScreenshotFixtureMode.chatSwitchEnabled {
+        let historyMessages: [OpenClawChatMessage] = if ScreenshotFixtureMode.chatSwitchEnabled {
             Self.chatSwitchTranscript(
                 secondSession: normalizedSessionKey == ScreenshotFixtureMode.chatSwitchSecondSessionKey)
         } else {

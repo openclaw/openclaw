@@ -22,7 +22,12 @@ export type GatewayAgentResponse = {
   reason?: string;
   pendingInputId?: string;
   result?: {
-    payloads?: Array<{ text?: string; mediaUrl?: string | null; mediaUrls?: string[] }>;
+    payloads?: Array<{
+      text?: string;
+      mediaUrl?: string | null;
+      mediaUrls?: string[];
+      presentation?: unknown;
+    }>;
     deliveryStatus?: unknown;
     meta?: EmbeddedAgentRunMeta;
     acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
@@ -89,12 +94,16 @@ export async function printGatewayAgentReply(
     // Lazy: plain CLI startup must not load outbound formatting.
     const { resolveSendableOutboundReplyParts } = await import("openclaw/plugin-sdk/reply-payload");
     const { formatOutboundPayloadLog } = await import("../infra/outbound/payloads.js");
+    const { normalizeMessagePresentation } = await import("../interactive/payload.js");
     const parts = resolveSendableOutboundReplyParts({
       text: payload.text,
       mediaUrls: payload.mediaUrls,
       mediaUrl: typeof payload.mediaUrl === "string" ? payload.mediaUrl : undefined,
     });
-    const out = formatOutboundPayloadLog(parts).trimEnd();
+    const out = formatOutboundPayloadLog({
+      ...parts,
+      presentation: normalizeMessagePresentation(payload.presentation),
+    }).trimEnd();
     if (out) {
       runtime.log(out);
     }

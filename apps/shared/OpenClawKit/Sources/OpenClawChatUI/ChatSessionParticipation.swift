@@ -63,6 +63,14 @@ struct OpenClawSessionSuggestionsList: Decodable {
 struct ChatSessionSuggestionsState {
     var target: OpenClawChatSessionTarget?
     var pending: [OpenClawSessionSuggestion] = []
+    /// Your role in the session; only an owner or admin decides suggestions.
+    var role: String?
+    /// Suggestions with a decision on its way, so a second tap cannot send one twice.
+    var resolving: Set<String> = []
+
+    var canResolve: Bool {
+        self.role == "owner" || self.role == "admin"
+    }
 
     mutating func apply(_ suggestion: OpenClawSessionSuggestion) {
         self.pending.removeAll { $0.id == suggestion.id }

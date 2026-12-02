@@ -99,6 +99,7 @@ extension OpenClawChatViewModel {
             do {
                 let result = try await lease.request(request, as: OpenClawSessionSuggestionsList.self)
                 guard !Task.isCancelled, self.sessionParticipation.suggestions.target == target else { return }
+                self.sessionParticipation.suggestions.role = result.role
                 for suggestion in result.suggestions where suggestion.isPending {
                     self.sessionParticipation.suggestions.apply(suggestion)
                 }
@@ -106,6 +107,41 @@ extension OpenClawChatViewModel {
                 // Suggestions are optional chrome: the chat itself still works without them.
                 chatUILogger.error("session suggestions load failed: \(error.localizedDescription, privacy: .public)")
             }
+        }
+    }
+
+    /// Sends, queues, hands to the composer, or dismisses a suggestion. The Gateway's answer, not
+    /// this tap, decides what happened; a failure keeps the suggestion and says so.
+    @discardableResult
+    func resolveSessionSuggestion(_ suggestion: OpenClawSessionSuggestion, resolution: String) async -> Bool {
+        let target = self.currentSessionTarget
+        guard self.sessionParticipation.suggestions.target == target, self.sessionParticipation.suggestions.canResolve,
+              self.sessionParticipation.suggestions.resolving.insert(suggestion.id).inserted
+        else { return false }
+        defer { self.sessionParticipation.suggestions.resolving.remove(suggestion.id) }
+        let params = [
+            "sessionKey": AnyCodable(suggestion.sessionKey),
+            "agentId": AnyCodable(suggestion.agentId),
+            "id": AnyCodable(suggestion.id),
+            "resolution": AnyCodable(resolution),
+        ]
+        let request = OpenClawChatGatewayRequest(
+            method: "session.suggestions.resolve",
+            params: params,
+            timeoutMs: 15000)
+        do {
+            guard let lease = await self.transport.acquireCollaborationRouteLease(),
+                  lease.supports("session.suggestions.resolve") else { throw CancellationError() }
+            struct Resolved: Decodable { let suggestion: OpenClawSessionSuggestion }
+            let resolved = try await lease.request(request, as: Resolved.self)
+            guard self.sessionParticipation.suggestions.target == target else { return false }
+            self.sessionParticipation.suggestions.apply(resolved.suggestion)
+            if resolution == "edit" { self.input = suggestion.text }
+            return true
+        } catch {
+            guard self.sessionParticipation.suggestions.target == target else { return false }
+            self.errorText = String(localized: "Couldn’t update the suggestion. Try again.")
+            return false
         }
     }
 

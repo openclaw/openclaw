@@ -75,4 +75,20 @@ struct ChatSessionParticipationTests {
         #expect(!pill.label.hasSuffix("."))
         #expect(pill.accessibilityLabel == pill.label)
     }
+
+    @Test func `only an owner's suggestion pill opens the decision`() {
+        var input = ChatActivityInput()
+        input.suggestions = [OpenClawSessionSuggestion(
+            id: "s-1", sessionKey: "s", agentId: "main",
+            author: OpenClawSessionPerson(id: "obviyus", label: "obviyus"),
+            text: "Rerun it", createdAt: 1, state: "pending")]
+        #expect(ChatActivityRules.pills(input).first?.isPassive == true)
+        input.canResolveSuggestions = true
+        #expect(ChatActivityRules.pills(input).first?.isPassive == false)
+        var state = ChatSessionSuggestionsState()
+        state.role = "member"
+        #expect(!state.canResolve)
+        state.role = "admin"
+        #expect(state.canResolve)
+    }
 }

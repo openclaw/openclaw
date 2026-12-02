@@ -139,7 +139,8 @@ extension OpenClawChatViewModel {
             waitsForCreatorApproval: self.currentParticipantApproval != nil,
             suggestions: self.sessionParticipation.suggestions.target == self.currentSessionTarget ? self
                 .sessionParticipation.suggestions
-                .pending : [])
+                .pending : [],
+            canResolveSuggestions: self.sessionParticipation.suggestions.canResolve)
     }
 }
 

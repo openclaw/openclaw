@@ -306,6 +306,8 @@ extension OpenClawChatViewModel {
 
     func noteComposerInputChanged() {
         self.noteTypingInput()
+        self.loadMentionCandidates()
+        if self.input.isEmpty { self.sessionPresence.mentionPicks = [] }
         guard !self.isApplyingRecalledInput else { return }
         let key = self.visibleComposerKey
         self.composerRevisionsBySession[key, default: 0] &+= 1

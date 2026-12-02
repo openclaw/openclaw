@@ -106,6 +106,20 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     expectFreshFinalText("Hello\nWorld");
   });
 
+  it("keeps the last message as the queued reply target for a shared-parent batch", async () => {
+    await runDraft({
+      ...createDirectMessageContextOverrides(),
+      replyToMode: "batched",
+      sourceMessageIds: ["1000", "1001"],
+      message: { id: "1001", channelId: "c1", messageReference: { message_id: "900" } },
+    });
+    expect(getLastDispatchReplyOptions()?.queuedOriginReply).toEqual({
+      source: "implicit",
+      replyToId: "1001",
+      mode: "first",
+    });
+  });
+
   it("preserves compaction notices alongside the progress draft and final answer", async () => {
     const notices = [
       { text: "🧹 Compacting context...", isCompactionNotice: true },
