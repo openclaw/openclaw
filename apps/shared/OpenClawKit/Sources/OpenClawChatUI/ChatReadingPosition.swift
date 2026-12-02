@@ -204,6 +204,8 @@ struct ChatReadingPolicy {
         static let maxDistance: CGFloat = 390
         /// Rest minus the offset when the turn's row first laid out; nil until then.
         var distance: CGFloat?
+        /// Remember a seek across history even after the new row enters the viewport.
+        var skippedHistory = false
         var elapsed: TimeInterval = 0
     }
 
@@ -244,31 +246,24 @@ struct ChatReadingPolicy {
 
     /// The room under the content that lets the sent turn reach its rest; zero once the reply fills
     /// it. Computed before each layout write; the caller adds it to the scroller's bottom inset.
-    mutating func floor(_ geometry: ChatReadingGeometry, row: (ChatReadingRowKey) -> ChatReadingRow?) -> CGFloat {
+    mutating func floor(
+        _ geometry: ChatReadingGeometry,
+        interacting: Bool = false,
+        row: (ChatReadingRowKey) -> ChatReadingRow?) -> CGFloat
+    {
         guard var sent = self.sentTurn else { return 0 }
+        // Changing the bottom inset while the reader drags or bounces asks List to move
+        // the content under their finger. Recompute it from their resting point at idle.
+        guard !interacting else { return sent.floor }
         guard let turn = row(sent.key) else { return sent.floor }
         let rest = Self.restOffset(turn, geometry: geometry)
         let end = geometry.contentHeight - geometry.viewportHeight + geometry.baseInsetBottom
-        sent.floor = max(0, (rest - end).rounded(.up))
+        // The reader can stop beyond the sent turn. Let new rows fill the existing room,
+        // but don't take the floor out from under the point the reader just chose.
+        let held = self.mode == nil ? min(sent.floor, geometry.offsetY - end) : 0
+        sent.floor = max(0, max(rest - end, held).rounded(.up))
         self.sentTurn = sent
         return sent.floor
-    }
-
-    /// A working row still under the sent turn's finished reply, in the passes before the run clears:
-    /// its height, which the transcript does not count, so it neither rises for the row nor falls
-    /// back when it goes. Only the reply row (whose marker can register a pass late) and the
-    /// working row may sit under the turn, and the working row no longer directly under it.
-    static func settlingTail(turn: ChatReadingRow, rows: [ChatReadingRow], workingRowOnly: Bool) -> CGFloat {
-        guard workingRowOnly else { return 0 }
-        let below = rows.filter { $0.key != turn.key && $0.frame.minY >= turn.frame.maxY - 0.5 }
-            .sorted { $0.frame.minY < $1.frame.minY }
-        guard let live = below.last, below.count <= 2,
-              live.key == .cell(.live) || live.key.answerRun != nil,
-              live.frame.minY > turn.frame.maxY + 1 else { return 0 }
-        for row in below.dropLast() {
-            guard case .cell(.row) = row.key else { return 0 }
-        }
-        return live.frame.height
     }
 
     /// Anchor the content, regardless of row padding or the number of lines.
@@ -380,6 +375,9 @@ struct ChatReadingPolicy {
                       let passes = sent.missingPasses else { return nil }
                 self.sentTurn?.missingPasses = passes + 1
                 guard passes >= Glide.rowPassLimit else { return nil }
+                if geometry.bottomOffset - geometry.offsetY > geometry.viewportHeight - geometry.insetTop {
+                    self.glide?.skippedHistory = true
+                }
                 return Self.write(geometry.bottomOffset, .turn, from: geometry)
             }
             self.sentTurn?.missingPasses = nil
@@ -473,8 +471,10 @@ struct ChatReadingPolicy {
         let travel = target - geometry.offsetY
         // A keyboard dismissal exposes the rest of this screen. That is a normal send,
         // not a trip through distant history that needs a cut.
-        let distant = abs(travel) > geometry.viewportHeight - geometry.insetTop
-        let distance = glide.distance ?? (distant
+        if glide.distance == nil, abs(travel) > geometry.viewportHeight - geometry.insetTop {
+            glide.skippedHistory = true
+        }
+        let distance = glide.distance ?? (glide.skippedHistory
             ? min(max(travel, -Glide.maxDistance), Glide.maxDistance) : travel)
         glide.distance = distance
         let progress = ChatSendMotion.rise.progress(glide.elapsed)
@@ -556,6 +556,7 @@ final class ChatReadingPosition {
             return
         }
         self.policy.readerSettled(geometry, topRow: self.topRow(in: collection, geometry))
+        self.sentinel?.setNeedsLayout()
     }
 
     func disclosureWillToggle() {
@@ -668,7 +669,10 @@ final class ChatReadingPosition {
             self.startSendClock()
             return
         }
-        if entrance.travels, let start = Self.travelStart(of: cell, in: collection) {
+        if entrance.travels, var start = Self.travelStart(of: cell, in: collection) {
+            // After a seek, the bubble starts with the last 390 points of transcript.
+            // Moving it up from the field as well would animate that extra distance twice.
+            if self.policy.glide?.skippedHistory == true { start.y = 0 }
             entrance.start = start
             Self.translate(cell.layer, by: start)
             self.entrance = entrance
@@ -828,15 +832,6 @@ final class ChatReadingPosition {
             if let marker = bubbleMarker(in: subview) { return marker }
         }
         return nil
-    }
-
-    private func settlingTail(in collection: UICollectionView) -> CGFloat {
-        guard self.workingRowOnly, let key = self.policy.sentTurn?.key,
-              let turn = self.row(key, in: collection) else { return 0 }
-        let rows = self.rows.compactMap { key, entry in
-            entry.marker.flatMap { Self.row(of: $0, key: key, in: collection) }
-        }
-        return ChatReadingPolicy.settlingTail(turn: turn, rows: rows, workingRowOnly: true)
     }
 
     /// A laid-out row under this one (the reply's first row).
@@ -1049,10 +1044,12 @@ final class ChatReadingPosition {
         // A write re-lays out the cells, which can resize them again; converge within this pass.
         defer { self.beginEntrance(in: collection) }
         for _ in 0..<3 {
-            guard var geometry = self.geometry(collection) else { return }
-            geometry.contentHeight -= self.settlingTail(in: collection)
-            // The sent turn's room first: it moves the end the writes below are measured from.
-            let floor = self.policy.floor(geometry, row: { self.row($0, in: collection) })
+            guard let geometry = self.geometry(collection) else { return }
+            let interacting = collection.isTracking || collection.isDragging || collection.isDecelerating ||
+                self.follow?.isUserScrolling == true
+            // Use the actual content height, including the working row. Its replacement by
+            // the first text must not remove a row's worth of legal scroll range.
+            let floor = self.policy.floor(geometry, interacting: interacting, row: { self.row($0, in: collection) })
             let headroom = self.policy.sentTurn.flatMap { self.row($0.key, in: collection) }.map {
                 max(0, ChatReadingPolicy.sentTopGap - $0.frame.minY - $0.contentTopInset)
             } ?? self.room.top
@@ -1061,8 +1058,6 @@ final class ChatReadingPosition {
                 collection.layoutIfNeeded()
                 continue
             }
-            let interacting = collection.isTracking || collection.isDragging || collection.isDecelerating ||
-                self.follow?.isUserScrolling == true
             guard let write = self.policy.layout(
                 geometry,
                 interacting: interacting,

@@ -29,7 +29,10 @@ struct ChatReadingSentTurnTests {
         turn: ChatReadingRow,
         interacting: Bool = false) -> (floor: CGFloat, write: ChatReadingWrite?)
     {
-        let floor = policy.floor(Self.geometry(offset: offset, content: content, bottom: bottom), row: { _ in turn })
+        let floor = policy.floor(
+            Self.geometry(offset: offset, content: content, bottom: bottom),
+            interacting: interacting,
+            row: { _ in turn })
         let write = policy.layout(
             Self.geometry(offset: offset, content: content, bottom: bottom, floor: floor),
             interacting: interacting,
@@ -70,26 +73,37 @@ struct ChatReadingSentTurnTests {
         }
     }
 
-    @Test("working row under finished reply does not move turn") func workingRowUnderFinishedReplyDoesNotMoveTurn() {
+    @Test func toolReceiptDoesNotChangeScrollRoomDuringDrag() {
         var policy = ChatReadingPolicy()
         policy.turnSent(Self.id, glides: false)
-        _ = Self.pass(&policy, offset: 700, content: 1000, bottom: 300, turn: Self.turn)
-        // A finished reply lands while the run has not cleared: the working row is still under it.
-        let reply = ChatReadingRow(key: .cell(.row(UUID())), frame: CGRect(x: 0, y: 993, width: 390, height: 140))
-        let working = ChatReadingRow(key: .answer("run"), frame: CGRect(x: 0, y: 1133, width: 390, height: 50))
-        let rows = [Self.turn, reply, working]
-        let tail = ChatReadingPolicy.settlingTail(turn: Self.turn, rows: rows, workingRowOnly: true)
-        #expect(tail == 50)
-        let both = Self.pass(&policy, offset: 885, content: 1190 - tail, bottom: 300, turn: Self.turn)
-        #expect(both.write == nil)
-        // The run clears and the working row goes: nothing moves.
-        #expect(Self.pass(&policy, offset: 885, content: 1140, bottom: 300, turn: Self.turn).write == nil)
-        // The reply row's marker can register a pass late: the gap above the working row is the reply.
-        #expect(ChatReadingPolicy.settlingTail(turn: Self.turn, rows: [Self.turn, working], workingRowOnly: true) == 50)
-        // Words in the live cell, or the working row straight under the turn: the live cell counts.
-        #expect(ChatReadingPolicy.settlingTail(turn: Self.turn, rows: rows, workingRowOnly: false) == 0)
-        let waiting = ChatReadingRow(key: .answer("run"), frame: CGRect(x: 0, y: 993, width: 390, height: 50))
-        #expect(ChatReadingPolicy.settlingTail(turn: Self.turn, rows: [Self.turn, waiting], workingRowOnly: true) == 0)
+        let sent = Self.pass(&policy, offset: 400, content: 1000, bottom: 100, turn: Self.turn)
+        policy.setMode(nil)
+        // The receipt and working line arrive below the finger. Neither the offset nor
+        // the bottom inset may be written during that drag, even beyond the old bottom.
+        let drag = Self.pass(&policy, offset: 920, content: 1178, bottom: 100, turn: Self.turn, interacting: true)
+        #expect(drag.floor == sent.floor)
+        #expect(drag.write == nil)
+        let idle = Self.geometry(offset: 920, content: 1178, bottom: 100, floor: drag.floor)
+        policy.readerSettled(idle, topRow: Self.turn)
+        let held = Self.pass(&policy, offset: 920, content: 1178, bottom: 100, turn: Self.turn)
+        #expect(held.floor < drag.floor)
+        #expect(held.write == nil)
+    }
+
+    @Test func firstTextKeepsTheReadersRestingPointBeyondTheSentTurn() {
+        var policy = ChatReadingPolicy()
+        policy.turnSent(Self.id, glides: false)
+        let sent = Self.pass(&policy, offset: 400, content: 1000, bottom: 100, turn: Self.turn)
+        // A 44-point receipt appeared while dragging. The reader stopped at the new end,
+        // 44 points beyond the send's rest. The actual working row counts in both layouts.
+        let idle = Self.geometry(offset: 929, content: 1044, bottom: 100, floor: sent.floor)
+        #expect(idle.bottomOffset == idle.offsetY)
+        policy.readerSettled(idle, topRow: Self.turn)
+        for content: CGFloat in [1044, 1068, 1240, 1600] {
+            let reply = Self.pass(&policy, offset: 929, content: content, bottom: 100, turn: Self.turn)
+            #expect(reply.write == nil)
+            #expect(Self.geometry(offset: 929, content: content, bottom: 100, floor: reply.floor).bottomOffset >= 929)
+        }
     }
 
     @Test("distant send animates only its last 390 points") func distantSendAnimatesOnlyItsLast390Points() {
@@ -111,6 +125,26 @@ struct ChatReadingSentTurnTests {
         let landed = policy.glideFrame(geometry, elapsed: ChatSendMotion.settle, interacting: false, row: row)
         #expect(landed == ChatReadingWrite(y: 885, reason: .turn))
         #expect(policy.glide == nil)
+
+        // The distant row isn't laid out. Seeking first makes the remaining trip look
+        // shorter than a viewport; that must not reclassify it as a nearby send.
+        policy.turnSent(Self.id, glides: true)
+        var seeking = Self.geometry(offset: 0, content: 2920, bottom: 20)
+        for _ in 0...ChatReadingPolicy.Glide.rowPassLimit {
+            if let write = policy.layout(seeking, interacting: false, row: { _ in nil }, topRow: { nil }) {
+                seeking.offsetY = write.y
+            }
+        }
+        #expect(seeking.offsetY == 2340)
+        var measured = Self.turn
+        measured.frame.origin.y += 2000
+        let realized = Self.pass(&policy, offset: seeking.offsetY, content: 3000, turn: measured)
+        #expect(realized.write == ChatReadingWrite(y: 2495, reason: .turn))
+        measured.frame.origin.y += 190
+        let measuredGeometry = Self.geometry(offset: 2685, content: 3190, floor: realized.floor)
+        let frame = policy.glideFrame(measuredGeometry, elapsed: 0.1, interacting: false, row: { _ in measured })
+        let screenTop = measured.frame.minY - (frame?.y ?? measuredGeometry.offsetY)
+        #expect(abs(screenTop - (28 + 390 * (1 - ChatSendMotion.rise.progress(0.1)))) < 0.01)
     }
 
     @Test func `the reader's touch during the glide gives the scroll back to them`() {

@@ -111,11 +111,21 @@ final class ChatScrollFollowState {
 /// lazy rows measuring) converge on the real end. It runs here, outside the transcript body.
 struct ChatScrollFollowAnchorModifier: ViewModifier {
     let scroll: ChatScrollFollowState
+    let viewModel: OpenClawChatViewModel
     @State private var position = ScrollPosition()
 
     func body(content: Content) -> some View {
         #if os(iOS)
         content
+            .transaction(value: self.viewModel.timelineRevision) { transaction in
+                // Replacing a tool with its receipt below the finger isn't navigation.
+                // Older history still gets its normal compensation when prepended above it.
+                if self.scroll.isUserScrolling, self.viewModel.hasBlockingRunActivity,
+                   !self.viewModel.isLoadingOlderHistory
+                {
+                    transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+                }
+            }
         #else
         content
             .defaultScrollAnchor(self.follows ? .bottom : nil, for: .sizeChanges)

@@ -503,7 +503,7 @@ extension OpenClawChatView {
                 #if !os(iOS)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 #endif
-                .modifier(ChatScrollFollowAnchorModifier(scroll: self.scroll))
+                .modifier(ChatScrollFollowAnchorModifier(scroll: self.scroll, viewModel: self.viewModel))
                 // Lazy row sizing can cross the threshold repeatedly within one layout. Observe the
                 // distance so a coalesced update still reconciles the stored live-edge state.
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
