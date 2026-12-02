@@ -2,6 +2,7 @@
   "name": "openclaw",
   "version": "2026.11.12",
   "openclaw": {
+    "requiresMappedWalRecovery": true,
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
     "nodeLauncherTransport": "byte-pipe-v1",

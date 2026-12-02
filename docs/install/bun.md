@@ -89,11 +89,17 @@ SQLite if needed, or uses `OPENCLAW_SQLITE_LIBRARY`. Published releases that pre
 use the verified pin from their exact release tag and must report the requested
 version through the generated launcher. Custom packages must include their pin.
 
-When the loaded SQLite is on the affected 3.50–3.53 lines, the installer checks
-the selected OpenClaw package in a temporary directory before replacing the
-global CLI. This lets you reinstall an older release with its pinned Bun when
-that release accepts the library. A release that requires mapped-WAL recovery
-refuses the same library before replacement.
+On SQLite 3.50–3.53, the installer reads the target archive's
+`openclaw.requiresMappedWalRecovery` declaration from `package.json` before
+changing the global CLI. Published versions that predate this field retain
+their historical WAL-reset requirement. A custom package must declare
+`openclaw.requiresMappedWalRecovery: false` to use these SQLite releases.
+A package that requires
+mapped-WAL recovery needs a supported runtime.
+
+Bun installs the archive that passed this check and records its path in the
+global manifest. Keep that archive in the OpenClaw home's
+`.openclaw/tools/bun-packages/` directory while the global install references it.
 
 Use `--version <version-or-dist-tag>` to select a release, `--dry-run` to inspect
 its runtime plan (only metadata is fetched), or `--no-onboard` to skip setup.

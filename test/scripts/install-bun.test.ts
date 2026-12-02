@@ -44,16 +44,25 @@ function fixture() {
 set -eu
 case "$1" in
   --revision) echo '${revision}' ;;
-  pm) echo "$HOME/.bun/bin" ;;
+  pm)
+    if [[ "$2" == bin ]]; then echo "$HOME/.bun/bin"; exit 0; fi
+    [[ "$2" == pack && "$3" == --ignore-scripts ]] || exit 78
+    mkdir -p "$FIXTURE_ROOT/archive"
+    cp -R "$7" "$FIXTURE_ROOT/archive/package"
+    tar -czf "$9" -C "$FIXTURE_ROOT/archive" package
+    ;;
   -e) exec "$REAL_NODE" "$@" ;;
   add)
     if [[ "$3" == --ignore-scripts ]]; then
       pkg="$BUN_INSTALL_GLOBAL_DIR/node_modules/openclaw"
       mkdir -p "$pkg"
-      echo '{"name":"openclaw"}' > "$pkg/package.json"
-      if [[ -f "$FIXTURE_ROOT/target-policy.mjs" ]]; then cp "$FIXTURE_ROOT/target-policy.mjs" "$pkg/node-sqlite-capabilities.mjs"; fi
+      cp "$FIXTURE_ROOT/target-manifest.json" "$pkg/package.json"
+      echo '{"name":"openclaw","version":"0.0.0"}' > "$FIXTURE_ROOT/target-manifest.json"
+      # A data-only compatibility check can inspect this package without parsing JavaScript.
+      printf 'not a JavaScript module!\\n' > "$pkg/node-sqlite-capabilities.mjs"
       exit 0
     fi
+    if [[ -f "$4" ]]; then printf '%s' "$4" > "$FIXTURE_ROOT/live-archive"; fi
     printf 'add:%s launcher:%s\\n' "$*" "$OPENCLAW_PACKAGE_BUN_LAUNCHER" >> "$FIXTURE_ROOT/effects"
     if command -v node >/dev/null; then echo 'Node visible during Bun install' >&2; exit 77; fi
     mkdir -p "$HOME/.bun/bin" "$HOME/package/scripts/lib"
@@ -458,28 +467,54 @@ describe("install.sh Bun runtime", () => {
     expect(existsSync(join(f.root, "effects"))).toBe(false);
   });
 
-  it.each([false, true])("applies the selected package's mapped-WAL check: %s", (requiresFix) => {
-    const f = fixture();
-    const preload = join(f.root, "sqlite-version.cjs");
-    writeFileSync(
-      preload,
-      'const sqlite = require("node:sqlite"); sqlite.DatabaseSync = class extends sqlite.DatabaseSync { constructor(...args) { super(...args); this.function("sqlite_version", () => "3.53.4"); } };',
-    );
-    if (requiresFix) {
+  it.each([
+    { spec: version, declaration: undefined, accepted: true },
+    { spec: "github:example/openclaw#release", declaration: false, accepted: true },
+    { spec: "github:example/openclaw#release", declaration: true, accepted: false },
+    { spec: "./custom.tgz", declaration: undefined, accepted: false },
+  ])(
+    "checks the exact SQLite target for $spec ($declaration)",
+    ({ spec, declaration, accepted }) => {
+      const f = fixture();
+      const preload = join(f.root, "sqlite-version.cjs");
       writeFileSync(
-        join(f.root, "target-policy.mjs"),
-        readFileSync("node-sqlite-capabilities.mjs"),
+        preload,
+        'const sqlite = require("node:sqlite"); sqlite.DatabaseSync = class extends sqlite.DatabaseSync { constructor(...args) { super(...args); this.function("sqlite_version", () => "3.53.4"); } };',
       );
-    }
-    const result = f.run(["--runtime", "bun", "--version", version, "--no-onboard"], {
-      NODE_OPTIONS: `--require=${preload}`,
-    });
-    expect(result.status, output(result)).toBe(requiresFix ? 1 : 0);
-    expect(existsSync(join(f.root, "effects"))).toBe(!requiresFix);
-    if (requiresFix) {
-      expect(output(result)).toContain("cannot recover a mapped WAL index");
-    }
-  });
+      const manifest = {
+        name: "openclaw",
+        version,
+        openclaw:
+          declaration === true
+            ? JSON.parse(readFileSync("package.json", "utf8")).openclaw
+            : { requiresMappedWalRecovery: declaration },
+      };
+      writeFileSync(join(f.root, "target-manifest.json"), JSON.stringify(manifest));
+      const result = f.run(
+        ["--runtime", "bun", "--bun-path", f.bun, "--version", spec, "--no-onboard"],
+        {
+          NODE_OPTIONS: `--require=${preload}`,
+        },
+      );
+      expect(result.status, output(result)).toBe(accepted ? 0 : 1);
+      if (accepted) {
+        const file = readFileSync(join(f.root, "live-archive"), "utf8");
+        expect(file).toBe(
+          join(f.home, ".openclaw/tools/bun-packages", sha(readFileSync(file)) + ".tgz"),
+        );
+        const saved = spawnSync("tar", ["-xOzf", file, "package/package.json"], {
+          encoding: "utf8",
+        });
+        expect(saved.stdout).toBe(JSON.stringify(manifest));
+      } else {
+        expect(output(result)).toContain(
+          declaration ? "cannot recover a mapped WAL index" : "Cannot verify",
+        );
+        expect(output(result)).toContain("--runtime node");
+        expect(existsSync(join(f.root, "effects"))).toBe(false);
+      }
+    },
+  );
 
   it("refuses stock Bun and invalid macOS SQLite before package installation", () => {
     const f = fixture();

@@ -3602,28 +3602,50 @@ ensure_bun_sqlite() {
     fi
     [[ -n "$target_sqlite" ]] || return 0
 
-    # A historical target can admit this release line. Inspect that package before a
-    # failing global preinstall can displace the working CLI. Both installs reuse Bun's cache.
-    local stage="$TMPDIR/target-policy"
-    run_quiet_step "Checking the selected package's SQLite requirement" env \
+    # Resolve mutable specs once, with lifecycle scripts disabled. Inspect the same
+    # archive Bun will install; never import a module from the candidate.
+    local stage="$TMPDIR/target-policy" archive_dir snapshot
+    archive_dir="$(resolve_openclaw_user_path "$(resolve_openclaw_effective_home)/.openclaw/tools/bun-packages")"
+    mkdir -p "$archive_dir"
+    snapshot="$(mktemp -d "$archive_dir/.stage.XXXXXX")"
+    TMPFILES+=("$snapshot")
+    run_quiet_step "Resolving the selected OpenClaw package" env \
         BUN_INSTALL_GLOBAL_DIR="$stage" BUN_INSTALL_BIN="$stage/bin" \
         "$BUN_PATH" add -g --ignore-scripts "$1" || return 1
-    "$BUN_PATH" -e '
-        const { existsSync } = require("node:fs");
-        const { join } = require("node:path");
-        const [root, version] = process.argv.slice(-2);
-        if (require(join(root, "package.json")).name !== "openclaw") throw new Error("Expected the OpenClaw package");
-        const policy = join(root, "node-sqlite-capabilities.mjs");
-        if (existsSync(policy)) {
-            const failure = require(policy).sqliteRuntimeVersionFailure?.(version);
-            if (failure) { console.error(failure); process.exitCode = 1; }
-        }
-    ' -- "$stage/node_modules/openclaw" "$target_sqlite" || {
+    : > "$snapshot/empty.toml"
+    run_quiet_step "Preparing the package archive" "$BUN_PATH" pm pack --ignore-scripts \
+        --config "$snapshot/empty.toml" --cwd "$stage/node_modules/openclaw" \
+        --filename "$snapshot/openclaw.tgz" || return 1
+    if ! tar -xOzf "$snapshot/openclaw.tgz" package/package.json | (
+        cd "$snapshot" && "$BUN_PATH" -e '
+            const manifest = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            const [publishedVersion, sqlite] = process.argv.slice(-2);
+            if (manifest.name !== "openclaw" || typeof manifest.version !== "string" || !manifest.version ||
+                (publishedVersion && manifest.version !== publishedVersion)) {
+                throw new Error("Unexpected package identity in the selected archive");
+            }
+            const required = manifest.openclaw?.requiresMappedWalRecovery;
+            // Published releases predating the declaration used the WAL-reset check.
+            if (required !== false && !(required === undefined && publishedVersion)) {
+                console.error(required === true
+                    ? "SQLite " + sqlite + " cannot recover a mapped WAL index on Windows; this package requires that fix."
+                    : "Cannot verify that the selected package supports SQLite " + sqlite + ".");
+                process.exitCode = 1;
+            }
+        ' -- "$2" "$target_sqlite"
+    ); then
         if [[ "$OS" == macos ]]; then
             ui_error "Upgrade Homebrew SQLite with brew upgrade sqlite, or select a supported library with OPENCLAW_SQLITE_LIBRARY."
+        else
+            ui_error "This Bun build does not provide supported SQLite. Use --runtime node instead."
         fi
         return 1
-    }
+    fi
+    # Bun records local archive paths in its global manifest. Keep the accepted
+    # bytes at a content-addressed path after installer scratch is removed.
+    BUN_CHECKED_PACKAGE="$archive_dir/$(bun_sha256 "$snapshot/openclaw.tgz").tgz"
+    chmod 600 "$snapshot/openclaw.tgz"
+    mv -f "$snapshot/openclaw.tgz" "$BUN_CHECKED_PACKAGE"
 }
 
 # Package lifecycle deliberately retains a Node launcher when Node is visible.
@@ -3745,14 +3767,14 @@ install_with_bun() {
     local TMPDIR="$bun_work"
     export TMPDIR
     [[ -n "$BUN_PATH" ]] || stage_bun "$target"
-    local package_spec
+    local package_spec BUN_CHECKED_PACKAGE=""
     package_spec="$(resolve_package_install_spec openclaw "$OPENCLAW_VERSION")"
-    ensure_bun_sqlite "$package_spec"
+    ensure_bun_sqlite "$package_spec" "$resolved"
     old_claw="$(command -v openclaw || true)"
     bun_package_path
     run_quiet_step "Installing OpenClaw with Bun" env PATH="$BUN_PACKAGE_PATH" \
         OPENCLAW_PACKAGE_BUN_LAUNCHER="$BUN_PATH" "$BUN_PATH" add -g --trust \
-        "$package_spec"
+        "${BUN_CHECKED_PACKAGE:-$package_spec}"
     local bin_dir
     bin_dir="$("$BUN_PATH" pm bin -g)"
     if [[ "$bin_dir" != /* || "$bin_dir" == *$'\n'* || "$bin_dir" == *$'\r'* ]]; then
