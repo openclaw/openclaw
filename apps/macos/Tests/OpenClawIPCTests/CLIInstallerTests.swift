@@ -337,29 +337,28 @@ struct CLIInstallerTests {
                 cliInstallPolicyKey: "exact",
                 cliValidatedExecutableKey: root.appendingPathComponent("external/openclaw").path,
                 cliValidatedVersionKey: "2026.9.8",
-            ])
-        {
-            let absent = root.appendingPathComponent("absent-service")
-            let authority = GatewayLaunchAgentManager.ServiceAuthority(
-                plist: absent, environment: absent, wrapper: absent,
-                definition: .init(plist: nil, environment: nil, wrapper: nil),
-                isLocalGateway: false, updateSelection: CLIInstallPolicy.managedUpdateSelection())
-            var dispatchedReceipt = false
-            let outcome = await CLIInstaller.updateManaged(
-                targetVersion: "2026.9.8",
-                homeDirectory: root,
-                installedCLI: .init(
-                    prefix: [executable.path], sqliteLibrary: nil, serviceAuthority: authority),
-                onDispatch: { dispatchedReceipt = true },
-                statusHandler: { _ in })
+            ]) {
+                let absent = root.appendingPathComponent("absent-service")
+                let authority = GatewayLaunchAgentManager.ServiceAuthority(
+                    plist: absent, environment: absent, wrapper: absent,
+                    definition: .init(plist: nil, environment: nil, wrapper: nil),
+                    isLocalGateway: false, updateSelection: CLIInstallPolicy.managedUpdateSelection())
+                var dispatchedReceipt = false
+                let outcome = await CLIInstaller.updateManaged(
+                    targetVersion: "2026.9.8",
+                    homeDirectory: root,
+                    installedCLI: .init(
+                        prefix: [executable.path], sqliteLibrary: nil, serviceAuthority: authority),
+                    onDispatch: { dispatchedReceipt = true },
+                    statusHandler: { _ in })
 
-            #expect(outcome == .success(fromVersion: "2026.10.2", toVersion: "2026.10.2"))
-            #expect(dispatchedReceipt == advancesDuringDispatch)
-            #expect(FileManager().fileExists(atPath: dispatched.path) == advancesDuringDispatch)
-            #expect(AppDefaults.standard.string(forKey: cliValidatedExecutableKey) ==
-                executable.path)
-            #expect(AppDefaults.standard.string(forKey: cliValidatedVersionKey) == "2026.10.2")
-        }
+                #expect(outcome == .success(fromVersion: "2026.10.2", toVersion: "2026.10.2"))
+                #expect(dispatchedReceipt == advancesDuringDispatch)
+                #expect(FileManager().fileExists(atPath: dispatched.path) == advancesDuringDispatch)
+                #expect(AppDefaults.standard.string(forKey: cliValidatedExecutableKey) ==
+                    executable.path)
+                #expect(AppDefaults.standard.string(forKey: cliValidatedVersionKey) == "2026.10.2")
+            }
         #expect(CLIInstaller.satisfiesUpdateTarget(installedVersion: "2026.10.2", targetVersion: "2026.9.8"))
         #expect(!CLIInstaller.satisfiesUpdateTarget(installedVersion: "2026.9.8", targetVersion: "2026.10.2"))
     }

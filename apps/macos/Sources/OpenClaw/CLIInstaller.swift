@@ -585,7 +585,7 @@ enum CLIInstaller {
             let status = await self.status(
                 location: executable,
                 expectedVersion: version,
-                preferredPaths: await CommandResolver.preferredPathsAsync())
+                preferredPaths: CommandResolver.preferredPathsAsync())
             try await checkCurrent?()
             self.rememberValidated(status, defaults: AppDefaults.standard)
         }
