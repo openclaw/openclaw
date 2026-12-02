@@ -48,7 +48,7 @@ import {
   registerPendingApprovalRecord,
 } from "./approval-registration.js";
 import {
-  bindRuntimeApprovalAuditSource,
+  captureApprovalAuditBinding,
   createApprovalRequestAuthority,
 } from "./approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
@@ -153,6 +153,7 @@ export function createExecApprovalHandlers(
           return;
         }
         const workerOwner = captureApprovalWorkerOwner(trustedAgentRuntime);
+        const bindAudit = captureApprovalAuditBinding(trustedAgentRuntime);
         const approvalContext = resolveSystemRunApprovalRequestContext({
           host,
           command: p.command,
@@ -375,7 +376,7 @@ export function createExecApprovalHandlers(
         bindApprovalRequesterMetadata({ record, client });
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
-          bindRuntimeApprovalAuditSource(record, trustedAgentRuntime, {
+          bindAudit?.(record, {
             kind: "exec",
             toolName: "exec",
             toolCallId: request.toolCallId,

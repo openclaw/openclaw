@@ -1,5 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { getAgentRunApprovalSessionId } from "../../infra/agent-run-registry.js";
 import {
   bindApprovalAuditSource,
   type ApprovalAuditMetadata,
@@ -10,29 +10,19 @@ import type { OperatorApprovalStoreGuard } from "../operator-approval-store.type
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 
-export function bindRuntimeApprovalAuditSource(
-  record: object,
-  identity: AgentRuntimeIdentity,
-  metadata: ApprovalAuditMetadata,
-): void {
-  const { delegatedAuthority: auth, operationalRunInstance: run, sessionKey } = identity;
-  const ctx = auth.kind === "local" ? getAgentRunContext(run.runId) : undefined;
-  const localAuth = ctx?.delegatedAuthority;
+/** Capture the admitted run's attribution before approval preparation can yield. */
+export function captureApprovalAuditBinding(identity: AgentRuntimeIdentity | undefined) {
+  if (!identity) {
+    return undefined;
+  }
+  const { delegatedAuthority: authority, sessionKey } = identity;
+  const { runId } = identity.operationalRunInstance;
   const sessionId =
-    auth.kind === "worker"
-      ? auth.turnClaim.sessionId
-      : localAuth?.operationalRunInstance.instanceId === run.instanceId &&
-          localAuth.operationalRunInstance.runId === run.runId &&
-          localAuth.lifecycleGeneration === auth.lifecycleGeneration &&
-          (!ctx?.sessionKey || ctx.sessionKey === sessionKey)
-        ? ctx?.sessionId
-        : undefined;
-  bindApprovalAuditSource(record, {
-    ...metadata,
-    runId: run.runId,
-    sessionKey,
-    sessionId,
-  });
+    authority.kind === "worker"
+      ? authority.turnClaim.sessionId
+      : getAgentRunApprovalSessionId(authority, sessionKey);
+  return (record: object, metadata: ApprovalAuditMetadata) =>
+    bindApprovalAuditSource(record, { ...metadata, runId, sessionKey, sessionId });
 }
 
 /** Channel relays, synthetic clients, and shared credentials never identify a person. */

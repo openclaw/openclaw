@@ -12,6 +12,7 @@ import { clearSubagentRunsReadCacheForTest } from "../../agents/subagents/regist
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
+  claimAgentRunApprovalAuthority,
   claimAgentRunDelegatedAuthority,
   clearAgentRunContext,
   registerAgentRunContext,
@@ -21,6 +22,7 @@ import {
   onApprovalDecision,
   type ApprovalDecisionEvent,
 } from "../../infra/approval-decision-events.js";
+import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
 import type { ExecApprovalRequestPayload } from "../../infra/exec-approvals.js";
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -501,9 +503,15 @@ describe("exec approval signed agent runtime", () => {
           releaseAgentRunDelegatedAuthority(localDelegated);
           clearAgentRunContext("run-1");
         });
+        const approval = claimAgentRunApprovalAuthority(localDelegated, []);
+        vi.mocked(resolveCommandAnalysisSummaryForDisplay).mockImplementationOnce(async () => {
+          // Approval preparation can yield while the run moves to a new transcript.
+          registerAgentRunContext("run-1", { sessionId: "later-session" });
+          return null;
+        });
         const opts = requestOptions({
           ...runtimeIdentity,
-          delegatedAuthority: { kind: "local", ...localDelegated },
+          delegatedAuthority: { kind: "local", ...approval },
         });
         Object.assign(opts.params, { toolCallId: "call-native", timeoutMs: 60_000 });
         const { pending } = await requestApproval(fixture, opts);
@@ -611,8 +619,17 @@ describe("exec approval signed agent runtime", () => {
           operatorReview: { reviewerId: "prof-1" },
         }),
       );
+      registerAgentRunContext("run-1", { sessionKey: base.sessionKey, sessionId: "other-session" });
+      const root = claimAgentRunDelegatedAuthority(base.operationalRunInstance);
+      testContext.onTestFinished(() => {
+        releaseAgentRunDelegatedAuthority(root);
+        clearAgentRunContext("run-1");
+      });
+      const closed = claimAgentRunApprovalAuthority(root, []);
+      releaseAgentRunDelegatedAuthority(closed);
+      const stale = { ...base, delegatedAuthority: { kind: "local" as const, ...closed } };
       await runCase(base, (id) => fixture.manager.resolveAutoReview(id, "auto-review"));
-      await runCase(base, (id) =>
+      await runCase(stale, (id) =>
         fixture.manager.resolve(id, "deny", "operator", { operatorReview: {} }),
       );
       expect(events).toHaveLength(2);
