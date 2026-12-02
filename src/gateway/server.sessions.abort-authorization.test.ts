@@ -283,7 +283,7 @@ test("rejects a foreign write-only device without cancellation effects", async (
     expect(events).toContain("sessions.changed");
   } finally {
     owner.ws.off("message", record);
-    queueCleanup.clearSessionQueues([run.sessionKey]);
+    queueCleanup.clearSessionQueues([run.sessionKey], "reset");
     await finishRun(run, owner, foreign);
   }
 });

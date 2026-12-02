@@ -246,12 +246,17 @@ function comparePublishedReleaseVersion(a, b) {
 
 export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec) {
   if (scenario === "git-release") {
-    return baselineSpec === "openclaw@2026.11.12" || baselineSpec === "openclaw@2026.12.1-beta.2";
-  }
-  if (scenario === "pnpm-first-hop") {
-    return ["openclaw@2026.11.5", "openclaw@2026.11.12", "openclaw@2026.12.1-beta.2"].includes(
+    return ["openclaw@2026.11.12", "openclaw@2026.11.13", "openclaw@2026.12.1-beta.2"].includes(
       baselineSpec,
     );
+  }
+  if (scenario === "pnpm-first-hop") {
+    return [
+      "openclaw@2026.11.5",
+      "openclaw@2026.11.12",
+      "openclaw@2026.11.13",
+      "openclaw@2026.12.1-beta.2",
+    ].includes(baselineSpec);
   }
   if (isPackageRecoveryScenario(scenario)) {
     return packageRecoveryBaselines(scenario).includes(baselineSpec);

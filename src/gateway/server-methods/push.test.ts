@@ -479,7 +479,12 @@ describe("bound Web Push handlers", () => {
 
       const normalized = {
         ...preferences,
-        categories: { ...preferences.categories, humanMentioned: humanMentioned ?? false },
+        categories: {
+          ...preferences.categories,
+          humanMentioned: humanMentioned ?? false,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
       };
       expect(setCanonicalUserPreferences).toHaveBeenCalledWith(
         "profile-owner",

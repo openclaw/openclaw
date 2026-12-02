@@ -77,7 +77,7 @@ const sessionKey = "agent:main:slack:group:g12345678";
 beforeAll(() => dirs.setup());
 afterAll(() => dirs.cleanup());
 afterEach(() => {
-  clearSessionQueues([sessionKey]);
+  clearSessionQueues([sessionKey], "reset");
   resetSessionControllerStateForTest();
   clearRuntimeConfigSnapshot();
 });
@@ -820,7 +820,7 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
         expect(loadSessionEntry(otherScope)?.abortedLastRun).not.toBe(true);
       } finally {
         operation.complete();
-        clearSessionQueues([globalKey]);
+        clearSessionQueues([globalKey], "reset");
       }
     },
   );

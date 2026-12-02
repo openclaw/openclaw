@@ -12,6 +12,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
+import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
 import {
   getRuntimeConfigSnapshot,
   getRuntimeConfigSnapshotMetadata,
@@ -73,11 +74,52 @@ type AgentModelRuntimePolicyResolution = ResolvedModelRuntimePolicy & {
   ambiguous?: true;
 };
 
+export type ModelCatalogConfigCache = object;
+const immutableConfigCaches = new WeakMap<OpenClawConfig, { publication: object | null }>();
+let activeScopedConfig: { config: OpenClawConfig; cache: ModelCatalogConfigCache } | undefined;
+const frozenConfig = (cfg: OpenClawConfig) =>
+  Boolean(getRuntimeConfigCapture(cfg)) || isDeeplyFrozenPlainData(cfg);
+
+export function withModelCatalogConfigCache<T>(
+  config: OpenClawConfig,
+  cache: ModelCatalogConfigCache,
+  run: () => T,
+): T {
+  const previous = activeScopedConfig;
+  activeScopedConfig = { config, cache };
+  try {
+    return run();
+  } finally {
+    activeScopedConfig = previous;
+  }
+}
+
+export function getModelCatalogConfigCache(config?: OpenClawConfig) {
+  if (!config) {
+    return undefined;
+  }
+  if (activeScopedConfig?.config === config) {
+    return activeScopedConfig.cache;
+  }
+  const isSnapshot = config === getRuntimeConfigSnapshot();
+  if (!isSnapshot && !frozenConfig(config)) {
+    return undefined;
+  }
+  const publication = isSnapshot ? getRuntimeConfigSnapshotMetadata() : null;
+  const cached = immutableConfigCaches.get(config);
+  if (cached?.publication === publication) {
+    return cached;
+  }
+  const owner = { publication };
+  immutableConfigCaches.set(config, owner);
+  return owner;
+}
+
 type IndexedAgentModelPolicy = AgentModelRuntimePolicyMatch & { entryId: string };
 const agentModelPolicyIndexes = new WeakMap<
   Record<string, AgentModelEntryConfig>,
   {
-    publication: ReturnType<typeof getRuntimeConfigSnapshotMetadata>;
+    publication: ModelCatalogConfigCache | null;
     index: Map<string, IndexedAgentModelPolicy[]>;
   }
 >();
@@ -86,8 +128,7 @@ function readAgentModelPolicyIndex(
   models: Record<string, AgentModelEntryConfig>,
   config: OpenClawConfig,
 ) {
-  const publication =
-    config === getRuntimeConfigSnapshot() ? getRuntimeConfigSnapshotMetadata() : null;
+  const publication = getModelCatalogConfigCache(config) ?? null;
   const cacheable = publication !== null || isDeeplyFrozenPlainData(models);
   const cached = agentModelPolicyIndexes.get(models);
   if (cacheable && cached && cached.publication === publication) {
@@ -251,9 +292,15 @@ function resolveAgentModelEntryRuntimePolicy(params: {
   return {};
 }
 
+type ProviderIndex = {
+  providerConfig?: ModelProviderConfig;
+  byModelId?: Map<string, ModelDefinitionConfig>;
+};
+const providerIndexes = new WeakMap<ModelCatalogConfigCache, Map<string, ProviderIndex>>();
 function resolveModelConfig(params: {
   providerConfig?: ModelProviderConfig;
   provider?: string;
+  indexed?: ProviderIndex;
   modelId?: string;
 }): ModelDefinitionConfig | undefined {
   const modelId = normalizeModelIdForProvider(params.provider, params.modelId);
@@ -261,8 +308,29 @@ function resolveModelConfig(params: {
   if (!modelId || !models) {
     return undefined;
   }
-  // Catalog projection resolves every row against its provider's authored rows, so this scan
-  // runs rows² times. An exact match ends with the model id; skip parsing rows that cannot match.
+  if (params.indexed) {
+    if (!params.indexed.byModelId) {
+      const index = new Map<string, ModelDefinitionConfig>();
+      const callerProvider = normalizeProviderId(params.provider ?? "");
+      models.forEach((entry) => {
+        if (!entry) {
+          return;
+        }
+        const id = entry.id.trim();
+        const parsed = parseModelCatalogRef(id);
+        const matchesProvider = !callerProvider || parsed?.provider === callerProvider;
+        const alias = parsed && matchesProvider ? parsed.modelId : undefined;
+        if (!index.has(id)) {
+          index.set(id, entry);
+        }
+        if (alias && !index.has(alias)) {
+          index.set(alias, entry);
+        }
+      });
+      params.indexed.byModelId = index;
+    }
+    return params.indexed.byModelId.get(modelId);
+  }
   return models.find((entry) => {
     const entryId = entry.id.trim();
     return (
@@ -309,12 +377,21 @@ export function resolveModelRuntimePolicy(
   if (agentModelPolicy.policy) {
     return agentModelPolicy;
   }
-  const providerConfig = effectiveProvider
-    ? resolveMergedModelProviderConfig(params.config, effectiveProvider)
-    : undefined;
+  const key = effectiveProvider ?? "";
+  const owner = key && getModelCatalogConfigCache(params.config);
+  const providers = owner && providerIndexes.get(owner);
+  const cached = providers ? providers.get(key) : undefined;
+  const facts = cached ?? { providerConfig: resolveMergedModelProviderConfig(params.config, key) };
+  if (owner && !cached) {
+    const byProvider = providers || new Map<string, ProviderIndex>();
+    byProvider.set(key, facts);
+    providerIndexes.set(owner, byProvider);
+  }
+  const { providerConfig } = facts;
   const modelConfig = resolveModelConfig({
     providerConfig,
     provider: effectiveProvider,
+    indexed: owner ? facts : undefined,
     modelId: params.modelId,
   });
   if (hasRuntimePolicy(modelConfig?.agentRuntime)) {

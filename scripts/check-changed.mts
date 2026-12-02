@@ -168,7 +168,7 @@ const LINTABLE_SCRIPT_PATH_RE = /^scripts\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_UI_STYLE_PATH_RE = /^ui\/(?:src\/.+\.css|public\/themes\/[^/]+\.css)$/u;
 // These baselines are checked by their ratchets, not consumed by Oxlint.
 const LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
-  /^(?:docs\/|README\.md$|.*\.mdx?$|config\/(?:assertion-safety-baseline|env-var-count-budget|max-lines-baseline|test-timeout-race-baseline|test-mock-exports-baseline)\.txt$)/u;
+  /^(?:docs\/|README\.md$|.*\.mdx?$|config\/(?:assertion-safety-baseline|env-var-count-budget|max-lines-baseline|test-timeout-race-baseline|test-mock-exports-baseline|update-lines-baseline)\.txt$)/u;
 const CORE_LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
   /^(?:scripts|test\/scripts)\/|^\.github\/workflows\/ci\.yml$|^ui\/(?:src\/.+|public\/themes\/[^/]+)\.css$/u;
 const TOOLING_LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
@@ -493,17 +493,20 @@ function createRootTestLintCommands(
   platform: NodeJS.Platform,
 ) {
   let targets = paths.filter(
-    (file) => getChangedPathFacts(file).isRootTestSource && existsSync(file),
+    (file) => getChangedPathFacts(file).isRootTestLintSource && existsSync(file),
   );
   if (targets.length > 0) {
     // --tsconfig affects import resolution, not target selection. Expand the
-    // canonical roots before passing explicit files to native lint.
+    // canonical TypeScript roots. JavaScript helpers need explicit targets even
+    // when the TypeScript program only follows their imports.
     const config = readNativeTypeScriptConfig({
       cwd: process.cwd(),
       configFileName: ROOT_TEST_TS_CONFIG,
     });
     const roots = new Set(config.fileNames.map((file) => path.resolve(file)));
-    targets = targets.filter((file) => roots.has(path.resolve(file)));
+    targets = targets.filter(
+      (file) => !getChangedPathFacts(file).isRootTestSource || roots.has(path.resolve(file)),
+    );
   }
   return batchTargetedLintCommand(
     {
@@ -836,6 +839,22 @@ export function createChangedCheckPlan(
   if (hasLineCapRatchetInput(result.paths)) {
     add("line-cap growth ratchet", [
       "check:line-cap-ratchet",
+      ...(options.staged ? ["--staged"] : []),
+      "--base",
+      options.base ?? (options.staged ? "HEAD" : "origin/main"),
+    ]);
+  }
+  if (
+    result.paths.some(
+      (file) =>
+        file === SHRINK_RATCHET_OWNER_PATH ||
+        /^(?:src\/update\/|config\/update-lines-baseline\.txt$|scripts\/check-update-lines-ratchet\.mts$|test\/scripts\/check-update-lines-ratchet\.test\.ts$)/u.test(
+          file,
+        ),
+    )
+  ) {
+    add("update-line budget ratchet", [
+      "check:update-lines-ratchet",
       ...(options.staged ? ["--staged"] : []),
       "--base",
       options.base ?? (options.staged ? "HEAD" : "origin/main"),
@@ -1733,7 +1752,7 @@ function createTargetedOxlintCommand({
         !LINTABLE_CORE_PATH_RE.test(changedPath) &&
         !LINTABLE_EXTENSION_PATH_RE.test(changedPath) &&
         !LINTABLE_SCRIPT_PATH_RE.test(changedPath) &&
-        !getChangedPathFacts(changedPath).isRootTestSource &&
+        !getChangedPathFacts(changedPath).isRootTestLintSource &&
         !neutralPathRe.test(changedPath) &&
         !LINT_OPTIMIZATION_NEUTRAL_PATH_RE.test(changedPath),
     )

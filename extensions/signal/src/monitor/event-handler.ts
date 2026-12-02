@@ -6,7 +6,6 @@ import {
   logTypingFailure,
   resolveAckReaction,
   shouldAckReaction,
-  type StatusReactionController,
 } from "openclaw/plugin-sdk/channel-feedback";
 import {
   buildChannelInboundEventContext,
@@ -99,6 +98,7 @@ import {
 import { renderSignalMentions, resolveSignalMentionDecision } from "./mentions.js";
 import {
   buildSignalReactionSystemEventText,
+  finalizeSignalStatusReaction,
   isSignalReactionMessage,
   resolveSignalReactionTargets,
   resolveSignalStatusReactionTimestamp,
@@ -110,18 +110,6 @@ type SignalInboundDebounceParams = Parameters<
 >[0];
 type SignalInboundFlushFactory = Parameters<SignalInboundDebounceParams["onFlush"]>[1];
 type SignalInboundFlush = ReturnType<SignalInboundDebounceParams["onFlush"]>;
-
-async function finalizeSignalStatusReaction(params: {
-  controller: StatusReactionController;
-  outcome: "done" | "error";
-}): Promise<void> {
-  if (params.outcome === "done") {
-    await params.controller.setDone();
-  } else {
-    await params.controller.setError();
-  }
-  await params.controller.restoreInitial();
-}
 
 export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDeps) {
   const readConfig = createRuntimeConfigReader(deps.cfg);
@@ -256,6 +244,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       extra: {
         GroupSubject: entry.isGroup ? (entry.groupName ?? undefined) : undefined,
         ReplyThreading: replyThreading,
+        CommandCancelledQueuedCount: entry.cancelledQueuedCount,
       },
     });
 
@@ -653,7 +642,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       }),
     onFlush: flushNormalSignalInboundEntries,
     onError: reportSignalInboundFlushError,
-    onCancel: pendingInboundRegistry.complete,
+    onCancel: pendingInboundRegistry.cancelled,
   });
   const { debouncer: controlDebouncer } = createChannelInboundDebouncer<SignalInboundEntry>({
     cfg: deps.cfg,
@@ -1136,7 +1125,8 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       turnAdoptionLifecycle,
       resolveChannelIngress,
     };
-    pendingInboundRegistry.cancelPendingOnAbort(entry, debouncer.cancelKey);
+    entry.cancelledQueuedCount =
+      pendingInboundRegistry.cancelPendingOnAbort(entry, debouncer.cancelKey) || undefined;
     // Normal and stateful turns stay on the existing ingress path so core session admission owns
     // queueing and lifecycle mutations; only the narrow safe set uses channel-level serialization.
     const inboundLane = resolveSignalControlLaneKey(deps.accountId, entry)
