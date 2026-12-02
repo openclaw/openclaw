@@ -4,10 +4,13 @@ import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 import * as devUpdateTarget from "../../infra/update-dev-target.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
+import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import { markForwarding } from "../../update/run.js";
 import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
+import { resolveGlobalManager } from "./shared.js";
 import {
   expectFreshStatePreserved,
   installFreshUpdateFixture,
@@ -103,16 +106,46 @@ describe("update command admission with fresh state", () => {
       name: "openclaw",
       version: "2026.9.3",
     });
+    fixture.root = selected;
+    vi.mocked(resolveGlobalManager).mockRestore();
+    const npmPrefix = path.join(path.dirname(prefix), "npm");
+    vi.stubEnv("npm_config_prefix", npmPrefix);
+    const frontend = path.join(
+      resolveNpmGlobalPrefixLayoutFromPrefix(npmPrefix).globalRoot,
+      "openclaw",
+    );
+    fs.mkdirSync(frontend, { recursive: true });
+    writeFreshJson(path.join(frontend, "package.json"), { name: "openclaw", version: "2026.9.1" });
+    const launcher = path.join(prefix, "openclaw-launcher.mjs");
+    fs.writeFileSync(launcher, "");
+    await markForwarding(frontend, launcher, prefix);
     const bytes = fs.readFileSync(manifest);
     const slot = path.join(prefix, "openclaw");
     fs.symlinkSync(selected, slot, "junction");
 
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
 
-    expectJson({ dryRun: true, currentVersion: "2026.9.3", targetVersion: "2026.9.2" });
+    expectJson({
+      dryRun: true,
+      mode: "npm",
+      currentVersion: "2026.9.3",
+      targetVersion: "2026.9.2",
+    });
     expectFreshStatePreserved(fixture);
     expect(fs.readlinkSync(slot)).toBe(selected);
     expect(fs.readFileSync(manifest)).toEqual(bytes);
     expect(fs.existsSync(path.join(prefix, "releases", ".trial"))).toBe(false);
+    writeFreshJson(manifest, { name: "openclaw", version: "2026.9.2" });
+    await updateCommand({ dryRun: true, json: true });
+    expectJson({
+      actions: [
+        expect.stringMatching(/already current.*plugin/i),
+        expect.stringMatching(/restart.*only if plugins change/i),
+      ],
+    });
+
+    fs.unlinkSync(path.join(frontend, ".openclaw-launcher"));
+    await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });
+    expectJson({ status: "skipped", mode: "unknown" });
   });
 });

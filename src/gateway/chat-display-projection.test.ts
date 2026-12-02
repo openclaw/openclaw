@@ -155,6 +155,21 @@ function projectStable(
   return projected;
 }
 
+it.each([38, undefined, 0, -1, Infinity, "38"])(
+  "projects only a positive finite model generation rate (%s)",
+  (generationTokensPerSecond) => {
+    expectSanitized(
+      assistant("Done.", { usage: { output: 190, generationTokensPerSecond } }),
+      assistant("Done.", {
+        usage: {
+          output: 190,
+          ...(generationTokensPerSecond === 38 ? { generationTokensPerSecond } : {}),
+        },
+      }),
+    );
+  },
+);
+
 it("hides private yield inputs without changing canonical arguments", () => {
   const publicInput = { acknowledgment: "Waiting." };
   const args = Object.freeze({ ...publicInput, message: "PRIVATE_YIELD_CONTEXT" });

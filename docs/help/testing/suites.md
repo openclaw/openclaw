@@ -253,10 +253,11 @@ Native dependency policy:
       processes by default to reduce V8 compile churn during big local runs.
       Set `OPENCLAW_VITEST_ENABLE_MAGLEV=1` to compare against stock V8
       behavior.
-    - `scripts/run-vitest.mjs` terminates explicit non-watch Vitest runs
-      when their configured no-output deadline expires. Expiry fails the run
-      without retrying the shard, even when the child shuts down with exit code zero. Set
-      `OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS=0` to disable the watchdog for
+    - `scripts/run-vitest.mjs` measures silence from the last child output or
+      advancing progress count it receives. Module transforms, worker compilation,
+      and artifact verification report completed work. When the deadline expires,
+      the runner terminates the process group and fails the run without retrying,
+      even if the child exits zero. Set `OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS=0` for
       an intentionally silent investigation.
     - `scripts/run-tsgo.mjs` (`pnpm tsgo*`) type checks with tsrs on
       Linux and Apple Silicon macOS, and with tsgo on Windows and Intel macOS,
