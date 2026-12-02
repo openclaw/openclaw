@@ -4,6 +4,7 @@ import { projectGateway } from "../lib/reactive/application.ts";
 import { projectCallbackOwner } from "../lib/reactive/callback-owner.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
+import { observeResize } from "../lib/reactive/observers.ts";
 import { createDocumentVisibility } from "../lib/reactive/platform.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { CanvasWidgetFrame, resolveCanvasWidgetFrameSource } from "./canvas-widget-frame.tsx";
@@ -16,6 +17,7 @@ registerEnglishCatalog(registerBoardEnglish);
 type CanvasWidgetViewContent = {
   readonly documentHtml: string | undefined;
   readonly previewFrame: HTMLIFrameElement | undefined;
+  readonly previewFrameSize: { width: number; height: number } | undefined;
   startInspection: (listener: WidgetInspectionListener) => (() => void) | undefined;
 };
 export type OpenClawCanvasWidgetView = SolidBridgeElement<
@@ -39,6 +41,31 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
       },
       (owner) => owner.state,
     );
+    let frameSize: { width: number; height: number } | undefined;
+    Object.defineProperty(host, "previewFrameSize", {
+      configurable: true,
+      get: () => (host.previewFrame ? frameSize : undefined),
+    });
+    let releaseFrameSize: (() => void) | undefined;
+    onCleanup(() => releaseFrameSize?.());
+    const setFrame = (frame: HTMLIFrameElement) => {
+      widget.setFrame(frame);
+      releaseFrameSize?.();
+      frameSize = undefined;
+      releaseFrameSize =
+        frame && typeof ResizeObserver === "function"
+          ? observeResize(
+              [frame],
+              ([entry]) => {
+                const size = entry?.borderBoxSize[0];
+                if (size && size.inlineSize > 0 && size.blockSize > 0) {
+                  frameSize = { width: size.inlineSize, height: size.blockSize };
+                }
+              },
+              { box: "border-box" },
+            )
+          : undefined;
+    };
     const scriptProperty = Object.getOwnPropertyDescriptor(host, "allowScripts")!;
     // Even a false→true change within one commit must revoke the old private port.
     Object.defineProperty(host, "allowScripts", {
@@ -114,7 +141,7 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
         allowScripts={props.allowScripts}
         input={Boolean(props.inputPreview)}
         onRetry={retry}
-        onFrame={widget.setFrame}
+        onFrame={setFrame}
         onFrameError={widget.syncFrameError}
         onLoad={() => {
           if (!props.allowScripts && !props.inputPreview && read().view) {

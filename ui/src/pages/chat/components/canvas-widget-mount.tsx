@@ -116,7 +116,8 @@ function CanvasWidgetHost(props: {
         document.body.append(parkingRoot);
       }
       // Atomic moves retain the iframe while its transcript row changes identity.
-      const box = (view.previewFrame ?? container).getBoundingClientRect();
+      // Reuse the last layout delivery rather than forcing layout during row teardown.
+      const box = view.previewFrameSize ?? (view.previewFrame ?? container).getBoundingClientRect();
       const parkedContainer = document.createElement("div");
       parkedContainer.style.width = `${box.width}px`;
       parkedContainer.style.height = `${box.height}px`;

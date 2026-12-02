@@ -495,7 +495,12 @@ export function createCanvasWidget(
     releaseTheme = registerWidgetThemeFrame(frame, sandboxOrigin);
     scrollNonce = generateUUID();
     releaseMessages = observeWindowMessage(window, frame, handleMessage);
+    const showPending = () => {
+      state.pending = true;
+      notify();
+    };
     sandboxHost = new WidgetSandboxHost({
+      fitToSlot: true,
       frame,
       sandboxOrigin,
       sandboxUrl: frame.src,
@@ -518,14 +523,8 @@ export function createCanvasWidget(
         props.onHeightChange?.(null, true);
         notify();
       },
-      onReadyTimeout: () => {
-        state.pending = true;
-        notify();
-      },
-      onPending: () => {
-        state.pending = true;
-        notify();
-      },
+      onReadyTimeout: showPending,
+      onPending: showPending,
     });
     sandboxHost.setActive(active);
   }

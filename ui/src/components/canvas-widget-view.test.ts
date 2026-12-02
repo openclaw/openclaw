@@ -197,6 +197,7 @@ describe("Canvas widget view", () => {
     message(frame, ready, [], "https://attacker.example");
     message(frame, { ...ready, params: { sandboxUrl: `${frame.src}&stale=1` } });
     expect(post).not.toHaveBeenCalled();
+    Object.defineProperty(frame, "clientWidth", { configurable: true, value: 668 });
     message(frame, ready);
     await expect
       .poll(() =>
@@ -206,7 +207,11 @@ describe("Canvas widget view", () => {
     expect(post).toHaveBeenCalledWith(
       expect.objectContaining({
         method: "ui/notifications/sandbox-resource-ready",
-        params: { html: documentView.html, renderId: expect.any(String) },
+        params: {
+          html: documentView.html,
+          renderId: expect.any(String),
+          slotWidth: 668,
+        },
       }),
       "http://gateway.example:8444",
     );

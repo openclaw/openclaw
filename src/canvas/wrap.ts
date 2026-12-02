@@ -151,8 +151,10 @@ const WIDGET_INSPECTOR_SCRIPT = String.raw`(function installWidgetInspector(port
   );
 })(c.port1);`;
 
+// Before an iframe gets its viewport width, wrapped text can produce a real but
+// unusable height. ResizeObserver reports again when the document receives layout.
 const WIDGET_BODY_HEIGHT =
-  "Math.ceil(Math.max(b.scrollHeight,b.offsetHeight,b.getBoundingClientRect().height))";
+  "window.innerWidth>0&&Math.ceil(Math.max(b.scrollHeight,b.offsetHeight,b.getBoundingClientRect().height))";
 // The existing post-render chat-host message confirms geometry in saved documents, too.
 export const WIDGET_SIZE_CONFIRMATION_HTML =
   "<script>(()=>{const parent=window.parent;const post=parent.postMessage.bind(parent);" +

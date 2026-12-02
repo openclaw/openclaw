@@ -1,10 +1,17 @@
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import { buildSandboxHostPath } from "../../../src/agents/sandbox-host.js";
 import { buildWidgetDocument } from "../../../src/canvas/wrap.js";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../../test/helpers/gateway-integration-fixtures.ts";
 import type { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { useCanvasSandboxFixture } from "./canvas-sandbox.test-support.ts";
+import { createLocalNetworkControlUiContextOptions } from "./control-ui-browser-options.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -91,7 +98,12 @@ suite.define(() => {
             },
           ],
           methodResponses: {
-            "canvas.document.view": canvasView(buildWidgetDocument("Observations", html)),
+            "canvas.document.view": canvasView(
+              buildWidgetDocument(
+                "Observations",
+                "<script>document.body.dataset.firstWidth = String(innerWidth)</script>" + html,
+              ),
+            ),
           },
         });
         await page.goto(`${suite.server.baseUrl}chat`);
@@ -119,6 +131,12 @@ suite.define(() => {
         const pendingPreview = page.locator('[data-content-kind="widget-input"]');
         await pendingPreview.waitFor({ state: "attached" });
         await expect.poll(async () => (await pendingPreview.boundingBox())?.height).toBe(0);
+        // Resize the pane in either direction after parking but before the saved document arrives.
+        const fromWidth = toolSearch ? 668 : 420;
+        const toWidth = toolSearch ? 420 : 668;
+        const slotStyle = await page.addStyleTag({
+          content: `.chat-tool-card__preview-panel { width: ${fromWidth}px !important }`,
+        });
         await emit("widget_preview", { preview: { title: "Observations", html } }, 2);
         const preview = page.locator('[data-content-kind="widget-input"] iframe');
         await preview.contentFrame().getByText("Review complete.", { exact: true }).waitFor();
@@ -134,6 +152,7 @@ suite.define(() => {
             ),
           )
           .toBeLessThanOrEqual(1);
+        expect(await preview.evaluate((frame) => frame.clientWidth)).toBe(fromWidth);
         const learned = (await preview.boundingBox())!.height;
         await page.evaluate(() => {
           Reflect.set(window, "handoffHeights", []);
@@ -220,6 +239,10 @@ suite.define(() => {
           )
           .toBe(420);
         expect((await resultCard.boundingBox())!.height).toBeCloseTo(learned, 0);
+        await slotStyle.evaluate((style, width) => {
+          style.textContent = `.chat-tool-card__preview-panel { width: ${width}px !important }`;
+        }, toWidth);
+        expect(await heldPreview.evaluate((frame) => frame.clientWidth)).toBe(toWidth);
         await gateway.resolveDeferred("canvas.document.view");
         await heldPreview.waitFor({ state: "detached" });
         await preview.waitFor({ state: "detached" });
@@ -227,6 +250,9 @@ suite.define(() => {
           .locator('[data-content-kind="canvas-html"] iframe')
           .contentFrame()
           .frameLocator("iframe");
+        expect(await completed.locator("body").getAttribute("data-first-width")).toBe(
+          String(toWidth),
+        );
         const outputFrame = resultCard.locator("iframe");
         expect(await outputFrame.evaluate((el) => getComputedStyle(el).transitionDuration)).toBe(
           "0s",
@@ -243,6 +269,122 @@ suite.define(() => {
       });
     },
   );
+
+  it.each([0, 668])(
+    "starts the saved document at the slot width (initially %i px) and publishes its laid-out height first",
+    async (initialWidth) => {
+      await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+        const html = buildWidgetDocument(
+          "Route status",
+          '<script>document.body.dataset.firstWidth = String(innerWidth)</script><div class="card" style="padding:16px"><h3>North Ridge</h3><p>Weekend access report</p><p class="metric">24 miles</p><p class="badge ok">Open</p><footer><button>Confirm details</button></footer></div>',
+        );
+        const gateway = await installMockGateway(page, {
+          heldMethods: ["canvas.document.view"],
+          methodResponses: { "canvas.document.view": canvasView(html) },
+          historyMessages: [assistant(embed("Route status"), 100)],
+        });
+        await page.addInitScript(() => {
+          addEventListener("message", (event) => {
+            if (
+              event.source === parent &&
+              event.data?.method === "ui/notifications/sandbox-resource-ready"
+            ) {
+              document.documentElement.dataset.receivedDocument = "true";
+            }
+          });
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await gateway.waitForRequest("canvas.document.view");
+        const width = await page.addStyleTag({
+          content: `.chat-tool-card__preview-frame { width: ${initialWidth}px !important }`,
+        });
+        const reports = await page.evaluateHandle(() => {
+          const heights: number[] = [];
+          addEventListener("message", (event) => {
+            if (
+              event.data?.type === "openclaw:widget-size" &&
+              event.source ===
+                document.querySelector<HTMLIFrameElement>(".chat-tool-card__preview-frame")
+                  ?.contentWindow
+            ) {
+              heights.push(event.data.height);
+            }
+          });
+          return heights;
+        });
+        await gateway.resolveDeferred("canvas.document.view");
+        const proxy = widgetFrame(page).contentFrame();
+        await proxy.locator('html[data-received-document="true"]').waitFor({ state: "attached" });
+        const slot = proxy.locator("iframe");
+        const body = innerWidget(page).locator("body[data-first-width]");
+        if (initialWidth === 0) {
+          // If already navigated, let the parser record its actual width before resizing.
+          if (await slot.getAttribute("srcdoc")) {
+            await body.waitFor({ state: "attached" });
+          }
+          expect(await slot.evaluate((frame) => frame.clientWidth)).toBe(0);
+          expect(await reports.jsonValue()).toEqual([]);
+          await width.evaluate((style) => {
+            style.textContent = ".chat-tool-card__preview-frame { width: 668px !important }";
+          });
+        }
+        await body.waitFor({ state: "attached" });
+        expect(await body.getAttribute("data-first-width")).toBe("668");
+        await expect.poll(() => reports.evaluate((values) => values[0])).toBe(197);
+        expect(new Set(await reports.jsonValue())).toEqual(new Set([197]));
+        await width.evaluate((style) => {
+          style.textContent = ".chat-tool-card__preview-frame { width: 420px !important }";
+        });
+        await expect.poll(() => body.evaluate(() => innerWidth)).toBe(420);
+        expect(await body.getAttribute("data-first-width")).toBe("668");
+      });
+    },
+  );
+
+  it("follows the live slot while a widget resource is still loading", async () => {
+    let requested = false;
+    const images = createServer((_request, response) => {
+      requested = true;
+      response.writeHead(200, {
+        "content-type": "image/svg+xml",
+        "cross-origin-resource-policy": "cross-origin",
+      });
+      response.write('<svg xmlns="http://www.w3.org/2000/svg">');
+    });
+    const origin = await listenLoopback(images);
+    try {
+      await suite.withPage(createLocalNetworkControlUiContextOptions(), async ({ page }) => {
+        const view = {
+          ...canvasView(`<p>Route conditions</p><img src="${origin}/slow.svg">`),
+          sandboxUrl: buildSandboxHostPath({
+            blockDescendantFrames: true,
+            resourceDomains: [origin],
+          }),
+        };
+        const gateway = await installMockGateway(page, {
+          heldMethods: ["canvas.document.view"],
+          methodResponses: { "canvas.document.view": view },
+          historyMessages: [assistant(embed("Route status"), 100)],
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await gateway.waitForRequest("canvas.document.view");
+        const width = await page.addStyleTag({
+          content: ".chat-tool-card__preview-frame { width: 668px !important }",
+        });
+        await gateway.resolveDeferred("canvas.document.view");
+        const body = innerWidget(page).getByText("Route conditions", { exact: true });
+        expect(await body.evaluate(() => innerWidth)).toBe(668);
+        await expect.poll(() => requested).toBe(true);
+        await width.evaluate((style) => {
+          style.textContent = ".chat-tool-card__preview-frame { width: 420px !important }";
+        });
+        await expect.poll(() => body.evaluate(() => innerWidth), { timeout: 3000 }).toBe(420);
+        expect(await body.evaluate(() => document.readyState)).not.toBe("complete");
+      });
+    } finally {
+      await closeHttpServer(images);
+    }
+  });
 
   it("reserves a learned widget height from the first reload frame through delayed content", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
