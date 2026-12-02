@@ -101,6 +101,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/plugins/plugin-generation-worker.test.ts",
   "src/state/dreaming-startup-admission.test.ts",
   "src/status/status-text.test.ts",
+  "src/update/prepare-failure.test.ts",
   "test/canonical-descendant.integration.test.ts",
   "test/codex-account-usage.integration.test.ts",
   "test/codex-settled-turn-finalization.integration.test.ts",
@@ -120,6 +121,7 @@ const runtimeOnlyUnitFiles = new Set([
   "test/scripts/eager-import-closure.test.ts",
   "test/scripts/lint-suppressions.test.ts",
   "test/scripts/plugin-sdk-surface-report.test.ts",
+  "test/scripts/pr-worktree-provision.test.ts",
   "test/scripts/pr-wrapper-source-closure.test.ts",
   "test/scripts/runtime-process-build-graph.test.ts",
   "test/scripts/type-suppression-inventory.test.ts",
@@ -130,6 +132,10 @@ const runtimeOnlyUnitFiles = new Set([
 
 // These selections need only source tooling and compiled harness entries.
 const toolingOnlyUnitFiles = new Set([
+  "test/scripts/changed-lanes.test.ts",
+  "test/scripts/check-runtime-process-lifecycle.test.ts",
+  "test/scripts/ci-git-owner.test.ts",
+  "test/scripts/ci-linux-git.test.ts",
   "src/infra/boundary-path.test.ts",
   "src/infra/git-root.test.ts",
   "src/infra/home-dir.test.ts",
@@ -295,6 +301,7 @@ export function shouldUseRuntimeOnlyVitestWorkers(
       config === "test/vitest/vitest.tooling.config.ts" ||
       config === "test/vitest/vitest.tooling-isolated.config.ts" ||
       config === "test/vitest/vitest.unit.config.ts" ||
+      config === "test/vitest/vitest.unit-src.config.ts" ||
       config === "test/vitest/vitest.unit-fast.config.ts" ||
       config === "test/vitest/vitest.unit-fast-isolated.config.ts" ||
       config === "test/vitest/vitest.gateway-client.config.ts" ||
@@ -321,9 +328,11 @@ export function resolveVitestRuntimeCliSelections(
   config: string,
   args: string[],
   env: NodeJS.ProcessEnv,
+  sourceMode = false,
 ): VitestRuntimeTestSelection[] {
   return resolveVitestRuntimeConfigScopes(config).map(({ file: scopedFile, configs, dir }) => ({
     configs,
+    sourceMode,
     matchesFile: (file, included, includePatterns) =>
       file === scopedFile &&
       matchesVitestCliSelection(file, included ? [file] : [], args, dir, env, includePatterns),

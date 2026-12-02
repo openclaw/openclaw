@@ -160,13 +160,22 @@ describe("scripts/ci-run-timings.mjs", () => {
       "gh: HTTP 429: too many requests",
       "Command failed: gh api repos/openclaw/openclaw/actions/runs/1/jobs\nHTTP 502",
       "read ECONNRESET",
+      "Command failed: gh\nerror: github returned status 502",
+      "error: github returned status 503",
+      "error: github returned status 429",
     ]) {
       expect(isRetryableGhJsonErrorMessage(message)).toBe(true);
     }
 
-    expect(
-      isRetryableGhJsonErrorMessage("gh: Resource not accessible by integration (HTTP 403)"),
-    ).toBe(false);
+    for (const message of [
+      "gh: Resource not accessible by integration (HTTP 403)",
+      "error: github returned status 401",
+      "error: github returned status 403",
+      "error: github returned status 5020",
+      "error: string rewrite policy unavailable or invalid (class=transport)",
+    ]) {
+      expect(isRetryableGhJsonErrorMessage(message)).toBe(false);
+    }
   });
 
   it.each([

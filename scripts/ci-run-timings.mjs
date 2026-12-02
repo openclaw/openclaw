@@ -42,7 +42,7 @@ function parseJsonCommand(args, onAttempt = null) {
 }
 
 export function isRetryableGhJsonErrorMessage(message) {
-  return /HTTP 5\d\d|HTTP 429|Server Error|secondary rate limit|abuse detection|ETIMEDOUT|ECONNRESET|EAI_AGAIN/iu.test(
+  return /(?:HTTP |\bgithub returned status )(?:5\d\d|429)\b|Server Error|secondary rate limit|abuse detection|ETIMEDOUT|ECONNRESET|EAI_AGAIN/iu.test(
     message,
   );
 }

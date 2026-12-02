@@ -653,7 +653,7 @@ describe("runPreparedReply media-only handling", () => {
               : "caller",
           );
         } finally {
-          clearFollowupQueue(key);
+          clearFollowupQueue(key, "reset");
           clearRuntimeConfigSnapshot();
         }
       },

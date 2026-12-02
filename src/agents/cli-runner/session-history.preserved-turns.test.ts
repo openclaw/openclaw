@@ -57,7 +57,12 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
           stopReason: "stop",
           usage: buildUsageWithNoCost({}),
         }),
-        __openclaw: { runId },
+        __openclaw: {
+          runId,
+          importedFrom: "claude-cli",
+          cliSessionId: "native-session",
+          externalId: runId,
+        },
       });
     const turn = async (index: number, text: string, provenance?: InputProvenance) => {
       await append(index * 2 + 1, {
@@ -129,5 +134,22 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     expect(newest).toContain("`\u200b``");
     expect(newest).toContain("…[truncated]");
     expect(newest).not.toContain("x".repeat(2_000));
+
+    const requester = await append(31, {
+      ...makeUserMessage("Delegate the ORCHID-123 lookup", 31_000),
+      idempotencyKey: "channel-message-42",
+    });
+    await append(32, makeUserMessage("A queued request for another turn", 32_000));
+    const fork = await preserved({
+      forkRequesterUserEntryId: requester.messageId,
+      cliSessionBinding: {
+        sessionId: "native-session",
+        resumeCheckpointId: "run-4",
+        forkNextResume: true,
+      },
+    });
+    expect(fork).toContain(
+      JSON.stringify([{ role: "user", content: "Delegate the ORCHID-123 lookup" }]),
+    );
   }
 });

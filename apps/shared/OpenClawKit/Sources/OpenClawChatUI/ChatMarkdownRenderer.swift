@@ -343,11 +343,19 @@ struct ChatMarkdownRenderer: View {
             isStreaming: !self.snapshot.isComplete)
     }
 
+    @ViewBuilder
     private func proseText(
-        _ prose: ChatMarkdownProse, index: Int, fileLabels: [String: String]?, font: Font) -> SwiftUI.Text
+        _ prose: ChatMarkdownProse, index: Int, fileLabels: [String: String]?, font: Font) -> some View
     {
-        guard let reveal = self.reveal, reveal.blockIndex == index else {
-            return prose.renderedText(
+        if let reveal = self.reveal, reveal.blockIndex == index {
+            // Only this paragraph changes between displayed updates of the message.
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                prose.revealedText(
+                    frame: revealedOpacities(state: reveal.state, now: timeline.date.timeIntervalSinceReferenceDate),
+                    textColor: self.textColor)
+            }
+        } else {
+            prose.renderedText(
                 fontSize: self.inlineMathFontSize,
                 font: font,
                 environment: self.environment,
@@ -355,9 +363,6 @@ struct ChatMarkdownRenderer: View {
                 colorScheme: self.colorScheme,
                 fileLabels: fileLabels)
         }
-        return prose.revealedText(
-            frame: revealedOpacities(state: reveal.state, now: reveal.now),
-            textColor: self.textColor)
     }
 
     /// File chips only in message bodies' response text (web `fileLinks`); the outermost renderer
@@ -378,7 +383,6 @@ struct ChatMarkdownRenderer: View {
 struct ChatMarkdownProseReveal {
     let blockIndex: Int
     let state: ChatStreamingRevealState
-    let now: TimeInterval
 }
 
 /// One mounted renderer owns one prepared source, not a history of Markdown prefixes.

@@ -75,6 +75,22 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "fileToolPlanning": {
+    "pooledPlanning": {
+      "owner": "src/agents/sessions/tools/file-tool-planning.ts",
+      "start": "lazy",
+      "retire": "Share one dedicated pool for edit planning and write diffs. Retire idle workers after one minute, extended to five for adaptive reuse or shortened under memory pressure. Canceling a running task retires its slot.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "fileToolRead": {
+    "isolatedRead": {
+      "owner": "src/agents/sessions/tools/read-file.ts",
+      "start": "lazy",
+      "retire": "Start one subprocess per isolated full or paged read when no broker is available. Consume buffered stdout after successful exit. Cancellation requests termination and waits for scoped cleanup settlement.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    }
+  },
   "imageProcessor": {
     "pooledOperations": {
       "owner": "src/media/image-processor.ts",

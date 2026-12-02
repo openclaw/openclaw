@@ -629,7 +629,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     // Hydration/resize follow cannot replace a saved reader. A new latest
     // command intentionally supersedes restoration.
     if (source !== "auto") {
-      this.prependAnchor.setSearchReturn("end");
+      this.prependAnchor.setSearchReturn();
       // End-follow must not let speculative history measurements move its target.
       this.initialRange.finish(true);
     } else if (this.offsetState.pendingScrollOffset || !this.canFollowEnd) {
@@ -706,7 +706,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       this.virtualizer,
       this.initialRange.rowIndexes,
       () => {
-        this.prependAnchor.setSearchReturn(null);
+        // Saved progress matches already closed search before revealing their render key.
+        if (typeof target === "string") {
+          this.prependAnchor.setSearchReturn(target);
+        }
         this.initialRange.finish();
         this.cancelScroll();
       },

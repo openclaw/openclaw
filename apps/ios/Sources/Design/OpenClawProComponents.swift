@@ -100,7 +100,8 @@ extension View {
             self
                 .font(OpenClawType.subheadSemiBold)
                 .buttonStyle(.glassProminent)
-                .tint(tint ?? OpenClawBrand.accentFill)
+                .tint(tint ?? OpenClawBrand.prominentFill)
+                .foregroundStyle(OpenClawBrand.prominentForeground)
         } else {
             self
                 .font(OpenClawType.subheadSemiBold)
