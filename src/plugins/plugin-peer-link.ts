@@ -338,15 +338,11 @@ async function reconcileRegisteredHostLinks(
       repaired += Number(result === "linked");
       continue;
     }
-    if (record.source !== "npm" && record.source !== "clawhub" && record.source !== "archive") {
-      continue;
-    }
-    if (!record.installPath?.trim()) {
-      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: install path missing.`);
-      continue;
-    }
-    if (!extensionsRootRealPath) {
-      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: extensions root missing.`);
+    if (
+      !extensionsRootRealPath ||
+      (record.source !== "npm" && record.source !== "clawhub" && record.source !== "archive") ||
+      !record.installPath?.trim()
+    ) {
       continue;
     }
 
@@ -369,7 +365,6 @@ async function reconcileRegisteredHostLinks(
     );
     // Ledger paths cannot alias an outside directory or another developer-owned plugin in this root.
     if (!packageRealPath) {
-      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: install path missing.`);
       continue;
     }
     if (!isPathInside(extensionsRootRealPath, packageRealPath)) {
