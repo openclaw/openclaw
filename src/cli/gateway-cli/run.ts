@@ -187,10 +187,12 @@ function isGatewayRetryableLockError(err: unknown): boolean {
   if (!isGatewayLockError(err) || typeof err.message !== "string") {
     return false;
   }
+  // A port collision is decided by the listener's own error code, not its wording: Bun reports
+  // EADDRINUSE without an errno, so its message names more than one possible cause.
   return (
     isGatewayLifecycleContentionError(err) ||
     err.message.includes("gateway already running") ||
-    err.message.includes("another gateway instance is already listening")
+    (err.cause instanceof Error && "code" in err.cause && err.cause.code === "EADDRINUSE")
   );
 }
 
