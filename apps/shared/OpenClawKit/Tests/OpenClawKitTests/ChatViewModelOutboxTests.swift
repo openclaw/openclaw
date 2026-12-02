@@ -2871,7 +2871,9 @@ struct ChatViewModelOutboxTests {
         await transport.state.update { $0.sendGate = retryGate }
         await MainActor.run { vm.retryOutboxMessage(messageID) }
         if retryBeforeReconnect {
-            try await waitForOutboxState { vm.outboxState(for: messageID) == .queued }
+            // The explicit retry is queued durably but must not offer Edit.
+            try await waitForOutboxState { vm.outboxState(for: messageID) == .sending }
+            #expect(await MainActor.run { !vm.canEditOutboxMessage(messageID) })
             #expect(await store.loadCommands().map(\.status) == [.queued])
             await transport.state.update { $0.historyFails = false }
             await transport.goOnline()

@@ -343,7 +343,8 @@ extension OpenClawChatViewModel {
             guard self.isCurrentSession(session) else { return }
             switch result {
             case .updated:
-                self.outboxStatesByMessageID[messageID] = .queued
+                self.outboxStatesByMessageID[messageID] = OpenClawChatSQLiteTranscriptCache
+                    .deliveryIsUnconfirmed(failure.lastError) ? .sending : .queued
                 self.outboxFailuresByMessageID.removeValue(forKey: messageID)
             case .missing, .confirmed, .superseded:
                 self.clearOutboxState(forCommandID: commandID)
@@ -1210,11 +1211,13 @@ extension OpenClawChatViewModel {
             outboxLogger.error("outbox send needs settings review: \(reason, privacy: .public)")
             return update == .unavailable ? .stop : .continueFlush
         }
-        let isReplayingUnconfirmedSend = command.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
+        let isReplayingUnconfirmedSend = OpenClawChatSQLiteTranscriptCache.deliveryIsUnconfirmed(command.lastError)
         // Don't automatically replay old work: the Gateway's fast dedupe window
         // is bounded, even though a stored input can outlive it.
         let isRecent = Date().timeIntervalSince1970 - command.createdAt < 5 * 60
-        if isReplayingUnconfirmedSend, !routeLease.supportsInputCustody || !isRecent {
+        if command.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError,
+           !routeLease.supportsInputCustody || !isRecent
+        {
             let update = await self.failOutboxCommand(
                 command,
                 outbox: outbox,
@@ -1276,6 +1279,9 @@ extension OpenClawChatViewModel {
             }
             self.applyTransportHealth(false)
             return .stop
+        } catch where isReplayingUnconfirmedSend {
+            // A refusal of this attempt says nothing about the first attempt.
+            return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
         } catch let error as OpenClawChatQueueModeUnsupportedError {
             let update = await self.failOutboxCommand(
                 command, outbox: outbox, retryCount: command.retryCount, reason: error.localizedDescription)
@@ -1289,7 +1295,7 @@ extension OpenClawChatViewModel {
                 attemptVersion: command.attemptVersion,
                 retryCount: command.retryCount,
                 lastError: command.lastError)
-            self.setOutboxState(isReplayingUnconfirmedSend ? .sending : .queued, forCommandID: command.id)
+            self.setOutboxState(.queued, forCommandID: command.id)
             self.applyTransportHealth(false)
             return .stop
         } catch is CancellationError {
@@ -1306,9 +1312,6 @@ extension OpenClawChatViewModel {
                 let parked = await self.parkOutboxCommand(
                     command, outbox: outbox, reason: OpenClawChatSQLiteTranscriptCache.outboxSettingsChangedError)
                 return parked ? .continueFlush : .stop
-            }
-            if isReplayingUnconfirmedSend {
-                return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
             }
             // A response error proves the gateway rejected the request; unlike
             // a socket/timeout failure, replay cannot duplicate an accepted run.
@@ -1369,8 +1372,7 @@ extension OpenClawChatViewModel {
 
     private static func needsOutboxDeliveryReconciliation(_ command: OpenClawChatOutboxCommand) -> Bool {
         command.status == .awaitingConfirmation ||
-            (command.status == .failed &&
-                command.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+            OpenClawChatSQLiteTranscriptCache.deliveryIsUnconfirmed(command.lastError)
     }
 
     private static func deliveryTarget(for command: OpenClawChatOutboxCommand) -> OutboxDeliveryTarget {
@@ -1386,11 +1388,14 @@ extension OpenClawChatViewModel {
         retryCount: Int,
         reason: String) async -> OpenClawChatOutboxUpdateResult
     {
+        // A settings or branch check may stop a replay before it even reaches the transport.
+        let failure = OpenClawChatSQLiteTranscriptCache.deliveryIsUnconfirmed(command.lastError)
+            ? OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError : reason
         let update = await outbox.markCommandFailedIfPresent(
             id: command.id,
             attemptVersion: command.attemptVersion,
             retryCount: retryCount,
-            lastError: reason)
+            lastError: failure)
         switch update {
         case .updated:
             if let messageID = self.outboxMessageIDsByCommandID[command.id] {
@@ -1399,7 +1404,7 @@ extension OpenClawChatViewModel {
                 var failed = command
                 failed.status = .failed
                 failed.retryCount = retryCount
-                failed.lastError = reason
+                failed.lastError = failure
                 self.mapOutboxCommand(failed, to: messageID)
             }
         case .missing, .confirmed, .superseded:
@@ -1589,7 +1594,7 @@ extension OpenClawChatViewModel {
         -> OpenClawChatOutboxMessageState
     {
         switch command.status {
-        case .queued where command.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError:
+        case .queued where OpenClawChatSQLiteTranscriptCache.deliveryIsUnconfirmed(command.lastError):
             .sending
         case .queued:
             .queued

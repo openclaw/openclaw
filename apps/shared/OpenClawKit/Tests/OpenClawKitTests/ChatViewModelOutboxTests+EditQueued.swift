@@ -205,7 +205,7 @@ extension ChatViewModelOutboxTests {
     }
 
     @Test(arguments: [false, true]) @MainActor
-    func uncertainVideoCannotBecomeANewDraft(permissionChangedOffline: Bool) async throws {
+    func `uncertain video cannot become A new draft`(permissionChangedOffline: Bool) async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = OutboxTestTransport(
@@ -234,7 +234,11 @@ extension ChatViewModelOutboxTests {
         #expect(await transport.state.socketLossKeys == [command.id])
 
         if permissionChangedOffline {
-            vm.sessions = [outboxSessionEntry(key: "main", thinkingLevels: ["off"], sessionID: "s", permissionMode: .full)]
+            vm.sessions = [outboxSessionEntry(
+                key: "main",
+                thinkingLevels: ["off"],
+                sessionID: "s",
+                permissionMode: .full)]
             vm.sessionId = "s"
             await vm.loadComposerCapabilities()
             let target = vm.currentModelPatchTarget()
@@ -256,11 +260,14 @@ extension ChatViewModelOutboxTests {
         #expect(retained.id == command.id && retained.attachments == [video])
 
         // Even an explicit retry's refusal describes that attempt, not the lost first reply.
-        await transport.state.update { $0.sendSettingsChanged = false; $0.sendRejects = true }
+        await transport.state.update { $0.sendSettingsChanged = false
+            $0.sendRejects = true
+        }
         vm.retryOutboxMessage(messageID)
         await transport.goOnline()
         try await waitForOutboxState { vm.outboxState(for: messageID)?.isFailed == true &&
-            vm.outboxFailuresByMessageID[messageID]?.version.attemptVersion != retained.attemptVersion }
+            vm.outboxFailuresByMessageID[messageID]?.version.attemptVersion != retained.attemptVersion
+        }
         await settleOutboxFlushes(vm)
         #expect(await store.loadCommands().first?.lastError == unconfirmed)
         #expect(!vm.canEditOutboxMessage(messageID))
