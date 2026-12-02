@@ -104,7 +104,7 @@ suite.define(() => {
         ? page.locator('.agent-chat__mobile-approval [data-approval-id="plugin:release-notes"]')
         : inlineApproval(page, id);
       await chatApproval.getByText("Post GitHub comment?", { exact: true }).waitFor();
-      expect(await gateway.getRequests("plugin.approval.resolve")).toHaveLength(0);
+      expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
     },
   );
 
@@ -242,10 +242,10 @@ suite.define(() => {
         await allow.click();
       }
     }
-    expect((await gateway.waitForRequest("plugin.approval.resolve")).params).toEqual({
-      id: "second",
-      decision: "allow-once",
-    });
+    await gateway.waitForRequest("approval.resolve");
+    expect(
+      (await gateway.getRequests("approval.resolve")).map((request) => request.params),
+    ).toEqual([{ id: "second", kind: "plugin", decision: "allow-once" }]);
     expect(await gateway.getRequests("exec.approval.resolve")).toHaveLength(0);
   });
 
