@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { describe, expect, it, vi } from "vitest";
+import { channel } from "node:diagnostics_channel";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DecisionReceiptV1 } from "../../../packages/gateway-protocol/src/index.js";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import { configureRuntimeActionDecisionSink } from "../../audit/runtime-action-decision.js";
@@ -15,6 +17,8 @@ import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { publishWorkerEnvironmentFixture } from "./placement-test-fixtures.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import * as support from "./service.test-support.js";
+import { createWorkerGatewayToolRuntime } from "./worker-gateway-tool-runtime.js";
+import { createWorkerModelObserver } from "./worker-model-observer.js";
 import {
   bindClaimOwner,
   claimAdmission,
@@ -74,6 +78,77 @@ function abortingInference(onSignal: (signal: AbortSignal) => void) {
 
 describe("worker environment service", () => {
   support.setupWorkerEnvironmentServiceSuite();
+
+  it("rejects reports before input admission, from a wrong epoch, or after the claim ends", async () => {
+    const h = await support.placementHarness("worker-observations", "turn-session");
+    const observeModel = vi.fn();
+    h.bindCapabilities({
+      observeModel,
+      toolSurface: createWorkerGatewayToolRuntime({
+        assertCurrent: () => {},
+        signal: new AbortController().signal,
+        prepare: async () => {
+          throw new Error("No tools");
+        },
+      }),
+      admitTurn: async (_req, assertCurrent, recordApproval) => {
+        assertCurrent();
+        recordApproval();
+        return { outcome: "allow", baseLeafId: null };
+      },
+    });
+    const runEpoch = h.identity.ownerEpoch;
+    const report = (epoch: number) =>
+      h.workerService.observeModel(h.identity, {
+        runEpoch: epoch,
+        modelCallId: "00112233-4455-4677-8899-aabbccddeeff",
+        occurredAtMs: 1,
+        stage: "started",
+      });
+    expect((await report(runEpoch)).ok).toBe(false);
+    await h.workerService.admitTurn(h.identity, {
+      runEpoch,
+      prompt: "hello",
+      systemPrompt: "",
+      messages: [],
+    });
+    expect((await report(runEpoch + 1)).ok).toBe(false);
+    expect((await report(runEpoch)).ok).toBe(true);
+    h.releaseSource();
+    expect((await report(runEpoch)).ok).toBe(false);
+    expect(observeModel).toHaveBeenCalledOnce();
+  });
+
+  it("bounds skewed or backdated worker model observation timestamps to gateway time", () => {
+    const now = 1_700_000_500_000;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(now);
+    onTestFinished(() => nowSpy.mockRestore());
+    const events = channel("openclaw.worker.model");
+    const published: number[] = [];
+    const sub = (event: unknown) => {
+      if (isRecord(event) && typeof event.occurredAtMs === "number") {
+        published.push(event.occurredAtMs);
+      }
+    };
+    events.subscribe(sub);
+    onTestFinished(() => events.unsubscribe(sub));
+    const observe = createWorkerModelObserver({
+      sessionId: "s",
+      runId: "r",
+      provider: "openai",
+      model: "gpt",
+    });
+    assert(observe);
+    for (const occurredAtMs of [now - 10_000, now + 10_000, 0, now - 300_001, now + 60_001]) {
+      observe({
+        runEpoch: 1,
+        modelCallId: "00112233-4455-4677-8899-aabbccddeeff",
+        stage: "started",
+        occurredAtMs,
+      });
+    }
+    expect(published).toEqual([now - 10_000, now + 10_000, now, now, now]);
+  });
 
   it("admits only a gateway-preclaimed worker placement and fences later requests", async () => {
     const environmentId = "worker-placement-fence";

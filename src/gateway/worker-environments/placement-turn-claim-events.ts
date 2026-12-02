@@ -1,4 +1,5 @@
 import type { WorkerLiveEventParams } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import type { WorkerModelObservation } from "../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import type {
   WorkerTurnAdmissionParams,
   WorkerTurnAdmissionResult,
@@ -88,6 +89,7 @@ type BoundWorkerTurnOwner = {
     toolSurface?: WorkerGatewayToolRuntime;
     inference?: WorkerInferenceExecutor;
     admitTurn?: WorkerTurnAdmission;
+    observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
     inputApproved?: boolean;
     prepareReplyMedia?: WorkerReplyMediaPreparer;
@@ -404,6 +406,7 @@ export function bindWorkerTurnCapabilities(
     prepareReplyMedia?: WorkerReplyMediaPreparer;
     inference?: WorkerInferenceExecutor;
     admitTurn?: WorkerTurnAdmission;
+    observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
   },
 ): () => void {
@@ -473,6 +476,12 @@ export function assertWorkerTurnGitHubGrantCurrent(
     throw new Error("Worker GitHub grant owner changed");
   }
   expected?.assertCurrent?.();
+}
+
+export function getWorkerTurnModelObserver(
+  identity: Parameters<typeof resolveWorkerTurnRuntime>[0],
+) {
+  return resolveWorkerTurnRuntime(identity)?.observeModel;
 }
 
 export function getWorkerTurnInference(identity: WorkerConnectionIdentity) {
