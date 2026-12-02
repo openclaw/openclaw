@@ -617,7 +617,7 @@ EOF
 check_shared_shallow() {
   # Both the primary checkout and its linked worktrees share this shallow file.
   if query_repository shared "$@"; then
-    echo 'OpenClaw: shallow-changing fetch/pull would alter history shared by linked worktrees; command not run. Fetch without shallow options for new tips. For older history, use gh api repos/<owner>/<repo>/commits/<sha> or gh api repos/<owner>/<repo>/compare/<base>...<head>; for local history, ask the operator to repair the managed base with openclaw doctor --fix, then retry git log.' >&2
+    echo 'OpenClaw: shallow-changing fetch/pull would alter history shared by linked worktrees; command not run. Fetch without shallow options for new tips. For older history, use gh api repos/<owner>/<repo>/commits/<sha> or gh api repos/<owner>/<repo>/compare/<base>...<head>; for local history, ask the operator to repair Git history for the affected refs in the managed checkout, then verify the expected common ancestor locally with git merge-base <base> <head> before resuming integration.' >&2
     return 1
   fi
 }
