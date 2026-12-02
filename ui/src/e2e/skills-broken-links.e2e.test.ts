@@ -45,7 +45,7 @@ const skills = [
 suite.define(() => {
   it("names skills with broken links on the shelf, rows, skill page and filter", () =>
     suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      await installMockGateway(page, {
+      const gateway = await installMockGateway(page, {
         featureMethods: [...defaultControlUiFeatureMethods, "skills.update", "skills.install"],
         operatorScopes: ["operator.read", "operator.write", "operator.admin"],
         methodResponses: {
@@ -79,6 +79,18 @@ suite.define(() => {
       const header = page.locator(".skill-page__byline");
       await header.waitFor();
       expect(await header.textContent()).toContain("Broken links");
+      const notice = page.locator(".callout", { hasText: "point to files that don't exist" });
+      await notice.waitFor();
+      await notice.getByRole("button", { name: "Fix in chat", exact: true }).click();
+      const composer = page.locator(
+        ".chat-pane-cache__pane--active .agent-chat__composer-combobox textarea",
+      );
+      await expect
+        .poll(() => composer.inputValue())
+        .toBe(
+          "Fix the broken links in my Diagram maker skill (/synthetic/workspace/skills/diagram-maker/SKILL.md). Point each link to a file that exists, or remove it.",
+        );
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
       await page.goto(suite.server.baseUrl + "settings/skills?agent=main");
       await page.getByText("Agent & workspace", { exact: true }).click();
