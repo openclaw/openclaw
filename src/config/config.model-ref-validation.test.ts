@@ -45,6 +45,31 @@ it("rejects statically suppressed pairs but leaves retired ones to Doctor", () =
   ]);
 });
 
+it("accepts a chat-suppressed image model as an image generation selection only", () => {
+  // Same row as the bundled Google manifest's suppression (#210939).
+  const reason = "Gemini image models are for image generation, not chat.";
+  const manifestRegistry = registry({
+    id: "google",
+    providers: ["google"],
+    modelCatalog: {
+      suppressions: [{ provider: "google", model: "gemini-nano-banana-2.1", reason }],
+    },
+  });
+  const image = "google/gemini-nano-banana-2.1";
+  const check = (agents: OpenClawConfig["agents"]) => {
+    const result = validate({ agents }, { pluginMetadataSnapshot: { manifestRegistry } });
+    return result.ok ? [] : result.issues;
+  };
+
+  expect(check({ defaults: { mediaModels: { image: { primary: image } } } })).toEqual([]);
+  expect(
+    check({ defaults: { mediaModels: { image: { primary: "google/x", fallbacks: [image] } } } }),
+  ).toEqual([]);
+  expect(check({ defaults: { model: image } })).toEqual([
+    { path: "agents.defaults.model", message: `Unknown model: ${image}. ${reason}` },
+  ]);
+});
+
 it("loads model normalization policies when plugin validation is skipped", () => {
   const myproxy = {
     ...provider,
