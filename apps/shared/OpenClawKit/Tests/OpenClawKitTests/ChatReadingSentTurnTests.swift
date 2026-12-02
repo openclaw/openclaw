@@ -132,10 +132,14 @@ struct ChatReadingSentTurnTests {
         // A normal keyboard dismissal can reveal more than 390 points without crossing
         // a whole screen of history. It must not cut on the first frame.
         #expect(Self.pass(&policy, offset: 400, content: 1000, bottom: 100, turn: Self.turn).write == nil)
+        // The outgoing text was 192 points above its row at send. Its whole column must
+        // start there, not just the bubble overlaid on the previous answer.
+        #expect(policy.glide?.riseDistance(from: 400, to: 885, fieldOffset: -192) == 293)
         policy.turnSent(Self.id, glides: true)
         // A distant reader skips the intervening rows before the first animated frame.
         let first = Self.pass(&policy, offset: 20, content: 1000, bottom: 100, turn: Self.turn)
         #expect(first.write == ChatReadingWrite(y: 495, reason: .turn))
+        #expect(policy.glide?.riseDistance(from: 495, to: 885, fieldOffset: -192) == 390)
         let geometry = Self.geometry(offset: 495, content: 1000, bottom: 100, floor: first.floor)
         let row: (ChatReadingRowKey) -> ChatReadingRow? = { $0 == Self.turn.key ? Self.turn : nil }
         policy.commitSendGlide()

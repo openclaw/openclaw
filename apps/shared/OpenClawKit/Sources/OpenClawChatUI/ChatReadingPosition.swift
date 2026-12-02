@@ -86,7 +86,7 @@ struct ChatReadingRow: Equatable {
     var contentTopInset: CGFloat = 0
 }
 
-/// The send's springs. `rise` moves the offset and the bubble's height; `slide` the bubble's
+/// The send's springs. `rise` moves the transcript as a unit; `slide` the bubble's
 /// sideways move, faster, so the path bends to the trailing side first like the reference.
 struct ChatSendMotion: Equatable {
     static let rise = ChatSendMotion(response: 0.36, dampingFraction: 0.80)
@@ -222,6 +222,12 @@ struct ChatReadingPolicy {
         var distance: CGFloat?
         /// Remember a seek across history even after the new row enters the viewport.
         var skippedHistory = false
+
+        /// Keep the preceding reply above the bubble throughout the rise. Applying the field's
+        /// vertical offset to the cell alone drew its text over the previous reply on long sends.
+        func riseDistance(from offset: CGFloat, to rest: CGFloat, fieldOffset: CGFloat) -> CGFloat {
+            rest - offset + (self.skippedHistory ? 0 : fieldOffset)
+        }
     }
 
     private(set) var mode: ScrollFollowTarget? = .latest
@@ -686,11 +692,10 @@ final class ChatReadingPosition {
             self.holdWorkingRow(in: collection)
             return
         }
-        guard self.policy.glide?.distance != nil, let geometry = self.geometry(collection),
+        guard let glide = self.policy.glide, glide.distance != nil, let geometry = self.geometry(collection),
               let cell = self.cell(for: entrance.key, in: collection) else { return }
         let hasReply = self.hasRow(below: entrance.key, in: collection)
-        var start = entrance.field.flatMap { Self.travelStart(of: cell, from: $0) } ?? .zero
-        if self.policy.glide?.skippedHistory == true { start.y = 0 }
+        let start = entrance.field.flatMap { Self.travelStart(of: cell, from: $0) } ?? .zero
         self.policy.commitSendGlide()
         let rest = self.policy.layout(
             geometry, interacting: false, row: { self.row($0, in: collection) }, topRow: { nil })
@@ -706,17 +711,18 @@ final class ChatReadingPosition {
             }
         }
         self.apply(rest, to: collection)
-        if let rest {
-            ChatSendMotion.rise.animate(
-                collection.layer,
-                keyPath: "bounds.origin.y",
-                key: "openclaw.sendRise",
-                from: geometry.offsetY - rest.y,
-                overshoot: 5)
-        }
+        let rise = glide.riseDistance(
+            from: geometry.offsetY,
+            to: rest?.y ?? geometry.offsetY,
+            fieldOffset: hasReply ? 0 : start.y)
+        ChatSendMotion.rise.animate(
+            collection.layer,
+            keyPath: "bounds.origin.y",
+            key: "openclaw.sendRise",
+            from: -rise,
+            overshoot: 5)
         if !hasReply, entrance.field != nil {
             ChatSendMotion.slide.animate(cell.layer, keyPath: "position.x", key: "openclaw.sendSlide", from: start.x)
-            ChatSendMotion.rise.animate(cell.layer, keyPath: "position.y", key: "openclaw.sendLift", from: start.y)
             self.holdWorkingRow(in: collection)
         } else if !hasReply {
             let fade = CABasicAnimation(keyPath: "opacity")
@@ -732,7 +738,6 @@ final class ChatReadingPosition {
         self.follow?.isGlidingToSentTurn = false
         self.scroller?.layer.removeAnimation(forKey: "openclaw.sendRise")
         self.entrance?.layer?.removeAnimation(forKey: "openclaw.sendSlide")
-        self.entrance?.layer?.removeAnimation(forKey: "openclaw.sendLift")
         if let working = self.entrance?.working {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
