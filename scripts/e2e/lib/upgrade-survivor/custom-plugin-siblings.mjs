@@ -16,6 +16,8 @@ assert(root && artifacts && stateDir && configPath, "Missing isolated survivor p
 const pluginId = "survivor-sibling-memory";
 const pluginRoot = path.join(root, "custom-plugins", "memory");
 const sharedRoot = path.join(root, "custom-plugins", "shared");
+const packRoot = path.join(root, "custom-plugins", "pack");
+const savedPackId = "pack/one-bundle";
 const registrations = path.join(artifacts, "sibling-registrations.jsonl");
 const evidencePath = path.join(artifacts, "sibling-source.json");
 const marker = "OPENCLAW_SIBLING_SOURCE_OK";
@@ -236,6 +238,20 @@ function seed() {
       argv: process.argv.slice(2),
     }) + "\\n");`;
   const files = {
+    [path.join(packRoot, "package.json")]: JSON.stringify({
+      name: "pack",
+      openclaw: {
+        extensions: ["./one.ts", "./two.ts"],
+        runtimeExtensions: ["./one-bundle.mjs", "./two.mjs"],
+      },
+    }),
+    [path.join(packRoot, "openclaw.plugin.json")]: JSON.stringify({
+      id: "pack",
+      configSchema: { type: "object" },
+    }),
+    [path.join(packRoot, "one-bundle.mjs")]:
+      `export default { id: "pack/one-bundle", register() {} };\n`,
+    [path.join(packRoot, "two.mjs")]: `export default { id: "pack/two", register() {} };\n`,
     [path.join(pluginRoot, "package.json")]: JSON.stringify({
       name: "@openclaw-test/survivor-sibling-memory",
       version: "1.0.0",
@@ -357,8 +373,8 @@ for (let offset = 0; offset < bytes.length; offset += 64 * 1024) {
       },
       agents: { defaults: { workspace: path.join(root, "workspace") } },
       plugins: {
-        allow: [pluginId],
-        load: { paths: [pluginRoot] },
+        allow: [pluginId, savedPackId],
+        load: { paths: [pluginRoot, packRoot] },
         entries: { [pluginId]: { enabled: true } },
         slots: { memory: pluginId, contextEngine: pluginId },
       },
@@ -366,18 +382,31 @@ for (let offset = 0; offset < bytes.length; offset += 64 * 1024) {
   );
 }
 
-function inspect(stage) {
-  const result = spawnSync("openclaw", ["plugins", "inspect", pluginId, "--runtime", "--json"], {
+function inspect(stage, id) {
+  const result = spawnSync("openclaw", ["plugins", "inspect", id, "--runtime", "--json"], {
     encoding: "utf8",
     timeout: 120_000,
     maxBuffer: 4 * 1024 * 1024,
   });
-  write(path.join(artifacts, `sibling-${stage}.json`), result.stdout ?? "");
-  write(path.join(artifacts, `sibling-${stage}.err`), result.stderr ?? "");
+  const label = id === pluginId ? "sibling" : "pack";
+  write(path.join(artifacts, `${label}-${stage}.json`), result.stdout ?? "");
+  write(path.join(artifacts, `${label}-${stage}.err`), result.stderr ?? "");
   assert.equal(result.status, 0, `Plugin runtime inspection failed: ${result.stderr}`);
   const output = JSON.parse(result.stdout);
   assert.equal(output.plugin?.status, "loaded", `Custom plugin did not load: ${result.stdout}`);
-  console.log(`${stage}: enabled sibling-import plugin loaded`);
+  if (id === savedPackId) {
+    const { entries } = readJson(configPath).plugins;
+    assert.equal(entries[savedPackId]?.enabled, true, "Missing saved pack entry");
+    assert.equal(entries["pack/one"], undefined, "Saved pack ID was rewritten");
+    if (stage === "candidate") {
+      assert.equal(output.plugin.id, "pack/one");
+      assert.doesNotMatch(
+        fs.readFileSync(path.join(artifacts, "doctor.log"), "utf8"),
+        /Plugin "pack\/one(?:-bundle)?" data\/settings upgrade is unfinished/iu,
+      );
+    }
+  }
+  console.log(`${stage}: enabled plugin ${id} loaded`);
 }
 
 function readRegistrations() {
@@ -505,7 +534,8 @@ const [mode, packageRoot, exitCode] = process.argv.slice(2);
 if (mode === "seed") {
   seed();
 } else if (mode === "baseline" || mode === "candidate") {
-  inspect(mode);
+  inspect(mode, pluginId);
+  inspect(mode, savedPackId);
 } else if (mode === "arm-refusal") {
   armRefusal(packageRoot);
 } else if (mode === "assert-refusal") {

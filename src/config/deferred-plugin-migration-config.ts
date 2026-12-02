@@ -66,11 +66,16 @@ function uniquePaths(paths: readonly string[][]): string[][] {
   return [...new Map(paths.map((path) => [JSON.stringify(path), path])).values()];
 }
 
-function pluginConfigPaths(config: unknown, pluginId: string): string[][] {
+function pluginConfigPaths(
+  config: unknown,
+  pluginId: string,
+  resolvePackEntryId?: (id: string) => string,
+): string[][] {
   const entries = isRecord(config) && isRecord(config.plugins) ? config.plugins.entries : undefined;
+  const policyId = (id: string) => normalizePluginPolicyId(resolvePackEntryId?.(id) ?? id);
   return isRecord(entries)
     ? Object.keys(entries)
-        .filter((id) => normalizePluginPolicyId(id) === normalizePluginPolicyId(pluginId))
+        .filter((id) => policyId(id) === policyId(pluginId))
         .map((id) => ["plugins", "entries", id, "config"])
     : [];
 }
@@ -79,6 +84,7 @@ function pluginConfigPaths(config: unknown, pluginId: string): string[][] {
 export function hasDeferredPluginMigrationConfig(
   config: unknown,
   pending: DeferredPluginMigration,
+  resolvePackEntryId?: (id: string) => string,
 ): boolean {
   if (
     (pending.validationExcludedPaths ?? []).some(
@@ -87,7 +93,7 @@ export function hasDeferredPluginMigrationConfig(
   ) {
     return true;
   }
-  const configPaths = pluginConfigPaths(config, pending.pluginId);
+  const configPaths = pluginConfigPaths(config, pending.pluginId, resolvePackEntryId);
   return [...(pending.configPaths ?? []), ...configPaths].some((segments) => {
     const value = readPathValue(config, segments);
     return (
@@ -109,6 +115,7 @@ export function hasDeferredPluginMigrationConfig(
 export function resolveDeferredPluginMigrationConfigPaths(params: {
   config: unknown;
   pluginId: string;
+  resolvePackEntryId?: (id: string) => string;
   compatibilityMigrationPaths?: readonly string[];
 }): Pick<DeferredPluginMigration, "configPaths" | "validationExcludedPaths"> {
   const compatibilityPaths = (params.compatibilityMigrationPaths ?? []).flatMap((pathPattern) =>
@@ -117,7 +124,7 @@ export function resolveDeferredPluginMigrationConfigPaths(params: {
     ),
   );
   const configPaths = uniquePaths([
-    ...pluginConfigPaths(params.config, params.pluginId),
+    ...pluginConfigPaths(params.config, params.pluginId, params.resolvePackEntryId),
     ["session", "store"],
     ...compatibilityPaths,
   ]).filter((path) => readPathValue(params.config, path) !== undefined);

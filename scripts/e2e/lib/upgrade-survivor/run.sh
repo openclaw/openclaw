@@ -3005,6 +3005,7 @@ fi
 if [ "$SCENARIO" = "custom-plugin-siblings" ]; then
   phase seed-sibling-plugin node scripts/e2e/lib/upgrade-survivor/custom-plugin-siblings.mjs seed
   phase validate-baseline-config validate_baseline_config
+  phase enable-baseline-pack-entry openclaw plugins enable pack/one-bundle
   phase baseline-sibling-runtime node scripts/e2e/lib/upgrade-survivor/custom-plugin-siblings.mjs baseline
   phase resolve-sibling-candidate resolve_candidate_version
   phase configure-sibling-plugin-registry configure_plugin_registry
@@ -3015,6 +3016,7 @@ if [ "$SCENARIO" = "custom-plugin-siblings" ]; then
   : > "$ARTIFACT_ROOT/sibling-registrations.jsonl"
   phase update-sibling-candidate update_candidate
   phase assert-sibling-update-imports node scripts/e2e/lib/upgrade-survivor/custom-plugin-siblings.mjs assert-update-imports "$UPDATE_JSON"
+  phase doctor-sibling-candidate run_doctor
   phase candidate-sibling-runtime node scripts/e2e/lib/upgrade-survivor/custom-plugin-siblings.mjs candidate
   phase sibling-activation-previous-gateway-stop stop_gateway
   OPENCLAW_UPGRADE_SURVIVOR_CONTEXT_ACTIVATION=1 phase sibling-activation-gateway-start start_gateway
