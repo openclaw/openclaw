@@ -693,6 +693,18 @@ describe("hardenApprovedExecutionPaths", () => {
         expectedArgvIndex: 2,
       },
       {
+        name: "zsh attached set option",
+        argv: ["zsh", "-obadpattern", "./run.sh", "allowed.sh"],
+        decoyName: "allowed.sh",
+        expectedArgvIndex: 2,
+      },
+      {
+        name: "mksh attached plus set option",
+        argv: ["mksh", "+oerrexit", "./run.sh", "allowed.sh"],
+        decoyName: "allowed.sh",
+        expectedArgvIndex: 2,
+      },
+      {
         name: "zsh value-free shopt toggle",
         argv: ["zsh", "-O", "./run.sh", "allowed.sh"],
         decoyName: "allowed.sh",
