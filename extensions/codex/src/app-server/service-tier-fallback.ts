@@ -34,7 +34,8 @@ export function nextCodexServiceTier(
     result.terminal.source !== "prompt" ||
     (!result.terminalTurnId && !turnStartRejected) ||
     result.codexAppServerFailure ||
-    result.replayMetadata?.replaySafe !== true ||
+    // Require the boolean true: a truthy value must never authorize a replay.
+    !Object.is(result.replayMetadata?.replaySafe, true) ||
     result.replayMetadata.hadPotentialSideEffects ||
     result.runtimeContinuationStarted ||
     result.assistantTexts.some((text) => text.trim().length > 0) ||

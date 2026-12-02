@@ -35,6 +35,9 @@ describe("same-model speed recovery", () => {
     expect(nextCodexServiceTier("ultrafast", rejected)).toBeUndefined();
     expect(nextCodexServiceTier("ultrafast", rejected, true)).toBe("priority");
     expect(nextCodexServiceTier("ultrafast", failure(401))).toBeUndefined();
+    const malformed = failure();
+    Object.defineProperty(malformed.replayMetadata, "replaySafe", { value: "false" });
+    expect(nextCodexServiceTier("ultrafast", malformed)).toBeUndefined();
     expect(
       nextCodexServiceTier("ultrafast", { ...failure(), assistantTexts: ["partial"] }),
     ).toBeUndefined();
