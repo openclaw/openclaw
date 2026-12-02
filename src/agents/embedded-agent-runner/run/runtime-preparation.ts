@@ -1,9 +1,7 @@
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { resolveProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
-import { resolveProfilesUnavailableReason, type AuthProfileStore } from "../../auth-profiles.js";
-import { getStoredRateLimitResetAt } from "../../auth-profiles/usage-state.js";
-import { FailoverError, resolveFailoverStatus } from "../../failover-error.js";
+import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolvePreparedModelThinkingCompat } from "../../model-catalog-lookup.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { resolveProviderEndpoint } from "../../provider-attribution.js";
@@ -12,7 +10,10 @@ import {
   hasPreparedAuthAttemptModelMetadata,
   resolveCredentialScopedAuthAttemptModelDecision,
 } from "../../runtime-plan/credential-scoped-model.js";
-import { canRunPreparedAgentRuntimeAuthAttempt } from "../../runtime-plan/prepare-auth.js";
+import {
+  canRunPreparedAgentRuntimeAuthAttempt,
+  createAuthProfileCooldownError,
+} from "../../runtime-plan/prepare-auth.js";
 import type { PreparedAgentRuntimeAuthAttempt } from "../../runtime-plan/types.js";
 import { resolveCandidateThinkingLevel } from "../../thinking-runtime.js";
 import { log } from "../logger.js";
@@ -205,6 +206,13 @@ export async function prepareEmbeddedRunTransport(input: {
   const genericCompactionRecoveryAllowed =
     !pluginHarnessOwnsTransport && !params.disableCompactionRecovery;
   const profileCandidates = preparedAuthAttempts.map((attempt) => attempt.profileId);
+  const profileCooldownError = () =>
+    createAuthProfileCooldownError({
+      store: attemptAuthProfileStore,
+      provider,
+      modelId,
+      profileIds: profileCandidates.filter((id): id is string => Boolean(id)),
+    });
   const forwardedPluginHarnessProfileId = pluginHarnessOwnsTransport
     ? activePreparedAuthPlan.forwardedAuthProfileId
     : undefined;
@@ -273,9 +281,7 @@ export async function prepareEmbeddedRunTransport(input: {
         priorProfileAttempted: preparedProfileAttempted,
       })
     ) {
-      throw new Error(
-        `Prepared direct auth fallback cannot bypass unavailable profiles for ${provider}/${modelId}.`,
-      );
+      throw profileCooldownError();
     }
     const modelDecision = resolveCredentialScopedAuthAttemptModelDecision({
       attempt,
@@ -425,25 +431,7 @@ export async function prepareEmbeddedRunTransport(input: {
         !admitAuthProfile(initialAttempt?.kind === "profile" ? initialAttempt.profileId : undefined)
       ) {
         if (!(await advancePluginHarnessAuthAttempt())) {
-          // Keep the cooldown's recorded cause, so a usage-limit cooldown is not reported as unknown.
-          const profileIds = profileCandidates.filter((id): id is string => Boolean(id));
-          const reason =
-            resolveProfilesUnavailableReason({ store: attemptAuthProfileStore, profileIds }) ??
-            "unknown";
-          throw new FailoverError(
-            `Prepared auth profiles are temporarily unavailable for ${provider}/${modelId}.`,
-            {
-              reason,
-              provider,
-              model: modelId,
-              status: resolveFailoverStatus(reason),
-              // A recorded usage-limit reset keeps cron from retrying before it.
-              rateLimitResetAt:
-                reason === "rate_limit"
-                  ? getStoredRateLimitResetAt(attemptAuthProfileStore, profileIds, modelId)
-                  : undefined,
-            },
-          );
+          throw profileCooldownError();
         }
       } else {
         preparedProfileAttempted = initialAttempt?.kind === "profile";

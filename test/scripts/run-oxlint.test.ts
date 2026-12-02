@@ -405,8 +405,8 @@ describe("run-oxlint", () => {
       targets: [
         ["src/agents", "src/zeta"],
         ["src/alpha", "src/root.ts"],
-        ["src/beta", "ui"],
-        ["src/gateway", "packages"],
+        ["src/beta"],
+        ["src/gateway", "ui", "packages"],
         ["src/infra"],
       ],
     },
@@ -418,9 +418,9 @@ describe("run-oxlint", () => {
         ["src/agents"],
         ["src/alpha", "src/root.ts"],
         ["src/beta"],
-        ["ui"],
         ["packages"],
         ["src/gateway"],
+        ["ui"],
         ["src/infra"],
       ],
     },
@@ -432,9 +432,9 @@ describe("run-oxlint", () => {
         ["src/agents"],
         ["src/alpha", "src/root.ts"],
         ["src/beta"],
-        ["ui"],
         ["packages"],
         ["src/gateway"],
+        ["ui"],
         ["src/infra"],
       ],
     },
@@ -480,14 +480,14 @@ describe("run-oxlint", () => {
     expect(parseShardRunnerArgs(args)).toMatchObject(expected);
   });
 
-  it("isolates large core targets while preserving disjoint stripe coverage", () => {
+  it.each([3, 5])("isolates large core targets while preserving %s-stripe coverage", (total) => {
     const shards = createOxlintShards({
       cwd: "/repo",
       splitCore: true,
       readDir: () => directoryEntries(["agents", "gateway", "infra", "misc"]),
     }).filter((shard) => shard.name.startsWith("core:"));
-    const stripes = [1, 2, 3].map((index) =>
-      selectCoreOxlintStripe(shards, { index, total: 3 }, { isolateLargeTargets: true }),
+    const stripes = Array.from({ length: total }, (_, index) =>
+      selectCoreOxlintStripe(shards, { index: index + 1, total }, { isolateLargeTargets: true }),
     );
 
     const programs = stripes.flat();
@@ -503,6 +503,38 @@ describe("run-oxlint", () => {
     expect(() =>
       selectCoreOxlintStripe(createOxlintShards({ cwd: "/repo" }), { index: 1, total: 2 }),
     ).toThrow("--core-stripe requires a non-empty core-only shard selection");
+  });
+
+  it("keeps UI off the Gateway row without moving other five-stripe targets", () => {
+    const shards = [
+      "alpha",
+      "agents",
+      "infra",
+      "small",
+      "gateway",
+      "beta",
+      "gamma",
+      "delta",
+      "epsilon",
+      "ui",
+      "packages",
+    ].map((name) => ({
+      name: name === "ui" || name === "packages" ? `core:${name}` : `core:src:${name}`,
+      args: [
+        "--tsconfig",
+        "config/tsconfig/oxlint.core.json",
+        name === "ui" || name === "packages" ? name : `src/${name}`,
+      ],
+    }));
+    const targets = (index: number, total: number) =>
+      selectCoreOxlintStripe(shards, { index, total }, { isolateLargeTargets: true }).flatMap(
+        (shard) => shard.args.slice(2),
+      );
+    expect(targets(4, 5)).toEqual(["src/small", "src/epsilon", "ui"]);
+    expect(targets(5, 5)).toEqual(["src/gateway"]);
+    expect(targets(1, 5)).toEqual(["src/alpha", "src/beta", "packages"]);
+    expect(targets(1, 3)).toEqual(["src/alpha", "src/small", "src/gamma", "ui"]);
+    expect(targets(3, 7)).toEqual(["src/infra", "ui"]);
   });
 
   it("partitions explicit extension stripes on explicit parallel", () => {
