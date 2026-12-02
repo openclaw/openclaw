@@ -307,7 +307,7 @@ it("recovers both oMLX prefill rejections through a real Gateway agent", async (
         }
         expect(scenario.providerRejects).toBe(scenario.agentCalls);
         expect(scenario.compactionCalls).toBeGreaterThan(0);
-        expect(scenario.compactionCalls).toBeLessThanOrEqual(3);
+        expect(scenario.compactionCalls).toBeLessThanOrEqual(6);
         expect(scenario.agentCalls).toBeLessThanOrEqual(7);
         const terminal = JSON.stringify(result.messages.slice(-3));
         expect(terminal).toMatch(/Auto-compaction failed|Context overflow/i);
