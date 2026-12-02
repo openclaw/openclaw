@@ -22,7 +22,6 @@ import {
   preserveCopilotAttemptCleanupError,
 } from "./attempt-cleanup.js";
 import {
-  createMessageOptions,
   createResult,
   isSdkSendAndWaitTimeoutError,
   readNonEmptyString,
@@ -506,7 +505,7 @@ export async function runCopilotExecution(context: {
         userInputBridge,
       });
     }
-    const messageOptions = await createMessageOptions(attemptInput, {
+    const messageOptions = await sessionSetup.createMessageOptions({
       effectiveCwd,
       effectiveWorkspaceDir,
       provider: poolAcquire.provider,

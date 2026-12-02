@@ -362,6 +362,17 @@ describe("Muse native MSP harness", () => {
     expect(bindings.has(params.sessionId)).toBe(false);
   });
 
+  it("sends this turn's context, such as returned-result instructions, before the prompt", async () => {
+    const { run, log } = setup(true);
+    const instructions =
+      "Current turn instructions (apply only to this turn):\n\nDo not resend the message or the reply.";
+    await run({ currentInboundContext: { text: instructions } });
+    const requests = await readRequests(log);
+    expect(requests.find((request) => request.method === "turn/start")?.params.input).toEqual([
+      { type: "text", text: `${instructions}\n\nhello` },
+    ]);
+  });
+
   it("forwards prepared images to the native turn", async () => {
     const { run, log } = setup(true);
     await run({ images: [{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" }] });
