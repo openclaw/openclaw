@@ -702,7 +702,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "Update status selected a different serving package root",
       );
     }
-    const installedTree = await measureInstalledPackageTree(servingPackageRoot);
+    const installedTree = await measureInstalledPackageTree(fs.realpathSync(servingPackageRoot));
     writeJson("installed-tree", {
       entries: installedTree.entries,
       bytes: installedTree.bytes,
