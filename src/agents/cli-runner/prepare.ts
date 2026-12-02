@@ -31,7 +31,6 @@ import type {
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import {
   LEGACY_IMPLICIT_AGENT_ID,
-  isSubagentSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
@@ -89,10 +88,6 @@ import {
 import { createUnrecordedScheduledAccountRefusal } from "../scheduled-unrecorded-account.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
-import {
-  resolveSubagentStandingInstructions,
-  splitSessionExtraSystemPrompt,
-} from "../subagents/spawn/subagent-standing-instructions.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { assertNativeCronCreatorCapabilities } from "../tools/cron-tool-creator-cap.js";
@@ -137,6 +132,7 @@ import { resolveCliModelCapabilities } from "./model-capabilities.js";
 import { detectNodeClaudePlacement } from "./prepare-claude.js";
 import { prepareCliTurnHookContext, runCliAuthorizedPromptBuild } from "./prepare-hook-context.js";
 import * as mcp from "./prepare-mcp.js";
+import { resolveCliSessionPromptFacts } from "./prepare-session-prompt.js";
 import { runWithCliPreparationSource } from "./prepare-source.js";
 import {
   capCliToolAvailability,
@@ -505,63 +501,19 @@ async function prepareCliRunContextWithinReadFence(
       }
     }
   }
-  // A subagent's system prompt carries its standing policy on every turn, whichever turn woke
-  // it; the context of the waking turn goes with that turn, as in embedded runs.
-  const subagentInstructions =
-    isSideQuestion || params.isolatedCompletion
-      ? undefined
-      : await resolveSubagentStandingInstructions({
-          sessionKey: params.sessionKey,
-          agentId: sessionAgentId,
-          config: params.config,
-          spawnDepth: params.sessionEntry?.spawnDepth,
-          cleanupBundleMcpOnRunEnd: params.cleanupBundleMcpOnRunEnd,
-        });
-  const subagentPrompt = subagentInstructions
-    ? splitSessionExtraSystemPrompt({ ...params, standingInstructions: subagentInstructions })
-    : undefined;
-  if (subagentPrompt?.turnInstructions.length) {
-    params = {
-      ...params,
-      runtimeContextFragments: [
-        ...(params.runtimeContextFragments ?? []),
-        ...subagentPrompt.turnInstructions,
-      ],
-    };
-  }
-  const extraSystemPrompt = (subagentPrompt?.persistent ?? params.extraSystemPrompt)?.trim() ?? "";
-  const bindingFacts = params.cliSessionBindingFacts;
-  const bindingExtraSystemPromptStatic = subagentPrompt
-    ? undefined
-    : (bindingFacts?.extraSystemPromptStatic ?? params.extraSystemPromptStatic);
-  const baseExtraSystemPromptHash =
-    bindingExtraSystemPromptStatic !== undefined
-      ? hashCliSessionText(bindingExtraSystemPromptStatic.trim() || undefined)
-      : hashCliSessionText(extraSystemPrompt);
-  const requireExplicitMessageTarget =
-    params.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey);
-  const hasCliSessionBindingFacts = bindingFacts !== undefined;
-  // Per-turn background restrictions must not replace the session-stable binding policy.
-  const bindingRequireExplicitMessageTarget =
-    bindingFacts?.requireExplicitMessageTarget ??
-    (hasCliSessionBindingFacts
-      ? isSubagentSessionKey(params.sessionKey)
-      : requireExplicitMessageTarget);
-  const bindingSourceReplyDeliveryMode = hasCliSessionBindingFacts
-    ? bindingFacts.sourceReplyDeliveryMode
-    : params.sourceReplyDeliveryMode;
-  const hasBindingMessageToolPolicy =
-    bindingSourceReplyDeliveryMode !== undefined ||
-    bindingRequireExplicitMessageTarget ||
-    (bindingFacts ?? params).requireExplicitMessageTarget !== undefined;
-  const messageToolPolicyHash = hasBindingMessageToolPolicy
-    ? hashCliSessionText(
-        JSON.stringify({
-          sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
-          requireExplicitMessageTarget: bindingRequireExplicitMessageTarget,
-        }),
-      )
-    : undefined;
+  const sessionPrompt = await resolveCliSessionPromptFacts(params, {
+    agentId: sessionAgentId,
+    skipSubagentPolicy: isSideQuestion || Boolean(params.isolatedCompletion),
+  });
+  params = sessionPrompt.params;
+  const {
+    extraSystemPrompt,
+    baseExtraSystemPromptHash,
+    requireExplicitMessageTarget,
+    bindingRequireExplicitMessageTarget,
+    bindingSourceReplyDeliveryMode,
+    messageToolPolicyHash,
+  } = sessionPrompt;
 
   const modelId = (params.model ?? "default").trim() || "default";
   const modelProvider =

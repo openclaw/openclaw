@@ -16,6 +16,7 @@ import {
   createCliRunnerPrepareFixture,
 } from "../cli-runner.test-helpers.js";
 import { hashCliSessionText } from "../cli-session.js";
+import { buildSubagentStandingInstructions } from "../subagents/spawn/subagent-system-prompt.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
   resetCliRunnerPrepareTestDeps,
@@ -179,4 +180,29 @@ it("renders one system prompt for every turn source of a conversation", async ()
 
   expect(user.systemPrompt).toContain("channel=telegram");
   expect(peer.systemPrompt).toBe(user.systemPrompt);
+});
+
+it("keeps a subagent's system prompt across spawn, parent message and event turns", async () => {
+  const sessionKey = "agent:main:subagent:child";
+  const standing = buildSubagentStandingInstructions({ childDepth: 1, spawnMode: "run" });
+  const eventContext = "## Message Context\nchannel: webchat";
+  const spawn = await fixture.prepare({ sessionKey, extraSystemPrompt: standing });
+  const parentMessage = await fixture.prepare({ sessionKey });
+  const event = await fixture.prepare({
+    sessionKey,
+    trigger: "event",
+    extraSystemPrompt: eventContext,
+    extraSystemPromptTurnContext: { start: 0, text: eventContext },
+  });
+
+  expect(spawn.systemPrompt).toContain("# Subagent Context");
+  expect(parentMessage.systemPrompt).toBe(spawn.systemPrompt);
+  expect(event.systemPrompt).toBe(spawn.systemPrompt);
+  expect(event.extraSystemPromptHash).toBe(spawn.extraSystemPromptHash);
+  expect(event.params.runtimeContextFragments).toEqual([
+    {
+      kind: "runtime-instruction",
+      text: `Current turn instructions (apply only to this turn):\n\n${eventContext}`,
+    },
+  ]);
 });

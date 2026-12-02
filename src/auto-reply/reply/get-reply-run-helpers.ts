@@ -1,14 +1,40 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { MediaImageLayout } from "../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
+import { resolveSessionOwnerPromptNumbers } from "../../agents/command/attempt-tool-context.js";
 import type { EmbeddedFullAccessBlockedReason } from "../../agents/embedded-agent-runner/types.js";
+import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
+import type { OpenClawConfig } from "../../config/config.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { updateAmbientTranscriptWatermark } from "../../config/sessions/ambient-transcript-watermark.js";
 import { isImageMediaFact, type MediaFact } from "../../media/media-facts.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { MsgContext, TemplateContext } from "../templating.js";
 import type { ElevatedLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
+import type { CommandContext } from "./commands-types.js";
 import type { ReplyExecOverrides } from "./get-reply-exec-overrides.js";
 import type { TypingController } from "./typing.js";
+
+/**
+ * Owners the turn's prompt names. A session event has no sender: it names the session's owners,
+ * as agent turns do, not those of the route the event arrived on (an exec started in a parent's
+ * sessions_send turn completes on WebChat). Display only; the turn's authority is unchanged.
+ */
+export function resolveReplyOwnerPromptNumbers(
+  cfg: OpenClawConfig,
+  command: Pick<CommandContext, "ownerList" | "senderId" | "senderIsOwner">,
+  route: { channel?: string; accountId?: string },
+  session: { sessionEntry?: SessionEntry; isSessionEvent: boolean },
+): string[] | undefined {
+  if (session.isSessionEvent) {
+    return resolveSessionOwnerPromptNumbers(cfg, session.sessionEntry?.delivery, route);
+  }
+  return resolveOwnerPromptNumbers({
+    ownerNumbers: command.ownerList,
+    senderId: command.senderId,
+    senderIsOwner: command.senderIsOwner,
+  });
+}
 
 export function buildPersistedMediaImageLayout(params: {
   ctx: MsgContext;

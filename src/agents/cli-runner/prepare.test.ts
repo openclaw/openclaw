@@ -126,7 +126,6 @@ import {
   waitForSessionMaintenance,
 } from "../session-maintenance/coordinator.js";
 import { SessionManager } from "../sessions/session-manager.js";
-import { buildSubagentStandingInstructions } from "../subagents/spawn/subagent-system-prompt.js";
 import {
   captureRoutingDecisionWork,
   createModelRoutingTestAdmission,
@@ -1887,31 +1886,6 @@ describe("prepareCliRunContext", () => {
     expect(background.messageToolPolicyHash).toBe(first.messageToolPolicyHash);
     expect(background.reusableCliSession).toEqual({ mode: "reuse", sessionId: "cli-session" });
     expect(normal.reusableCliSession).toEqual({ mode: "reuse", sessionId: "cli-session" });
-  });
-
-  it("keeps a subagent's system prompt across spawn, parent message and event turns", async () => {
-    const sessionKey = "agent:main:subagent:child";
-    const standing = buildSubagentStandingInstructions({ childDepth: 1, spawnMode: "run" });
-    const eventContext = "## Message Context\nchannel: webchat";
-    const spawn = await fixture.prepare({ sessionKey, extraSystemPrompt: standing });
-    const parentMessage = await fixture.prepare({ sessionKey });
-    const event = await fixture.prepare({
-      sessionKey,
-      trigger: "event",
-      extraSystemPrompt: eventContext,
-      extraSystemPromptTurnContext: { start: 0, text: eventContext },
-    });
-
-    expect(spawn.systemPrompt).toContain("# Subagent Context");
-    expect(parentMessage.systemPrompt).toBe(spawn.systemPrompt);
-    expect(event.systemPrompt).toBe(spawn.systemPrompt);
-    expect(event.extraSystemPromptHash).toBe(spawn.extraSystemPromptHash);
-    expect(event.params.runtimeContextFragments).toEqual([
-      {
-        kind: "runtime-instruction",
-        text: `Current turn instructions (apply only to this turn):\n\n${eventContext}`,
-      },
-    ]);
   });
 
   it.each([false, true])(
