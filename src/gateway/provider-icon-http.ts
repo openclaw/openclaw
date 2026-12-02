@@ -29,6 +29,7 @@ export const PROVIDER_ICON_MAX_BYTES = 2 * 1024 * 1024;
 export const PROVIDER_ICON_MAX_SIDE = 4096;
 const MAX_PIXELS = 16 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 5000;
+// Process-local TTLs read the monotonic clock: a wall-clock step must not expire every icon.
 const REMOTE_CACHE_MS = 5 * 60 * 1000;
 // A failed load is retained briefly so a broken URL does not re-fetch on every request.
 const FAILURE_RETAIN_MS = 30_000;
@@ -137,7 +138,7 @@ function loadProviderIcon(
   return entry.image;
 }
 
-export async function handleProviderIconHttpRequestTEMP(
+export async function handleProviderIconHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   opts: GatewayHttpRequestAuthOptions & { config: OpenClawConfig; basePath?: string },
@@ -160,6 +161,7 @@ export async function handleProviderIconHttpRequestTEMP(
   if (!auth) {
     return true;
   }
+  auth.assertCurrent();
   const providerId = parsed.value;
   const icon = providerId
     ? resolveMergedModelProviderConfig(opts.config, providerId)?.icon
@@ -175,6 +177,8 @@ export async function handleProviderIconHttpRequestTEMP(
     return true;
   }
   const image = await loadProviderIcon(providerId, icon);
+  // Paired device tokens can be revoked while artwork loading is pending.
+  await auth.revalidate();
   if (!image) {
     respondNotFound(res);
     return true;
