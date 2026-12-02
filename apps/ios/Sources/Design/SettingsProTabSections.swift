@@ -2,55 +2,6 @@ import OpenClawKit
 import SwiftUI
 
 extension SettingsProTab {
-    var offlineDeviceSection: some View {
-        Section {
-            self.settingsListRow(
-                icon: "iphone",
-                title: "Device Settings",
-                route: .deviceSettings)
-                .accessibilityIdentifier("settings-device-row")
-            self.settingsListRow(
-                icon: "cpu",
-                title: "ESP device setup",
-                route: .espSetup)
-                .accessibilityIdentifier("settings-esp-setup-row")
-            self.settingsListRow(
-                icon: "applewatch",
-                title: "Apple Watch",
-                route: .appleWatch)
-                .accessibilityIdentifier("settings-watch-row")
-            self.settingsListRow(
-                icon: "stethoscope",
-                title: "Diagnostics",
-                route: .diagnostics)
-            self.settingsListRow(
-                icon: "doc.text",
-                title: "Licenses",
-                route: .licenses)
-                .accessibilityIdentifier("settings-licenses-row")
-            self.settingsListRow(
-                icon: "info.circle.fill",
-                title: "About",
-                route: .about)
-        } header: {
-            SettingsSectionTitle("Device")
-        }
-    }
-
-    func settingsListRow(
-        icon: String,
-        title: LocalizedStringKey,
-        route: SettingsRoute) -> some View
-    {
-        NavigationLink(value: route) {
-            Label {
-                Text(title).font(SettingsType.label)
-            } icon: {
-                NativeSettingsRowIcon(systemName: icon)
-            }
-        }
-    }
-
     func destination(for route: SettingsRoute) -> some View {
         Group {
             if route == .deviceSettings {
