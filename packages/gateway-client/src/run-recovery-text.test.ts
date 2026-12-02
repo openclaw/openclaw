@@ -47,10 +47,13 @@ describe("shared terminal transcript recovery", () => {
           sessionId: "session",
           messages:
             params.offset === 200
-              ? [assistant("placeholder", { __openclaw: { ...metadata, truncated: true } })]
+              ? [
+                  { role: "user", __openclaw: { idempotencyKey: "run:user" } },
+                  assistant("placeholder", { __openclaw: { ...metadata, truncated: true } }),
+                ]
               : [assistant("another run", { __openclaw: { runId: "other" } })],
-          hasMore: params.offset === undefined,
-          nextOffset: 200,
+          hasMore: true,
+          nextOffset: Number(params.offset ?? 0) + 200,
         };
       });
       await expect(recover(request)).resolves.toEqual(
