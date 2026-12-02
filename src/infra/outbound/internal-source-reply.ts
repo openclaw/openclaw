@@ -8,7 +8,6 @@ import type { ChannelThreadingToolContext } from "../../channels/plugins/types.p
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseSessionDeliveryRoute } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
-import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 import { isConfiguredChannel, listConfiguredMessageChannels } from "./channel-selection.js";
 
@@ -20,12 +19,36 @@ type InternalSourceReplySinkInput = {
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
 };
 
-function hasExplicitRouteParam(params: Record<string, unknown>): boolean {
-  return (
-    readTrimmedStringAlias(params, ["channel", "target", "to", "channelId"]) !== undefined ||
-    (Array.isArray(params.targets) &&
-      params.targets.some((value) => normalizeOptionalString(value)))
+function hasNonSourceRoute(
+  input: InternalSourceReplySinkInput,
+  params: Record<string, unknown>,
+): boolean {
+  const channel = normalizeOptionalLowercaseString(params.channel);
+  const targets = [
+    params.target,
+    params.to,
+    params.channelId,
+    ...(Array.isArray(params.targets) ? params.targets : []),
+  ]
+    .map((target) => normalizeOptionalString(target))
+    .filter((target) => target !== undefined);
+  if (
+    normalizeMessageChannel(input.toolContext?.currentChannelProvider) !==
+      INTERNAL_MESSAGE_CHANNEL ||
+    (channel && channel !== INTERNAL_MESSAGE_CHANNEL)
+  ) {
+    return Boolean(channel || targets.length);
+  }
+  // Naming WebChat or this conversation still uses its existing private sink,
+  // not an outbound channel. Never redirect a different destination into it.
+  const sourceTargets = new Set(
+    [
+      input.sessionKey,
+      input.toolContext?.currentChannelId,
+      input.toolContext?.currentMessagingTarget,
+    ].map((target) => normalizeOptionalString(target)),
   );
+  return targets.some((target) => !sourceTargets.has(target));
 }
 
 function hasCurrentSourceReplyContext(input: InternalSourceReplySinkInput): boolean {
@@ -55,13 +78,13 @@ export async function shouldUseInternalSourceReplySink(
   input: InternalSourceReplySinkInput,
   params: Record<string, unknown>,
 ): Promise<boolean> {
-  const hasImplicitCurrentSourceRoute =
+  const hasCurrentSourceRoute =
     input.action === "send" &&
     input.sourceReplyDeliveryMode === "message_tool_only" &&
     hasCurrentSourceReplyContext(input) &&
     Boolean(input.sessionKey?.trim()) &&
-    !hasExplicitRouteParam(params);
-  if (!hasImplicitCurrentSourceRoute) {
+    !hasNonSourceRoute(input, params);
+  if (!hasCurrentSourceRoute) {
     return false;
   }
   if (
