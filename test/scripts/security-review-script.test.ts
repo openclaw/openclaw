@@ -1155,13 +1155,24 @@ describe("combined security review entry point", () => {
       expectReview(result, ["pending", "success"], 0, []);
     });
 
-    it("fails the pass when the completed run cannot be read by ID", () => {
+    it("recovers when an omitted completed run is temporarily missing by ID", () => {
+      const result = reconcile({
+        ...listedRuns([]),
+        [`GET ${actions}/runs/10`]: { responses: [{ httpError: 404 }, run] },
+      });
+      expectReview(result, "success");
+      expect(result.waits.reduce((sum, delay) => sum + delay, 0)).toBe(60_000);
+    });
+
+    it("exhausts existing recovery when the completed run remains missing by ID", () => {
       const result = reconcile({
         ...listedRuns([]),
         [`GET ${actions}/runs/10`]: { httpError: 404 },
       });
       expectReview(result, "failure", 1);
-      expect(result.stderr).toContain("404");
+      expect(result.stderr).toContain("recovery budget exhausted");
+      expect(result.stderr).toContain("missing from its exact endpoint");
+      expect(result.waits.reduce((sum, delay) => sum + delay, 0)).toBe(420_000);
     });
 
     it.each([

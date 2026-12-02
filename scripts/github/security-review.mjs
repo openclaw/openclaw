@@ -137,7 +137,15 @@ async function ciState(review) {
   if (completedRunId && (!run || run.id < completedRunId)) {
     // Listings can omit a completed run even when its exact endpoint is current.
     // Reconcile only after selecting listed CI so newer runs retain precedence.
-    const completed = await api.request(`${root}/runs/${completedRunId}`);
+    let completed;
+    try {
+      completed = await api.request(`${root}/runs/${completedRunId}`);
+    } catch (error) {
+      if (error?.status === 404) {
+        throw new GitHubDiffDataError("The completed CI run is missing from its exact endpoint.");
+      }
+      throw error;
+    }
     const workflow = await api.request(`${root}/workflows/ci.yml`);
     ciRunState(completed);
     if (
