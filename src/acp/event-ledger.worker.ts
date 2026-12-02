@@ -272,15 +272,7 @@ function readLedgerRecord(row: {
     isRecord(update) &&
     (typeof update.gatewayHistoryThrough === "string" || update.gatewayHistoryThrough === null)
   ) {
-    return {
-      gatewayHistoryThrough: update.gatewayHistoryThrough,
-      ...(typeof update.gatewaySessionId === "string"
-        ? { gatewaySessionId: update.gatewaySessionId }
-        : {}),
-      ...(typeof update.gatewayLifecycleRevision === "string"
-        ? { gatewayLifecycleRevision: update.gatewayLifecycleRevision }
-        : {}),
-    };
+    return { gatewayHistoryThrough: update.gatewayHistoryThrough };
   }
   return normalizeAcpLedgerEvent({
     seq: normalizeSqliteInteger(row.seq),

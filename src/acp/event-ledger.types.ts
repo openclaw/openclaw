@@ -12,8 +12,6 @@ export type AcpEventLedgerEntry = {
 
 export type AcpReplayBoundary = {
   gatewayHistoryThrough: string | null;
-  gatewaySessionId?: string;
-  gatewayLifecycleRevision?: string;
 };
 
 export type AcpEventLedgerReplay = {

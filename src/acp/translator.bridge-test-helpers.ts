@@ -69,7 +69,9 @@ export function createChatFinalEvent(sessionKey: string): EventFrame {
 }
 
 export async function expectOversizedPromptRejected(params: { sessionId: string; text: string }) {
-  const requestMock = vi.fn(async (_method: string) => ({ ok: true }));
+  const requestMock = vi.fn(async (method: string) =>
+    method === "chat.history" ? { messages: [] } : { ok: true },
+  );
   const request = requestMock as GatewayClient["request"];
   const sessionStore = createInMemorySessionStore();
   const agent = createAcpGatewayAgent(createAcpConnection(), createAcpGateway(request), {

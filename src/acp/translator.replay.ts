@@ -1,7 +1,7 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { GatewayClient } from "../gateway/client.js";
-import type { AcpEventLedgerReplay, AcpReplayBoundary } from "./event-ledger.types.js";
+import type { AcpEventLedgerReplay } from "./event-ledger.types.js";
 
 /** Gateway transcript message shape accepted by ACP replay extraction. */
 type GatewayTranscriptMessage = {
@@ -71,13 +71,13 @@ export function extractReplayChunks(message: GatewayTranscriptMessage): ReplayCh
 type GatewayReplayHistory = {
   key?: string;
   messages: GatewayTranscriptMessage[];
-  boundary: AcpReplayBoundary;
+  start?: string | null;
+  through?: string | null;
 };
 
 type HistoryPage = {
   messages: GatewayTranscriptMessage[];
-  sessionId?: string;
-  sessionInfo?: { key?: string; lifecycleRevision?: string };
+  sessionInfo?: { key?: string };
   olderCursor?: string;
   hasMore?: boolean;
   nextOffset?: number;
@@ -88,61 +88,60 @@ export async function readGatewayReplayHistory(
   gateway: GatewayClient,
   sessionKey: string,
   tailOnly = false,
-): Promise<GatewayReplayHistory> {
+): Promise<GatewayReplayHistory | undefined> {
   const request = (page: { cursor?: string; offset?: number }) =>
-    gateway.request<HistoryPage>("chat.history", {
-      sessionKey,
-      limit: tailOnly ? 1 : 1000,
-      maxChars: tailOnly ? 1 : 500_000,
-      ...page,
-    });
-  let page = await request({});
-  const key = page.sessionInfo?.key;
-  const boundary: AcpReplayBoundary = {
-    gatewayHistoryThrough: page.messages?.at(-1)?.["__openclaw"]?.id ?? null,
-    gatewaySessionId: page.sessionId,
-    gatewayLifecycleRevision: page.sessionInfo?.lifecycleRevision,
-  };
-  const pages: GatewayTranscriptMessage[][] = [];
-  let offset = 0;
-  for (;;) {
-    const messages = page.messages ?? [];
-    const reset = messages.findLastIndex(
-      (message) => message.role === "system" && message["__openclaw"]?.kind === "reset",
-    );
-    pages.push(reset < 0 ? messages : messages.slice(reset + 1));
-    if (tailOnly || reset >= 0 || !(page.olderCursor || page.hasMore) || offset >= 1_000_000) {
-      break;
-    }
-    const next = page.olderCursor ? { cursor: page.olderCursor } : { offset: page.nextOffset };
-    if (!next.cursor && !(next.offset !== undefined && next.offset > offset)) {
-      throw new Error("Gateway history did not return an older page.");
-    }
-    offset = page.nextOffset ?? offset + page.messages.length;
-    page = await request(next);
-    if (
-      page.windowReset ||
-      !Array.isArray(page.messages) ||
-      page.sessionId !== boundary.gatewaySessionId ||
-      page.sessionInfo?.lifecycleRevision !== boundary.gatewayLifecycleRevision
-    ) {
-      throw new Error("Gateway conversation changed while loading history.");
+    gateway
+      .request<HistoryPage>("chat.history", {
+        sessionKey,
+        limit: tailOnly ? 1 : 1000,
+        maxChars: tailOnly ? 1 : 500_000,
+        ...page,
+      })
+      .catch(() => undefined);
+  // A stale page cursor asks us to reopen the window, not to reset the ledger.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let page = await request({});
+    const key = page?.sessionInfo?.key;
+    const pages: GatewayTranscriptMessage[][] = [];
+    let newest: GatewayTranscriptMessage | undefined;
+    let offset = 0;
+    while (page && !page.windowReset && Array.isArray(page.messages)) {
+      const messages = page.messages;
+      newest ??= messages.at(-1);
+      const reset = messages.findLastIndex(
+        (message) => message.role === "system" && message["__openclaw"]?.kind === "reset",
+      );
+      pages.push(reset < 0 ? messages : messages.slice(reset + 1));
+      const more = page.olderCursor || page.hasMore;
+      if ((tailOnly && newest) || reset >= 0 || !more) {
+        const start = reset >= 0 ? messages[reset]?.["__openclaw"]?.id : !more ? null : undefined;
+        const through = newest ? newest["__openclaw"]?.id : start;
+        return {
+          key,
+          ...(key ? { start, through } : {}),
+          messages: pages.length === 1 ? (pages[0] ?? []) : pages.toReversed().flat(),
+        };
+      }
+      if (offset >= 1_000_000) {
+        return undefined;
+      }
+      const next = page.olderCursor ? { cursor: page.olderCursor } : { offset: page.nextOffset };
+      if (!next.cursor && !(next.offset !== undefined && next.offset > offset)) {
+        break;
+      }
+      offset = Math.max(offset + 1, page.nextOffset ?? offset + messages.length);
+      page = await request(next);
     }
   }
-  return {
-    key,
-    boundary,
-    messages: pages.length === 1 ? (pages[0] ?? []) : pages.toReversed().flat(),
-  };
+  return undefined;
 }
 
 /** The Gateway orders visible turns; only a recorded chunk of the same run and kind replaces one. */
 export function* mergeSessionUpdates(
-  messages: GatewayTranscriptMessage[],
-  replay: AcpEventLedgerReplay | undefined,
+  { messages, start }: GatewayReplayHistory,
+  replay: AcpEventLedgerReplay,
 ): Generator<SessionUpdate> {
-  const events = replay?.events ?? [];
-  const checkpoints = replay?.checkpoints ?? [];
+  const { events, checkpoints = [] } = replay;
   type Run = {
     user?: number;
     assistant?: number;
@@ -152,8 +151,13 @@ export function* mergeSessionUpdates(
   };
   const runs = new Map<string, Run>();
   const rowRuns = new Map<number, Run>();
-  const positions = new Map<string, number>();
+  const positions = new Map<string | null, number>();
   if (events.length) {
+    // An empty attachment precedes the first message, but not an explicit reset.
+    // The reset row itself can anchor controls written before the next message.
+    if (start !== undefined) {
+      positions.set(start, 0);
+    }
     const recorded = new Set(events.map((event) => event.runId));
     for (const [index, message] of messages.entries()) {
       const messageId = message["__openclaw"]?.id;
@@ -179,26 +183,19 @@ export function* mergeSessionUpdates(
   }
   const insertions = new Map<number, SessionUpdate[]>();
   let position = 0;
-  let bound = false;
-  let checkpointPosition = 0;
+  let checkpointPosition: number | undefined;
   const remaining = checkpoints.values();
   let checkpoint = remaining.next().value;
   for (const event of events) {
     // A checkpoint places only subsequent events. Before a verified boundary,
     // retain only updates tied to a run in the current Gateway window.
     while (checkpoint && checkpoint.seq < event.seq) {
-      const anchor = checkpoint.gatewayHistoryThrough
-        ? positions.get(checkpoint.gatewayHistoryThrough)
-        : undefined;
-      bound =
-        Boolean(checkpoint.gatewaySessionId && checkpoint.gatewayLifecycleRevision) ||
-        anchor !== undefined;
-      checkpointPosition = Math.max(checkpointPosition, anchor ?? 0);
+      checkpointPosition = positions.get(checkpoint.gatewayHistoryThrough);
       checkpoint = remaining.next().value;
     }
     const run = event.runId ? runs.get(event.runId) : undefined;
     if (!run) {
-      if (!bound) {
+      if (checkpointPosition === undefined) {
         continue;
       }
       position = Math.max(position, checkpointPosition);

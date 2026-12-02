@@ -34,7 +34,6 @@ import type { SessionsListResult } from "../gateway/session-utils.js";
 import { createFixedWindowBudget } from "../infra/fixed-window-rate-limit.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import type { AcpEventLedger, AcpEventLedgerReplay } from "./event-ledger.js";
-import type { AcpReplayBoundary } from "./event-ledger.types.js";
 import { parseSessionMeta } from "./session-mapper.js";
 import type { SessionSnapshot } from "./translator.presentation.js";
 import type { AcpPendingApprovalRelay } from "./translator.prompt-state.js";
@@ -262,31 +261,27 @@ export class AcpGatewayAgent {
         ? fallbackKey
         : await this.resolveSessionKeyFromMeta({ meta, fallbackKey });
     let sessionKey = requestedKey;
-    let current: AcpReplayBoundary | undefined;
-    let history: Awaited<ReturnType<typeof readGatewayReplayHistory>> | undefined;
+    let through: string | null | undefined;
+    let history: Awaited<ReturnType<typeof readGatewayReplayHistory>>;
     if (mode === "new" && !explicit) {
       // The creation receipt binds an empty chat without a separate history read.
-      const created = await this.gateway.request<{
-        key: string;
-        sessionId: string;
-        entry?: { lifecycleRevision?: string };
-      }>("sessions.create", { key: sessionKey, cwd: params.cwd });
+      const created = await this.gateway.request<{ key: string }>("sessions.create", {
+        key: sessionKey,
+        cwd: params.cwd,
+      });
       sessionKey = created.key ?? sessionKey;
-      current = {
-        gatewayHistoryThrough: null,
-        gatewaySessionId: created.sessionId,
-        gatewayLifecycleRevision: created.entry?.lifecycleRevision,
-      };
+      through = null;
     } else {
-      history = await readGatewayReplayHistory(this.gateway, requestedKey, mode !== "load").catch(
-        (err: unknown) => {
-          this.log(`session transcript fallback for ${requestedKey}: ${String(err)}`);
-          return undefined;
-        },
-      );
-      current = history?.boundary;
-      sessionKey = history?.key ?? requestedKey;
-      if (mode === "resume" && !history?.key && !existing && !explicit && ledgerKey) {
+      history = await readGatewayReplayHistory(this.gateway, requestedKey, mode !== "load");
+      if (!history) {
+        throw (await loadAcpSdkModule()).RequestError.internalError(
+          undefined,
+          "Could not open this session: Gateway history was unavailable or changed while loading. Reconnect to the Gateway and reload the session in your editor. If it still fails, open the chat in the Control UI.",
+        );
+      }
+      through = history.through;
+      sessionKey = history.key ?? requestedKey;
+      if (mode === "resume" && !history.key && !existing && !explicit && ledgerKey) {
         const resolved = await this.gateway.request<{ key?: string }>("sessions.resolve", {
           key: ledgerKey,
         });
@@ -335,28 +330,16 @@ export class AcpGatewayAgent {
       }
     }
     const previous = replay.checkpoints?.at(-1);
-    if (
-      (!history && replay.complete) ||
-      ((rerouted || previous?.gatewaySessionId) && !current?.gatewaySessionId) ||
-      (previous?.gatewayLifecycleRevision &&
-        previous.gatewaySessionId === current?.gatewaySessionId &&
-        !current?.gatewayLifecycleRevision)
-    ) {
-      throw new Error("Cannot verify the current Gateway conversation for replay.");
-    }
-    const replaced =
-      (rerouted && !replay.sessionId) ||
-      Boolean(
-        previous?.gatewaySessionId &&
-        (previous.gatewaySessionId !== current?.gatewaySessionId ||
-          previous.gatewayLifecycleRevision !== current?.gatewayLifecycleRevision),
+    if (rerouted && !history?.key) {
+      throw (await loadAcpSdkModule()).RequestError.invalidParams(
+        undefined,
+        "The selected Gateway chat was not found. Check the session key or label and reopen it in your editor.",
       );
+    }
+    const resetLedger = rerouted && !replay.sessionId;
     const checkpoint =
-      current?.gatewaySessionId &&
-      (replaced ||
-        !previous?.gatewaySessionId ||
-        previous.gatewayHistoryThrough !== current.gatewayHistoryThrough)
-        ? current
+      through !== undefined && through !== previous?.gatewayHistoryThrough
+        ? { gatewayHistoryThrough: through }
         : undefined;
     const session = this.sessionStore.createSession({
       sessionId,
@@ -367,22 +350,19 @@ export class AcpGatewayAgent {
     if (
       checkpoint ||
       !replay.complete ||
-      replaced ||
+      resetLedger ||
       replay.sessionKey !== sessionKey ||
       replay.cwd !== params.cwd
     ) {
       await this.sessionUpdates.startLedgerSession(session, {
-        complete: mode === "new" || Boolean(current?.gatewaySessionId) || replay.complete,
-        reset: replaced,
+        complete: mode === "new" || through !== undefined || replay.complete,
+        reset: resetLedger,
         ifMissing: !replay.complete,
         boundary: checkpoint,
       });
     }
-    if (mode === "load") {
-      for (const update of mergeSessionUpdates(
-        history?.messages ?? [],
-        replaced ? undefined : replay,
-      )) {
+    if (mode === "load" && history) {
+      for (const update of mergeSessionUpdates(history, replay)) {
         await this.sessionUpdates.emit({ sessionId, update });
       }
     }

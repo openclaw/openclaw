@@ -36,7 +36,13 @@ function fixture(
   options: AcpServerOptions = {},
 ) {
   const request = vi.fn(
-    handler ?? (async (method) => (method === "sessions.list" ? sessions(rows) : { ok: true })),
+    handler ??
+      (async (method) => {
+        if (method === "chat.history") {
+          return { messages: [] };
+        }
+        return method === "sessions.list" ? sessions(rows) : { ok: true };
+      }),
   );
   return { ...createTranslatorScenario(request, { ...options, sessions: [] }), request };
 }
@@ -238,6 +244,7 @@ it("rejects relative cwd filters for session/list", async () => {
 
 it("loads the current chat and its ACP events by either handle across detach and reset", async () => {
   let lifecycleRevision = "original";
+  let expiredPages = 0;
   const messages: Array<{
     role: string;
     content: string;
@@ -246,14 +253,22 @@ it("loads the current chat and its ACP events by either handle across detach and
   const { agent, sessionUpdate } = fixture(
     [],
     async (method, params) => {
-      if (method === "sessions.get" || method === "chat.history") {
+      if (method === "chat.history") {
+        if (expiredPages > 0 && params?.cursor) {
+          expiredPages--;
+          return { windowReset: true, messages: [] };
+        }
         const page =
-          method === "chat.history" && messages.length > 1
+          messages.length > 1
             ? params?.cursor === "older"
               ? { messages: messages.slice(0, -1) }
               : { messages: messages.slice(-1), olderCursor: "older" }
             : { messages };
-        return { ...page, sessionId: "gateway-chat", sessionInfo: { lifecycleRevision } };
+        return {
+          ...page,
+          sessionId: "gateway-chat",
+          sessionInfo: { key: sessionKey, lifecycleRevision },
+        };
       }
       if (method === "chat.send") {
         const runId = String(params?.idempotencyKey);
@@ -291,8 +306,13 @@ it("loads the current chat and its ACP events by either handle across detach and
     return timeline();
   };
   const beforeReset = ["Before", "off", "Exact editor prompt", "Committed answer", "After"];
+  lifecycleRevision = "after-edit";
   expect(await load(sessionKey)).toEqual(beforeReset);
   await agent.setSessionMode({ sessionId: sessionKey, modeId: "high" });
+  expiredPages = 2;
+  await expect(load(sessionKey)).rejects.toThrow(/reconnect.*reload/i);
+  expect(timeline()).toEqual([]);
+  expiredPages = 1;
   for (const handle of [sessionId, sessionKey]) {
     expect.soft(await load(handle)).toEqual([...beforeReset, "high"]);
   }
@@ -338,6 +358,9 @@ it.each([
       }
       if (method === "sessions.resolve") {
         return { ok: true, key: rows.find((entry) => entry.key === target)?.key };
+      }
+      if (method === "chat.history") {
+        return { messages: [] };
       }
       return method === "sessions.list" ? sessions(rows) : { ok: true };
     };

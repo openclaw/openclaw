@@ -15,14 +15,10 @@ async function createHarness(
   const h = createPromptScenario({
     eventLedger,
     sessions: [],
-    request: (method) => {
-      if (method === "sessions.create") {
-        return { sessionId: "gateway-chat", entry: { lifecycleRevision: "original" } };
-      }
+    request: (method, params) => {
       if (method === "chat.history") {
         return {
-          sessionId: "gateway-chat",
-          sessionInfo: { lifecycleRevision: "original" },
+          sessionInfo: { key: params?.sessionKey },
           messages: options.messages ?? [],
         };
       }

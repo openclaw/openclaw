@@ -335,17 +335,16 @@ replay history. Their `estimated_bytes` columns count the UTF-8 bytes of each
 persisted text field, plus 32 bytes per row. Session totals include their events.
 This is a retained-content estimate, not a limit on SQLite file, page, or WAL size.
 
-An ACP attachment records the Gateway session ID, lifecycle revision (when
-present), and last visible message ID (or `null` for an empty chat) in a private
-ledger event. Reconnecting at a new transcript position appends a checkpoint;
-each checkpoint places the following ACP events without moving earlier ones.
-A reset can preserve the Gateway session ID but changes its lifecycle revision.
-Both load and resume replace a stale binding and its events in the existing
-ledger start transaction before recording new activity. Older ledgers without a
-verifiable boundary can still contribute run-matched events; the next bound marker identifies where
-exact recording for the verified conversation starts. Markers contain no
-transcript text. Older readers skip non-update records. Tables, pruning, schema
-version, and byte accounting are unchanged.
+An ACP attachment records the last visible Gateway message ID (or `null` for an
+empty chat) in a private ledger event. Loading or resuming at a new transcript
+position appends a checkpoint. Each checkpoint places subsequent editor events
+after that message in the current Gateway history. A reset marker starts a new
+window: neither previous messages nor their editor events are replayed. This
+selects events for display without deleting them. Older ledgers without a
+checkpoint can contribute events matched to a visible run. Older readers skip
+private checkpoints and replay ordinary events by their own rules; they do not
+apply the new window selection. Tables, pruning, schema version, and byte
+accounting are unchanged.
 
 Older releases counted characters inconsistently, undercounting Unicode and
 allowing unchanged metadata writes to drift. Explicit Doctor shared-state
