@@ -230,7 +230,7 @@ export function removeLegacyUpdateCompatChunks(packageRoot, expectedMissingChunk
   return removed;
 }
 
-function futureFixtureVersion(sourceVersion, sequence) {
+export function futureFixtureVersion(sourceVersion, sequence) {
   if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence > 9) {
     throw new Error("future fixture sequence must be an integer from 0 to 9");
   }
@@ -350,11 +350,16 @@ function packTransformedFixture(candidateTarball, outputTarball, transform) {
   }
 }
 
-export function packFirstHopUpdateFixture(candidateTarball, outputTarball, sequence = 0) {
+export function packFirstHopUpdateFixture(
+  candidateTarball,
+  outputTarball,
+  sequence = 0,
+  targetVersion = "",
+) {
   return {
     method: "candidate-same-schema-first-hop-fixture",
     ...packTransformedFixture(candidateTarball, outputTarball, (root, sourceVersion) => {
-      stampFixtureVersion(root, futureFixtureVersion(sourceVersion, sequence));
+      stampFixtureVersion(root, targetVersion || futureFixtureVersion(sourceVersion, sequence));
     }),
   };
 }
