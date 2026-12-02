@@ -843,16 +843,18 @@ it("tells an unrouted job's agent session once per sign-in outage and keeps it s
     { delivery: { mode: "none" } },
     { enqueueSessionEvent },
   );
-  const signedOut = (at: number) =>
+  const fail = (at: number, reason: "timeout" | "auth") =>
     apply({
       status: "error",
-      error: "No account is signed in.",
-      errorClassification: { kind: "reason", reason: "auth" },
+      error: reason === "auth" ? "No account is signed in." : "Timed out.",
+      errorClassification: { kind: "reason", reason },
       startedAt: startedAt + at,
       endedAt: startedAt + at + 10,
     });
-  for (const at of [0, 60_000, 120_000]) {
-    signedOut(at);
+  // Another failure before the sign-out does not hide the outage.
+  fail(0, "timeout");
+  for (const at of [60_000, 120_000, 180_000]) {
+    fail(at, "auth");
   }
   expect(job.enabled).toBe(true);
   expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt + 120_000);
@@ -862,8 +864,8 @@ it("tells an unrouted job's agent session once per sign-in outage and keeps it s
     "It stays scheduled and runs again by itself once an account is signed in.",
   );
   // A new outage after a successful run is news again.
-  apply({ status: "ok", startedAt: startedAt + 180_000, endedAt: startedAt + 180_010 });
-  signedOut(240_000);
+  apply({ status: "ok", startedAt: startedAt + 240_000, endedAt: startedAt + 240_010 });
+  fail(300_000, "auth");
   expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toHaveLength(2);
 });
 

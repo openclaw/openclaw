@@ -266,6 +266,16 @@ type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]
 /** One notification-worthy failure: its dedupe signature and recovery scope. */
 type FailureAlertSignal = Required<FailureAlertIncident>;
 
+/** Dedupe policy of the agent-session notice for a job that has no failure-alert route. */
+const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
+  channel: "last",
+  mode: "announce",
+  after: 1,
+  cooldownMs: DEFAULT_FAILURE_ALERT_COOLDOWN_MS,
+  includeSkipped: false,
+  alternateRoute: false,
+};
+
 /** The run could not sign in to its provider: no usable account, or one that needs a new login. */
 function isSignInFailure(reason: FailoverReason | undefined): boolean {
   return reason === "auth" || reason === "auth_permanent";
@@ -450,13 +460,14 @@ function maybeEmitFailureAlert(
   const terminal = params.terminalOneShot === true;
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
-    // A job with no alert route, owner or alert config still tells its agent session, once per
-    // outage, that it waits for a sign-in: the reach the signed-out-account notice had. A
-    // one-shot's final failure is its last chance to say so.
+    // A job with no alert route, owner or alert config still tells its agent session that it
+    // waits for a sign-in, the reach the signed-out-account notice had. The notice shares the
+    // failure-alert incident dedupe, so one outage sends it once; a one-shot's final failure is
+    // its last chance to say so.
     if (
       params.status === "error" &&
       isSignInFailure(params.errorReason) &&
-      (terminal || (params.consecutiveCount === 1 && isJobEnabled(params.job))) &&
+      (terminal || isJobEnabled(params.job)) &&
       params.job.failureAlert !== false &&
       resolveCronFailureAlertDefaults(
         resolveCronDeliveryDefaultsScope(
@@ -466,6 +477,12 @@ function maybeEmitFailureAlert(
         ),
       )?.enabled !== false
     ) {
+      const incident = failureIncident({ ...params, route: AGENT_SESSION_NOTICE });
+      if (terminal) {
+        startFailureAlertCycle(params.job, incident, state.deps.nowMs());
+      } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
+        return;
+      }
       params.deferredNotifications.push({
         kind: "auto-disabled",
         job: cronNotificationJob(params.job),
