@@ -5193,6 +5193,7 @@ extension NodeAppModel {
                 OpenClawGatewayClientCapability.approvals,
                 OpenClawGatewayClientCapability.inlineWidgets,
                 OpenClawGatewayClientCapability.modelSelectionPolicy,
+                GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
                 OpenClawGatewayClientCapability.ultrafast,
             ],
             commands: [],
