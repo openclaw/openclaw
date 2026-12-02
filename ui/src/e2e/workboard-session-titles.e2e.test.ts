@@ -87,11 +87,9 @@ suite.define(() => {
         expect.soft(await untitledTitle.getAttribute("aria-description")).not.toContain(unnamedKey);
         expect(await gateway.getRequests("workboard.sessionsBoard.read")).toHaveLength(1);
         expect(await gateway.getRequests("sessions.describe")).toHaveLength(0);
-        expect(
-          (await gateway.getRequests("sessions.list")).filter(
-            (request) => request.params?.search === key || request.params?.search === unnamedKey,
-          ),
-        ).toHaveLength(0);
+        for (const search of [key, unnamedKey]) {
+          expect(await gateway.getRequests("sessions.list", { search })).toHaveLength(0);
+        }
       },
     );
   });
