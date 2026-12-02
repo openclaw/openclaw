@@ -26,7 +26,10 @@ import {
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
-import { splitExtraSystemPrompt } from "../internal-runtime-context.js";
+import {
+  buildCurrentTurnInstructions,
+  splitExtraSystemPrompt,
+} from "../internal-runtime-context.js";
 import { prepareEmbeddedSessionState } from "./session-preparation.js";
 
 vi.mock("../subagents/registry/subagent-registry-read.js", () => ({
@@ -326,11 +329,17 @@ it.each([
         delivery: { kind: "internal" },
       },
     });
-    expect(opts.extraSystemPrompt).toBe(prompt);
     expect(opts.silentReplyPromptMode).toBeUndefined();
+    if (placement === "turn") {
+      expect(opts.extraSystemPrompt).toBeUndefined();
+      expect(opts.runtimeContextFragments).toEqual([buildCurrentTurnInstructions(prompt)]);
+      continue;
+    }
+    expect(opts.extraSystemPrompt).toBe(prompt);
+    expect(opts.runtimeContextFragments).toBeUndefined();
     expect(splitExtraSystemPrompt(opts)).toEqual({
-      persistent: placement === "turn" ? "" : placement === "span" ? "Persistent policy." : prompt,
-      turn: placement === "turn" ? prompt : placement === "span" ? "Turn instructions." : undefined,
+      persistent: placement === "span" ? "Persistent policy." : prompt,
+      turn: placement === "span" ? "Turn instructions." : undefined,
     });
   }
 });
@@ -392,9 +401,11 @@ it.each([
       sessionEntry: entry,
       sessionKey,
     });
-    const turn = returned ? `${normalContext}\n\n${guidance}` : normalContext;
-    expect(prepared.opts.extraSystemPrompt).toBe(turn);
-    expect(splitExtraSystemPrompt(prepared.opts)).toEqual({ persistent: "", turn });
+    expect(prepared.opts.extraSystemPrompt).toBe(normalContext);
+    expect(splitExtraSystemPrompt(prepared.opts)).toEqual({ persistent: "", turn: normalContext });
+    expect(prepared.opts.runtimeContextFragments).toEqual(
+      guidance ? [buildCurrentTurnInstructions(guidance)] : undefined,
+    );
     expect(prepared.opts.privateCompletion).toBe(privateCompletion);
     expect(prepared.opts.silentReplyPromptMode).toBe("none");
     expect(prepared.opts.inputProvenance).toEqual({ kind: "inter_session", sourceTool });
@@ -495,4 +506,37 @@ it("describes the session's conversation on internal-channel peer turns", async 
 
   expect(delivering).toContain("### Delivery Format");
   expect(peer).toBe(delivering);
+});
+
+it("keeps a returned sessions_send result's prompt and routing as on the session's peer turns", async () => {
+  registerTelegramFormatPlugin();
+  const guidance = "Another session returned the result. This result is delivered once.";
+  const route = {
+    channel: "webchat",
+    deliver: false,
+    sourceReplyDeliveryMode: "message_tool_only",
+    senderIsOwner: true,
+  } as const;
+  const turn = (opts: Omit<Prepare["opts"], "message">) =>
+    prepare({
+      opts: { message: "Peer reply.", ...route, ...opts },
+      sessionKey: "agent:main:telegram:direct:1222",
+      sessionEntry: telegramConversation,
+    }).then((prepared) => prepared.opts);
+  const peer = await turn({
+    inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+  });
+  const inputProvenance = { kind: "inter_session", sourceTool: "sessions_send" } as const;
+  const returned = await turn({
+    replyExpectation: "optional",
+    extraSystemPrompt: guidance,
+    inputProvenance,
+  });
+
+  // Claude CLI renders extraSystemPrompt into its system prompt; the guidance rides with the turn.
+  expect(returned.extraSystemPrompt).toBe(peer.extraSystemPrompt);
+  expect(returned.extraSystemPrompt).not.toContain(guidance);
+  expect(returned.runtimeContextFragments).toEqual([buildCurrentTurnInstructions(guidance)]);
+  expect(returned).toMatchObject({ ...route, replyExpectation: "optional", inputProvenance });
+  expect(returned.runContext).toEqual(peer.runContext);
 });

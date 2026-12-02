@@ -184,8 +184,9 @@ system prompt. Skill, tool, memory, and configuration refreshes retain their
 existing update behavior.
 
 Returned `sessions_send` results carry their success, truncation, and failure
-guidance beside the receiving turn, including recovered deliveries. These
-instructions keep their wording without changing the earlier system prefix.
+guidance beside the receiving turn, including recovered deliveries, on embedded
+and CLI backends alike. These instructions keep their wording without changing
+the earlier system prefix.
 Unrelated caller-supplied system instructions retain their existing placement.
 
 Background results accepted during an active run remain immediately visible and

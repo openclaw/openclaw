@@ -34,6 +34,7 @@ import { resolveSessionSkillExecutionWorkspace } from "../../skills/loading/work
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { isInternalMessageChannel, resolveMessageChannel } from "../../utils/message-channel.js";
 import { resolveAgentWorkspaceDir } from "../agent-scope-config.js";
+import { buildCurrentTurnInstructions } from "../internal-runtime-context.js";
 import { isSyntheticSourceReplyTurn } from "../reply-completion.js";
 import { loadExecDefaultsRuntime, loadSkillsRuntime } from "./runtime-loaders.js";
 import type { AgentCommandOpts, AgentRunContext } from "./types.js";
@@ -329,34 +330,43 @@ export async function prepareEmbeddedSessionState(params: {
         .join("\n\n");
     }
   }
-  // Returned-result intake instructions belong to this turn. Ordinary peer
-  // requests and existing producer-marked policy spans retain their placement.
+  // Returned-result intake instructions belong to this turn, so every runtime carries them beside
+  // it and the session keeps the system prompt its other turns use. Ordinary peer requests and
+  // existing producer-marked policy spans retain their placement.
   const returnedResultPrompt =
     !opts.extraSystemPromptTurnContext &&
-    opts.extraSystemPrompt &&
     (opts.replyExpectation === "optional" || opts.privateCompletion === true) &&
     opts.inputProvenance?.kind === "inter_session" &&
     (opts.inputProvenance.sourceTool === "sessions_send" ||
-      opts.inputProvenance.sourceTool === "subagent_announce");
-  let preparedOpts = opts;
-  if (conversationPrompt || deliveryFormat || returnedResultPrompt) {
+      opts.inputProvenance.sourceTool === "subagent_announce")
+      ? opts.extraSystemPrompt
+      : undefined;
+  let preparedOpts = returnedResultPrompt
+    ? {
+        ...opts,
+        extraSystemPrompt: undefined,
+        runtimeContextFragments: [
+          ...(opts.runtimeContextFragments ?? []),
+          buildCurrentTurnInstructions(returnedResultPrompt),
+        ],
+      }
+    : opts;
+  if (conversationPrompt || deliveryFormat) {
+    const callerPrompt = preparedOpts.extraSystemPrompt;
     const extraSystemPrompt = [
       conversationPrompt,
-      opts.extraSystemPrompt,
+      callerPrompt,
       !conversationPrompt && deliveryFormat,
     ]
       .filter(Boolean)
       .join("\n\n");
     preparedOpts = {
-      ...opts,
+      ...preparedOpts,
       extraSystemPrompt,
       ...(conversationPrompt ? { silentReplyPromptMode: "none" as const } : {}),
       extraSystemPromptTurnContext: {
-        start:
-          returnedResultPrompt || conversationPrompt || !opts.extraSystemPrompt
-            ? 0
-            : opts.extraSystemPrompt.length + 2,
-        text: returnedResultPrompt ? extraSystemPrompt : conversationPrompt || deliveryFormat || "",
+        start: conversationPrompt || !callerPrompt ? 0 : callerPrompt.length + 2,
+        text: conversationPrompt || deliveryFormat || "",
       },
     };
   }
