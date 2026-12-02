@@ -500,8 +500,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
   let completesTurn = false;
   let holdsForInput = false;
+  let failed = false;
   if (message.type === "result") {
-    const failed = isFailedClaudeResult(message);
+    failed = isFailedClaudeResult(message);
     const origin = isRecord(message.origin) ? message.origin : undefined;
     const taskNotification = origin?.kind === "task-notification" && origin.subkind === undefined;
     const runTaskId =
@@ -561,7 +562,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
   if (completesTurn) {
-    completeTurn(session, turn, isFailedClaudeResult(message));
+    completeTurn(session, turn, failed);
   }
 }
 
