@@ -4,7 +4,6 @@ import {
   copyInternalToolResultState,
   getInternalToolResultProvenance,
 } from "../../packages/agent-core/src/internal-hooks.js";
-import { buildAdjustedParamsKey } from "./agent-tools.before-tool-call.state.js";
 
 /** Host-owned effect provenance for one completed tool lifecycle. */
 export type ToolEffectReceipt = Readonly<{
@@ -12,7 +11,6 @@ export type ToolEffectReceipt = Readonly<{
 }>;
 
 const NO_START_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "not_started" });
-const READ_COMPLETED_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "read_completed" });
 type ToolExecutionRefusal = Readonly<{ kind: "gated" | "blocked"; reason: string }>;
 const executionRefusals = new WeakMap<object, ToolExecutionRefusal>();
 
@@ -44,19 +42,16 @@ export function markToolExecutionNotStarted<T>(value: T): T {
 }
 
 type ToolReadCall = { runId: string; toolName: string; toolCallId: string; arguments: unknown };
-const completedReads = new WeakMap<
-  object,
-  Omit<ToolReadCall, "runId"> & { callKey: string; settled: boolean }
->();
+const issuedReads = new WeakMap<object, ToolReadCall>();
 
 /** Only the host's operation executor issues this proof. Public result data is never proof. */
 export function captureToolReadReceipt(call: ToolReadCall) {
   if (!call.toolCallId || !call.runId.trim()) {
     return undefined;
   }
-  let captured: unknown;
+  let args: unknown;
   try {
-    captured = structuredClone(call.arguments);
+    args = structuredClone(call.arguments);
   } catch {
     return undefined;
   }
@@ -64,27 +59,19 @@ export function captureToolReadReceipt(call: ToolReadCall) {
     if (getInternalToolResultProvenance(result)) {
       return result;
     }
-    const provenance = {};
-    // Address the same invocation as the terminal observer's other tool-call facts.
-    // Retain its call ID as well: both components of the lifecycle key can contain a colon.
-    completedReads.set(provenance, {
-      callKey: buildAdjustedParamsKey(call),
-      toolName: call.toolName,
-      toolCallId: call.toolCallId,
-      arguments: captured,
-      settled: false,
-    });
+    const receipt = {};
+    issuedReads.set(receipt, { ...call, arguments: args });
     return attachInternalToolResultProvenance(
       copyInternalToolResultState(result, { ...result }),
-      provenance,
+      receipt,
     );
   };
 }
 
 /** Returning a nested tool's result does not certify the enclosing callback. */
 export function withoutToolReadReceipt<T extends object>(result: T): T {
-  const provenance = getInternalToolResultProvenance(result);
-  return provenance && completedReads.has(provenance)
+  const receipt = getInternalToolResultProvenance(result);
+  return receipt && issuedReads.has(receipt)
     ? attachInternalToolResultProvenance(
         copyInternalToolResultState(result, { ...result }),
         undefined,
@@ -92,39 +79,33 @@ export function withoutToolReadReceipt<T extends object>(result: T): T {
     : result;
 }
 
-export function readToolEffectReceipt(value: unknown): ToolEffectReceipt | undefined {
-  if (typeof value !== "object" || value === null) {
-    return undefined;
-  }
-  const provenance = getInternalToolResultProvenance(value);
-  return provenance === NO_START_RECEIPT || (provenance && executionRefusals.has(provenance))
-    ? NO_START_RECEIPT
-    : undefined;
-}
-
-/** A result can settle only the successful call for which the host issued it, once. */
-export function settleToolEffectReceipt(
-  value: unknown,
-  call?: ToolReadCall & { successfulRead: boolean },
-): ToolEffectReceipt | undefined {
-  const provenance =
-    typeof value === "object" && value !== null && getInternalToolResultProvenance(value);
-  const read = provenance && completedReads.get(provenance);
-  if (!read) {
-    return readToolEffectReceipt(value);
-  }
+/** Spend the read receipt issued for exactly this call; it proves nothing for any other call. */
+export function consumeToolReadReceipt(value: unknown, call: ToolReadCall): boolean {
+  const receipt =
+    typeof value === "object" && value !== null
+      ? getInternalToolResultProvenance(value)
+      : undefined;
+  const read = receipt && issuedReads.get(receipt);
   if (
-    read.settled ||
-    !call ||
-    read.callKey !== buildAdjustedParamsKey(call) ||
-    read.toolCallId !== call.toolCallId ||
+    !receipt ||
+    !read ||
+    read.runId !== call.runId ||
     read.toolName !== call.toolName ||
+    read.toolCallId !== call.toolCallId ||
     !isDeepStrictEqual(read.arguments, call.arguments)
   ) {
-    return { state: "uncertain" };
+    return false;
   }
-  read.settled = true;
-  return call.successfulRead ? READ_COMPLETED_RECEIPT : { state: "uncertain" };
+  issuedReads.delete(receipt);
+  return true;
+}
+
+export function readToolEffectReceipt(value: unknown): ToolEffectReceipt | undefined {
+  return typeof value === "object" &&
+    value !== null &&
+    (getInternalToolResultProvenance(value) === NO_START_RECEIPT || readToolExecutionRefusal(value))
+    ? NO_START_RECEIPT
+    : undefined;
 }
 
 export function consumeToolExecutionNotStarted(value: unknown): boolean {

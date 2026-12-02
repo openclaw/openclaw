@@ -193,6 +193,18 @@ export async function prepareToolExecutionEnd(
   const resultRecord = asOptionalObjectRecord(result);
   const terminate =
     resultRecord !== undefined && "terminate" in resultRecord && resultRecord.terminate === true;
+  const terminalMeta: (typeof ctx.state.toolMetas)[number] = {
+    toolName,
+    toolCallId,
+    ...(startData?.parentToolCallId ? { parentToolCallId: startData.parentToolCallId } : {}),
+    meta,
+    replaySafe: !executionStarted || callSummary.replaySafe,
+    isError: observerIsError,
+    ...(terminate ? { terminate: true } : {}),
+    ...(asyncStarted ? { asyncStarted: true, ...asyncTaskIds } : {}),
+    ...(codeModeSuspended ? { codeModeSuspended: true } : {}),
+  };
+  ctx.state.toolMetas.push(terminalMeta);
   const acceptedSessionSpawn =
     toolName === "sessions_spawn" && !isToolError
       ? normalizeAcceptedSessionSpawnResult(sanitizedResult)
@@ -245,18 +257,9 @@ export async function prepareToolExecutionEnd(
         }
       : {}),
   });
-  const terminalMeta: (typeof ctx.state.toolMetas)[number] = {
-    toolName,
-    toolCallId,
-    ...(startData?.parentToolCallId ? { parentToolCallId: startData.parentToolCallId } : {}),
-    meta,
-    replaySafe: !terminal.sideEffectEvidence,
-    isError: observerIsError,
-    ...(terminate ? { terminate: true } : {}),
-    ...(asyncStarted ? { asyncStarted: true, ...asyncTaskIds } : {}),
-    ...(codeModeSuspended ? { codeModeSuspended: true } : {}),
-  };
-  ctx.state.toolMetas.push(terminalMeta);
+  if (terminal.effectReceipt.state === "read_completed") {
+    terminalMeta.replaySafe = true;
+  }
   const toolUsageId = nestedToolUsageId === undefined ? startData?.toolUsageId : nestedToolUsageId;
   if (
     ctx.params.toolUsageRecorder &&

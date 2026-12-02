@@ -10,7 +10,11 @@ import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-deliv
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
 import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
-import { buildToolEffectReceipt, settleToolEffectReceipt } from "./tool-effect-receipt.js";
+import {
+  buildToolEffectReceipt,
+  consumeToolReadReceipt,
+  readToolEffectReceipt,
+} from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
 import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
@@ -49,6 +53,7 @@ export function createToolTerminalObserver(
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
   return (observation) => {
+    const effectReceipt = readToolEffectReceipt(observation.result);
     const trackedExecutionStarted = observation.toolCallId
       ? consumeTrackedToolExecutionStarted(observation.toolCallId, runId)
       : undefined;
@@ -58,36 +63,31 @@ export function createToolTerminalObserver(
     const executionPrevented = observation.toolCallId
       ? peekPreExecutionBlockedToolCall(observation.toolCallId, runId)
       : false;
+    const executionStarted =
+      (trackedExecutionStarted ?? observation.executionStarted ?? true) &&
+      !executionPrevented &&
+      effectReceipt?.state !== "not_started";
     const executedArguments = asRecord(trackedArguments) ?? asRecord(observation.arguments);
-    const entered =
-      (trackedExecutionStarted ?? observation.executionStarted ?? true) && !executionPrevented;
     const mutation = observation.ownerMutation
       ? buildToolMutationState(observation.toolName, executedArguments, {
           ownerKey: observation.ownerMutation.ownerKey,
         })
       : (observation.nativeMutation ??
         buildToolMutationState(observation.toolName, executedArguments));
-    const effectReceipt = settleToolEffectReceipt(
-      observation.result,
-      observation.toolCallId
-        ? {
-            runId,
-            toolName: observation.toolName,
-            toolCallId: observation.toolCallId,
-            arguments: executedArguments,
-            successfulRead:
-              entered &&
-              observation.outcome === "success" &&
-              // A mixed tool defaults to mutating. Only a receipt for its exact call overrides that default.
-              !observation.nativeMutation?.mutatingAction &&
-              (observation.ownerMutation !== undefined || !mutation.mutatingAction),
-          }
-        : undefined,
-    );
-    const executionStarted = entered && effectReceipt?.state !== "not_started";
-    const replaySafe =
-      effectReceipt?.state === "read_completed" ||
-      (effectReceipt?.state !== "uncertain" && (observation.replaySafe ?? mutation.replaySafe));
+    // A mixed tool defaults to mutating. Only the receipt for this exact successful call overrides that.
+    const readCompleted =
+      observation.toolCallId !== undefined &&
+      consumeToolReadReceipt(observation.result, {
+        runId,
+        toolName: observation.toolName,
+        toolCallId: observation.toolCallId,
+        arguments: executedArguments,
+      }) &&
+      executionStarted &&
+      observation.outcome === "success" &&
+      !observation.nativeMutation?.mutatingAction &&
+      (observation.ownerMutation !== undefined || !mutation.mutatingAction);
+    const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
     // Steering skips and handled message omissions neither fail nor recover earlier work.
     const preservesFailure =

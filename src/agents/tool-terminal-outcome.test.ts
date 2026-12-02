@@ -76,17 +76,17 @@ describe("tool terminal outcome observer", () => {
       arguments: { action: "snapshot" },
     };
     const result = captureToolReadReceipt(call)!(jsonResult({}));
-    const terminal = createToolTerminalObserver(runId)({
-      toolName,
-      toolCallId,
-      arguments: { action },
-      result,
-      outcome: "success",
-    });
-    expect(terminal).toMatchObject({
-      sideEffectEvidence: true,
-      effectReceipt: { state: "uncertain" },
-    });
+    const observe = ({ runId: observerRunId, ...observed }: typeof call) =>
+      createToolTerminalObserver(observerRunId)({
+        ...observed,
+        result,
+        outcome: "success",
+        replaySafe: false,
+      }).sideEffectEvidence;
+    expect(observe({ runId, toolName, toolCallId, arguments: { action } })).toBe(true);
+    // The receipt still certifies its own call, once.
+    expect(observe(call)).toBe(false);
+    expect(observe(call)).toBe(true);
   });
 
   it.each([
