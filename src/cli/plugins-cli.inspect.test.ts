@@ -363,7 +363,7 @@ describe("plugins cli inspect", () => {
               origin: "config",
               source: `${sourceDir}/plugins/broken/index.ts`,
               status: "error",
-              error: `failed to load ${homeDir}/plugins/broken/runtime.ts`,
+              error: `failed to load ${homeDir}/plugins/broken/runtime.ts: stage\u2028one\u2029two`,
             }),
           ],
           diagnostics: [
@@ -390,7 +390,8 @@ describe("plugins cli inspect", () => {
       }
       expect(logs[0]).not.toMatch(/Plugin errors:|Docs:/);
       const source = `${displayedSourceDir}/plugins/broken/index.ts`;
-      const error = "failed to load $OPENCLAW_HOME/plugins/broken/runtime.ts";
+      const error =
+        "failed to load $OPENCLAW_HOME/plugins/broken/runtime.ts: stage\u2028one\u2029two";
       expect(JSON.parse(logs[0] ?? "null")).toMatchObject({
         ok: false,
         pluginErrors: [{ id: "broken", error, source }],
@@ -416,6 +417,8 @@ describe("plugins cli inspect", () => {
         await plugins("doctor");
       });
       const human = logs.join("\n");
+      expect(human).toContain("stage\\u2028one\\u2029two");
+      expect(human).not.toMatch(/[\u2028\u2029]/u);
       expect(human).toContain(`  active: ${displayedSourceDir}/plugins/broken/index.ts (config)`);
       expect(human).toContain(`  shadowed: ${displayedSourceDir}/plugins/shadowed/index.ts`);
     },
