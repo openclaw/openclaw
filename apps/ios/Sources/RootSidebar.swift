@@ -9,6 +9,7 @@ struct RootSidebar: View {
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     @State private var pullToSearch = RootSidebarPullTracker()
     @State private var collapsedParents: Set<String> = []
+    @State private var shownChildren: [String: Int] = [:]
     @State private var presentedAttention: OpenClawChatAttentionPresentation?
     @State private var hasShownStartupSkeleton = false
     @AppStorage("sidebar.pinnedSessionsCollapsed") private var pinnedSessionsCollapsed = false
@@ -268,7 +269,10 @@ struct RootSidebar: View {
                     targetID: "section:recent")
             }
             if !self.sessionsCollapsed {
-                let rows = Self.sessionRows(in: sections, collapsedParents: self.collapsedParents)
+                let rows = Self.sessionRows(
+                    in: sections,
+                    collapsedParents: self.collapsedParents,
+                    shownChildren: self.shownChildren)
                 if self.model.isRefreshing, self.model.sessions.isEmpty {
                     self.loadingSessionsRow
                 } else if rows.isEmpty, !hasPinnedSessions {
@@ -498,13 +502,23 @@ struct RootSidebar: View {
         nodes.flatMap { [$0] + self.flattened($0.children) }
     }
 
+    /// The drawer lists families newest first, and stops before the family that would pass the cap, so a parent
+    /// never shows without the children it has open.
     static func sessionRows(
-        in sections: [ChatSessionSidebarModel.Section], collapsedParents: Set<String>) -> [ChatSessionSidebarModel.Row]
+        in sections: [ChatSessionSidebarModel.Section],
+        collapsedParents: Set<String>,
+        shownChildren: [String: Int] = [:]) -> [SessionFamilyRow]
     {
-        let rows = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) {
-            !collapsedParents.contains($0.id)
+        let roots = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) { _ in
+            false
+        }.map(\.node)
+        var rows: [SessionFamilyRow] = []
+        for root in roots {
+            let family = SessionFamilyRows.rows([root], collapsed: collapsedParents, shownChildren: shownChildren)
+            guard rows.isEmpty || rows.count + family.count <= Self.recentSessionCap else { break }
+            rows += family
         }
-        return Array(rows.prefix(Self.recentSessionCap))
+        return rows
     }
 
     static let recentSessionCap = 15
@@ -517,35 +531,65 @@ struct RootSidebar: View {
         let approvals: [OpenClawChatAttentionRequest]
     }
 
-    private func displayRows(_ nodes: [ChatSessionSidebarModel.Node]) -> [ChatSessionSidebarModel.Row] {
-        ChatSessionSidebarModel.rows(nodes) { node in
-            !self.collapsedParents.contains(node.id)
-        }
+    private func displayRows(_ nodes: [ChatSessionSidebarModel.Node]) -> [SessionFamilyRow] {
+        SessionFamilyRows.rows(nodes, collapsed: self.collapsedParents, shownChildren: self.shownChildren)
     }
 
-    private func sessionTreeRow(
-        _ row: ChatSessionSidebarModel.Row,
-        rowPass: SessionRowPass) -> some View
-    {
-        HStack(spacing: 0) {
-            self.sessionButton(row.node, rowPass: rowPass)
-            if !row.node.children.isEmpty {
-                Button {
-                    if !self.collapsedParents.insert(row.id).inserted {
-                        self.collapsedParents.remove(row.id)
-                    }
-                } label: {
-                    Image(systemName: self.collapsedParents.contains(row.id) ? "chevron.right" : "chevron.down")
-                        .font(OpenClawType.captionSemiBold)
-                        .frame(width: 32, height: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(self.collapsedParents.contains(row.id)
-                    ? String(localized: "Show Sub-sessions") : String(localized: "Hide Sub-sessions"))
+    /// Each level of children moves in by this much; the line under a parent sits under its title's first letter.
+    static let familyIndent: CGFloat = 18
+    static let familyGuideOffset: CGFloat = 13
+
+    private func familyGuides(depth: Int) -> some View {
+        ZStack(alignment: .leading) {
+            ForEach(0..<depth, id: \.self) { level in
+                SessionFamilyGuide(offset: Self.familyGuideOffset + CGFloat(level) * Self.familyIndent)
             }
         }
-        .padding(.leading, CGFloat(row.depth) * 12)
-        .modifier(RootSidebarAnchoredRow(id: row.id, anchor: self.scrollAnchor))
+        // Bridge the gap between drawer rows so the line reads as one.
+        .padding(.vertical, -2)
+    }
+
+    @ViewBuilder
+    private func sessionTreeRow(
+        _ row: SessionFamilyRow,
+        rowPass: SessionRowPass) -> some View
+    {
+        switch row {
+        case let .session(node, depth):
+            HStack(spacing: 0) {
+                self.sessionButton(node, rowPass: rowPass)
+                if !node.children.isEmpty {
+                    SessionFamilyDisclosure(
+                        parentID: node.id,
+                        childCount: node.children.count,
+                        isExpanded: !self.collapsedParents.contains(node.id),
+                        font: .system(size: 11, weight: .semibold),
+                        countFont: OpenClawType.caption2Medium)
+                    {
+                        withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
+                            if !self.collapsedParents.insert(node.id).inserted {
+                                self.collapsedParents.remove(node.id)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.leading, CGFloat(depth) * Self.familyIndent)
+            .background { self.familyGuides(depth: depth) }
+            .modifier(RootSidebarAnchoredRow(id: node.id, anchor: self.scrollAnchor))
+        case let .showMore(parentID, depth, hiddenCount):
+            SessionFamilyShowMoreButton(
+                hiddenCount: hiddenCount,
+                leading: CGFloat(depth) * Self.familyIndent + 10,
+                font: OpenClawType.captionMedium)
+            {
+                withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
+                    self.shownChildren[parentID] = SessionFamilyRows.nextLimit(after: self.shownChildren[parentID])
+                }
+            }
+            .background { self.familyGuides(depth: depth) }
+            .accessibilityIdentifier("RootTabs.Sidebar.ShowMore.\(parentID)")
+        }
     }
 
     private func sessionButton(
