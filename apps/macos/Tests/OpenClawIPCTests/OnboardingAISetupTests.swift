@@ -1,5 +1,4 @@
 import AppKit
-import ApplicationServices
 import ConcurrencyExtras
 import CryptoKit
 import Foundation
@@ -886,7 +885,6 @@ private func pressOnboardingEntryButton(_ title: String, in root: NSView) async 
 }
 
 private enum AISetupAccessibilityError: Error {
-    case requestFailed(code: Int32)
     case missingGetter(String)
 }
 
@@ -894,20 +892,10 @@ private enum AISetupAccessibilityError: Error {
 private func inspectAISetupAccessibility(_ root: NSView) async throws
     -> (labels: [String], actions: [String: Bool])
 {
-    // A real client request materializes SwiftUI's lazy AX tree. Keep MainActor free
-    // for AppKit's reply; window metadata is not used to select the retained root.
-    let (requestedOnMainThread, result) = await Task.detached {
-        let application = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-        var windows: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &windows)
-        return (pthread_main_np() != 0, result)
-    }.value
-    // Swift Testing runs suites concurrently in this process; a global executor override
-    // would move this request, and every other suite's work, onto main.
-    #expect(!requestedOnMainThread)
-    guard result == .success else {
-        throw AISetupAccessibilityError.requestFailed(code: result.rawValue)
-    }
+    // A process-wide executor override would send other suites' detached work to main.
+    let detachedTaskRanOnMain = await Task.detached { pthread_main_np() != 0 }.value
+    #expect(!detachedTaskRanOnMain)
+    try AppKitTestSupport.primeAccessibility(in: root)
     func required<T>(_ getter: T?, _ name: String) throws -> T {
         guard let getter else { throw AISetupAccessibilityError.missingGetter(name) }
         return getter
@@ -957,7 +945,6 @@ private func inspectAISetupSurface(
     _ content: some View,
     colorScheme: ColorScheme = .light
 ) async -> (labels: [String], actions: [String: Bool]) {
-    // Self-process AX enumerates all windows; keep this fixture isolated through teardown.
     await TestIsolation.withIsolatedState {
         _ = AppKitTestSupport.application
         var appeared = false
