@@ -114,14 +114,15 @@ const runtimeConsumers: readonly {
     mode: "runtime",
     dir: "",
   },
-  {
-    file: "src/entry.memory-json.test.ts",
-    configs: ["test/vitest/vitest.infra.config.ts"],
-    mode: "runtime",
-    dir: "",
-  },
+  ...["src/entry.memory-json.test.ts", "test/openai-model-discovery-auth-order.test.ts"].map(
+    (file) => ({
+      file,
+      configs: ["test/vitest/vitest.infra.config.ts"],
+      mode: "runtime" as const,
+      dir: "",
+    }),
+  ),
   ...[
-    "test/openai-model-discovery-auth-order.test.ts",
     "test/plugin-npm-runtime-build.test.ts",
     "test/scripts/plugin-inventory-module-refs.test.ts",
     "test/scripts/qa-flow-bundle.test.ts",
@@ -280,7 +281,6 @@ const runtimeConsumers: readonly {
     "src/agents/agent-command-local.test.ts",
     "src/cli/acp-cli-exit.process.test.ts",
     "src/cli/update-dry-run-state.process.test.ts",
-    "src/cli/update-cli/update-command-rollback.test.ts",
     "src/cli/update-cli/update-command-post-update-recovery.test.ts",
     "src/cli/update-cli/update-command-service.integration.test.ts",
     "src/cli/update-cli/update-command-preflight.integration.test.ts",
@@ -293,6 +293,7 @@ const runtimeConsumers: readonly {
   ...[
     "src/cli/update-cli/update-command-migrated-schema.test.ts",
     "src/cli/update-cli/update-command-migrated.test.ts",
+    "src/cli/update-cli/update-command-rollback.test.ts",
   ].map((file) => ({
     file,
     configs: ["test/vitest/vitest.cli-process.config.ts"],

@@ -296,90 +296,6 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         }
     }
 
-    public func storeCanonicalTranscript(
-        sessionKey: String,
-        agentID: String?,
-        messages: [OpenClawChatMessage],
-        canonicalMessageIdempotencyKeys: Set<String>) async
-    {
-        self.observeCanonicalMessageIdempotencyKeys(canonicalMessageIdempotencyKeys)
-        // Every local user echo uses the `<runId>:user` convention. Requiring
-        // explicit gateway proof also rejects a canceled echo captured by an
-        // overlapping history reconciliation before its state row was deleted.
-        let canonicalOnly = messages.filter { message in
-            guard message.role.lowercased() == "user",
-                  let key = message.idempotencyKey,
-                  key.hasSuffix(":user")
-            else { return true }
-            return canonicalMessageIdempotencyKeys.contains(key)
-        }
-        guard !self.isRetired else { return }
-        let normalizedAgentID = Self.normalizedAgentID(agentID)
-        let gatewayID = self.gatewayID
-        do {
-            try await self.databases.cacheQueue.write { db in
-                try Self.replaceTranscript(
-                    db,
-                    gatewayID: gatewayID,
-                    sessionKey: sessionKey,
-                    agentID: normalizedAgentID,
-                    messages: canonicalOnly)
-            }
-        } catch {
-            cacheLogger.error("gateway transcript cache write failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    public func mergeCanonicalTranscriptMessage(
-        sessionKey: String,
-        agentID: String?,
-        message: OpenClawChatMessage,
-        canonicalMessageIdempotencyKey: String) async
-    {
-        self.observeCanonicalMessageIdempotencyKeys([canonicalMessageIdempotencyKey])
-        guard !self.isRetired else { return }
-        let normalizedAgentID = Self.normalizedAgentID(agentID)
-        let gatewayID = self.gatewayID
-        do {
-            try await self.databases.cacheQueue.write { db in
-                let rows = try Row.fetchAll(
-                    db,
-                    sql: """
-                    SELECT payload_json FROM cached_messages
-                    WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-                    ORDER BY position
-                    """,
-                    arguments: [gatewayID, sessionKey, normalizedAgentID])
-                var cached = rows.compactMap { row -> OpenClawChatMessage? in
-                    let payload: String = row["payload_json"]
-                    return try? JSONDecoder().decode(OpenClawChatMessage.self, from: Data(payload.utf8))
-                }
-                if let index = cached.firstIndex(where: {
-                    $0.idempotencyKey?.trimmingCharacters(in: .whitespacesAndNewlines) ==
-                        canonicalMessageIdempotencyKey
-                }) {
-                    cached[index] = message
-                } else if let timestamp = message.timestamp,
-                          let index = cached.firstIndex(where: {
-                              ($0.timestamp ?? .greatestFiniteMagnitude) > timestamp
-                          })
-                {
-                    cached.insert(message, at: index)
-                } else {
-                    cached.append(message)
-                }
-                try Self.replaceTranscript(
-                    db,
-                    gatewayID: gatewayID,
-                    sessionKey: sessionKey,
-                    agentID: normalizedAgentID,
-                    messages: cached)
-            }
-        } catch {
-            cacheLogger.error("gateway transcript cache merge failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
     public nonisolated func observeCanonicalMessageIdempotencyKeys(_ keys: Set<String>) {
         self.canonicalMessageProofHub.observe(keys)
     }
@@ -422,61 +338,6 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         self.isRetired = true
         self.storeChangeRelay.cancel()
         self.storeChangeHub.finish()
-    }
-}
-
-extension OpenClawChatSQLiteTranscriptCache {
-    private nonisolated static func replaceTranscript(
-        _ db: Database,
-        gatewayID: String,
-        sessionKey: String,
-        agentID: String,
-        messages: [OpenClawChatMessage]) throws
-    {
-        let bounded = cacheableMessages(messages)
-        let encoded = try bounded.map(encodeJSON)
-        try db.execute(
-            sql: """
-            DELETE FROM cached_transcripts
-            WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-            """,
-            arguments: [gatewayID, sessionKey, agentID])
-        guard !bounded.isEmpty else { return }
-        try db.execute(
-            sql: """
-            INSERT INTO cached_transcripts(gateway_id, session_key, agent_id, updated_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            arguments: [gatewayID, sessionKey, agentID, Date().timeIntervalSince1970])
-        for (position, pair) in zip(bounded, encoded).enumerated() {
-            try db.execute(
-                sql: """
-                INSERT INTO cached_messages(
-                    gateway_id, session_key, agent_id, position,
-                    timestamp_ms, idempotency_key, payload_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                arguments: [
-                    gatewayID,
-                    sessionKey,
-                    agentID,
-                    position,
-                    pair.0.timestamp,
-                    pair.0.idempotencyKey,
-                    pair.1,
-                ])
-        }
-        try db.execute(
-            sql: """
-            DELETE FROM cached_transcripts
-            WHERE rowid IN (
-                SELECT rowid FROM cached_transcripts
-                WHERE gateway_id = ?
-                ORDER BY updated_at DESC, rowid DESC
-                LIMIT -1 OFFSET ?
-            )
-            """,
-            arguments: [gatewayID, self.maxCachedTranscripts])
     }
 }
 
@@ -1579,9 +1440,13 @@ extension OpenClawChatSQLiteTranscriptCache {
         return queuedBytes <= self.maxQueuedAttachmentBytes - commandBytes
     }
 
-    private static func encodeJSON(_ value: some Encodable) throws -> String {
+    static func makeCacheEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try String(bytes: encoder.encode(value), encoding: .utf8)!
+        return encoder
+    }
+
+    private static func encodeJSON(_ value: some Encodable) throws -> String {
+        try String(bytes: self.makeCacheEncoder().encode(value), encoding: .utf8)!
     }
 }

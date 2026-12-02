@@ -438,7 +438,9 @@ export function createRequestBoundaryCompaction(params: {
           const compacted = await compactWithSafetyTimeout(
             (timeoutSignal) =>
               requestPreparedOpenAIResponsesCompaction(
-                streamFn,
+                // V2 sends this foreground context plus a transport-level compaction trigger.
+                (compactionModel, compactionContext, compactionOptions) =>
+                  streamFn(compactionModel, compactionContext, compactionOptions, requestAnchor),
                 model,
                 context,
                 { ...requestOptions, signal: timeoutSignal },

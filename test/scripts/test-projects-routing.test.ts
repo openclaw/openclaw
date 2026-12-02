@@ -142,6 +142,7 @@ describe("test-projects args", () => {
 
   it.each([
     "src/cli/update-cli/update-command-post-update-repair.test.ts",
+    "src/cli/update-cli/update-command-rollback.test.ts",
     "src/cli/update-cli/update-command-migrated.test.ts",
     "src/cli/update-cli/update-command-migrated-schema.test.ts",
     "src/infra/update-managed-service-handoff-lifecycle.test.ts",
@@ -154,6 +155,7 @@ describe("test-projects args", () => {
   });
 
   it.each([
+    "src/cli/update-cli/update-command-rollback.test.ts",
     "src/cli/update-cli/update-command-migrated.test.ts",
     "src/cli/update-cli/update-command-migrated-schema.test.ts",
   ])("retains built workers when watching %s", (file) => {

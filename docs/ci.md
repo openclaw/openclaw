@@ -133,6 +133,8 @@ the PR failure classifier continues to compare against hourly main CI's matching
 
 Full hybrid extension lint packs the same standard chunks into three existing rows, sharing setup and SDK preparation within each row. Targeted plans and frozen routes retain their existing layout; see [runner profiles](/ci/runners#runner-backend-modes).
 
+Full GitHub-profile lint plans share six extension lint stripes across five core lint rows. The extra sixth stripe runs with the first selected SDK consumer, keeping the last core stripe from carrying two extension stripes. Coverage, runner count, and deadlines stay unchanged.
+
 Full hybrid PR checks share central formatting and scripts lint with core lint stripe 1 when those are the complete central command inventory. The existing 16-class runner executes them sequentially within its 15-minute deadline, removing one checkout and dependency setup. Additional central checks, targeted core stripes, and plans without another required check row retain their separate lint job. Central lint still runs after a core lint failure and fails the shared job if it fails.
 
 Default fork first attempts run their existing core lint stripes on Blacksmith16, retaining the same core and extension chunk assignments and restore-only caches. Retries and the GitHub override remain hosted; see [runner placement](/ci/runners#runners).
@@ -222,6 +224,18 @@ and child resolve the same include-file selection;
 broad or mixed selections, extra Vitest arguments, and groups requiring a build
 retain the full registry. Test inventory, process isolation, and artifact
 verification are unchanged.
+
+The exact worker-lifecycle source checker uses the tooling-only compiled-worker
+registry. It checks synthetic Git trees and lifecycle declarations without loading
+a Gateway or runtime fixture. Mixed selections and extra Vitest arguments retain
+the full registry.
+
+The CI Git-owner and Linux checkout fixtures also use the tooling-only registry.
+They execute native Git, Python, and JavaScript fixtures without compiled runtime
+workers; mixed selections keep the full registry.
+
+The changed-file check routing suite also uses tooling-only workers. Its Git,
+formatter, and lint fixtures keep their existing process boundaries and checks.
 
 When the artifact producer selects both channels and core support checks with
 matching compiler heap options, they share one full compiled-worker generation.

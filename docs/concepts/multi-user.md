@@ -233,20 +233,21 @@ Selected mentions render as distinct person references in the transcript. Hover,
 
 The picker includes known Gateway profiles eligible to read the session, including people who are offline. Its online indicator is only a connection hint, not an eligibility requirement. Sign in with a durable Gateway profile to use human mentions. Guests with session-only permissions can select eligible people in existing conversations they are allowed to write in. A mention adds personal discovery involvement, not authored participation or Git contributor credit. The Gateway rechecks the recipient's current access when creating and displaying it.
 
-For roles with `sessions.others: "invited"`, the creator or an administrator can
-also select people who are not yet session members. Sending that selected
+For roles with `sessions.others: "invited"`, or `"view"` and `"suggest"` roles
+with `sessions.maxInvitedAccess`, the creator or an administrator can also
+select people who are not yet session members. Sending that selected
 @mention grants membership when the original human message is committed.
 Plain text, assistant output, and mentions removed by approval do not grant access.
 Other participants cannot invite new members. Draft and incognito restrictions
 remain in force, and mentions never change the session's visibility.
 
-Remove a person from session members to revoke invitation access. Work that person
-started in the session stops at once: a running reply keeps its partial text, and its
-child agents and commands end. Lowering their access (for example from send to read)
-stops it the same way, and lowering a person's role with `users.setRole` stops their
-work in every session. The session shows "Stopped 1 run started by Carol: their access
-to this session changed." Their
-next message is checked against the new access. Configuration reloads and role
+Removing a member or lowering their access from send to read stops their work in that
+session unless their device can still send. For example, if an invitee starts a reply
+in a shared session, making the session a draft does not stop that reply. Removing the
+invitee afterward does. A stopped reply keeps its partial text, and its child agents and
+commands end. Lowering a person's role with `users.setRole` stops their work in every
+session. The session shows "Stopped 1 run started by Carol: their access to this session
+changed." Their next message is checked against the new access. Configuration reloads and role
 definition edits apply to the next message only. An old message retry cannot restore
 access, even after a restart. A new selected mention from the
 creator or an administrator can invite them again. Access is committed with the message. If the later Inbox notification fails,

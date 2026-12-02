@@ -81,7 +81,7 @@ describe("ordinary session event execution", () => {
     async (runtime, { signal, onTestFinished }) => {
       const queue = createQueueCase({ cap: 1 }, 2);
       onTestFinished(() => {
-        clearFollowupQueue(queue.key);
+        clearFollowupQueue(queue.key, "reset");
       });
       const completion = createFollowupRun({
         inputProvenance: { kind: "internal_system", sourceTool: "exec" },

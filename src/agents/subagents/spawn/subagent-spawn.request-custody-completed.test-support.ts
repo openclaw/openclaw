@@ -384,6 +384,8 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             expectDefined(nativeCompletion, "native child completion"),
             signal,
           ).catch(reportNativeFailure);
+          // Native completion can precede its detached requester-settlement wake.
+          await withinTest(options.settleRootWork(true), signal);
           expect(runningCommand.exited).toBe(true);
           expect(
             isPidDefinitelyDead(expectDefined(runningCommand.pid, "completed child command pid")),

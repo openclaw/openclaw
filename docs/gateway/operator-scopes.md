@@ -432,19 +432,25 @@ administrative session access.
 
 Connection scopes and draft/incognito restrictions remain in force.
 
-A collaborator whose role has `sessions.others: "invited"` and who holds a
-session membership may only tighten that session's permission mode
+A collaborator whose role has `sessions.others: "invited"` or
+`sessions.maxInvitedAccess` and who holds a session membership may only tighten
+that session's permission mode
 (`read-only` < `guarded` < `workspace` < `full`). They cannot clear an explicit
 override to Default; from an unset default, only `read-only` is provably tighter.
-This restriction does not apply to the creator, administrators, or teammates
-with role-wide `view`, `suggest`, or `write` access, even if they are also members.
+This restriction does not apply to the creator, administrators, teammates with
+role-wide `write` access, or members whose `view` or `suggest` role has no
+`maxInvitedAccess`.
 Existing scope checks still apply: `full` and `sandboxMode` changes require
 `operator.admin`. See [Session permission modes](/gateway/permission-modes).
 
 The opt-in Participate policy adds `sessions.maxInvitedAccess` (`"read"`,
-`"suggest"`, or `"send"`) only to roles with `sessions.others: "invited"`.
-Its per-session resolver uses the lower of the stored invitation level and this
-ceiling, treating an unspecified invitation level as `"read"`. Omitting the field
+`"suggest"`, or `"send"`) to roles with `sessions.others` set to `"invited"`,
+`"view"`, or `"suggest"`. Its per-session resolver uses the lower of the stored
+invitation level and this ceiling, treating an unspecified invitation level as
+`"read"`. On a `"view"` or `"suggest"` role, the ceiling applies only to
+sessions where the person is a member; other sessions keep the role-wide
+access. A `"suggest"` role keeps the suggestion flow in member sessions whose
+visibility allows it. Omitting the field
 preserves existing membership behavior. A `"send"` invitation permits bounded
 participation with a session-read scope, not general operator write authority.
 
@@ -467,8 +473,8 @@ level. The role's own unsandboxed sessions remain blocked; roles without this
 opt-in keep the existing sandbox requirement for all sessions.
 
 Set `sessions.invitedTools` to replace the participant tool defaults, or
-`sessions.invitedAlsoAllow` to add to them. Both require `maxInvitedAccess` and
-`sessions.others: "invited"`. Configuring both fields is an error, even if either
+`sessions.invitedAlsoAllow` to add to them. Both require `maxInvitedAccess`.
+Configuring both fields is an error, even if either
 list is empty. With neither field set, the defaults are:
 `read`, `write`, `edit`, `apply_patch`, `ls`, `exec`, `process`, `sessions_spawn`,
 `sessions_yield`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
@@ -593,7 +599,8 @@ To enable invitation-only discovery, set the guest role's `sessions.others` to
 `"invited"` after upgrading. Existing role definitions keep their current behavior.
 Assign the intended profiles to that role, then reconnect them. The creator or an
 admin can add members directly or select a human @mention in an ordinary chat.
-The committed message grants membership to recipients with `"invited"` access.
+The committed message grants membership to recipients with `"invited"` access
+or with a `"view"` or `"suggest"` role that sets `maxInvitedAccess`.
 Removing a member revokes access; replaying the old message cannot regrant it.
 
 Explicitly published sessions remain readable through their sanitized public

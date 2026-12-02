@@ -314,28 +314,33 @@ export async function createRequesterPublicationFixture(
   checkpoint: Mock,
   backend: Backend,
   session: { sessionId: string; sessionKey: string } = REQUEST,
-  repositoryOptions: {
+  options: {
     requestedRef?: Parameters<typeof createRepositoryPublicationFixture>[1];
     baseFiles?: Record<string, string>;
     sourceHistory?: Parameters<typeof createRepositoryPublicationFixture>[5];
     initialCheckpoint?: boolean;
+    initialLocalChanges?: boolean;
   } = {},
 ) {
   const repository =
     backend === "repository"
       ? await createRepositoryPublicationFixture(
           checkpoint,
-          repositoryOptions.requestedRef,
+          options.requestedRef,
           session,
-          repositoryOptions.baseFiles,
-          repositoryOptions.initialCheckpoint,
-          repositoryOptions.sourceHistory,
+          options.baseFiles,
+          options.initialCheckpoint,
+          options.sourceHistory,
         )
       : undefined;
   await persistPublicationTestSession(session.sessionKey);
   const local =
     backend === "local"
-      ? await createRealPublicationWorkspace(undefined, session.sessionKey)
+      ? await createRealPublicationWorkspace(
+          undefined,
+          session.sessionKey,
+          options.initialLocalChanges,
+        )
       : undefined;
   const policy = await createRequesterPolicySources(session, local?.cwd ?? "/repo/worktree");
   const placements =

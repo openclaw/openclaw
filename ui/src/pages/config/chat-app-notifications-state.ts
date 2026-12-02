@@ -31,6 +31,8 @@ export type ChatAppAccount = {
   accountId: string;
   senderId: string;
   channelLabel: string;
+  /** Why the Gateway cannot deliver notifications to this account, when it knows. */
+  unreachable?: string;
 };
 
 export type ChatAppAccountSettings = {
@@ -155,12 +157,18 @@ export class ChatAppNotificationsState {
             channelId,
           });
           return (result.accounts ?? []).flatMap((account) =>
-            account.senderIds.map((senderId) => ({
-              channelId,
-              accountId: account.accountId,
-              senderId,
-              channelLabel: status.channelLabels[channelId] ?? channelId,
-            })),
+            account.senderIds.map((senderId) => {
+              const unreachable = account.unreachable?.find(
+                (entry) => entry.senderId === senderId,
+              )?.reason;
+              return {
+                channelId,
+                accountId: account.accountId,
+                senderId,
+                channelLabel: status.channelLabels[channelId] ?? channelId,
+                ...(unreachable ? { unreachable } : {}),
+              };
+            }),
           );
         }),
       );

@@ -30,7 +30,9 @@ creation. `asciiBox.noSnapshots: true` disables snapshots and
 the VM disk or change Crabbox's configured environment allowlist. The CI and
 release workload policy tries Boat, Daytona, Azure, then AWS;
 Windows, macOS, interactive, desktop, and untrusted routes keep their own policy.
-Explicit Azure `prewarm` and `changed` jobs remain available.
+The `prewarm` and `changed` jobs use Boat `fast` (8 vCPU / 16 GB), matching
+the wrapper's normal proof size and retaining the former Azure presets' memory
+capacity. `prewarm` retains its lease; `changed` stops its lease after the check.
 
 Use the source wrapper for changed proof, rather than the retired
 `testbox-changed` job:

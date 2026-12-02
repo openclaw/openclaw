@@ -561,6 +561,86 @@ describe("Ollama non-interactive onboarding", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    { status: 401, expected: "qwen3:0.6b" },
+    { status: 503, expected: "gpt-oss:120b-cloud" },
+  ])(
+    "auto-selects $expected when the account check returns $status",
+    async ({ status, expected }) => {
+      const cloud = "gpt-oss:120b-cloud";
+      const local = "qwen3:0.6b";
+      const { configure } = startNonInteractive({
+        tagModels: [
+          { name: cloud, size: 307 },
+          { name: local, size: 522_653_767 },
+        ],
+        show: { [cloud]: 131_072, [local]: 40_960 },
+        meResponse: new Response(null, { status }),
+      });
+      const config = await configure();
+      expect(config.agents?.defaults?.model).toEqual({ primary: `ollama/${expected}` });
+    },
+  );
+
+  it("does not pull a signed-out Cloud alias as the suggested model during automatic fallback", async () => {
+    const { configure, fetchMock } = startNonInteractive({
+      tagModels: [
+        { name: "gemma4:latest", remote_host: "https://ollama.com" },
+        { name: "team-model", remote_host: "http://ollama.internal:11434" },
+      ],
+      meResponse: new Response(null, { status: 401 }),
+    });
+    const config = await configure();
+    expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/team-model" });
+    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
+      "http://127.0.0.1:11434/api/pull",
+    );
+  });
+
+  it("rejects a signed-out Cloud-only inventory before automatic setup or destructive reset", async () => {
+    const { configure, runtime, fetchMock } = startNonInteractive({
+      tags: ["gpt-oss:120b-cloud"],
+      show: { "gpt-oss:120b-cloud": 131_072 },
+      meResponse: new Response(null, { status: 401 }),
+    });
+    await expect(configure()).rejects.toThrow("ollama signin");
+    await expect(
+      validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts: {},
+        runtime,
+        resolveApiKey: async () => null,
+      }),
+    ).rejects.toThrow("ollama signin");
+    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
+      "http://127.0.0.1:11434/api/pull",
+    );
+  });
+
+  it("checks unadvertised embedding capabilities before automatic setup or reset", async () => {
+    const { configure, runtime, fetchMock } = startNonInteractive({
+      tags: ["gpt-oss:120b-cloud", "local-embed"],
+      capabilities: { "local-embed": ["embedding"] },
+      meResponse: new Response(null, { status: 401 }),
+    });
+    await expect(configure()).rejects.toThrow("No Ollama chat models");
+    await expect(
+      validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts: {},
+        runtime,
+        resolveApiKey: async () => null,
+      }),
+    ).rejects.toThrow("No Ollama chat models");
+    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
+      "http://127.0.0.1:11434/api/pull",
+    );
+  });
+
   it.each(["gpt-oss:120b-cloud", "team-model"])(
     "rejects the requested Ollama Cloud model %s on a signed-out daemon",
     async (customModelId) => {
