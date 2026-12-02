@@ -237,11 +237,17 @@ describe("incremental history build equivalence", () => {
     { searchOpen: true, showToolCalls: false },
   ])("preserves cold output with search=$searchOpen tools=$showToolCalls", (options) => {
     const { props: base, older } = fixture();
-    const props = { ...base, ...options, searchQuery: compileTranscriptSearch("needle") };
-    const prepended = { ...props, messages: [...older, ...props.messages] };
+    const withQuery = (data: BuildChatItemsProps) => ({
+      ...data,
+      ...options,
+      searchQuery: compileTranscriptSearch("needle"),
+    });
+    const withOlder = { ...base, messages: [...older, ...base.messages] };
+    const props = withQuery(base);
+    const prepended = withQuery(withOlder);
     // New object identities guarantee cold normalization and turn-coalescing inputs.
-    const coldInitial = buildChatItems(structuredClone(props));
-    const coldPrepended = buildChatItems(structuredClone(prepended));
+    const coldInitial = buildChatItems(withQuery(structuredClone(base)));
+    const coldPrepended = buildChatItems(withQuery(structuredClone(withOlder)));
     freezeNormalizedMessages(prepended);
     const initial = buildChatItems(props);
     freezeProjectedMessages(initial);
