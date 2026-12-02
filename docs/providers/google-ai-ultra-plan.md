@@ -45,7 +45,7 @@ Sign in from the Control UI, the CLI, or a private chat. You can connect more th
         Sign in with Google is the default method for `google`. Add `--set-default` to also make `google/gemini-4-hydrogen` your default model. To add a Gemini API key instead, pass `--method api-key`.
       </Step>
       <Step title="Approve access in your browser">
-        OpenClaw opens Google's sign-in page, or prints the link on a remote host. Sign in with your Google AI Ultra account, keep **Use your Google Account to access generative AI capabilities** checked, and approve access.
+        OpenClaw opens Google's sign-in page, or prints the link on a remote host. Sign in with your Google AI Ultra account, keep **Use your Google Account to access generative AI capabilities** checked, and approve access. While it waits for the browser to return, the terminal also asks for the page's address, so a browser on another computer can finish sign-in too (see [Signing in from another computer](#signing-in-from-another-computer)).
       </Step>
       <Step title="Check the result">
         The terminal prints `Google AI Ultra plan connected (<email>)`. Without `--set-default`, it also prints the command that makes `google/gemini-4-hydrogen` your default.
