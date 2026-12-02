@@ -592,9 +592,12 @@ else { console.error("Unexpected GitHub request:", endpoint); process.exit(1); }
     );
   });
 
-  it("short-circuits reuse discovery when exact-head CI already succeeds", () => {
+  it("avoids all fallback discovery when exact-head CI already succeeds", () => {
     let reuseCalled = false;
     const evidence = collectHostedGateEvidence([makeRun("CI", 1, 47)], {
+      loadExactHeadEvidence: () => {
+        throw new Error("healthy exact-head proof must not scan check suites");
+      },
       loadCiReuseCandidates: () => {
         reuseCalled = true;
         throw new Error("exact-head success must not inspect reuse candidates");
@@ -610,6 +613,32 @@ else { console.error("Unexpected GitHub request:", endpoint); process.exit(1); }
       workflows: [expect.objectContaining({ id: 1, headSha: sha })],
     });
     expect(reuseCalled).toBe(false);
+  });
+
+  it.each([
+    ["failure", { status: "completed", conclusion: "failure" }],
+    ["pending", { status: "in_progress", conclusion: null }],
+  ] as const)("retains a newly discovered %s over older successful proof", (_name, outcome) => {
+    // A skipped list row starts fallback; the direct API supplies its actual attempt.
+    expect(() =>
+      collectHostedGateEvidence([makeRun("CI", 2, 50, { conclusion: "skipped" })], {
+        loadExactHeadEvidence: () => ({
+          workflowRuns: [makeRun("CI", 1, 47), makeRun("CI", 2, 50, outcome)],
+          ciGateJobs: [],
+        }),
+      }),
+    ).toThrow("Missing successful recent CI workflow");
+  });
+
+  it("propagates discovery errors without authorizing patch-identical reuse", () => {
+    expect(() =>
+      collectHostedGateEvidence([], {
+        ...patchReuseOptions(),
+        loadExactHeadEvidence: () => {
+          throw new Error("check-suite API unavailable");
+        },
+      }),
+    ).toThrow("check-suite API unavailable");
   });
 
   it.each([

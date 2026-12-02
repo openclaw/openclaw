@@ -59,6 +59,7 @@ type CollectHostedGateEvidenceParams = {
   workflowRuns: WorkflowRun[];
   ciGateJobs?: CiGateJob[];
   loadCiReuseCandidates?: () => WorkflowRun[];
+  loadExactHeadEvidence?: () => { workflowRuns: WorkflowRun[]; ciGateJobs: CiGateJob[] };
   execGit?: ExecGit;
   notApplicableScheduledWorkflows?: string[];
   changelogOnly?: boolean;
@@ -698,6 +699,7 @@ export function collectHostedGateEvidence({
   workflowRuns,
   ciGateJobs = [],
   loadCiReuseCandidates = () => [],
+  loadExactHeadEvidence,
   execGit = runGit,
   notApplicableScheduledWorkflows,
   changelogOnly = false,
@@ -788,24 +790,47 @@ export function collectHostedGateEvidence({
         nowMs,
         ciGateJobs,
       });
-    } catch (exactCiError) {
-      let candidateRuns: WorkflowRun[];
-      try {
-        candidateRuns = loadCiReuseCandidates();
-      } catch {
-        candidateRuns = [];
+    } catch (initialCiError) {
+      let exactCiError = initialCiError;
+      if (loadExactHeadEvidence) {
+        // Only missing/unsuccessful list proof needs the more expensive check scan.
+        // Discovery errors escape: incomplete evidence cannot authorize reuse.
+        const discovered = loadExactHeadEvidence();
+        const runsById = new Map(workflowRuns.map((run) => [run.id, run]));
+        for (const run of discovered.workflowRuns) {
+          runsById.set(run.id, run);
+        }
+        workflowRuns = [...runsById.values()];
+        ciGateJobs = [...ciGateJobs, ...discovered.ciGateJobs];
+        try {
+          ciRun = successfulRunOrThrow(workflowRuns, "CI", sha, {
+            allowManual: true,
+            nowMs,
+            ciGateJobs,
+          });
+        } catch (error) {
+          exactCiError = error;
+        }
       }
-      ciReuse = findPatchIdenticalCiReuse({
-        sha,
-        mainSha,
-        candidateRuns,
-        nowMs,
-        execGit,
-      });
-      if (!ciReuse) {
-        throw exactCiError;
+      if (!ciRun) {
+        let candidateRuns: WorkflowRun[];
+        try {
+          candidateRuns = loadCiReuseCandidates();
+        } catch {
+          candidateRuns = [];
+        }
+        ciReuse = findPatchIdenticalCiReuse({
+          sha,
+          mainSha,
+          candidateRuns,
+          nowMs,
+          execGit,
+        });
+        if (!ciReuse) {
+          throw exactCiError;
+        }
+        ciRun = ciReuse.run;
       }
-      ciRun = ciReuse.run;
     }
   }
 
@@ -1137,14 +1162,19 @@ export function main(argv = process.argv.slice(2), observation?: unknown) {
   }
   // Paths, membership and patch IDs share one snapshot; a newer API base may not exist locally.
   const changedPaths = loadPullRequestChangedPaths(args.mainSha, headSha);
-  const workflowRunsById = new Map(
-    loadWorkflowRuns(args.repo, args.sha, args.recentSha, headBranch).map((run) => [run.id, run]),
-  );
-  // Lists can omit a completed run. Read every hinted outcome before selection,
-  // including newer failures and reruns that must defeat older successful proof.
-  const discoveredRuns = args.changelogOnly
-    ? []
-    : loadHostedWorkflowRunsFromChecks(
+  const workflowRuns = loadWorkflowRuns(args.repo, args.sha, args.recentSha, headBranch);
+  const evidence = collectHostedGateEvidence({
+    sha: args.sha,
+    mainSha: args.mainSha,
+    pr: args.pr,
+    recentSha: args.recentSha,
+    pullRequestCommitShas: loadPullRequestCommitShas({ baseSha: args.mainSha, headSha }),
+    pullRequestHeadBranch: headBranch,
+    pullRequestHeadRepository: headRepository,
+    workflowRuns,
+    ciGateJobs: loadCiGateJobs(args.repo, workflowRuns, args.sha),
+    loadExactHeadEvidence: () => {
+      const discovered = loadHostedWorkflowRunsFromChecks(
         {
           repo: args.repo,
           sha: args.sha,
@@ -1167,22 +1197,12 @@ export function main(argv = process.argv.slice(2), observation?: unknown) {
               }),
             ),
           ),
-      );
-  for (const run of discoveredRuns) {
-    const normalized = toWorkflowRun(run);
-    workflowRunsById.set(normalized.id, normalized);
-  }
-  const workflowRuns = [...workflowRunsById.values()];
-  const evidence = collectHostedGateEvidence({
-    sha: args.sha,
-    mainSha: args.mainSha,
-    pr: args.pr,
-    recentSha: args.recentSha,
-    pullRequestCommitShas: loadPullRequestCommitShas({ baseSha: args.mainSha, headSha }),
-    pullRequestHeadBranch: headBranch,
-    pullRequestHeadRepository: headRepository,
-    workflowRuns,
-    ciGateJobs: loadCiGateJobs(args.repo, workflowRuns, args.sha),
+      ).map(toWorkflowRun);
+      return {
+        workflowRuns: discovered,
+        ciGateJobs: loadCiGateJobs(args.repo, discovered, args.sha),
+      };
+    },
     loadCiReuseCandidates: () => loadCiReuseCandidateRuns(args.repo, headBranch),
     notApplicableScheduledWorkflows: notApplicableScheduledHostedWorkflows(changedPaths),
     changelogOnly: args.changelogOnly,

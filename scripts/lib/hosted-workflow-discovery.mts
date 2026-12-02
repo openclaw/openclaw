@@ -149,19 +149,13 @@ export function loadHostedWorkflowRunsFromChecks(context: DiscoveryContext, read
       continue;
     }
     if (
-      (run.event === "pull_request" && run.name !== workflowName) ||
-      run.head_branch !== context.headBranch ||
+      typeof run.head_branch !== "string" ||
       !isRecord(run.head_repository) ||
-      run.head_repository.full_name !== context.headRepository ||
+      typeof run.head_repository.full_name !== "string" ||
       !Array.isArray(run.pull_requests) ||
-      !run.pull_requests.every((pr) => isRecord(pr) && positiveInteger(pr.number)) ||
-      (run.pull_requests.length > 0 && !run.pull_requests.some((pr) => pr.number === context.pr)) ||
-      (run.event === "workflow_dispatch" &&
-        (workflowPath !== ".github/workflows/ci.yml" ||
-          run.display_title !== `CI release gate ${context.sha}` ||
-          context.headRepository !== context.repo))
+      !run.pull_requests.every((pr) => isRecord(pr) && positiveInteger(pr.number))
     ) {
-      throw new Error(`Hosted workflow run ${runId} does not match this PR.`);
+      throw new Error(`Invalid hosted workflow run ${runId} PR source.`);
     }
     let workflow = workflows.get(workflowPath);
     if (!workflow) {
@@ -174,6 +168,24 @@ export function loadHostedWorkflowRunsFromChecks(context: DiscoveryContext, read
     }
     if (run.workflow_id !== workflow.id) {
       throw new Error(`Hosted workflow run ${runId} has the wrong workflow.`);
+    }
+    // A shared commit can have unrelated PRs and ordinary manual runs. They
+    // remain out of scope; malformed identities above still fail discovery.
+    if (
+      (run.pull_requests.length > 0 && !run.pull_requests.some((pr) => pr.number === context.pr)) ||
+      (run.event === "workflow_dispatch" &&
+        (workflowPath !== ".github/workflows/ci.yml" ||
+          run.display_title !== `CI release gate ${context.sha}` ||
+          context.headRepository !== context.repo))
+    ) {
+      continue;
+    }
+    if (
+      (run.event === "pull_request" && run.name !== workflowName) ||
+      run.head_branch !== context.headBranch ||
+      run.head_repository.full_name !== context.headRepository
+    ) {
+      throw new Error(`Hosted workflow run ${runId} does not match this PR.`);
     }
     runs.push(run);
   }

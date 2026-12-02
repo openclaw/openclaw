@@ -107,28 +107,6 @@ describe("hosted workflow discovery", () => {
     expect(f.reads.filter((endpoint) => endpoint === `${prefix}/actions/runs/100`)).toHaveLength(1);
   });
 
-  it("retains newer failed and pending runs for the existing outcome selector", () => {
-    const runs = [
-      run(),
-      run({
-        id: 101,
-        check_suite_id: 201,
-        run_number: 11,
-        conclusion: "failure",
-        html_url: `https://github.com/${repo}/actions/runs/101`,
-      }),
-      run({
-        id: 102,
-        check_suite_id: 202,
-        run_number: 12,
-        status: "queued",
-        conclusion: null,
-        html_url: `https://github.com/${repo}/actions/runs/102`,
-      }),
-    ];
-    expect(fixture(runs).discover()).toEqual(runs);
-  });
-
   it.each([
     [
       "fork without a PR association",
@@ -158,15 +136,9 @@ describe("hosted workflow discovery", () => {
   ])("preserves %s", (_name, overrides, headRepository) => {
     const candidate = run(overrides);
     const f = fixture([candidate]);
-    expect(
-      loadHostedWorkflowRunsFromChecks(
-        {
-          ...context,
-          headRepository,
-        },
-        f.read,
-      ),
-    ).toEqual([candidate]);
+    expect(loadHostedWorkflowRunsFromChecks({ ...context, headRepository }, f.read)).toEqual([
+      candidate,
+    ]);
   });
 
   it.each([
@@ -182,10 +154,9 @@ describe("hosted workflow discovery", () => {
     ["run order", { run_number: 0 }],
     ["branch", { head_branch: "other-branch" }],
     ["source repository", { head_repository: { full_name: "other/repo" } }],
-    ["other PR", { pull_requests: [{ number: 43 }] }],
+    ["malformed source", { head_repository: {} }],
     ["malformed PR", { pull_requests: [{ number: "42" }] }],
     ["missing associations", { pull_requests: undefined }],
-    ["unqualified dispatch", { event: "workflow_dispatch", display_title: "CI" }],
     ["invalid status", { status: "green" }],
     ["missing terminal result", { status: "completed", conclusion: null }],
     ["missing workflow path", { path: undefined }],
@@ -197,10 +168,12 @@ describe("hosted workflow discovery", () => {
     expect(f.discover).toThrow();
   });
 
-  it("does not admit other workflows or event kinds", () => {
+  it("excludes valid runs outside this PR or hosted-gate scope", () => {
     for (const overrides of [
       { name: "Labeler", path: ".github/workflows/labeler.yml" },
       { event: "pull_request_target" },
+      { event: "workflow_dispatch", display_title: "CI", head_branch: "main" },
+      { pull_requests: [{ number: 43 }], head_branch: "other-branch" },
     ]) {
       expect(fixture([run(overrides)]).discover()).toEqual([]);
     }
