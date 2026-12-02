@@ -14,13 +14,10 @@ import {
 export {
   MCP_APP_CONTEXT_EVENT,
   MCP_APP_FILE_OPEN_EVENT,
-  MCP_APP_MESSAGE_EVENT,
-  WIDGET_PROMPT_EVENT,
   type McpAppContextEventDetail,
   type McpAppContextState,
   type McpAppFileOpenEventDetail,
   type McpAppMessageEventDetail,
-  type WidgetPromptEventDetail,
 } from "./mcp-app-pane-events.ts";
 
 type McpAppHostCapabilities = ConstructorParameters<typeof AppBridge>[2];
