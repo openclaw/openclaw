@@ -832,7 +832,10 @@ extension ChatMessageBubble {
 
         // The web clamps the rendered Markdown, so a collapsed prompt keeps its quotes and formatting.
         ChatMarkdownRenderer(
-            text: (self.userMessageExpanded ? nil : preview) ?? text,
+            text: ChatHumanMentions.markdown(
+                (self.userMessageExpanded ? nil : preview) ?? text,
+                mentions: preview == nil || self.userMessageExpanded ? self.message.sourceMetadata?
+                    .humanMentions : nil),
             context: .user,
             variant: self.markdownVariant,
             typography: .response,

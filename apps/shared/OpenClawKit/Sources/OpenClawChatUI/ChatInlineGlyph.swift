@@ -33,6 +33,35 @@ enum ChatInlineGlyph {
         return Text(Image(uiImage: image)).foregroundStyle(.tint)
     }
 
+    /// A person's initials on their identity color, one cap tall plus a little, sitting on the baseline.
+    static func initials(_ name: String, hue: Int, font: Font, environment: EnvironmentValues) -> Text {
+        let cap: CGFloat = if #available(iOS 26, *) {
+            CTFontGetCapHeight(font.resolve(in: environment.fontResolutionContext).ctFont)
+        } else {
+            OpenClawChatTypography.bodyUIFont.capHeight
+        }
+        let side = (cap * 1.45).rounded()
+        let letters = OpenClawChatParticipantColors.initials(for: name)
+        let format = UIGraphicsImageRendererFormat.preferred()
+        let key = "initials/\(letters)/\(hue)/\(side)/\(format.scale)" as NSString
+        if let cached = self.cache.object(forKey: key) {
+            return Text(Image(uiImage: cached))
+        }
+        let size = CGSize(width: side, height: side)
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            UIColor(OpenClawChatParticipantColors.initialsFill(hue: hue)).setFill()
+            UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).fill()
+            let label = NSAttributedString(string: letters, attributes: [
+                .font: UIFont.systemFont(ofSize: side * (letters.count > 1 ? 0.38 : 0.48), weight: .semibold),
+                .foregroundColor: UIColor.white,
+            ])
+            let bounds = label.size()
+            label.draw(at: CGPoint(x: (side - bounds.width) / 2, y: (side - bounds.height) / 2))
+        }.withBaselineOffset(fromBottom: (side - cap) / 2).withRenderingMode(.alwaysOriginal)
+        self.cache.setObject(image, forKey: key)
+        return Text(Image(uiImage: image))
+    }
+
     /// Exact filename overrides and extension families from ui/src/components/file-kind.ts.
     static func fileAsset(for path: String) -> String {
         let name = path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last?.lowercased() ?? ""
