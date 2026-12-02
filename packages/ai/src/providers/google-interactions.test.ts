@@ -837,6 +837,21 @@ describe("google-interactions provider", () => {
     expect(result.errorCode).toBe("gateway_timeout");
   });
 
+  // Google documents completed, requires_action and incomplete; anything else is not a finished turn.
+  it.each(["requires_continuation", "in_progress", "a_future_status"])(
+    "never reports a turn that ended with status %s as complete",
+    async (status) => {
+      mockSse(completedSse({ status }) + "data: [DONE]\n\n");
+
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "test-api-key",
+      }).result();
+
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(`status: ${status}`);
+    },
+  );
+
   it.each(["completion", "step.stop"])("maps cumulative %s usage and costs", async (source) => {
     const cumulativeUsage = {
       total_input_tokens: 100,
