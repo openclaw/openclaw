@@ -1,4 +1,5 @@
 // OpenRouter OAuth support exchanges PKCE browser login codes for API keys.
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { ProviderAuthContext, ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -120,7 +121,7 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
 
       const authorizeUrl = buildAuthorizationUrl(OPENROUTER_OAUTH_REDIRECT_URI);
       ctx.runtime.log(`\nOpen this URL in your LOCAL browser:\n\n${authorizeUrl}\n`);
-      const linkShown = Promise.withResolvers<void>();
+      const linkShown = createDeferred();
       // The listener binds before the link opens; the paste step opens once it has. onProgress
       // keeps the listener open after a refusal. OpenRouter nests the state inside
       // callback_url, so it is the expected state.

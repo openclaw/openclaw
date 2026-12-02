@@ -1,3 +1,4 @@
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveExpiresAtMsFromDurationSeconds } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -225,7 +226,7 @@ export async function loginChutes(params: {
   const url = `${CHUTES_AUTHORIZE_ENDPOINT}?${query}`;
   const redirectUri = params.app.redirectUri;
   const redirect = new URL(redirectUri);
-  const linkShown = Promise.withResolvers<void>();
+  const linkShown = createDeferred();
   // The listener binds before the link is shown; the paste step opens once it is. The paste
   // keeps its field open until the answer fits this sign-in. A redirect that is not a loopback
   // address leaves only the paste.
