@@ -591,7 +591,6 @@
   "ui/src/components/resizable-divider.ts",
   "ui/src/components/scroll-state-observer.ts",
   "ui/src/components/scroll-state.ts",
-  "ui/src/components/select-picker-phone-sheet.tsx",
   "ui/src/components/select-picker-presentation.tsx",
   "ui/src/components/select-picker-search.ts",
   "ui/src/components/select-picker-view.tsx",

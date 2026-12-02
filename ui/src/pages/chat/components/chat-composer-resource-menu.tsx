@@ -1,8 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, lazy, Loading, onSettled, Show } from "solid-js";
 import type { McpAppMentionResult } from "../../../../../src/shared/mcp-app-extensions.js";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
-import { PickerPhoneSheetChrome } from "../../../components/select-picker-phone-sheet.tsx";
 import { HeaderSearch } from "../../../components/solid/header-search.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
@@ -20,7 +19,10 @@ import {
   renderCapabilityMenuState,
 } from "./chat-composer-menu-rows.tsx";
 import type { ChatComposerPlusMenuResolvedProps } from "./chat-composer-plus-menu.types.ts";
-import "./chat-composer-resource-menu.css";
+
+const PickerPhoneSheetChrome = lazy(
+  () => import("../../../components/select-picker-phone-sheet.tsx"),
+);
 
 type SearchAnswer = McpAppMentionResult & {
   error?: "mcpApp.errors.unsupportedResources" | "mcpApp.resourceSearchFailed";
@@ -136,11 +138,13 @@ export function createComposerResourceMenu(
     id: "resource-sheet",
     content: (
       <Show when={open() && phone()}>
-        <PickerPhoneSheetChrome
-          surface={() => props.readMenu().overlay.surface}
-          dismiss={() => props.readMenu().close()}
-          closeRef={props.controls.ref()}
-        />
+        <Loading>
+          <PickerPhoneSheetChrome
+            surface={() => props.readMenu().overlay.surface}
+            dismiss={() => props.readMenu().close()}
+            closeRef={props.controls.ref()}
+          />
+        </Loading>
       </Show>
     ),
   };

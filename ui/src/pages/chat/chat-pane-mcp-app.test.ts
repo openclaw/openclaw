@@ -35,6 +35,7 @@ import {
   openSessionWorkspacePreview,
   selectSessionWorkspacePreview,
 } from "./components/chat-session-workspace-state.ts";
+import type { SessionWorkspaceHost } from "./components/chat-session-workspace-types.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
 const cleanups: Array<() => void> = [];
@@ -59,7 +60,8 @@ function fixture() {
   });
   const agentSelection = { intentRevision: 0 };
   const context = { gateway: gateway.gateway, agentSelection } as ApplicationContext;
-  const state: ChatPaneMcpAppOwner["state"] & { settings: undefined } = {
+  const state: ChatPaneMcpAppOwner["state"] & SessionWorkspaceHost = {
+    hello: null,
     settings: undefined,
     client,
     connected: true,

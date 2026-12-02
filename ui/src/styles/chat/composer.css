@@ -232,6 +232,24 @@
   scrollbar-gutter: auto;
 }
 
+/* Keep the sheet header in view while its app or resource list scrolls. */
+.agent-chat__capability-menu-panel[data-picker-phone-sheet] {
+  .agent-chat__capability-menu-body {
+    height: auto;
+    flex-shrink: 1;
+  }
+
+  .agent-chat__capability-menu-header {
+    padding-inline-end: var(--menu-item-height);
+  }
+
+  .oc-menu-item__label {
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* Height eases only between views of a settled menu. Entry and exit keep the
    shared menu presentation instead of growing from the last measured height. */
 .agent-chat__capability-menu-panel:where([data-phase="open"]) {
@@ -317,7 +335,7 @@
 }
 
 .agent-chat__capability-menu-panel .agent-chat__capability-menu-item {
-  min-height: 36px;
+  min-height: max(36px, var(--menu-item-height));
   gap: 10px;
   padding: 6px 10px;
   font-size: 13px;

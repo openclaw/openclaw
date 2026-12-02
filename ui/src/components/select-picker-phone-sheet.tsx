@@ -1,11 +1,11 @@
-import { onSettled, Show } from "solid-js";
-import "../styles/select-picker.css";
+import { onSettled } from "solid-js";
+import { bindSheetDismissGesture } from "../lib/motion/sheet-dismiss.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { Icon } from "./solid/icon.tsx";
-import { createPhoneSheetLayout } from "./solid/phone-sheet-layout.ts";
+import { IconButton } from "./solid/icon-button.tsx";
+import "./solid/phone-sheet.css";
 
 /** The sheet decorates the open picker's own overlay; the picker keeps focus and selection. */
-export function PickerPhoneSheetChrome(props: {
+export default function PickerPhoneSheetChrome(props: {
   surface: () => HTMLElement;
   dismiss: () => void;
   closeRef?: (element: HTMLButtonElement) => void;
@@ -15,23 +15,18 @@ export function PickerPhoneSheetChrome(props: {
     const surface = props.surface();
     surface.setAttribute("data-picker-phone-sheet", "");
     let mounted = true;
-    let release: (() => void) | undefined;
-    void import("../lib/motion/sheet-dismiss.ts").then(({ bindSheetDismissGesture }) => {
-      if (mounted) {
-        release = bindSheetDismissGesture({
-          surface,
-          handle: grabber,
-          dismiss: () => {
-            if (mounted) {
-              props.dismiss();
-            }
-          },
-        });
-      }
+    const release = bindSheetDismissGesture({
+      surface,
+      handle: grabber,
+      dismiss: () => {
+        if (mounted) {
+          props.dismiss();
+        }
+      },
     });
     return () => {
       mounted = false;
-      release?.();
+      release();
       surface.removeAttribute("data-picker-phone-sheet");
       // A menu can return to an anchored page after a swipe on the same surface.
       if (surface.style.pointerEvents === "none" || surface.style.transform) {
@@ -49,38 +44,17 @@ export function PickerPhoneSheetChrome(props: {
     <>
       <div
         ref={(element) => (grabber = element)}
-        class="picker-select__grabber"
+        class="oc-sheet__grabber picker-select__grabber"
         aria-hidden="true"
       />
-      <button
+      <IconButton
         ref={props.closeRef}
-        type="button"
+        icon="x"
+        tooltip={false}
         class="picker-select__sheet-close"
-        aria-label={t("common.close")}
+        label={t("common.close")}
         onClick={() => props.dismiss()}
-      >
-        <Icon name="x" />
-      </button>
+      />
     </>
   );
-}
-
-export function createPickerPhoneSheet(options: {
-  open: () => boolean;
-  wanted: () => boolean;
-  surface: () => HTMLElement;
-  dismiss: () => void;
-}) {
-  const layout = createPhoneSheetLayout();
-  const applies = () => layout() && options.wanted();
-  const active = () => options.open() && applies();
-  return {
-    active,
-    applies,
-    Chrome: () => (
-      <Show when={active()}>
-        <PickerPhoneSheetChrome surface={options.surface} dismiss={options.dismiss} />
-      </Show>
-    ),
-  };
 }
