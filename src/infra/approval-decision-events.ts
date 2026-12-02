@@ -1,6 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { notifyListeners, registerListener } from "../shared/listeners.js";
+import { registerListener } from "../shared/listeners.js";
 import type { ExecApprovalDecision } from "./exec-approvals-core.js";
 
 export type ApprovalAuditMetadata = {
@@ -39,11 +39,16 @@ export type ApprovalDecisionEvent = Readonly<{
 
 // Neither the request payload nor its public broadcast may carry reviewer identity.
 // Only the exact live record that won settlement can release it to its policy.
-const state = resolveGlobalSingleton(Symbol.for("openclaw.approvalDecisionEvents"), () => ({
-  sources: new WeakMap<object, ApprovalAuditSource>(),
-  reviewers: new WeakMap<object, string>(),
-  listeners: new Set<(event: ApprovalDecisionEvent) => void>(),
-}));
+const state = resolveGlobalSingleton(
+  Symbol.for("openclaw.approvalDecisionEvents"),
+  () => ({
+    sources: new WeakMap<object, ApprovalAuditSource>(),
+    reviewers: new WeakMap<object, string>(),
+    listeners: new Set<(event: ApprovalDecisionEvent) => void>(),
+  }),
+  (current) => current.listeners.clear(),
+  "close-and-restart",
+);
 
 export function bindApprovalAuditSource(
   record: object,
@@ -86,22 +91,30 @@ export function publishApprovalDecision(
     return;
   }
   const { runId, sessionKey, sessionId, ...metadata } = source;
-  notifyListeners(
-    state.listeners,
-    Object.freeze({
-      stream: "approval_audit" as const,
-      runId,
-      sessionKey,
-      ...(sessionId ? { sessionId } : {}),
-      ts: resolvedAtMs,
-      data: Object.freeze({
-        ...metadata,
-        phase: "resolved" as const,
-        approvalId: record.id,
-        decision,
-        ...(reviewerId ? { reviewerId } : {}),
-        resolvedAtMs,
-      }),
+  const event = Object.freeze({
+    stream: "approval_audit" as const,
+    runId,
+    sessionKey,
+    ...(sessionId ? { sessionId } : {}),
+    ts: resolvedAtMs,
+    data: Object.freeze({
+      ...metadata,
+      phase: "resolved" as const,
+      approvalId: record.id,
+      decision,
+      ...(reviewerId ? { reviewerId } : {}),
+      resolvedAtMs,
     }),
-  );
+  });
+  // Invoke observers synchronously. Discard failures without logging private metadata.
+  for (const listener of [...state.listeners]) {
+    if (!state.listeners.has(listener)) {
+      continue;
+    }
+    try {
+      void Promise.resolve(listener(event)).catch(() => undefined);
+    } catch {
+      // A synchronous failure cannot suppress delivery to the remaining observers.
+    }
+  }
 }
