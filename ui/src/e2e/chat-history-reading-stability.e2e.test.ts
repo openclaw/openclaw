@@ -1,6 +1,10 @@
 import { webkit, type Browser, type BrowserContext } from "playwright";
 import { expect, it } from "vitest";
-import { controlUiE2eWaitTimeoutMs, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiE2eWaitTimeoutMs,
+  controlUiSessionUrl,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { chatMessage } from "./chat-flow.test-support.ts";
 import {
   createControlUiE2eContextOptions,
@@ -51,6 +55,96 @@ function message(seq: number) {
 }
 
 suite.define(() => {
+  it("accepts queued composer input while WebKit positions a newly opened transcript", async () => {
+    const main = "agent:main:main";
+    const other = "agent:main:dashboard:other";
+    const draft = "Draft typed while opening Main";
+    const context = await webkitBrowser.newContext(createControlUiE2eContextOptions());
+    try {
+      const page = await context.newPage();
+      await installMockGateway(page, {
+        sessionKey: other,
+        sessions: [
+          { key: main, label: "Main session", kind: "direct", hasMessages: true },
+          { key: other, label: "Another conversation", kind: "direct", hasMessages: true },
+        ],
+        sessionTranscripts: {
+          [main]: {
+            messages: Array.from({ length: 72 }, (_, index) => ({
+              ...message(index + 1),
+              content: [{ type: "text", text: `Main message ${index + 1}` }],
+            })),
+          },
+          [other]: {
+            messages: [chatMessage("assistant", "Already reading another conversation.")],
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, other));
+      await page.getByText("Already reading another conversation.").waitFor();
+
+      const result = await page.evaluate(
+        ({ destination, draftText }) =>
+          new Promise<{ placementPending: boolean; value: string } | null>((resolve) => {
+            const observer = new MutationObserver(() => {
+              const pane = document.querySelector(".chat-pane-cache__pane--active");
+              const transcript = pane?.querySelector<HTMLElement>(".chat-thread-inner--virtual");
+              const composer = pane?.querySelector<HTMLTextAreaElement>(
+                ".agent-chat__input textarea",
+              );
+              if (
+                transcript?.style.visibility !== "hidden" ||
+                !transcript.textContent?.includes("Main message") ||
+                !composer
+              ) {
+                return;
+              }
+              observer.disconnect();
+              // Queue input once the new transcript has mounted but hasn't settled.
+              const { port1, port2 } = new MessageChannel();
+              port1.addEventListener(
+                "message",
+                () => {
+                  clearTimeout(deadline);
+                  port1.close();
+                  port2.close();
+                  const placementPending = transcript.style.visibility === "hidden";
+                  composer.focus();
+                  document.execCommand("insertText", false, draftText);
+                  resolve({ placementPending, value: composer.value });
+                },
+                { once: true },
+              );
+              port1.start();
+              port2.postMessage(null);
+            });
+            const deadline = setTimeout(() => {
+              observer.disconnect();
+              resolve(null);
+            }, 5_000);
+            observer.observe(document, {
+              subtree: true,
+              childList: true,
+              attributes: true,
+              attributeFilter: ["style"],
+            });
+            history.pushState(null, "", destination);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          }),
+        { destination: controlUiSessionUrl(suite.server.baseUrl, main), draftText: draft },
+      );
+      expect(result).toEqual({ placementPending: true, value: draft });
+      await page.getByText("Main message 72", { exact: true }).waitFor();
+      expect(
+        await page
+          .locator(".chat-pane-cache__pane--active .agent-chat__input textarea")
+          .inputValue(),
+      ).toBe(draft);
+    } finally {
+      await context.close();
+    }
+  });
+
   it("does not select or paint the gap between turns in WebKit", async () => {
     const first = "Select this message without painting its image or surrounding space.";
     const last = "Selection ends here, with only the conversation text highlighted.";
