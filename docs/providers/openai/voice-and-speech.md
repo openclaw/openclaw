@@ -33,7 +33,8 @@ sidebarTitle: "Voice and speech"
 
     `extraBody` is merged into `/audio/speech` request JSON after OpenClaw's
     generated fields, so use it for OpenAI-compatible endpoints that require
-    additional keys such as `lang`. Prototype keys are ignored.
+    additional keys such as `lang`. Phone calls always request `response_format: "pcm"`.
+    Prototype keys are ignored.
 
     ```json5
     {
@@ -334,6 +335,10 @@ sidebarTitle: "Voice and speech"
     falls back to Platform auth in this order: the configured realtime key, an
     `openai` API-key profile, then `OPENAI_API_KEY`. Create the OAuth profile
     with `openclaw models auth login --provider openai`.
+
+    Select `gpt-live-1.1-codex` to request GPT-Live 1.1. It uses the same
+    Codex WebRTC route and voices, but requires ChatGPT sign-in. It does not
+    fall back to a Platform API key.
 
     Discord uses this same Gateway-owned WebRTC bridge when
     `channels.discord.voice.realtime.model` is `gpt-live-1-codex`. Set

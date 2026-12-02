@@ -1,8 +1,7 @@
+import OpenClawKit
 import UIKit
 
-/// Compose card UI for the share extension. This target cannot link the app
-/// design layer (`Sources/Design`), so the accent below mirrors
-/// `OpenClawBrand.activationPrimaryAction`; keep both in sync when rebranding.
+/// Compose card UI for the share extension.
 final class ShareComposeView: UIView, UITextViewDelegate {
     private enum Metric {
         static let pagePadding: CGFloat = 16
@@ -13,11 +12,7 @@ final class ShareComposeView: UIView, UITextViewDelegate {
         static let headerHeight: CGFloat = 48
     }
 
-    private static let accent = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 238 / 255, green: 82 / 255, blue: 76 / 255, alpha: 1)
-            : UIColor(red: 209 / 255, green: 54 / 255, blue: 51 / 255, alpha: 1)
-    }
+    private static let accent = OpenClawIOSBrand.accent
 
     var onSend: (() -> Void)?
     var onCancel: (() -> Void)?
@@ -52,16 +47,20 @@ final class ShareComposeView: UIView, UITextViewDelegate {
         fatalError("init(coder:) is not supported")
     }
 
+    func setRecipientName(_ name: String) {
+        self.titleLabel.text = name
+    }
+
     func setDraft(_ text: String) {
         self.textView.text = text
         self.draftDidChange()
     }
 
-    func setAttachmentPreviews(_ images: [UIImage]) {
+    func setAttachmentPreviews(_ images: [UIImage], documentName: String?) {
         for view in self.attachmentsRow.arrangedSubviews {
             view.removeFromSuperview()
         }
-        guard !images.isEmpty else {
+        guard !images.isEmpty || documentName != nil else {
             self.attachmentsRow.isHidden = true
             return
         }
@@ -73,6 +72,19 @@ final class ShareComposeView: UIView, UITextViewDelegate {
             thumbnail.layer.cornerCurve = .continuous
             thumbnail.widthAnchor.constraint(equalToConstant: Metric.thumbnailSize).isActive = true
             self.attachmentsRow.addArrangedSubview(thumbnail)
+        }
+        if let documentName {
+            let icon = UIImageView(image: UIImage(systemName: "doc.text"))
+            icon.contentMode = .scaleAspectFit
+            icon.tintColor = .secondaryLabel
+            icon.widthAnchor.constraint(equalToConstant: 24).isActive = true
+            self.attachmentsRow.addArrangedSubview(icon)
+            let label = UILabel()
+            label.text = documentName
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            label.adjustsFontForContentSizeCategory = true
+            label.lineBreakMode = .byTruncatingMiddle
+            self.attachmentsRow.addArrangedSubview(label)
         }
         let spacer = UIView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -124,7 +136,10 @@ final class ShareComposeView: UIView, UITextViewDelegate {
 
     private func updateControls() {
         let hasDraftText = !self.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let controls = ShareComposeControlState.resolve(status: self.status, hasDraftText: hasDraftText)
+        let controls = ShareComposeControlState.resolve(
+            status: self.status,
+            hasDraftText: hasDraftText,
+            hasAttachments: !self.attachmentsRow.isHidden)
         self.sendButton.isEnabled = controls.isSendEnabled
         self.cancelButton.isEnabled = controls.isCancelEnabled
         self.textView.isEditable = controls.isEditable
@@ -176,7 +191,7 @@ final class ShareComposeView: UIView, UITextViewDelegate {
         self.textView.accessibilityIdentifier = "share-compose.draft"
 
         self.placeholderLabel.text = NSLocalizedString(
-            "Add a message, then tap Send.",
+            "Add a message…",
             comment: "Share extension empty draft guidance")
         self.placeholderLabel.font = .preferredFont(forTextStyle: .body)
         self.placeholderLabel.adjustsFontForContentSizeCategory = true
@@ -253,6 +268,10 @@ final class ShareComposeView: UIView, UITextViewDelegate {
             self.cancelButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             self.titleLabel.centerXAnchor.constraint(equalTo: header.centerXAnchor),
             self.titleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            self.titleLabel.leadingAnchor.constraint(
+                greaterThanOrEqualTo: self.cancelButton.trailingAnchor,
+                constant: 8),
+            self.titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: header.trailingAnchor),
 
             self.hairline.topAnchor.constraint(equalTo: header.bottomAnchor),
             self.hairline.leadingAnchor.constraint(equalTo: self.leadingAnchor),

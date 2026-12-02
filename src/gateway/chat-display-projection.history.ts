@@ -32,6 +32,7 @@ import {
   hasAssistantDisplayableNonTextContent,
   hasTranscriptMediaFacts,
   isEmptyTextOnlyContent,
+  isLegacySessionsSendFailureNoticeMessage,
   isProjectedForwardedMessage,
   isForwardedUserMessage,
   isCronRunMessage,
@@ -383,7 +384,7 @@ function isDisplayHiddenProjectedMessage(message: Record<string, unknown>): bool
   return isOpenClawRuntimeContextCustomMessage(message);
 }
 
-function isDisplayHeartbeatAcknowledgement(
+export function isDisplayHeartbeatAcknowledgement(
   message: RoleContentMessage,
   allowTruncated = false,
 ): boolean {
@@ -400,7 +401,10 @@ function shouldHideProjectedHistoryMessage(
   roleContent: RoleContentMessage | null,
   heartbeatUser: boolean,
 ): boolean {
-  if (isDisplayHiddenProjectedMessage(message)) {
+  if (
+    isDisplayHiddenProjectedMessage(message) ||
+    isLegacySessionsSendFailureNoticeMessage(message)
+  ) {
     return true;
   }
   if (isProjectedForwardedMessage(message)) {
@@ -482,7 +486,7 @@ function canCarryProjectedTurnBoundary(message: RoleContentMessage | null): bool
   return Boolean(message && message.role !== "system" && message.role !== "custom");
 }
 
-function openclawAssistantModel(message: Record<string, unknown>): string | undefined {
+export function openclawAssistantModel(message: Record<string, unknown>): string | undefined {
   return message.role === "assistant" &&
     message.provider === "openclaw" &&
     typeof message.model === "string"

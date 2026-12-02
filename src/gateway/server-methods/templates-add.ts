@@ -6,6 +6,7 @@ import {
   errorShape,
   validateTemplatesAddApplyParams,
   validateTemplatesAddPlanParams,
+  validateTemplatesAddStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   TemplateLifecyclePlanResult,
@@ -26,10 +27,12 @@ import { resolveTimezone } from "../../infra/format-time/format-datetime.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginInstallBatchReload } from "../../plugins/install-runtime-batch.js";
 import { reloadManagedPlugin } from "../../plugins/management-mutations.js";
+import { listManagedPlugins } from "../../plugins/management-service.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { TemplateAddMutationError } from "../../templates/add-mutation-error.js";
 import { assertTemplatesEnabled, TemplatesDisabledError } from "../../templates/availability.js";
 import { ClawHubSourceError } from "../../templates/clawhub-source.js";
+import type { TemplateSetupOpening } from "../../templates/conversation.js";
 import { createTemplateCronGateway } from "../../templates/cron-gateway.js";
 import {
   templateCronGatewayJobMatchesRef,
@@ -50,7 +53,10 @@ import { TemplateGatewayConsentError } from "../../templates/gateway-plugin-cons
 import { TemplateSkillConsentError } from "../../templates/gateway-skill-consent.js";
 import { resolveTemplatePreferredModel } from "../../templates/preferred-model.js";
 import { TemplateProjectError } from "../../templates/project.js";
-import { buildTemplateOpeningMessage } from "../../templates/setup-prompt.js";
+import {
+  buildTemplateOpeningMessage,
+  type TemplateSetupPluginState,
+} from "../../templates/setup-prompt.js";
 import { measureTemplateAddStage, withTemplateAddTimings } from "../../templates/timings.js";
 import type { TemplateAddPlan } from "../../templates/types.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
@@ -62,8 +68,9 @@ import {
 } from "./agents-onboarding.js";
 import { captureCronCreatorSession } from "./cron-input-validation.js";
 import { publishTemplateInstallEvent } from "./templates-add-conversation.js";
+import { captureTemplateAddReceipt, readTemplateAddReceipt } from "./templates-add-receipt.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
-import { assertValidParams } from "./validation.js";
+import { assertValidParams, defineValidatedGatewayMethod } from "./validation.js";
 
 const log = createSubsystemLogger("gateway/templates-add");
 
@@ -73,6 +80,28 @@ function templateDeviceTimeZone(
   const zone = client?.connect.client?.timeZone;
   // Intl also accepts numeric offsets; they aren't IANA zones and can't follow DST.
   return zone && !/^[+-]/.test(zone) ? resolveTimezone(zone) : undefined;
+}
+
+/**
+ * What this Gateway's inventory says about each ClawHub plugin the Template references.
+ * The first turn would otherwise spend a model round trip per plugin asking for the same
+ * facts. Undefined leaves one lookup to the agent.
+ */
+function declaredPluginStates(
+  opening: TemplateSetupOpening,
+  inventory: Awaited<ReturnType<typeof listManagedPlugins>>["plugins"] | undefined,
+): TemplateSetupPluginState[] | undefined {
+  const declared = opening.declared?.plugins;
+  if (!declared?.length) {
+    return declared ? [] : undefined;
+  }
+  return inventory
+    ? declared.map((packageName) => ({
+        packageName,
+        state:
+          inventory.find((plugin) => plugin.packageName === packageName)?.state ?? "not-installed",
+      }))
+    : undefined;
 }
 
 // One terminal record per request; never serialize request data or caught errors.
@@ -211,6 +240,7 @@ export async function planTemplateAddForRequest(
 export async function applyTemplateAddForRequest(
   options: GatewayRequestHandlerOptions & {
     params: TemplatesAddApplyParams;
+    onAdmitted?: (agentId: string) => void;
     onStage?: TemplateAddStageHook;
   },
 ): Promise<GatewayTemplateAddApplyResult> {
@@ -278,6 +308,14 @@ export async function applyTemplateAddForRequest(
       );
     }
   };
+  // Asked for now, while the Template is fetched and written, so it is ready by the first turn.
+  const pluginInventory =
+    "mode" in params
+      ? listManagedPlugins({ config: context.getRuntimeConfig(), cachedCatalogOnly: true }).then(
+          (listed) => listed.plugins,
+          () => undefined,
+        )
+      : Promise.resolve(undefined);
   options.onStage?.("apply");
   const result = await withTemplateAddTimings(
     options.req.id,
@@ -290,6 +328,7 @@ export async function applyTemplateAddForRequest(
           ? {
               mode: params.mode,
               source: params.source,
+              onSetupResumed: options.onAdmitted,
               ...(params.resume ? { resume: true as const } : {}),
               readSetupAutomationKeys: async ({ agentId, sessionKey }) => {
                 assertCurrent();
@@ -315,7 +354,15 @@ export async function applyTemplateAddForRequest(
                       agent.agentId,
                       agent.sessionKey,
                       "template",
-                      buildTemplateOpeningMessage(opening, agent),
+                      buildTemplateOpeningMessage(
+                        opening,
+                        agent,
+                        // Use the inventory only if it is already here; the greeting never waits for it.
+                        declaredPluginStates(
+                          opening,
+                          await Promise.race([pluginInventory, Promise.resolve(undefined)]),
+                        ),
+                      ),
                       () => {
                         assertCurrent();
                         publishProgress("agent-ready", agent);
@@ -404,6 +451,7 @@ export async function applyTemplateAddForRequest(
         },
         onAgentAdmitted: async (agent) => {
           assertCurrent();
+          options.onAdmitted?.(agent.agentId);
           publishProgress("agent-admitted", agent);
         },
         waitForAgentRuntime: async (retainedAgent) => {
@@ -557,6 +605,11 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
       );
     }
   },
+  "templates.add.status": defineValidatedGatewayMethod(
+    "templates.add.status",
+    validateTemplatesAddStatusParams,
+    (options) => options.respond(true, readTemplateAddReceipt(options)),
+  ),
   "templates.add.apply": async (options) => {
     const { params, respond } = options;
     const diagnostic = templateAddDiagnostic("apply");
@@ -567,10 +620,12 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
       diagnostic("params", "invalid_params");
       return;
     }
+    using receipt = "mode" in params ? captureTemplateAddReceipt(options) : undefined;
     try {
       const result = await applyTemplateAddForRequest({
         ...options,
         params,
+        onAdmitted: receipt?.bind,
         onStage: (next) => {
           stage = next;
         },
@@ -580,6 +635,7 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
         result.status === "complete" ? "success" : "partial",
         "kind" in params.source ? params.source.kind : "clawhub",
       );
+      receipt?.settle({ status: "settled", result });
       respond(true, result);
     } catch (error) {
       const message = reportTemplateAddFailure(
@@ -605,31 +661,29 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
         code === ErrorCodes.FORBIDDEN ? "forbidden" : "failed",
         "kind" in params.source ? params.source.kind : "clawhub",
       );
-      respond(
-        false,
-        undefined,
-        errorShape(
-          code,
-          message,
-          error instanceof ClawHubSourceError &&
-            error.code === "clawhub_risk_acknowledgement_required"
+      const wireError = errorShape(
+        code,
+        message,
+        error instanceof ClawHubSourceError &&
+          error.code === "clawhub_risk_acknowledgement_required"
+          ? {
+              details: {
+                code: GatewayErrorDetailCodes.CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED,
+                warning: error.warning?.trim() || error.message,
+              },
+            }
+          : error instanceof TemplateGatewayConsentError ||
+              error instanceof TemplateSkillConsentError
             ? {
                 details: {
-                  code: GatewayErrorDetailCodes.CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED,
-                  warning: error.warning?.trim() || error.message,
+                  code: GatewayErrorDetailCodes.TEMPLATE_REVIEW_REQUIRED,
+                  kind: error instanceof TemplateGatewayConsentError ? "plugin" : "skill",
                 },
               }
-            : error instanceof TemplateGatewayConsentError ||
-                error instanceof TemplateSkillConsentError
-              ? {
-                  details: {
-                    code: GatewayErrorDetailCodes.TEMPLATE_REVIEW_REQUIRED,
-                    kind: error instanceof TemplateGatewayConsentError ? "plugin" : "skill",
-                  },
-                }
-              : undefined,
-        ),
+            : undefined,
       );
+      receipt?.settle({ status: "rejected", error: wireError });
+      respond(false, undefined, wireError);
     }
   },
 };

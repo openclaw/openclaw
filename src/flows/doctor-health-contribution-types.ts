@@ -1,6 +1,8 @@
 import type { RetiredAuthProfileCleanupPlan } from "../commands/doctor-auth-legacy-oauth.js";
 import type { probeGatewayMemoryStatus } from "../commands/doctor-gateway-health.js";
+import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import type { DoctorOptions, DoctorPrompter } from "../commands/doctor-prompter.js";
+import type { CronBindingRenameProofs } from "../commands/doctor/cron/inference-binding-rename.js";
 import type { DoctorConfigReferenceSource } from "../commands/doctor/shared/config-flow-steps.js";
 import type { ProviderRename } from "../commands/doctor/shared/provider-rename.js";
 import type { ConfigWritePostCommitError } from "../config/io.write-errors.js";
@@ -51,6 +53,8 @@ type DoctorConfigResult = {
   blockedCodexModelIdentities?: readonly string[];
   /** Ephemeral doctor-only auth rename plan; never part of persisted config. */
   openAICodexAuthProfileIdMap?: ReadonlyMap<string, string>;
+  /** Cron bindings proven current for an account before Doctor renamed it. */
+  cronBindingRenameProofs?: CronBindingRenameProofs;
   /** Transient pre-retirement alias/default interpretation; current config owns auth and routes. */
   retiredModelRefConfig?: Pick<OpenClawConfig, "agents" | "models">;
   /** Matched source providers whose references must move before config publication. */
@@ -89,6 +93,8 @@ export type DoctorHealthFlowContext = {
   env?: NodeJS.ProcessEnv;
   /** State migration owns service activation until final readiness passes. */
   gatewayMaintenanceActive?: boolean;
+  /** Set under Doctor's own stop: after-restart contributions the pass reached, in order. */
+  afterRestartContributions?: DoctorHealthContribution[];
   agentDatabaseRefusals?: readonly AgentDatabaseAdmissionRefusal[];
   preparedAgentCount?: number;
   updateBudget?: DoctorUpdateBudget;
@@ -124,8 +130,33 @@ export type DoctorHealthContribution = {
   updateWork?: DoctorUpdateWork;
   healthChecks: readonly DoctorHealthCheck[];
   healthCheckIds: readonly string[];
+  /** Read-only work check traced under Gateway maintenance; without one the contribution has work. */
+  pending?: DoctorContributionPending;
+  /**
+   * "after-restart": when Doctor's own `--fix` stop restores the Gateway, this runs after the
+   * restart beside the serving Gateway, reporting the repaired state. Only a "diagnostic-only"
+   * contribution whose results no later repair reads may declare it.
+   */
+  placement?: "after-restart";
+  /** Read-only collection, without printing or changing the flow; its report runs in list order. */
+  backgroundReport?: {
+    during: "doctor:database-engine" | "doctor:db-bloat";
+    prepare: (ctx: DoctorHealthFlowContext) => Promise<() => void | Promise<void>>;
+  };
   run: (ctx: DoctorHealthFlowContext) => Promise<void>;
 };
+
+/**
+ * "diagnostic-only" declares that `run` never writes under `--fix`, so it never has work;
+ * doctor-health-contributions.diagnostic-only.test.ts runs each declared contribution in
+ * repair mode and fails when one changes a store. A function is the owner's read-only check
+ * and must decide with the same predicate as `run`.
+ */
+type DoctorContributionPending =
+  | "diagnostic-only"
+  | ((
+      ctx: DoctorHealthFlowContext,
+    ) => DoctorMaintenancePending | Promise<DoctorMaintenancePending>);
 
 export type DoctorContributionHealthCheck = Omit<DoctorHealthCheck, "id" | "kind" | "source"> & {
   readonly id?: string;

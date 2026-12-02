@@ -14,7 +14,6 @@ import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
-  tooltipTitleText,
 } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -122,25 +121,17 @@ suite.define(() => {
         },
       });
       await page.goto(`${suite.server.baseUrl}chat`);
-      await page.locator(".sidebar-identity-card").click();
-      const menu = page.locator(".sidebar-identity-menu");
-      const pair = menu.locator('[data-value="command:pair-mobile"]');
-      await pair.waitFor();
+      await page.goto(`${suite.server.baseUrl}settings/devices`);
+      const pending = page.locator(".device-entry", { hasText: "Synthetic browser" });
+      await pending.waitFor();
+      const pair = page.getByRole("button", { name: "Connect a device", exact: true });
       if (captureUiProofEnabled) {
         const frame = await takeControlUiScreenshotFrame(page, page.locator("body"), [pair], {
           animations: "disabled",
         });
-        await writeFile(path.join(uiProofArtifactDir, "pairing-operator-menu.png"), frame.png);
+        await writeFile(path.join(uiProofArtifactDir, "pairing-operator-devices.png"), frame.png);
       }
-      expect(await pair.getAttribute("disabled")).not.toBeNull();
-      expect(await tooltipTitleText(pair)).toBe("You need admin access to create setup codes.");
-      await page.keyboard.press("Escape");
-      await page.goto(`${suite.server.baseUrl}settings/devices`);
-      const pending = page.locator(".device-entry", { hasText: "Synthetic browser" });
-      await pending.waitFor();
-      expect(
-        await page.getByRole("button", { name: "Connect a device", exact: true }).isDisabled(),
-      ).toBe(true);
+      expect(await pair.isDisabled()).toBe(true);
       await gateway.setMethodResponse("device.pair.list", { pending: [], paired: [] });
       await pending.getByRole("button", { name: "Approve Synthetic browser", exact: true }).click();
       const approved = await gateway.waitForRequest("device.pair.approve");
@@ -502,9 +493,7 @@ suite.define(() => {
         expect(await qr.count()).toBe(0);
         await gateway.rejectDeferred("device.pair.setupCode", { message: "setup unavailable" });
         const error = page.getByRole("alert");
-        expect(await error.getByText("Couldn’t create a setup code. Try again.").isVisible()).toBe(
-          true,
-        );
+        expect(await error.getByText("Couldn’t get a setup code.").isVisible()).toBe(true);
         expect(await error.getByText("setup unavailable", { exact: false }).isVisible()).toBe(true);
         await captureUiProof(page, "09-desktop-error.png");
 
@@ -512,7 +501,7 @@ suite.define(() => {
           "device.pair.setupCode",
           setupResult("setup-recovered", "full"),
         );
-        await page.getByRole("button", { name: "Reload" }).click();
+        await page.getByRole("button", { name: "Create setup code" }).click();
         await qr.waitFor();
 
         await page.clock.install();
@@ -525,7 +514,7 @@ suite.define(() => {
             .getByText("gateway request timed out after 30000ms: device.pair.setupCode")
             .isVisible(),
         ).toBe(true);
-        await page.getByRole("button", { name: "Reload" }).click();
+        await page.getByRole("button", { name: "Create setup code" }).click();
         await qr.waitFor();
         await page.locator(".device-pair-setup__close").click();
         await dialog.waitFor({ state: "hidden" });

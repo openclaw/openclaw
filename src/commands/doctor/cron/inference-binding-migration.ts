@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveAgentConfig,
@@ -36,6 +37,7 @@ import { prepareSqliteTargetFromSessionStorePath } from "../../../config/session
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../../../cron/agent-id.js";
 import {
+  cronInferenceMigrationPayload,
   normalizeCronInferenceBinding,
   type CronInferenceBinding,
 } from "../../../cron/inference-binding.js";
@@ -56,14 +58,39 @@ import { getOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-sta
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
 import { readAppliedUpgradeShadowRoots } from "../../../state/state-upgrade-receipts.js";
 import { isUserModelAuthProfileId } from "../../../state/user-model-account-id.js";
+import { canonicalLegacyAuthProvider } from "../auth-alias-transforms.js";
+import {
+  cronBindingRenameProofKey,
+  type CronBindingRenameProofs,
+} from "./inference-binding-rename.js";
 import { inspectCronJobsForDoctor, repairCronInferenceBindingsForDoctor } from "./store-repair.js";
+
+/** Name the provider a retired alias moved to, so recovery advice never points at a dead route. */
+function canonicalAdviceModelRef(modelRef: string, cfg: OpenClawConfig): string {
+  const separator = modelRef.indexOf("/");
+  const provider = modelRef.slice(0, Math.max(separator, 0)).trim().toLowerCase();
+  // A configured provider under a retired alias name is a live custom route, not the alias.
+  const configured = Object.keys(cfg.models?.providers ?? {}).some(
+    (key) => key.trim().toLowerCase() === provider,
+  );
+  return separator > 0 && !configured
+    ? `${canonicalLegacyAuthProvider(provider)}${modelRef.slice(separator)}`
+    : modelRef;
+}
 
 /** Adopt a current, unambiguous account once; never reinterpret run telemetry as authority. */
 export async function maybeRepairCronInferenceBindings(params: {
   cfg: OpenClawConfig;
   shouldRepair: boolean;
-  publishedStateDir?: string;
   env?: NodeJS.ProcessEnv;
+  /**
+   * Doctor's committed auth-profile renames (for example, `google-gemini-cli:x` to `google:x`) and the bindings proven
+   * current for the old account just before that rename. Only proven bindings follow it.
+   */
+  authProfileRename?: {
+    profileIdMap: ReadonlyMap<string, string>;
+    proofs: CronBindingRenameProofs;
+  };
 }): Promise<{ changes: string[]; warnings: string[] }> {
   const env = params.env ?? process.env;
   const warnings: string[] = [];
@@ -71,11 +98,20 @@ export async function maybeRepairCronInferenceBindings(params: {
   const changes: Array<{
     job: PluginDoctorCronJob;
     binding: CronInferenceBinding;
-    previousAuthorizationId?: string;
+    previousBinding?: CronInferenceBinding;
   }> = [];
   const descriptions: string[] = [];
   const capturedConfigs = new Map<OpenClawConfig, OpenClawConfig>();
   const inspectedAgents = new Set<string>();
+  const renamedProfileFor = (job: PluginDoctorCronJob, binding: unknown): string | undefined => {
+    const proof = params.authProfileRename?.proofs.get(cronBindingRenameProofKey(job));
+    return isRecord(binding) &&
+      proof &&
+      binding.profileId === proof.profileId &&
+      binding.authorizationId === proof.authorizationId
+      ? params.authProfileRename?.profileIdMap.get(proof.profileId)
+      : undefined;
+  };
   const captureConfig = (config: OpenClawConfig): OpenClawConfig => {
     let captured = capturedConfigs.get(config);
     if (!captured) {
@@ -97,7 +133,9 @@ export async function maybeRepairCronInferenceBindings(params: {
       if (
         !definition ||
         stored.invalidReason ||
-        (definition.inferenceBinding !== undefined && !params.shouldRepair) ||
+        (definition.inferenceBinding !== undefined &&
+          !params.shouldRepair &&
+          !renamedProfileFor(stored, definition.inferenceBinding)) ||
         definition.runtimeAuthority !== undefined ||
         definition.runtimeAuthorityRecoveryRequired
       ) {
@@ -105,20 +143,31 @@ export async function maybeRepairCronInferenceBindings(params: {
       }
       let verifyingSavedAccount = false;
       let modelRef: string | undefined;
+      let isSystemEvent = false;
       let listAccountsCommand = "openclaw models auth list";
       const label = `${normalizeOptionalString(definition.name) ?? stored.id} (${stored.id})`;
+      const accountEditAdvice = () => {
+        const modelArg = quoteCliArg(
+          `${modelRef ? canonicalAdviceModelRef(modelRef, params.cfg) : "<provider/model>"}@<profileId>`,
+        );
+        return isSystemEvent
+          ? `To bind a stored account for the main session’s model without changing the reminder, run openclaw automations edit ${quoteCliArg(stored.id)} --model ${modelArg}.`
+          : `To choose the account, run openclaw automations edit ${quoteCliArg(stored.id)} --model ${modelArg}.`;
+      };
       try {
         // Malformed legacy rows must not abandon adoption for unrelated jobs or partitions.
         // Normalize only resolver input; the committed definition retains every authored field.
         const job = normalizeCronJobCreate(definition);
-        if (!job || job.payload.kind !== "agentTurn" || job.sessionTarget === "main") {
+        const payload = job && cronInferenceMigrationPayload(job);
+        if (!job || !payload) {
           continue;
         }
         const previous = normalizeCronInferenceBinding(definition.inferenceBinding);
         if (previous && isUserModelAuthProfileId(previous.profileId)) {
           continue;
         }
-        modelRef = job.payload.model;
+        isSystemEvent = payload.kind === "systemEvent";
+        modelRef = payload.kind === "agentTurn" ? payload.model : undefined;
         const agentId = tryResolveCronJobEffectiveAgentId(
           job,
           tryResolveAmbientOwnerAgentId(params.cfg),
@@ -164,25 +213,81 @@ export async function maybeRepairCronInferenceBindings(params: {
           workspaceDir: resolveAgentWorkspaceDir(config, agentId),
           agentConfigOverride: resolveAgentConfig(config, agentId),
           sessionEntry: session.sessionEntry,
-          payloadModel: job.payload.model,
-          isGmailHook: job.payload.externalContentSource === "gmail",
+          payloadKind: payload.kind,
+          payloadModel: modelRef,
+          isGmailHook: payload.kind === "agentTurn" && payload.externalContentSource === "gmail",
         });
         if (!selected.ok) {
           throw new Error(selected.error);
         }
         modelRef = `${selected.provider}/${selected.model}`;
         const cfg = captureConfig(selected.owner.config);
-        if (previous) {
-          shadowRoots ??= readAppliedUpgradeShadowRoots(
-            params.publishedStateDir ?? resolveStateDir(env),
+        const renamedProfileId = renamedProfileFor(stored, previous);
+        if (previous && renamedProfileId && renamedProfileId !== previous.profileId) {
+          // Doctor renamed this account (receipt-recorded, like session pins and model refs) after
+          // proving this exact binding current for it; the binding follows instead of dead-ending.
+          const provider = canonicalLegacyAuthProvider(previous.provider);
+          const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(
+            selected.owner.agentDir,
           );
+          const credential = store.profiles[renamedProfileId];
+          if (!credential || credential.provider !== provider) {
+            throw new Error(
+              `The renamed account ${renamedProfileId} is not a stored ${provider} account.`,
+            );
+          }
+          const { authRequirement } = resolveProviderModelAuthPolicy({
+            provider,
+            mode: credential.type,
+            authFlow: credential.type === "oauth" ? credential.authFlow : undefined,
+          });
+          if (authRequirement !== previous.authRequirement) {
+            throw new Error(
+              `The renamed account ${renamedProfileId} no longer provides ${previous.authRequirement} inference.`,
+            );
+          }
+          const description = `Automation ${label}: follow the renamed ${previous.profileId} account as ${renamedProfileId}; schedule and run history unchanged.`;
+          if (!params.shouldRepair) {
+            // The proof exists only in the run that renamed the account; a later --fix cannot
+            // rebuild it once the old account is gone, so advise the explicit edit instead.
+            const modelArg = quoteCliArg(
+              `${canonicalAdviceModelRef(modelRef, params.cfg)}@${renamedProfileId}`,
+            );
+            warnings.push(
+              `Automation ${label}: its ${previous.profileId} account was renamed to ${renamedProfileId} without repair, so its recorded account was not moved. To keep it on that account, run openclaw automations edit ${quoteCliArg(stored.id)} --model ${modelArg}.`,
+            );
+            continue;
+          }
+          const authority = await captureAuthProfileAuthorization({
+            cfg,
+            agentDir: selected.owner.agentDir,
+            profileId: renamedProfileId,
+            // The credential owner captures and revalidates the Doctor maintenance scope.
+            assertCurrent() {},
+          });
+          retained.push(authority);
+          authority.assertCurrent();
+          changes.push({
+            job: stored,
+            binding: {
+              ...previous,
+              provider,
+              profileId: renamedProfileId,
+              authorizationId: authority.authorizationId,
+            },
+            previousBinding: previous,
+          });
+          descriptions.push(description);
+          continue;
+        }
+        if (previous) {
+          shadowRoots ??= readAppliedUpgradeShadowRoots(resolveStateDir(env));
           // With no receipt, the owner can confirm the current binding but cannot repair a mismatch.
           verifyingSavedAccount = true;
           const authority = await captureAuthProfileAuthorization({
             cfg,
             agentDir: selected.owner.agentDir,
             profileId: previous.profileId,
-            publishedStateDir: params.publishedStateDir,
             upgradeRecovery: { recordedId: previous.authorizationId, shadowRoots },
             assertCurrent() {},
           });
@@ -194,7 +299,7 @@ export async function maybeRepairCronInferenceBindings(params: {
           changes.push({
             job: stored,
             binding: { ...previous, authorizationId: authority.authorizationId },
-            previousAuthorizationId: previous.authorizationId,
+            previousBinding: previous,
           });
           descriptions.push(
             `Automation ${label}: restored its existing ${previous.profileId} account after the state upgrade; schedule and run history unchanged.`,
@@ -205,7 +310,7 @@ export async function maybeRepairCronInferenceBindings(params: {
           cfg: selected.cfgWithAgentDefaults,
           agentId,
           agentDir: selected.owner.agentDir,
-          job: { id: stored.id, name: job.name },
+          job: { id: stored.id, name: job.name, payload },
           provider: selected.provider,
           model: selected.model,
           configuredProfileId: selected.configuredProfileId,
@@ -259,7 +364,9 @@ export async function maybeRepairCronInferenceBindings(params: {
             credential: sessionCredential,
           });
         let explicitProfileId =
-          selected.configuredProfileId ??
+          (payload.kind === "systemEvent" && account.preference?.source === "user"
+            ? account.preference.profileId
+            : selected.configuredProfileId) ??
           ((sessionPin === "user" || sessionPin === "user-link") && compatibleSessionPin
             ? sessionProfileId
             : undefined);
@@ -434,7 +541,7 @@ export async function maybeRepairCronInferenceBindings(params: {
             "A personal inference account requires explicit adoption by its authorized owner.",
           );
         }
-        const description = `Automation ${label}: retain ${candidate.profileId} for ${modelRef}; model/default/fallback selections stay unchanged.${alternatives.length > 0 ? ` Also eligible: ${alternatives.join(", ")}; to change, run openclaw automations edit ${quoteCliArg(stored.id)} --model ${quoteCliArg(`${modelRef}@<profileId>`)}.` : ""}`;
+        const description = `Automation ${label}: retain ${candidate.profileId} for ${modelRef}; model/default/fallback selections stay unchanged.${alternatives.length > 0 ? ` Also eligible: ${alternatives.join(", ")}. ${accountEditAdvice()}` : ""}`;
         if (!params.shouldRepair) {
           warnings.push(
             `${description} Its runs are refused until it records this account. Run openclaw doctor --fix to record it.`,
@@ -445,7 +552,6 @@ export async function maybeRepairCronInferenceBindings(params: {
           profileId: candidate.profileId,
           agentDir: selected.owner.agentDir,
           cfg,
-          publishedStateDir: params.publishedStateDir,
           // The credential owner captures and revalidates the Doctor maintenance scope.
           assertCurrent() {},
         });
@@ -469,7 +575,7 @@ export async function maybeRepairCronInferenceBindings(params: {
       } catch (error) {
         const recovery = isInvalidCronSessionTargetIdError(error)
           ? `Repair its session target with openclaw automations edit ${quoteCliArg(stored.id)} --session <target>, then retry Doctor.`
-          : `Inspect available accounts with ${listAccountsCommand}, then explicitly adopt the intended stored account with openclaw automations edit ${quoteCliArg(stored.id)} --model ${quoteCliArg(`${modelRef ?? "<provider/model>"}@<profileId>`)}.`;
+          : `Inspect available accounts with ${listAccountsCommand}. ${accountEditAdvice()}`;
         const reason =
           verifyingSavedAccount &&
           error instanceof AuthProfileAuthorizationError &&
@@ -500,7 +606,10 @@ export async function maybeRepairCronInferenceBindings(params: {
       changes,
     );
     return {
-      changes: [...descriptions, `Saved pre-repair cron backup: ${result.backupPath}`],
+      changes: [
+        ...descriptions,
+        ...(result.backupPath ? [`Saved pre-repair cron backup: ${result.backupPath}`] : []),
+      ],
       warnings: [...warnings, ...(result.warnings ?? [])],
     };
   } catch (error) {

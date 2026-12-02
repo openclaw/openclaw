@@ -11,9 +11,9 @@ import * as machineState from "../state/config-machine-state-write.js";
 import { readConfigMachineState as readState } from "../state/config-machine-state.js";
 import { recordOpenClawStateDatabaseOpenFailure } from "../state/openclaw-state-db-cache.js";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
+import * as stateReader from "../state/openclaw-state-db-readonly.js";
 import * as stateDb from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext as workerContext } from "../state/openclaw-state-worker-context.js";
-import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -308,7 +308,7 @@ describe("remote model catalog store", () => {
           receiptFilesystemCalls += filesystem.count() - before;
         }
       });
-    using operations = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
+    using operations = vi.spyOn(stateReader, "executeExistingOpenClawStateRead");
     expect(await read()).toBeUndefined();
     expect(receipts).toHaveBeenCalled();
     expect(receiptFilesystemCalls).toBe(0);
