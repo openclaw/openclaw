@@ -17,6 +17,7 @@ extension LocalFixtureChatStore {
             "session.suggestions.resolve": Self.resolveSuggestion,
             "users.mentionable": Self.mentionable,
             "session.members.listEvidence": { _ in Data(Self.sharedChatMembers.utf8) },
+            "session.members.add": Self.memberChange,
         ]
     }
 
@@ -36,8 +37,15 @@ extension LocalFixtureChatStore {
      "identities":[{"type":"human","id":"mock-user-obviyus","label":"obviyus"},
       {"type":"human","id":"mock-user-josh","label":"josh"},
       {"type":"human","id":"mock-user-mariana","label":"Mariana Albuquerque Fontes"},
-      {"type":"human","id":"mock-user-priya","label":"Priya"}]}
+      {"type":"human","id":"mock-user-priya","label":"Priya"},
+      {"type":"human","id":"mock-user-sam","label":"Sam Okafor"}]}
     """#
+
+    /// The Gateway takes every access change.
+    private static func memberChange(_ request: OpenClawChatGatewayRequest) throws -> Data {
+        let identity = request.params["identityId"]?.value as? String ?? ""
+        return Data(#"{"ok":true,"sessionKey":"agent:main:main","identityId":"\#(identity)"}"#.utf8)
+    }
 
     /// You, obviyus, josh and Mariana have the chat open.
     private static var sharedChatRoster: String {

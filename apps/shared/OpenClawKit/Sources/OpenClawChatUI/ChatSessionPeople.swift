@@ -35,18 +35,21 @@ struct ChatSessionMembers: Decodable, Equatable {
 
     struct Member: Decodable, Equatable {
         let identityId: String
-        let access: String?
+        var access: String?
     }
 
     struct Permission: Decodable, Equatable {
         let identityId: String
-        let level: String
+        var level: String
+        let options: [String]?
     }
 
     let owner: Identity?
-    let members: [Member]
+    var members: [Member]
     let identities: [Identity]
-    let permissions: [Permission]?
+    var permissions: [Permission]?
+    /// Your role in the session; owners and admins manage who has access.
+    var role: String?
 }
 
 extension OpenClawChatViewModel {
