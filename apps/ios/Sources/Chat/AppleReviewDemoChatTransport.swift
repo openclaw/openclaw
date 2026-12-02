@@ -1170,6 +1170,13 @@ actor LocalFixtureChatStore {
                 ]),
             ]
         }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-reaction-people-fixture") {
+            // One person with two emoji: the pill counts people, so it shows no number.
+            return [
+                OpenClawChatReactionSummary(emoji: "🎉", count: 1, identities: [casey]),
+                OpenClawChatReactionSummary(emoji: "👀", count: 1, identities: [casey]),
+            ]
+        }
         return [OpenClawChatReactionSummary(emoji: "🎉", count: 1, identities: [casey])]
     }
 
