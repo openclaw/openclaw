@@ -639,9 +639,8 @@ async function agentViaGatewayCommand(
               gatewayRunId: turn.runId,
               sessionKey: runContext.accepted?.sessionKey,
               connection,
-              // agent.wait bounds its own wait for the published result (its 30 s default);
-              // no client deadline races it.
-              readRun: async (runId) => await request("agent.wait", { runId }, { timeoutMs: null }),
+              // agent.wait owns the deadline; a Stop probe reads only the committed snapshot.
+              readRun: async (params) => await request("agent.wait", params, { timeoutMs: null }),
               printTurnReply: async () => await printGatewayAgentReply(turn, {}, runtime),
               progress,
             });
