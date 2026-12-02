@@ -78,6 +78,6 @@ describe("outbox queue codec widget-prompt compatibility", () => {
       queue: [baseStoredItem({ id: "marked", widgetPrompt: true })],
       updatedAt: 6,
     });
-    expect(modernSession?.queue[0]).toMatchObject({ id: "marked", widgetPrompt: true });
+    expect(modernSession?.queue?.[0]).toMatchObject({ id: "marked", widgetPrompt: true });
   });
 });
