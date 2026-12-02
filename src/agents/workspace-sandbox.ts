@@ -156,6 +156,8 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         binding: entry.worktree,
         label: entry.label ?? entry.displayName,
         sessionKey,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
         assertCurrent,
         turn: true,
       });

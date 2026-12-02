@@ -732,7 +732,8 @@ var isChatHistoryState = (() => {
       check_24(value.id) &&
       check_24(value.branch) &&
       check_24(value.repoRoot),
-    check_111 = (value) => check_112(value) || check_113(value) || check_114(value),
+    check_111 = (value) =>
+      check_112(value) || check_113(value) || check_114(value) || check_51(value),
     check_112 = (value) => typeof value == "string" && value === "ready",
     check_113 = (value) => typeof value == "string" && value === "removed-snapshot",
     check_114 = (value) => typeof value == "string" && value === "removed-fresh",

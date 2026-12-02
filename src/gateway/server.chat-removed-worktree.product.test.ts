@@ -8,7 +8,8 @@ import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import * as sandbox from "../agents/sandbox/context.js";
 import * as checkout from "../agents/worktrees/checkout-materialize.js";
-import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
+import { git } from "../agents/worktrees/git-fixture.test-support.js";
+import { deleteRegistryWorktree, updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -316,3 +317,83 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
     }
   },
 );
+
+it("recovers missing registry records: re-adopts live checkouts, restores fresh checkouts when source exists, and marks unavailable when source is gone", async () => {
+  const state = await createProductState("chat-missing-worktree-record");
+  vi.stubEnv("OPENCLAW_TEST_FAST", "0");
+  const sessionKey = "agent:main:dashboard:missing-registry-record";
+  const provider = buildMockOpenAiResponsesProvider("http://127.0.0.1:1", "missing-record");
+  const model = productModelConfig(state.workspaceDir, provider);
+  let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+  try {
+    gateway = await startGatewayWithClient({
+      cfg: {
+        agents: { defaults: { ...model.defaults, utilityModel: "", sandbox: { mode: "off" } } },
+        models: model.models,
+        plugins: { enabled: false, slots: { memory: "none" } },
+        tools: { profile: "minimal" },
+        gateway: { auth: { mode: "token", token: "synthetic-missing-record-worktree" } },
+      },
+      configPath: state.configPath,
+      token: "synthetic-missing-record-worktree",
+      scopes: ["operator.admin", "operator.read", "operator.write"],
+    });
+    await gateway.server.startupSettled;
+    const { client } = gateway;
+    const created = await client.request<{
+      worktree: { id: string; path: string; branch: string };
+    }>("sessions.create", {
+      key: sessionKey,
+      label: "Missing registry recovery",
+      worktree: true,
+      worktreeSource: "empty",
+    });
+    const localFile = path.join(created.worktree.path, "local-work.txt");
+    await fs.writeFile(localFile, "keep local work\n");
+
+    // Case 1: Checkout still exists on disk, registry row vanished -> re-adopts seamlessly.
+    await deleteRegistryWorktree(process.env, created.worktree.id);
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "ready" },
+    });
+    expect(await fs.readFile(localFile, "utf8")).toBe("keep local work\n");
+
+    // Case 2: Registry row vanished and checkout directory is gone, source repo still exists ->
+    // classified as removed-fresh and Restore fresh checkout actually creates a fresh checkout.
+    const boundRepoRoot = loadSessionEntry({ agentId: "main", sessionKey })!.worktree!.repoRoot;
+    await fs.unlink(localFile);
+    await git(boundRepoRoot, "worktree", "remove", "--", created.worktree.path);
+    await deleteRegistryWorktree(process.env, created.worktree.id);
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "removed-fresh" },
+    });
+    expect(
+      await client.request("worktrees.restore", { id: created.worktree.id, sessionKey }),
+    ).toMatchObject({
+      id: created.worktree.id,
+      path: created.worktree.path,
+    });
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "ready" },
+    });
+    await fs.access(created.worktree.path);
+
+    // Case 3: Registry row vanished, checkout is gone, and source repo is gone -> unavailable.
+
+    expect(await client.request("worktrees.remove", { id: created.worktree.id })).toMatchObject({
+      removed: true,
+    });
+    await deleteRegistryWorktree(process.env, created.worktree.id);
+    await fs.rm(boundRepoRoot, { recursive: true, force: true });
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "unavailable" },
+    });
+  } finally {
+    if (gateway) {
+      await disconnectGatewayClient(gateway.client);
+      await gateway.server.close({ reason: "missing record recovery proof complete" });
+    }
+    vi.unstubAllEnvs();
+    await state.cleanup();
+  }
+});

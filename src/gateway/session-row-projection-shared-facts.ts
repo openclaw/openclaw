@@ -101,13 +101,21 @@ export function prepareSessionRowSharedFacts({
     async accept(
       reply: Extract<OpenClawStateReadResult, { type: "sessionRows.sharedFacts" }> | undefined,
     ) {
-      for (const [index, { prepared }] of sharedRows.entries()) {
+      for (const [index, { row, prepared }] of sharedRows.entries()) {
         const sharedFacts = reply?.rows[index];
         if (prepared.worktree === undefined) {
           prepared.worktree = await reconcileSessionWorktreeAvailability(
             sharedFacts?.worktree ?? undefined,
             env,
             shared.admission.assertCurrent,
+            prepared.entry?.worktree
+              ? {
+                  sessionKey: row.key,
+                  binding: prepared.entry.worktree,
+                  createdAt: prepared.entry.createdAt,
+                  updatedAt: prepared.entry.updatedAt,
+                }
+              : undefined,
           );
         }
         if (prepared.acpMeta === undefined) {
