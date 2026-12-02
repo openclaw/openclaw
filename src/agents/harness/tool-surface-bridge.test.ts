@@ -286,6 +286,20 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     }
   });
 
+  it("keeps a transported Tool Search presentation within the protocol cap", () => {
+    const presentation = preparePresentation({ config: { tools: { codeMode: false } } });
+    const incoming = {
+      ...presentation,
+      toolSearch: { ...presentation.toolSearch, searchDefaultLimit: 90, maxSearchLimit: 100 },
+    };
+    const runtime = rawRuntime({ presentation: incoming });
+    expect(runtime.plan.toolSearchConfig).toMatchObject({
+      searchDefaultLimit: 50,
+      maxSearchLimit: 50,
+    });
+    expect(incoming.toolSearch.maxSearchLimit).toBe(100);
+  });
+
   it("ignores Tool Search selectors when independent Code Mode is engaged", () => {
     const runtime = createRuntime({
       tools: { codeMode: true, toolSearch: { include: [], exclude: [{ name: "*" }] } },

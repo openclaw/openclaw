@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveToolSearchConfig } from "./tool-search-config.js";
+import { boundPreparedToolSearchConfig, resolveToolSearchConfig } from "./tool-search-config.js";
 
 describe("Tool Search activation defaults", () => {
   it.each([undefined, {}, { tools: {} }] satisfies Array<OpenClawConfig | undefined>)(
@@ -35,6 +35,33 @@ describe("Tool Search activation defaults", () => {
       enabled,
       mode,
     });
+  });
+
+  it("bounds and snapshots settings supplied through the tool assembly boundary", () => {
+    const ownerPrepared = resolveToolSearchConfig();
+    expect(boundPreparedToolSearchConfig(ownerPrepared)).toBe(ownerPrepared);
+
+    const supplied = { ...ownerPrepared, searchDefaultLimit: 90, maxSearchLimit: 100 };
+    const prepared = boundPreparedToolSearchConfig(supplied);
+    supplied.maxSearchLimit = 200;
+    expect(prepared).toMatchObject({ searchDefaultLimit: 50, maxSearchLimit: 50 });
+    expect(Object.isFrozen(prepared)).toBe(true);
+    expect(() => boundPreparedToolSearchConfig({ ...prepared, searchDefaultLimit: 1.5 })).toThrow(
+      "Prepared Tool Search limits must be positive integers",
+    );
+  });
+
+  it("snapshots limits even when a caller freezes a getter", () => {
+    let maxSearchLimit = 3;
+    const supplied = Object.freeze({
+      ...resolveToolSearchConfig(),
+      get maxSearchLimit() {
+        return maxSearchLimit;
+      },
+    });
+    const prepared = boundPreparedToolSearchConfig(supplied);
+    maxSearchLimit = 100;
+    expect(prepared).toMatchObject({ searchDefaultLimit: 3, maxSearchLimit: 3 });
   });
 
   it("retains omitted and empty selectors distinctly", () => {
