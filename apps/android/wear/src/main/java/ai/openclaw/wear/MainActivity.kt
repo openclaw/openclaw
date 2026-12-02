@@ -216,6 +216,11 @@ internal fun OpenClawWearApp(
   val drafts by viewModel.drafts.collectAsState()
   val target = state.draftTarget
   val draft = drafts[target]
+  val pending = state.pendingReply
+  val attemptToRestore =
+    draft?.attempt?.takeIf {
+      it.message != draft.text.trim() && (pending == null || (pending.retryable && pending.runId == it.idempotencyKey))
+    }
 
   LaunchedEffect(state.draftNotice) {
     if (state.draftNotice == WearDraftNotice.SENT) onMessageSubmitted()
@@ -439,8 +444,9 @@ internal fun OpenClawWearApp(
             state.hasActiveStream,
         inputEnabled = state.connected && snapshot?.activeSessionId != null && state.canSubmitReply,
         draftText = draft?.text.takeUnless { state.sending },
+        onRestoreDraft = attemptToRestore?.let { attempt -> { viewModel.restoreOriginalDraft(attempt) } },
         onDraftChange = { text -> target?.let { viewModel.editDraft(it, text) } },
-        onSendDraft = { if (draft != null) submitMessage(target, draft.text) },
+        onSendDraft = draft?.takeIf { pending == null || attemptToRestore == null }?.let { sendable -> { submitMessage(target, sendable.text) } },
         canAbort = state.hasActiveStream || state.pendingReply != null,
         themeMode = themeMode,
         autoSpeak = autoSpeak,

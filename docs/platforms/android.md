@@ -117,6 +117,8 @@ The Wear OS companion uses the paired Android phone's authenticated Gateway conn
 
 If you switch Gateways on the phone while typing or dictating on the watch, Send still uses the chat where you started. The watch confirms when the original chat accepts the message. If that Gateway is unavailable, the text stays in the original chat as a draft. Return to that chat to edit or send it; opening it does not send the draft.
 
+If the watch says **Delivery not confirmed**, check the original chat. If you edited the draft, tap **Restore original** to put the original message back in the editor. Tap **Send** to retry it. If both actions appear when you reopen the chat, **Send** sends the edited draft as a new message.
+
 Type and Dictate also work with older versions of the phone app. An older phone cannot identify the original Gateway, so the watch uses the current chat when you press Send. Finish sending before switching Gateways if you want the message to stay in the original chat.
 
 ## Install outside Google Play

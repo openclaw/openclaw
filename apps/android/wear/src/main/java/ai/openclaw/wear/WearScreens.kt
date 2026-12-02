@@ -147,8 +147,9 @@ internal fun OpenClawWearScreens(
   initialPage: WearHomePage = WearHomePage.Chat,
   navigationRequest: WearNavigationRequest? = null,
   draftText: String? = null,
+  onRestoreDraft: (() -> Unit)? = null,
   onDraftChange: (String) -> Unit = {},
-  onSendDraft: () -> Unit = {},
+  onSendDraft: (() -> Unit)? = null,
   voiceSwipeHintEnabled: Boolean = true,
   speechFailed: Boolean = false,
   realtimeStopping: Boolean = false,
@@ -324,6 +325,7 @@ internal fun OpenClawWearScreens(
               inputEnabled = inputEnabled,
               canAbort = canAbort,
               draftText = draftText,
+              onRestoreDraft = onRestoreDraft,
               onDraftChange = onDraftChange,
               onSendDraft = onSendDraft,
               onTalk = onTalk,
@@ -424,8 +426,9 @@ private fun ChatPage(
   inputEnabled: Boolean,
   canAbort: Boolean,
   draftText: String?,
+  onRestoreDraft: (() -> Unit)?,
   onDraftChange: (String) -> Unit,
-  onSendDraft: () -> Unit,
+  onSendDraft: (() -> Unit)?,
   onTalk: () -> Unit,
   onType: () -> Unit,
   onAbort: () -> Unit,
@@ -550,7 +553,10 @@ private fun ChatPage(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            Text(label, color = OpenClawWearTheme.canvasColors.textMuted)
+            Text(
+              if (onSendDraft == null) stringResource(R.string.draft_retry_original_detail) else label,
+              color = OpenClawWearTheme.canvasColors.textMuted,
+            )
             BasicTextField(
               value = draftText,
               onValueChange = onDraftChange,
@@ -564,7 +570,12 @@ private fun ChatPage(
               cursorBrush = SolidColor(colors.text),
               maxLines = 4,
             )
-            WearButton(primary = true, label = stringResource(R.string.send), enabled = inputEnabled && !actionBusy && draftText.isNotBlank(), onClick = onSendDraft)
+            if (onSendDraft != null) {
+              WearButton(primary = true, label = stringResource(R.string.send), enabled = inputEnabled && !actionBusy && draftText.isNotBlank(), onClick = onSendDraft)
+            }
+            if (onRestoreDraft != null) {
+              WearButton(primary = onSendDraft == null, label = stringResource(R.string.draft_restore_original), enabled = inputEnabled && !actionBusy, onClick = onRestoreDraft)
+            }
           }
         }
       } else {

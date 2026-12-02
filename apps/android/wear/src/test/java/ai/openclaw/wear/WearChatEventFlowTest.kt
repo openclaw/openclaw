@@ -1488,9 +1488,14 @@ class WearChatEventFlowTest {
       flow.vm.refresh()
       flow.idle()
       assertTrue("Refresh does not discard retry authority", SemanticsProperties.Disabled !in flow.composerAction().config)
+      val editor = checkNotNull(flow.editableDraft())
+      editor.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("Different message"))
+      flow.clickAppAction("Restore original")
+      assertEquals("Hello", checkNotNull(flow.editableDraft()).config[SemanticsProperties.EditableText].text)
+      assertEquals(listOf(firstRun), flow.sentRunIds)
       assertEquals(false, flow.vm.sendReply("Different message"))
       flow.sendFails = false
-      assertEquals(true, flow.vm.sendReply("  Hello  "))
+      flow.submitFromApp("  Hello  ")
       flow.idle()
       assertEquals(listOf(firstRun, firstRun), flow.sentRunIds)
       assertEquals(false, flow.vm.sendReply("Hello"))
@@ -1887,6 +1892,7 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
   fun explicitNavigationRetiresTheOldInvocationButKeepsTheDraftRetryIdentity() =
     withFlow { flow ->
       val oldSession = checkNotNull(flow.state.selectedSession)
@@ -1905,8 +1911,13 @@ class WearChatEventFlowTest {
       assertNull("Leaving and returning does not revive an old callback", flow.state.failure)
       flow.sendGate = null
       flow.sendFails = false
-      flow.send()
-      assertEquals(oldRun, flow.runId)
+      flow.vm.editDraft(checkNotNull(flow.state.draftTarget), "Edited message")
+      flow.observeApp()
+      assertTrue(SemanticsProperties.Disabled !in flow.appAction("Send").config)
+      flow.clickAppAction("Restore original")
+      flow.clickAppAction("Send")
+      flow.idle()
+      assertEquals(listOf(oldRun, oldRun), flow.sentRunIds)
     }
 
   @Test

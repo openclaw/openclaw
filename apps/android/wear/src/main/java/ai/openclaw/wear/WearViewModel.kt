@@ -738,6 +738,12 @@ internal class WearViewModel(
     setDraft(target, WearComposerDraft(text, old?.attempt, editedAfterSend = old?.attempt != null))
   }
 
+  fun restoreOriginalDraft(attempt: WearSendAttempt) {
+    val target = state.value.draftTarget ?: return
+    // A late acknowledgment can clear the restored original like the first submission.
+    if (drafts.value[target]?.attempt === attempt) setDraft(target, WearComposerDraft(attempt.message, attempt))
+  }
+
   private fun setDraft(
     target: WearDraftTarget,
     draft: WearComposerDraft?,
