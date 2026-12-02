@@ -224,7 +224,9 @@ enum AppKitTestSupport {
             }
             return (action, ownerType, actionResult)
         }
-        // AX actions enter NSMenu's nested loop synchronously. Suspend this task first so
+        // Include the toolbar in layout so SwiftUI publishes the previous menu's dismissal.
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        // Some menu actions enter NSMenu's nested loop synchronously. Suspend this task first so
         // Gateway delivery and model-owned dismissal can use the main actor during tracking.
         let outcome: (action: String, ownerType: String?, result: Bool?) = try await withTaskCancellationHandler {
             do {
