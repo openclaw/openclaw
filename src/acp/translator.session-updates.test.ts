@@ -7,7 +7,6 @@ import { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 const session = { sessionId: "session-1", sessionKey: "agent:main:session-1" };
 const update: SessionUpdate = { sessionUpdate: "available_commands_update", availableCommands: [] };
 const emission = { ...session, record: true, update };
-const emptyReplay = { complete: false, events: [] };
 const textUpdate = (text: string): SessionUpdate => ({
   sessionUpdate: "agent_message_chunk",
   content: { type: "text", text },
@@ -23,6 +22,8 @@ function harness(notify: SessionUpdateNotify = vi.fn(async () => {})) {
     markIncomplete: vi.fn(async () => {}),
     readSessionKey: vi.fn<AcpEventLedger["readSessionKey"]>(async () => undefined),
     readReplay: vi.fn(async () => ({ complete: true, events: [] })),
+    readReplayBySessionId: vi.fn(async () => ({ complete: true, events: [] })),
+    readReplayBySessionKey: vi.fn(async () => ({ complete: true, events: [] })),
   } satisfies AcpEventLedger;
   const updates = new AcpTranslatorSessionUpdates({
     connection: { notify },
@@ -47,22 +48,22 @@ describe("AcpTranslatorSessionUpdates", () => {
   });
 
   it("joins admitted ledger work and blocks reads and writes after shutdown starts", async () => {
-    const reading = createDeferred<{ complete: boolean; events: [] }>();
+    const reading = createDeferred<string | undefined>();
     const { updates, ledger, notify } = harness();
-    ledger.readReplay.mockReturnValueOnce(reading.promise);
-    const replay = updates.readLedgerReplay(session);
+    ledger.readSessionKey.mockReturnValueOnce(reading.promise);
+    const lookup = updates.readLedgerSessionKey(session.sessionId);
     const stopped = vi.fn();
     const closing = updates.stop().then(stopped);
     await Promise.resolve();
     expect(stopped).not.toHaveBeenCalled();
-    reading.resolve({ complete: true, events: [] });
-    await replay;
+    reading.resolve(session.sessionKey);
+    await lookup;
     await closing;
-    ledger.readReplay.mockClear();
+    ledger.readSessionKey.mockClear();
     await updates.startLedgerSession({ ...session, cwd: "/tmp" }, { complete: true });
     await updates.recordUserPrompt(session, "run-1", []);
     await updates.emit(emission);
-    expect(await updates.readLedgerReplay(session)).toEqual(emptyReplay);
+    expect(await updates.readLedgerSessionKey(session.sessionId)).toBeUndefined();
     expect(notify).not.toHaveBeenCalled();
     for (const method of Object.values(ledger)) {
       expect(method).not.toHaveBeenCalled();

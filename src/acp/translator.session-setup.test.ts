@@ -48,8 +48,8 @@ function harness(
       if (method === "sessions.list" && options.row) {
         return { sessions: [options.row] };
       }
-      if (method === "chat.history") {
-        return options.transcript?.() ?? { messages: [] };
+      if (method === "sessions.get" && options.transcript) {
+        return options.transcript();
       }
       return { ok: true };
     },
@@ -140,17 +140,15 @@ it("replays transcript text and thinking with current session controls and usage
   });
 });
 
-it("tells the editor how to recover instead of reporting a failed history read as an empty chat", async () => {
+it("reports a failed history read instead of loading an empty chat", async () => {
   const { agent, sessionUpdate } = harness({
     transcript: () => {
-      throw new Error("private Gateway diagnostic");
+      throw new Error("sessions.get unavailable");
     },
   });
   await expect(agent.loadSession(createLoadSessionRequest(sessionId))).rejects.toMatchObject({
-    name: "RequestError",
     code: -32603,
     message: expect.stringMatching(/Gateway history.*Reconnect.*reload/i),
-    data: undefined,
   });
   expect(sessionUpdate).not.toHaveBeenCalled();
 });

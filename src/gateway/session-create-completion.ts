@@ -2,14 +2,9 @@ import { isDeepStrictEqual } from "node:util";
 import type { SessionEntry } from "../config/sessions.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.js";
 import { getSessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
-import {
-  resolveSessionHistoryStart,
-  sessionEntryForkedFromParent,
-} from "../config/sessions/session-entry-lineage.js";
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { startsWithEmptyTranscript } from "./session-create-initial-assistant.js";
 import type {
   CreatedGatewaySession,
   CreateGatewaySessionParams,
@@ -18,19 +13,6 @@ import type {
 } from "./session-create-service.types.js";
 import { finalizeSessionCreateTarget } from "./session-create-target.js";
 import { unavailableSessionRequest } from "./session-request-error.js";
-
-/** A new row that starts empty reports the same history start chat.history projects for it. */
-function emptyHistoryStart(
-  params: CreateGatewaySessionParams,
-  created: CreatedGatewaySession | undefined,
-): { historyStart?: string } {
-  return created &&
-    params.fork !== true &&
-    !sessionEntryForkedFromParent(created.entry) &&
-    startsWithEmptyTranscript(created.entry, params, created.isNew)
-    ? { historyStart: resolveSessionHistoryStart(created.entry) }
-    : {};
-}
 
 export async function completeGatewaySessionCreation(
   params: CreateGatewaySessionParams,
@@ -42,11 +24,7 @@ export async function completeGatewaySessionCreation(
   if (result.resetExisting || !createdContext || !params.afterCreate) {
     return params.atomicInitialization === true
       ? unavailableSessionRequest("atomic session initialization did not create a session")
-      : {
-          ...result,
-          ...emptyHistoryStart(params, createdContext),
-          postCommit: { status: "completed" },
-        };
+      : { ...result, postCommit: { status: "completed" } };
   }
   if (params.atomicInitialization === true) {
     const initializingSession = createdContext;
@@ -94,17 +72,9 @@ export async function completeGatewaySessionCreation(
   // callers infer that creation never happened and retry the key.
   try {
     await params.afterCreate(createdContext);
-    return {
-      ...result,
-      ...emptyHistoryStart(params, createdContext),
-      postCommit: { status: "completed" },
-    };
+    return { ...result, postCommit: { status: "completed" } };
   } catch (error) {
-    return {
-      ...result,
-      ...emptyHistoryStart(params, createdContext),
-      postCommit: { status: "failed", error },
-    };
+    return { ...result, postCommit: { status: "failed", error } };
   }
 }
 

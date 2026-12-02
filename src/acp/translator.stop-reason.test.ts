@@ -3,19 +3,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestAcpEventLedger } from "./event-ledger.test-support.js";
-import { createLoadSessionRequest, createPromptRequest } from "./translator.bridge-test-helpers.js";
+import { createPromptRequest } from "./translator.bridge-test-helpers.js";
 import type { AcpAgentWaitResult } from "./translator.prompt-state.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
 const sessionId = "session-1";
 const sessionKey = "agent:main:main";
-const ledgerSession = {
-  sessionId,
-  sessionKey,
-  cwd: "/tmp",
-  complete: true,
-  boundary: { gatewayHistoryThrough: "start:chat" },
-};
 const closeError = () => new Error("gateway closed (1006): connection lost");
 const throwClose = () => {
   throw closeError();
@@ -117,7 +110,7 @@ it.each([true, false])(
   "makes disconnect notices durable at the grace deadline (accepted=%s)",
   async (accepted) => {
     const h = timedHarness({ send: accepted ? () => ({}) : throwClose, wait: throwClose });
-    await h.eventLedger.startSession(ledgerSession);
+    await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
     const prompt = await start(h);
     if (accepted) {
       await h.recorded;
@@ -382,7 +375,7 @@ async function recoveryHarness(
             ],
     }),
   });
-  await h.eventLedger.startSession(ledgerSession);
+  await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
   const pending = await start(h);
   const runId = pending.runId;
   return {
@@ -401,17 +394,9 @@ async function recoveryHarness(
   };
 }
 
-async function reloadMessages(h: ReturnType<typeof harness>, messages: unknown[] = []) {
-  const fresh = createPromptScenario({
-    sessions: [],
-    eventLedger: h.eventLedger,
-    request: (method) =>
-      method === "chat.history"
-        ? { messages, historyStart: "start:chat", sessionInfo: { key: sessionKey } }
-        : {},
-  });
-  await fresh.agent.loadSession(createLoadSessionRequest(sessionId));
-  return fresh.sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+async function recordedMessages(h: ReturnType<typeof harness>) {
+  const replay = await h.eventLedger.readReplay({ sessionId, sessionKey });
+  return replay.events.flatMap(({ update }) =>
     (update.sessionUpdate === "user_message_chunk" ||
       update.sessionUpdate === "agent_message_chunk") &&
     update.content.type === "text"
@@ -439,7 +424,7 @@ it.each([
         messages: [{ role: "assistant", content: "A1", __openclaw: { runId: h.runIds[0] } }],
       }),
     });
-    await h.eventLedger.startSession(ledgerSession);
+    await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
     const release = createDeferred();
     const record = h.eventLedger.recordUserPrompt.bind(h.eventLedger);
     vi.spyOn(h.eventLedger, "recordUserPrompt").mockImplementationOnce(async (params) => {
@@ -455,7 +440,7 @@ it.each([
       const second = await h.active(sessionId, "Q2");
       release.resolve();
       await h.finish(second, { message: { content: [{ type: "text", text: "A2" }] } });
-      expect({ beforeFollowUp, replay: await reloadMessages(h) }).toEqual({
+      expect({ beforeFollowUp, replay: await recordedMessages(h) }).toEqual({
         beforeFollowUp: outcome,
         replay: [
           ["user_message_chunk", "Q1"],
@@ -470,7 +455,7 @@ it.each([
   },
 );
 
-it("replays the committed answer without reviving a prompt stopped during recovery", async () => {
+it("records only the confirmed question when Stop wins during reconnect history lookup", async () => {
   const reading = createDeferred();
   const release = createDeferred();
   const h = harness({
@@ -484,7 +469,7 @@ it("replays the committed answer without reviving a prompt stopped during recove
       };
     },
   });
-  await h.eventLedger.startSession(ledgerSession);
+  await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
   const first = await h.active(sessionId, "Q1");
   reconnect(h.agent);
   try {
@@ -495,15 +480,11 @@ it("replays the committed answer without reviving a prompt stopped during recove
     release.resolve();
   }
   await h.agent.shutdown();
-  const committed = { role: "assistant", content: "A1", __openclaw: { runId: first.runId } };
-  expect(await reloadMessages(h, [committed])).toEqual([
-    ["user_message_chunk", "Q1"],
-    ["agent_message_chunk", "A1"],
-  ]);
+  expect(await recordedMessages(h)).toEqual([["user_message_chunk", "Q1"]]);
 });
 
 it.each(["reconciled", "live final", "history unavailable"] as const)(
-  "replays the question and outcome after a lost acknowledgement (%s)",
+  "records the question and outcome after a lost acknowledgement (%s)",
   async (completion) => {
     const text = "Saved answer";
     const h = harness({
@@ -518,7 +499,7 @@ it.each(["reconciled", "live final", "history unavailable"] as const)(
         };
       },
     });
-    await h.eventLedger.startSession(ledgerSession);
+    await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
     const prompt = await start(h);
     reconnect(h.agent);
     if (completion === "live final") {
@@ -531,7 +512,7 @@ it.each(["reconciled", "live final", "history unavailable"] as const)(
     } else {
       await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
     }
-    expect(await reloadMessages(h)).toEqual([
+    expect(await recordedMessages(h)).toEqual([
       ["user_message_chunk", "hello"],
       [
         "agent_message_chunk",

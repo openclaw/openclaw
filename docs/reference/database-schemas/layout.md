@@ -335,32 +335,12 @@ replay history. Their `estimated_bytes` columns count the UTF-8 bytes of each
 persisted text field, plus 32 bytes per row. Session totals include their events.
 This is a retained-content estimate, not a limit on SQLite file, page, or WAL size.
 
-An ACP attachment records the last visible Gateway message ID in a private
-ledger event. For an empty chat it records the opaque `historyStart` that
-`chat.history` returns instead; a chat the bridge creates takes it from the
-`sessions.create` result, so creation is not followed by a history read. The Gateway derives that value from the chat's
-first transcript, which compaction and other same-key rotations keep, so a chat
-deleted and created again with the same key gets a different start and does not
-show the deleted chat's editor events. Empty-chat checkpoints written as `null`
-by earlier builds, and empty attachments to a Gateway that does not return
-`historyStart`, cannot place unbound editor events; events tied to a visible
-run still replay. Loading or resuming at a new transcript
-position appends a checkpoint. Each checkpoint places subsequent editor events
-after that message in the current Gateway history. A reset marker starts a new
-window: neither previous messages nor their editor events are replayed. This
-selects events for display without deleting them. Older ledgers without a
-checkpoint can contribute events matched to a visible run. Older readers skip
-private checkpoints and replay ordinary events by their own rules; they do not
-apply the new window selection. Tables, pruning, schema version, and byte
-accounting are unchanged.
-
 Older releases counted characters inconsistently, undercounting Unicode and
 allowing unchanged metadata writes to drift. Explicit Doctor shared-state
 repair rebuilds all derived totals
 atomically, preserving event JSON text, identifiers, timestamps, and sequence.
 Repair does not prune history. The next ordinary session write applies the
-existing caps and eviction order, so corrected Unicode history may trim sooner
-and use transcript fallback when loaded.
+existing caps and eviction order, so corrected Unicode history may trim sooner.
 
 Normal runtime opens and automatic startup schema preparation leave existing
 accounting columns unchanged, including after the application version changes. If

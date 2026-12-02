@@ -305,8 +305,6 @@ export const SessionsCreateResultSchema = Type.Object(
     key: NonEmptyString,
     sessionId: Type.Optional(NonEmptyString),
     entry: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
-    /** Same opaque position as chat.history; only for a new row that starts empty. */
-    historyStart: Type.Optional(NonEmptyString),
     runStarted: Type.Optional(Type.Boolean()),
     runId: Type.Optional(NonEmptyString),
     messageSeq: Type.Optional(Type.Integer({ minimum: 1 })),

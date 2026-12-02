@@ -1,5 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { jsonNativeFieldsValid, jsonType } from "../infra/database-engine/json-values.js";
 import { engineUnboundedRowLimit } from "../infra/database-engine/row-limit.js";
 import { engineGreatest } from "../infra/database-engine/scalar.js";
 import {
@@ -20,10 +18,12 @@ import {
   normalizeAcpLedgerEvent,
   type AcpEventLedgerEntry,
   type AcpEventLedgerReplay,
-  type AcpReplayBoundary,
-  type AcpReplayLookup,
 } from "./event-ledger.types.js";
-import type { AcpReplayAppendInput, AcpReplayStartInput } from "./event-ledger.worker-contract.js";
+import type {
+  AcpReplayAppendInput,
+  AcpReplayStartInput,
+  AcpReplayReadInput,
+} from "./event-ledger.worker-contract.js";
 
 const MAX_SESSIONS = 200;
 const MAX_EVENTS_PER_SESSION = 5_000;
@@ -259,20 +259,14 @@ function createSqliteLedgerQueries(db: EngineConnection) {
 // Native statements and their invalidation remain owned by the shared executor cache.
 const getSqliteLedgerQueries = createSqliteQueryCache(createSqliteLedgerQueries);
 
-function readLedgerRecord(row: {
+function sqliteRowToLedgerEvent(row: {
   [Key in keyof AcpReplayEventRow]: AcpReplayEventRow[Key] | null;
-}): AcpEventLedgerEntry | AcpReplayBoundary | undefined {
+}): AcpEventLedgerEntry | undefined {
   let update: unknown;
   try {
     update = JSON.parse(row.update_json ?? "") as unknown;
   } catch {
     return undefined;
-  }
-  if (
-    isRecord(update) &&
-    (typeof update.gatewayHistoryThrough === "string" || update.gatewayHistoryThrough === null)
-  ) {
-    return { gatewayHistoryThrough: update.gatewayHistoryThrough };
   }
   return normalizeAcpLedgerEvent({
     seq: normalizeSqliteInteger(row.seq),
@@ -303,15 +297,11 @@ function upsertSqliteSession(
     cwd: string;
     complete: boolean;
     reset?: boolean;
-    ifMissing?: boolean;
   },
   append?: { eventBytes: number; at: number },
 ): number {
   const existing = params.reset ? undefined : readSqliteSessionById(db, params.sessionId);
   if (existing) {
-    if (params.ifMissing) {
-      return 0;
-    }
     const cwd = params.cwd || existing.cwd;
     const complete = normalizeSqliteInteger(existing.complete) === 1 || params.complete ? 1 : 0;
     const metadataDelta =
@@ -428,10 +418,7 @@ function trimSqliteLedger(db: EngineConnection): void {
 
 function appendSqliteUpdate(
   db: EngineConnection,
-  params: {
-    update: AcpReplayAppendInput["events"][number]["update"] | AcpReplayBoundary;
-    at: number;
-    createdAt: number;
+  params: AcpReplayAppendInput["events"][number] & {
     sessionId: string;
     sessionKey: string;
     runId?: string;
@@ -467,19 +454,22 @@ function appendSqliteUpdate(
   trimSqliteLedger(db);
 }
 
-function readSqliteReplay(db: EngineConnection, input: AcpReplayLookup): AcpEventLedgerReplay {
+function readSqliteReplay(db: EngineConnection, input: AcpReplayReadInput): AcpEventLedgerReplay {
   const query = getNodeSqliteKysely<AcpLedgerDatabase>(db);
   let selected = query
     .selectFrom("acp_replay_sessions")
-    .select(["session_id", "session_key", "cwd"])
+    .select(["session_id", "session_key"])
     .where("complete", "=", 1);
-  if (input.sessionKey !== undefined) {
-    selected = selected.where("session_key", "=", input.sessionKey);
-  }
-  if (input.sessionId !== undefined) {
-    selected = selected.where("session_id", "=", input.sessionId);
+  if (input.kind === "key") {
+    selected = selected
+      .where("session_key", "=", input.sessionKey)
+      .orderBy("updated_at", "desc")
+      .orderBy("session_id", "asc");
   } else {
-    selected = selected.orderBy("updated_at", "desc").orderBy("session_id", "asc");
+    selected = selected.where("session_id", "=", input.sessionId);
+    if (input.kind === "bound") {
+      selected = selected.where("session_key", "=", input.sessionKey);
+    }
   }
   // Eligibility and payload share one statement's snapshot; incomplete sessions
   // never join their history, and empty complete sessions retain their identity.
@@ -487,38 +477,10 @@ function readSqliteReplay(db: EngineConnection, input: AcpReplayLookup): AcpEven
     db,
     query
       .selectFrom(selected.limit(1).as("session"))
-      .leftJoin("acp_replay_events as event", (join) => {
-        const bound = join.onRef("event.session_id", "=", "session.session_id");
-        if (!input.checkpointOnly) {
-          return bound;
-        }
-        // Resume needs only the latest checkpoint, not the recorded ACP updates.
-        return bound.on("event.seq", "=", (eb) =>
-          eb
-            .selectFrom("acp_replay_events as marker")
-            .select("marker.seq")
-            .whereRef("marker.session_id", "=", "session.session_id")
-            .where("marker.run_id", "is", null)
-            .where((expr) => {
-              const json = expr.ref("marker.update_json");
-              return expr(
-                expr
-                  .case()
-                  .when(jsonNativeFieldsValid(db, json))
-                  .then(jsonType(db, json, expr.val("$.gatewayHistoryThrough")))
-                  .end(),
-                "is not",
-                null,
-              );
-            })
-            .orderBy("marker.seq", "desc")
-            .limit(1),
-        );
-      })
+      .leftJoin("acp_replay_events as event", "event.session_id", "session.session_id")
       .select([
         "session.session_id as replay_session_id",
         "session.session_key as replay_session_key",
-        "session.cwd",
         "event.session_id",
         "event.seq",
         "event.at",
@@ -529,48 +491,25 @@ function readSqliteReplay(db: EngineConnection, input: AcpReplayLookup): AcpEven
       .orderBy("event.seq", "asc"),
   ).rows;
   const session = rows[0];
-  if (!session) {
-    return { complete: false, events: [] };
-  }
-  const replay: AcpEventLedgerReplay = {
-    complete: true,
-    sessionId: session.replay_session_id,
-    sessionKey: session.replay_session_key,
-    cwd: session.cwd,
-    events: [],
-  };
-  for (const row of rows) {
-    const record = readLedgerRecord(row);
-    if (record && "gatewayHistoryThrough" in record) {
-      (replay.checkpoints ??= []).push({ ...record, seq: normalizeSqliteInteger(row.seq) });
-    } else if (record) {
-      replay.events.push(record);
-    }
-  }
-  return replay;
+  return session
+    ? {
+        complete: true,
+        sessionId: session.replay_session_id,
+        sessionKey: session.replay_session_key,
+        events: rows.flatMap((row) => {
+          const event = sqliteRowToLedgerEvent(row);
+          return event ? [event] : [];
+        }),
+      }
+    : { complete: false, events: [] };
 }
 
 export const acpReplayOperations = {
   "acpReplay.start": (input: AcpReplayStartInput, { write }) =>
     write(
       (database) => {
-        if (!upsertSqliteSession(database.db, input.now, input.session)) {
-          return;
-        }
-        const { sessionId, sessionKey, boundary } = input.session;
-        if (boundary) {
-          // Older bridges skip ledger records without a sessionUpdate. Keep this
-          // boundary in the same transaction and retention budget as its session.
-          appendSqliteUpdate(database.db, {
-            sessionId,
-            sessionKey,
-            update: boundary,
-            createdAt: input.now,
-            at: input.now,
-          });
-        } else {
-          trimSqliteLedger(database.db);
-        }
+        upsertSqliteSession(database.db, input.now, input.session);
+        trimSqliteLedger(database.db);
       },
       { operationLabel: "acp.replay.start" },
     ),
@@ -600,7 +539,7 @@ export const acpReplayOperations = {
       },
       { operationLabel: "acp.replay.incomplete" },
     ),
-  "acpReplay.read": (input: AcpReplayLookup, { open }) => readSqliteReplay(open().db, input),
+  "acpReplay.read": (input: AcpReplayReadInput, { open }) => readSqliteReplay(open().db, input),
   "acpReplay.sessionKey": (input: { sessionId: string }, { open }) =>
     readSqliteSessionById(open().db, input.sessionId)?.session_key,
 } satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;

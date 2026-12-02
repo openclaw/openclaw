@@ -104,8 +104,6 @@ export type GatewaySessionCommitResult =
 export type CreateGatewaySessionResult =
   | (Extract<GatewaySessionCommitResult, { ok: true }> & {
       postCommit: { status: "completed" } | { status: "failed"; error: unknown };
-      /** Set only when this call committed a new row whose transcript starts empty. */
-      historyStart?: string;
     })
   | (Extract<GatewaySessionCommitResult, { ok: false }> & {
       initializationRolledBack?: true;

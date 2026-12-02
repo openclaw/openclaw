@@ -690,8 +690,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       entry: responseEntry,
       runStarted,
       publicRead,
-      // An opening message is sent after the commit, so that chat no longer starts empty.
-      ...(hasInitialTurn ? {} : { historyStart: created.historyStart }),
       ...(freshSession && runPayload ? runPayload : {}),
       ...(freshSession && runError ? { runError } : {}),
       resolved: created.resolved,

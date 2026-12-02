@@ -10,23 +10,12 @@ export type AcpEventLedgerEntry = {
   update: SessionUpdate;
 };
 
-export type AcpReplayBoundary = {
-  gatewayHistoryThrough: string | null;
-};
-
 export type AcpEventLedgerReplay = {
   complete: boolean;
   sessionId?: string;
   sessionKey?: string;
-  cwd?: string;
-  checkpoints?: Array<AcpReplayBoundary & { seq: number }>;
   events: AcpEventLedgerEntry[];
 };
-
-export type AcpReplayLookup = (
-  | { sessionId: string; sessionKey?: string }
-  | { sessionId?: never; sessionKey: string }
-) & { checkpointOnly?: boolean };
 
 /** Storage interface for recording ACP session prompts/updates and reading replay state. */
 export type AcpEventLedger = {
@@ -36,8 +25,6 @@ export type AcpEventLedger = {
     cwd: string;
     complete: boolean;
     reset?: boolean;
-    ifMissing?: boolean;
-    boundary?: AcpReplayBoundary;
   }) => Promise<void>;
   recordUserPrompt: (params: {
     sessionId: string;
@@ -53,7 +40,9 @@ export type AcpEventLedger = {
   }) => Promise<void>;
   markIncomplete: (params: { sessionId: string; sessionKey: string }) => Promise<void>;
   readSessionKey: (params: { sessionId: string }) => Promise<string | undefined>;
-  readReplay: (params: AcpReplayLookup) => Promise<AcpEventLedgerReplay>;
+  readReplay: (params: { sessionId: string; sessionKey: string }) => Promise<AcpEventLedgerReplay>;
+  readReplayBySessionId: (params: { sessionId: string }) => Promise<AcpEventLedgerReplay>;
+  readReplayBySessionKey: (params: { sessionKey: string }) => Promise<AcpEventLedgerReplay>;
 };
 
 export function createAcpPromptUpdates(prompt: readonly ContentBlock[]): SessionUpdate[] {

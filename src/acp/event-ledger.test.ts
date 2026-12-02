@@ -44,7 +44,7 @@ describe("ACP event ledger", () => {
         false,
       );
       await first.recordUpdate({ ...session, runId: "run-1", update: answer });
-      await expect(first.readReplay({ sessionKey: session.sessionKey })).resolves.toMatchObject({
+      await expect(first.readReplayBySessionKey(session)).resolves.toMatchObject({
         complete: true,
         sessionId: session.sessionId,
       });
@@ -52,12 +52,12 @@ describe("ACP event ledger", () => {
       await expect(first.readReplay(original)).resolves.toEqual(incomplete);
       await first.markIncomplete(session);
       await expect(first.readReplay(session)).resolves.toEqual(incomplete);
-      await expect(first.readReplay({ sessionId: session.sessionId })).resolves.toEqual(incomplete);
+      await expect(first.readReplayBySessionId(session)).resolves.toEqual(incomplete);
       await first.startSession({ ...session, complete: true });
 
       await closeOpenClawStateDatabaseAsync();
       const second = createSqliteAcpEventLedger({ path: databasePath });
-      const replay = await second.readReplay({ sessionKey: session.sessionKey });
+      const replay = await second.readReplayBySessionKey(session);
 
       expect(replay).toMatchObject({
         complete: true,

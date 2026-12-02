@@ -36,13 +36,7 @@ function fixture(
   options: AcpServerOptions = {},
 ) {
   const request = vi.fn(
-    handler ??
-      (async (method) => {
-        if (method === "chat.history") {
-          return { messages: [] };
-        }
-        return method === "sessions.list" ? sessions(rows) : { ok: true };
-      }),
+    handler ?? (async (method) => (method === "sessions.list" ? sessions(rows) : { ok: true })),
   );
   return { ...createTranslatorScenario(request, { ...options, sessions: [] }), request };
 }
@@ -98,9 +92,7 @@ it.each<Route>([
     expect(request.mock.calls).toEqual([
       ...(lookup ? [["sessions.resolve", lookup]] : []),
       ...(reset ? [["sessions.reset", { key: selectedKey }]] : []),
-      ...(expected === undefined
-        ? [["sessions.create", { key: selectedKey, cwd }]]
-        : [["chat.history", { sessionKey: selectedKey, limit: 1, maxChars: 1 }]]),
+      ...(expected === undefined ? [["sessions.create", { key: selectedKey, cwd }]] : []),
       ["sessions.list", { limit: 200, search: selectedKey, includeDerivedTitles: true }],
     ]);
   },
@@ -241,191 +233,6 @@ it("rejects relative cwd filters for session/list", async () => {
   );
 });
 
-it("loads the current chat and its ACP events by either handle across detach and reset", async () => {
-  let lifecycleRevision = "original";
-  let expiredPages = 0;
-  const messages: Array<{
-    role: string;
-    content: string;
-    __openclaw: { id: string; runId?: string; kind?: string };
-  }> = [{ role: "user", content: "Before", __openclaw: { id: "before", runId: "r1" } }];
-  const { agent, sessionUpdate } = fixture(
-    [],
-    async (method, params) => {
-      if (method === "chat.history") {
-        if (expiredPages > 0 && params?.cursor) {
-          expiredPages--;
-          return { windowReset: true, messages: [] };
-        }
-        const page =
-          messages.length > 1
-            ? params?.cursor === "older"
-              ? { messages: messages.slice(0, -1) }
-              : { messages: messages.slice(-1), olderCursor: "older" }
-            : { messages };
-        return {
-          ...page,
-          sessionId: "gateway-chat",
-          sessionInfo: { key: sessionKey, lifecycleRevision },
-        };
-      }
-      if (method === "chat.send") {
-        const runId = String(params?.idempotencyKey);
-        messages.push(
-          { role: "user", content: "Flattened Gateway prompt", __openclaw: { id: "q2", runId } },
-          { role: "assistant", content: "Committed answer", __openclaw: { id: "a2", runId } },
-        );
-        return { runId, status: "ok" };
-      }
-      return sessions([]);
-    },
-    { defaultSessionKey: sessionKey },
-  );
-  const { sessionId } = await agent.newSession(createNewSessionRequest(cwd));
-  await agent.setSessionMode({ sessionId, modeId: "off" });
-  await agent.prompt(createPromptRequest(sessionId, "Exact editor prompt"));
-  messages.push({ role: "user", content: "After", __openclaw: { id: "after", runId: "r3" } });
-  const timeline = () =>
-    sessionUpdate.mock.calls.flatMap(([{ update }]) => {
-      if (update.sessionUpdate === "current_mode_update") {
-        return [update.currentModeId];
-      }
-      if (
-        (update.sessionUpdate === "user_message_chunk" ||
-          update.sessionUpdate === "agent_message_chunk") &&
-        update.content.type === "text"
-      ) {
-        return [update.content.text];
-      }
-      return [];
-    });
-  const load = async (handle: string) => {
-    sessionUpdate.mockClear();
-    await agent.loadSession(createLoadSessionRequest(handle, cwd));
-    return timeline();
-  };
-  const beforeReset = ["Before", "off", "Exact editor prompt", "Committed answer", "After"];
-  lifecycleRevision = "after-edit";
-  expect(await load(sessionKey)).toEqual(beforeReset);
-  await agent.setSessionMode({ sessionId: sessionKey, modeId: "high" });
-  expiredPages = 2;
-  await expect(load(sessionKey)).rejects.toThrow(/reconnect.*reload/i);
-  expect(timeline()).toEqual([]);
-  expiredPages = 1;
-  for (const handle of [sessionId, sessionKey]) {
-    expect.soft(await load(handle)).toEqual([...beforeReset, "high"]);
-  }
-  lifecycleRevision = "after-reset";
-  messages.push(
-    { role: "system", content: "Reset", __openclaw: { kind: "reset", id: "reset-boundary" } },
-    { role: "user", content: "New chat", __openclaw: { id: "new", runId: "r4" } },
-  );
-  sessionUpdate.mockClear();
-  await agent.resumeSession(createLoadSessionRequest(sessionId, cwd));
-  expect(timeline()).toEqual([]);
-  for (const modeId of ["high", "off"]) {
-    await agent.setSessionMode({ sessionId, modeId });
-  }
-  expect(timeline()).toEqual(["high", "off"]);
-  for (const handle of [sessionKey, sessionId]) {
-    expect.soft(await load(handle)).toEqual(["New chat", "high", "off"]);
-  }
-});
-
-it.each([
-  ["start:fresh", ["high"]],
-  [undefined, []],
-] as const)(
-  "returns the first committed chat when history fails after session/new (receipt start %s)",
-  async (historyStart, replayed) => {
-    const created: string[] = [];
-    let unavailable = 2;
-    const { agent, request, sessionUpdate } = fixture([], async (method, params) => {
-      if (method === "sessions.create") {
-        created.push(String(params?.key));
-        return { ok: true, key: params?.key, ...(historyStart ? { historyStart } : {}) };
-      }
-      if (method === "chat.history") {
-        if (unavailable-- > 0) {
-          throw new Error("Gateway history unavailable");
-        }
-        return { messages: [], historyStart, sessionInfo: { key: created.at(-1) } };
-      }
-      return method === "sessions.list" ? sessions([]) : { ok: true };
-    });
-    const editorRequest = createNewSessionRequest(cwd);
-    // An editor retries session/new after an error, which would commit a second chat.
-    const { sessionId } = await agent
-      .newSession(editorRequest)
-      .catch(() => agent.newSession(editorRequest));
-    expect(created).toEqual([`acp-bridge:${sessionId}`]);
-    expect(request.mock.calls.filter(([method]) => method === "chat.history")).toEqual([]);
-    await agent.setSessionMode({ sessionId, modeId: "high" });
-    unavailable = 0;
-    sessionUpdate.mockClear();
-    await agent.loadSession(createLoadSessionRequest(sessionId, cwd));
-    expect(
-      sessionUpdate.mock.calls.flatMap(([{ update }]) =>
-        update.sessionUpdate === "current_mode_update" ? [update.currentModeId] : [],
-      ),
-    ).toEqual(replayed);
-  },
-);
-
-it("does not replay editor events from a deleted chat when its key is recreated", async () => {
-  // Both chats share a creation time; only the Gateway's history start tells them apart.
-  let historyStart = "start:original";
-  let messages: Array<{ role: string; content: string; __openclaw: { id: string } }> = [];
-  const eventLedger = createTestAcpEventLedger();
-  const { agent, sessionUpdate } = createTranslatorScenario(
-    async (method) =>
-      method === "chat.history"
-        ? { messages, historyStart, sessionInfo: { key: sessionKey, createdAt: 1 } }
-        : {},
-    { eventLedger, sessions: [], defaultSessionKey: sessionKey },
-  );
-  const load = async (handle: string) => {
-    sessionUpdate.mockClear();
-    await agent.loadSession(createLoadSessionRequest(handle, cwd));
-    return sessionUpdate.mock.calls.flatMap(([{ update }]) =>
-      update.sessionUpdate === "current_mode_update"
-        ? [update.currentModeId]
-        : update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
-          ? [update.content.text]
-          : [],
-    );
-  };
-  const { sessionId } = await agent.newSession(createNewSessionRequest(cwd));
-  await agent.setSessionMode({ sessionId, modeId: "high" });
-  messages = [{ role: "assistant", content: "Original note", __openclaw: { id: "old" } }];
-  for (const handle of [sessionId, sessionKey]) {
-    expect(await load(handle)).toEqual(["high", "Original note"]);
-  }
-  historyStart = "start:replacement";
-  messages = [];
-  for (const handle of [sessionId, sessionKey]) {
-    expect(await load(handle)).toEqual([]);
-  }
-  await agent.setSessionMode({ sessionId, modeId: "off" });
-  messages = [{ role: "assistant", content: "Replacement note", __openclaw: { id: "new" } }];
-  for (const handle of [sessionId, sessionKey]) {
-    expect(await load(handle)).toEqual(["off", "Replacement note"]);
-  }
-  // An empty view recorded without a Gateway start, or by an older Gateway, cannot vouch.
-  const legacy = { sessionId: "legacy-editor", sessionKey };
-  await eventLedger.startSession({
-    ...legacy,
-    cwd,
-    complete: true,
-    boundary: { gatewayHistoryThrough: null },
-  });
-  await eventLedger.recordUpdate({
-    ...legacy,
-    update: { sessionUpdate: "current_mode_update", currentModeId: "stale" },
-  });
-  expect(await load(legacy.sessionId)).toEqual(["Replacement note"]);
-});
-
 it("rejects resume for a missing Gateway session without creating bridge state", async () => {
   const { agent, sessionStore } = fixture();
   await expect(agent.resumeSession({ sessionId: "missing", cwd, mcpServers: [] })).rejects.toThrow(
@@ -451,9 +258,6 @@ it.each([
       }
       if (method === "sessions.resolve") {
         return { ok: true, key: rows.find((entry) => entry.key === target)?.key };
-      }
-      if (method === "chat.history") {
-        return { messages: [] };
       }
       return method === "sessions.list" ? sessions(rows) : { ok: true };
     };
@@ -515,9 +319,7 @@ it.each(["resume", "load"] as const)(
     expectConfigOption(result.configOptions, "thought_level", { currentValue: "adaptive" });
     expect(sessionStore.getSession(sessionId)?.sessionKey).toBe(sessionKey);
     if (resume) {
-      expect(request.mock.calls.filter(([method]) => method === "chat.history")).toEqual([
-        ["chat.history", { sessionKey, limit: 1, maxChars: 1 }],
-      ]);
+      expect(request.mock.calls.map(([method]) => method)).not.toContain("sessions.get");
     }
     expect(sessionUpdate).toHaveBeenCalledWith({
       sessionId,
@@ -569,9 +371,6 @@ it("drains only its own pending work and sessions during shutdown", async () => 
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     if (method === "chat.send") {
       return { runId: params?.idempotencyKey, status: "started" };
-    }
-    if (method === "chat.history") {
-      return { messages: [] };
     }
     return method === "sessions.list" ? sessions([]) : { ok: true };
   });

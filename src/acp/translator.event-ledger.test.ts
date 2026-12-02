@@ -10,24 +10,12 @@ import { createPromptScenario } from "./translator.scenario.test-support.js";
 
 async function createHarness(
   eventLedger: AcpEventLedger,
-  options: { load?: string; rejectSend?: boolean; messages?: Record<string, unknown>[] } = {},
+  options: { load?: string; rejectSend?: boolean; messages?: unknown[] } = {},
 ) {
   const h = createPromptScenario({
     eventLedger,
     sessions: [],
-    request: (method, params) => {
-      if (method === "sessions.create") {
-        return { key: params?.key, historyStart: "start:chat" };
-      }
-      if (method === "chat.history") {
-        return {
-          sessionInfo: { key: params?.sessionKey },
-          historyStart: "start:chat",
-          messages: options.messages ?? [],
-        };
-      }
-      return {};
-    },
+    request: (method) => (method === "sessions.get" ? { messages: options.messages ?? [] } : {}),
     send: () => {
       if (options.rejectSend) {
         throw new Error("send failed before acceptance");
@@ -49,6 +37,7 @@ async function createHarness(
     h.event(name, { sessionKey: ref.sessionKey, ...payload });
   return {
     ref,
+    request: h.request,
     event,
     updates: () => h.sessionUpdate.mock.calls.map(([n]) => n.update),
     start: (text: string) => h.start(sessionId, text),
@@ -63,110 +52,47 @@ async function userPrompts(ledger: AcpEventLedger, ref: { sessionId: string; ses
   );
 }
 
-function expectReplay(harness: Awaited<ReturnType<typeof createHarness>>) {
-  expect(harness.updates()).toMatchObject([
-    { sessionUpdate: "session_info_update" },
-    { sessionUpdate: "available_commands_update" },
-    { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Question" } },
-    { sessionUpdate: "user_message_chunk", content: { text: "Interleaved Gateway input" } },
-    { sessionUpdate: "tool_call", toolCallId: "tool-1" },
-    { sessionUpdate: "tool_call_update", toolCallId: "tool-1" },
-    { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Answer" } },
-    { sessionUpdate: "agent_message_chunk", content: { type: "text", text: " after detach" } },
-    { sessionUpdate: "session_info_update" },
-    { sessionUpdate: "session_info_update" },
-    { sessionUpdate: "available_commands_update" },
-  ]);
-}
-
-it("replays complete sessions by ACP ID and Gateway key into one canonical ledger", async () => {
+it("reloads the Gateway conversation by ACP ID in a fresh bridge and by Gateway key", async () => {
   const ledger = createTestAcpEventLedger();
-  let recorded = createDeferred();
+  const recorded = createDeferred();
   const recordPrompt = ledger.recordUserPrompt.bind(ledger);
   vi.spyOn(ledger, "recordUserPrompt").mockImplementation(async (params) => {
     await recordPrompt(params);
     recorded.resolve();
   });
   const first = await createHarness(ledger);
-  const ref = first.ref;
   const { result: prompt, sent } = first.start("Question");
   const runId = await sent;
   await recorded.promise;
-  for (const phase of ["start", "result"]) {
-    await first.event("agent", {
-      runId,
-      stream: "tool",
-      data: {
-        phase,
-        toolCallId: "tool-1",
-        name: "read",
-        args: { path: "src/app.ts" },
-        result: { content: [{ type: "text", text: "FILE:src/app.ts" }] },
-      },
-    });
-  }
-  await first.chat(runId, "delta", "Answer");
   await first.chat(runId, "final", "Answer");
   await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
-
+  // Turns from before the editor attached and after it detached live only in the Gateway.
   const messages = [
-    { role: "user", content: "Flattened question", idempotencyKey: `${runId}:user` },
-    { role: "user", content: "Interleaved Gateway input" },
-    { role: "assistant", content: "Answer after detach", __openclaw: { runId } },
+    { role: "user", content: "Before attach" },
+    { role: "user", content: "Question" },
+    { role: "assistant", content: "Answer" },
+    { role: "user", content: "After detach" },
   ];
-  const second = await createHarness(ledger, { load: ref.sessionId, messages });
-  expectReplay(second);
-  expect(await userPrompts(ledger, ref)).toHaveLength(1);
-
-  const listed = await createHarness(ledger, { load: ref.sessionKey, messages });
-  expectReplay(listed);
-  recorded = createDeferred();
-  const { result: followUp, sent: followUpSent } = listed.start("Follow-up");
-  const followUpRun = await followUpSent;
-  await recorded.promise;
-  await listed.chat(followUpRun, "final", "Follow-up answer");
-  await expect(followUp).resolves.toEqual({ stopReason: "end_turn" });
-  expect(await userPrompts(ledger, ref)).toHaveLength(2);
-  await expect(ledger.readReplay({ sessionId: ref.sessionKey })).resolves.toEqual({
-    complete: false,
-    events: [],
-  });
-});
-
-it("keeps correlated legacy events without adopting unbound controls from a previous chat", async () => {
-  const ledger = createTestAcpEventLedger();
-  const ref = { sessionId: "old-bridge", sessionKey: "agent:main:existing" };
-  await ledger.startSession({ ...ref, cwd: "/work", complete: true });
-  await ledger.recordUpdate({
-    ...ref,
-    update: { sessionUpdate: "current_mode_update", currentModeId: "stale" },
-  });
-  await ledger.recordUserPrompt({
-    ...ref,
-    runId: "accepted",
-    prompt: [{ type: "text", text: "Exact prompt" }],
-  });
-  const messages = [
-    {
-      role: "user",
-      content: "Flattened prompt",
-      idempotencyKey: "accepted:user",
-      __openclaw: { id: "message" },
-    },
-  ];
-  for (const handle of [ref.sessionKey, ref.sessionId]) {
+  for (const handle of [first.ref.sessionId, first.ref.sessionKey]) {
     const loaded = await createHarness(ledger, { load: handle, messages });
-    const timeline = loaded.updates().flatMap((u) => {
-      if (u.sessionUpdate === "current_mode_update") {
-        return [u.currentModeId];
-      }
-      if (u.sessionUpdate === "user_message_chunk" && u.content.type === "text") {
-        return [u.content.text];
-      }
-      return [];
+    expect(
+      loaded
+        .updates()
+        .flatMap((update) =>
+          (update.sessionUpdate === "user_message_chunk" ||
+            update.sessionUpdate === "agent_message_chunk") &&
+          update.content.type === "text"
+            ? [update.content.text]
+            : [],
+        ),
+    ).toEqual(["Before attach", "Question", "Answer", "After detach"]);
+    expect(loaded.request).toHaveBeenCalledWith("sessions.get", {
+      key: first.ref.sessionKey,
+      limit: 1_000_000,
     });
-    expect(timeline).toEqual(["Exact prompt"]);
   }
+  // Reopening by either handle records no new ACP binding.
+  await expect(ledger.readSessionKey({ sessionId: first.ref.sessionKey })).resolves.toBeUndefined();
 });
 
 it("does not replay prompts rejected before Gateway acceptance", async () => {

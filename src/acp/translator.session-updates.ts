@@ -2,7 +2,7 @@ import type { AgentContext, PromptRequest, SessionUpdate } from "@agentclientpro
 import { THINKING_LEVELS_HELP } from "../auto-reply/thinking.shared.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
-import type { AcpEventLedger, AcpEventLedgerReplay } from "./event-ledger.js";
+import type { AcpEventLedger } from "./event-ledger.js";
 
 const AVAILABLE_COMMANDS = [
   { name: "help", description: "Show help and common commands." },
@@ -82,10 +82,7 @@ export class AcpTranslatorSessionUpdates {
 
   async startLedgerSession(
     session: AcpTranslatorLedgerSessionRef,
-    options: Pick<
-      Parameters<AcpEventLedger["startSession"]>[0],
-      "complete" | "reset" | "ifMissing" | "boundary"
-    >,
+    options: { complete: boolean; reset?: boolean },
   ): Promise<void> {
     if (this.stopped) {
       return;
@@ -96,7 +93,8 @@ export class AcpTranslatorSessionUpdates {
           sessionId: resolveLedgerSessionId(session),
           sessionKey: session.sessionKey,
           cwd: session.cwd,
-          ...options,
+          complete: options.complete,
+          ...(options.reset ? { reset: true } : {}),
         }),
       );
     } catch (err) {
@@ -115,22 +113,6 @@ export class AcpTranslatorSessionUpdates {
     } catch (err) {
       this.options.log(`event ledger session-key lookup failed for ${sessionId}: ${String(err)}`);
       return undefined;
-    }
-  }
-
-  async readLedgerReplay(
-    lookup: Parameters<AcpEventLedger["readReplay"]>[0],
-  ): Promise<AcpEventLedgerReplay> {
-    if (this.stopped) {
-      return { complete: false, events: [] };
-    }
-    try {
-      return await this.track(this.options.eventLedger.readReplay(lookup));
-    } catch (err) {
-      this.options.log(
-        `event ledger replay fallback for ${lookup.sessionId ?? lookup.sessionKey}: ${String(err)}`,
-      );
-      return { complete: false, events: [] };
     }
   }
 
