@@ -69,6 +69,34 @@ extension OpenClawSnapshotUITests {
         }
     }
 
+    func testSystemApprovalFromSettings() async throws {
+        guard let fixture = ProcessInfo.processInfo.environment["OPENCLAW_IOS_ATTENTION_FIXTURE_URL"]
+            .flatMap(URL.init(string:)) else { throw XCTSkip("Requires the isolated sidebar attention test Gateway") }
+        let app = try self.startPairedLiveGatewayApp(initialTab: "chat", initialDestination: "chat", appearance: "light")
+        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
+        app.buttons["Go to Chat"].tap()
+        try self.selectSidebarDestination("Settings")
+        let approvals = app.buttons.containing(.staticText, identifier: "Approvals").firstMatch
+        XCTAssertTrue(approvals.waitForExistence(timeout: 8))
+        approvals.tap()
+        try await self.changeApprovalFixture(fixture, path: "approvals/system")
+        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND value == %@", "Review approval", "Review workspace changes")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 15))
+        item.tap()
+        let review = app.buttons["approval-system-review"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        review.tap()
+        XCTAssertTrue(app.staticTexts["Check the proposed workspace update before proceeding."].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        self.attachScreenshot(named: "system-approval-from-settings-light")
+        app.buttons["Deny"].tap()
+        let result = app.staticTexts["approval-system-status"]
+        XCTAssertTrue(result.waitForExistence(timeout: 10))
+        XCTAssertEqual(result.label, "Approval denied.")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Approvals"].waitForExistence(timeout: 5))
+    }
+
     private func changeApprovalFixture(_ fixture: URL, path: String) async throws {
         var request = URLRequest(url: fixture.appendingPathComponent(path))
         request.httpMethod = "POST"

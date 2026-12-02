@@ -227,19 +227,21 @@ async function denyFromPeer(id) {
     const frame = async () =>
       JSON.parse(String((await once(peer, "message", { signal: AbortSignal.timeout(5000) }))[0]));
     await frame(); // connect.challenge
-    for (const [method, params] of [
-      ["connect", { role: "operator" }],
-      ["approval.resolve", { id, kind: "system-agent", decision: "deny" }],
+    for (const { method, params } of [
+      { method: "connect", params: { role: "operator" } },
+      { method: "approval.resolve", params: { id, kind: "system-agent", decision: "deny" } },
     ]) {
       const response = frame();
       peer.send(JSON.stringify({ type: "req", id: "peer-" + method, method, params }));
-      if (!(await response).ok) throw new Error("Peer request failed: " + method);
+      if (!(await response).ok) {
+        throw new Error("Peer request failed: " + method);
+      }
     }
   } finally {
     peer.close();
   }
 }
-const server = createServer(async (req, res) => {
+async function handleRequest(req, res) {
   res.setHeader("content-type", "application/json");
   const path = new URL(req.url, `http://127.0.0.1:${port}`).pathname;
   if (req.method === "POST") {
@@ -275,7 +277,9 @@ const server = createServer(async (req, res) => {
     } else if (path === "/approvals/switch-profile" && systemReviewID) {
       profileID = "reviewer-" + Date.now();
       const rediscovered = once(reviewEvents, profileID, { signal: AbortSignal.timeout(20000) });
-      for (const ws of wss.clients) ws.close(1001, "Test account changed");
+      for (const ws of wss.clients) {
+        ws.close(1001, "Test account changed");
+      }
       // Do not let the UI test pass during the disconnected interval.
       try {
         await rediscovered;
@@ -320,6 +324,12 @@ const server = createServer(async (req, res) => {
       connections: wss.clients.size,
     }),
   );
+}
+const server = createServer((req, res) => {
+  handleRequest(req, res).catch(() => {
+    res.writeHead(500);
+    res.end("{}");
+  });
 });
 const wss = new WebSocketServer({ server });
 wss.on("connection", (ws) => {
@@ -521,8 +531,9 @@ wss.on("connection", (ws) => {
       }
       case "approval.get":
         reply({ approval: approvals.find((entry) => entry.id === params.id) });
-        if (params.id === systemReviewID && ws.reviewProfileID === profileID)
+        if (params.id === systemReviewID && ws.reviewProfileID === profileID) {
           reviewEvents.emit(profileID);
+        }
         break;
       case "users.self":
         ws.reviewProfileID = profileID;
@@ -540,20 +551,22 @@ wss.on("connection", (ws) => {
           break;
         }
         const applied = approval.status === "pending";
-        if (applied)
+        if (applied) {
           Object.assign(approval, {
             status: params.decision === "deny" ? "denied" : "allowed",
             decision: params.decision,
             reason: "user",
             resolvedAtMs: Date.now(),
           });
+        }
         reply({ applied, approval });
-        if (applied)
+        if (applied) {
           broadcast("openclaw.approval.resolved", {
             id: approval.id,
             decision: approval.decision,
             ts: approval.resolvedAtMs,
           });
+        }
         break;
       }
       case "sessions.preview":
