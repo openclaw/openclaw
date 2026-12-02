@@ -30,11 +30,13 @@ extension OpenClawChatViewModel {
     /// The Gateway takes one typing signal per second from each person.
     static let typingResendAfter: TimeInterval = 1
 
-    /// Who has the chat open and who is typing in it.
+    /// Events about the people participating in the current chat.
     func handlePeopleEvent(_ event: OpenClawChatTransportEvent) {
         switch event {
         case let .presence(data): self.handlePresenceEvent(data)
         case let .sessionTyping(typing): self.handleSessionTypingEvent(typing)
+        case let .sessionParticipantApproval(approval): self.handleParticipantApproval(approval)
+        case let .sessionSuggestion(suggestion): self.handleSessionSuggestionEvent(suggestion)
         default: break
         }
     }

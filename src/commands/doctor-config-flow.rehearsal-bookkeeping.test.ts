@@ -75,6 +75,7 @@ it("preserves the released updater's bookkeeping comparison during candidate Doc
             lastTouchedVersion: VERSION,
             migrations: { modelPolicyAllowlist: true },
           });
+          // Utility-model separation belongs to Doctor and setup flows, not generic writes.
           expect(after.meta?.migrations?.utilityModelSeparation).toBeUndefined();
         });
       },
