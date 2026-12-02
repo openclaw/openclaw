@@ -103,6 +103,7 @@ suite.define(() => {
 
   it("keeps server-queued inputs in the composer through reconnect until consumption or cancellation", async () => {
     const contextOptions = {
+      serviceWorkers: "block" as const,
       viewport: { width: 1280, height: 900 },
       ...(captureUiProofEnabled
         ? { recordVideo: { dir: suite.artifactDir, size: { width: 1280, height: 900 } } }
@@ -120,6 +121,11 @@ suite.define(() => {
       });
       await page.goto(suite.server.baseUrl + "chat");
       await gateway.waitForRequest("sessions.messages.subscribe");
+      await page.locator('link[rel="modulepreload"][href*="/chat-effort-picker-panel-"]').waitFor({
+        state: "attached",
+      });
+      await page.waitForLoadState("networkidle");
+      await page.context().setOffline(true);
       await gateway.setOnline(false);
       await page.locator(".agent-chat__input--offline").waitFor();
       await waitForControlUiGatewayReconnecting(page);
@@ -142,6 +148,7 @@ suite.define(() => {
       expect(await statusBand.count()).toBe(0);
 
       await gateway.deferNext("chat.send");
+      await page.context().setOffline(false);
       await gateway.setOnline(true);
       const request = await gateway.waitForRequest("chat.send");
       expect(request.params).toMatchObject({ sessionKey, message: prompt });
