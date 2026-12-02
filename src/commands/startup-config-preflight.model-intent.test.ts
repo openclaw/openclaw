@@ -10,7 +10,7 @@ import { listManualSetupInferenceDetection } from "../system-agent/setup-inferen
 import { applySystemAgentModelSelection } from "../system-agent/setup-model-selection.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runStartupConfigPreflight } from "./startup-config-preflight.js";
-import { createTestRuntime } from "./test-runtime-config-helpers.js";
+import { createTestModelDefinition, createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const freshConfig: OpenClawConfig = {
   gateway: { mode: "local" },
@@ -20,7 +20,7 @@ const freshConfig: OpenClawConfig = {
       "local-fixture": {
         baseUrl: "http://127.0.0.1:9/v1",
         api: "openai-completions",
-        models: [{ id: "local", name: "Local fixture", contextWindow: 8192, maxTokens: 1024 }],
+        models: [createTestModelDefinition("local", { name: "Local fixture", maxTokens: 1024 })],
       },
     },
   },
