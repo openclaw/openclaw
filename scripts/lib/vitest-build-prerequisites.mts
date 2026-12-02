@@ -90,15 +90,6 @@ const runtimeConsumers: readonly {
     dir: "",
   },
   ...[
-    "src/plugins/setup-registry.migrations.test.ts",
-    "src/plugins/source-checkout-runtime.test.ts",
-  ].map((file) => ({
-    file,
-    configs: ["test/vitest/vitest.unit-fast.config.ts"],
-    mode: "runtime" as const,
-    dir: "",
-  })),
-  ...[
     "extensions/deepinfra/provider.contract.test.ts",
     "extensions/file-transfer/src/workspace-service.test.ts",
     "extensions/google-meet/src/transports/chrome-startup.test.ts",
