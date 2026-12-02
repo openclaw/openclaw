@@ -26,7 +26,7 @@ import {
 } from "./plugins.e2e.test-support.ts";
 
 // Browser + mock Gateway boundary proof, not real plugin installation/runtime proof.
-const prompts = [
+const prompts: [string, string, string] = [
   "Plan my week — keep the author's exact wording & punctuation.",
   "Find free time for a project review.",
   "Summarize tomorrow’s meetings.\nKeep preparation notes separate.",
