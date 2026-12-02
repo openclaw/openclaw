@@ -16,7 +16,6 @@ import {
   createCliRunnerPrepareFixture,
 } from "../cli-runner.test-helpers.js";
 import { hashCliSessionText } from "../cli-session.js";
-import { buildSubagentStandingInstructions } from "../subagents/spawn/subagent-system-prompt.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
   resetCliRunnerPrepareTestDeps,
@@ -180,41 +179,4 @@ it("renders one system prompt for every turn source of a conversation", async ()
 
   expect(user.systemPrompt).toContain("channel=telegram");
   expect(peer.systemPrompt).toBe(user.systemPrompt);
-});
-
-it("keeps a subagent's system prompt across spawn, parent message and event turns", async () => {
-  // A persistent child outlives its run record; the session keeps its spawn mode.
-  const sessionKey = "agent:main:subagent:child";
-  const sessionEntry = { sessionId: "child", updatedAt: 1, subagentSpawnMode: "session" as const };
-  const standing = buildSubagentStandingInstructions({ childDepth: 1, spawnMode: "session" });
-  const profile = "Profile: answer in one line.";
-  const eventContext = "## Message Context\nchannel: webchat";
-  const spawn = await fixture.prepare({
-    sessionKey,
-    sessionEntry,
-    extraSystemPrompt: `${standing}\n\n${profile}`,
-  });
-  const parentMessage = await fixture.prepare({ sessionKey, sessionEntry });
-  const event = await fixture.prepare({
-    sessionKey,
-    sessionEntry,
-    trigger: "event",
-    extraSystemPrompt: eventContext,
-    extraSystemPromptTurnContext: { start: 0, text: eventContext },
-  });
-
-  expect(spawn.systemPrompt).toContain("# Subagent Context");
-  expect(spawn.systemPrompt).not.toContain("Ephemeral");
-  expect(parentMessage.systemPrompt).toBe(spawn.systemPrompt);
-  expect(event.systemPrompt).toBe(spawn.systemPrompt);
-  expect(event.extraSystemPromptHash).toBe(spawn.extraSystemPromptHash);
-  expect(spawn.params.runtimeContextFragments).toEqual([
-    { kind: "runtime-instruction", text: `Additional subagent instructions:\n\n${profile}` },
-  ]);
-  expect(event.params.runtimeContextFragments).toEqual([
-    {
-      kind: "runtime-instruction",
-      text: `Current turn instructions (apply only to this turn):\n\n${eventContext}`,
-    },
-  ]);
 });

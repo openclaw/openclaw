@@ -111,7 +111,6 @@ export async function createInitialSubagentSession(input: {
   >;
   swarmGroupId?: string;
   collect: boolean;
-  spawnMode?: SessionEntry["subagentSpawnMode"];
   blind?: boolean;
   outputSchema?: Record<string, unknown>;
   firstAdmission?: { delivery?: DeliveryContext; group: TrustedGroupMetadata };
@@ -127,7 +126,6 @@ export async function createInitialSubagentSession(input: {
   const initialChildSessionPatch: Partial<InternalSessionEntry> = {
     ...admissionPatch,
     ...(subagentRole ? { subagentRole } : {}),
-    subagentSpawnMode: params.spawnMode,
     // Explicit undefined keeps a reused child key from inheriting an earlier blind spawn.
     blindPrompt: params.blind ? true : undefined,
     inheritedToolPolicyVersion: 1,

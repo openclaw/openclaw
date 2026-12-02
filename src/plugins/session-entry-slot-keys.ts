@@ -73,7 +73,6 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "previousSessionId",
   "forkedFromParent",
   "spawnDepth",
-  "subagentSpawnMode",
   "swarmGroupId",
   "swarmCollector",
   "swarmOutputSchema",

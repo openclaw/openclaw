@@ -24,16 +24,16 @@ import {
 } from "../../bootstrap-budget.js";
 import { buildCodeModeCatalogPrompt } from "../../code-mode.js";
 import { resolveOpenClawReferencePaths } from "../../docs-path.js";
-import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
+import {
+  splitExtraSystemPrompt,
+  type RuntimeContextFragment,
+} from "../../internal-runtime-context.js";
 import { prepareAgentMemoryPrompt } from "../../memory-prompt-prepare.js";
 import { buildModelToolsUnavailablePrompt } from "../../model-tool-support.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
-import {
-  resolveSubagentStandingInstructions,
-  splitSessionExtraSystemPrompt,
-} from "../../subagents/spawn/subagent-standing-instructions.js";
+import { buildSubagentStandingInstructions } from "../../subagents/spawn/subagent-system-prompt.js";
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
@@ -370,28 +370,54 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   ] as const);
   let currentWatchedSessions = preparedWatchedSessions;
   phases.mark("attempt.system-prompt.render");
+  const extraPrompt = splitExtraSystemPrompt(attempt);
+  const subagent = isSubagentSessionKey(attempt.sessionKey);
+  let subagentInstructions: string | undefined;
+  if (subagent && attempt.sessionKey) {
+    const [
+      { getSubagentDepthFromSessionStoreInWorker },
+      { getLatestSubagentRunByChildSessionKey },
+    ] = await Promise.all([
+      import("../../subagents/spawn/subagent-depth.js"),
+      import("../../subagents/registry/subagent-registry-read.js"),
+    ]);
+    const [childDepth, recordedRun] = await Promise.all([
+      preparedSessionEntry?.spawnDepth ??
+        getSubagentDepthFromSessionStoreInWorker(attempt.sessionKey, {
+          cfg: attempt.config,
+          agentId: params.setup.sessionAgentId,
+        }),
+      getLatestSubagentRunByChildSessionKey(attempt.sessionKey, params.setup.sessionAgentId),
+    ]);
+    // Ordinary launches precede registry registration; their cleanup flag carries
+    // the producer's mode until the retained child record is available.
+    subagentInstructions = buildSubagentStandingInstructions({
+      childDepth,
+      maxSpawnDepth: attempt.config?.agents?.defaults?.subagents?.maxSpawnDepth,
+      spawnMode:
+        recordedRun?.spawnMode ?? (attempt.cleanupBundleMcpOnRunEnd === false ? "session" : "run"),
+    });
+  }
   // The spawn envelope also serves harnesses that do not render embedded prompts.
   // Embedded sessions supply the same standing policy on launch and follow-up.
-  // A subagent's standing policy reads its spawn facts from its own session row.
-  const subagentEntry =
-    preparedSessionEntry ??
-    (isSubagentSessionKey(attempt.sessionKey)
-      ? (await policyPreparation.reader?.readEntry(assertPreparationCurrent, "list"))?.entry
-      : undefined);
-  const extraPrompt = splitSessionExtraSystemPrompt({
-    ...attempt,
-    standingInstructions: await resolveSubagentStandingInstructions({
-      sessionKey: attempt.sessionKey,
-      agentId: params.setup.sessionAgentId,
-      config: attempt.config,
-      spawnDepth: subagentEntry?.spawnDepth,
-      spawnMode: subagentEntry?.subagentSpawnMode,
-      cleanupBundleMcpOnRunEnd: attempt.cleanupBundleMcpOnRunEnd,
-    }),
-  });
-  const turnInstructions = params.isRawModelRun ? [] : extraPrompt.turnInstructions;
+  const persistent =
+    subagentInstructions &&
+    (extraPrompt.persistent === subagentInstructions ||
+      extraPrompt.persistent?.startsWith(`${subagentInstructions}\n\n`))
+      ? extraPrompt.persistent.slice(subagentInstructions.length).trimStart()
+      : extraPrompt.persistent;
+  const turnInstructions: RuntimeContextFragment[] =
+    !params.isRawModelRun && extraPrompt.turn
+      ? [
+          {
+            kind: "runtime-instruction",
+            text: `Current turn instructions (apply only to this turn):\n\n${extraPrompt.turn}`,
+          },
+        ]
+      : [];
   const extraSystemPrompt = joinPresentTextSegments([
-    extraPrompt.persistent,
+    subagentInstructions,
+    persistent,
     buildModelToolsUnavailablePrompt(params.modelToolsEnabled),
   ]);
 

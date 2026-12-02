@@ -31,6 +31,7 @@ import type {
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import {
   LEGACY_IMPLICIT_AGENT_ID,
+  isSubagentSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
@@ -132,7 +133,6 @@ import { resolveCliModelCapabilities } from "./model-capabilities.js";
 import { detectNodeClaudePlacement } from "./prepare-claude.js";
 import { prepareCliTurnHookContext, runCliAuthorizedPromptBuild } from "./prepare-hook-context.js";
 import * as mcp from "./prepare-mcp.js";
-import { resolveCliSessionPromptFacts } from "./prepare-session-prompt.js";
 import { runWithCliPreparationSource } from "./prepare-source.js";
 import {
   capCliToolAvailability,
@@ -501,19 +501,38 @@ async function prepareCliRunContextWithinReadFence(
       }
     }
   }
-  const sessionPrompt = await resolveCliSessionPromptFacts(params, {
-    agentId: sessionAgentId,
-    skipSubagentPolicy: isSideQuestion || Boolean(params.isolatedCompletion),
-  });
-  params = sessionPrompt.params;
-  const {
-    extraSystemPrompt,
-    baseExtraSystemPromptHash,
-    requireExplicitMessageTarget,
-    bindingRequireExplicitMessageTarget,
-    bindingSourceReplyDeliveryMode,
-    messageToolPolicyHash,
-  } = sessionPrompt;
+  const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
+  const bindingFacts = params.cliSessionBindingFacts;
+  const bindingExtraSystemPromptStatic =
+    bindingFacts?.extraSystemPromptStatic ?? params.extraSystemPromptStatic;
+  const baseExtraSystemPromptHash =
+    bindingExtraSystemPromptStatic !== undefined
+      ? hashCliSessionText(bindingExtraSystemPromptStatic.trim() || undefined)
+      : hashCliSessionText(extraSystemPrompt);
+  const requireExplicitMessageTarget =
+    params.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey);
+  const hasCliSessionBindingFacts = bindingFacts !== undefined;
+  // Per-turn background restrictions must not replace the session-stable binding policy.
+  const bindingRequireExplicitMessageTarget =
+    bindingFacts?.requireExplicitMessageTarget ??
+    (hasCliSessionBindingFacts
+      ? isSubagentSessionKey(params.sessionKey)
+      : requireExplicitMessageTarget);
+  const bindingSourceReplyDeliveryMode = hasCliSessionBindingFacts
+    ? bindingFacts.sourceReplyDeliveryMode
+    : params.sourceReplyDeliveryMode;
+  const hasBindingMessageToolPolicy =
+    bindingSourceReplyDeliveryMode !== undefined ||
+    bindingRequireExplicitMessageTarget ||
+    (bindingFacts ?? params).requireExplicitMessageTarget !== undefined;
+  const messageToolPolicyHash = hasBindingMessageToolPolicy
+    ? hashCliSessionText(
+        JSON.stringify({
+          sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
+          requireExplicitMessageTarget: bindingRequireExplicitMessageTarget,
+        }),
+      )
+    : undefined;
 
   const modelId = (params.model ?? "default").trim() || "default";
   const modelProvider =

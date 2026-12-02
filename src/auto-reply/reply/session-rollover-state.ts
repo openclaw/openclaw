@@ -60,7 +60,6 @@ export function resolveReplySessionRolloverState(
           spawnedWorkspaceDir: entry.spawnedWorkspaceDir,
           spawnedCwd: entry.spawnedCwd,
           spawnDepth: entry.spawnDepth,
-          subagentSpawnMode: entry.subagentSpawnMode,
           subagentRole: entry.subagentRole,
           subagentControlScope: entry.subagentControlScope,
           blindPrompt: entry.blindPrompt,
