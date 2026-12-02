@@ -537,19 +537,8 @@ struct RootSidebar: View {
         SessionFamilyRows.rows(nodes, collapsed: self.collapsedParents, shownChildren: self.shownChildren)
     }
 
-    /// Each level of children moves in by this much; the line under a parent sits under its title's first letter.
+    /// Each level of children moves in by this much.
     static let familyIndent: CGFloat = 18
-    static let familyGuideOffset: CGFloat = 13
-
-    private func familyGuides(depth: Int) -> some View {
-        ZStack(alignment: .leading) {
-            ForEach(0..<depth, id: \.self) { level in
-                SessionFamilyGuide(offset: Self.familyGuideOffset + CGFloat(level) * Self.familyIndent)
-            }
-        }
-        // Bridge the gap between drawer rows so the line reads as one.
-        .padding(.vertical, -2)
-    }
 
     @ViewBuilder
     private func sessionTreeRow(
@@ -577,11 +566,9 @@ struct RootSidebar: View {
                 }
             }
             .padding(.leading, CGFloat(depth) * Self.familyIndent)
-            .background { self.familyGuides(depth: depth) }
             .modifier(RootSidebarAnchoredRow(id: node.id, anchor: self.scrollAnchor))
-        case let .showMore(parentID, depth, hiddenCount):
+        case let .showMore(parentID, depth, _):
             SessionFamilyShowMoreButton(
-                hiddenCount: hiddenCount,
                 leading: CGFloat(depth) * Self.familyIndent + 10,
                 font: OpenClawType.captionMedium)
             {
@@ -589,7 +576,6 @@ struct RootSidebar: View {
                     self.shownChildren[parentID] = SessionFamilyRows.nextLimit(after: self.shownChildren[parentID])
                 }
             }
-            .background { self.familyGuides(depth: depth) }
             .accessibilityIdentifier("RootTabs.Sidebar.ShowMore.\(parentID)")
         }
     }
