@@ -9,6 +9,7 @@ import {
   refresh,
   useContext,
 } from "solid-js";
+import { scheduleAbsoluteDeadline } from "../../../../../src/utils/absolute-deadline.ts";
 import { routeIdFromPath } from "../../../app-route-paths.ts";
 import { handleMarkdownCodeBlockClick } from "../../../components/markdown-code-blocks.ts";
 import {
@@ -457,13 +458,7 @@ function ChatThreadContent(
             <Show when={search().read().open}>
               <Show when={current().searchExpiresAt} keyed>
                 {(expiresAt) => {
-                  onSettled(() => {
-                    const timer = setTimeout(
-                      () => void refresh(current),
-                      Math.max(0, expiresAt - Date.now()),
-                    );
-                    return () => clearTimeout(timer);
-                  });
+                  onSettled(() => scheduleAbsoluteDeadline(expiresAt, () => void refresh(current)));
                   return null;
                 }}
               </Show>

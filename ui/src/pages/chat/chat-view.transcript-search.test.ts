@@ -64,7 +64,7 @@ const key = (value: string, ctrlKey = false) =>
   new KeyboardEvent("keydown", { key: value, ctrlKey, bubbles: true, cancelable: true });
 const escape = () => key("Escape");
 
-it("reveals a matching reply when its QR expires while search is open", async () => {
+it("reveals a matching reply at QR expiry after the system clock moves back", async () => {
   const expiresAtMs = Date.now() + 60_000;
   const pane = createPane([
     {
@@ -85,6 +85,9 @@ it("reveals a matching reply when its QR expires while search is open", async ()
   pane.search().dispatchEvent(new Event("input", { bubbles: true }));
   flush();
   const reply = () => pane.container.querySelector(".chat-bubble .chat-text");
+  vi.setSystemTime(expiresAtMs - 20);
+  await vi.advanceTimersByTimeAsync(10);
+  flush();
   expect(reply()).toBeNull();
   await vi.advanceTimersByTimeAsync(10);
   flush();
