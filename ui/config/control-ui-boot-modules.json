@@ -1835,7 +1835,7 @@
   "ui/src/pages/chat/components/chat-retry-status.tsx",
   "ui/src/pages/chat/components/chat-row-display-context.ts",
   "ui/src/pages/chat/components/chat-run-failure-notice.tsx",
-  "ui/src/pages/chat/components/chat-search-highlight.ts",
+  "ui/src/pages/chat/components/chat-search-text-blocks.ts",
   "ui/src/pages/chat/components/chat-selection-annotations.tsx",
   "ui/src/pages/chat/components/chat-selection-attachment.ts",
   "ui/src/pages/chat/components/chat-selection-popup.tsx",
