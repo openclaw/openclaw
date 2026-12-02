@@ -875,13 +875,12 @@ extension OpenClawChatViewModel {
             OpenClawChatMessageContent(type: "text", text: command.text),
         ]
         content.append(contentsOf: command.attachments.map { attachment in
-            OpenClawChatMessageContent(
+            .sentAttachment(
                 type: attachment.type,
                 mimeType: attachment.mimeType,
                 fileName: attachment.fileName,
-                sizeBytes: attachment.data.count,
-                durationSeconds: attachment.durationSeconds,
-                content: AnyCodable(attachment.data.base64EncodedString()))
+                data: attachment.data,
+                durationSeconds: attachment.durationSeconds)
         })
         return OpenClawChatMessage(
             role: "user",

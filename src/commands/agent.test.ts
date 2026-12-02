@@ -1079,7 +1079,7 @@ describe("agentCommand", () => {
       const cleanup = new AbortController();
       const reason =
         interruption === "terminal Stop"
-          ? createAgentRunDirectAbortError()
+          ? createAgentRunDirectAbortError("rpc")
           : interruption === "explicit restart"
             ? createAgentRunRestartAbortError()
             : undefined;
@@ -1131,7 +1131,7 @@ describe("agentCommand", () => {
           interruption === "explicit restart",
         );
       } finally {
-        cleanup.abort(createAgentRunDirectAbortError());
+        cleanup.abort(createAgentRunDirectAbortError("rpc"));
         await command;
       }
     },

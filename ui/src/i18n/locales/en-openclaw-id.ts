@@ -64,9 +64,9 @@ const enOpenClawId = {
       "Could not prepare setup automatically. Get a link code from Add a claw and paste it below.",
     error_devices: "Could not load your devices. Close this dialog and try again.",
     error_remove:
-      "Could not confirm that access was removed. Check Your devices before trying again.",
+      "Could not confirm that access was removed. Check Signed-in devices before trying again.",
     error_approval:
-      "Could not confirm the approval. Check Your devices. If the new browser has access, remove its access before starting a new request.",
+      "Could not confirm the approval. Check Signed-in devices. If the new browser has access, remove its access before starting a new request.",
     error_saveKit: "Could not save the kit this way. Use another option or copy it.",
     error_signOut: "Could not sign out of OpenClaw ID. Reload this page and try again.",
     error_open: "Could not open this. Try again.",
@@ -87,7 +87,7 @@ const enOpenClawId = {
     kitUsedNotice: "Your recovery kit was used to add {device}",
     kitUsedNoticeUnknown: "Your recovery kit was used to add a device",
     kitUsedNoticeBody:
-      "If this wasn’t you, remove it in Your devices. Your recovery kit can still add devices: to stop it, relink this claw as a new claw on the computer that runs it.",
+      "If this wasn’t you, remove it in Signed-in devices. Your recovery kit can still add devices: to stop it, relink this claw as a new claw on the computer that runs it.",
     signIn: "Sign in with OpenClaw ID",
     signInLocalOnly:
       "Sign in through Tailscale or another personal sign-in, or on the computer that runs this claw.",
@@ -115,7 +115,7 @@ const enOpenClawId = {
     copyRemoteLink: "Copy claw link",
     remoteLinkCopied: "Claw link copied",
     remoteLinkCopyFailed: "Could not copy the claw link. Try again.",
-    yourDevices: "Your devices",
+    yourDevices: "Signed-in devices",
     reachOffer: "Signed in as {account}. Reach this claw from anywhere?",
     makeReachableLocalOnly:
       "To turn on remote access, sign in as an admin through Tailscale or another personal sign-in, or open OpenClaw on the computer that runs this claw.",

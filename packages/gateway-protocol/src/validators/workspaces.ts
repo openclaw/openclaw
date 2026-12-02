@@ -218,3 +218,7 @@ export const validateFsListDirResult = createProtocolValidator(
   S.FsListDirResultSchema,
   Checks.isFsListDirResult,
 );
+export const validateTemplatesAddStatusParams = createProtocolValidator(
+  S.TemplatesAddStatusParamsSchema,
+  Checks.isTemplatesAddStatusParams,
+);

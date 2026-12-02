@@ -53,7 +53,7 @@ import { prepareFollowupRunOperatorAuthority } from "./queue/lifecycle.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
-  type FollowupRun,
+  type InternalFollowupRun,
 } from "./queue/types.js";
 import {
   admitReplyMaintenance,
@@ -86,7 +86,7 @@ type FollowupSessionOwner = {
 
 export type AdmittedFollowupTurn = {
   readonly runId: string;
-  queued: FollowupRun;
+  queued: InternalFollowupRun;
   operation: ReplyOperation;
   config: OpenClawConfig;
   session: FollowupSessionOwner;
@@ -100,7 +100,7 @@ export type AdmittedFollowupTurn = {
 };
 
 type PrepareReplyAgentTurnParams<TConfigured> = {
-  queued: FollowupRun;
+  queued: InternalFollowupRun;
   defaults: FollowupRunnerParams;
   kind?: ReplyTurnKind;
   resetTriggered?: boolean;
@@ -186,7 +186,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       initialStoredEntry ??
       (replySessionKey === params.defaults.sessionKey ? params.defaults.sessionEntry : undefined);
     let run = { ...params.queued.run, config };
-    const resolveRunSessionFile = (source: FollowupRun["run"]) =>
+    const resolveRunSessionFile = (source: InternalFollowupRun["run"]) =>
       normalizeOptionalString(replySessionKey) ?? source.sessionFile;
     const kind = params.kind ?? "queued_followup";
     const sourceSignal = resolveFollowupAbortSignal(params.queued);
@@ -386,7 +386,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
         entry: admittedSelectionEntry,
         sessionKey: replySessionKey,
       });
-      const queued: FollowupRun = { ...params.queued, operatorAuthority, run };
+      const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
         sessionKey: replySessionKey,
@@ -404,7 +404,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
         : params.defaults.sessionStore;
       const resolveTurnSendPolicy = (
         entry: SessionEntry | undefined,
-        source: FollowupRun = queued,
+        source: InternalFollowupRun = queued,
       ) =>
         resolveSendPolicy({
           cfg: config,
