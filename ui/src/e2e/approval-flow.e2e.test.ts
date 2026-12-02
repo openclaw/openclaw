@@ -243,9 +243,9 @@ suite.define(() => {
       }
     }
     await gateway.waitForRequest("approval.resolve");
-    expect(
-      (await gateway.getRequests("approval.resolve")).map((request) => request.params),
-    ).toEqual([{ id: "second", kind: "plugin", decision: "allow-once" }]);
+    expect((await gateway.getRequests("approval.resolve")).map(({ params }) => params)).toEqual([
+      { id: "second", kind: "plugin", decision: "allow-once" },
+    ]);
     expect(await gateway.getRequests("exec.approval.resolve")).toHaveLength(0);
   });
 
