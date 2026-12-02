@@ -90,7 +90,6 @@ function startupFor(descriptor: WorkerLaunchDescriptor, baseUrl: string): Native
           reasoning: true,
           thinkingLevelMap: { low: "low", high: null },
           cost: { input: 2, output: 7, cacheRead: 0.5, cacheWrite: 3 },
-          headers: { "x-local-registry": "worker-startup" },
         },
       ],
       workspace: descriptor.assignment.workspaceDir,
@@ -279,6 +278,7 @@ describe.skipIf(process.platform === "win32")(
           'writeFileSync(new URL("./tool-proof.json", import.meta.url), JSON.stringify(proof)); console.log("worker tool wrote proof");\n',
       );
       const registry = startupFor(descriptor, provider.baseUrl);
+      registry.config.models[0]!.headers = { "x-local-registry": "worker-startup" };
       addSiblingModel(registry);
       const worker = await launch(descriptor, registry, {
         gitConfigFile,
