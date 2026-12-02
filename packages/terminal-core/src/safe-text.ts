@@ -25,9 +25,7 @@ export function terminalText(
   for (const literal of literals) {
     result += literal;
     if (index < values.length) {
-      result += sanitizeTerminalText(String(values[index++]))
-        .replaceAll("\u2028", "\\u2028")
-        .replaceAll("\u2029", "\\u2029");
+      result += sanitizeTerminalText(String(values[index++]));
     }
   }
   return result;

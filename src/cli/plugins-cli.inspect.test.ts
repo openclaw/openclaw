@@ -1,7 +1,9 @@
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { recordInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
 import type { PluginDiagnostic } from "../plugins/manifest-types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -344,6 +346,9 @@ describe("plugins cli inspect", () => {
                 nestedSdk: true,
               },
             };
+      const protectedValue = "abc\u2028de99";
+      registerSecretValueForRedaction(protectedValue);
+      onTestFinished(resetSecretRedactionRegistryForTest);
       const homeDir = path.resolve(path.sep, "tmp", "openclaw-plugin-doctor-home");
       const sourceDir = `${homeDir}${sourceSuffix}`;
       const displayedSourceDir = sourceSuffix ? sourceDir : "$OPENCLAW_HOME";
@@ -363,7 +368,7 @@ describe("plugins cli inspect", () => {
               origin: "config",
               source: `${sourceDir}/plugins/broken/index.ts`,
               status: "error",
-              error: `failed to load ${homeDir}/plugins/broken/runtime.ts: stage\u2028one\u2029two`,
+              error: `failed to load ${homeDir}/plugins/broken/runtime.ts: stage\u2028one\u2029two ${protectedValue}`,
             }),
           ],
           diagnostics: [
@@ -390,8 +395,7 @@ describe("plugins cli inspect", () => {
       }
       expect(logs[0]).not.toMatch(/Plugin errors:|Docs:/);
       const source = `${displayedSourceDir}/plugins/broken/index.ts`;
-      const error =
-        "failed to load $OPENCLAW_HOME/plugins/broken/runtime.ts: stage\u2028one\u2029two";
+      const error = `failed to load $OPENCLAW_HOME/plugins/broken/runtime.ts: stage\u2028one\u2029two ${protectedValue}`;
       expect(JSON.parse(logs[0] ?? "null")).toMatchObject({
         ok: false,
         pluginErrors: [{ id: "broken", error, source }],
@@ -417,7 +421,7 @@ describe("plugins cli inspect", () => {
         await plugins("doctor");
       });
       const human = logs.join("\n");
-      expect(human).toContain("stage\\u2028one\\u2029two");
+      expect(human).toContain("stage\\u2028one\\u2029two ***");
       expect(human).not.toMatch(/[\u2028\u2029]/u);
       expect(human).toContain(`  active: ${displayedSourceDir}/plugins/broken/index.ts (config)`);
       expect(human).toContain(`  shadowed: ${displayedSourceDir}/plugins/shadowed/index.ts`);
