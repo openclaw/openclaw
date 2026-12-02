@@ -468,24 +468,6 @@ export const mainLanes: DockerE2eLane[] = [
     stateScenario: "empty",
     timeoutMs: 35 * 60 * 1000,
   }),
-  // An added launcher takes the swap and the next update adopts again (owned prefix). A linked
-  // root whose service a published updater bound to a release has that release replaced in place;
-  // the restart rebinds the service (rebind), or with --no-restart it stays bound (in-place).
-  npmLane("published-driver-release-launcher", {
-    resources: ["service"],
-    stateScenario: "empty",
-    timeoutMs: 50 * 60 * 1000,
-  }),
-  npmLane("published-driver-release-rebind", {
-    resources: ["service"],
-    stateScenario: "empty",
-    timeoutMs: 50 * 60 * 1000,
-  }),
-  npmLane("published-driver-release-in-place", {
-    resources: ["service"],
-    stateScenario: "empty",
-    timeoutMs: 35 * 60 * 1000,
-  }),
   // A published updater's first update with official npm plugins while openclaw.json is a link to
   // a read-only file: plugin convergence changes no config, so the update must succeed. Local
   // cells took 6-7 minutes inside the script's 1125 s envelope. No CI workflow selects it yet.

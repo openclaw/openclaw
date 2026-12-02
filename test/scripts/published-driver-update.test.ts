@@ -1,7 +1,12 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
+import {
+  inspectPublishedDriverSqlite,
+  publishedDriverSqliteTargets,
+} from "../../scripts/e2e/lib/upgrade-survivor/published-driver-sqlite.mjs";
 import {
   publishedDriverFixtureVersion,
   readPublishedDriverConfigBackup,
@@ -148,3 +153,87 @@ it.each([
     expect(result).toBe(17);
   },
 );
+
+it("compares logical transcripts after SQLite reallocates their physical rowids", () => {
+  const root = dirs.make("published-driver-transcript-");
+  const sessionId = "published-driver-reclamation";
+  const header = {
+    type: "session",
+    id: "published-driver-bootstrap",
+    version: 3,
+    timestamp: "2026-09-01T00:00:00.000Z",
+    cwd: "/home/appuser",
+  };
+  const targets = publishedDriverSqliteTargets(root);
+  for (const target of targets) {
+    mkdirSync(path.dirname(target.path), { recursive: true });
+    const db = new DatabaseSync(target.path);
+    try {
+      db.exec(`
+        CREATE TABLE published_driver_retained(id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE published_driver_discarded(id INTEGER PRIMARY KEY, value BLOB);
+      `);
+      db.prepare("INSERT INTO published_driver_retained VALUES(41,?)").run(
+        "published update keeps π \0 雪",
+      );
+      if (!target.agentId) {
+        db.exec("CREATE TABLE node_worker_launches(launch_id TEXT PRIMARY KEY)");
+        continue;
+      }
+      db.exec(`
+        CREATE TABLE session_nodes(session_key TEXT PRIMARY KEY, current_session_id TEXT);
+        CREATE TABLE session_windows(session_id TEXT, session_key TEXT);
+        CREATE TABLE transcript_events(session_id TEXT, seq INTEGER, event_json TEXT,
+          PRIMARY KEY(session_id,seq));
+        CREATE VIRTUAL TABLE session_transcript_fts USING fts5(text,session_id UNINDEXED,message_id UNINDEXED);
+        CREATE TABLE session_transcript_fts_rows(id INTEGER PRIMARY KEY,session_id TEXT,message_id TEXT);
+      `);
+      db.prepare("INSERT INTO session_nodes VALUES(?,?)").run(
+        `agent:${target.agentId}:bootstrap`,
+        header.id,
+      );
+      db.prepare(
+        "INSERT INTO transcript_events(rowid,session_id,seq,event_json) VALUES(1,?,0,?)",
+      ).run(header.id, JSON.stringify(header));
+      const key = `agent:${target.agentId}:reclamation`;
+      db.prepare("INSERT INTO session_nodes VALUES(?,?)").run(key, sessionId);
+      db.prepare("INSERT INTO session_windows VALUES(?,?)").run(sessionId, key);
+      const insert = db.prepare(
+        "INSERT INTO transcript_events(rowid,session_id,seq,event_json) VALUES(?,?,?,?)",
+      );
+      insert.run(40, sessionId, 0, JSON.stringify({ ...header, id: sessionId }));
+      insert.run(
+        41,
+        sessionId,
+        7,
+        JSON.stringify({
+          type: "message",
+          id: "reclamation-kept",
+          message: { role: "assistant", content: [{ type: "text", text: "saffronquasar 雪" }] },
+        }),
+      );
+      db.prepare(
+        "INSERT INTO session_transcript_fts(rowid,text,session_id,message_id) VALUES(-17,?,?,?)",
+      ).run("saffronquasar 雪", sessionId, "reclamation-kept");
+      db.prepare("INSERT INTO session_transcript_fts_rows VALUES(-17,?,?)").run(
+        sessionId,
+        "reclamation-kept",
+      );
+    } finally {
+      db.close();
+    }
+  }
+  const before = inspectPublishedDriverSqlite(root, 0);
+  for (const target of targets.filter(({ agentId }) => agentId)) {
+    const db = new DatabaseSync(target.path);
+    try {
+      db.exec("UPDATE transcript_events SET rowid=rowid+100");
+    } finally {
+      db.close();
+    }
+  }
+  const after = inspectPublishedDriverSqlite(root, 0);
+  expect(after.map(({ transcript, logicalSha256 }) => ({ transcript, logicalSha256 }))).toEqual(
+    before.map(({ transcript, logicalSha256 }) => ({ transcript, logicalSha256 })),
+  );
+});
