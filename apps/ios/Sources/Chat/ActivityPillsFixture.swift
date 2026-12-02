@@ -553,7 +553,8 @@ enum ActivityPillsFixture {
                 _ state: String,
                 _ branch: String,
                 _ title: String,
-                _ checks: OpenClawSessionPullRequestSnapshot.Checks? = nil)
+                _ checks: OpenClawSessionPullRequestSnapshot.Checks? = nil,
+                lines: (Int, Int) = (86, 17))
                 -> OpenClawSessionPullRequestSnapshot.PullRequest
             {
                 .init(
@@ -564,8 +565,8 @@ enum ActivityPillsFixture {
                     title: title,
                     url: "https://github.com/\(owner)/\(repo)/pull/\(number)",
                     state: state,
-                    additions: 86,
-                    deletions: 17,
+                    additions: lines.0,
+                    deletions: lines.1,
                     changedFiles: 3,
                     checks: checks,
                     author: .init(login: "paperbird"))
@@ -586,7 +587,7 @@ enum ActivityPillsFixture {
                         title: "Update review notes"),
                 ])
             }
-            return .init(pullRequests: [
+            let linked = [
                 pr(
                     148,
                     "open",
@@ -595,15 +596,23 @@ enum ActivityPillsFixture {
                     alternate
                         ? .init(state: "pending", passed: 3, failed: 0, skipped: 0, running: 1)
                         : .init(state: "passing", passed: 4, failed: 0, skipped: 0, running: 0)),
-                pr(32, "draft", "docs/preview-notes", "Describe the review preview"),
+                pr(32, "draft", "docs/preview-notes", "Describe the review preview", lines: (12, 3)),
                 pr(
                     7,
                     "open",
                     "fix/preview-title",
                     "Restore preview titles when a reviewer switches branches and reopens an archived conversation",
-                    .init(state: "failing", passed: 2, failed: 1, skipped: 0, running: 0)),
-                pr(9, alternate ? "closed" : "merged", "fix/review-links", "Keep the original review link"),
-            ])
+                    .init(state: "failing", passed: 2, failed: 1, skipped: 0, running: 0),
+                    lines: (603, 104)),
+                pr(
+                    9,
+                    alternate ? "closed" : "merged",
+                    "fix/review-links",
+                    "Keep the original review link",
+                    lines: (5, 2)),
+            ]
+            let single = ProcessInfo.processInfo.arguments.contains("--openclaw-activity-fixture-single-pr")
+            return .init(pullRequests: single ? Array(linked.prefix(1)) : linked)
         }
         return OpenClawSessionPullRequestSnapshot(
             pullRequests: [
