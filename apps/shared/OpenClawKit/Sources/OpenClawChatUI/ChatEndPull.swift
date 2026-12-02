@@ -192,7 +192,7 @@ struct ChatEndPullIndicator: View {
                     .scaleEffect(self.reduceMotion ? 1 : (reached ? 1.1 : 0.85 + 0.15 * progress))
                     .animation(.spring(response: 0.28, dampingFraction: 0.6), value: reached)
                     Text(endPull.title)
-                        .font(.caption.weight(.medium))
+                        .font(OpenClawChatTypography.body(size: 12, weight: .medium, relativeTo: .caption))
                         .foregroundStyle(reached ? Color.primary : OpenClawChatTheme.muted)
                         .lineLimit(1)
                 }
