@@ -19,14 +19,17 @@ import {
 } from "../../lib/chat/message-normalizer.ts";
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
 import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
 import {
-  buildCompactionDividerItem,
+  buildCompactionActivityItem,
+  buildLiveCompactionActivity,
   buildGuardianNoticeItem,
   buildResetDividerItem,
   clearWorkingProgress,
   isContextCompactionMessage,
   matchesCompactionOperation,
+  resolveLegacyCompactionMatch,
   resolveWorkingProgress,
   shouldRenderQueuedSendInThread,
 } from "./chat-progress.ts";
@@ -66,7 +69,6 @@ import {
   hasRenderableNormalizedMessage,
   insertionIndexesForBounds,
   type ChatProjection,
-  createChatSearchMatcher,
   rawMessageTimestamp,
   insertChatItemsByTimestamp,
   sanitizeStreamText,
@@ -81,6 +83,7 @@ import {
   createToolCallLookup,
   optionalRunIdentity,
   resolveRunInsertionBounds,
+  createCompactionRunLookup,
 } from "./chat-thread-run-identity.ts";
 import {
   createRecordedToolKeyLookup,
@@ -143,21 +146,18 @@ export function buildChatItems(
   if (facts) {
     facts.history = history;
   }
-  const searchFiltering = props.searchOpen === true && Boolean(props.searchQuery?.trim());
-  const matchSource = createChatSearchMatcher(
-    searchFiltering ? (props.searchQuery ?? "") : "",
-    props.messageRecovery,
-  );
+  const matchSource = props.searchOpen ? props.searchQuery?.matches : undefined;
+  const searchFiltering = Boolean(matchSource);
   // Canvas lookahead and row filtering share one result per source in this build.
   // Derived inline/canvas messages have their own identity and search text.
   const searchMatches = searchFiltering ? new Map<unknown, boolean>() : undefined;
   const matchesSearch = (message: unknown) => {
-    if (!searchMatches) {
+    if (!searchMatches || !matchSource) {
       return true;
     }
     let matches = searchMatches.get(message);
     if (matches === undefined) {
-      matches = matchSource(message);
+      matches = matchSource(message, props.messageRecovery, props.skillCommands);
       searchMatches.set(message, matches);
     }
     return matches;
@@ -181,9 +181,9 @@ export function buildChatItems(
   const historyItems = buildMessageItems(history);
   const canvasTurns = collectCanvasTurns(historyItems, normalizedHistory, matchesSearch);
   const compaction = props.compactionStatus;
-  const compactionKey = compaction
-    ? `divider:compaction:live:${compaction.runId}:${compaction.itemId ?? "manual"}`
-    : undefined;
+  const liveCompaction = compaction ? buildLiveCompactionActivity(compaction) : undefined;
+  const { manualMarker, hasSameRunMarker } = resolveLegacyCompactionMatch(history, compaction);
+  const compactionRunIdentity = createCompactionRunLookup(history, props.runId);
   let hasPersistedCompaction = false;
   let latestResetAt: number | undefined;
   const projectSubmittedModel = createSubmittedModelNoticeProjector();
@@ -197,7 +197,10 @@ export function buildChatItems(
     if (automation?.consumed.has(msg)) {
       continue;
     }
-    if (isHiddenChatCommentary(props, msg, activeCommentaryRunId)) {
+    if (
+      !props.revealedMessageKeys?.has(itemKey) &&
+      isHiddenChatCommentary(props, msg, activeCommentaryRunId)
+    ) {
       items.push({
         kind: "notice",
         key: `activity-boundary:${itemKey}`,
@@ -240,8 +243,10 @@ export function buildChatItems(
       continue;
     }
     if (marker?.kind === "compaction" || isContextCompactionMessage(msg)) {
-      const matchesLive = compaction != null && matchesCompactionOperation(msg, compaction);
-      const divider = buildCompactionDividerItem(
+      const matchesLive = compaction?.itemId
+        ? matchesCompactionOperation(msg, compaction)
+        : msg === manualMarker;
+      const activity = buildCompactionActivityItem(
         marker ?? {},
         rawMessageTimestamp(msg) ?? Date.now(),
         i,
@@ -250,9 +255,13 @@ export function buildChatItems(
         facts?.indexedDividers.push(msg);
       }
       items.push({
-        ...divider,
-        compactionId: divider.key,
-        ...(matchesLive && compactionKey ? { key: compactionKey } : {}),
+        ...activity,
+        compactionId: activity.key,
+        ...compactionRunIdentity(marker?.runId),
+        ...(matchesLive && liveCompaction?.durationMs != null
+          ? { durationMs: liveCompaction.durationMs }
+          : {}),
+        ...(msg === manualMarker && liveCompaction ? { key: liveCompaction.key } : {}),
       });
       hasPersistedCompaction ||= matchesLive;
       continue;
@@ -353,7 +362,7 @@ export function buildChatItems(
   // History probes must not adopt inputs, resolve timing, or retire live progress.
   if (mode === "history") {
     const hidden = hiddenKeys.size > 0 ? hiddenKeys : undefined;
-    return groupChatDisplayItems(props, items, hidden, facts);
+    return groupChatDisplayItems(props, placeAutomationCardsAtTurnEnd(items), hidden, facts);
   }
   const currentRunId =
     props.runId ??
@@ -449,20 +458,6 @@ export function buildChatItems(
     });
   }
   const projections: ChatProjection[] = [];
-  if (compaction && compactionKey && !hasPersistedCompaction) {
-    const timestamp = compaction.startedAt ?? compaction.completedAt ?? Date.now();
-    projections.push({
-      item: {
-        ...buildCompactionDividerItem(
-          {},
-          timestamp,
-          0,
-          compaction.phase === "complete" ? "complete" : "active",
-        ),
-        key: compactionKey,
-      },
-    });
-  }
   const keyedSegments = segments.filter(streamSegmentHasItemId);
   const indexedSegments = segments.filter((segment) => !streamSegmentHasItemId(segment));
   const toolLookup = createToolCallLookup<ChatProjection>();
@@ -483,6 +478,18 @@ export function buildChatItems(
         afterUserSendId,
       ),
     );
+  // Keep itemless progress separate without duplicating an already recorded completion.
+  if (
+    liveCompaction &&
+    !hasPersistedCompaction &&
+    (liveCompaction.phase === "active" || !hasSameRunMarker)
+  ) {
+    const owner = compactionRunIdentity(compaction?.runId);
+    projections.push({
+      item: { ...liveCompaction, ...owner },
+      bounds: owner && resolveProjectionBounds(owner.runId),
+    });
+  }
   if (!searchFiltering) {
     const recordedPermissions = new Set(
       props.guardianNotices?.some((notice) => notice.permissionMissing)
@@ -721,6 +728,6 @@ export function buildChatItems(
   // Pending/local inputs contribute people and turn boundaries just like history;
   // queued future inputs must remain after the live output they do not own.
   const hidden = hiddenKeys.size > 0 ? hiddenKeys : undefined;
-  items = reconcileLiveCanvasPreviews(items, hiddenKeys);
+  items = placeAutomationCardsAtTurnEnd(reconcileLiveCanvasPreviews(items, hiddenKeys));
   return groupChatDisplayItems(props, items, hidden, facts, streamOnset);
 }

@@ -46,6 +46,7 @@ import { formatSlackTarget } from "./target-parsing.js";
 import { resolveSlackBotToken } from "./token.js";
 import { countSlackTextUtf8Bytes, truncateSlackTextByUtf8Bytes } from "./truncate.js";
 import type { SlackAttachment } from "./types.js";
+import { addSlackUserProfiles, type SlackMessageUserProfile } from "./user-profiles.js";
 
 export type { SlackActionClientOpts } from "./action-context.js";
 
@@ -53,6 +54,7 @@ export type SlackMessageSummary = {
   ts?: string;
   text?: string;
   user?: string;
+  user_profile?: SlackMessageUserProfile;
   thread_ts?: string;
   blocks?: unknown[];
   attachments?: SlackAttachment[];
@@ -208,16 +210,20 @@ function normalizeSlackReadTimestamp(
   return formatEpochSeconds(parsed);
 }
 
-async function getClient(opts: SlackActionClientOpts = {}, mode: "read" | "write" = "read") {
-  if (opts.client && !opts.assertDirectAdapterHandoff) {
-    return opts.client;
-  }
-  const accountId = opts.cfg
+function resolveActionAccountId(opts: SlackActionClientOpts): string {
+  return opts.cfg
     ? resolveSlackAccount({
         cfg: requireRuntimeConfig(opts.cfg, "Slack actions"),
         accountId: opts.accountId,
       }).accountId
     : normalizeAccountId(opts.accountId);
+}
+
+async function getClient(opts: SlackActionClientOpts = {}, mode: "read" | "write" = "read") {
+  if (opts.client && !opts.assertDirectAdapterHandoff) {
+    return opts.client;
+  }
+  const accountId = resolveActionAccountId(opts);
   assertSlackDetachedTargetAllowed(accountId, opts.teamId);
   const token = resolveToken(opts.token, opts.accountId, opts.cfg);
   const clientTeamId = opts.omitTeamId ? undefined : opts.teamId;
@@ -412,11 +418,7 @@ export async function editSlackMessage(
   content: string,
   opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[] } = {},
 ) {
-  const accountId =
-    opts.accountId ?? (opts.cfg ? resolveDefaultSlackAccountId(opts.cfg) : undefined);
-  const tableMode = resolveMarkdownTableMode({ cfg: opts.cfg, channel: "slack", accountId });
-  const text = normalizeSlackOutboundText(content, { tableMode });
-  await editSlackRenderedMessage(channelId, messageId, text, opts);
+  await applySlackMessageEdit(channelId, messageId, content, opts);
 }
 
 function slackNativeEditLimitError(options?: ErrorOptions): Error {
@@ -433,9 +435,26 @@ export async function editSlackRenderedMessage(
   content: string,
   opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[] } = {},
 ) {
+  await applySlackMessageEdit(channelId, messageId, content, { ...opts, textIsSlackMrkdwn: true });
+}
+
+/** Return the exact text of the successful chat.update, including its native-block retry. */
+export async function applySlackMessageEdit(
+  channelId: string,
+  messageId: string,
+  content: string,
+  opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[]; textIsSlackMrkdwn?: boolean },
+): Promise<string> {
+  let renderedContent = content;
+  if (!opts.textIsSlackMrkdwn) {
+    const accountId =
+      opts.accountId ?? (opts.cfg ? resolveDefaultSlackAccountId(opts.cfg) : undefined);
+    const tableMode = resolveMarkdownTableMode({ cfg: opts.cfg, channel: "slack", accountId });
+    renderedContent = normalizeSlackOutboundText(content, { tableMode });
+  }
   const client = await getClient(opts, "write");
   const blocks = opts.blocks == null ? undefined : validateSlackBlocksArray(opts.blocks);
-  const editText = buildSlackEditTextPayload(content, blocks);
+  const editText = buildSlackEditTextPayload(renderedContent, blocks);
   const hasNativeData = hasSlackNativeDataBlock(blocks);
   const nativeFallbackText = hasNativeData
     ? appendSlackNativeDataFallbackText(editText, blocks)
@@ -456,6 +475,7 @@ export async function editSlackRenderedMessage(
   };
   try {
     await client.chat.update(update);
+    return text;
   } catch (error) {
     if (!hasNativeData || !isSlackInvalidBlocksError(error)) {
       throw error;
@@ -463,7 +483,7 @@ export async function editSlackRenderedMessage(
     logVerbose("slack edit: native data block rejected, retrying with text fallback");
     const survivorBlocks = stripSlackNativeDataBlocks(blocks);
     const survivorText = buildSlackBlocksFallbackText(survivorBlocks);
-    const authoredEditText = content.trim();
+    const authoredEditText = renderedContent.trim();
     const baseText =
       authoredEditText && !survivorText.includes(authoredEditText) ? authoredEditText : "";
     const fallbackPlan = buildSlackNativeDataDeliveryPlan({
@@ -495,6 +515,7 @@ export async function editSlackRenderedMessage(
       text: fallbackText,
       ...(fallback.blocks ? { blocks: fallback.blocks } : {}),
     });
+    return fallbackText;
   }
 }
 
@@ -524,8 +545,17 @@ export async function readSlackMessages(
     after?: string;
     threadId?: string;
     messageId?: string;
+    /**
+     * Adds each author's Slack profile names as `user_profile` and answers mentioned users' names as
+     * `userProfiles`, one `users.info` per distinct uncached user.
+     */
+    includeUserProfiles?: boolean;
   } = {},
-): Promise<{ messages: SlackMessageSummary[]; hasMore: boolean }> {
+): Promise<{
+  messages: SlackMessageSummary[];
+  hasMore: boolean;
+  userProfiles?: Record<string, SlackMessageUserProfile>;
+}> {
   const exactMessageId = opts.messageId?.trim();
   const readLimit = exactMessageId ? 1 : opts.limit;
   const exactBounds = exactMessageId
@@ -564,10 +594,19 @@ export async function readSlackMessages(
         : !opts.threadId || message.ts !== opts.threadId,
     )
     .map(renderSlackReadMessageText);
-  return {
+  const hasMore = exactMessageId ? false : Boolean(result.has_more);
+  if (!opts.includeUserProfiles) {
+    return { messages, hasMore };
+  }
+  const named = await addSlackUserProfiles({
+    accountId: resolveActionAccountId(opts),
+    teamId: opts.teamId,
+    token: opts.client ? opts.token : resolveToken(opts.token, opts.accountId, opts.cfg),
+    client,
     messages,
-    hasMore: exactMessageId ? false : Boolean(result.has_more),
-  };
+  });
+  const mentioned = Object.keys(named.mentioned).length ? { userProfiles: named.mentioned } : {};
+  return { messages: named.messages, hasMore, ...mentioned };
 }
 
 export async function listSlackConversations(

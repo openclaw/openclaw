@@ -56,6 +56,7 @@ export const defaultControlUiFeatureMethods = [
   "sessions.groups.delete",
   "sessions.groups.defaults",
   "sessions.groups.list",
+  "sessions.groups.create",
   "sessions.groups.put",
   "sessions.groups.rename",
   "sessions.groups.update",
@@ -119,6 +120,7 @@ export function createControlUiDefaultResponses(scenario: {
     // supply explicit outcomes without materializing sessions during a read.
     "sessions.catalog.resolve": null,
     "beam.owned.resolve": null,
+    "mcp.authStatus": { servers: [] },
     "approval.history": { items: [] } satisfies ApprovalHistoryResult,
     "exec.approval.grants.list": { grants: [] } satisfies ExecApprovalGrantsListResult,
     "openclaw.setup.options": {

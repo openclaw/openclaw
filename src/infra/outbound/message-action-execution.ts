@@ -451,6 +451,7 @@ export async function executeMessagePlugin(
     kind: "action" as const,
     channel,
     action,
+    ...(accountId ? { accountId } : {}),
     ...(ctx.resolvedTarget ? { to: ctx.resolvedTarget.to } : {}),
     dryRun,
   };

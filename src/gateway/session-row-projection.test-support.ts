@@ -164,7 +164,7 @@ export function createSessionRowProjectionFixture(params: {
   titleFieldsBySessionKey?: ReadonlyMap<string, SessionTitleFields>;
 }) {
   const { cfg, modelCatalog } = params;
-  const storePath = params.storePath ?? "";
+  const storePath = params.storePath ?? "/synthetic/session-row-projection.sqlite";
   const rowContext = params.rowContext ?? buildSessionListRowMetadataContext({ now: Date.now() });
   const rows = new Map<string, Row>();
   const childActivity = createSessionRowChildActivity((link) =>
@@ -329,8 +329,8 @@ export function createSessionRowProjectionFixture(params: {
     readPreparedSpawnedBy(query) {
       const row = describe(query);
       return row
-        ? projectGatewaySessionRunState({ key: row.key, now: Date.now(), rowContext })
-            .subagentOwner || row.storedEntry?.spawnedBy
+        ? projectGatewaySessionRunState({ key: row.key, now: Date.now(), rowContext }).subagent
+            ?.ownerSessionKey || row.storedEntry?.spawnedBy
         : undefined;
     },
     capture: describe,
@@ -439,6 +439,7 @@ export function createSessionRowProjectionFixture(params: {
       const target = projection.sharingTarget(query);
       return target ? { status: "ready", target } : { status: "missing" };
     },
+    memberAccess: () => undefined,
     hasMembership: (path, key, identity) =>
       [...rows.values()].some(
         (row) =>

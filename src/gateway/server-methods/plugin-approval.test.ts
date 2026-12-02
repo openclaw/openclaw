@@ -164,7 +164,7 @@ describe("createPluginApprovalHandlers", () => {
   });
 
   async function startRequest(
-    params: Record<string, unknown> = {},
+    params: Record<string, unknown>,
     overrides: Partial<GatewayRequestHandlerOptions> = {},
     requestHandlers = handlers,
   ) {

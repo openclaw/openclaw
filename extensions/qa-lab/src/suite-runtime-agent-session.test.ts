@@ -18,13 +18,10 @@ import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/s
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nestedToolActivityFixture } from "../test/nested-tool-activity-fixture.js";
 import {
-  createSession,
-  readEffectiveTools,
   readRawQaSessionStore as readStore,
   readSubagentHandoffReply,
   readSessionTranscriptSummary as readSummary,
   readSessionToolActivity as readActivity,
-  readSkillStatus,
   seedQaSessionEntries,
   seedQaSessionTranscript as seedTranscript,
 } from "./suite-runtime-agent-session.js";
@@ -61,7 +58,6 @@ describe("qa suite runtime agent session helpers", () => {
   beforeEach(async () => {
     tempRoot = await makeTempDir("qa-session-");
     setRuntimeConfigSnapshot({});
-    gatewayCall.mockReset();
   });
 
   const qaPath = (...parts: string[]) => path.join(tempRoot, "state", "agents", "qa", ...parts);
@@ -225,36 +221,6 @@ describe("qa suite runtime agent session helpers", () => {
       timestamp,
     };
   }
-
-  it.each(["sessions.create", "skills.status"] as const)(
-    "reads %s with its default arguments and normalized result",
-    async (method) => {
-      const session = method === "sessions.create";
-      gatewayCall.mockResolvedValueOnce(
-        session ? { key: "  session-1  " } : { skills: [{ name: "alpha", eligible: true }] },
-      );
-      await expect(
-        session ? createSession(env, "Test Session") : readSkillStatus(env),
-      ).resolves.toEqual(session ? "session-1" : [{ name: "alpha", eligible: true }]);
-      expect(gatewayCall).toHaveBeenNthCalledWith(
-        1,
-        method,
-        session ? { label: "Test Session" } : { agentId: "qa" },
-        expect.objectContaining({ timeoutMs: session ? 60_000 : 45_000 }),
-      );
-    },
-  );
-
-  it("reads effective tool ids once and drops blanks", async () => {
-    gatewayCall.mockResolvedValueOnce({
-      groups: [
-        { tools: [{ id: "alpha" }, { id: " beta " }] },
-        { tools: [{ id: "alpha" }, { id: "" }, {}] },
-      ],
-    });
-
-    await expect(readEffectiveTools(env, "session-1")).resolves.toEqual(new Set(["alpha", "beta"]));
-  });
 
   it("seeds QA session metadata and transcript messages in SQLite", async () => {
     const sessionId = "seeded-session";
@@ -578,6 +544,32 @@ describe("qa suite runtime agent session helpers", () => {
     await expect(readPending("CHECKPOINT-2")).resolves.toMatchObject({
       hasPendingCodeModeWait: true,
     });
+  });
+
+  it("keeps the native restart checkpoint pending while its wait returns the running cell", async () => {
+    const running = "Script running with cell ID 1\nWall time 1.0 seconds\nOutput:\n";
+    const wait = (id: string, cell: string) =>
+      call(id, "wait", { arguments: JSON.stringify({ cell_id: cell }) });
+    const transcript = await makeTranscript([
+      call("exec", "exec", { input: 'await tools.qa_restart_wait({}); text("CHECKPOINT-1");' }),
+      textResult("exec", "exec", running, 10),
+      {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "Waiting" }],
+        stopReason: "stop",
+      },
+      wait("other", "2"),
+    ]);
+    const pending = async () =>
+      (await transcript.read({ pendingCodeModeExecNeedle: "CHECKPOINT-1" })).hasPendingCodeModeWait;
+    expect(await pending()).toBe(false);
+    await transcript.appendMany([wait("poll", "1"), textResult("poll", "wait", running, 20)]);
+    expect(await pending()).toBe(true);
+    await transcript.appendMany([
+      wait("finish", "1"),
+      textResult("finish", "wait", "Script completed", 30),
+    ]);
+    expect(await pending()).toBe(false);
   });
 
   it("separates native-blocks cell controls from unmatched waits and physical exec", async () => {

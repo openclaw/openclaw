@@ -12,9 +12,14 @@ import { isIncognitoSessionKey, scopeLegacySessionKeyToAgent } from "../../routi
 import { prepareChatHistoryResponsePage } from "../chat-history-response-page.js";
 import { SerializedJsonArray } from "../serialized-json.js";
 import { registerDeflatedSegment } from "../server/ws-compression.js";
+import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
+import { presentSessionPin, usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
-import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
-import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
+import {
+  prepareSessionRowSharing,
+  withReadySessionRows,
+  type SessionRowReadView,
+} from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import {
   hiddenSessionNotFound,
@@ -30,6 +35,7 @@ import {
   resolveSessionVisibility,
 } from "../session-sharing.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
+import { buildGatewaySessionRow } from "../session-utils-row.js";
 import { readChatHistoryPage, type ChatHistoryMessageProjector } from "./chat-history-pages.js";
 import {
   respondChatHistoryReadError,
@@ -37,6 +43,21 @@ import {
   type ChatHistoryMethod,
 } from "./chat-history-recovery.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
+
+/** Unsaved sessions bypass the resident presenter but use the same recipient wire contract. */
+export function buildUnsavedHistoryRow({
+  client,
+  ...params
+}: Parameters<typeof buildGatewaySessionRow>[0] & Pick<GatewayRequestHandlerOptions, "client">) {
+  const row = buildGatewaySessionRow(params);
+  if (!usesLegacySessionPins(client)) {
+    presentSessionPin(row, null);
+  }
+  const present = prepareSessionFastModePresentation(client);
+  row.fastMode = present(row.fastMode);
+  row.effectiveFastMode = present(row.effectiveFastMode);
+  return row;
+}
 
 /** Prepare the admitted RPC page, keeping worker-encoded messages opaque for publication. */
 export async function readChatHistoryRequestPage(
@@ -193,7 +214,7 @@ export async function prepareChatHistorySessionRead({
   const authorizeSharing = (
     current: NonNullable<ReturnType<typeof selectSession>>,
     read: SessionRowReadView,
-  ) => authorizeSharingFacts(current, prepareProjectedSessionPresentation(read, client).sharing);
+  ) => authorizeSharingFacts(current, prepareSessionRowSharing(read, client).sharing);
   const selectedSession = await measureDiagnosticsTimelineSpan(
     `gateway.${method}.session_entry`,
     () =>

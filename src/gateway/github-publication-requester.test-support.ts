@@ -244,13 +244,16 @@ async function createRequesterPolicySources(
   const maintainerSource = await capture(maintainerProfile, ["operator.admin"]);
   const database = openOpenClawStateDatabase();
   const publishedTitles: string[] = [];
+  const publishedBodies: string[] = [];
   const externalWrites: string[] = [];
   overrideCommands((argv, input) => {
     if (argv.includes("push") || argv.includes("POST") || argv.includes("graphql")) {
       externalWrites.push(argv.join(" "));
     }
     if (argv.includes("POST") && argv.some((arg) => arg.endsWith("/pulls"))) {
-      publishedTitles.push(JSON.parse(input!).title);
+      const { title, body } = JSON.parse(input!);
+      publishedTitles.push(title);
+      publishedBodies.push(body);
     }
   });
   return {
@@ -264,6 +267,7 @@ async function createRequesterPolicySources(
     maintainerSource,
     maintainerProfile,
     publishedTitles,
+    publishedBodies,
     externalWrites,
     async revoke() {
       await setCanonicalUserProfileRole(guestProfile, "revoked");
@@ -310,28 +314,33 @@ export async function createRequesterPublicationFixture(
   checkpoint: Mock,
   backend: Backend,
   session: { sessionId: string; sessionKey: string } = REQUEST,
-  repositoryOptions: {
+  options: {
     requestedRef?: Parameters<typeof createRepositoryPublicationFixture>[1];
     baseFiles?: Record<string, string>;
     sourceHistory?: Parameters<typeof createRepositoryPublicationFixture>[5];
     initialCheckpoint?: boolean;
+    initialLocalChanges?: boolean;
   } = {},
 ) {
   const repository =
     backend === "repository"
       ? await createRepositoryPublicationFixture(
           checkpoint,
-          repositoryOptions.requestedRef,
+          options.requestedRef,
           session,
-          repositoryOptions.baseFiles,
-          repositoryOptions.initialCheckpoint,
-          repositoryOptions.sourceHistory,
+          options.baseFiles,
+          options.initialCheckpoint,
+          options.sourceHistory,
         )
       : undefined;
   await persistPublicationTestSession(session.sessionKey);
   const local =
     backend === "local"
-      ? await createRealPublicationWorkspace(undefined, session.sessionKey)
+      ? await createRealPublicationWorkspace(
+          undefined,
+          session.sessionKey,
+          options.initialLocalChanges,
+        )
       : undefined;
   const policy = await createRequesterPolicySources(session, local?.cwd ?? "/repo/worktree");
   const placements =
@@ -446,7 +455,7 @@ export function withPublicationGuestRole(
   };
 }
 
-export async function prepareVisitorPublicationFixture(f: {
+async function prepareVisitorPublicationFixture(f: {
   config: OpenClawConfig;
   session: { sessionKey: string };
   maintainer: Requester;

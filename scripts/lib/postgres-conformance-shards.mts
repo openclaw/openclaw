@@ -1,7 +1,5 @@
 import { isTestFileTarget } from "./changed-path-facts.mjs";
 
-export const PG16_GATEWAY_SMOKE_RESERVATION_SECONDS = 150;
-
 const DATABASE_ENGINE_TARGET = "src/infra/database-engine";
 // These directory and non-suffix suites also require the PostgreSQL runner.
 const additionalPostgresConformanceTargets = [
@@ -88,8 +86,10 @@ export function createPostgresConformanceEstimator(
         continue;
       }
       owners.forEach((target) => known.add(target));
+      // The CLI process project disables Vitest file parallelism.
+      const workerCount = group === "cli-process" ? 1 : timings.workers;
       const workers =
-        groups.get(group) ?? Array.from({ length: timings.workers }, () => ({ seconds: 0 }));
+        groups.get(group) ?? Array.from({ length: workerCount }, () => ({ seconds: 0 }));
       const lightest = workers.reduce((a, b) => (a.seconds <= b.seconds ? a : b));
       lightest.seconds += seconds;
       groups.set(group, workers);
@@ -118,11 +118,8 @@ export function assignPostgresConformanceShards(
   count: number,
   estimate: (targets: readonly string[]) => number,
 ): string[][] {
-  // PR row 1 also pays ~140s for the PG16 smoke, including worker preparation.
-  // Keep one deterministic plan for every caller, reserving service lifecycle headroom too.
-  const shards = Array.from({ length: count }, (_, index) => ({
+  const shards = Array.from({ length: count }, () => ({
     targets: new Array<string>(),
-    overhead: index === 0 ? PG16_GATEWAY_SMOKE_RESERVATION_SECONDS : 0,
     weight: 0,
   }));
   const ordered = targets
@@ -137,9 +134,7 @@ export function assignPostgresConformanceShards(
     let bestTotal = Infinity;
     for (const shard of shards) {
       const next = estimate([...shard.targets, target]);
-      const candidate = shards.map(
-        (other) => other.overhead + (other === shard ? next : other.weight),
-      );
+      const candidate = shards.map((other) => (other === shard ? next : other.weight));
       const tail = Math.max(...candidate);
       const total = candidate.reduce((sum, weight) => sum + weight, 0);
       if (tail < bestTail || (tail === bestTail && total < bestTotal)) {
