@@ -111,6 +111,7 @@ export function registerWorkerGatewayToolTransportTests(connectParams: WorkerCon
           });
           const wire = sent[0];
           expect(wire?.method).toBe("worker.exec.approval");
+          expect(wire?.params).not.toHaveProperty("reviewId");
           expect(wire?.params).toMatchObject({
             operation: "review",
             toolCallId: "exec-call",

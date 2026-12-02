@@ -336,7 +336,6 @@ function renderSidebarMenus(
             {...{
               nativeGatewaySnapshot: view.nativeGatewaySnapshot,
               position: menu,
-              canPairDevice: view.canPairDevice,
               basePath: view.basePath,
               gatewayVersion: view.gatewayVersion,
               updateAvailable: updateAvailable(),
@@ -348,7 +347,6 @@ function renderSidebarMenus(
               triggerWidth: menu.width,
               ...projected.positionedMenuHandlers("identity"),
               onNavigate: (routeId, options) => view.onNavigate?.(routeId, options),
-              onPairMobile: () => view.onPairMobile?.(),
               onRetryConnect: view.onRetryConnect,
             }}
           />

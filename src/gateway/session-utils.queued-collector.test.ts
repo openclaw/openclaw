@@ -727,6 +727,8 @@ describe("queued collector session projection", () => {
       const admitOrdinaryChat = async (runId: string, ownerConnId: string) => {
         const prepared = expectDefined(
           await prepareAndAdmitChatSend({
+            req: { type: "req", id: runId, method: "chat.send" },
+            isWebchatConnect: () => false,
             params: {
               sessionKey: entry.childSessionKey,
               message: "Additional child input",

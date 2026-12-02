@@ -40,7 +40,7 @@ vi.mock("../../lib/openclaw-id/owner-approval-lifetime.ts", () => ({
           busy: fixture.uncertain,
           expired: fixture.expired,
           error: fixture.uncertain
-            ? "Request timed out. Check Your devices before starting a new request."
+            ? "Request timed out. Check Signed-in devices before starting a new request."
             : fixture.expired
               ? "This device request expired or was cancelled."
               : undefined,
@@ -146,7 +146,7 @@ describe("local owner matching-number dialog", () => {
       await done;
     },
   );
-  it("removes confirmation for expired or uncertain requests and opens Your devices", async () => {
+  it("removes confirmation for expired or uncertain requests and opens Signed-in devices", async () => {
     fixture.code = "482917";
     const request = vi.fn(async (method: string) =>
       method === "openclawId.people"
@@ -176,15 +176,17 @@ describe("local owner matching-number dialog", () => {
     fixture.code = "482917";
     fixture.uncertain = true;
     fixture.listeners.forEach((listener) => listener());
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Your devices"));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Signed-in devices"));
     expect(
       [...document.querySelectorAll("button")].some((button) => button.textContent === "Retry"),
     ).toBe(false);
     [...document.querySelectorAll("button")]
-      .find((button) => button.textContent === "Your devices")!
+      .find((button) => button.textContent === "Signed-in devices")!
       .click();
     await done;
-    await vi.waitFor(() => expect(document.querySelector("h2")?.textContent).toBe("Your devices"));
+    await vi.waitFor(() =>
+      expect(document.querySelector("h2")?.textContent).toBe("Signed-in devices"),
+    );
     document.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
   });
 });

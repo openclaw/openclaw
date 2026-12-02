@@ -505,8 +505,12 @@ describeControlUiE2e("Chat plugin installation status", () => {
         if (!attempt) {
           await capture("installing");
           await gateway.rejectDeferred("plugins.install", {
-            code: "INVALID_REQUEST",
-            message: "Registry rejected the download.",
+            code: "UNAVAILABLE",
+            message: "Registry download unavailable.",
+            details: {
+              pluginInstallRejected: true,
+              pluginInstallCode: "artifact_download_unavailable",
+            },
           });
           await surface.getByRole("button", { name: "Retry", exact: true }).waitFor();
           expect(await surface.locator(".chat-clawhub-card__status").textContent()).toBe(
