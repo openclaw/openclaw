@@ -107,8 +107,9 @@ job. Open the page that matches your task.
 Storage-engine PRs, scheduled main runs, and manual CI validations include six PostgreSQL 17
 [conformance shards](/help/testing/suites#postgresql-conformance), required by the CI gate when selected.
 They run in parallel with separate databases and unchanged three-worker test limits,
-with a 30-minute job budget each. The conformance runner models sequential configuration processes, three parallel file
-workers within each process, and the shared runtime preparation paid by each job.
+with a 30-minute job budget each. The conformance runner estimates each job's preparation time
+and adds the time for each Vitest project. It models three file workers in parallel projects
+and one in the serial CLI process project.
 Committed `config/postgres-conformance-timings.json` measurements price file work,
 configuration startup, and preparation; they never select the test inventory.
 Cold file scheduling follows Vitest's file-size order. The allocator minimizes
