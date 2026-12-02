@@ -178,7 +178,9 @@ it("keeps failures visible and links ended one-shots from History", async () => 
     expect(groupFailureIndicator("History")).not.toBeNull();
     group("History")!.querySelector("button")!.click();
     await waitForSolid(() =>
-      expect(group("History")?.querySelector("a")?.getAttribute("href")).toContain("?job=ended"),
+      expect(
+        group("History")?.querySelector(".sidebar-automations__row")?.getAttribute("href"),
+      ).toContain("?job=ended"),
     );
   } finally {
     inventory.read.mockImplementation(pages);
