@@ -66,6 +66,8 @@ export type ReplyBackendQueueMessageOptions = {
   onQueueAccepted?: (accepted: boolean) => void;
   /** Releases per-input custody after commit, cancellation, or terminal rejection. */
   onQueueSettled?: () => void;
+  /** The native run consumed this input, including after an unconfirmed outcome; never on cancel. */
+  onQueueConsumed?: () => void;
   /** Native identity of this steered input, reported only after its transcript is committed. */
   onNativeInputCommitted?: (identity: NativeSteerInputIdentity) => void;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
