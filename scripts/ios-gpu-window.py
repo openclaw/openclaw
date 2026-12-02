@@ -10,26 +10,38 @@ def rows(path):
     if path.is_file():
         with path.open() as f:
             for line in f:
-                yield json.loads(line)
+                try: yield json.loads(line)
+                except ValueError:
+                    print(' Partial evidence: unreadable row in', path.name)
+                    return
 
 
 def show(folder):
     hits = 0
     for match in sorted(folder.glob('gpu-*-match.log')):
         prefix = match.name.removesuffix('-match.log')
-        for event in json.loads(match.read_text())['matched']:
+        try: events = json.loads(match.read_text())['matched']
+        except (ValueError, KeyError):
+            print(prefix, 'has an unreadable match report')
+            continue
+        if not events: continue
+        scheduler = list(rows(folder / (prefix+'-sched.log')))
+        summary = next((r for r in reversed(scheduler) if r['event']=='summary'), {})
+        if summary.get('coveredMatch'):
+            events = [summary['coveredMatch']]
+        for event in events:
             hits += 1
             pid = event['pid']; lo = round(event['js'] * 1e9); hi = round(event['kill'] * 1e9)
             print(f'{prefix} app={event["app"]} gpu={pid} JS→kill={(hi-lo)/1e9:.3f}s UTC epoch={event["js"]:.6f}..{event["kill"]:.6f}')
-            intervals = defaultdict(list); omitted = 0; summary = {}; main = set()
+            intervals = defaultdict(list); omitted = 0; main = set()
             for r in rows(folder / (prefix+'-threads.log')):
                 if r.get('pid') != pid or r['event'] != 'sample': continue
-                if r['at'] < lo/1e9 or r['startedAt'] > hi/1e9: continue
+                start, end = r.get('startedAt'), r.get('endedAt')
+                if start is None or end is None or max(start, event['js']) >= min(end, event['kill']): continue
                 for t in r['threads']:
                     if t.get('main'): main.add(t['tid'])
-                print(' stack chunk',r['seq'],'epoch',r['startedAt'],'..',r['at'],'main TIDs',[t['tid'] for t in r['threads'] if t.get('main')],'gap',r.get('gap'))
-            for r in rows(folder / (prefix+'-sched.log')):
-                if r['event']=='summary': summary=r
+                print(' stack chunk',r['seq'],'epoch',start,'..',end,'main TIDs',[t['tid'] for t in r['threads'] if t.get('main')],'gap',r.get('gap'))
+            for r in scheduler:
                 if r.get('pid')!=pid: continue
                 if r['event']=='pid-summary': omitted+=r['omittedRows']
                 if r['event']!='scheduler' or r.get('tid') is None or 'wallNs' not in r or 'durationNs' not in r: continue

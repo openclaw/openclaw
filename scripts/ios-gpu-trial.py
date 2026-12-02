@@ -18,12 +18,12 @@ def observe(udid,folder,threads,live):
     pids=[int(s.split(None,1)[0]) for s in ps.stdout.splitlines() if s.strip() and s.split(None,1)[-1].rsplit('/',1)[-1]=='launchd_sim']
     if len(pids)!=1:emit('sim-launchd-not-unique',count=len(pids));return 2
     parent=pids[0];emit('scope',udid=udid,launchd=parent)
-    processes=[];scr=pathlib.Path(__file__).parent
+    processes={};scr=pathlib.Path(__file__).parent
     try:
         for name,args in [('scheduler',['start',folder]),('sample',[str(parent),folder,threads])]:
             with open(pathlib.Path(folder)/(name+'.stderr'),'wb') as out:
                 p=subprocess.Popen(['python3',scr/('ios-gpu-'+name+'.py'),*args],stdout=out,stderr=subprocess.STDOUT,start_new_session=True)
-            processes.append(p)
+            processes[name] = p
         begun=time.monotonic()
         while not done and time.monotonic()-begun<240:
             if os.path.isfile(live):
@@ -33,8 +33,14 @@ def observe(udid,folder,threads,live):
             time.sleep(.4)
         emit('observation-ended',seconds=round(time.monotonic()-begun,2))
     finally:
-        for p in reversed(processes): halt(p)
-        emit('observer-exits',codes=[p.returncode for p in processes])
+        for name, p in reversed(processes.items()):
+            if name == 'scheduler' and os.path.isfile(live):
+                # xctrace owns the recording time limit and saves the document on exit.
+                # The scheduler worker enforces its own startup, disk and finalization limits.
+                p.wait()
+            else:
+                halt(p)
+        emit('observer-exits',codes=[p.returncode for p in processes.values()])
     return 0
 
 def match(log,mermaid,bundle,udid,destination):
@@ -68,7 +74,8 @@ def match(log,mermaid,bundle,udid,destination):
     evidence=[]
     for at,app,gpu in sorted(hits):
         try:
-            stamp=datetime.datetime.fromisoformat(at)
+            # Python 3.9 requires a colon in the offset written as ±HHMM by XCTest.
+            stamp=datetime.datetime.fromisoformat(re.sub(r'([+-]\d\d)(\d\d)$', r'\1:\2', at).replace('Z', '+00:00'))
             if stamp.tzinfo is None: continue
             kill=stamp.timestamp()
         except (ValueError,TypeError):continue

@@ -53,6 +53,7 @@ def classify(raw):
     s = raw.lower()
     for code, terms in [('access-denied', (b'not permitted', b'permission', b'not authorized', b'not allowed', b'access denied', b'insufficient privilege', b'root privileges')),
                         ('template-unavailable', (b'unknown template', b'template not found', b'could not find template')),
+                        ('document-missing-template', (b'document missing template',)),
                         ('option-unsupported', (b'unknown option', b'unrecognized option', b'invalid option')),
                         ('disk-full', (b'no space left',)), ('tool-unavailable', (b'unable to find utility',))]:
         if any(term in s for term in terms): return code
@@ -128,10 +129,15 @@ def start(tmp):
                         if b: diagnostic = classify(b) or diagnostic
                         else: sel.unregister(key.fd)
                     now = time.monotonic()
-                    if not ready and notified(): ready = True; status('ready', source='darwin-notification')
+                    if not ready and notified():
+                        ready = True
+                        # --time-limit starts with recording. Allow the existing save
+                        # grace after that, including on a slow Instruments startup.
+                        save_deadline = now + RECORD_SEC + 65
+                        status('ready', source='darwin-notification')
                     if stop: reason = 'signal'; break
                     if not ready and now-born > 35: reason = 'ready-timeout'; break
-                    if now-born > RECORD_SEC+10: reason = 'time-limit'; break
+                    if ready and now > save_deadline: reason = 'time-limit'; break
                     if now >= disk_check:
                         disk_check = now+1
                         if shutil.disk_usage(private).free < FREE_FLOOR or private_bytes(private) >= TRACE_BUDGET:
@@ -201,7 +207,7 @@ def number(s):
 
 def windows(path):
     """Use sampler-confirmed lifetimes when present, not a reused PID span."""
-    targets = {}; closed = set()
+    targets = {}; closed = set(); samples = {}
     if path.stat().st_size > 52*MIB: raise Gap('sampler-file-cap')
     with path.open('rb') as f:
         for line in f:
@@ -213,6 +219,12 @@ def windows(path):
             if type(pid) is not int or not 0<pid<=2147483647: continue
             spans = targets.setdefault(pid, [])
             if len(targets)>PID_CAP: raise Gap('sampler-pid-cap')
+            # A chunk acquired while this PID was alive may finish saving
+            # after target-ended. Its acquisition interval belongs to that PID.
+            if event == 'sample' and row.get('threads') and not row.get('gap'):
+                start, end = row.get('startedAt'), row.get('endedAt')
+                if start is not None and end is not None and start < end:
+                    samples.setdefault(pid, []).append((start, end))
             if event=='target-ended': closed.add(pid); continue
             if pid in closed and event!='gpu': continue
             if event=='gpu': closed.discard(pid)
@@ -222,7 +234,7 @@ def windows(path):
             elif event not in ('sample','gap'): spans[-1][1]=max(spans[-1][1],t)
             if len(spans)>16: raise Gap('sampler-incarnation-cap')
     if not targets: raise Gap('no-observed-gpu-pids')
-    return targets
+    return targets, samples
 
 
 def toc(xml, out):
@@ -336,6 +348,7 @@ class ExportRows:
 def export(tmp,sampler,result,match=None):
     with result.open('x') as out:
         data=None; reason=None; phase='capture-status'; origin=None; targets={}; capture_ok=False
+        samples = {}; hits = []; candidates = []; covered = None
         try:
             status=tmp/'scheduler-status.jsonl'; facts=[]
             if status.exists() and status.stat().st_size < 65536:
@@ -358,14 +371,20 @@ def export(tmp,sampler,result,match=None):
             emit(out,'clock', anchors=clock, monotonicIsMachAbsolute=any(r.get('monotonicIsMachAbsolute') is True for r in facts),
                  offsetSpreadNs=spread,wallToMonotonicOffsetNs=mono_offset,
                  correlation='wallNs = TOC start-date + traceNs; monotonic estimate assumes stable wall clock. Precision is limited by TOC date and clock sampling.')
-            phase='sampler'; targets=windows(sampler)
+            phase='sampler'; targets,samples=windows(sampler)
             if match:
                 hits=json.loads(match.read_text()).get('matched',[])
                 if hits:
-                    h=hits[0]; pid=h['pid']
-                    if pid not in targets: raise Gap('killed-gpu-not-observed')
-                    targets={pid:[[round(h['js']*1e9),round(h['kill']*1e9)]]}
-                    emit(out,'matched-window',pid=pid,fromWallNs=targets[pid][0][0],toWallNs=targets[pid][0][1])
+                    candidates = [h for h in hits if any(max(a, h['js']) < min(b, h['kill'])
+                                  for a, b in samples.get(h['pid'], ()))]
+                    # Export all stack-covered candidates in one pass. If no
+                    # stack qualifies, keep scheduler evidence for inspection.
+                    spans = {}
+                    for h in candidates or hits:
+                        if h['pid'] in targets:
+                            spans.setdefault(h['pid'], []).append([round(h['js']*1e9), round(h['kill']*1e9)])
+                    if not spans: raise Gap('killed-gpu-not-observed')
+                    targets = spans
             phase='toc'; require_xcode(); trace=tmp/'scheduler-private'/'host.trace'
             if not trace.exists(): raise Gap('private-trace-missing')
             deadline=time.monotonic()+EXPORT_SEC; args=['export','--input',str(trace)]; buf=bytearray()
@@ -396,10 +415,20 @@ def export(tmp,sampler,result,match=None):
             data.xml.close()
             if data.cols is None: raise Gap('missing-scheduler-schema')
             if not any(v[2] for v in data.kept.values()): raise Gap('no-matching-scheduler-rows')
-            if not all(v[2] for v in data.kept.values()): raise Gap('some-observed-pids-without-rows')
+            if not hits and not all(v[2] for v in data.kept.values()): raise Gap('some-observed-pids-without-rows')
             if origin is None: raise Gap('run-start-date-missing')
             if not capture_ok: raise Gap('recorder-incomplete')
             if data.gaps: raise Gap('row-resolution-gaps')
+            for h in candidates:
+                lo, hi = round(h['js']*1e9), round(h['kill']*1e9)
+                first, last, _, _ = data.kept[h['pid']]
+                # A retained interval overlaps, or a transition lies inside,
+                # this particular window. Rows from another kill do not count.
+                if any(r['tid'] is not None and r['wallNs'] < hi and
+                       (r['wallNs'] >= lo or r['wallNs'] + r.get('durationNs', 0) > lo)
+                       for r in (*first, *last)):
+                    covered = h
+                    break
         except (Gap,OSError,ValueError,ET.ParseError) as e:
             reason=str(e) if isinstance(e,Gap) else type(e).__name__
         if data:
@@ -411,7 +440,8 @@ def export(tmp,sampler,result,match=None):
                 emit(out,'pid-summary',pid=pid,rowCounts=dict(counts),sumThreadDurationNs=dict(times),
                      omittedRows=sum(counts.values())-len(first)-len(last))
         emit(out,'summary',status='partial-or-unavailable' if reason else 'ok',phase=phase,reason=reason,
-             rowsScanned=data.rows if data else 0,gaps=dict(data.gaps) if data else {},captureOk=capture_ok)
+             rowsScanned=data.rows if data else 0,gaps=dict(data.gaps) if data else {},captureOk=capture_ok,
+             hasStacks=bool(samples),coveredMatch=covered)
         return 2 if reason else 0
 
 

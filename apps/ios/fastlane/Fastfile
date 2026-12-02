@@ -2597,12 +2597,12 @@ platform :ios do
     FileUtils.rm_f(Dir[File.join(output_directory, "*", "*.png")])
 
     if trace_dir
-      hit = false
-      complete = false
+      matched = false
+      incomplete_trials = []
       1.upto(8) do |number|
         device = selected_devices.fetch(0)
         arm = format("gpu-%02d", number)
-        with_screenshot_simulator(device, diagnostics: diagnostics) do |device_udid|
+        outcome = with_screenshot_simulator(device, diagnostics: diagnostics) do |device_udid|
           File.open(File.join(trace_dir, "owned-simulators.txt"), "a") { |f| f.puts(device_udid) }
           screenshot_phase(diagnostics, "status-bar", device: device.fetch("name"), udid: device_udid) do
             sh("xcrun", "simctl", "status_bar", device_udid, "override", *Shellwords.split(SNAPSHOT_STATUS_BAR_ARGUMENTS))
@@ -2615,6 +2615,7 @@ platform :ios do
           FileUtils.rm_f([live, mermaid])
           Dir.mktmpdir("ios-gpu-") do |scratch|
             sampled = "#{prefix}-threads.log"
+            capture_ok = false
             observer = Process.spawn("python3", File.join(scripts, "ios-gpu-trial.py"), "observe", device_udid, scratch, sampled, live,
               out: "#{prefix}-observer.log", err: [:child, :out])
             begin
@@ -2639,6 +2640,7 @@ platform :ios do
                 snapshot_cache_directory: snapshot_cache_directory,
                 diagnostics: diagnostics
               )
+              capture_ok = true
             rescue StandardError => error
               UI.important("#{arm}: capture failed (#{error.class}); preserving evidence")
             ensure
@@ -2648,28 +2650,53 @@ platform :ios do
               end
               Process.wait(observer)
             end
-            hit = system("python3", File.join(scripts, "ios-gpu-trial.py"), "match", live, mermaid, bundle, device_udid, "#{prefix}-match.log")
-            exported = system("python3", File.join(scripts, "ios-gpu-scheduler.py"), "export", scratch, sampled, "#{prefix}-sched.log", "#{prefix}-match.log")
-            match = JSON.parse(File.read("#{prefix}-match.log"))
+            match_path = "#{prefix}-match.log"
+            scheduler_path = "#{prefix}-sched.log"
+            hit = system("python3", File.join(scripts, "ios-gpu-trial.py"), "match", live, mermaid, bundle, device_udid, match_path)
+            exported = system("python3", File.join(scripts, "ios-gpu-scheduler.py"), "export", scratch, sampled, scheduler_path, match_path)
             trace = File.join(scratch, "scheduler-private", "host.trace")
-            ready = File.file?(File.join(scratch, "scheduler-status.jsonl")) && File.readlines(File.join(scratch, "scheduler-status.jsonl")).any? { |line| JSON.parse(line)["event"] == "ready" }
-            has_stacks = File.file?(sampled) && File.foreach(sampled).any? { |line| row = JSON.parse(line); row["event"] == "sample" && !Array(row["threads"]).empty? }
-            complete = has_stacks && ready && exported && match["chatPids"].one? && match["consoleSources"].include?("chat-xcresult") && match["chat"] != "unknown"
-            if (hit || !complete) && File.exist?(trace)
+            begin
+              match = File.file?(match_path) ? JSON.parse(File.read(match_path)) : {}
+              last_line = File.foreach(scheduler_path).reduce { |_, line| line } if File.file?(scheduler_path)
+              summary = last_line ? JSON.parse(last_line) : {}
+              covered = exported && summary["hasStacks"] && Array(match["chatPids"]).one? && Array(match["consoleSources"]).include?("chat-xcresult")
+              outcome = if hit && covered && summary["coveredMatch"]
+                :matched
+              elsif covered && capture_ok && match["chat"] == "passed" && match["matched"] == []
+                :complete
+              else
+                :incomplete
+              end
+              UI.message("#{arm}: capture=#{capture_ok}, chat=#{match['chat'] || 'unknown'}, matched kill=#{hit}, stacks=#{!!summary['hasStacks']}, scheduler export=#{exported}")
+            rescue JSON::ParserError => error
+              UI.important("#{arm}: incomplete probe output (#{error.class})")
+              outcome = :incomplete
+            end
+            if outcome != :complete && File.exist?(trace)
               FileUtils.mv(trace, "#{prefix}-PRIVATE.trace")
             end
             FileUtils.cp(File.join(scratch, "scheduler-status.jsonl"), "#{prefix}-recorder.log") if File.file?(File.join(scratch, "scheduler-status.jsonl"))
-            UI.message("#{arm}: chat=#{match['chat']}, matched kill=#{hit}, stacks=#{has_stacks}, scheduler export=#{exported}")
             [live, mermaid, bundle].each do |path|
               FileUtils.mv(path, File.join(trace_dir, "#{arm}-#{File.basename(path)}")) if File.exist?(path)
             end
+            outcome
           end
         end
-        break if hit || !complete
+        if outcome == :matched
+          matched = true
+          break
+        end
+        incomplete_trials << arm if outcome == :incomplete
       end
       FileUtils.cp(diagnostics_path, File.join(trace_dir, "simulator-cleanup.json")) if File.file?(diagnostics_path)
-      UI.important(hit ? "GPU_KILL_MATCHED" : (complete ? "NO_MATCH_IN_8" : "PROBE_INCOMPLETE"))
-      UI.user_error!("Trace coverage unavailable; see per-trial diagnostics") unless complete
+      UI.important("Incomplete trials: #{incomplete_trials.join(', ')}") unless incomplete_trials.empty?
+      if matched
+        UI.important("GPU_KILL_MATCHED")
+      elsif incomplete_trials.empty?
+        UI.important("NO_MATCH_IN_8")
+      else
+        UI.user_error!("PROBE_INCOMPLETE: see per-trial diagnostics")
+      end
       next
     end
     selected_devices.each do |device|

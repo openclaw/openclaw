@@ -22,6 +22,7 @@ import time
 
 DURATION, DISCOVER, POLL, MAX_TARGETS = 245, .35, .10, 4
 MAX_LOG, MAX_RAW, MAX_THREADS = 48 << 20, 8 << 20, 256
+CHUNK_LIMIT = 30  # includes attaching and writing the symbolicated one-second sample
 STATES = {1: 'running-or-runnable', 2: 'stopped', 3: 'waiting', 4: 'uninterruptible', 5: 'halted'}
 GPU_ID = re.compile(r'com\.apple\.webkit\.(?:gpu|graphics)(?:\.(?:development|simulator|simulatortrampoline))?', re.I)
 GPU_EXE = {'gpu', 'graphics', 'webkit.gpu', 'gpuprocess', 'graphicsprocess', 'graphicsprocessextension', 'gpuprocessextension'}
@@ -218,13 +219,15 @@ def file_cap(): resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_RAW, MAX_RAW))
 
 class Chunk:
     def __init__(self, dest, pid, seq):
-        self.at, self.mono = time.time(), time.monotonic()
+        self.mono = time.monotonic()
+        self.started_at = self.ended_at = self.last_acquiring_at = None
         self.pid, self.seq, self.tids = pid, seq, []
         self.raw = dest / ('sample-%d-%d' % (pid, seq))
         self.err = tempfile.TemporaryFile(dir=dest)
         try:
-            self.child = sp.Popen(['/usr/bin/sample', str(pid), '1', '10', '-mayDie', '-file', str(self.raw)],
-                                  stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=self.err, preexec_fn=file_cap)
+            self.child = sp.Popen(['/usr/bin/sample', str(pid), '1', '10', '-file', str(self.raw)],
+                                  env=dict(os.environ, LC_ALL='C'), stdin=sp.DEVNULL, stdout=sp.DEVNULL,
+                                  stderr=self.err, preexec_fn=file_cap)
         except BaseException:
             self.err.close(); raise
 
@@ -232,8 +235,18 @@ class Chunk:
         if self.err.closed: return True  # a capped sink may have interrupted a prior flush
         p = self.child
         running = p.poll() is None
-        if running and reason is None and time.monotonic() - self.mono < 7: return False
-        if not running and reason == 'observer-stop': reason = None
+        # sample announces acquisition separately from symbol processing. Poll
+        # without moving the child's file offset or counting save time as GPU time.
+        before_read = time.time()
+        err = os.pread(self.err.fileno(), 4096, 0).lower()
+        if b'sampling completed' in err:
+            # A delayed poll can first see completion well after the kill.
+            # Only claim time through the last read that still saw acquisition.
+            self.ended_at = self.last_acquiring_at
+        elif b'sampling process ' in err:
+            if self.started_at is None: self.started_at = time.time()
+            self.last_acquiring_at = before_read
+        if running and reason is None and time.monotonic() - self.mono < CHUNK_LIMIT: return False
         try:
             if running:
                 reason = reason or 'chunk-time-limit'
@@ -243,16 +256,17 @@ class Chunk:
             try:
                 with self.raw.open('rb') as f: raw = f.read(MAX_RAW).decode('utf-8', 'replace')
             except OSError: raw = ''
-            self.err.seek(0); err = self.err.read(4096).lower()
             stacks, capped = stack_tree(raw, self.pid) if not discard else ([], False)
             self.tids = [t['tid'] for t in stacks]
             if stacks and p.returncode and not reason: reason = 'sample-nonzero-partial'
+            if stacks and not reason and not (self.started_at and self.ended_at and self.started_at < self.ended_at):
+                reason = 'sample-time-unavailable'
             if not stacks:
                 if not reason:
                     if any(w in err for w in (b'permission', b'not permitted', b'cannot get task', b'may not examine', b'task_for_pid', b'not allowed')): reason = 'sample-access-denied'
                     elif any(w in err for w in (b'no such process', b'no longer', b'cannot find', b'process has exited')): reason = 'sample-target-gone'
                     else: reason = 'no-verified-call-tree'
-            emit('sample', pid=self.pid, seq=self.seq, startedAt=self.at, startedMono=self.mono, exit=p.returncode,
+            emit('sample', pid=self.pid, seq=self.seq, startedAt=self.started_at, endedAt=self.ended_at, exit=p.returncode,
                  gap=reason, capped=capped or len(raw) >= MAX_RAW, threads=stacks)
             return True
         finally:
@@ -389,11 +403,17 @@ def observe(root, tmp, emit):
     finally:
         for t in tracked.values():
             if t['port']: native.bridge.inspect_close(t['port'])
-        for c in chunks.values():
-            current, _ = native.ident(c.pid)
-            reused = current is not None and current.birth() != c.birth
-            try: c.finish(emit, 'pid-reused' if reused else 'observer-stop', discard=reused)
-            except LogLimit: pass
+        # Stop starting samples, but let in-flight reports finish under the
+        # same per-chunk deadline. Poll all of them to timestamp acquisition.
+        while chunks:
+            for pid, c in list(chunks.items()):
+                current, _ = native.ident(pid)
+                reused = current is not None and current.birth() != c.birth
+                cancel = 'pid-reused' if reused else (None if reason in ('signal', 'time-limit') else reason)
+                try:
+                    if c.finish(emit, cancel, discard=reused): del chunks[pid]
+                except LogLimit: del chunks[pid]
+            if chunks: time.sleep(POLL)
         emit('end', reason=reason, targets=found, chunksStarted=seq, noConfirmedTarget=not found)
     return 0
 
