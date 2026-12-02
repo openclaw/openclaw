@@ -19,6 +19,7 @@ import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import {
   declarePromptHistoryRewrite,
+  preserveRuntimeContextProjection,
   recordAggregateTruncation,
 } from "../prompt-cache-observability.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
@@ -98,6 +99,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
     context: Parameters<StreamFn>[1],
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
+    /** The measured anchor of a request that this request only appends to. */
+    extendsRequest?: MeasuredRequestContext,
   ) => MeasuredRequestContext | undefined | Promise<MeasuredRequestContext | undefined>;
   persistToolResultProjections: () => Promise<void>;
   prependContext?: string;
@@ -206,12 +209,13 @@ export async function submitEmbeddedAttemptPrompt(input: {
           assertRequestCurrent();
           if (foregroundRequest && input.compactBeforeRequest) {
             const checkpoint = await input.compactBeforeRequest(
-              async (compactionModel, compactionContext, compactionOptions) => {
+              async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
                 await input.onModelRequest?.(
                   compactionModel,
                   compactionContext,
                   compactionOptions?.signal,
                   input.prepareRequestTokenPressure?.(compactionContext),
+                  extendsRequest,
                 );
                 assertRequestCurrent();
                 return baseStreamFn(compactionModel, compactionContext, compactionOptions);
@@ -285,7 +289,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
           recordAggregateTruncation(attempt);
         }
         // Bind measured pressure to the final ID-normalized provider context.
-        return input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages;
+        return preserveRuntimeContextProjection(
+          messages,
+          input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages,
+        );
       },
     );
     activeSession.agent.streamFn = providerPromptStreamFn;

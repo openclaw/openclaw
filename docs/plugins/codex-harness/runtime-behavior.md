@@ -180,6 +180,10 @@ does not present old screenshots as newly attached images. If context limits
 remove an image's original message, its image input is omitted too; the saved
 transcript and attachment remain unchanged.
 
+Images returned in Codex tool output, such as a screenshot the agent viewed,
+are attached to a visible final reply. A silent reply (`NO_REPLY`) does not
+post them; generated images still deliver.
+
 Sending another attachment does not suppress generated images from the final
 reply. OpenClaw omits a generated image only when it can match confirmed delivery
 of that image to the reply destination. A partial delivery with uncertain
@@ -286,12 +290,12 @@ Escalation stays scoped to work that was actually refused:
   automatic retry. Doctor removes the retired `cyberFailover.model` setting and keeps
   `mode` and `cooloffMs`; ordinary configured model fallbacks remain separate.
 
-Before `turn/start`, the request owner checks the same native client's authenticated
-ChatGPT account and its model-specific `availableAccessPrograms`. Unknown or absent Blue
-capability leaves the original refusal intact without sending a Blue request. This
-integration does not support native API-key Access requests; use the OpenClaw Responses
-runtime for Platform API-key access. Catalog metadata is a prerequisite, not permission
-to ignore a later server denial or changed account.
+Before `turn/start`, OpenClaw checks the same native client's authenticated OpenAI
+account and the selected model's `availableAccessPrograms`. Its account check accepts
+ChatGPT and API-key accounts, but either still requires the native catalog to advertise
+the requested Access program. Unknown or absent Blue capability leaves the original
+refusal intact without sending a Blue request. Catalog metadata is a prerequisite, not
+permission to ignore a later server denial or changed account.
 
 A server authorization denial is remembered for the authenticated workspace/model for
 `cooloffMs`, so sibling sessions do not repeat the failed Blue request. This process-local

@@ -13,6 +13,7 @@ import type {
 import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
 import { renderSidebarSessionSectionHeader as SessionSectionHeader } from "./app-sidebar-session-section-header.tsx";
 import {
+  canWriteSidebarGroups,
   rowDemandsVisibility,
   RowVisibilityReason,
   type SidebarRecentSession,
@@ -140,12 +141,7 @@ export function renderSessionSection(params: {
       section().rows.some((row) => rowDemandsVisibility(row, RowVisibilityReason.Attention)),
   );
   const newSessionAccess = createMemo(() => host().readNewSessionAccess());
-  const groupWriteAccess = createMemo(() =>
-    host().readSessionMutationAccess({
-      method: "sessions.groups.put",
-      requiredScope: "operator.write",
-    }),
-  );
+  const canWriteGroups = createMemo(() => canWriteSidebarGroups(host()));
   // Pinned holds personal pins: it accepts session drops without group write
   // access and is never reordered among the stored sections.
   const pinned = createMemo(() => section().id === "pinned");
@@ -154,13 +150,15 @@ export function renderSessionSection(params: {
   const derivedSection = createMemo(() =>
     Boolean(pinned() || personOwner() || section().project || section().id.startsWith("agent:")),
   );
-  const sectionDropEnabled = createMemo(
-    () => pinned() || (groupWriteAccess().allowed && !derivedSection()),
-  );
+  const sectionDrag = (event: DragEvent) => {
+    if (pinned() || !derivedSection()) {
+      host().sessionOrganizer.sectionDrag(event, section().id, group(), canWriteGroups());
+    }
+  };
   const chevron = (
     <span class="sidebar-session-group-toggle__lead" aria-hidden="true">
       <span class="sidebar-session-group-toggle__icon">
-        {collapsed() ? <Icon name="chevronRight" /> : <Icon name="chevronDown" />}
+        <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
       </span>
     </span>
   );
@@ -249,26 +247,14 @@ export function renderSessionSection(params: {
       ]}
       data-session-section={section().id}
       data-zone={zone()}
-      onDragOver={(event: DragEvent) => {
-        if (sectionDropEnabled()) {
-          host().sessionOrganizer.sectionDragOver(event, section().id, group());
-        }
-      }}
-      onDragLeave={(event: DragEvent) => {
-        if (sectionDropEnabled()) {
-          host().sessionOrganizer.sectionDragLeave(event, section().id, group());
-        }
-      }}
-      onDrop={(event: DragEvent) => {
-        if (sectionDropEnabled()) {
-          host().sessionOrganizer.sectionDrop(event, section().id, group());
-        }
-      }}
+      onDragOver={sectionDrag}
+      onDragLeave={(event) => host().sessionOrganizer.sectionDragLeave(event, section().id)}
+      onDrop={sectionDrag}
     >
       {section().renderHeader ? (
         <SessionSectionHeader
           sectionId={section().id}
-          sectionHeaders={host().sessionOrganizer.sectionHeaders}
+          organizer={host().sessionOrganizer}
           status={
             headerStatus()
               ? {
@@ -279,9 +265,7 @@ export function renderSessionSection(params: {
                 }
               : undefined
           }
-          draggable={!derivedSection() && groupWriteAccess().allowed}
-          onStartDrag={(sectionId) => host().sessionOrganizer.startSidebarSectionDrag(sectionId)}
-          onFinishDrag={() => host().sessionOrganizer.finishSidebarSectionDrag()}
+          draggable={!derivedSection() && canWriteGroups()}
           onContextMenu={(() => {
             const currentGroup = group();
             return currentGroup

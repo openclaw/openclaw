@@ -5,7 +5,7 @@ import { resolveNodeService } from "../daemon/node-service.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { resolveGatewayService } from "../daemon/service.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
@@ -25,6 +25,21 @@ import { resolvePrefix } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
+/** Where the checkout lives: a Git install runs from a checkout or from a release worktree of one. */
+export async function detectUpdateInstall(
+  runningRoot: string,
+): Promise<{ kind: "git"; checkout: string } | { kind: "package" }> {
+  const common = await runCommandWithTimeout(
+    ["git", "-C", runningRoot, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { timeoutMs: 10_000 },
+  ).catch(() => null);
+  const dir = common?.code === 0 ? common.stdout.trim() : "";
+  if (!dir) {
+    return { kind: "package" };
+  }
+  return { kind: "git", checkout: path.basename(dir) === ".git" ? path.dirname(dir) : runningRoot };
+}
+
 export class UnverifiedForegroundUpdateOwnerError extends Error {
   override name = "UnverifiedForegroundUpdateOwnerError";
 
@@ -33,6 +48,13 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
       `Cannot verify which installation the live foreground Gateway (PID ${pid}) uses. Run the update from that Gateway in Control UI or with operator access (\`openclaw update\`), or stop the Gateway through its owner and rerun this command.`,
     );
   }
+}
+
+export function readPackageForwardingLauncher(root: string) {
+  return fs
+    .readFile(path.join(root, ".openclaw-launcher"), "utf8")
+    .then((marker) => fs.realpath(path.resolve(marker.trim())))
+    .catch(ignoreMissingPath);
 }
 
 /** Git releases are linked worktrees; their common directory, not their root, is stable. */
@@ -60,15 +82,7 @@ export async function resolveUpdateInstallationIdentity(
     return path.resolve(resolvePrefix(env));
   });
   // Package releases and their original forwarding installation share the launcher's slot.
-  const launcher = await fs
-    .readFile(path.join(root, ".openclaw-launcher"), "utf8")
-    .then((marker) => fs.realpath(path.resolve(marker.trim())))
-    .catch((error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      return undefined;
-    });
+  const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
     (release.length === 2 && release[0] !== ".." && release[1] === "openclaw") ||

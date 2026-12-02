@@ -2,6 +2,7 @@ import { listAgentIds, resolveAgentDir } from "../agents/agent-scope.js";
 import {
   buildAuthHealthSummary,
   DEFAULT_OAUTH_WARN_MS,
+  formatAutoRefreshExpiry,
   formatRemainingShort,
   type AuthHealthSummary,
 } from "../agents/auth-health.js";
@@ -22,10 +23,8 @@ import {
   type OAuthRefreshFailureReason,
 } from "../agents/auth-profiles/oauth-refresh-failure.js";
 import { shouldUseMainOwnerForLocalOAuthCredential } from "../agents/auth-profiles/ownership.js";
-import {
-  prepareSharedAuthStoreOwnership,
-  resolveSharedAuthStorePath,
-} from "../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
+import { resolveSharedAuthStorePath } from "../agents/auth-profiles/path-resolve.js";
 import { resolveAuthStorePathForDisplay } from "../agents/auth-profiles/paths.js";
 import { withAuthProfileReaderCleanup } from "../agents/auth-profiles/reader-cleanup.js";
 import { prepareAgentAuthProfileRowsRead } from "../agents/auth-profiles/sqlite-read.js";
@@ -453,6 +452,7 @@ async function collectAuthProfileTargetFindings(params: {
     });
   }
   for (const issue of params.summary.profiles.filter(isAuthProfileHealthIssue)) {
+    const refreshExpiry = await formatAutoRefreshExpiry(issue, params.store, params.cfg);
     const remaining =
       issue.remainingMs !== undefined ? ` (${formatRemainingShort(issue.remainingMs)})` : "";
     const reason = issue.reasonCode ? ` [${issue.reasonCode}]` : "";
@@ -460,11 +460,15 @@ async function collectAuthProfileTargetFindings(params: {
       checkId: AUTH_PROFILES_CHECK_ID,
       severity: "warning",
       category: issue.status === "expiring" ? "recommended" : "fix-now",
-      message: `${owner} ${issue.profileId} is ${issue.status}${reason}${remaining}.`,
+      message: refreshExpiry
+        ? `${owner} ${issue.profileId}: ${refreshExpiry}`
+        : `${owner} ${issue.profileId} is ${issue.status}${reason}${remaining}.`,
       path,
       target: issue.profileId,
       ...(issue.reasonCode ? { requirement: issue.reasonCode } : {}),
-      fixHint: await resolveAuthIssueHint(issue, params.cfg, params.store),
+      fixHint: refreshExpiry
+        ? "No sign-in needed for token expiry."
+        : await resolveAuthIssueHint(issue, params.cfg, params.store),
       docsUrl: "https://docs.openclaw.ai/concepts/oauth",
     });
   }

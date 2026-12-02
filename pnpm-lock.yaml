@@ -431,9 +431,6 @@ importers:
       semver:
         specifier: 7.8.5
         version: 7.8.5
-      tar:
-        specifier: 7.5.22
-        version: 7.5.22
       tslog:
         specifier: 5.4.0
         version: 5.4.0
@@ -612,6 +609,9 @@ importers:
       stylelint-config-recommended:
         specifier: 18.0.0
         version: 18.0.0(stylelint@17.16.0(supports-color@10.2.2)(typescript@7.1.0-dev.20261028.1))
+      tar:
+        specifier: 7.5.22
+        version: 7.5.22
       tinyglobby:
         specifier: 0.2.17
         version: 0.2.17(patch_hash=80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7)
@@ -1378,12 +1378,6 @@ importers:
         version: link:../../packages/plugin-sdk
 
   extensions/fish-audio-speech:
-    devDependencies:
-      '@openclaw/plugin-sdk':
-        specifier: workspace:*
-        version: link:../../packages/plugin-sdk
-
-  extensions/gbrain:
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -16060,8 +16054,7 @@ snapshots:
 
   escape-html@1.0.3: {}
 
-  escape-string-regexp@4.0.0:
-    optional: true
+  escape-string-regexp@4.0.0: {}
 
   escape-string-regexp@5.0.0: {}
 

@@ -209,11 +209,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         import("../cli/update-cli/update-command-service-plan.js"),
         import("../cli/daemon-cli/restart-health.js"),
       ]);
-      const {
-        service,
-        state,
-        cfg: restoredConfig,
-      } = await restoreDoctorGatewayService({
+      const restored = await restoreDoctorGatewayService({
         before,
         serviceEnv,
         root,
@@ -229,11 +225,12 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         assertRestoreAdmission,
         assertInstallationAdmission: assertUpdateAdmissionCurrent,
       });
-      if (!state) {
+      if (!restored.state) {
         return;
       }
+      const { state, service, assertAdmission } = restored;
       const port = await resolveUpdatedGatewayRestartPort({
-        config: restoredConfig,
+        config: restored.cfg,
         serviceEnv: state.env,
         serviceCommand: state.command,
       });
@@ -251,6 +248,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
             : {}),
         }),
       );
+      assertAdmission?.();
       if (
         health.outcome === "starting" ||
         (health.outcome !== "ready" && health.runtime.status === "running")
@@ -471,7 +469,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         // replaces the live tree after its stop, outside the service operation lock.
         if (inspection.serviceUpdateVerdict?.kind !== "absent") {
           assertAuthority(() => {
-            const admitted = resolveDoctorUpdateAdmission(env);
+            const admitted = resolveDoctorUpdateAdmission(env, undefined, params.legacyPostCore);
             // Storage guards can run inside a transaction; receipts belong to service admission.
             assertUpdateAdmissionReadCurrent = () => assertAuthority(admitted.assertCurrent);
             const checkAndRecord = () => assertAuthority(admitted.recordContinuation);

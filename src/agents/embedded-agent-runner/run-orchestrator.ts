@@ -567,7 +567,10 @@ async function runEmbeddedAgentForSession(
                   return runPrepared();
                 }),
               );
-            if (!params.pluginGeneration) {
+            // Detached runs, such as queued follow-ups and session events, inherit no generation.
+            // Bind the one this run admitted so model setup reads its published routes, not
+            // transport-less native catalog rows. Isolated probes keep their independent snapshot.
+            if (!params.pluginGeneration && isolatedReadOnly) {
               return await runWithPreparedRuntime();
             }
             preparedSnapshotBorrow = createPreparedModelRuntimeSnapshotBorrow(

@@ -1,0 +1,2 @@
+# Exact net regression-test lines above the allowance for #207812: self-serve channel linking needs one test per security rule of the direct-message code path (single use, expiry, per-profile rate limit, direct messages only, verified sender, Owner profile refused, no re-link of a sender linked elsewhere, no agent turn, delivery under message-tool-only replies, no debounce batching), the profile list's stale-read fence, and an end-to-end Control UI flow with screenshots.
+59

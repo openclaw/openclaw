@@ -5,13 +5,21 @@ import { makeTempDir } from "../../test/helpers/temp-dir.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { MEDIA_ROWS_MIGRATION_META_KEY } from "../state/openclaw-agent-db-contract.js";
 import * as maintenanceLease from "../state/openclaw-agent-db-maintenance-lease.js";
+import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
+  closeOpenClawAgentDatabaseByPathAsync,
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
-import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import {
+  resolveIncognitoOpenClawAgentSqlitePath,
+  resolveOpenClawAgentSqlitePath,
+} from "../state/openclaw-agent-db.paths.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
 import { installDeletedAgentDatabaseFences } from "./agent-database-readers.js";
@@ -58,6 +66,26 @@ async function healthyInstall(): Promise<Fixture> {
   expect((await migrate({ env })).warnings).toEqual([]);
   closeOpenClawAgentDatabasesForTest();
   closeOpenClawStateDatabaseForTest();
+  return { env, stateDir, databasePath };
+}
+
+let migratedAgent: Buffer | undefined;
+async function createGuardFixture(): Promise<Fixture> {
+  if (!migratedAgent) {
+    const fixture = await healthyInstall();
+    await closeOpenClawAgentDatabaseByPathAsync(fixture.databasePath);
+    migratedAgent = fs.readFileSync(fixture.databasePath);
+    return fixture;
+  }
+  const stateDir = makeTempDir(tempDirs, "agent-db-plan-");
+  const env = { OPENCLAW_STATE_DIR: stateDir };
+  // The migrated input is reusable; each repair needs its own deletion history and leases.
+  openOpenClawStateDatabase({ env });
+  const agentId = "main";
+  const databasePath = resolveOpenClawAgentSqlitePath({ agentId, env });
+  fs.mkdirSync(path.dirname(databasePath), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(databasePath, migratedAgent, { flag: "wx", mode: 0o600 });
+  registerOpenClawAgentDatabase({ agentId, env, path: databasePath });
   return { env, stateDir, databasePath };
 }
 
@@ -294,7 +322,7 @@ const unread = new Set(
 it.each(guards.filter((guard) => !unread.has(guard.condition)))(
   "reports $condition as work and the unchanged pass repairs it",
   async (guard) => {
-    const fixture = await healthyInstall();
+    const fixture = await createGuardFixture();
     guard.create(fixture);
     expect((await conditionsOf(fixture.env)).conditions[guard.condition]).toBe("work");
 
