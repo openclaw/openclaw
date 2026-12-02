@@ -66,7 +66,6 @@ export function prepareChatSessionAbort(
   // Metadata failure cannot erase one unambiguous captured cancellation owner.
   const storePath =
     params.controllerTargets?.[0]?.storeScope ??
-    session?.readSource?.path ??
     session?.storePath ??
     (sourceStores.size === 1 ? sourceStores.values().next().value : undefined);
   const acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"] = (identity) =>
