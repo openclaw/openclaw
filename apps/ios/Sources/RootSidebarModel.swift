@@ -310,7 +310,8 @@ final class RootSidebarModel {
             // Empty headers are move targets while browsing, not search results.
             includeEmptyGroups: !isSearching,
             query: query,
-            sessionRoutingContract: sessionRoutingContract)
+            sessionRoutingContract: sessionRoutingContract,
+            placesFamilies: true)
     }
 
     func setSnoozeWakeUpdatesActive(_ active: Bool) {
