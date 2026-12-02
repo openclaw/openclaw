@@ -495,7 +495,7 @@ describe("WebChat message tool internal source reply", () => {
   it("delivers a PDF explicitly addressed to the current WebChat session", async () => {
     await withOpenClawTestState({ layout: "state-only", prefix: "webchat-pdf-" }, async (state) => {
       const { stateDir, workspaceDir } = state;
-      const sessionKey = "agent:main:dashboard:print-proof";
+      const sessionKey = "agent:main:telegram:direct:123";
       const sessionId = "print-proof-session";
       const storePath = state.statePath("agents", "main", "sessions", "sessions.json");
       const scope = { agentId: "main", sessionKey, sessionId, storePath };
@@ -506,6 +506,7 @@ describe("WebChat message tool internal source reply", () => {
       const tool = createCurrentSourceMessageTool({
         workspaceDir,
         agentSessionKey: sessionKey,
+        currentChannelId: sessionKey,
         sessionId,
       });
       const send = { action: "send", media, target: sessionKey };

@@ -55,8 +55,11 @@ function hasCurrentSourceReplyContext(input: InternalSourceReplySinkInput): bool
     return false;
   }
   if (provider === INTERNAL_MESSAGE_CHANNEL) {
-    // The message tool replaces ambient webchat context with an external route
-    // encoded in the session key. Do not classify that route as a private sink.
+    // A WebChat ingress binding takes precedence over a route encoded in the session key.
+    if (input.sessionKey && input.toolContext?.currentChannelId === input.sessionKey) {
+      return true;
+    }
+    // Only ambient WebChat context infers an external route from the key.
     const route = parseSessionDeliveryRoute(input.sessionKey);
     const channel = route ? normalizeMessageChannel(route.channel) : undefined;
     return !channel || channel === INTERNAL_MESSAGE_CHANNEL;
