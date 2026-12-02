@@ -210,7 +210,7 @@ export function composeCliPromptContext(prompt: string, context?: CliBackendProm
 }
 
 /**
- * The borrowed snapshot only supplies alias hints here. Reply runs resolve web tool keys that the
+ * The prepared snapshot only supplies alias hints here. Reply runs resolve web tool keys that the
  * published config may keep as SecretRefs; those keys never select a model or alias.
  */
 function sameConfigExceptWebToolKeys(left: OpenClawConfig, right: OpenClawConfig): boolean {
@@ -260,22 +260,31 @@ export async function prepareCliSystemPrompt({
     const generation = getPreparedModelRuntimePluginGeneration();
     const borrowed = generation ? getPreparedModelRuntimeBorrowedSnapshot(generation) : undefined;
     const { preparedModelRuntimeConfigsMatch } = await import("../prepared-model-runtime.js");
+    const config = params.config;
+    // Channel turns run on an equivalent config clone; match by fingerprint like lease borrowing.
+    const sameAliases = (snapshot: typeof borrowed) =>
+      snapshot &&
+      (preparedModelRuntimeConfigsMatch(snapshot.config, config) ||
+        sameConfigExceptWebToolKeys(snapshot.config, config))
+        ? snapshot
+        : undefined;
     if (
       borrowed &&
       borrowed.agentId === params.agentId &&
       borrowed.workspaceDir === params.workspaceDir &&
-      // Channel turns run on an equivalent config clone; match by fingerprint like lease borrowing.
-      (preparedModelRuntimeConfigsMatch(borrowed.config, params.config) ||
-        sameConfigExceptWebToolKeys(borrowed.config, params.config))
+      sameAliases(borrowed)
     ) {
       preparedModelRuntime = borrowed;
     } else {
-      const { getPreparedModelCatalogOwnerSnapshot } = await import("../prepared-model-catalog.js");
-      preparedModelRuntime = getPreparedModelCatalogOwnerSnapshot({
-        config: params.config,
-        agentId: params.agentId,
-        workspaceDir: params.workspaceDir,
-      });
+      const {
+        getPreparedModelCatalogOwnerSnapshot,
+        getPublishedPreparedModelCatalogOwnerSnapshot,
+      } = await import("../prepared-model-catalog.js");
+      const owner = { config, agentId: params.agentId, workspaceDir: params.workspaceDir };
+      // Queued follow-ups run outside any plugin generation, so they read the catalog owner.
+      preparedModelRuntime =
+        getPreparedModelCatalogOwnerSnapshot(owner) ??
+        sameAliases(getPublishedPreparedModelCatalogOwnerSnapshot(owner));
     }
   }
   const [, preparedGitCoauthorPrompt, preparedTtsPreferences] = await settleCurrentReadPreparations(
