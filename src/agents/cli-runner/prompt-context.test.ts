@@ -100,10 +100,13 @@ it("preserves private Runtime facts when optional turn context fails", async () 
     systemPrompt,
     deliveryGuidance: guidance,
     prependContext: ["Required current input context."],
+    runtimeContextFragments: [{ kind: "runtime-instruction", text: "Current turn instructions." }],
   });
   expect(turn).toMatchObject({ systemPrompt: stable, prompt: "Hello" });
   expect(turn.promptContext?.prependContext).toBe("Required current input context.");
-  expect(turn.promptContext?.appendContext).toBe(`${runtimeFacts}\n\n${guidance}`);
+  const appended = turn.promptContext?.appendContext ?? "";
+  expect(appended.startsWith(`${runtimeFacts}\n\n${guidance}\n\n`)).toBe(true);
+  expect(appended).toContain("Current turn instructions.");
 });
 
 it("lets a whole-system hook replacement remove ordinary Claude Runtime facts", async () => {

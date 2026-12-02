@@ -128,8 +128,11 @@ export async function prepareCliTurnPromptContext(
   const prependContext = params.prependContext
     .filter((value): value is string => Boolean(value?.trim()))
     .join("\n\n");
-  // Optional context failures must not erase Runtime facts or delivery instructions.
-  let appendContext = [runtimeFacts?.relocatable, params.deliveryGuidance]
+  const runtimeFragments = params.runtimeContextFragments?.length
+    ? labelRuntimeContextText(projectRuntimeContextFragments(params.runtimeContextFragments))
+    : undefined;
+  // Optional context failures must not erase Runtime facts, delivery or turn instructions.
+  let appendContext = [runtimeFacts?.relocatable, params.deliveryGuidance, runtimeFragments]
     .filter((value): value is string => Boolean(value?.trim()))
     .join("\n\n");
   try {
@@ -148,9 +151,7 @@ export async function prepareCliTurnPromptContext(
       runtimeFacts?.relocatable,
       ...params.context,
       params.deliveryGuidance,
-      params.runtimeContextFragments?.length
-        ? labelRuntimeContextText(projectRuntimeContextFragments(params.runtimeContextFragments))
-        : undefined,
+      runtimeFragments,
       buildProactiveSubagentOrchestrationSection({
         enabled: params.thinkLevel === "ultra",
         hasSessionsSpawn: params.capabilityToolNames.has("sessions_spawn"),
