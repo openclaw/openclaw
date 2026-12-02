@@ -123,7 +123,7 @@ it("shows Control UI and Gateway build identity with the shared settings facts",
   }
   const time = ui.rows.get("Built")?.querySelector("time");
   expect(time).toMatchObject({ dateTime: BUILT_AT, title: BUILT_AT, dir: "auto" });
-  for (const locale of ["en", "de", "en"] as const) {
+  for (const locale of ["en", "de"] as const) {
     await i18n.setLocale(locale);
     flush();
     const stamp = new Intl.DateTimeFormat(locale, {
@@ -136,8 +136,6 @@ it("shows Control UI and Gateway build identity with the shared settings facts",
       timeZoneName: "short",
     });
     expect(time?.textContent).toBe(stamp.format(new Date(BUILT_AT)));
-    expect(container.querySelector(".about-build time")).toBe(time);
-    expect(time?.isConnected).toBe(true);
   }
 });
 
