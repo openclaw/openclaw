@@ -1426,6 +1426,7 @@ const enSettings = {
       discoveryHint:
         "Open {name} on the computer running OpenClaw and check its access and sign-in, then check again.",
       toggle: "Use {name}",
+      signIn: "Sign in to {name}",
       check: "Check again",
       checking: "Checking…",
       empty: "No supported coding apps yet.",

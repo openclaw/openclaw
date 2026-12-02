@@ -98,6 +98,48 @@ it("commits enablement and only the selected agent's consent without changing mo
   expect(config.plugins?.entries?.fixture?.config).toEqual({ enabled: false });
 });
 
+it("signs the runtime in through the setup dialog after consent and before enabling", async () => {
+  harness.signIn = async (ctx) => {
+    await ctx.openUrl("https://accounts.example.test/sign-in");
+    expect(await ctx.prompt("Paste the code")).toBe("code-from-page");
+  };
+  const session = new WizardSession((prompter, signal) =>
+    setupNativeRuntime({ ...params, prompter, signal }),
+  );
+  const consent = await session.next();
+  expect(consent.step?.type).toBe("select");
+  await session.answer(consent.step!.id, "continue");
+  const paste = await session.next();
+  expect(paste.step).toMatchObject({
+    type: "text",
+    message: "Paste the code",
+    externalUrl: "https://accounts.example.test/sign-in",
+  });
+  expect(io.write).not.toHaveBeenCalled();
+  await session.answer(paste.step!.id, "code-from-page");
+  await session.whenSettled();
+  expect(io.write).toHaveBeenCalledOnce();
+});
+
+it("closing the sign-in dialog stops the sign-in without enabling", async () => {
+  let signInSignal: AbortSignal | undefined;
+  harness.signIn = async (ctx) => {
+    signInSignal = ctx.signal;
+    await ctx.openUrl("https://accounts.example.test/sign-in");
+    await ctx.prompt("Paste the code");
+  };
+  const session = new WizardSession((prompter, signal) =>
+    setupNativeRuntime({ ...params, prompter, signal }),
+  );
+  const consent = await session.next();
+  await session.answer(consent.step!.id, "continue");
+  expect((await session.next()).step?.type).toBe("text");
+  expect(session.cancel()).toBe(true);
+  await session.whenSettled();
+  expect(signInSignal?.aborted).toBe(true);
+  expect(io.write).not.toHaveBeenCalled();
+});
+
 it.each(["owner", "authority"])("does not commit after %s changes at consent", async (change) => {
   vi.mocked(params.prompter.select).mockImplementation(async (selection) => {
     if (change === "owner") {

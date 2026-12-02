@@ -164,9 +164,13 @@ OpenClaw uses `agy acp` whenever `agy` is on that account's `PATH`. A CLI older
 than 1.5 has no `acp` command: the row then asks you to run `agy update`.
 
 If the CLI is installed but not signed in, **Models → Installed agents** shows
-**Sign-in required** with the command to run, for example `agy acp --login`.
-It prints a Google sign-in link and asks for the code shown after sign-in, so
-the browser can be on another computer. Choose **Check again** afterwards.
+**Sign-in required** and a **Sign in to Google Antigravity** button. The button
+opens Google's sign-in page and asks for the code or the address of the page you
+land on, so the browser can be on another computer. The CLI saves the sign-in
+itself, and the models load when the dialog finishes. You can also run the
+command the row shows, for example `agy acp --login`, in a terminal on the
+Gateway host, then choose **Check again**. Signing in needs an administrator
+connection.
 
 Choose an `acp-antigravity/<model-id>` entry. The CLI advertises the models of
 the signed-in account; OpenClaw uses each advertised ID unchanged and does not

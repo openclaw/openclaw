@@ -372,6 +372,95 @@ it("names the app's own sign-in command when its catalog needs sign-in", async (
   });
 });
 
+it("signs an app's own CLI in from its row through the setup dialog", async () => {
+  const restoreDialog = installDialogPolyfill();
+  const { context, request } = createAgentsHarness(async () => ({
+    agents: [
+      agent("antigravity", "Google Antigravity", { signInCommand: "/opt/agy/agy acp --login" }),
+      agent("qwen", "Qwen Code"),
+    ],
+  }));
+  let signedIn = false;
+  const signInUrl = "https://accounts.google.com/o/oauth2/auth?state=fixture";
+  handleRequests(request, {
+    "models.list": () => ({
+      models: signedIn ? [{ ...catalogModel("acp-antigravity"), available: true }] : [],
+      providerOutcomes: [
+        { provider: "acp-antigravity", status: signedIn ? "ready" : "auth-rejected" },
+        { provider: "acp-qwen", status: "auth-rejected" },
+      ],
+    }),
+    "openclaw.setup.runtime.start": () => ({ done: false, status: "running" }),
+    "wizard.next": (params) => {
+      if (params?.answer) {
+        signedIn = params.answer.value === "pasted-code";
+        return { done: true, status: "done" };
+      }
+      return {
+        done: false,
+        status: "running",
+        step: {
+          id: "cli-sign-in",
+          type: "text",
+          message: "Paste the code",
+          externalUrl: signInUrl,
+        },
+      };
+    },
+  });
+  const page = appendPage(context);
+  try {
+    await waitForProviders(page);
+    const signIn = () =>
+      agentRow(page, "antigravity")?.querySelector<HTMLButtonElement>(
+        ".model-providers__installed-agent-sign-in",
+      );
+    await waitForSolid(() => expect(signIn()?.textContent).toBe("Sign in to Google Antigravity"));
+    expect(
+      agentRow(page, "qwen")?.querySelector(".model-providers__installed-agent-sign-in"),
+    ).toBeNull();
+    signIn()!.click();
+    await waitForSolid(() =>
+      expect(wizard(page)?.querySelector(`a[href="${signInUrl}"]`)).not.toBeNull(),
+    );
+    expect(request).toHaveBeenCalledWith(
+      "openclaw.setup.runtime.start",
+      expect.objectContaining({
+        runtimeId: "acp-antigravity",
+        configPatch: {
+          plugins: { entries: { acpx: { config: { nativeAgents: { antigravity: true } } } } },
+        },
+      }),
+      { timeoutMs: null },
+    );
+    const input = wizard(page)!.querySelector<HTMLInputElement>("input[name='wizard-text']")!;
+    input.value = "pasted-code";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const finish = () => wizard(page)!.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    await waitForSolid(() => expect(finish().disabled).toBe(false));
+    finish().click();
+    await waitForSolid(() =>
+      expect(request).toHaveBeenCalledWith(
+        "wizard.next",
+        expect.objectContaining({ answer: { stepId: "cli-sign-in", value: "pasted-code" } }),
+        expect.anything(),
+      ),
+    );
+    await waitForSolid(() =>
+      expect(wizard(page)?.textContent).toContain("Google Antigravity is enabled."),
+    );
+    [...wizard(page)!.querySelectorAll("button")]
+      .find((button) => button.textContent?.trim() === "Close")!
+      .click();
+    await waitForSolid(() =>
+      expect(agentRow(page, "antigravity")?.textContent).toMatch(/models available/i),
+    );
+    expect(signIn()).toBeNull();
+  } finally {
+    restoreDialog();
+  }
+});
+
 it("asks to update an app's own CLI that cannot list models, without a sign-in hint", async () => {
   const { context, request } = createAgentsHarness(async () => ({
     agents: [
