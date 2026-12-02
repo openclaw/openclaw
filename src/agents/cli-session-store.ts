@@ -196,17 +196,18 @@ export function buildCliSessionForkRunParams(
               : undefined,
           claimed.entry,
         ));
-      if (!persisted) {
+      if (!persisted || !claimed) {
         throw new Error("CLI session fork successor could not be persisted");
       }
-      if (claimed && params.provider === "claude-cli") {
-        forgetLiveCliForkRequester({
+      forgetLiveCliForkRequester(
+        {
           agentId,
           sessionKey,
           storePath: claimed.storePath,
           sessionId: persisted.sessionId,
-        });
-      }
+        },
+        params.provider,
+      );
       onEntryPatched?.(persisted);
     },
   };

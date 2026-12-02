@@ -7,6 +7,7 @@ import {
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { formatContextJsonBlock } from "../../auto-reply/reply/channel-prompt-context.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
+import { matchCliTranscriptRun } from "../../config/sessions/cli-session-binding.js";
 import {
   waitForSessionTranscriptProjection,
   type SessionTranscriptRuntimeTarget,
@@ -45,7 +46,6 @@ import {
   classifyCliReplies,
   type CliReply,
   limitCliForkReplayTurns,
-  readTranscriptRunMetadata,
   resolveResetWindowStart,
   selectCliResumeEntries,
 } from "./session-history-resume.js";
@@ -493,11 +493,10 @@ function renderCliPreservedTurns(
       return undefined;
     }
     const { message } = entry;
-    const metadata = readTranscriptRunMetadata(message);
     if (
       (message.role !== "user" && message.role !== "assistant") ||
       isExcludedFromModelReplay(message) ||
-      (cursor && (metadata?.runId === cursor.runId || metadata?.steerTargetRunId === cursor.runId))
+      (cursor && matchCliTranscriptRun(message, cursor.runId) !== undefined)
     ) {
       return undefined;
     }

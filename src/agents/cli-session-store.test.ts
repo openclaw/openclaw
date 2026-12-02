@@ -286,7 +286,9 @@ it.for(["aborted-publish", "aborted-clear", "closed-clear"])(
 
 it("leaves a crashed fork recoverable until its successor is durable", async ({ f }) => {
   const source = { sessionId: "claude-source-session", forkNextResume: true as const };
-  const child = makeSessionEntry({ cliSessionBindings: { "claude-cli": source } });
+  const child = makeSessionEntry({
+    cliSessionBindings: { "claude-cli": source, "google-gemini-cli": source },
+  });
   await f.seed(child);
   const logical = { ...f.target, sessionId: child.sessionId };
   const physical = { ...logical, storePath: resolveSessionTranscriptDatabasePath(logical) };
@@ -299,8 +301,12 @@ it("leaves a crashed fork recoverable until its successor is durable", async ({ 
     child,
     { userEntryId: "opener", runId: "requester" },
   );
+  const other = f.fork({ provider: "google-gemini-cli" });
+  expect(readLiveCliForkRequesterRunId(physical, "google-gemini-cli", "opener")).toBeUndefined();
+  expect(await other.claimCliSessionFork()).toBe(true);
+  await other.persistCliSessionForkSuccessor("other-child-native");
   expect(await f.fork().claimCliSessionFork()).toBe(true);
-  expect(readLiveCliForkRequesterRunId(physical, "opener")).toBe("requester");
+  expect(readLiveCliForkRequesterRunId(physical, "claude-cli", "opener")).toBe("requester");
 
   // Restart from the durable row, with no cleanup from the process that claimed the fork.
   const restarted = createStoreFixture(f.target.storePath);
@@ -311,7 +317,7 @@ it("leaves a crashed fork recoverable until its successor is durable", async ({ 
   const next = restarted.fork();
   expect(await next.claimCliSessionFork()).toBe(true);
   await next.persistCliSessionForkSuccessor("child-native");
-  expect(readLiveCliForkRequesterRunId(physical, "opener")).toBeUndefined();
+  expect(readLiveCliForkRequesterRunId(physical, "claude-cli", "opener")).toBeUndefined();
   expect(getCliSessionBinding(f.read(), "claude-cli")).toEqual({ sessionId: "child-native" });
 });
 

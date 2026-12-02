@@ -300,10 +300,18 @@ it.each(["creation", "fork"] as const)(
             sessionKey: childSessionKey,
           };
           expect(
-            readLiveCliForkRequesterRunId({ ...child, storePath: original.path }, "opener"),
+            readLiveCliForkRequesterRunId(
+              { ...child, storePath: original.path },
+              "claude-cli",
+              "opener",
+            ),
           ).toBe("original-run");
           expect(
-            readLiveCliForkRequesterRunId({ ...child, storePath: successor.path }, "opener"),
+            readLiveCliForkRequesterRunId(
+              { ...child, storePath: successor.path },
+              "claude-cli",
+              "opener",
+            ),
           ).toBeUndefined();
           expect(
             await loadTranscriptEvents({

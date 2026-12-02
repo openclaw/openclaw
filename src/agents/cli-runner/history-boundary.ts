@@ -171,10 +171,9 @@ export async function admitCliHistoryAccount(
       ? {
           target: source,
           forkRequesterUserEntryId,
-          liveForkRequesterRunId:
-            provider === "claude-cli" && forkRequesterUserEntryId
-              ? readLiveCliForkRequesterRunId(target, forkRequesterUserEntryId)
-              : undefined,
+          liveForkRequesterRunId: forkRequesterUserEntryId
+            ? readLiveCliForkRequesterRunId(target, provider, forkRequesterUserEntryId)
+            : undefined,
         }
       : {}),
     ...(accountFingerprint ? { accountFingerprint } : {}),
