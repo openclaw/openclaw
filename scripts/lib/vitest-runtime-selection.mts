@@ -176,6 +176,8 @@ const toolingOnlyUnitFiles = new Set([
   "test/scripts/extension-test-plan.test.ts",
   "test/scripts/test-extension.test.ts",
   "test/scripts/test-projects.test.ts",
+  "test/scripts/test-projects-routing.test.ts",
+  "test/scripts/native-glob-coordinates.test.ts",
   "test/scripts/plugin-sdk-surface-report.test.ts",
 ]);
 
