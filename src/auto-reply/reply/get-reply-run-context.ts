@@ -38,7 +38,6 @@ import {
 import { resolveEnvelopeFormatOptions } from "../envelope.js";
 import { buildInboundMediaNoteProjection } from "../media-note.js";
 import { getRequesterProfile } from "../requester-profile.js";
-import type { TemplateContext } from "../templating.js";
 import { normalizeThinkLevel } from "../thinking.js";
 import { applySessionHints } from "./body.js";
 import { appendChannelPromptContext } from "./channel-prompt-context.js";
@@ -46,6 +45,7 @@ import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
 import {
   buildExecOverridePromptHint,
   finishReplyPreparation,
+  formatRoomEventLine,
   hasInboundHistoryBody,
   hasReplyTargetContext,
 } from "./get-reply-run-helpers.js";
@@ -57,8 +57,9 @@ import { hasInboundMedia } from "./inbound-media.js";
 import { projectTelegramCurrentMessageCarrier } from "./inbound-meta.current-message.js";
 import {
   buildInboundMetaSystemPrompt,
-  buildInboundUserContextPrefix,
+  buildInboundUserContext,
   formatActiveGoalContext,
+  OPTIONAL_CURRENT_MESSAGE_MARKER,
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
@@ -254,11 +255,17 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     groupSystemPrompt,
     execOverridePromptHint,
   ].filter(Boolean);
-  const extraSystemPromptParts = [inboundMetaPrompt, ...staticSystemPromptParts].filter(Boolean);
-  // Metadata and conversation guidance vary per turn; configured policy and exec hints do not.
-  const turnContextText = [inboundMetaPrompt, sessionStableConversationContext, groupIntro]
+  // Metadata, conversation guidance and exec state vary per turn; configured policy does not.
+  // CLI binding facts keep the exec hint, so CLI session reuse is unchanged.
+  const turnContextText = [
+    inboundMetaPrompt,
+    sessionStableConversationContext,
+    groupIntro,
+    execOverridePromptHint,
+  ]
     .filter(Boolean)
     .join("\n\n");
+  const extraSystemPromptParts = [turnContextText, groupSystemPrompt].filter(Boolean);
   const extraSystemPromptTurnContext = turnContextText
     ? { start: 0, text: turnContextText }
     : undefined;
@@ -351,7 +358,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     cwd: sessionEntry?.spawnedCwd,
   });
   if (opts?.scheduledAutomation) {
-    opts.operatorAuthority?.assertCurrent();
     opts.abortSignal?.throwIfAborted();
     opts.queuedFollowupAbortSignal?.throwIfAborted();
     opts.replyOperation?.abortSignal.throwIfAborted();
@@ -457,22 +463,23 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     return prompt ? `${markInboundContextLabel("PR attribution:")}\n${prompt}` : "";
   };
   // Synthetic turns retain routing facts without inventing user-role inbound context.
-  const buildInboundContextState = () => ({
-    activeGoalContext: formatActiveGoalContext(inboundContextSessionEntry),
-    inboundUserContext: isInternalEvent
-      ? ""
-      : [
-          attributionPrompt(),
-          buildInboundUserContextPrefix(
-            inboundUserContextSessionCtx,
-            envelopeOptions,
-            inboundContextSessionEntry,
-          ),
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-  });
-  let { activeGoalContext, inboundUserContext } = buildInboundContextState();
+  const buildInboundContextState = () => {
+    const context = isInternalEvent
+      ? undefined
+      : buildInboundUserContext(
+          inboundUserContextSessionCtx,
+          envelopeOptions,
+          inboundContextSessionEntry,
+        );
+    return {
+      activeGoalContext: formatActiveGoalContext(inboundContextSessionEntry),
+      hasInboundHistory: context?.hasHistory ?? false,
+      inboundUserContext: isInternalEvent
+        ? ""
+        : [attributionPrompt(), context?.text].filter(Boolean).join("\n\n"),
+    };
+  };
+  let { activeGoalContext, inboundUserContext, hasInboundHistory } = buildInboundContextState();
   const refreshInboundContextAfterAdmissionWait = () => {
     if (isInternalEvent) {
       return;
@@ -481,21 +488,9 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       sessionEntryHandle?.getCurrent() ??
       (sessionKey !== undefined ? sessionStore?.[sessionKey] : undefined) ??
       sessionEntry;
-    ({ activeGoalContext, inboundUserContext } = buildInboundContextState());
+    ({ activeGoalContext, inboundUserContext, hasInboundHistory } = buildInboundContextState());
   };
   const inboundUserContextPromptJoiner = resolveInboundUserContextPromptJoiner(sessionCtx);
-  function formatRoomEventLine(context: TemplateContext, body: string): string {
-    const messageId =
-      normalizeOptionalString(context.MessageSid) ??
-      normalizeOptionalString(context.MessageSidFull);
-    const sender =
-      normalizeOptionalString(context.SenderName) ??
-      normalizeOptionalString(context.SenderUsername) ??
-      normalizeOptionalString(context.SenderId);
-    const prefix = [messageId ? `#${messageId}` : undefined, sender].filter(Boolean).join(" ");
-    return prefix ? `${prefix}: ${body}` : body;
-  }
-
   function resolveRoomEventBody(): string {
     const hasBaseBody = Boolean(normalizeOptionalString(baseBodyFinal));
     const hasCompletedAudioBody =
@@ -517,11 +512,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     );
   }
 
-  function resolveRoomEventTranscriptBody(): string {
+  function resolveRoomEventTranscriptBody(body = resolveRoomEventBody()): string {
     return (
       normalizeOptionalString(sessionCtx.AmbientTranscriptBody) ??
       normalizeOptionalString(ctx.AmbientTranscriptBody) ??
-      formatRoomEventLine(sessionCtx, resolveRoomEventBody())
+      (body ? formatRoomEventLine(sessionCtx, body) : "")
     );
   }
 
@@ -590,7 +585,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       roomEventBody ?? (hasUserBody ? resetModelBody : MEDIA_ONLY_USER_TEXT);
     const transcriptBody = isBareSessionReset
       ? softResetTail || `[OpenClaw session ${startupAction}]`
-      : effectiveBaseBody;
+      : ctx.MediaUnderstandingTranscriptText === undefined
+        ? effectiveBaseBody
+        : isRoomEvent
+          ? resolveRoomEventTranscriptBody(ctx.MediaUnderstandingTranscriptText)
+          : ctx.MediaUnderstandingTranscriptText;
     const fragments: RuntimeContextFragment[] = [
       ...(isRoomEvent ? [{ kind: "runtime-instruction" as const, text: ROOM_EVENT_PROMPT }] : []),
       ...(normalizedInboundUserContext
@@ -648,9 +647,18 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     ]
       .filter((text): text is string => Boolean(text?.trim()))
       .map((text) => ({ kind: "conversation-data", text }));
-    // Close thread context without overriding room events' optional-response policy.
-    if (additions.threadContextNote?.trim() && inboundEventKind !== "room_event") {
-      sourceContext.push({ kind: "runtime-instruction", text: CURRENT_MESSAGE_MARKER });
+    if (
+      inboundEventKind !== "room_event" &&
+      (additions.threadContextNote?.trim() ||
+        (!isBareSessionReset && hasInboundHistory && inboundUserContextPromptJoiner !== " "))
+    ) {
+      sourceContext.push({
+        kind: "runtime-instruction",
+        text:
+          terminalReplyExpectation === "optional"
+            ? OPTIONAL_CURRENT_MESSAGE_MARKER
+            : CURRENT_MESSAGE_MARKER,
+      });
     }
     const annotateBody = (body: string) =>
       annotateInterSessionPromptText(prependMediaNote(body), sessionCtx.InputProvenance);

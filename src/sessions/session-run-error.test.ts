@@ -53,6 +53,14 @@ it.each([
         excludeFromContext: true,
         details: { runId: "failed-run", error: diagnostic },
       });
+      // A missing answer shows its own sentence as the card title; real failures keep the
+      // generic "Couldn't finish this reply" title.
+      expect(report.selectReport(undefined)).toMatchObject({
+        details:
+          content === diagnostic
+            ? { summaryAsTitle: true }
+            : expect.not.objectContaining({ summaryAsTitle: true }),
+      });
       return { ok: true, value: undefined };
     });
 
@@ -68,6 +76,36 @@ it.each([
     });
   },
 );
+
+it("keeps the update-required code and its instructions in the failure notice", async () => {
+  expect.hasAssertions();
+  const message =
+    'gpt-6.2-sol needs a newer Codex than 0.164.0. Update your global Codex with "npm i -g @openai/codex", then restart the Gateway. Or choose another model.';
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    const appended = report.selectReport(undefined);
+    expect(appended?.content).toContain("npm i -g @openai/codex");
+    // Control UI offers "Start a new session" only for this recorded code.
+    expect(appended?.details).toMatchObject({
+      cause: { provider: "openai", code: "harness_update_required" },
+    });
+    return { ok: true, value: undefined };
+  });
+
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "cx",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:cx:update-required",
+      sessionId: "update-required",
+    },
+    runId: "failed-run",
+    error: message,
+    errorObservation: { provider: "openai", providerErrorCode: "harness_update_required" },
+  });
+});
 
 it.each([
   ...storageFailures.map(([, legacyError, summary]) => [legacyError, summary] as const),

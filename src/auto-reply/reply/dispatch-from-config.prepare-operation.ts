@@ -4,6 +4,7 @@ import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import { scopeCommandTranscriptId } from "../../config/sessions/command-transcript.js";
 import { resolveSessionWorkStartError } from "../../config/sessions/lifecycle.js";
+import { CHANNEL_LINK_CODE_MESSAGE } from "../../gateway/channel-link-codes.js";
 import { logVerbose } from "../../globals.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import {
@@ -15,9 +16,16 @@ import {
 } from "../../plugins/conversation-binding.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { getGlobalPluginRegistry } from "../../plugins/hook-runner-global.js";
+import { waitForReplyBarrierSettlement } from "../../sessions/session-controller.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { isNativeCommandTurn } from "../command-turn-context.js";
-import { markCommandReplyForDelivery, type ReplyPayload } from "../reply-payload.js";
+import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
+import {
+  markCommandReplyForDelivery,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import {
   DispatchReplyOperationAbortedError,
   runWithDispatchAbortSignal,
@@ -26,6 +34,7 @@ import { shouldBypassPluginOwnedBindingForCommand } from "./dispatch-from-config
 import type { PrepareDispatchOperationContextReadyState } from "./dispatch-from-config.prepare-context.js";
 import {
   loadAbortRuntime,
+  loadChannelLinkCodeRuntime,
   loadFastApproveRuntime,
 } from "./dispatch-from-config.runtime-loaders.js";
 import {
@@ -67,11 +76,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
   const input = readReplySourceInput(params.replyOptions);
   const assertRequestCurrent = () => {
     params.replyOptions?.assertChannelAuthority?.();
-    const sourceAuthority = input?.sourceAdapter?.authority;
-    sourceAuthority?.assertCurrent();
-    if (params.replyOptions?.operatorAuthority !== sourceAuthority) {
-      params.replyOptions?.operatorAuthority?.assertCurrent();
-    }
+    input?.sourceAdapter?.authority?.assertCurrent?.();
     params.replyOptions?.internalEventExecution?.assertCurrent?.();
     if (isPreDispatchOperationAborted() || input?.retirementRequested) {
       throw new DispatchReplyOperationAbortedError();
@@ -127,7 +132,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
   const finishFastCommand = async (fast: {
     payload?: ReplyPayload;
     reason: "fast_abort" | "before_dispatch_handled";
-    logKind: "fast_abort" | "fast_approve";
+    logKind: "fast_abort" | "fast_approve" | "channel_link";
   }) => {
     if (pluginOwnedBinding) {
       await getSessionBindingService().touchAsync(
@@ -139,18 +144,26 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
     emitMessageReceivedHooks();
     let queuedFinal = false;
     let routedFinalCount = 0;
-    if (!suppressDelivery && fast.payload) {
+    // A link-code reply is the only answer its sender gets, so only a send-policy denial withholds it.
+    const deliver = fast.logKind === "channel_link" ? !state.sendPolicyDenied : !suppressDelivery;
+    if (deliver && fast.payload) {
+      const contextFreeCommand = fast.logKind !== "fast_abort";
+      if (contextFreeCommand) {
+        setReplyPayloadMetadata(fast.payload, { commandReply: true, contextFreeCommand: true });
+      }
       const selectedModel = resolveSessionModelRef(cfg, sessionStoreEntry.entry, sessionAgentId);
-      const modelSelection = {
+      const modelSelection = selectedModel && {
         ...selectedModel,
         thinkLevel: sessionStoreEntry.entry?.thinkingLevel,
       };
       const responsePrefixContext = {
         identityName: normalizeOptionalString(resolveAgentIdentity(cfg, sessionAgentId)?.name),
-        ...resolveModelResponsePrefixContext({
-          ...selectedModel,
-          thinkLevel: modelSelection.thinkLevel ?? "off",
-        }),
+        // A model-less session has no model facts for the prefix.
+        ...(modelSelection &&
+          resolveModelResponsePrefixContext({
+            ...modelSelection,
+            thinkLevel: modelSelection.thinkLevel ?? "off",
+          })),
       };
       const commandId = scopeCommandTranscriptId(
         normalizeOptionalString(state.messageIdForHook),
@@ -164,6 +177,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
               expectedSessionId: sessionStoreEntry.entry?.sessionId,
               commandText: ctx.commandText,
               commandId,
+              ...(contextFreeCommand ? { contextFreeCommand: true as const } : {}),
               text: fast.payload.text,
               preferText: true,
               idempotencyKey: `${fast.logKind}:${commandId}`,
@@ -188,7 +202,9 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
         }
       } else {
         state.markInboundDedupeReplayUnsafe();
-        params.replyOptions?.onModelSelected?.(modelSelection);
+        if (modelSelection) {
+          params.replyOptions?.onModelSelected?.(modelSelection);
+        }
         const sent = sendReplyWithTranscriptMirror({
           dispatcher,
           cfg,
@@ -198,7 +214,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
         });
         queuedFinal = sent.queued;
       }
-    } else if (suppressDelivery) {
+    } else if (!deliver) {
       logVerbose(
         `dispatch-from-config: ${fast.logKind} reply suppressed by ${deliverySuppressionReason} (session=${sessionKey ?? "unknown"})`,
       );
@@ -214,10 +230,17 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
       result: attachSourceReplyDeliveryMode({ queuedFinal, counts }),
     };
   };
+  // Stop retains its own source until its exchange is recorded, so later input persists after it.
+  const stopReplySettled = createDeferredCore<unknown>();
   const fastAbort = await fastAbortResolver({
     ctx,
     cfg,
     isCommandTargetCurrent: params.replyOptions?.isCommandTargetCurrent,
+    onAbortRequest: () => state.trackDispatchLifecycleWork(stopReplySettled.promise, "delivery"),
+    ownInput: input,
+  }).catch((error: unknown) => {
+    stopReplySettled.resolve(undefined);
+    throw error;
   });
   if (fastAbort.handled) {
     if (fastAbort.aborted || (fastAbort.stoppedSubagents ?? 0) > 0) {
@@ -225,17 +248,20 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
     }
     return await finishFastCommand({
       payload: {
-        text: formatAbortReplyTextResolver(
-          fastAbort.stoppedSubagents,
-          fastAbort.rejectionReason,
-          fastAbort.failedSubagents,
-          fastAbort.localModelMayStillBeFinishing,
-        ),
+        text: formatAbortReplyTextResolver(fastAbort),
       },
       reason: "fast_abort",
       logKind: "fast_abort",
+    }).finally(() => {
+      stopReplySettled.resolve(
+        waitForReplyBarrierSettlement(
+          waitForReplyDispatcherSettlement(dispatcher),
+          dispatcher.resolveFollowupAdmissionBarrierTimeoutPolicy?.(),
+        ),
+      );
     });
   }
+  stopReplySettled.resolve(undefined);
   if (/^\s*\/approve(?:@[^\s]+)?(?:\s|$)/i.test(ctx.commandText)) {
     const fastApprove = await (
       await loadFastApproveRuntime()
@@ -250,6 +276,16 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
         ...(fastApprove.reply ? { payload: fastApprove.reply } : {}),
         reason: "before_dispatch_handled",
         logKind: "fast_approve",
+      });
+    }
+  }
+  if (CHANNEL_LINK_CODE_MESSAGE.test(ctx.commandText)) {
+    const linkCode = await (await loadChannelLinkCodeRuntime()).tryRedeemChannelLinkCode(ctx);
+    if (linkCode.handled) {
+      return await finishFastCommand({
+        payload: linkCode.reply,
+        reason: "before_dispatch_handled",
+        logKind: "channel_link",
       });
     }
   }

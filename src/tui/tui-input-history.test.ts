@@ -17,7 +17,10 @@ describe("createEditorSubmitHandler", () => {
     onSubmit("/models");
 
     expect(editor.addToHistory).toHaveBeenCalledWith("/models");
-    expect(handleCommand).toHaveBeenCalledWith("/models", expect.any(Function));
+    expect(handleCommand).toHaveBeenCalledWith(
+      "/models",
+      expect.objectContaining({ restoreDraft: expect.any(Function) }),
+    );
     expect(sendMessage).not.toHaveBeenCalled();
   });
 });

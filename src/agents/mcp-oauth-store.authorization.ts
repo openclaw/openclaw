@@ -2,7 +2,7 @@ import type { OpenClawStateDatabaseReadAdmission } from "../state/openclaw-state
 import { registerOpenClawStateDatabaseLifecycleListener } from "../state/openclaw-state-db-cache.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
 import type { McpOAuthAuthorizationFact } from "./mcp-oauth-authorization-facts.js";
-import { mcpOAuthSignInHint, type McpOAuthIdentity } from "./mcp-oauth-identity.js";
+import { McpOAuthDiagnosticError, type McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { recordMcpStartupAuthorizationRequired } from "./mcp-startup-backoff.js";
 
 type AuthorizationState = {
@@ -149,14 +149,18 @@ export function retainMcpOAuthAuthorizationState(
   };
 }
 
+const signInReasons = {
+  required: "requires OAuth authorization.",
+  additional: "requires additional OAuth authorization.",
+  uncertainRefresh: "requires sign-in because its previous OAuth refresh outcome is uncertain.",
+} as const;
+
 export function mcpOAuthAuthorizationRequiredError(
   identity: McpOAuthIdentity,
   admission: OpenClawStateDatabaseReadAdmission,
-  additional = false,
+  reason: keyof typeof signInReasons = "required",
 ): Error {
-  const error = new Error(
-    `MCP server "${identity.serverName}" requires ${additional ? "additional " : ""}OAuth authorization. ${mcpOAuthSignInHint(identity)}`,
-  );
+  const error = new McpOAuthDiagnosticError(identity, signInReasons[reason]);
   recordMcpStartupAuthorizationRequired(error, () => {
     const owner = retainMcpOAuthAuthorizationState(admission, identity.storeKey);
     return { isCurrent: owner.captureRevision(), dispose: owner.release };

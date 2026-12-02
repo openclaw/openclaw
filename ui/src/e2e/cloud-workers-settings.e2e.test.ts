@@ -439,6 +439,29 @@ suite.define(() => {
     });
   });
 
+  it("leaves a held profile save without waiting for its reply", async () => {
+    await suite.withPage(editorPageOptions, async ({ page }) => {
+      const gateway = await workerGateway(
+        page,
+        "route-initial",
+        profilesConfig({ pending: configuredCloudWorkerProfile() }),
+      );
+      await page.goto(`${suite.server.baseUrl}settings/cloud-workers`);
+      await page.locator(".settings-disclosure > summary").click();
+      await exactButton(page, "Edit: pending").click();
+      await gateway.deferNext("config.patch");
+      await exactButton(page, "Save").click();
+      await gateway.waitForRequest("config.patch");
+      await expect.poll(() => page.getByLabel("Crabbox backend").isDisabled()).toBe(true);
+      await evaluateControlUiContext(page, (app) => app.navigate("appearance"));
+      await page.locator("openclaw-cloud-workers-page").waitFor({ state: "detached" });
+      expect(new URL(page.url()).pathname).toBe("/settings/appearance");
+      await publishProfiles(gateway, { pending: configuredCloudWorkerProfile() }, "route-saved");
+      expect(await gateway.getRequests("config.patch")).toHaveLength(1);
+      expect(await page.getByText("Profile saved", { exact: true }).count()).toBe(0);
+    });
+  });
+
   it.each([
     {
       name: "provider replacement",
@@ -547,6 +570,20 @@ suite.define(() => {
           .toBe("cloudWorkers");
         await gateway.waitForRequest("config.schema");
         await page.locator(".page-title").getByText("Advanced", { exact: true }).waitFor();
+        const target = page.getByRole("textbox", { name: "Key: pending", exact: true });
+        await expect.poll(() => target.inputValue()).toBe("pending");
+        await expect
+          .poll(() =>
+            target.evaluate((input) => {
+              const bounds = input.getBoundingClientRect();
+              return (
+                input.closest("[id]") === document.getElementById(location.hash.slice(1)) &&
+                bounds.top >= 0 &&
+                bounds.bottom <= innerHeight
+              );
+            }),
+          )
+          .toBe(true);
         expect(await gateway.getRequests("config.patch")).toHaveLength(0);
         await exactButton(page, "Raw").click();
         const rawEditor = page.locator(".config-raw-field textarea");
@@ -617,14 +654,7 @@ suite.define(() => {
     async (mode) => {
       await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
         const initialConfig = profilesConfig({ pending: configuredCloudWorkerProfile() });
-        const gateway = await workerGateway(page, "delete-1", initialConfig, {
-          methodResponses:
-            mode === "offline"
-              ? {}
-              : {
-                  "config.patch": { ok: true, hash: "delete-3", config: profilesConfig({}) },
-                },
-        });
+        const gateway = await workerGateway(page, "delete-1", initialConfig);
         await page.goto(`${suite.server.baseUrl}settings/cloud-workers`);
         await page.locator(".settings-disclosure > summary").click();
         const row = pendingRow(page);
@@ -636,6 +666,7 @@ suite.define(() => {
           await gateway.deferNext("config.get");
         } else if (mode === "reconnect") {
           await gateway.setMethodResponse("config.get", configResponse(initialConfig, "delete-2"));
+          await gateway.deferNext("config.patch");
         }
         if (mode === "credentials") {
           const original = await evaluateControlUiContext(page, (application) => {
@@ -684,8 +715,20 @@ suite.define(() => {
         }
         await exactButton(confirmation, "Delete").click();
         if (mode === "reconnect") {
-          await expect.poll(async () => (await gateway.getRequests("config.patch")).length).toBe(1);
+          const patch = await gateway.waitForRequest("config.patch");
+          expect(patch.params).toMatchObject({ baseHash: "delete-2" });
+          expect(requestRaw(patch)).toEqual(profilesConfig({ pending: null }));
+          await publishProfiles(gateway, {}, "delete-3");
+          await expect
+            .poll(() =>
+              evaluateControlUiContext(
+                page,
+                (app) => app.runtimeConfig.state.configSnapshot?.appliedConfigHash,
+              ),
+            )
+            .toBe("delete-3");
           await expect.poll(() => row.count()).toBe(0);
+          expect(await gateway.getRequests("config.patch")).toHaveLength(1);
         } else {
           if (mode === "credentials") {
             await expect

@@ -25,7 +25,11 @@ import type { OpenClawIdAccount } from "../openclaw-id/claw-store.js";
 import { decodeInviteProfile, decodeInviteProofKey } from "../openclaw-id/invites-view.js";
 import { resolveOpenClawIdOwnerAccount } from "../openclaw-id/owner-account.js";
 import type { OpenClawIdService } from "../openclaw-id/service.js";
-import { hasCurrentPersonalGatewaySource } from "./gateway-personal-caller.js";
+import {
+  hasCurrentPersonalGatewaySource,
+  resolveAuthenticatedPersonalGatewayProfileId,
+} from "./gateway-personal-caller.js";
+import { resolveVerifiedProfileLink } from "./openclaw-id-profile-link.js";
 import {
   auditRemoteAccessSetup,
   prepareRemoteAccessSetup,
@@ -182,11 +186,8 @@ async function handleLinkCode(
   }
 }
 
-// After a personal admin's commit: links the OpenClaw ID this browser signed in with (a
-// sign-in this Gateway redeemed for the same profile, verifyHeldOpenClawIdSignIn from OCF-530)
-// to the admin's profile, so their owner devices arrive as them, and keeps its display claims
-// for the claw. Both sides are proven on this one connection, so there is no picker. The claw
-// stays linked whatever this returns: "linked", or why the profile was not linked.
+// After a personal admin's commit, keep the verified owner's display claims and resolve the
+// profile link under the same rule as Link. The claw stays linked even without a profile link.
 async function linkRunnerProfile(
   opts: GatewayRequestHandlerOptions,
   service: OpenClawIdService,
@@ -203,13 +204,7 @@ async function linkRunnerProfile(
   try {
     setup.assertCurrent();
     await service.recordVerifiedAccount(held.account);
-    const { linkCanonicalOpenClawIdUserProfile } =
-      await import("../../state/user-profile-openclaw-id.js");
-    const linked = await linkCanonicalOpenClawIdUserProfile(
-      { profileId: held.owner, accountId: held.account.sub, email: held.account.email },
-      { assertCurrent: setup.assertCurrent },
-    );
-    return linked.ok ? "linked" : linked.code;
+    return await resolveVerifiedProfileLink(opts, held.owner, held.account, setup.assertCurrent);
   } catch {
     return "not_admin";
   }
@@ -357,10 +352,7 @@ export function verifyHeldOpenClawIdSignIn(
   return "account" in held ? { owner, account: held.account } : held;
 }
 
-// Links a verified `account` to `owner`'s profile on this connection, keeping the live
-// personal source, profile and Labs switch current through the write's commit. Returns the
-// write's outcome, or undefined after refusing because the connection changed.
-async function linkVerifiedAccount(
+async function confirmVerifiedAccountLink(
   opts: GatewayRequestHandlerOptions,
   owner: string,
   account: OpenClawIdAccount,
@@ -369,18 +361,14 @@ async function linkVerifiedAccount(
   if (!assertCurrent) {
     return undefined;
   }
-  const { linkCanonicalOpenClawIdUserProfile } =
-    await import("../../state/user-profile-openclaw-id.js");
-  const linked = await linkCanonicalOpenClawIdUserProfile(
-    { profileId: owner, accountId: account.sub, email: account.email },
-    { assertCurrent },
-  );
-  // The write awaited the state worker; its result leaves only to the same connection.
+  const link = await resolveVerifiedProfileLink(opts, owner, account, assertCurrent);
+  // The lookup awaited the state worker; release its result only to the live connection.
   if (!isCurrentDeviceSignIn(opts, owner)) {
     refuse(opts, { code: "not_personal_connection", detail: "this connection changed" });
     return undefined;
   }
-  return linked.ok ? "linked" : linked.code;
+  // A sign-in that asked to link still succeeds; it reports the link or why there is none.
+  return link;
 }
 
 // Sign in with OpenClaw ID on a connection with a verified personal profile (see
@@ -389,13 +377,11 @@ async function linkVerifiedAccount(
 // nothing.
 // - device_begin: a device sign-in's user code and verification page;
 // - device_poll: polls it once; returns pending, or the account and ID token. With
-//   `link: true`, the verified account is also linked to this connection's profile
-//   (OCF-510): both sides are proven on this one connection, so there is no picker.
-//   Owner devices of a linked account then arrive as this profile;
-// - link_held: links the same way with the ID token this browser still holds from such a
-//   sign-in (OCF-530), so Link after sign-in needs no second code. `sign_in_not_held` tells
-//   the browser to fall back to device_begin with `link`;
-// - link_status: the OpenClaw ID accounts linked to this connection's profile;
+//   `link: true`, also reports the profile link, creating a first one only for a verified
+//   email that matches this connection's own (resolveVerifiedProfileLink);
+// - link_held: the same, using a held ID token;
+// - link_status: the accounts linked to this personal profile, including over the tunnel;
+//   reading a saved link does not require permission to start a new device sign-in;
 // - unlink: removes them; owner devices return to the shared owner.
 async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
   const config = opts.context.getRuntimeConfig().gateway?.openclawId;
@@ -404,8 +390,9 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
     return;
   }
   const params = isRecord(opts.params) ? opts.params : {};
-  const owner = opts.client?.authenticatedUserProfile?.profileId;
-  if (resolveOpenClawIdSignInRoute(opts.client) !== "device" || !owner) {
+  const owner = resolveAuthenticatedPersonalGatewayProfileId(opts.client);
+  const route = resolveOpenClawIdSignInRoute(opts.client);
+  if (!owner || (params.action !== "link_status" && route !== "device")) {
     refuse(opts, {
       code: "not_personal_connection",
       detail: "Sign in with OpenClaw ID through a personal sign-in such as Tailscale",
@@ -440,7 +427,7 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
         respondSignIn(opts, result);
         return;
       }
-      const link = await linkVerifiedAccount(opts, owner, result.account);
+      const link = await confirmVerifiedAccountLink(opts, owner, result.account);
       if (link) {
         opts.respond(true, { ...result, link });
       }
@@ -452,22 +439,22 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
         refuse(opts, held);
         return;
       }
-      const link = await linkVerifiedAccount(opts, owner, held.account);
+      const link = await confirmVerifiedAccountLink(opts, owner, held.account);
       if (link) {
         opts.respond(true, { account: held.account, link });
       }
       return;
     }
     if (params.action === "link_status") {
+      const action = await preparePersonalProfileAction(opts);
       const { readOpenClawIdLinksOfProfile } =
         await import("../../state/user-profile-openclaw-id.js");
+      const links = await readOpenClawIdLinksOfProfile(action.owner);
+      action.assertCurrent();
       const ownerAccount = resolveOpenClawIdOwnerAccount();
       // Account IDs stay on the Gateway; the row shows each email and the claw role.
       opts.respond(true, {
-        linked: (await readOpenClawIdLinksOfProfile(owner)).map((link) => ({
-          email: link.email,
-          owner: link.accountId === ownerAccount,
-        })),
+        linked: links.map(({ email, accountId }) => ({ email, owner: accountId === ownerAccount })),
       });
       return;
     }
@@ -561,7 +548,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       refuse(opts, { code: "not_owner", detail: "only an owner device of this claw sees people" });
       return;
     }
-    const link = await service.linkStatus({ includeSandboxBackend: true });
+    const link = await service.linkStatus({ includeSandboxReadiness: true });
     if (!ownerCheck()) {
       refuse(opts, { code: "not_owner", detail: "only an owner device of this claw sees people" });
       return;
@@ -586,11 +573,8 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
   //   owner reset in this version (OCF-319);
   // - register_invite: an owner-signed InviteCap and its base64url proof key;
   // - register_node_invite: an owner-signed NodeInviteCap and its base64url proof key;
-  // - rebind_prepare / rebind_commit / rebind_cancel: "Move to new keys", direct loopback
-  //   only. prepare stages the next K_srv and K_gw and returns the binding the owner root
-  //   signs, with Discovery's published descriptor when `code` (the owner account's link code)
-  //   reads it; commit takes that R-signed binding and the code that publishes it; cancel
-  //   deletes uncommitted staged keys;
+  // - rebind_* and unlink*: Move to new keys and Unlink from OpenClaw ID, on this machine only
+  //   (openclaw-id-machine.ts);
   // - account_*: the Control UI's OpenClaw ID sign-in (see handleAccount).
   "openclawId.authority": async (opts) => {
     if (!isOpenClawIdEnabled(opts.context.getRuntimeConfig().gateway?.openclawId)) {
@@ -732,38 +716,18 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       return;
     }
     if (
-      params.action === "rebind_prepare" ||
-      params.action === "rebind_commit" ||
-      params.action === "rebind_cancel"
+      typeof params.action === "string" &&
+      (params.action.startsWith("rebind_") || params.action.startsWith("unlink"))
     ) {
-      if (channel !== "local_operator") {
-        refuse(opts, {
-          code: "not_local_operator",
-          detail: "Move to new keys only works on the computer running this claw",
-        });
-        return;
-      }
-      const result = await service.rebind(
-        params.action === "rebind_prepare"
-          ? "prepare"
-          : params.action === "rebind_commit"
-            ? "commit"
-            : "cancel",
-        channel,
-        { binding: params.binding, code: optionalCode(params.code) },
-      );
-      if ("ok" in result && !result.ok) {
-        refuse(opts, result);
-        return;
-      }
-      opts.respond(true, result);
+      const { handleOpenClawIdMachineAction } = await import("./openclaw-id-machine.js");
+      await handleOpenClawIdMachineAction(opts, service, channel, params);
       return;
     }
     if (params.action !== "commit") {
       refuse(opts, {
         code: "malformed",
         detail:
-          "action must be check_name, prepare, commit, publish, submit, register_invite, register_node_invite or rebind_*",
+          "action must be check_name, prepare, commit, publish, submit, register_invite, register_node_invite, rebind_* or unlink*",
       });
       return;
     }

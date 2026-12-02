@@ -1,5 +1,6 @@
 import { createMemo, merge } from "solid-js";
 import type {
+  SessionsCatalogReadResult,
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
   SessionSharingRole,
@@ -36,15 +37,14 @@ import {
   createChatAttachmentDropHandlers,
   stagedAttachmentBytes,
 } from "./components/chat-attachments.ts";
-import { resolveChatCommentAnchor } from "./components/chat-comment-anchor.ts";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
 import type { ChatDetailsProps } from "./components/chat-details-types.ts";
 import { createChatSelectionAttachment } from "./components/chat-selection-attachment.ts";
 import { showChatAnnotationEditor } from "./components/chat-selection-popup.tsx";
 import type { SidebarContent, SidebarOpenResult } from "./components/chat-sidebar-content-types.ts";
-import type { ChatTaskSuggestionTrayProps } from "./components/chat-task-suggestions.tsx";
 import { getTranscriptState, type ChatThreadProps } from "./components/chat-thread-interactions.ts";
 import type { ChatTranscript } from "./components/chat-transcript-controller.ts";
+import type { WidgetCommentEditorScope } from "./components/widget-comment-intent.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
 import { chatFailureRunId } from "./run-lifecycle.ts";
 import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
@@ -52,6 +52,7 @@ import type { WorkspaceResultConflict } from "./workspace-conflict.ts";
 export type ChatProps = Omit<
   ChatThreadProps,
   | "pendingInputs"
+  | "canResend"
   | "runActive"
   | "runWorking"
   | "runFinalizing"
@@ -62,13 +63,13 @@ export type ChatProps = Omit<
   | "agents"
   | "queuedMessageAction"
   | "onRetryQueuedMessage"
-  | "onDiscardQueuedMessage"
   | "onDismissPendingInput"
   | "onSteerNow"
   | "onFocusComposer"
   | "commentAttachments"
   | "commentsDisabled"
   | "onAddToChat"
+  | "resolveHomeAgentSelection"
   | "onCompanionSelection"
   | "onNewSessionSelection"
   | "onOpenSidebar"
@@ -84,8 +85,8 @@ export type ChatProps = Omit<
     | "onOpenSidebar"
   > &
   ChatDetailsProps &
-  ChatTaskSuggestionTrayProps &
   ChatPlacementStartupNoticeProps & {
+    catalogPreviewImage?: SessionsCatalogReadResult["previewImage"];
     onOpenSidebar?: (content: SidebarContent) => SidebarOpenResult;
     onConversationFrameRef?: (element: HTMLElement) => void | (() => void);
     onFooterElementRef?: (element: HTMLElement) => void | (() => void);
@@ -114,6 +115,9 @@ export type ChatProps = Omit<
     errorDetail?: unknown;
     diskSpace?: SessionPlacementDiskSpace;
     workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
+    participantApproval?:
+      | import("./session-approval-projection.ts").ParticipantApprovalNotice
+      | null;
     inlineApproval?: ExecApprovalRequest | null;
     approvalBusy?: boolean;
     approvalCanGrant: boolean;
@@ -142,15 +146,19 @@ export type ChatProps = Omit<
       defaultId?: string;
     } | null;
     sessionSuggestions?: readonly SessionSuggestion[];
+    sessionSuggestionLiveResolutions?: ReadonlyMap<string, boolean>;
     sessionSuggestionRole?: SessionSharingRole;
-    sessionSuggestionBusyIds?: ReadonlySet<string>;
+    sessionSuggestionBusyIds?: Pick<ReadonlySet<string>, "has">;
     sessionSuggestionsArchived?: boolean;
+    onCloseSessionSuggestion?: (id: string) => void;
     canResolveSessionSuggestions?: boolean;
     onResolveSessionSuggestion?: (
       suggestion: SessionSuggestion,
       resolution: SessionSuggestionResolution,
+      beforeHide?: (composer: HTMLTextAreaElement | null) => void,
     ) => void;
     detailsEnabled?: boolean;
+    hideComposerSessionCards?: boolean;
   };
 
 // The view frame refreshes on each pane render and the chat-item cache keys the queue by
@@ -164,6 +172,7 @@ export function createChatViewFrame(
   props: ChatProps,
   focusComposer: (replacement?: boolean) => void,
   asyncQuestions: AsyncQuestionPresentation,
+  presentation?: () => ChatProps,
 ) {
   // The request session hosts the card; only sourceSessionKey names the requester.
   const approvalSourceSessionKey = props.inlineApproval?.sourceSessionKey;
@@ -181,33 +190,38 @@ export function createChatViewFrame(
         ...pendingInputs.queuedInputs,
       ]
     : undefined;
-  const resolveCommentSource = (selection: ChatSelectionSource) =>
-    resolveChatCommentAnchor(props.transcript.messageElements?.elements.values() ?? [], selection)
-      ?.range;
+  const commentSourceBubbles = () => props.transcript.messageElements?.elements.values();
   const openSelectionComment = async (
     selection: ChatSelectionSource,
     anchorRect: DOMRect,
     stage: (attachment: ChatAttachment) => boolean,
     onCancel?: () => void,
     selectionContextOnly = false,
+    widget?: WidgetCommentEditorScope,
   ) => {
     const readSignal = props.readSignal;
     const sessionKey = props.sessionKey;
     const paneId = props.paneId;
-    const sourceRange = resolveCommentSource(selection);
+    const editorSignal =
+      widget && readSignal
+        ? AbortSignal.any([readSignal, widget.signal])
+        : (widget?.signal ?? readSignal);
     const current = () =>
-      !readSignal?.aborted && props.readSignal === readSignal && props.sessionKey === sessionKey;
+      !editorSignal?.aborted &&
+      props.readSignal === readSignal &&
+      props.sessionKey === sessionKey &&
+      (!widget || (props.canSend && !props.suggestionComposer && widget.current()));
     try {
       await showChatAnnotationEditor(
         {
           paneId,
           anchorRect,
-          sourceRange,
+          selectionAnchor: widget ? undefined : { selection, bubbles: commentSourceBubbles() },
           comment: "",
-          readSignal,
+          readSignal: editorSignal,
           onCancel,
           onSave: (comment): boolean => {
-            if (props.readSignal?.aborted) {
+            if (!current()) {
               return true;
             }
             const attachment = createChatSelectionAttachment(
@@ -267,13 +281,14 @@ export function createChatViewFrame(
   const startupLabel = createMemo(() =>
     chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
-  const threadProps: ChatThreadProps = merge(props, {
+  const threadProps: ChatThreadProps = merge(presentation ?? props, {
     asyncQuestions,
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
     queue,
     initialTurnId: props.placementStartup?.initialTurn?.id,
     pendingInputs: displayedPendingInputs,
+    canResend: props.canSend && !props.suggestionComposer,
     runActive: props.runActive === true,
     runWorking,
     runFinalizing: !isSessionRunVisuallyActive(true, props.startupStatus?.phase),
@@ -293,11 +308,22 @@ export function createChatViewFrame(
         }
       : undefined,
     onRetryQueuedMessage: props.connected && canCompose ? props.onQueueRetry : undefined,
-    onDiscardQueuedMessage: props.onQueueRemove,
+    onDiscardQueuedMessage: props.onDiscardQueuedMessage ?? props.onQueueRemove,
     onDismissPendingInput: dismissPendingInput,
     onSteerNow:
       props.connected && props.canSteerNow && historyState
         ? (runId: string) => void mutateChatPendingInput(historyState, { kind: "steer", runId })
+        : undefined,
+    resolveHomeAgentSelection:
+      props.canSend && !props.suggestionComposer
+        ? (sourceNode) => {
+            const dock = props.applicationContext?.assistantDock;
+            return dock?.canAttachHomeSelection(sourceNode)
+              ? (selection) => {
+                  dock.attachHomeSelection(selection.text);
+                }
+              : undefined;
+          }
         : undefined,
     onCompanionSelection:
       props.canSend && !props.suggestionComposer && props.onCompanionStageAttachment
@@ -325,7 +351,7 @@ export function createChatViewFrame(
     commentsDisabled: !canCompose || Boolean(props.readSignal?.aborted),
     onAddToChat:
       props.canSend && !props.suggestionComposer
-        ? (selection, anchorRect) =>
+        ? (selection, anchorRect, widget) =>
             void openSelectionComment(
               selection,
               anchorRect,
@@ -333,14 +359,20 @@ export function createChatViewFrame(
                 if (!props.onAttachmentsChange) {
                   return false;
                 }
-                props.onAttachmentsChange([
-                  ...(props.getAttachments?.() ?? props.attachments ?? []),
-                  attachment,
-                ]);
+                if (
+                  props.onAttachmentsChange([
+                    ...(props.getAttachments?.() ?? props.attachments ?? []),
+                    attachment,
+                  ]) === false
+                ) {
+                  return false;
+                }
                 focusComposer();
                 return true;
               },
-              focusComposer,
+              widget?.onCancel ?? focusComposer,
+              false,
+              widget,
             )
         : undefined,
     // Portaled menus can outlive a render; resolve focus from the current session owner.
@@ -354,7 +386,15 @@ export function createChatViewFrame(
     displayedPendingInputs ?? [],
   );
   const displayQueue = [
-    ...buildPendingInputQueueItems(inputDisplay.queuedInputs),
+    ...buildPendingInputQueueItems(
+      [
+        ...inputDisplay.queuedInputs,
+        ...(displayedPendingInputs?.filter(
+          (input) => input.state === "cancelled" && input.endCause === "revoked",
+        ) ?? []),
+      ],
+      pendingInputs?.cancelling,
+    ),
     ...inputDisplay.queue,
   ];
   const historyLoadState = props.historyState
@@ -377,7 +417,7 @@ export function createChatViewFrame(
     asyncQuestions,
     openImmediateImage,
     attachmentDropHandlers,
-    resolveCommentSource,
+    commentSourceBubbles,
     threadProps,
     displayQueue,
     historyLoadState,

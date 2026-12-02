@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { zstdDecompressSync } from "node:zlib";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
-import type { TemplateLifecyclePlanResult } from "../../packages/gateway-protocol/src/schema/templates.js";
-import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
+import type {
+  TemplateLifecyclePlanResult,
+  TemplatesAddStatusParams,
+} from "../../packages/gateway-protocol/src/schema/templates.js";
 import {
   createOpenAiResponsesModelConfig,
   startOpenAiResponsesModelServer,
@@ -18,7 +20,7 @@ import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadCronJobsStore } from "../cron/store.js";
-import { testApi as loggingTestApi } from "../logging/logger.test-support.js";
+import { flushLogger } from "../logging/logger.js";
 import { clawHubSecurityResponse } from "../plugins/clawhub.test-fixtures.js";
 import { createClawHubArchiveFactory } from "../plugins/clawhub.test-support.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
@@ -28,10 +30,15 @@ import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
-import { GatewayClient, type GatewayClientOptions } from "./client.js";
+import {
+  GatewayClient,
+  type GatewayClientOptions,
+  isGatewayProtocolResponseError,
+} from "./client.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { pairOperatorDeviceFixture } from "./paired-device.test-support.js";
 import { startGatewayServerCore } from "./server-start.js";
+import { ACTIVITY_RECAP_SYSTEM_PROMPT } from "./session-activity-summary-prompt.js";
 import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
 import { acquireGatewayE2ePortBlock, startClaimedGateway } from "./test-helpers.listener.js";
 import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
@@ -76,6 +83,15 @@ const createArchive = createClawHubArchiveFactory(afterEach);
 const version = "1.0.0";
 const token = "template-authority-test-token";
 type Kind = "skill" | "plugin" | "clawhub-plugin";
+
+async function readModelBody(request: IncomingMessage) {
+  const body = await buffer(request);
+  return JSON.parse(
+    (request.headers["content-encoding"] === "zstd" ? zstdDecompressSync(body) : body).toString(
+      "utf8",
+    ),
+  );
+}
 
 async function makeFixture(kind: Kind, label: string, effectFile?: string) {
   const dependencyId = `${label}-${kind}-probe`;
@@ -231,7 +247,7 @@ function setRemoteFixtures(fixtures: Fixture[]) {
 }
 
 it.for(["skill", "plugin", "clawhub-plugin"] as const)(
-  "fences %s publication for read-only and revoked operators through native Add",
+  "fences %s publication for read-only operators and finishes an Add admitted before revocation",
   async (kind, { signal }) => {
     const state = await createOpenClawTestState({
       label: `bundled-${kind}-authority`,
@@ -246,6 +262,8 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
     const release = createDeferredCore();
     const reached = createDeferredCore<string>();
     const policyReturned = createDeferredCore();
+    const deliverOpening = createDeferredCore();
+    let setupRequests = 0;
     const recoveryRestart = vi.fn(() => {
       throw new Error("Add must hot-apply without restart");
     });
@@ -280,13 +298,17 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
                 expect(request.method).toBe("POST");
                 expect(request.url).toBe("/v1/responses");
                 expect(request.headers.authorization).toBe("Bearer synthetic-scheduling-key");
-                const encoded = await buffer(request);
-                const body = JSON.parse(
-                  (request.headers["content-encoding"] === "zstd"
-                    ? zstdDecompressSync(encoded)
-                    : encoded
-                  ).toString("utf8"),
-                );
+                const body = await readModelBody(request);
+                // Activity recaps run on the session provider's utility model; they are not
+                // part of the Template greeting or the scheduled run under test.
+                if (JSON.stringify(body.input).includes(ACTIVITY_RECAP_SYSTEM_PROMPT)) {
+                  writeOpenAiResponsesText(response, {
+                    text: "The Template agent was created.",
+                    messageId: "activity-recap",
+                    responseId: "activity-recap-response",
+                  });
+                  return;
+                }
                 expect(body.model).toBe("gpt-4.1");
                 // Main now opens ordinary chat before optional setup. Keep its greeting
                 // separate from the scheduled run's counted provider and tool effects.
@@ -335,7 +357,12 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
       const revoked = await makeFixture(kind, "revoked");
       setRemoteFixtures([allowed, revoked]);
       const policyPath = state.path("bundled-policy.cjs");
-      await fs.writeFile(policyPath, "// Synthetic external operator policy.\n", { mode: 0o700 });
+      // Exercise real policy-path admission without relying on the runner's Node toolcache.
+      await fs.writeFile(
+        policyPath,
+        `#!${process.execPath}\nthrow new Error("Expected the mocked policy transport");\n`,
+        { mode: 0o700 },
+      );
       let armed = false;
       let skillPreflight: string | undefined;
       const finalPolicySources: string[] = [];
@@ -383,7 +410,16 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         modelId: "gpt-4.1",
         bindError: "Expected synthetic Template greeting model address",
         onRequest: async (request, response) => {
-          await readRequestText(request);
+          const input = JSON.stringify((await readModelBody(request)).input);
+          if (
+            input.includes(
+              "Template setup (Gateway internal_system, sourceTool=template_add_setup)",
+            ) &&
+            !input.includes(ACTIVITY_RECAP_SYSTEM_PROMPT)
+          ) {
+            setupRequests++;
+            await deliverOpening.promise;
+          }
           writeOpenAiResponsesText(response, {
             text: "Your Template agent is ready.",
             messageId: "template-greeting",
@@ -457,7 +493,7 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         security: {
           installPolicy: {
             enabled: true,
-            exec: { source: "exec", command: process.execPath, args: [policyPath] },
+            exec: { source: "exec", command: policyPath },
           },
         },
       });
@@ -473,6 +509,7 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         token?: string;
         deviceToken?: string;
         deviceIdentity?: GatewayClientOptions["deviceIdentity"];
+        onEvent?: GatewayClientOptions["onEvent"];
       }) => {
         const ready = createDeferredCore<HelloOk>();
         const closed = createDeferredCore();
@@ -497,10 +534,52 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         client.start();
         const hello = await withinTest(ready.promise, signal);
         expect(hello.auth.scopes).toEqual(expect.arrayContaining(options.scopes));
-        return { client, closed: closed.promise };
+        return { client, closed: closed.promise, recoveryScope: hello.auth.recoveryScope };
       };
-      const admin = await connect({ scopes: ["operator.read", "operator.admin"], token });
+      const adminAuth = { scopes: ["operator.read", "operator.admin"], token };
+      const admin = await connect(adminAuth);
       const reader = await connect({ scopes: ["operator.read"], token });
+      // In-process Gateways share run observations; each case needs its own greeting ID.
+      const localAgentId = `local-${kind}-live`;
+      const localProject = `${state.workspaceDir}/local-project`;
+      await fs.mkdir(localProject, { recursive: true });
+      await fs.writeFile(
+        `${localProject}/package.json`,
+        JSON.stringify({
+          name: `@fixture/${localAgentId}`,
+          version,
+          openclaw: { template: "CLAW.md" },
+        }),
+      );
+      const localManifest = `---\nschemaVersion: 1\nagent: { id: ${localAgentId} }\n---\nLocal live instructions.\n`;
+      await fs.writeFile(`${localProject}/CLAW.md`, localManifest);
+      const localSource = { kind: "local", path: localProject };
+      await expect(
+        reader.client.request("templates.add.plan", { source: localSource }),
+      ).rejects.toThrow();
+      const localReview = await admin.client.request<TemplateLifecyclePlanResult>(
+        "templates.add.plan",
+        { source: localSource },
+      );
+      expect(localReview.trustWarning).toContain("not published to or scanned");
+      await fs.writeFile(`${localProject}/CLAW.md`, localManifest + "Changed.");
+      await expect(
+        admin.client.request("templates.add.apply", {
+          source: localSource,
+          planIntegrity: localReview.planIntegrity,
+        }),
+      ).rejects.toThrow("changed since review");
+      await fs.writeFile(`${localProject}/CLAW.md`, localManifest);
+      const localResult = await admin.client.request("templates.add.apply", {
+        source: localSource,
+        planIntegrity: localReview.planIntegrity,
+      });
+      expect(localResult, JSON.stringify(localResult)).toMatchObject({
+        agentId: localAgentId,
+        status: "complete",
+      });
+      expect(recoveryRestart).not.toHaveBeenCalled();
+
       const creator =
         kind === "plugin"
           ? await pairOperatorDeviceFixture({
@@ -569,6 +648,87 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
       ).rejects.toThrow("missing scope: operator.admin");
       await noEffects(allowed, allowedWorkspace);
       expect(await fs.stat(allowedWorkspace).catch(() => null)).toBeNull();
+      let chatReceipt: TemplatesAddStatusParams | undefined;
+      if (kind === "skill") {
+        // The loopback model holds the setup greeting; the lost socket cannot get the Add reply.
+        const recoveryAgent = "reconnect-skill-template";
+        const downloads = remote.download.mock.calls.length;
+        const admitted = createDeferredCore<TemplatesAddStatusParams>();
+        const initiator = await connect({
+          ...adminAuth,
+          onEvent: ({ event, payload }) => {
+            if (event !== "templates.add.progress") {
+              return;
+            }
+            const progress = payload as TemplatesAddStatusParams & { stage: string };
+            if (progress.stage === "agent-admitted") {
+              admitted.resolve({ requestId: progress.requestId, agentId: progress.agentId });
+            }
+          },
+        });
+        const apply = initiator.client.request("templates.add.apply", {
+          mode: "chat",
+          agentId: recoveryAgent,
+          source: source(allowed),
+        });
+        try {
+          chatReceipt = await withinTest(
+            awaitGateBeforeSettlement(admitted.promise, apply, "Add settled before admission"),
+            signal,
+          );
+          expect(chatReceipt.agentId).toBe(recoveryAgent);
+          const lostReply = expect(apply).rejects.toThrow();
+          await initiator.client.stopAndWait();
+          await lostReply;
+          const reconnected = await connect(adminAuth);
+          expect(initiator.recoveryScope).toBeTruthy();
+          expect(reconnected.recoveryScope).toBe(initiator.recoveryScope);
+          const observe = () => reconnected.client.request("templates.add.status", chatReceipt);
+          await expect(observe()).resolves.toEqual({ status: "running" });
+          await expect(reader.client.request("templates.add.status", chatReceipt)).rejects.toThrow(
+            "missing scope: operator.admin",
+          );
+          deliverOpening.resolve();
+          const expected = {
+            status: "settled",
+            result: {
+              agentId: recoveryAgent,
+              sessionKey: `agent:${recoveryAgent}:main`,
+              status: "complete",
+              readiness: { ready: true, requirements: [] },
+            },
+          };
+          await expect.poll(observe, { timeout: 30_000 }).toEqual(expected);
+          await expect(observe()).resolves.toEqual(expected);
+          expect(remote.download).toHaveBeenCalledTimes(downloads + 1);
+          expect(setupRequests).toBe(1);
+          // Once bound to an admitted agent, a registry failure must retain its original wire error.
+          remote.download.mockRejectedValueOnce(new Error("fixture archive unavailable"));
+          const agentId = "unavailable-template";
+          const sent = createDeferredCore<string>();
+          const error: unknown = await reconnected.client
+            .request(
+              "templates.add.apply",
+              { mode: "chat", source: source(allowed), agentId },
+              { onSent: sent.resolve },
+            )
+            .catch((cause: unknown) => cause);
+          assert(isGatewayProtocolResponseError(error));
+          expect(error.code).toBe("UNAVAILABLE");
+          await expect(
+            admin.client.request("templates.add.status", {
+              requestId: await sent.promise,
+              agentId,
+            }),
+          ).resolves.toEqual({
+            status: "rejected",
+            error: { code: error.code, message: error.message },
+          });
+          expect(remote.download).toHaveBeenCalledTimes(downloads + 2);
+        } finally {
+          deliverOpening.resolve();
+        }
+      }
       expect(
         await author.client.request("templates.add.apply", params(allowed, allowedPlan)),
       ).toMatchObject({ status: "complete" });
@@ -689,6 +849,12 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         deviceIdentity: identity,
         deviceToken: issued.entry.token,
       });
+      if (chatReceipt) {
+        expect(device.recoveryScope).not.toBe(admin.recoveryScope);
+        await expect(device.client.request("templates.add.status", chatReceipt)).resolves.toEqual({
+          status: "unknown",
+        });
+      }
       armed = true;
       const reply = device.client.request("templates.add.apply", params(revoked, revokedPlan)).then(
         (result) => ({ result }),
@@ -713,8 +879,9 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
       release.resolve();
       await withinTest(policyReturned.promise, signal);
       await reply;
-      // Join the actual allocation owner after native cleanup, so absence cannot
-      // pass while the disconnected request still has installation work in flight.
+      // Authority is checked once, when Add starts: revoking the device while installation is in
+      // flight applies to the next request, so the admitted Add finishes its publication. Join the
+      // allocation owner so the check sees the finished installation, not work still in flight.
       await withOpenClawStateLeaseAsync(
         {
           scope: "core:template-add-allocation",
@@ -724,14 +891,16 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         },
         captureOpenClawStateWorkerContext({ env: state.env }),
         async () => {
-          await noEffects(revoked, revokedWorkspace, true);
-          expect(await fs.stat(finalSource).catch(() => null)).toBeNull();
+          expect(await effects(revoked, revokedWorkspace)).toMatchObject({
+            agent: expect.objectContaining({}),
+            published: true,
+          });
         },
       );
       expect(finalPolicySources).toHaveLength(1);
       expect(recoveryRestart).not.toHaveBeenCalled();
     } catch (error) {
-      await loggingTestApi.flushFileLogQueueForTests();
+      await flushLogger();
       const log = await fs.readFile(state.path("gateway.log"), "utf8").catch(() => "");
       throw new Error(
         `${String(error)}\n${log
@@ -744,6 +913,7 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         },
       );
     } finally {
+      deliverOpening.resolve();
       release.resolve();
       await runQaGatewayFixture(
         async () => {},

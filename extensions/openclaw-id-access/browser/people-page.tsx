@@ -21,7 +21,6 @@ import {
   createInvite,
   decideInvite,
   removeMember,
-  changeMemberRole,
   RoleClassificationChangedError,
 } from "./invites.js";
 import { NodeSection } from "./node-section.js";
@@ -39,6 +38,8 @@ import { OperationError } from "./people-operation-error.js";
 import { observePeople } from "./people-refresh.js";
 import { Members, PendingRequests, type RemovedMemberNotice } from "./people-sections.js";
 import { RecoveryUses } from "./recovery-uses.js";
+import type { SandboxSetup } from "./sandbox-role-notice.js";
+import { askAgentToSetUpSandbox } from "./sandbox-setup.js";
 import type { Invite, Link, Member, MemberDevice, RemovalSummary, StatusResult } from "./types.js";
 
 // Canonical device fingerprints stay available in the request's details disclosure.
@@ -247,23 +248,47 @@ export function PeoplePage(props: {
     });
   };
 
-  const changeRole = async (
-    member: Member,
-    role: MemberRole,
-    confirmedAdmin: boolean,
-  ): Promise<boolean> =>
-    (await run(`member:${member.accountId}`, async (link) => {
-      await changeMemberRole(host.request, link, member.accountId, role, confirmedAdmin);
-      return true;
-    })) === true;
+  // Sandbox setup goes to the owner's agent; the page only rechecks readiness afterwards.
+  const [sandboxStatus, setSandboxStatus] =
+    createSignal<ReturnType<SandboxSetup["status"]>>("idle");
+  const sandboxSetup: SandboxSetup = {
+    status: sandboxStatus,
+    ask: (roles) => {
+      if (sandboxStatus() === "asking") {
+        return;
+      }
+      setSandboxStatus("asking");
+      askAgentToSetUpSandbox(host, roles).then(
+        () => !disposed && setSandboxStatus("asked"),
+        () => !disposed && setSandboxStatus("failed"),
+      );
+    },
+    checkAgain: () => {
+      setSandboxStatus("idle");
+      void observer?.refresh();
+    },
+  };
 
   const canManage = () =>
     Boolean(latest(ownDevicePub)) && host.connection.canAdmin && !latest(busy);
 
+  const request = () => (props.params?.member ? undefined : props.params?.request);
+  const pendingMembers = () =>
+    (latest(state)?.link.invites ?? []).filter(
+      (invite) =>
+        invite.status === "pending" && (!request() || request() === `member:${invite.inviteId}`),
+    );
+  const requestedNode = () =>
+    request() && latest(ownDevicePub)
+      ? latest(state)?.link.nodeInvites?.find(
+          (invite) => invite.status === "pending" && request() === `node:${invite.inviteId}`,
+        )
+      : undefined;
+
   return (
     <section class="ocid-access">
       <header class="ocid-access__header">
-        <h1>Remote access</h1>
+        <h1 class="plugin-page-title">Remote access</h1>
         <p class="ocid-access__hint">
           Who can reach this claw from other devices through OpenClaw ID. Devices paired with this
           Gateway are in Settings → Devices.
@@ -312,9 +337,19 @@ export function PeoplePage(props: {
                   <h2 id="ocid-access-people" class="ocid-access__sr-only">
                     People
                   </h2>
-                  <Show when={latest(ownDevicePub) && !props.params?.member}>
+                  <Show when={request()}>
+                    <div class="ocid-access__section">
+                      <a href={host.navigation.pageHref({ id: "access" })}>All remote access</a>
+                      <Show when={!pendingMembers().length && !requestedNode()}>
+                        <p class="ocid-access__empty" role="status">
+                          This join request is no longer available here.
+                        </p>
+                      </Show>
+                    </div>
+                  </Show>
+                  <Show when={latest(ownDevicePub) && !props.params?.member && !request()}>
                     <InviteForm
-                      link={current().link}
+                      sandboxSetup={canManage() ? sandboxSetup : undefined}
                       motion={motion}
                       components={host.components}
                       roles={current().link.roles ?? []}
@@ -340,7 +375,8 @@ export function PeoplePage(props: {
                   <Show when={!props.params?.member}>
                     <PendingRequests
                       motion={motion}
-                      invites={(current().link.invites ?? []).filter((i) => i.status === "pending")}
+                      invites={pendingMembers()}
+                      reviewing={Boolean(request())}
                       fingerprints={latest(fingerprints)}
                       error={latest(error)}
                       readOnly={!latest(ownDevicePub)}
@@ -359,43 +395,50 @@ export function PeoplePage(props: {
                       }
                     />
                   </Show>
-                  <Members
-                    selectedMember={props.params?.member}
-                    selectedDevice={props.params?.device}
-                    navigation={host.navigation}
-                    motion={motion}
-                    members={current().link.members ?? []}
-                    components={host.components}
-                    roles={current().link.roles ?? []}
-                    onChangeRole={changeRole}
-                    error={latest(error)}
-                    notice={latest(notice)}
-                    readOnly={!latest(ownDevicePub)}
-                    invites={current().link.invites ?? []}
-                    ownerDevices={current().link.ownerDevices ?? []}
-                    disabled={!canManage()}
-                    locale={host.locale}
-                    nowMs={latest(nowMs)}
-                    sessionTitle={sessionTitleFrom(host)}
-                    onRemove={remove}
-                    onRemoveDevice={removeDevice}
-                  />
-                  <RecoveryUses
-                    uses={(current().link.recoveryUses ?? []).filter(
-                      (use) => !props.params?.member || use.accountId === props.params.member,
-                    )}
-                    members={current().link.members ?? []}
-                    navigation={host.navigation}
-                    locale={host.locale}
-                  />
+                  <Show when={!request()}>
+                    <Members
+                      selectedMember={props.params?.member}
+                      selectedDevice={props.params?.device}
+                      navigation={host.navigation}
+                      motion={motion}
+                      members={current().link.members ?? []}
+                      error={latest(error)}
+                      notice={latest(notice)}
+                      readOnly={!latest(ownDevicePub)}
+                      invites={current().link.invites ?? []}
+                      ownerDevices={current().link.ownerDevices ?? []}
+                      disabled={!canManage()}
+                      locale={host.locale}
+                      nowMs={latest(nowMs)}
+                      sessionTitle={sessionTitleFrom(host)}
+                      onRemove={remove}
+                      onRemoveDevice={removeDevice}
+                    />
+                    <RecoveryUses
+                      uses={(current().link.recoveryUses ?? []).filter(
+                        (use) => !props.params?.member || use.accountId === props.params.member,
+                      )}
+                      members={current().link.members ?? []}
+                      navigation={host.navigation}
+                      locale={host.locale}
+                    />
+                  </Show>
                 </section>
-                <Show when={latest(ownDevicePub) && !props.params?.member}>
+                <Show
+                  when={
+                    latest(ownDevicePub) &&
+                    !props.params?.member &&
+                    (!request() || requestedNode()?.inviteId)
+                  }
+                  keyed
+                >
                   <OperationError
                     error={latest(error)?.target === "nodes" ? latest(error) : null}
                   />
                   <NodeSection
                     host={host}
                     link={current().link}
+                    onlyInvite={requestedNode()}
                     disabled={!canManage()}
                     error={latest(error)?.target === "nodes" ? latest(error)?.message : undefined}
                     canCreate={Boolean(current().status.tunnel?.relayUrl)}
