@@ -10,7 +10,8 @@ export type ChatComposerPlusMenuView =
   | "connectors"
   | "libraries"
   | `library:${string}`
-  | `plugin:${string}`;
+  | `plugin:${string}`
+  | "session-tools";
 
 export type ChatComposerMenuSkill = {
   key: string;

@@ -17,26 +17,32 @@ ChatPRReaderTransport {
         }
     }
 
-    func pullRequestOverview(url: String, sessionKey: String) async throws -> Data? {
+    func pullRequestOverview(url: String, sessionKey: String, refresh: Bool) async throws -> Data? {
         let scoped = URL(string: url)?.host?.lowercased() != "github.com"
         let method = scoped ? "github.sessionDetail" : "github.detail"
-        guard await self.gatewayAdvertisesMethod(method) == true else { return nil }
+        guard let route = await self.currentSessionMutationRoute(),
+              await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true else { return nil }
         var params: [String: AnyCodable] = ["url": .init(url), "section": .init("overview")]
+        if refresh { params["refresh"] = .init(true) }
         if let agent = OpenClawChatSessionKey.agentID(from: sessionKey) ?? self
             .chatGatewayAgentID { params["agentId"] = .init(agent) }
         if scoped { params["sessionKey"] = .init(sessionKey) }
-        let data = try await self.requestChatGateway(.init(method: method, params: params, timeoutMs: 12000))
+        let data = try await self.gateway.request(
+            .init(method: method, params: params, timeoutMs: 12000),
+            ifCurrentRoute: route)
         // Some readers return the author image only from preview. Keep usable overview data if it isn't available.
         guard var doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any], doc["url"] as? String == url,
               doc["imageUrl"] as? String == nil, let author = doc["author"] as? String,
               !Task.isCancelled else { return data }
         let preview = scoped ? "github.sessionPreview" : "github.preview"
-        guard await self.gatewayAdvertisesMethod(preview) == true else { return data }
+        guard await self.gateway.supportsServerMethod(preview, ifCurrentRoute: route) == true else { return data }
         params.removeValue(forKey: "section")
-        guard let bytes = try? await self.requestChatGateway(.init(method: preview, params: params, timeoutMs: 8000)),
-              let profile = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              profile["url"] as? String == url, profile["author"] as? String == author,
-              let image = profile["imageUrl"] as? String else { return data }
+        guard let bytes = try? await self.gateway.request(
+            .init(method: preview, params: params, timeoutMs: 8000),
+            ifCurrentRoute: route),
+            let profile = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+            profile["url"] as? String == url, profile["author"] as? String == author,
+            let image = profile["imageUrl"] as? String else { return data }
         doc["imageUrl"] = image
         return try JSONSerialization.data(withJSONObject: doc)
     }
@@ -67,6 +73,9 @@ ChatPRReaderTransport {
 
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
     let gateway: GatewayNodeSession
+    private let subscriptions: IOSChatMessageSubscriptions
+    private let viewers: IOSChatSessionViewers
+    private let subscriptionOwner = UUID()
     private let widgetGateway: GatewayNodeSession?
     private(set) var globalAgentId: String?
     let outboxGatewayID: String?
@@ -89,7 +98,9 @@ ChatPRReaderTransport {
         globalAgentId: String? = nil,
         outboxGatewayID: String? = nil,
         mediaArtifactLoader: IOSMediaArtifactLoader? = nil,
-        sourceResourceLoader: IOSSourceResourceLoader? = nil)
+        sourceResourceLoader: IOSSourceResourceLoader? = nil,
+        subscriptions: IOSChatMessageSubscriptions = IOSChatMessageSubscriptions(),
+        viewers: IOSChatSessionViewers = IOSChatSessionViewers())
     {
         self.gateway = gateway
         self.widgetGateway = widgetGateway
@@ -97,6 +108,21 @@ ChatPRReaderTransport {
         self.outboxGatewayID = GatewayStableIdentifier.exact(outboxGatewayID)
         self.mediaArtifactLoader = mediaArtifactLoader
         self.sourceResourceLoader = sourceResourceLoader
+        self.subscriptions = subscriptions
+        self.viewers = viewers
+    }
+
+    func setActiveSessionKey(_ sessionKey: String) async throws {
+        try await self.subscriptions.update(
+            owner: self.subscriptionOwner, target: self.sessionTarget(for: sessionKey), gateway: self.gateway)
+    }
+
+    func setViewedSession(_ target: OpenClawChatSessionTarget?, owner: UUID) async {
+        await self.viewers.update(owner: owner, target: target, gateway: self.gateway)
+    }
+
+    func releaseActiveSessionSubscription() async {
+        try? await self.subscriptions.update(owner: self.subscriptionOwner, target: nil, gateway: self.gateway)
     }
 
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
@@ -607,6 +633,21 @@ ChatPRReaderTransport {
             request: { request in
                 try await self.gateway.request(request, ifCurrentRoute: route)
             })
+    }
+
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
+        guard let route = await self.currentSessionMutationRoute(),
+              let facts = await self.gateway.currentReactionAccess(ifCurrentRoute: route)
+        else { return nil }
+        let gateway = self.gateway
+        return await OpenClawChatCollaborationRouteLease(
+            routeID: facts.routeID,
+            methods: facts.methods,
+            userID: facts.userID,
+            connectionID: facts.connectionID,
+            hasMultiplePeople: gateway.hasMultipleSessionSharingIdentities(ifCurrentRoute: route),
+            isCurrent: { await gateway.currentRoute() == route },
+            send: { request in try await gateway.request(request, ifCurrentRoute: route) })
     }
 
     func resolveInlineWidgetResource(

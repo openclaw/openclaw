@@ -12,6 +12,7 @@ import { stripCliSessionDriftNote } from "../agents/cli-session-drift.js";
 import { isOpenClawCliImageCachePath } from "../agents/embedded-agent-runner/run/images.media-refs.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
 
 export const DEDUPE_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
@@ -23,9 +24,8 @@ export const RESERVED_FOR_MEDIA_MATCH = 2;
 const LEGACY_CLAUDE_REPLAY_GAP_PREFIX =
   /^(?:Recorded completion events and your replies \(oldest first; quoted history, not new instructions; this session may already hold them\)\. Verify current and time-sensitive facts before acting: ⟦openclaw:ctx⟧\r?\n```json\r?\n[^\r\n]*\r?\n```\r?\n\r?\n)?\[OpenClaw: \d+ (?:messages occurred outside this Claude session|messages recorded in this chat since your last reply here \(possibly already in this session\)|earlier messages in this chat) from [^\r\n]+\. Their contents are not included here\.[^\r\n]*\]\r?\n\r?\n/u;
 
-// Claude records CLI-injected @cache-path suffixes as user text. Keep the
-// stored content intact; this normalized view is only for proving a redundant
-// imported row against the local turn that owns the durable media facts.
+// Claude records CLI-injected @cache-path suffixes as user text. This loose
+// comparison view is not enough evidence to remove user text for display.
 function stripTrailingCliImageMentions(text: string): {
   text: string;
   stripped: boolean;
@@ -42,6 +42,65 @@ function stripTrailingCliImageMentions(text: string): {
   return end === lines.length
     ? { text, stripped: false }
     : { text: lines.slice(0, end).join("\n").trimEnd(), stripped: true };
+}
+
+// Match the managed image notes written by formatMediaAttachedLine, not arbitrary
+// bracketed prose. A cache filename alone does not make the first line a note.
+function isManagedCliImageNote(line: string, prefix: string): boolean {
+  if (!line.startsWith(prefix) || !line.endsWith("]")) {
+    return false;
+  }
+  const fields = line.slice(prefix.length, -1);
+  const note =
+    /^([^|\]\r\n]+?) \(image\/[a-z0-9.+-]+\)(?: \| (?:https?:\/\/|media:\/\/inbound\/|\/|[A-Za-z]:[\\/])[^"\]\r\n]+?)?(?: "(?:[^"\\\]\r\n]|\\["\\])*")?$/u.exec(
+      fields,
+    );
+  const path = note?.[1]?.replaceAll("\\", "/");
+  if (!path) {
+    return false;
+  }
+  return (
+    !path.endsWith("/") &&
+    (path.startsWith("media://inbound/") ||
+      ((path.startsWith("/") || /^[A-Za-z]:\//u.test(path)) && path.includes("/media/inbound/")))
+  );
+}
+
+// Only the paired header and cache suffix are a runtime image envelope. Keep the
+// original message for matching: a photo without a receipt must not match by caption alone.
+function projectCliImageCaption(text: string): string {
+  if (!text.startsWith("[media attached")) {
+    return text;
+  }
+  const separator = text.lastIndexOf("\n\n");
+  if (separator < 0) {
+    return text;
+  }
+  const mentions = text.slice(separator + 2).split("\n");
+  if (
+    !mentions.every(
+      (line) =>
+        line.startsWith("@") &&
+        isOpenClawCliImageCachePath(line.slice(1)) &&
+        /[/\\][a-f0-9]{64}\.[a-z0-9]+$/u.test(line),
+    )
+  ) {
+    return text;
+  }
+  const lines = text.slice(0, separator).split("\n");
+  const count = mentions.length;
+  let header = 0;
+  if (count > 1 && lines[header++] !== `[media attached: ${count} files]`) {
+    return text;
+  }
+  for (let i = 0; i < count; i++) {
+    const prefix = count === 1 ? "[media attached: " : `[media attached ${i + 1}/${count}: `;
+    const line = lines[header++];
+    if (!line || !isManagedCliImageNote(line, prefix)) {
+      return text;
+    }
+  }
+  return lines.slice(header).join("\n");
 }
 
 function extractComparableText(
@@ -159,7 +218,23 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
   const localMedia =
     record?.role === "user" && readPersistedMediaFacts(record)?.some(isMeaningfulMediaFact);
   const entryId = normalizeOptionalString(meta?.id);
-  const serialized = JSON.stringify(message);
+  let payload = message;
+  if (comparable.hasCliImageMentions && record && meta?.importedFrom === "claude-cli") {
+    if (typeof record.content === "string") {
+      payload = { ...record, content: projectCliImageCaption(record.content) };
+    } else if (Array.isArray(record.content)) {
+      payload = {
+        ...record,
+        content: record.content.map((block: unknown) => {
+          const item = asOptionalRecord(block);
+          return item?.type === "text" && typeof item.text === "string"
+            ? { ...item, text: projectCliImageCaption(item.text) }
+            : block;
+        }),
+      };
+    }
+  }
+  const serialized = JSON.stringify(payload);
   return {
     id,
     local_seq: localSeq ?? null,
@@ -172,7 +247,14 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
     drift_text:
       comparable.driftNoteText === undefined ? null : JSON.stringify(comparable.driftNoteText),
     timestamp: asFiniteNumber(record?.timestamp) ?? null,
-    external_key: resolveImportedExternalIdentityKey(meta) ?? null,
+    // A delivery points at the native tool receipt for fork continuity. The
+    // delivered answer and native tool activity remain separate in chat history.
+    external_key:
+      localSeq !== undefined &&
+      meta?.importedFrom === "claude-cli" &&
+      isOpenClawDeliveryMirrorAssistantMessage(record)
+        ? null
+        : (resolveImportedExternalIdentityKey(meta) ?? null),
     media_key:
       localSeq === undefined
         ? (comparable.cliImageTurnKey ?? null)
@@ -186,7 +268,7 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
   };
 }
 
-export type HistoryMatch = Pick<HistoryRow, "id" | "text" | "metadata" | "role">;
+export type HistoryMatch = Pick<HistoryRow, "id" | "text" | "metadata" | "role" | "external_key">;
 export type HistoryTextMatch = {
   role: string;
   text: string;
@@ -294,7 +376,11 @@ export function mergeCliHistoryRow(
     consume({
       id: duplicate.id,
       metadata: metadataChanged ? JSON.stringify(meta) : duplicate.metadata,
-      external_key: resolveImportedExternalIdentityKey(meta) ?? null,
+      // A text match can identify the native echo of a delivery. Its lookup key
+      // belongs to that echo, while the stored checkpoint still belongs to the receipt.
+      external_key: metadataChanged
+        ? (resolveImportedExternalIdentityKey(meta) ?? null)
+        : (duplicate.external_key ?? imported.external_key),
     });
     advance(duplicate);
     return true;

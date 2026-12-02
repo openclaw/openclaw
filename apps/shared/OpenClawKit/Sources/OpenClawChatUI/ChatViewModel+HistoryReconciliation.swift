@@ -75,7 +75,7 @@ extension OpenClawChatViewModel {
         sanitized.content = message.content.map { content in
             guard let text = content.text else { return content }
             var sanitized = content
-            sanitized.text = ChatMarkdownPreprocessor.preprocess(markdown: text).cleaned
+            sanitized.text = ChatMarkdownPreprocessor.preprocess(markdown: text, extractImages: false).cleaned
             return sanitized
         }
         return sanitized

@@ -296,7 +296,7 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             }
         }
         #expect(messageRows.count == 2)
-        #expect(messageRows.map(\.position) == [0, 1])
+        #expect(messageRows[0].position < messageRows[1].position)
         #expect(messageRows.map(\.idempotencyKey) == ["run-1:user", "run-1"])
         #expect(messageRows[0].payloadJSON.contains("\"role\":\"user\""))
         #expect(!messageRows[0].payloadJSON.hasPrefix("["))
@@ -591,6 +591,66 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(await store.loadTranscript(sessionKey: "partition-0").isEmpty)
         #expect(await store.loadTranscript(
             sessionKey: "partition-\(OpenClawChatSQLiteTranscriptCache.maxCachedTranscripts)").isEmpty == false)
+
+        let revisited = await store.loadTranscript(sessionKey: "partition-1")
+        await store.storeTestTranscript(sessionKey: "partition-1", messages: revisited)
+        await store.storeTestTranscript(
+            sessionKey: "another", messages: [cacheMessage(role: "user", text: "new", timestamp: 100)])
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "partition-1")) == ["p1"])
+        #expect(await store.loadTranscript(sessionKey: "partition-2").isEmpty)
+    }
+
+    @Test(arguments: [true, false], [false, true])
+    func `transcript writes follow changed rows`(atEnd: Bool, densePositions: Bool) async throws {
+        func changes() async throws -> Int {
+            try await self.databases.cacheQueue.read { db in
+                let count = try Int.fetchOne(db, sql: "SELECT total_changes()")
+                return try #require(count)
+            }
+        }
+        let limit = OpenClawChatSQLiteTranscriptCache.maxCachedMessagesPerSession
+        var messages = (0..<limit).map { cacheMessage(role: "assistant", text: "m\($0)", timestamp: Double($0)) }
+        await store.storeTestTranscript(sessionKey: "main", messages: messages)
+        if densePositions {
+            // Previously shipped caches used consecutive positions, with no space between neighbors.
+            try await databases.cacheQueue.write { db in
+                let ids = try Int64.fetchAll(db, sql: "SELECT rowid FROM cached_messages ORDER BY position")
+                for (position, id) in ids.enumerated() {
+                    try db.execute(
+                        sql: "UPDATE cached_messages SET position = ? WHERE rowid = ?",
+                        arguments: [position, id])
+                }
+            }
+        }
+        let initial = try await changes()
+        await store.storeTestTranscript(sessionKey: "main", messages: messages)
+        #expect(try await changes() == initial)
+        messages[limit - 1].content = [.init(type: "text", text: "edited")]
+        await store.storeTestTranscript(sessionKey: "main", messages: messages)
+        #expect(try await changes() == initial + 1)
+        let key = "ack:user"
+        let time = atEnd ? Double(limit) : Double(limit) - 1.5
+        let ack = cacheMessage(role: "user", text: "confirmed", timestamp: time, idempotencyKey: key)
+        await store.mergeCanonicalTranscriptMessage(
+            sessionKey: "main", agentID: nil, message: ack, canonicalMessageIdempotencyKey: key)
+        let confirmationWrites = try await changes() - initial - 1
+        let expectedWrites = densePositions && !atEnd ? 2 : 1
+        #expect(confirmationWrites == expectedWrites)
+        await store.mergeCanonicalTranscriptMessage(
+            sessionKey: "main", agentID: nil, message: ack, canonicalMessageIdempotencyKey: key)
+        #expect(try await changes() == initial + 1 + confirmationWrites)
+        let storageTypes = try await databases.cacheQueue.read { db in
+            try String.fetchAll(db, sql: "SELECT DISTINCT typeof(payload_json) FROM cached_messages")
+        }
+        #expect(storageTypes == ["text"])
+        try databases.close()
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let stored = await reopened.store(gatewayID: "gw-a").loadTranscript(sessionKey: "main")
+        var expected = Array(messages.dropFirst())
+        expected.insert(ack, at: atEnd ? expected.count : expected.count - 1)
+        #expect(messageTexts(stored) == messageTexts(expected))
+        #expect(stored.filter { $0.idempotencyKey == key }.count == 1)
     }
 
     @Test func `empty transcript deletes its partition`() async throws {
