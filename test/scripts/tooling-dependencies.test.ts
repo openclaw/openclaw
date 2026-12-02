@@ -39,19 +39,22 @@ function expectRun(
   return result;
 }
 
-it("bootstraps the timing refit package command without a local install", () => {
+it.each([
+  {
+    entry: "ci-refit-test-timings",
+    args: JSON.parse(readFileSync("package.json", "utf8"))
+      .scripts["ci:timings:refit"].split(" ")
+      .slice(1),
+  },
+  { entry: "crabbox-setup", args: ["scripts/crabbox-setup.mjs"] },
+])("bootstraps $entry without a local install", ({ entry, args }) => {
   const root = tempDirs.make("openclaw-timing-tooling-");
   const fixture = createToolingDependencyFixture(root, true);
-  copyFileSync(
-    "scripts/ci-refit-test-timings.mjs",
-    join(fixture.checkout, "scripts/ci-refit-test-timings.mjs"),
-  );
+  copyFileSync(`scripts/${entry}.mjs`, join(fixture.checkout, `scripts/${entry}.mjs`));
   copyFileSync(
     join(fixture.checkout, "scripts/crabbox-wrapper.mts"),
-    join(fixture.checkout, "scripts/ci-refit-test-timings.mts"),
+    join(fixture.checkout, `scripts/${entry}.mts`),
   );
-  const command = JSON.parse(readFileSync("package.json", "utf8")).scripts["ci:timings:refit"];
-  const [, ...args] = command.split(" ");
   const result = spawnSync(process.execPath, [...args, "--help"], {
     cwd: fixture.checkout,
     env: fixture.env,
