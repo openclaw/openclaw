@@ -447,7 +447,7 @@ extension OpenClawChatViewModel {
         return result
     }
 
-    func matchesCurrentSessionKey(incoming: String, current: String) -> Bool {
+    public func matchesCurrentSessionKey(incoming: String, current: String) -> Bool {
         self.matchesCurrentSessionKey(
             incoming: incoming,
             agentId: self.sessions.first(where: { $0.key == incoming })?.agentId,
