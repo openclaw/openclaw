@@ -49,14 +49,14 @@ it("appends grouped inventory without moving focus and completes later filters",
   expect(rows().length).toBeGreaterThan(0);
   expect(rows().length).toBeLessThan(skills.length);
   expect(container.querySelectorAll(".skills-group")).toHaveLength(1);
-  expect(container.querySelector(".skills-group .settings-count")?.textContent).toBe("500");
-  expect(container.querySelector(".skills-group")?.getAttribute("aria-busy")).toBe("true");
+  const firstGroup = container.querySelector(".skills-group")!;
+  expect(firstGroup.querySelector(".settings-count")?.textContent).toBe("500");
+  expect(firstGroup.getAttribute("aria-busy")).toBe("true");
   const first = rows()[0]!;
   first.focus();
-  await waitForSolid(() => {
-    expect(rows()).toHaveLength(1_000);
-    expect(container.querySelectorAll('.skills-group[aria-busy="true"]')).toHaveLength(0);
-  });
+  await expect.element(firstGroup).toHaveAttribute("aria-busy", "false");
+  expect(rows()).toHaveLength(skills.length);
+  expect(container.querySelector('.skills-group[aria-busy="true"]')).toBeNull();
   expect(rows()[0]).toBe(first);
   expect(document.activeElement).toBe(first);
   expect(rows()[499]?.getAttribute("aria-label")).toBe("Open Inventory skill 0998 details");

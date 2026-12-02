@@ -750,9 +750,8 @@ describe("personal navigation rail", () => {
     const patch = vi.spyOn(sessions.sessions, "patch");
     patch.mockRejectedValueOnce(new Error("Move rejected"));
     drop();
-    await vi.waitFor(() =>
-      expect(sidebar.sessionData.sessionMutationError).toContain("Move rejected"),
-    );
+    await vi.dynamicImportSettled();
+    expect(sidebar.sessionData.sessionMutationError).toContain("Move rejected");
     expect(sidebar.sidebarEntries).toEqual([pin, shortcut]);
     const receipt = {
       ok: true as const,
