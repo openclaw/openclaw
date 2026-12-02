@@ -1934,6 +1934,17 @@ describe("cron method validation", () => {
     messageIncludes: "failureAlert.channel",
   } as const;
 
+  it("rejects a malformed failure-alert URL when an edit keeps the stored webhook mode", async () => {
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { failureAlert: { to: "https//alerts.example.invalid/cron" } } },
+      createCronJob({
+        failureAlert: { mode: "webhook", to: "https://alerts.example.invalid/cron" },
+      }),
+    );
+    expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes: "failureAlert.to" });
+    expect(context.cron.update).not.toHaveBeenCalled();
+  });
+
   function globalFailureAlertConfig(
     config: OpenClawConfig,
     failureAlert: NonNullable<OpenClawConfig["cron"]>["failureAlert"],
@@ -1989,6 +2000,13 @@ describe("cron method validation", () => {
       expectResponseError(respond, failureAlertChannelError);
     });
   }
+
+  const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
+  failureAlertUpdateAccepted(
+    "allows an editor to resend an unchanged legacy webhook when editing the description",
+    { description: "New description", failureAlert: legacyWebhook },
+    createCronJob({ failureAlert: legacyWebhook }),
+  );
 
   // An explicit job channel selects announce routing ahead of the global
   // webhook destination, so the canonical resolver must validate it.

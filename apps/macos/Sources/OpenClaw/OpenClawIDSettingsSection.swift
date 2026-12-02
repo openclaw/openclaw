@@ -318,7 +318,7 @@ struct OpenClawIDSettingsSection: View {
                 Text("Your assistant can’t use this Mac’s commands, screen or camera.")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
-                    self.plain("To remove this Mac, open Your devices on another of your devices, or ask an owner.")
+                    self.plain("To remove this Mac, open Signed-in devices on another of your devices, or ask an owner.")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button("Open Dashboard") { self.model.retryPrimarySelection() }.disabled(self.model.busy)

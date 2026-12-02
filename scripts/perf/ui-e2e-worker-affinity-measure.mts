@@ -39,6 +39,29 @@ if (process.argv.includes("--prepare-worker")) {
             .digest("hex"),
         }),
     );
+    const target = process.argv.find((arg) => arg.startsWith("--test-target="))?.split("=")[1];
+    if (target) {
+      const { runManagedCommand } = await import("../lib/managed-child-process.mts");
+      const code = await workers.withBorrower((onReady) =>
+        runManagedCommand({
+          bin: process.execPath,
+          args: [
+            path.join(root, "scripts/lib/vitest-worker-bootstrap.mts"),
+            workers.descriptor.directory,
+            ...(preset === "full" ? [] : [`--worker-preset=${preset}`]),
+            path.join(root, "scripts/run-vitest.mjs"),
+            target,
+            "--maxWorkers=1",
+          ],
+          cwd: root,
+          env: process.env,
+          stdio: ["ignore", "inherit", "inherit", "ipc"],
+          requireProcessTreeExit: process.platform !== "win32",
+          onReady,
+        }),
+      );
+      assert.equal(code, 0, "Measured test run failed");
+    }
   } finally {
     await workers.dispose();
   }

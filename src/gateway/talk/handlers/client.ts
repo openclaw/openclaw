@@ -530,6 +530,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
                     runId,
                     expectedEntry: chat,
                     stopReason: "voice session binding failed",
+                    diagnosticReason: "talk",
                   });
                 }
                 release();

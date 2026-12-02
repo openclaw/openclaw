@@ -26,6 +26,7 @@ import { createToolResultPromptProjectionState } from "../session-prompt-state.j
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
+import { contextPressureSignal, resolveProjectedRequestPressure } from "./preemptive-compaction.js";
 import {
   createRequestBoundaryCompaction,
   resolveRequestBoundaryCompaction,
@@ -615,6 +616,32 @@ describe("ChatGPT V2 at the embedded normal request boundary", () => {
     ).resolves.toBeUndefined();
     expect(requests).toHaveLength(0);
     expect(f.onFallback).not.toHaveBeenCalled();
+  });
+
+  it("admits the V2 request on the triggering request's measured history", async () => {
+    const f = await fixture();
+    // The first two history messages cost more than the 8k budget when estimated from scratch.
+    f.onModelRequest
+      .mockReturnValueOnce({ requestIndex: 1, messageCount: 2, contextTokens: 7_000 })
+      .mockImplementationOnce((_model, context, _signal, fixedTokenPressure, previousRequest) => {
+        const decision = resolveProjectedRequestPressure({
+          context,
+          previousRequest,
+          fixedTokenPressure,
+          contextTokenBudget: f.boundaryParams.contextTokenBudget,
+          reserveTokens: 0,
+        });
+        if (decision.route !== "fits") {
+          throw contextPressureSignal("overflow");
+        }
+        return previousRequest;
+      });
+
+    await f.submit();
+    expect(requests.map((request) => request.input.at(-1)?.type)).toEqual([
+      "compaction_trigger",
+      "compaction",
+    ]);
   });
 
   it("compacts through a provider stream that dispatches after returning", async () => {

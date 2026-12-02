@@ -33,7 +33,7 @@ it("records explicit Code Mode Stop at debug and a separate timeout at error", a
     const { tools } = createCatalogCodeModeHarness();
     const exec = tools[0]!;
     for (const [id, reason] of [
-      ["explicit-stop", createAgentRunDirectAbortError(true)],
+      ["explicit-stop", createAgentRunDirectAbortError("user-stop")],
       ["timeout", new DOMException("timed out", "TimeoutError")],
     ] as const) {
       const result = await exec.execute(id, { code: "return 1;" }, AbortSignal.abort(reason));

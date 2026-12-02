@@ -240,14 +240,15 @@ export async function recoverEmbeddedRunAttempt(input: {
     midTurnPrecheck && midTurnBatchSettled && !asyncActivity;
   // A provider can reject the next prompt after writes have settled. Compact
   // their recorded results under this owner without replaying the original task.
-  const canRecoverSettledToolResults =
+  const canContinueToolResults =
     !runtime.pluginHarnessOwnsTransport &&
     !terminalInterrupted &&
     (!promptError || promptErrorSource === "prompt") &&
-    settledEvidence.allToolsProvenSettled &&
     toolsAllowContinuation &&
     !attempt.yieldDetected &&
     !attempt.clientToolCalls;
+  const canRecoverSettledToolResults =
+    canContinueToolResults && settledEvidence.allToolsProvenSettled;
   const { signalOwnedInterruption } = terminalState;
   const assistantOverflowCandidate =
     recoveryAssistant?.stopReason === "error" || recoveryAssistant?.stopReason === "length"
@@ -309,6 +310,13 @@ export async function recoverEmbeddedRunAttempt(input: {
     recordRecoveryDecision("rejected", "hook_block");
     return completeBlocked("hook_block", formatErrorMessage(promptError));
   }
+  // A tool-free retry has no new settlement evidence. It neither erases a
+  // proven batch nor makes an earlier unproven effect safe to hand off.
+  const settledRunTools = input.contextRecoveryState.observeToolSettlement(
+    currentAttemptReplaySafe && attempt.itemLifecycle.startedCount === 0
+      ? undefined
+      : settledEvidence.allToolsProvenSettled && toolsAllowContinuation,
+  );
   const requestedSelection = await shouldSwitchToLiveModel({
     cfg: params.config,
     sessionPersistence: params.sessionPersistence,
@@ -622,7 +630,10 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   // Profile rotation and original-prompt replay still require replay-safe evidence.
-  if (!currentAttemptReplaySafe) {
+  if (
+    !currentAttemptReplaySafe ||
+    (failureReason === "rate_limit" && !attempt.replayMetadata.replaySafe)
+  ) {
     // A rate limit the same model cannot wait out may still move a settled turn to
     // the next configured model. That candidate continues this transcript with the
     // recorded tool results; it never resends the request or reruns the tools.
@@ -630,7 +641,8 @@ export async function recoverEmbeddedRunAttempt(input: {
       failureReason === "rate_limit" &&
       !promptError &&
       !outputLimitFailure &&
-      canRecoverSettledToolResults &&
+      settledRunTools &&
+      canContinueToolResults &&
       !signalOwnedInterruption &&
       !externalAbort &&
       attempt.itemLifecycle.activeCount === 0 &&

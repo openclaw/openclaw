@@ -176,7 +176,7 @@ export function handleChatSelectionPointerUp(
             current.getRangeAt(0) === range &&
             current.toString() === text
           ) {
-            showChatSelectionToolbar(threadRoot, range, text, actions);
+            showChatSelectionToolbar(threadRoot, current, actions);
           }
         })
         .catch((error: unknown) => {
