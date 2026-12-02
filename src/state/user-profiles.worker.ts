@@ -28,6 +28,7 @@ import {
   selectUserProfileRoleAuthority,
 } from "./user-profile-github-identity.js";
 import {
+  deleteOpenClawIdInvitePlaceholders,
   ensureOpenClawIdInvitePlaceholder,
   ensureOpenClawIdUserProfile,
   linkOpenClawIdUserProfile,
@@ -156,6 +157,11 @@ const userProfileWriteOperations = {
     "userProfiles.ensureOpenClawIdInvitePlaceholder",
     (input: Parameters<typeof ensureOpenClawIdInvitePlaceholder>[0], owned) =>
       ensureOpenClawIdInvitePlaceholder(input, owned),
+  ),
+  "userProfiles.deleteOpenClawIdInvitePlaceholders": createUserProfileWriteOperation(
+    "userProfiles.deleteOpenClawIdInvitePlaceholders",
+    (input: Parameters<typeof deleteOpenClawIdInvitePlaceholders>[0], owned) =>
+      deleteOpenClawIdInvitePlaceholders(input, owned),
   ),
   "userProfiles.linkOpenClawId": createUserProfileWriteOperation(
     "userProfiles.linkOpenClawId",

@@ -37,6 +37,7 @@ export type OpenClawIdMemberProfiles = {
     role: string;
     reuseProfileIds: readonly string[];
   }) => Promise<{ id: string; displayName: string | null }>;
+  deleteInvitePlaceholders: (profileIds: readonly string[]) => Promise<unknown>;
   link: (
     input: Parameters<typeof linkCanonicalOpenClawIdUserProfile>[0],
   ) => ReturnType<typeof linkCanonicalOpenClawIdUserProfile>;
@@ -55,6 +56,14 @@ export const canonicalMemberProfiles: OpenClawIdMemberProfiles = {
     return ensureCanonicalOpenClawIdInvitePlaceholder(input, {
       onCommitted: (id) => invalidateOperatorRolePolicy(id, { roleOnly: true }),
     });
+  },
+  async deleteInvitePlaceholders(profileIds) {
+    const { deleteCanonicalOpenClawIdInvitePlaceholders } =
+      await import("../../state/user-profile-writes.js");
+    return deleteCanonicalOpenClawIdInvitePlaceholders(
+      { profileIds },
+      { onCommitted: (id) => invalidateOperatorRolePolicy(id, { roleOnly: true }) },
+    );
   },
   async link(input) {
     const { linkCanonicalOpenClawIdUserProfile } =
