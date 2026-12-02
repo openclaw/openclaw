@@ -360,6 +360,17 @@ html.openclaw-native-macos.openclaw-native-web-chrome
       0 1;
   }
 
+  /* Paint the title mark on the sidebar border itself so resizing can't misalign them. */
+  &.shell--session:not(.shell--nav-collapsed) .shell-nav {
+    --titlebar-center: calc(var(--rail-header-height) / 2);
+    border-image-source: linear-gradient(
+      transparent calc(var(--titlebar-center) - 8px),
+      var(--resize-handle-rest-color) 0 calc(var(--titlebar-center) + 8px),
+      transparent 0 var(--rail-header-height),
+      var(--resize-handle-rest-color) 0
+    );
+  }
+
   .sidebar-resizer {
     margin-top: var(--rail-header-height);
   }
