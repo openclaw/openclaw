@@ -2051,6 +2051,7 @@ src/secrets/channel-contract-api.ts
 src/secrets/channel-env-var-names.ts
 src/secrets/channel-env-vars.ts
 src/secrets/channel-secret-basic-runtime.ts
+src/secrets/egress-proxy/environment.ts
 src/secrets/exact-hostname.ts
 src/secrets/model-provider-header-policy.ts
 src/secrets/official-external-channel-secret-contract.ts

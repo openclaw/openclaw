@@ -6,14 +6,14 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { MCP_APP_OPEN_EVENT, type McpAppOpenDetail } from "../../components/mcp-app-launch.ts";
-import { MCP_APP_RESOURCE_MENTION_EVENT } from "../../components/mcp-app-resource-mention.ts";
 import {
   MCP_APP_CONTEXT_EVENT,
   MCP_APP_FILE_OPEN_EVENT,
   MCP_APP_MESSAGE_EVENT,
   WIDGET_PROMPT_EVENT,
   type McpAppMessageEventDetail,
-} from "../../components/mcp-app-security.ts";
+} from "../../components/mcp-app-pane-events.ts";
+import { MCP_APP_RESOURCE_MENTION_EVENT } from "../../components/mcp-app-resource-mention.ts";
 import { requestMcpAppDisplayMode } from "../../components/mcp-app-sidebar.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { readMcpAppContexts } from "../../lib/mcp-app-context.ts";

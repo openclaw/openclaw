@@ -9,6 +9,8 @@ enum PostAppUpdateCoreUpdate: String, Codable, Sendable {
 }
 
 struct PostAppUpdateReceipt: Codable, Equatable, Sendable {
+    fileprivate static let unknownPreviousVersion = "unknown"
+
     let fromVersion: String
     let toVersion: String
     let recordedAt: Date
@@ -26,6 +28,12 @@ struct PostAppUpdateReceipt: Codable, Equatable, Sendable {
 
     var hasPendingRuntimeMigration: Bool {
         !self.coreUpdatePending && (self.setupRecovery || self.gatewayUpdateIncomplete)
+    }
+
+    var needsOnlyNotificationForVerifiedBundle: Bool {
+        guard !self.coreUpdatePending, !self.hasPendingRuntimeMigration else { return false }
+        return self.fromVersion == Self.unknownPreviousVersion || self.notificationAttempts > 0 || self
+            .notificationInFlight
     }
 
     init(
@@ -159,7 +167,7 @@ enum PostAppUpdateReceiptStore {
             // The first recorder-capable build has no prior launch marker. An
             // onboarded install is therefore an upgrade; fresh installs were gated above.
             let bootstrap = PostAppUpdateReceipt(
-                fromVersion: previousVersion ?? "unknown",
+                fromVersion: previousVersion ?? PostAppUpdateReceipt.unknownPreviousVersion,
                 toVersion: currentVersion,
                 recordedAt: now,
                 gatewayUpdateIncomplete: self.pending(

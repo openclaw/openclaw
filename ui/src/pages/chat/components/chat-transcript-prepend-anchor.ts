@@ -1,6 +1,6 @@
 import type { Range, Virtualizer } from "@tanstack/virtual-core";
-import { captureChatSessionScrollPosition } from "../scroll.ts";
 import { extractTranscriptRange } from "./chat-transcript-range.ts";
+import { captureChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import type { TranscriptProjectionSource } from "./chat-transcript-session.ts";
 
 type ChatTranscriptPrependAnchor = {

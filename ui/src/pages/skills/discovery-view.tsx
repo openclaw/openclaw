@@ -10,12 +10,17 @@ import {
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { registryCategoryIcon } from "../../components/solid/registry-category-icon.tsx";
-import { SettingsEmpty, SettingsGroup } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsEmpty,
+  SettingsGroup,
+  SettingsStatus,
+} from "../../components/solid/settings-ui.tsx";
 import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatNumber } from "../../lib/format.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { isSkillAvailable } from "../../lib/skills-shared.ts";
 import type { ClawHubSearchResult } from "../../lib/skills/clawhub-search.ts";
 import { PluginCatalogGrid } from "../plugins/catalog-grid.tsx";
 import { renderCatalogGridSkeleton } from "../plugins/catalog-skeleton.tsx";
@@ -194,6 +199,20 @@ function InstalledShelf(props: { entries: SkillDiscoveryEntry[]; onOpen: () => v
           {t("skillGroups.installed")} (
           <data value={props.entries.length}>{formatNumber(props.entries.length)}</data>)
         </strong>
+        <Show
+          when={
+            props.entries.filter(
+              ({ skill }) => skill?.missingFiles && !skill.disabled && isSkillAvailable(skill),
+            ).length
+          }
+        >
+          {(count) => (
+            <SettingsStatus
+              kind="muted"
+              label={t("skillsPage.brokenLinksCount", { count: String(count()) })}
+            />
+          )}
+        </Show>
         <span class="skill-installed-shelf__names" aria-hidden="true">
           {props.entries
             .slice(0, 12)
