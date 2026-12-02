@@ -225,17 +225,17 @@ export async function waitForGatewayHealthyRestart(
       await read("setup", async () => undefined);
       return withWaitContext(snapshot, "timeout", 0);
     }
-    const probeContext =
-      params.probeContext ??
-      (await read("probe-context", () =>
+    let probeContext = params.probeContext;
+    const loadProbeContext = async () =>
+      (probeContext ??= await read("probe-context", () =>
         resolveGatewayRestartProbeContext(params.env, undefined, signal, params.config).catch(
-          () => ({
-            auth: undefined,
-            config: {},
-          }),
+          () => ({ auth: undefined, config: params.config ?? {} }),
         ),
       ));
-    const configuredProbe = createConfiguredGatewayLocalProbe(probeContext.config);
+    // Managed lifecycle already captured config. Use it for HTTP startup checks
+    // without reading (and caching a miss from) the secret store during migration.
+    const probeConfig = probeContext?.config ?? params.config ?? (await loadProbeContext()).config;
+    const configuredProbe = createConfiguredGatewayLocalProbe(probeConfig);
     const probeHosts =
       params.probeHosts ??
       (await read("probe-hosts", async () => {
@@ -256,7 +256,7 @@ export async function waitForGatewayHealthyRestart(
         requireChannelHealth: params.requireChannelHealth,
         requireOwnedListener: params.requireOwnedListener,
         allowUnattributedDiagnosticProbe: params.allowUnattributedDiagnosticProbe,
-        probeContext,
+        loadProbeContext,
         configuredProbe,
         probeHosts,
         timeoutMs: inspectionTimeoutMs(),
