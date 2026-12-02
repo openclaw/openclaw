@@ -5341,6 +5341,9 @@ extension NodeAppModel {
         struct SessionsListResult: Decodable {
             var sessions: [SessionRow]
         }
+        struct SessionEntriesResult: Decodable {
+            var sessions: [OpenClawChatSessionEntry]
+        }
 
         do {
             guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
@@ -5356,6 +5359,7 @@ extension NodeAppModel {
                 timeoutMs: 10000)
             let response = try await operatorGateway.request(request, ifCurrentRoute: sourceRoute)
             let decoded = try JSONDecoder().decode(SessionsListResult.self, from: response)
+            let entries = (try? JSONDecoder().decode(SessionEntriesResult.self, from: response))?.sessions ?? []
             let sorted = decoded.sessions.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
             let selected = sorted.first { row in
                 row.key == sourceMainSessionKey &&
@@ -5372,8 +5376,76 @@ extension NodeAppModel {
             self.shareDeliveryChannel = channel
             self.shareDeliveryTo = to
             self.updateShareRelayRouteIfConfigured()
+            self.saveShareRecentDestinations(
+                entries,
+                gatewayID: sourceGatewayID,
+                agentID: sourceAgentID,
+                mainSessionKey: sourceMainSessionKey)
         } catch {
             // Best-effort only.
+        }
+    }
+
+    /// The share sheet cannot list sessions itself; it offers what the app saw for this agent.
+    private func saveShareRecentDestinations(
+        _ entries: [OpenClawChatSessionEntry],
+        gatewayID: String,
+        agentID: String?,
+        mainSessionKey: String)
+    {
+        guard let relay = ShareGatewayRelaySettings.loadConfig(),
+              GatewayStableIdentifier.matches(relay.gatewayStableID, gatewayID)
+        else { return }
+        let agentID = Self.trimmedOrNil(agentID)
+        ShareGatewayRelaySettings.saveRecentDestinations(ShareRecentDestinations(
+            gatewayStableID: relay.gatewayStableID,
+            homeSessionKey: mainSessionKey,
+            agentID: agentID,
+            agentName: agentID.map { self.chatAgentDisplayName(for: $0) },
+            agentAvatar: agentID.flatMap { self.agentAvatarImage(for: $0) }.flatMap(Self.shareAvatarData),
+            sessions: Self.shareRecentSessions(from: entries, mainSessionKey: mainSessionKey, agentID: agentID)))
+    }
+
+    static func shareRecentSessions(
+        from entries: [OpenClawChatSessionEntry],
+        mainSessionKey: String,
+        agentID: String?,
+        limit: Int = 8) -> [ShareRecentSession]
+    {
+        // The list names the main chat "agent:<id>:main" while the relay may hold the bare "main".
+        var homeKeys: Set<String> = [mainSessionKey]
+        if let agentID { homeKeys.insert("agent:\(agentID):\(mainSessionKey)") }
+        // Subagent and scheduled (cron) sessions are not offered as share destinations.
+        let candidates = entries
+            .filter { !$0.key.contains(":subagent:") && !$0.key.contains(":cron:") }
+            .sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
+        let sessions = candidates.compactMap { entry -> ShareRecentSession? in
+            // Untitled sessions would all read the same; only the main chat keeps its fallback name.
+            let isHome = homeKeys.contains(entry.key)
+            let title = isHome
+                ? SessionPresentation.title(entry)
+                : SessionPresentation.title(entry, includesRoutingFallback: false)
+            guard let title else { return nil }
+            return ShareRecentSession(
+                sessionKey: isHome ? mainSessionKey : entry.key,
+                title: title,
+                updatedAtMs: entry.updatedAt)
+        }
+        return Array(sessions.prefix(limit))
+    }
+
+    private static func shareAvatarData(_ image: UIImage) -> Data? {
+        let side: CGFloat = 96
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let scale = max(side / max(image.size.width, 1), side / max(image.size.height, 1))
+        let drawn = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).pngData { _ in
+            image.draw(in: CGRect(
+                x: (side - drawn.width) / 2,
+                y: (side - drawn.height) / 2,
+                width: drawn.width,
+                height: drawn.height))
         }
     }
 

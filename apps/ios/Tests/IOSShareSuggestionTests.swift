@@ -1,4 +1,5 @@
 import Intents
+import OpenClawChatUI
 import OpenClawKit
 import XCTest
 @testable import OpenClaw
@@ -42,5 +43,23 @@ final class IOSShareSuggestionTests: XCTestCase {
         XCTAssertNil(IOSShareSuggestion(intent: intent, config: config("gateway-a", "agent:raven:home")))
         XCTAssertNil(IOSShareSuggestion(intent: intent, config: config("gateway-a", "agent:robin:home", access: true)))
         XCTAssertNil(IOSShareSuggestion(intent: intent, config: nil))
+    }
+
+    @MainActor
+    func testShareRecentSessionsKeepNamedConversationsNewestFirst() throws {
+        let json = #"""
+        [
+          {"key":"agent:molty:ios-old","label":"Lisbon trip","updatedAt":10},
+          {"key":"agent:molty:main","updatedAt":30},
+          {"key":"agent:molty:subagent:worker","label":"Worker","updatedAt":40},
+          {"key":"agent:molty:ios-unnamed","updatedAt":35},
+          {"key":"agent:molty:ios-new","label":"Balcony garden","updatedAt":20}
+        ]
+        """#
+        let entries = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(json.utf8))
+        let sessions = NodeAppModel.shareRecentSessions(from: entries, mainSessionKey: "main", agentID: "molty")
+        XCTAssertEqual(sessions.map(\.title), ["Main chat", "Balcony garden", "Lisbon trip"])
+        // Home keeps the relay's key form so the sheet shows it once.
+        XCTAssertEqual(sessions.first?.sessionKey, "main")
     }
 }

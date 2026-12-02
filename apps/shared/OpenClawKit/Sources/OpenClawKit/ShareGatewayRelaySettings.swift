@@ -13,6 +13,47 @@ public struct ShareAgentContact: Codable, Sendable, Equatable {
     }
 }
 
+/// A recent conversation the share sheet can offer next to the agent's main chat.
+public struct ShareRecentSession: Codable, Sendable, Equatable {
+    public let sessionKey: String
+    public let title: String
+    public let updatedAtMs: Double?
+
+    public init(sessionKey: String, title: String, updatedAtMs: Double?) {
+        self.sessionKey = sessionKey
+        self.title = title
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+/// What the app last saw of the selected agent and its sessions. The extension cannot
+/// list sessions from the Gateway, so it offers only this.
+public struct ShareRecentDestinations: Codable, Sendable, Equatable {
+    public let gatewayStableID: String?
+    /// The route's main chat key as the relay stores it; a bare "main" means this agent's main chat.
+    public let homeSessionKey: String?
+    public let agentID: String?
+    public let agentName: String?
+    public let agentAvatar: Data?
+    public let sessions: [ShareRecentSession]
+
+    public init(
+        gatewayStableID: String?,
+        homeSessionKey: String?,
+        agentID: String?,
+        agentName: String?,
+        agentAvatar: Data?,
+        sessions: [ShareRecentSession])
+    {
+        self.gatewayStableID = gatewayStableID
+        self.homeSessionKey = homeSessionKey
+        self.agentID = agentID
+        self.agentName = agentName
+        self.agentAvatar = agentAvatar
+        self.sessions = sessions
+    }
+}
+
 public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
     public let gatewayURLString: String
     public let gatewayStableID: String?
@@ -71,6 +112,7 @@ public enum ShareGatewayRelaySettings {
     private static let relayCredentialService = "ai.openclawfoundation.app.share-gateway-relay"
     private static let relayCredentialAccount = "credentials.v1"
     private static let lastEventKey = "share.gatewayRelay.event.v1"
+    private static let recentDestinationsKey = "share.gatewayRelay.recentDestinations.v1"
 
     private static var defaults: UserDefaults {
         UserDefaults(suiteName: OpenClawAppGroup.identifier) ?? .standard
@@ -158,8 +200,27 @@ public enum ShareGatewayRelaySettings {
         return true
     }
 
+    /// Pass nil to forget the list, for example when the route no longer has an agent.
+    public static func saveRecentDestinations(_ destinations: ShareRecentDestinations?) {
+        guard let destinations, let data = try? JSONEncoder().encode(destinations) else {
+            self.defaults.removeObject(forKey: self.recentDestinationsKey)
+            return
+        }
+        self.defaults.set(data, forKey: self.recentDestinationsKey)
+    }
+
+    /// Only a list saved for the same Gateway is offered; another Gateway's sessions are not reachable.
+    public static func loadRecentDestinations(gatewayStableID: String?) -> ShareRecentDestinations? {
+        guard let data = self.defaults.data(forKey: self.recentDestinationsKey),
+              let destinations = try? JSONDecoder().decode(ShareRecentDestinations.self, from: data),
+              destinations.gatewayStableID == gatewayStableID
+        else { return nil }
+        return destinations
+    }
+
     public static func clearConfig() {
         self.defaults.removeObject(forKey: self.relayConfigKey)
+        self.defaults.removeObject(forKey: self.recentDestinationsKey)
         _ = self.deleteCredentials()
     }
 
