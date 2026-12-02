@@ -76,9 +76,8 @@ struct ChatActivityDock: View {
                 pills: pills,
                 sheetIsOpen: self.sheet != nil,
                 pullRequests: self.viewModel.linkedPullRequests,
-                onHide: { id in
-                    ChatPRVisibility.shared.setHidden(true, ids: [id], in: scope)
-                }, onOpen: { kind in
+                visibilityScope: scope,
+                onOpen: { kind in
                     switch kind {
                     case .subagents:
                         // A child can be pushed from this sheet. Don't restore the parent's keyboard
@@ -92,6 +91,7 @@ struct ChatActivityDock: View {
                     case .goal: self.sheet = .goal
                     case .progress: self.sheet = .progress
                     case let .pullRequest(id): self.sheet = .pullRequest(id)
+                    case .approvalWaiting: break
                     }
                 })
                 .chatColumn(self.column)

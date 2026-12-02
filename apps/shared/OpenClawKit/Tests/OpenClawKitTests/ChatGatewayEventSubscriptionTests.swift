@@ -61,6 +61,19 @@ struct ChatGatewayEventSubscriptionTests {
                 }
                 """#,
                 "observer:global:run-1"),
+            ("presence", #"{"presence":[]}"#, "presence"),
+            (
+                "session.typing",
+                #"""
+                {
+                  "sessionKey":"global",
+                  "sessionId":"transcript-1",
+                  "agentId":"research",
+                  "actor":{"id":"viewer"},
+                  "typing":true
+                }
+                """#,
+                "sessionTyping"),
             ("seqGap", "null", "seqGap"),
             ("health", #"{"ok":false}"#, "health:false"),
             (
@@ -159,7 +172,7 @@ struct ChatGatewayEventSubscriptionTests {
         }
         // More traffic than the production 200-frame buffer. None of these names
         // maps to a chat effect, including the intentionally unused narration tail.
-        let noise = ["presence", "node.invoke.request", "talk.mode", "session.narration", "plugin.future.event"]
+        let noise = ["cron", "node.invoke.request", "talk.mode", "session.narration", "plugin.future.event"]
         for index in 0..<250 {
             await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: noise[index % noise.count]))
         }
@@ -210,6 +223,8 @@ struct ChatGatewayEventSubscriptionTests {
         case let .sessionPullRequestsChanged(event): "pullRequests:\(event.sessions.keys.sorted())"
         case let .questionRequested(question): "question:\(question.id)"
         case let .questionResolved(question): "resolved:\(question.id)"
+        case .presence: "presence"
+        case .sessionTyping: "sessionTyping"
         case .routeChanged: "routeChanged"
         case .reconnected: "reconnected"
         }

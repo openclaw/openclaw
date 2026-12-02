@@ -177,6 +177,8 @@ struct ChatActivityPill: Equatable, Identifiable {
         case goal
         case progress
         case pullRequest(String)
+        /// Your turn waits for the session creator's approval. A notice, not a control.
+        case approvalWaiting
     }
 
     /// Neutral ink everywhere; color only marks a problem that needs the person.
@@ -213,6 +215,14 @@ struct ChatActivityPill: Equatable, Identifiable {
     var pullRequestState: ChatPullRequestState?
     var checkMark: ChatActivityCheckRow.Kind?
 
+    /// Notices read as status: no button, nothing to open.
+    var isPassive: Bool {
+        switch self.kind {
+        case .approvalWaiting: true
+        default: false
+        }
+    }
+
     var id: Kind {
         self.kind
     }
@@ -225,6 +235,7 @@ struct ChatActivityInput {
     var goalOperationLabel: String?
     var plan: ChatActivityPlan?
     var pullRequests: OpenClawSessionPullRequestSnapshot?
+    var waitsForCreatorApproval = false
 }
 
 enum ChatActivityRules {
@@ -232,6 +243,9 @@ enum ChatActivityRules {
     /// (ui/src/pages/chat/components/chat-activity-pills.tsx). While an approval waits, only the Goal stays.
     static func pills(_ input: ChatActivityInput) -> [ChatActivityPill] {
         var pills: [ChatActivityPill] = []
+        if input.waitsForCreatorApproval {
+            pills.append(self.approvalWaiting())
+        }
         let working = input.children.filter(\.isWorking)
         if !input.approvalPending, !working.isEmpty {
             pills.append(self.subagents(working: working))
@@ -280,6 +294,19 @@ enum ChatActivityRules {
         case .usageLimited: String(localized: "Goal usage limit")
         case .budgetLimited: String(localized: "Goal budget reached")
         }
+    }
+
+    /// Your turn is waiting for the session creator (ui/src/pages/chat/session-approval-notice.tsx).
+    static func approvalWaiting() -> ChatActivityPill {
+        let label = String(localized: "Waiting for the session creator’s approval")
+        return ChatActivityPill(
+            kind: .approvalWaiting,
+            symbol: "hourglass",
+            label: label,
+            count: nil,
+            badge: nil,
+            labelTone: .muted,
+            accessibilityLabel: label)
     }
 
     static func goal(

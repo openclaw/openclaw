@@ -1,6 +1,26 @@
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testSavedChatMenuOffersArchiveInsteadOfDelete() throws {
+        self.continueAfterFailure = true
+        for appearance in ["light", "dark"] {
+            self.launchApp(
+                for: ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "chat-actions"),
+                appearance: appearance,
+                additionalArguments: [
+                    "--openclaw-chat-info-fixture", "--openclaw-chat-switch-fixture",
+                    "--openclaw-chat-session", "agent:main:launch-plan",
+                ])
+            let app = try XCTUnwrap(self.app)
+            XCTAssertTrue(app.staticTexts["OPENCLAW_SWITCH_B_LATEST"].waitForExistence(timeout: 8))
+            app.buttons["Chat actions"].tap()
+            XCTAssertTrue(app.buttons["Move to group"].waitForExistence(timeout: 5))
+            self.attachScreenshot(named: "chat-actions-" + appearance)
+            XCTAssertTrue(app.buttons["Archive"].exists)
+            XCTAssertFalse(app.buttons["Delete…"].exists)
+        }
+    }
+
     func testReopeningAgentProfileWhileCatalogRepliesAreHeld() async throws {
         let environment = ProcessInfo.processInfo.environment
         try XCTSkipUnless(environment["OPENCLAW_IOS_CHAT_INFO_URL"] != nil, "Requires --chat-info loopback Gateway")

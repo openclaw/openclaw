@@ -1547,6 +1547,13 @@ extension GatewayNodeSession {
         return try self.decoder.decode([String: AnyCodable].self, from: Data(paramsJSON.utf8))
     }
 
+    /// Delivers a subscription's snapshot through the same stream as live events, so consumers handle
+    /// both one way. Dropped once the route it was read on is gone.
+    public func deliverReplayedServerEvent(_ evt: EventFrame, ifCurrentRoute route: GatewayNodeSessionRoute) async {
+        guard await self.currentRoute() == route else { return }
+        self.broadcastServerEvent(evt)
+    }
+
     private func broadcastServerEvent(_ evt: EventFrame) {
         for (id, subscriber) in self.serverEventSubscribers where subscriber.matches(evt) {
             switch subscriber.continuation.yield(evt) {

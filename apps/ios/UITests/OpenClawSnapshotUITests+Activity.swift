@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 extension OpenClawSnapshotUITests {
@@ -711,6 +712,103 @@ extension OpenClawSnapshotUITests {
             .waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["chat-activity-sheet-close"].exists)
         XCTAssertTrue(app.buttons["Back"].firstMatch.isHittable)
+    }
+
+    func testReopeningPullRequestKeepsReaderDetails() throws {
+        let numbers = [148, 32, 32, 7, 148]
+        let date = try Date.ISO8601FormatStyle().parse("2026-03-18T12:00:00Z")
+        let avatar = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).pngData { context in
+            UIColor.systemIndigo.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+            UIColor.white.setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 7, y: 7, width: 10, height: 10))
+        }
+        let docs = Set(numbers).map { [
+            "url": "https://github.com/paper-trail/review-notes/pull/\($0)", "author": "paperbird",
+            "createdAt": date.ISO8601Format(), "imageUrl": "data:image/png;base64," + avatar.base64EncodedString(),
+        ] }
+        let overview = try JSONSerialization.data(withJSONObject: docs)
+        self.launchApp(for: Self.activityTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-pr-only", "--openclaw-activity-fixture-slow",
+            "--pr-reader-fixtures", String(decoding: overview, as: UTF8.self),
+        ])
+        let app = try XCTUnwrap(self.app)
+        let dateLabel = app.staticTexts[date.formatted(.dateTime.month(.abbreviated).day())]
+        var seen = Set<Int>()
+        var missingOnRevisit: [Int] = []
+        for (index, number) in numbers.enumerated() {
+            let pill = self.activityPill("pr-paper-trail/review-notes#\(number)", in: app)
+            XCTAssertTrue(pill.waitForExistence(timeout: 8))
+            pill.tap()
+            XCTAssertTrue(app.staticTexts["chat-activity-pr-title"].waitForExistence(timeout: 5))
+            if !seen.insert(number).inserted, !dateLabel.exists { missingOnRevisit.append(number) }
+            if index == 2 { self.attachScreenshot(named: "pr-revisit") }
+            XCTAssertTrue(dateLabel.waitForExistence(timeout: 8))
+            app.buttons["chat-activity-sheet-close"].tap()
+        }
+        XCTAssertEqual(missingOnRevisit, [], "Opening a previously read PR should include its date immediately")
+    }
+
+    func testHideMergedAndClosedPullRequestPills() throws {
+        var missingAction: [String] = []
+        let fixture = [
+            "--openclaw-activity-fixture",
+            "--openclaw-activity-fixture-pr-only",
+            "--openclaw-activity-fixture-bulk-prs",
+        ]
+        for style in ["light", "dark"] {
+            func launch() throws -> XCUIApplication {
+                self.launchApp(for: Self.activityTarget, appearance: style, additionalArguments: fixture)
+                return try XCTUnwrap(self.app)
+            }
+            var app = try launch()
+            func pill(_ number: Int) -> XCUIElement {
+                self
+                    .activityPill("pr-paper-trail/review-notes#\(number)", in: app)
+            }
+            XCTAssertTrue(pill(11).waitForExistence(timeout: 8))
+            for number in 12...15 {
+                XCTAssertTrue(pill(number).exists, "Missing initial PR #\(number)")
+            }
+            if style == "light" {
+                pill(11).press(forDuration: 1)
+            } else {
+                pill(11).tap()
+                app.buttons["chat-activity-pr-menu"].tap()
+            }
+            self.attachScreenshot(named: "bulk-menu-" + style)
+            let bulk = app.buttons["Hide merged and closed"]
+            guard bulk.waitForExistence(timeout: 5) else {
+                missingAction.append(style)
+                continue
+            }
+            bulk.tap()
+            XCTAssertTrue(pill(13).waitForNonExistence(timeout: 5))
+            XCTAssertFalse(pill(14).exists)
+            XCTAssertTrue(pill(11).exists && pill(12).exists && pill(15).exists)
+            self.attachScreenshot(named: "bulk-result-" + style)
+            app = try launch()
+            XCTAssertTrue(pill(11).waitForExistence(timeout: 8))
+            XCTAssertTrue(pill(12).exists && pill(15).exists)
+            XCTAssertFalse(pill(13).exists || pill(14).exists)
+            app.buttons["Chat actions"].tap()
+            app.buttons["Pull requests"].tap()
+            let show = app.buttons["Show all"]
+            XCTAssertTrue(show.waitForExistence(timeout: 5))
+            self.attachScreenshot(named: "bulk-restore-" + style)
+            show.tap()
+            XCTAssertTrue(pill(13).waitForExistence(timeout: 5))
+            XCTAssertTrue(pill(11).exists && pill(12).exists && pill(14).exists && pill(15).exists)
+            self.attachScreenshot(named: "bulk-restored-" + style)
+        }
+        XCTAssertEqual(missingAction, [], "Both PR menus must offer bulk hiding with two eligible pills")
+        self.launchApp(for: Self.activityTarget, additionalArguments: Array(fixture.prefix(2)))
+        let app = try XCTUnwrap(self.app)
+        let open = self.activityPill("pr-paper-trail/review-notes#148", in: app)
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        open.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Hide"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Hide merged and closed"].exists)
     }
 
     func testPullRequestPillsOpenTheirSheet() throws {
