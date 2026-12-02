@@ -313,15 +313,21 @@ suite.define(() => {
     });
   });
 
-  it("reaches a saved group the catalog lacks through Other", async () => {
+  it.each(["Legacy", "Research"])("reaches a saved group through Other (%s)", async (group) => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const anchor = sessionRow("agent:main:anchor", "Anchor", 1000);
       const legacy = sessionRow("agent:main:legacy", "Earlier research", 900, {
-        category: "Legacy",
+        category: group,
       });
+      await page.addInitScript(
+        (hide) =>
+          hide && localStorage.setItem("openclaw:sidebar:sessions:hide-empty-groups", "true"),
+        group === "Research",
+      );
       await installMockGateway(page, {
         sessions: [anchor],
         sessionKey: anchor.key,
+        sessionGroups: group === "Research" ? [group] : undefined,
         methodResponses: {
           "sessions.list": {
             cases: [
@@ -340,9 +346,17 @@ suite.define(() => {
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, anchor.key));
       const sidebar = page.locator("openclaw-app-sidebar");
-      await sidebar.getByRole("button", { name: "Show more", exact: true }).click();
+      const more = (id: string) =>
+        sidebar
+          .locator(`[data-session-section="${id}"]`)
+          .getByRole("button", { name: "Show more", exact: true });
+      await more("ungrouped").click();
+      if (group === "Research") {
+        await sidebar.getByText("No more sessions", { exact: true }).waitFor();
+        await more("category:Research").click();
+      }
       await sidebar
-        .locator('[data-session-section="category:Legacy"]')
+        .locator(`[data-session-section="category:${group}"]`)
         .getByText("Earlier research", { exact: true })
         .waitFor();
     });

@@ -1,2 +1,0 @@
-# Exact net regression-test lines for #209641: live-Gateway review regressions (pinned flat list, held row after Cancel, Owners scroll, joined Show more).
-32

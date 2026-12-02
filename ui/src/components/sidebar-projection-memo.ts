@@ -217,6 +217,7 @@ export function memoizedSidebarSections(
             rows.every((row) => isListedInPinnedSection(row, pinnedKeys, pinTime)))
             ? "never"
             : host.sessionsEmptyGroupsMode,
+        heldSections: host.sessionData.sidebarPages.held,
         showEmptyOther,
         draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive
