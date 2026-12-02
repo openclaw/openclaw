@@ -89,7 +89,7 @@ suite.define(() => {
         for (const scenario of cases) {
           const previousRequests = fixture.loginAgents.length;
           if (scenario.entry === "first-run") {
-            // Beta keeps first-run setup separate from Models and uses the Chat agent.
+            // First-run Models uses the Chat agent rather than the Settings selection.
             await page.goto(loginOrigin + "/chat/research");
             await waitForControlUiGatewayReady(page);
             await page.locator("[data-chat-model-setup]").first().waitFor();
@@ -116,14 +116,14 @@ suite.define(() => {
             }
           }
           if (scenario.entry === "first-run") {
-            await page.locator(".model-setup [data-models-connect]").click();
-            await page.locator("[data-models-login-search]").fill(loginProvider);
-            await page.locator(`[data-models-login-provider="${loginProvider}"]`).click();
-            await page.getByRole("button", { name: "Fixture browser sign-in" }).click();
-          } else {
-            await page.locator("[data-models-catalog-search]").fill(loginProvider);
-            await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
+            await page.waitForURL(
+              (url) =>
+                url.pathname.endsWith("/settings/model-providers") &&
+                url.searchParams.get("firstRun") === "1",
+            );
           }
+          await page.locator("[data-models-catalog-search]").fill(loginProvider);
+          await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
           const link = page.locator(".wizard-step__external-link");
           await link.waitFor();
           const popup = context.waitForEvent("page");
