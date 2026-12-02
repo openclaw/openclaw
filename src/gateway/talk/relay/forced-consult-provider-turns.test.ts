@@ -336,6 +336,19 @@ it("joins a reworded call to the newest question and still answers the older one
   );
 });
 
+it("submits one result object to every provider call of a consult, which Google Live speaks once", async () => {
+  const relay = await createForcedRelay();
+  const callId = await relay.ask("Can you check this?");
+  relay.providerCall("first", { question: "check this" });
+  relay.providerCall("repeated", { question: "Please check" });
+  await relay.submit(callId, { result: "checked" });
+  const finals = vi
+    .mocked(relay.bridge.submitToolResult)
+    .mock.calls.filter(([, , options]) => !options?.willContinue);
+  expect(finals.map(([providerCallId]) => providerCallId)).toEqual(["first", "repeated"]);
+  expect(finals[1]?.[1]).toBe(finals[0]?.[1]);
+});
+
 it("keeps a replayed joined call with its consult, so a newer question still gets its answer", async () => {
   const relay = await createForcedRelay();
   const first = await relay.ask("What is on my calendar today?");

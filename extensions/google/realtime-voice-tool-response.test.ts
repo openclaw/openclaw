@@ -59,7 +59,8 @@ async function connectBridge() {
     onAudio,
     working: (callId: string) =>
       void bridge.submitToolResult(callId, { status: "working" }, { willContinue: true }),
-    final: (callId: string) => void bridge.submitToolResult(callId, { text: "It starts at 3." }),
+    final: (callId: string, result: object = { text: "It starts at 3." }) =>
+      void bridge.submitToolResult(callId, result),
   };
 }
 /** Call id, scheduling and `willContinue` of every function response sent, in order. */
@@ -128,6 +129,23 @@ describe("Google Live consult result scheduling", () => {
     expect(sentScheduling()).toEqual([
       ["spoken-turn", "SILENT", true],
       ["silent-turn", "WHEN_IDLE", true],
+    ]);
+  });
+
+  it("asks for the spoken answer once when the host submits one result to several calls", async () => {
+    const results = await connectBridge();
+    const answer = { text: "It starts at 3." };
+    callConsult("first-call");
+    callConsult("repeated-call");
+    callConsult("other-consult");
+    results.final("first-call", answer);
+    results.final("repeated-call", answer);
+    // Another consult's answer is its own result, whatever it says.
+    results.final("other-consult", { ...answer });
+    expect(sentScheduling()).toEqual([
+      ["first-call", "WHEN_IDLE", undefined],
+      ["repeated-call", "SILENT", undefined],
+      ["other-consult", "WHEN_IDLE", undefined],
     ]);
   });
 

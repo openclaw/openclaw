@@ -45,6 +45,7 @@ import {
   asFiniteNumber,
   asOptionalRecord,
   asSafeIntegerInRange,
+  isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { canonicalizeGoogleProviderBase64 } from "./base64.js";
@@ -373,6 +374,8 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   // also reflects audio that follows the call in the same turn.
   private modelTurn = { spoke: false };
   private pendingFunctionCalls = new Map<string, { name: string; turn: { spoke: boolean } }>();
+  /** Final consult results by identity: the host submits one result to every call of a consult. */
+  private submittedConsultAnswers = new WeakSet<object>();
   private seenFunctionCallIds = new Set<string>();
   private pendingToolResponses: GooglePendingToolResponse[] = [];
   private pendingToolResponseBytes = 0;
@@ -667,7 +670,13 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         callId,
         name,
         result,
-        consult: schedulesConsult ? { interim, spokeInCallingTurn: call.turn.spoke } : undefined,
+        consult: schedulesConsult
+          ? {
+              interim,
+              spokeInCallingTurn: call.turn.spoke,
+              answerSubmitted: isRecord(result) && this.submittedConsultAnswers.has(result),
+            }
+          : undefined,
       });
     } catch (cause) {
       this.rejectToolResult(
@@ -684,6 +693,9 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       }
       if (!interim) {
         this.pendingFunctionCalls.delete(callId);
+        if (schedulesConsult && isRecord(result)) {
+          this.submittedConsultAnswers.add(result);
+        }
       }
     } catch (error) {
       const sendError =
