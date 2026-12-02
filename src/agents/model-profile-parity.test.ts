@@ -14,6 +14,38 @@ const friendlyBytes = "422408d5a57f46c94354f8cdc86e2ea2ca562179e8ba430985709bac2
 const digest = (text: string | undefined) =>
   text === undefined ? undefined : createHash("sha256").update(text, "utf8").digest("hex");
 
+const renderedBehaviorMarker = "<persona_latch>";
+const renderedStyleMarker = "Warm, collaborative, quietly supportive teammate.";
+
+function readRenderedProviderBlocks(stable: string, style?: string, behavior?: string) {
+  const styleIndex = stable.indexOf(style ?? renderedStyleMarker);
+  const behaviorIndex = stable.indexOf(behavior ?? renderedBehaviorMarker);
+  return {
+    style: styleIndex >= 0,
+    behavior: behaviorIndex >= 0,
+    ordered: styleIndex < behaviorIndex || behaviorIndex === -1,
+  };
+}
+
+function preparedToolSettings(
+  tools?: OpenClawConfig["tools"],
+  model?: Parameters<typeof resolveAgentToolSurfacePlan>[0]["model"],
+) {
+  const plan = resolveAgentToolSurfacePlan({
+    config: tools === undefined ? undefined : { tools },
+    model,
+    forceDirectMessageTool: false,
+    isRawModelRun: false,
+    toolsEnabled: true,
+  });
+  return {
+    codeModePolicy: plan.codeModeConfig.enabled,
+    codeMode: plan.codeModeControlsEnabled,
+    toolSearch: plan.toolSearchControlsEnabled,
+    limits: [plan.toolSearchConfig.searchDefaultLimit, plan.toolSearchConfig.maxSearchLimit],
+  };
+}
+
 const routes = [
   {
     name: "OpenAI Responses API key",
@@ -27,7 +59,7 @@ const routes = [
     personality: "friendly",
     behavior: behaviorBytes,
     style: friendlyBytes,
-    extra: { parallel_tool_calls: true, text_verbosity: "low" },
+    extra: [true, "low"],
   },
   {
     name: "OpenAI subscription with style disabled",
@@ -41,7 +73,7 @@ const routes = [
     personality: "off",
     behavior: behaviorBytes,
     style: undefined,
-    extra: { parallel_tool_calls: true, text_verbosity: "low" },
+    extra: [true, "low"],
   },
   {
     name: "OpenRouter GPT-5",
@@ -55,7 +87,7 @@ const routes = [
     personality: "off",
     behavior: behaviorBytes,
     style: friendlyBytes,
-    extra: {},
+    extra: [undefined, undefined],
   },
   {
     name: "OpenAI GPT-6",
@@ -69,7 +101,7 @@ const routes = [
     personality: "friendly",
     behavior: undefined,
     style: undefined,
-    extra: {},
+    extra: [undefined, undefined],
   },
 ] as const;
 
@@ -117,20 +149,13 @@ describe("model profile parity at attempt preparation", () => {
       forwardedAuthProfileId: sessionAuthProfileId,
       forwardedAuthProfileSource: "user",
     });
-    const sampling = ({ parallel_tool_calls, text_verbosity }: Record<string, unknown>) => ({
-      ...(parallel_tool_calls !== undefined ? { parallel_tool_calls } : {}),
-      ...(text_verbosity !== undefined ? { text_verbosity } : {}),
-    });
-    expect(sampling(plan.transport.extraParams)).toStrictEqual(row.extra);
-    if (row.behavior) {
-      expect(
-        sampling(
-          plan.transport.resolveExtraParams({
-            extraParamsOverride: { parallel_tool_calls: false, text_verbosity: "high" },
-          }),
-        ),
-      ).toStrictEqual({ parallel_tool_calls: false, text_verbosity: "high" });
-    }
+    const defaults = plan.transport.extraParams;
+    expect([defaults.parallel_tool_calls, defaults.text_verbosity]).toStrictEqual(row.extra);
+    expect(
+      plan.transport.resolveExtraParams({
+        extraParamsOverride: { parallel_tool_calls: false, text_verbosity: "high" },
+      }),
+    ).toMatchObject({ parallel_tool_calls: false, text_verbosity: "high" });
 
     const promptContribution = plan.prompt.resolveSystemPromptContribution({
       config,
@@ -150,62 +175,42 @@ describe("model profile parity at attempt preparation", () => {
         promptContribution,
         runtimeInfo: { activeNode },
       }).split(SYSTEM_PROMPT_CACHE_BOUNDARY);
-    const [stable, dynamic] = render("fixture-node-1");
+    const [stable = "", dynamic] = render("fixture-node-1");
     const [nextStable, nextDynamic] = render("fixture-node-2");
     expect(dynamic).toContain("fixture-node-1");
     expect(nextDynamic).toContain("fixture-node-2");
     expect(nextStable).toBe(stable);
-    if (behavior) {
-      expect(stable).toContain(behavior);
-      expect(dynamic).not.toContain(behavior);
-    }
-    if (style && behavior) {
-      expect(stable).toContain(style);
-      expect(stable.indexOf(style)).toBeLessThan(stable.indexOf(behavior));
-    }
+    expect(readRenderedProviderBlocks(stable, style, behavior)).toStrictEqual({
+      style: row.style !== undefined,
+      behavior: row.behavior !== undefined,
+      ordered: true,
+    });
+    expect(dynamic).not.toContain(renderedBehaviorMarker);
+    expect(dynamic).not.toContain(renderedStyleMarker);
   });
 
   it("keeps tool defaults sensitive to absence, model preference, and explicit settings", () => {
-    const prepare = (
-      tools?: OpenClawConfig["tools"],
-      model?: Parameters<typeof resolveAgentToolSurfacePlan>[0]["model"],
-    ) => {
-      const plan = resolveAgentToolSurfacePlan({
-        config: tools === undefined ? undefined : { tools },
-        model,
-        forceDirectMessageTool: false,
-        isRawModelRun: false,
-        toolsEnabled: true,
-      });
-      return {
-        codeModePolicy: plan.codeModeConfig.enabled,
-        codeMode: plan.codeModeControlsEnabled,
-        toolSearch: plan.toolSearchControlsEnabled,
-        limits: [plan.toolSearchConfig.searchDefaultLimit, plan.toolSearchConfig.maxSearchLimit],
-      };
-    };
-
     const compact = { toolSearchMode: "tools", compat: { codeMode: "preferred" } } as const;
-    expect(prepare()).toStrictEqual({
+    expect(preparedToolSettings()).toStrictEqual({
       codeModePolicy: "auto",
       codeMode: false,
       toolSearch: true,
       limits: [8, 20],
     });
-    expect(prepare(undefined, compact)).toStrictEqual({
+    expect(preparedToolSettings(undefined, compact)).toStrictEqual({
       codeModePolicy: "auto",
       codeMode: true,
       toolSearch: false,
       limits: [5, 10],
     });
-    expect(prepare({ codeMode: {}, toolSearch: {} }, compact)).toStrictEqual({
+    expect(preparedToolSettings({ codeMode: {}, toolSearch: {} }, compact)).toStrictEqual({
       codeModePolicy: false,
       codeMode: false,
       toolSearch: false,
       limits: [8, 20],
     });
     expect(
-      prepare(
+      preparedToolSettings(
         { codeMode: false, toolSearch: { searchDefaultLimit: 4, maxSearchLimit: 6 } },
         compact,
       ),

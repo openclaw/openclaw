@@ -20,11 +20,12 @@ for (const source of paths) {
   const manifest = JSON.parse(git(["show", `${revision}:${source}`]));
   const { id, modelCatalog, decisionModels } = manifest;
   const providers = Object.fromEntries(
-    Object.entries(modelCatalog?.providers ?? {}).map(([provider, { models, ...metadata }]) => {
+    Object.entries(modelCatalog?.providers ?? {}).map(([provider, { models, ...route }]) => {
       // Header values are outside the inventory's route facts.
-      const { headers, ...route } = metadata;
+      delete route.headers;
       for (const model of models) {
-        const { headers: _headers, ...facts } = model;
+        const facts = { ...model };
+        delete facts.headers;
         const identity = {
           source,
           provider,
