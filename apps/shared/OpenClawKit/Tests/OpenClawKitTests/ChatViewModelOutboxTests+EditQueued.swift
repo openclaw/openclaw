@@ -540,7 +540,10 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadComposerDraft(key: draftKey) == .empty)
     }
 
-    @Test @MainActor func `a paginated history refresh keeps a rejected message out of the reopened draft`() async throws {
+    @Test(arguments: [false, true]) @MainActor
+    func `a paginated history refresh keeps a rejected message out of the reopened draft`(
+        distantReceipt: Bool) async throws
+    {
         let (store, databases, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = TestChatTransport(historyResponses: [], historyCursorHook: { key, cursor in
@@ -554,7 +557,11 @@ extension ChatViewModelOutboxTests {
                 return OpenClawChatHistoryPayload(
                     sessionKey: key, sessionId: "session", messages: [canonicalRow("middle")], thinkingLevel: nil,
                     olderCursor: "older", hasMore: true)
-            case "older":
+            case "older" where distantReceipt:
+                return OpenClawChatHistoryPayload(
+                    sessionKey: key, sessionId: "session", messages: [canonicalRow("older")], thinkingLevel: nil,
+                    olderCursor: "last", hasMore: true)
+            case "older", "last":
                 return OpenClawChatHistoryPayload(
                     sessionKey: key, sessionId: "session",
                     messages: [canonicalRow("already delivered", idempotencyKey: "landed:user")],
@@ -577,7 +584,15 @@ extension ChatViewModelOutboxTests {
         vm.setComposerPresentationActive(true)
 
         await reloadHistory(vm)
-        _ = await vm.olderHistoryLoad?.task.value
+        await presentOutbox(vm)
+        if distantReceipt {
+            // Restoring the outbox again must not consume another page or clear the failure.
+            await presentOutbox(vm)
+            #expect(vm.historyOlderCursor == "last")
+            #expect(vm.outboxState(for: messageID)?.isFailed == true)
+            #expect(await store.loadCommands().map(\.id) == ["landed"])
+            #expect(await vm.loadOlderHistory())
+        }
         #expect(vm.input.isEmpty && vm.composerNotice == nil)
         #expect(vm.messages.compactMap(\.idempotencyKey) == ["landed:user", "another:user"])
         #expect(vm.messages.filter { $0.idempotencyKey == "landed:user" }.map(\.id) == [messageID])

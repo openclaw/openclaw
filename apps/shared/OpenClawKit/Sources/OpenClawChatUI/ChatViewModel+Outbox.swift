@@ -85,6 +85,8 @@ extension OpenClawChatViewModel {
         var connectionHistoryFloor: UInt64 = 0
         /// Newest live (not cached) history request applied to the visible session.
         var latestLiveHistoryRequestID: UInt64 = 0
+        /// Shared across outbox refreshes until the person opens another chat.
+        var olderHistoryLoads = 0
         /// Reported by the presenting view: on screen, unobscured, and the app active.
         var isComposerPresentationActive = false
     }
@@ -736,6 +738,7 @@ extension OpenClawChatViewModel {
     /// that session's persisted queue.
     func resetOutboxPresentationForSessionSwitch() {
         self.hasRestoredOutboxMessages = false
+        self.outboxRestoreEvidence.olderHistoryLoads = 0
         self.outboxCommandIDsByMessageID.removeAll()
         self.outboxMessageIDsByCommandID.removeAll()
         self.outboxStatesByMessageID.removeAll()
@@ -771,14 +774,17 @@ extension OpenClawChatViewModel {
                     self.reconcilePendingOutboxBranchScopes()
                 }
                 // Only a previously attempted send can have a receipt on an older page.
-                // Share pagination with the reader; a miss never authorizes another send.
+                // Read at most two older batches on open, even across repeated refreshes.
+                // Scrolling can find a more distant receipt; a miss never authorizes a send.
                 let attempted = visible.filter { $0.status != .queued || $0.attemptVersion > 1 || $0.retryCount > 0 }
                 while self.isCurrentSession(session), !self.isTransportDetached, !Task.isCancelled,
-                      !self.olderHistoryLoadFailed, let cursor = self.historyOlderCursor,
+                      self.outboxRestoreEvidence.olderHistoryLoads < 2, !self.olderHistoryLoadFailed,
+                      let cursor = self.historyOlderCursor,
                       attempted.contains(where: { self.outboxMessageIDsByCommandID[$0.id] != nil &&
                               !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey($0.id))
                       })
                 {
+                    if self.olderHistoryLoad == nil { self.outboxRestoreEvidence.olderHistoryLoads += 1 }
                     await self.loadOlderHistory()
                     if self.historyOlderCursor == cursor { break }
                 }
