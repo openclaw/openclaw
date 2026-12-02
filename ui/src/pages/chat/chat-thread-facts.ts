@@ -18,6 +18,8 @@ export type ChatItemsFacts = ReplyAttributionFacts & {
   streamOnset?: Extract<ChatItem, { kind: "stream" }>;
   /** Display history after heartbeat/commentary filtering and composition. */
   history?: readonly unknown[];
+  /** Earliest point at which a media boundary can change search membership. */
+  searchExpiresAt?: number;
   completionIds?: ReadonlySet<string>;
   /** First source owning a persisted canvas, inline view, or automation plan/result key. */
   firsts: Map<string, unknown>;

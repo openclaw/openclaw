@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { messageRecoveryKey } from "./chat-message-recovery.ts";
 import {
@@ -72,6 +72,20 @@ it.each([
   expect(groups).toEqual([]);
 });
 
+it("matches across an expired pairing image in the same search", () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  onTestFinished(() => clock.mockRestore());
+  const message = assistant([
+    { type: "text", text: "Hello" },
+    { type: "openclaw_pairing_qr", image_url: "data:image/png;base64,cG5n", expiresAtMs: 1_001 },
+    { type: "text", text: "world" },
+  ]);
+  const props = { messages: [message], searchOpen: true, searchQuery: "hello world" };
+  expect(messageGroups(props)).toEqual([]);
+  clock.mockReturnValue(1_001);
+  expect(messagesOf(messageGroups(props))).toEqual([message]);
+});
+
 it("does not omit a visible color when matching a phrase", () => {
   expect(
     messageGroups({
@@ -120,18 +134,27 @@ it("finds a sent skill by its current display name without labeling literal refe
 
 it("keeps selected mention labels literal while searching surrounding formatting", () => {
   const source = "**Ask** @**Ada** now";
-  const message = user(source, 1_000, {
+  const metadata = {
     __openclaw: { humanMentions: [{ profileId: "ada", start: 8, end: 16 }] },
-  });
+  };
+  const messages = [
+    user(source, 1_000, metadata),
+    assistant(
+      [
+        { type: "image", mimeType: "image/png", data: "cG5n" },
+        { type: "text", text: source },
+      ],
+      1_001,
+      metadata,
+    ),
+  ];
   expect(
-    messageGroups({ messages: [message], searchOpen: true, searchQuery: "Ask **Ada** now" }),
-  ).toHaveLength(1);
+    messagesOf(messageGroups({ messages, searchOpen: true, searchQuery: "Ask **Ada** now" })),
+  ).toEqual(messages);
+  expect(messageGroups({ messages, searchOpen: true, searchQuery: "Ask @Ada now" })).toEqual([]);
   expect(
-    messageGroups({ messages: [message], searchOpen: true, searchQuery: "Ask @Ada now" }),
-  ).toEqual([]);
-  expect(
-    messageGroups({ messages: [message], searchOpen: true, searchQuery: "@**Ada** now" }),
-  ).toHaveLength(1);
+    messagesOf(messageGroups({ messages, searchOpen: true, searchQuery: "@**Ada** now" })),
+  ).toEqual(messages);
 });
 
 it("searches recovered Markdown with the document rendering budget", () => {

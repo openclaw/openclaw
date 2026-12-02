@@ -376,6 +376,10 @@ export function getChatItemsGeneration(items: readonly RenderChatItem[]): number
   return chatItemsGenerations.get(items) ?? 0;
 }
 
+export function getChatSearchExpiry(paneId: string, sessionKey: string): number | undefined {
+  return chatItemsByPane.get(paneId)?.get(sessionKey)?.visible?.facts?.searchExpiresAt;
+}
+
 export function buildCachedChatItems(
   input: BuildChatItemsProps,
   projection: ChatItemsProjection = "visible",
@@ -411,6 +415,9 @@ export function buildCachedChatItems(
   });
   // Keep stream-only updates off the loaded-history path; structural changes
   // still use the full builder.
+  if (cached.facts?.searchExpiresAt !== undefined && cached.facts.searchExpiresAt <= Date.now()) {
+    cached.input = null;
+  }
   const previousInput = cached.input;
   // The first answer also retires its working indicator; all other facts must match.
   const finalizingOnset =

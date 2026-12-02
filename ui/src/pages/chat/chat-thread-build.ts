@@ -152,6 +152,7 @@ export function buildChatItems(
     searchFiltering ? (props.searchQuery ?? "") : "",
     props.messageRecovery,
     props.skillCommands,
+    facts,
   );
   // Canvas lookahead and row filtering share one result per source in this build.
   // Derived inline/canvas messages have their own identity and search text.

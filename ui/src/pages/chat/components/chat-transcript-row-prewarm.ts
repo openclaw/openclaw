@@ -44,23 +44,22 @@ export function prewarmGroupedMessage(
     role === "assistant" &&
     Boolean(prepared.displayMarkdown) &&
     prepared.normalizedMessage.content.some((part) => part.type === "image");
-  const markdown = ordered
+  const options = messageMarkdownRenderOptions(role, prepared, prepared.displayMarkdown, {
+    ...opts,
+    isStreaming: false,
+  });
+  const media = ordered
     ? prepareMarkdownMediaSource(
         prepared,
         projectMessageMedia(message, prepared.normalizedMessage.content).orderedContent,
-      ).markdown
-    : prepared.displayMarkdown;
+        options,
+      )
+    : undefined;
+  const markdown = media?.markdown ?? prepared.displayMarkdown;
   return (
     Boolean(markdown) &&
     !parseMarkdownJson(markdown) &&
-    prewarmSanitizedMarkdown(
-      markdown,
-      messageMarkdownRenderOptions(role, prepared, prepared.displayMarkdown, {
-        ...opts,
-        isStreaming: false,
-      }),
-      mode,
-    )
+    prewarmSanitizedMarkdown(markdown, media?.options ?? options, mode)
   );
 }
 

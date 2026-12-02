@@ -249,9 +249,11 @@ function MessageText(props: ContentProps) {
       role: state.isStandaloneToolMessage && !state.renderInOrder ? "tool" : state.normalizedRole,
     };
     let text = state.bodyMarkdown;
+    let markdownOptions = state.markdownRenderOptions;
     let media: MarkdownMedia | undefined;
     if (!state.asyncQuestions && state.renderInOrder) {
-      const ordered = prepareMarkdownMediaSource(state, state.orderedContent);
+      const ordered = prepareMarkdownMediaSource(state, state.orderedContent, markdownOptions);
+      markdownOptions = ordered.options;
       text = ordered.markdown;
       options.assistantMessageDisclosure = state.disclosure
         ? { ...state.disclosure, markdown: text }
@@ -263,7 +265,13 @@ function MessageText(props: ContentProps) {
         text: state.bodyMarkdown ?? "",
       };
     }
-    return { text, options, media, json: state.renderInOrder ? null : state.jsonResult };
+    return {
+      text,
+      options,
+      markdownOptions,
+      media,
+      json: state.renderInOrder ? null : state.jsonResult,
+    };
   });
   return (
     <Switch>
@@ -278,7 +286,7 @@ function MessageText(props: ContentProps) {
           json={prepared().json!}
           messageKey={props.messageKey}
           options={prepared().options}
-          markdownOptions={props.state().markdownRenderOptions}
+          markdownOptions={prepared().markdownOptions}
         />
       </Match>
       <Match when={prepared().text}>
@@ -289,7 +297,7 @@ function MessageText(props: ContentProps) {
           markdown={prepared().text ?? ""}
           messageKey={props.messageKey}
           options={prepared().options}
-          markdownOptions={props.state().markdownRenderOptions}
+          markdownOptions={prepared().markdownOptions}
           media={prepared().media}
         />
       </Match>

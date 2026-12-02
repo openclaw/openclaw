@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { Loading, Show, lazy, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import {
+  Loading,
+  Show,
+  lazy,
+  createMemo,
+  createSignal,
+  onSettled,
+  refresh,
+  useContext,
+} from "solid-js";
 import { routeIdFromPath } from "../../../app-route-paths.ts";
 import { handleMarkdownCodeBlockClick } from "../../../components/markdown-code-blocks.ts";
 import {
@@ -38,6 +47,7 @@ import {
 } from "../chat-automation-projection-loader.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import {
+  getChatSearchExpiry,
   getExpandedToolCards,
   getExpandedUserMessages,
   getExpansionStateVersion,
@@ -348,7 +358,19 @@ function ChatThreadContent(
         input.props.announceTranscript !== false && !projection.searchOpen && !input.props.loading,
       );
     }
-    return { session, projection };
+    const searchExpiresAt = searchState.open
+      ? getChatSearchExpiry(paneId(), input.props.sessionKey)
+      : undefined;
+    return { session, projection, searchExpiresAt };
+  });
+  onSettled(() => {
+    const expiresAt =
+      input.presented && search().read().open ? current().searchExpiresAt : undefined;
+    if (expiresAt === undefined) {
+      return;
+    }
+    const timer = setTimeout(() => void refresh(current), Math.max(0, expiresAt - Date.now()));
+    return () => clearTimeout(timer);
   });
   // Sample once before choosing the first row frame; cheap preparations need no placeholder.
   if (splitColdRows) {

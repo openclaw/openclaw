@@ -4,7 +4,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { stripInboundMetadata } from "../../../../src/auto-reply/reply/strip-inbound-meta.js";
 import { resolveToolUseId } from "../../../../src/chat/tool-content.js";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
-import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
+import { projectMarkdownSearchText } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
@@ -29,6 +29,7 @@ import {
   type ChatMessageRecovery,
 } from "./chat-message-recovery.ts";
 import { subagentCompletionText } from "./chat-spawned-subagent.ts";
+import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { chatItemStartsUserTurn, safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { copyLiveTerminalIdentity } from "./terminal-message-identity.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -82,13 +83,19 @@ export function createChatSearchMatcher(
   query: string,
   recovery?: ChatMessageRecovery,
   skillCommands?: readonly SlashCommandDef[],
+  facts?: ChatItemsFacts,
 ): (message: unknown) => boolean {
   const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
   const phrase = normalizedQuery && phraseQueryPattern(query);
   if (!phrase) {
     return () => true;
   }
-  const phraseMatches = (text: string) => text.search(phrase) >= 0;
+  const matchesDisplay = (projection: ReturnType<typeof projectMarkdownSearchText>) => {
+    if (facts && projection.expiresAt !== undefined) {
+      facts.searchExpiresAt = Math.min(facts.searchExpiresAt ?? Infinity, projection.expiresAt);
+    }
+    return projection.texts.some((text) => text.search(phrase) >= 0);
+  };
   const sourceMatches = (markdown: string | null) =>
     normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
   return (message) => {
@@ -116,23 +123,27 @@ export function createChatSearchMatcher(
         role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
       return (
         sourceMatches(markdown) ||
-        markdownVisibleTexts(expansion, markdown, {
-          mode: "document",
-          prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
-          assistant: role === "assistant",
-          userSkillCommands: role === "user" ? skillCommands : undefined,
-        }).some(phraseMatches)
+        matchesDisplay(
+          projectMarkdownSearchText(expansion, markdown, {
+            mode: "document",
+            prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
+            assistant: role === "assistant",
+            userSkillCommands: role === "user" ? skillCommands : undefined,
+          }),
+        )
       );
     }
     if (sourceMatches(extractTextCached(message))) {
       return true;
     }
     const prepared = prepareChatMessageRender(message);
-    return markdownVisibleTexts(message, prepared.displayMarkdown, {
-      prepared,
-      assistant: prepared.normalizedMessage.role === "assistant",
-      userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
-    }).some(phraseMatches);
+    return matchesDisplay(
+      projectMarkdownSearchText(message, prepared.displayMarkdown, {
+        prepared,
+        assistant: prepared.normalizedMessage.role === "assistant",
+        userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
+      }),
+    );
   };
 }
 

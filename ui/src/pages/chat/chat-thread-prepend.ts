@@ -120,7 +120,12 @@ export function prependOlderChatItems(
   const replyPeople = [...(input.replyPeople ?? []), ...(facts.people ?? [])];
   const probe = turn.prompt.message;
   const seamFacts: ChatItemsFacts = { firsts: new Map(), indexedDividers: [], probe };
-  const pageFacts: ChatItemsFacts = { firsts: new Map(), indexedDividers: [], probe };
+  const pageFacts: ChatItemsFacts = {
+    firsts: new Map(),
+    indexedDividers: [],
+    probe,
+    searchExpiresAt: facts.searchExpiresAt,
+  };
   const ledger: ChatInputOrderState = { keys: [] };
   // Seeding every counted participant keeps reply attribution transcript-wide.
   const before = buildChatItems(
@@ -216,6 +221,7 @@ export function prependOlderChatItems(
     retainedFrom: turn.index,
     facts: {
       ...facts,
+      searchExpiresAt: pageFacts.searchExpiresAt,
       history,
       completionIds: new Set([...(facts.completionIds ?? []), ...(pageFacts.completionIds ?? [])]),
       hasContentBeforeProgress:

@@ -121,10 +121,10 @@ function preparedImageSlots(
     return { slots, inlineImages };
   }
   const media = inOrder
-    ? prepareMarkdownMediaSource(preparation, projection.orderedContent)
+    ? prepareMarkdownMediaSource(preparation, projection.orderedContent, rendered.options)
     : undefined;
   const source = media?.markdown ?? markdown;
-  const inline = readMarkdownImageSlots(source, rendered.options, media);
+  const inline = readMarkdownImageSlots(source, media?.options ?? rendered.options, media);
   return {
     slots: inOrder
       ? [...projection.supplementalImages, ...inline.images]
