@@ -4562,6 +4562,7 @@ extension NodeAppModel {
             token: requiresForegroundSignIn ? nil : auth.token,
             password: requiresForegroundSignIn ? nil : auth.password,
             sessionKey: self.mainSessionKey,
+            contact: self.defaultShareContact,
             deliveryChannel: self.shareDeliveryChannel,
             deliveryTo: self.shareDeliveryTo,
             requiresForegroundSignIn: requiresForegroundSignIn,
@@ -5376,14 +5377,27 @@ extension NodeAppModel {
         }
     }
 
-    private func updateShareRelayRouteIfConfigured() {
-        guard let relay = ShareGatewayRelaySettings.loadConfig() else { return }
+    /// Start with the default agent's Home; global sessions have no unique agent destination.
+    private var defaultShareContact: ShareAgentContact? {
+        guard self.gatewaySessionScope == "per-sender", let id = self.gatewayDefaultAgentId,
+              self.gatewayAgents.contains(where: { $0.id == id && $0.isSelectableAgent }) else { return nil }
+        return ShareAgentContact(
+            sessionKey: SessionKey.makeAgentSessionKey(agentId: id, baseKey: self.mainSessionBaseKey),
+            name: self.chatAgentDisplayName(for: id),
+            avatar: self.agentAvatarImage(for: id)?.pngData())
+    }
+
+    func updateShareRelayRouteIfConfigured() {
+        guard let relay = ShareGatewayRelaySettings.loadConfig(),
+              GatewayStableIdentifier.matches(relay.gatewayStableID, self.chatTranscriptCacheGatewayID)
+        else { return }
         ShareGatewayRelaySettings.saveConfig(ShareGatewayRelayConfig(
             gatewayURLString: relay.gatewayURLString,
             gatewayStableID: relay.gatewayStableID,
             token: relay.token,
             password: relay.password,
             sessionKey: self.mainSessionKey,
+            contact: self.defaultShareContact,
             deliveryChannel: self.shareDeliveryChannel,
             deliveryTo: self.shareDeliveryTo,
             requiresForegroundSignIn: relay.requiresForegroundSignIn,

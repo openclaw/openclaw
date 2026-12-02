@@ -23,6 +23,7 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
+import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord, UpdateRunStep } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
@@ -620,10 +621,7 @@ async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.Pr
   };
 }
 
-/**
- * Plugins follow the serving core and report their required maintenance result separately
- * from core activation. A failed step keeps the core serving but fails the aggregate run.
- */
+/** Reports plugin maintenance separately from core activation. */
 export async function runPluginMaintenance(params: {
   root: string;
   node: string;
@@ -682,31 +680,21 @@ export async function runPluginMaintenance(params: {
     : [];
   if (failed && messages.length === 0) {
     // The CLI's failure renderer owns this prefix; earlier stderr may be runtime warnings.
-    const reasonPrefix = "[openclaw] Reason: ";
-    const reason = stripAnsi(result.stderr)
-      .split(/\r?\n/u)
-      .find((line) => line.startsWith(reasonPrefix))
-      ?.slice(reasonPrefix.length);
-    messages.push(
-      reason ||
-        result.stderr.trim() ||
-        (result.code === null ? "timed out" : `exited ${result.code}`),
-    );
+    const reason = /^\[openclaw\] Reason: (.*)$/mu.exec(stripAnsi(result.stderr))?.[1];
+    const fallback = result.code === null ? "timed out" : `exited ${result.code}`;
+    messages.push(reason || result.stderr.trim() || fallback);
   }
-  const nextAction = failed
-    ? `openclaw plugins update ${failures.map((outcome) => outcome.pluginId).join(" ") || "--all"}`
-    : undefined;
-  if (nextAction && !plugins?.warnings?.some((warning) => warning.guidance.length > 0)) {
-    messages.push(`Run \`${nextAction}\` to retry.`);
-  }
+  const failedIds = failures.map((outcome) => outcome.pluginId);
+  const retry = failed ? createPluginMaintenanceRetry("update", failedIds) : undefined;
   return {
     plugins,
-    ...(nextAction ? { nextAction } : {}),
+    ...(retry ? { nextAction: retry.command } : {}),
     step: {
       step: "plugins",
       status: failed ? "failed" : "completed",
       startedAtMs,
       endedAtMs: Date.now(),
+      ...(retry ? { failureFacts: [retry.fact] } : {}),
       ...(messages.length > 0 ? { detail: messages.join("\n") } : {}),
     },
   };
