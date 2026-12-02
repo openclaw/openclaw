@@ -83,6 +83,7 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
       const frame = page.frameLocator("iframe");
       const select = frame.getByRole("combobox");
       const button = frame.getByRole("button");
+      await select.hover();
       const field = (await select.boundingBox())!;
       const underneath = (await button.boundingBox())!;
       const { selectMenu } = await send([
@@ -117,6 +118,7 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
 
   it("withholds keys that follow a navigation from the new document", async () => {
     const { page, send } = await openFormPage();
+    await page.locator("#q").focus();
     // How many keys after Enter reach the old document depends on when the request
     // event arrives; the invariant is that the new document never gets this burst's keys.
     expect(
@@ -133,6 +135,7 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
 
   it("keeps typing through an allowed iframe reload", async () => {
     const { page, send } = await openFormPage("/f");
+    await page.locator("#q").focus();
     // No "d" or "r": those keys start the page's other iframe navigations.
     const typed = "abcefghijk".repeat(4);
     const result = await send(keys(`r${typed}`));
