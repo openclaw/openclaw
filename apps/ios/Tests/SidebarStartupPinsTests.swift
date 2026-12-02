@@ -1,10 +1,11 @@
-import OpenClawChatUI
+import GRDB
 import OpenClawKit
 import SwiftUI
 import UIKit
 import Vision
 import XCTest
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 @MainActor
 final class SidebarStartupPinsTests: XCTestCase {
@@ -212,7 +213,20 @@ final class SidebarStartupPinsTests: XCTestCase {
                 line: line)
         }
 
-        try await app.setPersonalSidebarPin(old, pinned: false)
+        let prefsRead = AsyncTestGate()
+        drawer.testRosterLoad = {
+            await prefsRead.wait()
+            try await app.setPersonalSidebarPin(old, pinned: false)
+            await checkRelaunch(pins: [])
+            return .init(sessions: rows, isCached: false)
+        }
+        await drawer.refresh(appModel: app) { model in
+            let prior = await model.readPersonalSidebarPins()
+            XCTAssertEqual(prior?.orderedKeys, [old])
+            prefsRead.open()
+            return prior
+        }
+        XCTAssertEqual(app.displayedSidebarPins?.orderedKeys, [], "The held roster must preserve the acknowledged unpin")
         await checkRelaunch(pins: [])
         server.requestHandler = { _, method, _ in
             guard method == "users.prefs.get" else { return nil }
@@ -224,6 +238,22 @@ final class SidebarStartupPinsTests: XCTestCase {
         await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
         await checkRelaunch(pins: [])
         XCTAssertTrue(drawer.isSessionRosterComplete)
+
+        let store = try XCTUnwrap(app.makeChatOfflineStore())
+        // Delete this gateway's saved roster as soon as the pin update's first transaction commits.
+        try await store.databases.cacheQueue.writeWithoutTransaction { db in
+            db.afterNextTransaction { db in
+                do {
+                    try db.execute(sql: "DELETE FROM cached_session_rosters WHERE gateway_id = ?", arguments: [gateway])
+                    XCTAssertEqual(db.changesCount, 1, "The interleaved clear must delete the seeded roster")
+                } catch {
+                    XCTFail("Could not delete the cached roster: \(error)")
+                }
+            }
+        }
+        await app.refreshPersonalSidebarPins()
+        let cleared = await app.loadConfirmedSidebar()
+        XCTAssertNil(cleared?.pins.orderedKeys, "A pin update must not restore a cleared sidebar")
         await app.operatorSession.disconnect()
     }
 
