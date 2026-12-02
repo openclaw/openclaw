@@ -175,6 +175,57 @@ suite.define(() => {
     expect(await page.getByRole("button", { name: "Stop", exact: true }).isVisible()).toBe(true);
   });
 
+  it("keeps the run gap between an opening tool and the working indicator", async () => {
+    const runId = "tool-then-working";
+    const { page } = await openTranscript(
+      {
+        sessionKey: "agent:main:main",
+        historyMessages: [
+          transcriptMessage("user", "Check the report.", `${runId}:user`, "request", 1),
+          {
+            ...transcriptMessage(
+              "assistant",
+              [
+                {
+                  type: "toolCall",
+                  id: "read-report",
+                  name: "edit",
+                  arguments: { path: "README.md", oldText: "Draft", newText: "Ready" },
+                },
+              ],
+              runId,
+              "tool-call",
+              2,
+            ),
+            stopReason: "toolUse",
+          },
+          {
+            ...transcriptMessage(
+              "toolResult",
+              [{ type: "text", text: "Done" }],
+              runId,
+              "tool-result",
+              3,
+            ),
+            toolCallId: "read-report",
+            toolName: "edit",
+          },
+        ],
+        ...activeRun(runId),
+      },
+      { colorScheme: "light", reducedMotion: "reduce" },
+    );
+    const indicator = page.locator(
+      ".chat-agent-run-body > .chat-activity-group:first-child:visible + .chat-working-indicator",
+    );
+    await indicator.waitFor();
+    const gap = await indicator.evaluate((element) => {
+      const opening = element.previousElementSibling!;
+      return element.getBoundingClientRect().top - opening.getBoundingClientRect().bottom;
+    });
+    expect(gap).toBeCloseTo(16, 1);
+  });
+
   it("collapses nested tool activity after commentary across history reload", async () => {
     const runId = "nested-run";
     const commentary = "I’ll inspect the workspace first.";

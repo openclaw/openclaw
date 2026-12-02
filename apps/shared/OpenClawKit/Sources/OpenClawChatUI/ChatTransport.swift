@@ -29,6 +29,11 @@ public enum OpenClawChatTransportEvent: Sendable {
     case sessionPullRequestsChanged(OpenClawSessionPullRequestsChangedEvent)
     case questionRequested(QuestionRecord)
     case questionResolved(OpenClawQuestionResolvedEvent)
+    /// The Gateway's presence roster changed; the raw `presence` event payload.
+    case presence(Data)
+    case sessionTyping(OpenClawSessionTypingEvent)
+    case sessionParticipantApproval(OpenClawSessionParticipantApproval)
+    case sessionSuggestion(OpenClawSessionSuggestionEvent)
     case routeChanged
     case reconnected
     case seqGap
@@ -864,6 +869,10 @@ public protocol OpenClawChatTransport: Sendable {
         agentID: String?,
         idempotencyKey: String) async throws -> OpenClawChatProgressCardRefreshResult
     func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease?
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease?
+    /// Tells the Gateway which chat this presentation shows, so other people see you in it.
+    /// Nil when it no longer shows one. Presentations of one connection share a declaration.
+    func setViewedSession(_ target: OpenClawChatSessionTarget?, owner: UUID) async
     func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage?
     func listModels(agentID: String?) async throws -> [OpenClawChatModelChoice]
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext?
@@ -1058,6 +1067,12 @@ extension OpenClawChatTransport {
     public func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease? {
         nil
     }
+
+    public func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
+        nil
+    }
+
+    public func setViewedSession(_: OpenClawChatSessionTarget?, owner _: UUID) async {}
 
     public func loadImageThumbnail(sessionKey _: String, artifactId _: String) async throws -> OpenClawChatMediaData? {
         nil
