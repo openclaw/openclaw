@@ -1,18 +1,23 @@
-import type { Question, QuestionResolveResult } from "@openclaw/gateway-protocol";
+import type { QuestionResolveResult } from "@openclaw/gateway-protocol";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { afterEach, expect, it } from "vitest";
 import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/components/chat-transcript-scroll-events.ts";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
-import {
-  controlUiSessionUrl,
-  installMockGateway,
-  type MockGatewayControls,
-} from "../test-helpers/control-ui-e2e.ts";
+import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { chatThreadDistanceFromBottom, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  button,
+  expectResolution,
+  mainSessionKey,
+  panelFor,
+  questionRecord,
+  questionSessionKey,
+  showQuestion,
+} from "./question-flow.test-support.ts";
 import { defineQuestionFooterTests } from "./question-footer.test-support.ts";
 import { defineQuestionMarkdownTests } from "./question-markdown.test-support.ts";
 
@@ -25,37 +30,8 @@ const suite = createControlUiE2eSuite({
 
 const composerSelector = ".agent-chat__composer-combobox textarea";
 const tooltipSelector = "openclaw-tooltip .tooltip-surface[popover]:popover-open";
-const mainSessionKey = "agent:main:main";
-const questionSessionKey = "agent:main:question-proof";
 
 let context: BrowserContext | undefined;
-function questionRecord(id: string, question: Partial<Question> | Question[] = {}) {
-  const createdAtMs = Date.now();
-  return {
-    id,
-    questions: Array.isArray(question)
-      ? question
-      : [
-          {
-            questionId: "deploy_target",
-            header: "Deploy",
-            question: "Where should I deploy?",
-            options: [{ label: "Staging" }, { label: "Production" }],
-            ...question,
-          },
-        ],
-    agentId: "main",
-    sessionKey: questionSessionKey,
-    createdAtMs,
-    expiresAtMs: createdAtMs + 15 * 60_000,
-    status: "pending" as const,
-  };
-}
-
-async function expectResolution(gateway: MockGatewayControls, params: unknown, after = 0) {
-  expect((await gateway.waitForRequest("question.resolve", { after })).params).toEqual(params);
-}
-
 async function expectSecretInput(input: Locator, type: string, value: string) {
   expect([await input.getAttribute("type"), await input.inputValue()]).toEqual([type, value]);
 }
@@ -183,8 +159,6 @@ async function openQuestionPage(
   return { gateway, page };
 }
 
-const button = (root: Page | Locator, name: string) =>
-  root.getByRole("button", { name, exact: true });
 const expectCount = async (locator: Locator, count: number) =>
   expect.poll(() => locator.count()).toBe(count);
 const expectFocused = async (locator: Locator) =>
@@ -197,21 +171,6 @@ async function expectSecretNotEchoed(page: Page, secret: string, markup = false)
       secret,
     );
   }
-}
-
-function panelFor(page: Page, prompt: string) {
-  return page.locator("openclaw-chat-question-panel").filter({ hasText: prompt });
-}
-
-async function showQuestion(
-  page: Page,
-  gateway: MockGatewayControls,
-  request: ReturnType<typeof questionRecord>,
-) {
-  await gateway.emitGatewayEvent("question.requested", request);
-  const panel = panelFor(page, request.questions[0]!.question);
-  await panel.waitFor();
-  return panel;
 }
 
 async function openExternalStep(page: Page, activate: () => Promise<void>) {

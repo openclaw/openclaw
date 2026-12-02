@@ -159,6 +159,9 @@ openclaw-desktop-panel {
   }
   .desktop-touch-toolbar .desktop-sizing {
     --settings-control-height: 44px;
+
+    /* Native touch typography needs the intrinsic option width, including its arrow. */
+    width: auto;
   }
   .desktop-sizing-menu__trigger {
     height: 28px;
@@ -874,6 +877,9 @@ openclaw-desktop-panel {
   .desktop-document {
     position: fixed;
     inset: 0;
+    /* WebKit keeps the layout viewport behind the software keyboard. Reuse the
+       app's visual viewport cap so the reserved controls stay above it. */
+    max-height: var(--shell-viewport-height, 100%);
     display: flex;
     overflow: hidden;
     box-sizing: border-box;
@@ -884,26 +890,19 @@ openclaw-desktop-panel {
     width: 100%;
   }
   .desktop-touch-toolbar {
-    position: absolute;
-    z-index: 3;
-    right: 12px;
-    bottom: max(12px, env(safe-area-inset-bottom));
-    left: 12px;
+    /* Reserve layout space so noVNC fits above controls after rotation or IME resize. */
     display: flex;
+    flex: none;
     box-sizing: border-box;
-    width: max-content;
-    max-width: calc(100% - 24px);
+    width: 100%;
     flex-wrap: wrap;
     align-items: center;
     justify-content: center;
     gap: 4px;
-    margin: 0 auto;
-    padding: 5px;
-    border: 1px solid color-mix(in srgb, var(--text) 16%, transparent);
-    border-radius: var(--radius-lg);
-    background: color-mix(in srgb, var(--bg) 84%, transparent);
-    box-shadow: var(--overlay-shadow);
-    backdrop-filter: blur(16px);
+    padding: 5px max(12px, env(safe-area-inset-right)) max(5px, env(safe-area-inset-bottom))
+      max(12px, env(safe-area-inset-left));
+    border-top: 1px solid var(--border);
+    background: var(--bg);
   }
   .desktop-touch-action {
     display: inline-flex;
@@ -944,11 +943,14 @@ openclaw-desktop-panel {
     stroke-width: 1.8;
   }
   .desktop-keyboard-input {
-    position: fixed;
-    bottom: 0;
+    position: absolute;
+    top: 0;
     left: 50%;
     width: 1px;
     height: 1px;
+    /* WKWebView can report a fine pointer; keep its focused input above the
+       auto-zoom threshold independently of the shared touch-control floor. */
+    font-size: 16px;
     border: 0;
     padding: 0;
     opacity: 0;
@@ -962,17 +964,8 @@ openclaw-desktop-panel {
     .desktop-touch-action__label {
       display: none;
     }
-  }
-  @media (max-width: 400px) {
     .desktop-touch-toolbar {
-      display: grid;
-      width: calc(100% - 24px);
-      grid-template-columns: minmax(44px, 1fr) minmax(max-content, 1fr) minmax(44px, 1fr);
-    }
-    .desktop-document .desktop-touch-toolbar select.desktop-sizing {
-      box-sizing: border-box;
-      width: auto;
-      justify-self: stretch;
+      gap: 2px;
     }
   }
 }
