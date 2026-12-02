@@ -656,7 +656,7 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
   }
 });
 
-test("sessions.reset leaves finished one-shot ACP children alone and still resets running and persistent ones", async () => {
+test("sessions.reset prepares finished one-shot ACP children fresh without cancelling or closing them", async () => {
   const prepareFreshSession = installAcpRuntimeBackendWithFreshSession();
   const finished = Array.from({ length: 10 }, (_, index) => `agent:main:acp-oneshot-${index}`);
   const [running, persistent] = ["agent:main:acp-running", "agent:main:acp-persistent"];
@@ -688,13 +688,15 @@ test("sessions.reset leaves finished one-shot ACP children alone and still reset
     acpManagerMocks.closeSession.mockClear();
     prepareFreshSession.mockClear();
     expect((await resetMainSession()).ok).toBe(true);
+    // A finished one-shot child keeps its fresh-session preparation and pending identity, so its
+    // next turn starts a new conversation; it gets no cancel or close (each starts an agent).
     for (const key of finished) {
       expect([
         callsFor(acpManagerMocks.cancelSession, key),
         callsFor(acpManagerMocks.closeSession, key),
         callsFor(prepareFreshSession, key),
         readAcpSessionEntry({ sessionKey: key })?.acp?.identity?.state,
-      ]).toEqual([0, 0, 0, "resolved"]);
+      ]).toEqual([0, 0, round === 1 ? 1 : 0, "pending"]);
     }
     if (round === 1) {
       for (const key of [running, persistent]) {

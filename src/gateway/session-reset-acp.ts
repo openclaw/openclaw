@@ -83,7 +83,13 @@ export async function closeAcpRuntimeForSession(params: {
       reason: params.reason,
       assertActive: params.assertCurrent,
     };
-    for (const step of ["cancel", "runtime close"] as const) {
+    // A finished one-shot session closed its runtime when its turn ended; a reset only needs the
+    // fresh-session preparation below. Cancelling or closing it would start an agent process.
+    const runtimeClosed =
+      params.reason === "session-reset" &&
+      acpMeta.mode === "oneshot" &&
+      acpMeta.state !== "running";
+    for (const step of runtimeClosed ? [] : (["cancel", "runtime close"] as const)) {
       params.assertCurrent?.();
       const outcome = await runAcpCleanupStep(async () => {
         if (step === "cancel") {
@@ -187,19 +193,10 @@ export async function closeChildAcpRuntimesForParent(params: {
   try {
     params.assertCurrent?.();
     children = (await listAcpSessionEntries({ cfg: params.cfg })).filter(
-      ({ entry, acp, sessionKey }) => {
+      ({ entry, sessionKey }) => {
         if (
           !entry ||
           (entry.spawnedBy !== params.parentKey && entry.parentSessionKey !== params.parentKey)
-        ) {
-          return false;
-        }
-        // A one-shot child closes its runtime when its turn ends and is never resumed, so a
-        // reset has nothing to close or prepare for it once it is no longer running.
-        if (
-          params.reason === "session-reset" &&
-          acp?.mode === "oneshot" &&
-          acp.state !== "running"
         ) {
           return false;
         }
