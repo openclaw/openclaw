@@ -100,6 +100,15 @@ type DeliverAgentCommandResultParams = {
 
 const UNRESOLVED_RESPONSE_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 
+/** The `openclaw agent --local --json` document for a turn. */
+export function formatAgentCommandJsonEnvelope(result: AgentCommandDeliveryResult) {
+  return {
+    payloads: [...result.payloads],
+    ...(result.meta ? { meta: result.meta } : {}),
+    ...(result.deliveryStatus ? { deliveryStatus: result.deliveryStatus } : {}),
+  };
+}
+
 export async function deliverAgentCommandResult(
   params: DeliverAgentCommandResultParams,
 ): Promise<AgentCommandDeliveryResult> {
@@ -531,17 +540,10 @@ export async function deliverAgentCommandResult(
   const completeDelivery = (
     status?: AgentCommandDeliveryStatus,
     deliverySucceeded?: boolean,
+    strictFailure = false,
   ): AgentCommandDeliveryResult => {
     if (!opts.json && result.meta.requestShaping?.thinkingClamp) {
       runtime.log(result.meta.requestShaping.thinkingClamp);
-    }
-    if (opts.json) {
-      const meta = result.meta;
-      writeRuntimeJson(runtime, {
-        payloads: [...normalizedPayloads],
-        ...(meta ? { meta } : {}),
-        ...(status ? { deliveryStatus: status } : {}),
-      });
     }
     const deliveryResult = buildDeliveryResult({
       payloads: normalizedPayloads,
@@ -550,6 +552,11 @@ export async function deliverAgentCommandResult(
       deliverySucceeded,
       deliveryStatus: status,
     });
+    // A completed delivery's document is the CLI's to write, after the run's outcome is known.
+    // A strict delivery failure throws instead, so its document is written here.
+    if (opts.json && strictFailure) {
+      writeRuntimeJson(runtime, formatAgentCommandJsonEnvelope(deliveryResult));
+    }
     params.onDeliveryResult?.(
       deliveryResult,
       projectOutboundPayloadPlanForDelivery(outboundPayloadPlan),
@@ -557,7 +564,7 @@ export async function deliverAgentCommandResult(
     return deliveryResult;
   };
   if (strictPreDeliveryError) {
-    completeDelivery(deliveryStatus);
+    completeDelivery(deliveryStatus, undefined, true);
     throw toErrorObject(strictPreDeliveryError, "Non-Error thrown");
   }
 
@@ -657,7 +664,7 @@ export async function deliverAgentCommandResult(
       }
       deliveryStatus = deliveryStatusFromDurableSend(send);
       if (!bestEffortDeliver && (send.status === "failed" || send.status === "partial_failed")) {
-        completeDelivery(deliveryStatus, false);
+        completeDelivery(deliveryStatus, false, true);
         throw send.error;
       }
       deliverySucceeded = send.status === "sent" || send.status === "suppressed";
