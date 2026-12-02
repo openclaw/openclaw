@@ -22,7 +22,7 @@ final class ChatSessionPresence {
     @ObservationIgnored var typistExpiry: Task<Void, Never>?
     /// When this chat last told the Gateway you are typing; nil once it said you stopped.
     @ObservationIgnored var typingSentAt: Date?
-    /// Your own turn waiting for approval.
+    /// Your own turn waiting for approval, and suggestions waiting for the owner.
     let participation = ChatSessionParticipationState()
     /// Nil until the first declaration; then the chat last declared, nil once it stopped.
     @ObservationIgnored var declared: OpenClawChatSessionTarget??
