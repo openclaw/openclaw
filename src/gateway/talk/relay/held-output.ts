@@ -145,3 +145,21 @@ export class TalkRealtimeRelayHeldOutput {
     return held;
   }
 }
+
+/**
+ * Records a caption whose audio was cleared unplayed and dates it by its arrival. Echo
+ * matching looks back from when a caption was recorded. The hold delayed this one but
+ * played none of it late, so its window must not move with the delay.
+ */
+export function dateCaptionByArrival(
+  transcript: readonly { role: string; at: string }[],
+  deliver: () => void,
+  receivedAtMs: number,
+): void {
+  const last = transcript.at(-1);
+  deliver();
+  const recorded = transcript.at(-1);
+  if (recorded && recorded !== last && recorded.role === "assistant") {
+    recorded.at = new Date(receivedAtMs).toISOString();
+  }
+}
