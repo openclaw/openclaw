@@ -22,6 +22,8 @@ const RETIRED_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string
   [DEFAULT_AGENTS_FILENAME]: [
     "1e17784e422c0e47e44c5214d0b37092f7b378bb2d3746976032be3075203c88",
     "490fc2b32865dd310a3af1225a409ac5c942d89ba456167feb0fd95e2807aaff",
+    // Body before the sandbox `automations` tool instructions replaced the host CLI commands.
+    "58ad1695f7b327adeb3a0f4e7b1ee3d5d3eb1aa6e3b89e5006ca94876f30da43",
   ],
   [DEFAULT_BOOTSTRAP_FILENAME]: [
     // Stock BOOTSTRAP.md seeded by v2026.6.1-v2026.6.35, after frontmatter removal.
