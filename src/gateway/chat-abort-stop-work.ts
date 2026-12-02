@@ -80,7 +80,7 @@ export async function stopWorkStartedBy(
     initiator?: AdmittedRunOperatorAuthority,
   ) =>
     matchesOperatorStartedWork(params, initiator) &&
-    (!params.lostWriteAccess || (initiator && params.lostWriteAccess(initiator))) &&
+    (!params.lostWriteAccess || Boolean(initiator && params.lostWriteAccess(initiator))) &&
     (selectedSession === undefined ||
       (identity.sessionKey === selectedSession.sessionKey &&
         identity.agentId === selectedSession.agentId &&

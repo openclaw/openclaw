@@ -89,7 +89,7 @@ export function stopWorkLosingSessionWrite(
       !admittedSend &&
       !canSend(
         { present: true, access: previousAccess },
-        sessions ? { sessions, scopes: [...scopes] } : undefined,
+        sessions ? { sessions } : undefined,
         scopes,
       )
     ) {

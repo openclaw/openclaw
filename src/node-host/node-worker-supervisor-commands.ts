@@ -86,6 +86,7 @@ const DESKTOP_LAUNCH_TIMEOUT_MS = 30_000;
 type NodeWorkerSupervisorCommandPayload =
   | SessionsProcessesListResult
   | SessionsProcessesStopResult
+  | import("../worker/worker-process-observation.js").WorkerProcessRequestersResult
   | NodeWorkerBundleInstallResult
   | NodeWorkerSupervisorReceipt
   | NodeWorkerWorkspaceExecResult
