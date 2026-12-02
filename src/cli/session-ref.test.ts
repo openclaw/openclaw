@@ -219,10 +219,15 @@ describe("session target resolution", () => {
       candidates: [
         ["agent:main:thread:12345678-0aaa-4000-8000-000000000001", "Alpha"],
         ["agent:main:thread:12345678-0bbb-4000-8000-000000000002", "Beta"],
-      ].map(([key, displayName]) => ({ key, displayName })),
+        ["legacy-\u200earchive", "Gamma"],
+      ].map(([key, displayName]) => ({ key, agentId: "main", displayName })),
     });
 
-    await expect(resolveSessionTarget({ raw: "12345678" })).rejects.toThrow(ExpectedCliError);
+    await expect(resolveSessionTarget({ raw: "12345678" })).rejects.toMatchObject({
+      humanOutput: expect.stringMatching(
+        /Alpha\s+123456780aaa4000[\s\S]*Beta\s+123456780bbb4000[\s\S]*Gamma\s+legacy-archive/u,
+      ),
+    });
     expect(callGatewayMock).toHaveBeenCalledTimes(1);
     callGatewayMock.mockResolvedValue({ ok: false });
     await expect(resolveSessionTarget({ raw: "12345678" })).rejects.toThrow(ExpectedCliError);
