@@ -140,18 +140,17 @@ You can keep a plan sign-in and a Gemini API key under the `google` provider at 
 
 ## Signing in from another computer
 
-Google sends the browser back to `127.0.0.1` on the computer or phone that runs the browser. OpenClaw finishes sign-in in one of these ways:
+Google sends the browser back to `127.0.0.1` on the computer that runs the browser. OpenClaw finishes sign-in in one of these ways:
 
 1. **Same computer.** The browser returns to OpenClaw and sign-in finishes. This also works for the Control UI open at a loopback address, such as `http://127.0.0.1:18789` on the Gateway host or through `ssh -L 18789:127.0.0.1:18789 user@gateway-host`.
-2. **OpenClaw phone app.** When you sign in from the iOS or Android app, the app listens on `127.0.0.1` on the phone while the sign-in page is open, receives Google's return and sends it to your Gateway, so sign-in finishes without a paste. This works when the Gateway runs on another computer or network.
-3. **Paired computer.** If the computer with your browser is a connected OpenClaw node on macOS, Linux, or Windows, it receives the browser's return and sends only the one-time sign-in code to your Gateway. The sign-in stays on the Gateway host.
-4. **SSH tunnel.** When you sign in from a terminal over SSH, OpenClaw prints a tunnel command. On the computer with the browser, run it before you open the sign-in link:
+2. **Paired computer.** If the computer with your browser is a connected OpenClaw node on macOS, Linux, or Windows, it receives the browser's return and sends only the one-time sign-in code to your Gateway. The sign-in stays on the Gateway host.
+3. **SSH tunnel.** When you sign in from a terminal over SSH, OpenClaw prints a tunnel command. On the computer with the browser, run it before you open the sign-in link:
 
    ```bash
    ssh -L 8787:127.0.0.1:8787 user@gateway-host
    ```
 
-5. **Paste.** Open the sign-in link in your normal browser. After you approve access, the browser opens a `127.0.0.1` page that can't load. That is expected. Copy the page's full address and paste it into the sign-in prompt, or send it in the private chat where you ran `/login google`. The prompt also accepts the address in quotes, or only its `code=…&state=…` part.
+4. **Paste.** Open the sign-in link in your normal browser. After you approve access, the browser opens a `127.0.0.1` page that can't load. That is expected. Copy the page's full address and paste it into the sign-in prompt, or send it in the private chat where you ran `/login google`. The prompt also accepts the address in quotes, or only its `code=…&state=…` part.
 
 <Warning>
 Do not copy a plan sign-in to another computer. Google binds each sign-in to a key on the computer that signed in, so a copied sign-in stops working. Sign in on the Gateway host.
