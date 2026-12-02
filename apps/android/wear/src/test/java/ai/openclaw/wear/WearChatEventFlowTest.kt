@@ -21,6 +21,7 @@ import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.view.View
 import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
@@ -35,6 +36,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
+import androidx.wear.input.RemoteInputIntentHelper
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -62,7 +64,7 @@ import java.util.concurrent.atomic.AtomicInteger
 private fun WearViewModel.sendReply(
   text: String,
   onAccepted: (String) -> Unit = {},
-): Boolean = sendReply(state.value.draftTarget, text, onAccepted)
+): Boolean = sendReply(state.value.draftTarget, text, onAccepted = onAccepted)
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = WearApplication::class, sdk = [35])
@@ -1477,35 +1479,77 @@ class WearChatEventFlowTest {
 
   @Test
   @Config(qualifiers = "w400dp-h800dp-mdpi")
-  fun ambiguousRetryRetainsItsOwnedKeyWithoutAdmittingAnotherMessage() =
-    withFlow { flow ->
-      flow.sendFails = true
-      flow.send()
-      val firstRun = flow.runId
-      assertNotNull(flow.state.failure)
-      flow.observeApp()
-      assertTrue("Deliberate retry remains available", SemanticsProperties.Disabled !in flow.composerAction().config)
-      flow.vm.refresh()
-      flow.idle()
-      assertTrue("Refresh does not discard retry authority", SemanticsProperties.Disabled !in flow.composerAction().config)
-      val editor = checkNotNull(flow.editableDraft())
-      editor.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("Different message"))
-      flow.clickAppAction("Restore original")
-      assertEquals("Hello", checkNotNull(flow.editableDraft()).config[SemanticsProperties.EditableText].text)
-      assertEquals(listOf(firstRun), flow.sentRunIds)
-      assertEquals(false, flow.vm.sendReply("Different message"))
-      flow.sendFails = false
-      flow.submitFromApp("  Hello  ")
-      flow.idle()
-      assertEquals(listOf(firstRun, firstRun), flow.sentRunIds)
-      assertEquals(false, flow.vm.sendReply("Hello"))
-      flow.vm.abort()
-      flow.idle()
-      assertNull(flow.state.pendingReply)
-      assertEquals(true, flow.vm.sendReply("Hello"))
-      flow.idle()
-      assertTrue("An explicit abort retires the old attempt", flow.runId != firstRun)
+  fun unconfirmedReplyRetriesItsOriginalKeyAndSendsOnlyAnExplicitEditAsNew() {
+    for (originalFinishesFirst in listOf(false, true)) {
+      withFlow { flow ->
+        flow.sendFails = true
+        assertTrue(flow.vm.sendReply("  Hello  "))
+        flow.idle()
+        val first = flow.runId
+        flow.observeApp(autoSpeak = true)
+        val speech = shadowOf(checkNotNull(ShadowTextToSpeech.getLastTextToSpeechInstance()))
+        speech.onInitListener.onInit(TextToSpeech.SUCCESS)
+        flow.vm.refresh()
+        flow.idle()
+        assertEquals(false, flow.vm.sendReply("Different message"))
+
+        flow.clickAppAction("Send again", inDialog = true)
+        flow.idle()
+        assertEquals(listOf(first, first), flow.sentRunIds)
+        flow.clickAppAction("Edit as a new message", inDialog = true)
+        val field = checkNotNull(flow.editableDraft(inDialog = true))
+        field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("Edited message"))
+        flow.sendErrorCode = "invalid_request"
+        val copyGate = CompletableDeferred<Unit>()
+        flow.sendGate = copyGate
+        flow.clickAppAction("Send new message", inDialog = true)
+        flow.idle()
+        assertEquals(listOf("Hello", "Hello", "Edited message"), flow.sentMessages)
+        assertTrue(flow.runId != first)
+
+        flow.historyMessages = """[{"id":"reply","role":"assistant","content":"Original reply","idempotencyKey":"$first"}]"""
+        if (originalFinishesFirst) flow.emit("final", eventRunId = first)
+        copyGate.complete(Unit)
+        flow.idle()
+        if (!originalFinishesFirst) flow.emit("final", eventRunId = first)
+        flow.idle()
+        assertEquals(listOf("Original reply"), speech.spokenTextList)
+      }
     }
+  }
+
+  @Test
+  fun aDefinitelyRejectedCopyKeepsOnlyAnUnconfirmedOriginal() {
+    for (confirmation in listOf(null, "delta", "final")) {
+      withFlow { flow ->
+        val target = checkNotNull(flow.state.draftTarget)
+        flow.sendFails = true
+        flow.send()
+        val original = flow.runId
+        flow.vm.editDraft(target, "Edited message")
+        flow.sendErrorCode = "invalid_request"
+        val gate = CompletableDeferred<Unit>()
+        flow.sendGate = gate
+        val edited = checkNotNull(flow.vm.drafts.value[target])
+        flow.vm.sendReply(target, edited.text, edited)
+        flow.idle()
+        confirmation?.let { flow.emit(it, eventRunId = original) }
+        gate.complete(Unit)
+        flow.idle()
+
+        val kept = checkNotNull(flow.vm.drafts.value[target])
+        assertEquals("Edited message", kept.text)
+        assertEquals("Original request available for retry", original.takeIf { confirmation == null }, kept.attempt?.idempotencyKey)
+        if (confirmation == "delta") assertEquals(WearPendingReply(original), flow.state.pendingReply)
+        if (confirmation == null) {
+          flow.sendFails = false
+          assertTrue(flow.vm.sendReply(target, "Hello", kept))
+          flow.idle()
+          assertEquals(original, flow.runId)
+        }
+      }
+    }
+  }
 
   @Test
   @Config(qualifiers = "w400dp-h800dp-mdpi")
@@ -1911,13 +1955,13 @@ class WearChatEventFlowTest {
       assertNull("Leaving and returning does not revive an old callback", flow.state.failure)
       flow.sendGate = null
       flow.sendFails = false
-      flow.vm.editDraft(checkNotNull(flow.state.draftTarget), "Edited message")
+      val target = checkNotNull(flow.state.draftTarget)
+      flow.vm.editDraft(target, "Edited message")
       flow.observeApp()
-      assertTrue(SemanticsProperties.Disabled !in flow.appAction("Send").config)
-      flow.clickAppAction("Restore original")
-      flow.clickAppAction("Send")
+      flow.clickAppAction("Send again")
       flow.idle()
       assertEquals(listOf(oldRun, oldRun), flow.sentRunIds)
+      assertEquals("Edited message", checkNotNull(flow.vm.drafts.value[target]).text)
     }
 
   @Test
@@ -2863,7 +2907,7 @@ class WearChatEventFlowTest {
         flow.vm.drafts.value[origin]
           ?.text,
       )
-      assertEquals(WearDraftNotice.SAVED, flow.state.draftNotice)
+      assertEquals(WearDraftNotice.Saved, flow.state.draftNotice)
     }
 
   @Test
@@ -2928,7 +2972,7 @@ class WearChatEventFlowTest {
       flow.sendFails = true
       flow.sendErrorCode = "gateway_changed"
       flow.completeInput(dictate = false, text = "For A")
-      assertEquals(WearDraftNotice.SAVED, flow.state.draftNotice)
+      assertEquals(WearDraftNotice.Saved, flow.state.draftNotice)
       assertNull(flow.state.failure)
       assertNull(flow.state.pendingReply)
       assertNull(flow.editableDraft())
@@ -3008,6 +3052,20 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun aBackgroundFailureCannotOfferToResendTheVisibleChatsMessage() =
+    withFlow { flow ->
+      flow.observeApp()
+      flow.sendFails = true
+      flow.send()
+      val other = checkNotNull(flow.state.draftTarget).copy(sessionKey = "agent:main:other")
+      flow.vm.sendReply(other, "For the other chat")
+      flow.idle()
+      flow.settleApp()
+      assertTrue(flow.hasAppText("Check the original chat before sending again.", inDialog = true))
+    }
+
+  @Test
   fun capturedOwnerAndUnconfirmedIdentitySurviveSavedStateWithoutSendingOnRestore() =
     withFlow { flow ->
       flow.recreateViewModel()
@@ -3020,7 +3078,7 @@ class WearChatEventFlowTest {
       flow.vm.sendReply(origin, "Still for A")
       flow.idle()
       val uncertain = flow.runId
-      assertEquals(WearDraftNotice.UNCONFIRMED, flow.state.draftNotice)
+      assertEquals(uncertain, (flow.state.draftNotice as WearDraftNotice.Unconfirmed).attempt?.idempotencyKey)
       assertNull(flow.vm.drafts.value[flow.state.draftTarget])
       flow.gatewayRoute = "gateway-a"
       flow.recreateViewModel()
@@ -3281,13 +3339,11 @@ class WearChatEventFlowTest {
         clickAppAction("Open thread")
         settleApp()
       }
-      clickAppAction(if (dictate) "Dictate" else "Type")
+      val label = if (dictate) "Dictate" else "Type"
+      clickAppAction(label)
       settleApp()
-      if (dictate) {
-        // The production preview uses the coroutine default executor's real delay.
-        Thread.sleep(350L)
-        settleApp()
-      }
+      val action = if (dictate) RecognizerIntent.ACTION_RECOGNIZE_SPEECH else checkNotNull(RemoteInputIntentHelper.createActionRemoteInputIntent().action)
+      awaitWearInputLaunch(checkNotNull(replyObserver).get(), action, ::settleApp)
     }
 
     fun completeInput(
@@ -3312,8 +3368,11 @@ class WearChatEventFlowTest {
       settleApp()
     }
 
-    fun hasAppText(text: String): Boolean =
-      appNodes().any { node ->
+    fun hasAppText(
+      text: String,
+      inDialog: Boolean = false,
+    ): Boolean =
+      appNodes(inDialog).any { node ->
         node.boundsInRoot.width > 0 && node.boundsInRoot.height > 0 &&
           node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
       }
@@ -3339,18 +3398,16 @@ class WearChatEventFlowTest {
         .use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
     }
 
-    fun editableDraft(): SemanticsNode? = appNodes().firstOrNull { SemanticsActions.SetText in it.config }
+    fun editableDraft(inDialog: Boolean = false): SemanticsNode? = appNodes(inDialog).firstOrNull { SemanticsActions.SetText in it.config }
 
-    fun composerAction(): SemanticsNode {
-      dismissDeliveryNotice()
-      return appAction(if (editableDraft() == null) "Type" else "Send")
-    }
+    fun composerAction(): SemanticsNode = appAction("Send again", "Send new message", "Send", "Type")
 
     fun submitFromApp(text: String) {
       dismissDeliveryNotice()
+      if (hasAppText("Edit as a new message")) clickAppAction("Edit as a new message")
       editableDraft()?.let { field ->
         assertEquals(true, field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString(text)))
-        clickAppAction("Send")
+        assertEquals(true, composerAction().config[SemanticsActions.OnClick].action?.invoke())
         idle()
         return
       }
@@ -3367,11 +3424,14 @@ class WearChatEventFlowTest {
       idle()
     }
 
-    fun clickAppAction(label: String) {
-      assertEquals(true, appAction(label).config[SemanticsActions.OnClick].action?.invoke())
+    fun clickAppAction(
+      label: String,
+      inDialog: Boolean = false,
+    ) {
+      assertEquals(true, appAction(label, inDialog = inDialog).config[SemanticsActions.OnClick].action?.invoke())
     }
 
-    private fun appNodes(): List<SemanticsNode> {
+    private fun appNodes(inDialog: Boolean = false): List<SemanticsNode> {
       idle()
 
       fun roots(view: View): List<ViewRootForTest> =
@@ -3382,8 +3442,9 @@ class WearChatEventFlowTest {
         }
 
       fun nodes(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::nodes)
+      val window = if (inDialog) WindowInspector.getGlobalWindowViews().last { it.visibility == View.VISIBLE } else checkNotNull(replyObserver).get().window.decorView
       val nodes =
-        roots(checkNotNull(replyObserver).get().window.decorView).flatMap { root ->
+        roots(window).flatMap { root ->
           root.measureAndLayoutForTest()
           nodes(root.semanticsOwner.rootSemanticsNode)
         }
@@ -3397,18 +3458,20 @@ class WearChatEventFlowTest {
       }
     }
 
-    fun appAction(label: String): SemanticsNode {
-      dismissDeliveryNotice()
-      val nodes = appNodes()
+    fun appAction(
+      vararg labels: String,
+      inDialog: Boolean = false,
+    ): SemanticsNode {
+      if (inDialog) settleApp() else dismissDeliveryNotice()
+      val nodes = appNodes(inDialog)
       return checkNotNull(
-        nodes.firstOrNull { node ->
-          SemanticsActions.OnClick in node.config &&
-            (
-              node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true ||
-                node.config[SemanticsActions.OnClick].label == label
-            )
+        labels.firstNotNullOfOrNull { label ->
+          nodes.firstOrNull { node ->
+            SemanticsActions.OnClick in node.config &&
+              (node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true || node.config[SemanticsActions.OnClick].label == label)
+          }
         },
-      ) { "Missing action $label; rendered semantics: ${nodes.map { it.config }}" }
+      ) { "Missing action ${labels.toList()}; rendered semantics: ${nodes.map { it.config }}" }
     }
 
     fun scrollAppTo(index: Int) {

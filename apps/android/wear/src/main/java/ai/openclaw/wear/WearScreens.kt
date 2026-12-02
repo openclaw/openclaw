@@ -147,9 +147,9 @@ internal fun OpenClawWearScreens(
   initialPage: WearHomePage = WearHomePage.Chat,
   navigationRequest: WearNavigationRequest? = null,
   draftText: String? = null,
-  onRestoreDraft: (() -> Unit)? = null,
+  recoveryActions: (@Composable () -> Unit)? = null,
   onDraftChange: (String) -> Unit = {},
-  onSendDraft: (() -> Unit)? = null,
+  onSendDraft: () -> Unit = {},
   voiceSwipeHintEnabled: Boolean = true,
   speechFailed: Boolean = false,
   realtimeStopping: Boolean = false,
@@ -325,7 +325,7 @@ internal fun OpenClawWearScreens(
               inputEnabled = inputEnabled,
               canAbort = canAbort,
               draftText = draftText,
-              onRestoreDraft = onRestoreDraft,
+              recoveryActions = recoveryActions,
               onDraftChange = onDraftChange,
               onSendDraft = onSendDraft,
               onTalk = onTalk,
@@ -426,9 +426,9 @@ private fun ChatPage(
   inputEnabled: Boolean,
   canAbort: Boolean,
   draftText: String?,
-  onRestoreDraft: (() -> Unit)?,
+  recoveryActions: (@Composable () -> Unit)?,
   onDraftChange: (String) -> Unit,
-  onSendDraft: (() -> Unit)?,
+  onSendDraft: () -> Unit,
   onTalk: () -> Unit,
   onType: () -> Unit,
   onAbort: () -> Unit,
@@ -547,16 +547,17 @@ private fun ChatPage(
       }
       if (draftText != null) {
         item(key = snapshot.draftTarget) {
+          if (recoveryActions != null) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { recoveryActions() }
+            return@item
+          }
           val colors = OpenClawWearTheme.colors
           val label = stringResource(R.string.draft)
           Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            Text(
-              if (onSendDraft == null) stringResource(R.string.draft_retry_original_detail) else label,
-              color = OpenClawWearTheme.canvasColors.textMuted,
-            )
+            Text(label, color = OpenClawWearTheme.canvasColors.textMuted)
             BasicTextField(
               value = draftText,
               onValueChange = onDraftChange,
@@ -570,12 +571,7 @@ private fun ChatPage(
               cursorBrush = SolidColor(colors.text),
               maxLines = 4,
             )
-            if (onSendDraft != null) {
-              WearButton(primary = true, label = stringResource(R.string.send), enabled = inputEnabled && !actionBusy && draftText.isNotBlank(), onClick = onSendDraft)
-            }
-            if (onRestoreDraft != null) {
-              WearButton(primary = onSendDraft == null, label = stringResource(R.string.draft_restore_original), enabled = inputEnabled && !actionBusy, onClick = onRestoreDraft)
-            }
+            WearButton(primary = true, label = stringResource(R.string.send), enabled = inputEnabled && !actionBusy && draftText.isNotBlank(), onClick = onSendDraft)
           }
         }
       } else {
@@ -2209,7 +2205,7 @@ private fun SelectionButton(
 }
 
 @Composable
-private fun WearButton(
+internal fun WearButton(
   label: String,
   enabled: Boolean,
   onClick: () -> Unit,
