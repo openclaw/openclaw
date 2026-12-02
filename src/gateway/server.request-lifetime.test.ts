@@ -22,6 +22,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as agentJobs from "./agent-turn/agent-job.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
+import { formatGatewayPendingCloseSteps } from "./restart-trace.js";
 import { observeHeldGatewayWorkDrain } from "./server-held-work.test-support.js";
 import {
   getTestPluginRegistry,
@@ -241,6 +242,11 @@ it("joins both handlers across restart drain and concurrent close", async ({ sig
       options,
     );
     await expectHeldWork(closing);
+    const pending = formatGatewayPendingCloseSteps();
+    expect(pending).toContain("shutdown.received-connection-work");
+    expect(pending).toContain("abortRequested=true");
+    expect(pending).toMatch(/wsDispatch=2:\d+ms/);
+    expect(pending).not.toContain("test.lifetime");
     unblock();
     await closing;
     await Promise.all(handlerRuns);

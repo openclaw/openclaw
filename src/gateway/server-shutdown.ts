@@ -87,6 +87,7 @@ export function resolveGatewayShutdownNotice(options?: GatewayCloseOptions) {
 type GatewayShutdownStep = {
   name: string;
   run: () => Promise<void> | void;
+  inspectPending?: () => Readonly<Record<string, string | number | boolean>>;
   required?: true;
   joinedByLateSidecarCleanup?: true;
 };
@@ -125,7 +126,10 @@ const CLEANUP_GRACE_MS = 5_000;
 /** Startup failure and public close share the same ordered dependency joins. */
 export async function runGatewayCloseSteps(params: {
   owner: {
-    connectionWork: { drain: () => Promise<void> };
+    connectionWork: {
+      drain: () => Promise<void>;
+      inspectPending?: () => Readonly<Record<string, string | number | boolean>>;
+    };
     stopConnectionDependentSidecars: GatewayShutdownStep["run"];
     stopRegisteredGatewayLifetimeSidecars: GatewayShutdownStep["run"];
     stopRegisteredPostReadySidecars: GatewayShutdownStep["run"];
@@ -145,7 +149,12 @@ export async function runGatewayCloseSteps(params: {
       run: owner.stopConnectionDependentSidecars,
       required: true,
     },
-    { name: "received connection work", run: () => owner.connectionWork.drain(), required: true },
+    {
+      name: "received connection work",
+      run: () => owner.connectionWork.drain(),
+      inspectPending: () => owner.connectionWork.inspectPending?.() ?? {},
+      required: true,
+    },
     ...(params.disposeTerminalSessions
       ? [{ name: "terminal sessions", run: params.disposeTerminalSessions }]
       : []),
@@ -177,7 +186,7 @@ export async function runGatewayCloseSteps(params: {
     try {
       // Trace consumers parse one phase token; keep the human label for errors.
       const phase = `shutdown.${step.name.replace(/\s+/gu, "-")}`;
-      const pending = measureGatewayCloseStep(phase, () => step.run());
+      const pending = measureGatewayCloseStep(phase, () => step.run(), step.inspectPending);
       // Embedded hosts retain the runtime and must join every owned cleanup operation.
       if (!params.exitAfterClose) {
         await pending;

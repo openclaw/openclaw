@@ -171,7 +171,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     // Connect-triggered mutations outlive hello-ok. Give each tail its own
     // root lease so suspension cannot report ready while one is still active.
     void params.connectionWork
-      .track(() =>
+      .trackOperation("preauth", () =>
         runWithGatewayIndependentRootWorkAdmission(run, "ws:preauth", params.connectionWork.signal),
       )
       .catch(onError);
@@ -668,7 +668,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       return;
     }
     void params.connectionWork
-      .track(() =>
+      .trackOperation("wsDispatch", () =>
         runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
           runWithMainThreadTask("gateway:ws:frame", () => handleIncomingMessage(data, admission)),
         ),
