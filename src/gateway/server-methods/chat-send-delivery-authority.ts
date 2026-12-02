@@ -74,8 +74,15 @@ export async function createChatSendReplyFinalizationAuthority(
     if (deliveryAuthorized()) {
       return true;
     }
+    // Ids only, so the next skip names the writer that replaced this run.
+    const [current] = prepared.values();
     params.context.logGateway.warn(
       `webchat settled final reply skipped: session writer changed before ${stage}`,
+      {
+        runId: params.session.clientRunId,
+        sessionId: params.session.backingSessionId,
+        activeWriterRunId: current?.authority?.readCurrentSession?.()?.activeWriterRunId,
+      },
     );
     onUnauthorized?.();
     return false;

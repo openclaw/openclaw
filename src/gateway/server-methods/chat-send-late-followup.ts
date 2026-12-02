@@ -14,6 +14,7 @@ type DropReason =
   | "already-settled"
   | "delivery-in-flight"
   | "no-visible-content"
+  | "writer-changed"
   | "delivery-failed";
 
 /** One Gateway admission owns the outcome of its queued reply, including concurrent duplicates. */
@@ -31,7 +32,9 @@ export function createChatSendLateFollowupDisposition(params: {
     payloads: ReplyPayload[];
     completion: QueuedFollowupReplyBatch["completion"];
     isCurrent: () => boolean;
-  }) => Promise<{ kind: "delivered" } | { kind: "dropped"; reason: "no-visible-content" }>;
+  }) => Promise<
+    { kind: "delivered" } | { kind: "dropped"; reason: "no-visible-content" | "writer-changed" }
+  >;
 }): {
   recordQueued: () => void;
   deliver: QueuedFollowupReplyDelivery & {
