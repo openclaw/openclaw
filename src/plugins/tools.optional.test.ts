@@ -7,7 +7,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../test/helpers/promise.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
-import { createToolTerminalObserver } from "../agents/tool-terminal-outcome.js";
 import { createInvalidConfigError, throwInvalidConfig } from "../config/io.invalid-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
@@ -25,7 +24,6 @@ import { markPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
 import { createPluginRecord } from "./status.test-helpers.js";
 import { appendRuntimePluginToolGrant } from "./tool-grant-allowlist.js";
-import { getPluginToolSideEffectOwnerKey } from "./tool-metadata.js";
 import {
   createNamedToolEntry,
   createOptionalToolManifest as createToolManifest,
@@ -619,33 +617,6 @@ describe("resolvePluginTools optional tools", () => {
       expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
     },
   );
-
-  it("keeps an unverified legacy lookup uncertain without retaining its error as a mutation", async () => {
-    const name = "lookup";
-    const context = createContext();
-    setRegistry([createNamedToolEntry("legacy", name)], context.config);
-    installToolManifestSnapshot({
-      config: context.config,
-      plugin: createToolManifest("legacy", [name], {
-        toolMetadata: { [name]: { sideEffecting: false } },
-      }),
-    });
-    const tool = expectDefined(resolvePluginTools(createResolveToolsParams({ context }))[0], name);
-    const ownerKey = getPluginToolSideEffectOwnerKey(tool);
-    const call = {
-      toolName: name,
-      arguments: {},
-      result: await tool.execute("lookup-1", {}),
-      replaySafe: getPluginToolMeta(tool)?.replaySafe,
-      ...(ownerKey ? { ownerMutation: { ownerKey } } : {}),
-    };
-    const observe = createToolTerminalObserver("legacy");
-    expect(observe({ ...call, outcome: "success" })).toMatchObject({
-      effectReceipt: { state: "uncertain" },
-      sideEffectEvidence: true,
-    });
-    expect(observe({ ...call, outcome: "failure" }).lastToolError?.mutatingAction).toBe(false);
-  });
 
   it.each(["configured", "missing", "capability-overlay"] as const)(
     "resolves named-account tool signals: %s",

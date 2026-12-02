@@ -10,7 +10,6 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { bindPluginInlineViewInvocation } from "./inline-view.js";
-import type { PluginManifestToolMetadata } from "./manifest-types.js";
 import { prepareMemoryAudienceRead } from "./memory-audience.js";
 import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
@@ -53,7 +52,7 @@ export function bindPluginToolCallbacks(
   assertInvocationCurrent?: () => void,
   memoryAudience?: OpenClawPluginToolContext["memoryAudience"],
   runId?: string,
-  metadata?: PluginManifestToolMetadata,
+  readActions?: readonly string[],
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
@@ -72,18 +71,14 @@ export function bindPluginToolCallbacks(
     assertInvocationCurrent?.();
     return result;
   };
-  const readActions = metadata?.readOnlyActions;
-  const readCandidate = metadata?.sideEffecting === false || Boolean(readActions?.length);
-  const verifyRead = readCandidate ? entry.verifyRead : undefined;
+  const verifyRead = readActions?.length ? entry.verifyRead : undefined;
   const executor = verifyRead ? tool.execute : undefined;
   const prepare = tool.prepareArguments;
   const executeBound = async (...args: Parameters<AnyAgentTool["execute"]>) => {
     const [toolCallId, params, signal, onUpdate] = args;
-    const action = verifyRead && readActions && asOptionalRecord(params)?.action;
+    const action = verifyRead && asOptionalRecord(params)?.action;
     const issue =
-      runId &&
-      verifyRead &&
-      (!readActions || (typeof action === "string" && readActions.includes(action)))
+      runId && verifyRead && typeof action === "string" && readActions?.includes(action)
         ? captureToolReadReceipt({ runId, toolName: tool.name, toolCallId, arguments: params })
         : undefined;
     const pending =

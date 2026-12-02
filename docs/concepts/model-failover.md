@@ -504,11 +504,6 @@ still block replay. A completed Code Mode `exec` can qualify after file or skill
 reads when every host call has a completed read receipt. A suspended cell, a
 store write, or an action without that evidence still blocks fallback.
 
-A direct local `browser` snapshot or text read of an existing page can allow
-fallback when the browser confirms it only read the page. Starting the browser,
-opening a tab, or navigating still blocks replay. Remote and Chrome MCP reads
-lack this local confirmation.
-
 ## Model fallback
 
 If all profiles for a provider fail, OpenClaw moves to the next model in `agents.defaults.model.fallbacks` when the failure matches one of the failover reasons listed below. This includes `model_not_found` for HTTP 404 responses. It does not include a 404 whose response body identifies a more specific condition, such as context overflow, session expiry, billing, authentication, or request format. Provider errors that do not expose enough detail are still labeled precisely in fallback state. `empty_response` means the provider returned no usable message or status. `no_error_details` means the provider explicitly returned `Unknown error (no error details in response)`. `unclassified` means OpenClaw preserved the raw preview but no classifier matched it yet.

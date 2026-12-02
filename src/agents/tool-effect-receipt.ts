@@ -49,9 +49,9 @@ export function captureToolReadReceipt(call: ToolReadCall) {
   if (!call.toolCallId || !call.runId.trim()) {
     return undefined;
   }
-  let args: unknown;
+  let captured: ToolReadCall;
   try {
-    args = structuredClone(call.arguments);
+    captured = structuredClone(call);
   } catch {
     return undefined;
   }
@@ -60,7 +60,7 @@ export function captureToolReadReceipt(call: ToolReadCall) {
       return result;
     }
     const receipt = {};
-    issuedReads.set(receipt, { ...call, arguments: args });
+    issuedReads.set(receipt, captured);
     return attachInternalToolResultProvenance(
       copyInternalToolResultState(result, { ...result }),
       receipt,
@@ -85,19 +85,9 @@ export function consumeToolReadReceipt(value: unknown, call: ToolReadCall): bool
     typeof value === "object" && value !== null
       ? getInternalToolResultProvenance(value)
       : undefined;
-  const read = receipt && issuedReads.get(receipt);
-  if (
-    !receipt ||
-    !read ||
-    read.runId !== call.runId ||
-    read.toolName !== call.toolName ||
-    read.toolCallId !== call.toolCallId ||
-    !isDeepStrictEqual(read.arguments, call.arguments)
-  ) {
-    return false;
-  }
-  issuedReads.delete(receipt);
-  return true;
+  return (
+    !!receipt && isDeepStrictEqual(issuedReads.get(receipt), call) && issuedReads.delete(receipt)
+  );
 }
 
 export function readToolEffectReceipt(value: unknown): ToolEffectReceipt | undefined {

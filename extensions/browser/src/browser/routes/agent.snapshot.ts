@@ -29,7 +29,7 @@ import {
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { getLoadedPwAiModule, getPwAiModule } from "../pw-ai-module.js";
 import { finalizeRoleSnapshot } from "../pw-role-snapshot.js";
-import { noteBrowserPageRead } from "../request-scope.js";
+import { noteBrowserPageAccess } from "../request-scope.js";
 import { scaleAnnotations } from "../screenshot-annotate.js";
 import {
   DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES,
@@ -409,7 +409,7 @@ export function registerBrowserAgentSnapshotRoutes(
           const jsonSnapshot = (snapshot: Record<string, unknown>) => {
             // Labels write an image.
             if (!plan.labels && !usesChromeMcp) {
-              noteBrowserPageRead();
+              noteBrowserPageAccess("read");
             }
             res.json({
               ok: true,

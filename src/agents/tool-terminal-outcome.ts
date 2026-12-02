@@ -74,7 +74,6 @@ export function createToolTerminalObserver(
         })
       : (observation.nativeMutation ??
         buildToolMutationState(observation.toolName, executedArguments));
-    // A mixed tool defaults to mutating. Only the receipt for this exact successful call overrides that.
     const readCompleted =
       observation.toolCallId !== undefined &&
       consumeToolReadReceipt(observation.result, {
@@ -85,8 +84,7 @@ export function createToolTerminalObserver(
       }) &&
       executionStarted &&
       observation.outcome === "success" &&
-      !observation.nativeMutation?.mutatingAction &&
-      (observation.ownerMutation !== undefined || !mutation.mutatingAction);
+      !mutation.mutatingAction;
     const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
     // Steering skips and handled message omissions neither fail nor recover earlier work.

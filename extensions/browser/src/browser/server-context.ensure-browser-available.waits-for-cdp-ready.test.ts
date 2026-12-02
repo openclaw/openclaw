@@ -10,12 +10,10 @@ import type { RunningChrome } from "./chrome.js";
 import * as chromeModule from "./chrome.js";
 import { BROWSER_STARTUP_TIMEOUT_MS } from "./constants.js";
 import { BROWSER_ERROR_REASONS, BrowserProfileUnavailableError } from "./errors.js";
-import { withBrowserRequestScope } from "./request-scope.js";
 import { createBrowserRouteDispatcher } from "./routes/dispatcher.js";
 import { createProfileAvailability } from "./server-context.availability.js";
 import { createBrowserRouteContext } from "./server-context.js";
 import { beginProfileTransition, getProfileLifecycle } from "./server-context.lifecycle.js";
-import { createProfileSelectionOps } from "./server-context.selection.js";
 import {
   makeBrowserProfile,
   makeBrowserServerState,
@@ -124,31 +122,6 @@ describe("browser server-context ensureBrowserAvailable", () => {
     chrome.reachable.mockResolvedValue(false);
     chrome.ownsCdp.mockResolvedValue(true);
     chrome.ready.mockResolvedValue(true);
-  });
-
-  it("records launches, restarts and implicit tabs, but not use of a running browser", async () => {
-    const { profile, runtime } = setupEnsureBrowserAvailableHarness();
-    chrome.launch.mockImplementation(async () => fakeRunning(1500));
-    const startedOrOpened = async (run: () => Promise<unknown>) => {
-      const observed = { pageReads: 0, startedOrOpened: false };
-      await withBrowserRequestScope({ observed }, run);
-      return observed.startedOrOpened;
-    };
-
-    expect(await startedOrOpened(() => profile.ensureBrowserAvailable())).toBe(true);
-    expect(await startedOrOpened(() => profile.ensureBrowserAvailable())).toBe(false);
-    chrome.ready.mockResolvedValueOnce(false);
-    expect(await startedOrOpened(() => profile.ensureBrowserAvailable())).toBe(true);
-
-    const tab = { targetId: "BLANK", url: "about:blank", title: "", wsUrl: "ws://127.0.0.1/1" };
-    const selection = createProfileSelectionOps({
-      profile: profile.profile,
-      runtime,
-      getCdpControlPolicy: () => undefined,
-      listTabs: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([tab]),
-      openTab: async () => tab,
-    });
-    expect(await startedOrOpened(() => selection.ensureTabAvailable())).toBe(true);
   });
 
   it.each([false, true])(

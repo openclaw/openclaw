@@ -661,7 +661,6 @@ function* resolvePluginToolsFromRegistry(
         ) {
           continue;
         }
-        const metadata = manifestPlugin?.toolMetadata?.[name];
         let inspected: { tool: AnyAgentTool } | { error: string };
         try {
           if (!isRecord(toolRaw)) {
@@ -694,7 +693,7 @@ function* resolvePluginToolsFromRegistry(
                     factoryContext.assertInvocationCurrent,
                     factoryContext.memoryAudience,
                     factoryContext.runId,
-                    metadata,
+                    manifestPlugin?.toolMetadata?.[name]?.readOnlyActions,
                   ),
                 };
           }
@@ -721,14 +720,14 @@ function* resolvePluginToolsFromRegistry(
         existing.add(name);
         existingNormalized.add(normalizedToolName);
         pluginToolOwnersByName.set(normalizedToolName, entry.pluginId);
+        const metadata = manifestPlugin?.toolMetadata?.[name];
         setPluginToolMeta(tool, {
           pluginId: entry.pluginId,
           ...(manifestPlugin?.kind ? { kind: manifestPlugin.kind } : {}),
           optional: entry.optional || metadata?.optional === true,
           workspaceAccess: entry.workspaceAccess ?? true,
-          replaySafe: metadata?.replaySafe === true && !metadata.readOnlyActions?.length,
-          sideEffecting:
-            metadata?.sideEffecting === true || Boolean(metadata?.readOnlyActions?.length),
+          replaySafe: metadata?.replaySafe === true,
+          sideEffecting: metadata?.sideEffecting === true,
           trustedLocalMedia:
             manifestPlugin?.origin === "bundled" &&
             (trustedLocalMediaNames ??= new Set(manifestPlugin.contracts?.tools)).has(name),

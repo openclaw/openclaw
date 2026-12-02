@@ -244,10 +244,7 @@ model descriptor.
 - `profiles`: built-in tool profiles that expose the plugin tool by default. Valid values are `minimal`, `coding`, `messaging`, and `full`. These contributions merge into the corresponding profile allowlist; explicit operator allowlists and deny rules remain authoritative.
 - `optional`: marks the tool as non-required for plugin activation.
 - `replaySafe`: marks tool execution as safe to repeat during live model retry or overflow handling in the same process. It does not enable execution replay after a Gateway restart.
-- `sideEffecting`: use `true` for a tool that can change durable or external state and `false` for a tool that only reads. Omission leaves the effect unknown.
-- `readOnlyActions`: for a mixed tool, list the exact values of its `action` argument that can complete as reads. The browser declares `["snapshot", "text"]`. Opening a tab while taking a snapshot still changes browser state.
-
-For these candidates, the host accepts `registerTool`’s `verifyRead(result)` only from the host-distributed tool registration. It checks the result of that execution, not a field in its JSON. Without confirmation, `sideEffecting: false` alone neither permits replay nor marks a failed lookup as mutating. Whole-tool `replaySafe` behavior is unchanged.
+- `sideEffecting`: marks execution as potentially changing durable or external state.
 
 These fields supplement the shared `configSignals` and `authSignals` fields above.
 

@@ -50,8 +50,7 @@ import {
 } from "./browser/client.js";
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
-import { recordBrowserRead } from "./browser/read-evidence.js";
-import { withBrowserRequestScope } from "./browser/request-scope.js";
+import { completedPageReads, withBrowserRequestScope } from "./browser/request-scope.js";
 import {
   touchSessionBrowserTab,
   trackSessionBrowserTab,
@@ -664,7 +663,7 @@ export function createBrowserTool(
           },
         });
       const dashboardTarget = browserDashboard;
-      const observed = { pageReads: 0, startedOrOpened: false };
+      const observed = { read: false, startedOrOpened: false };
       let result: AgentToolResult<unknown>;
       try {
         result = await withBrowserRequestScope(
@@ -730,14 +729,16 @@ export function createBrowserTool(
         ? withBrowserTabDetails(result, tabIdentity)
         : result;
       // Snapshot and text request only page reads; a remote server reports nothing here.
-      return recordBrowserRead(
-        output,
+      if (
         (action === "snapshot" || action === "text") &&
-          !baseUrl &&
-          !proxyRequest &&
-          observed.pageReads > 0 &&
-          !observed.startedOrOpened,
-      );
+        !baseUrl &&
+        !proxyRequest &&
+        observed.read &&
+        !observed.startedOrOpened
+      ) {
+        completedPageReads.add(output);
+      }
+      return output;
     },
   };
 }

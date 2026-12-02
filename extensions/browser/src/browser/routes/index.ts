@@ -14,7 +14,7 @@ import {
 import { DEFAULT_TRACE_DIR } from "../paths.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { getPwAiModule } from "../pw-ai-module.js";
-import { noteBrowserPageRead } from "../request-scope.js";
+import { noteBrowserPageAccess } from "../request-scope.js";
 import { mintBrowserScreencastToken } from "../screencast/tokens.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
 import { getProfileLifecycle, isProfileOperationCurrent } from "../server-context.lifecycle.js";
@@ -204,7 +204,7 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
       const maxChars = readRoutePositiveInteger(input.maxChars, "maxChars");
       return async (pw, target, signal) => {
         const result = await pw.getPageTextViaPlaywright({ ...target, signal, selector, maxChars });
-        noteBrowserPageRead();
+        noteBrowserPageAccess("read");
         return result;
       };
     },

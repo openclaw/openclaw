@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { BrowserRequest } from "./routes/types.js";
 
+/** Result identity stays inside the browser runtime; serialized results cannot attest a read. */
+export const completedPageReads = new WeakSet<object>();
+
 type BrowserRequestScope = {
   managedOnly?: true;
   /** Host-prepared local execution parity, never read from tool arguments. */
@@ -9,7 +12,7 @@ type BrowserRequestScope = {
   assertInvocationCurrent?: () => void;
   assertCurrent?: NonNullable<BrowserRequest["assertCurrent"]>;
   /** What local routes observed for one tool call; only those routes record into it. */
-  observed?: { pageReads: number; startedOrOpened: boolean };
+  observed?: { read: boolean; startedOrOpened: boolean };
 };
 // Read at request admission and in route handlers. Callbacks that outlive that point or run
 // from shared event listeners must bind to the owning request (`AsyncLocalStorage.snapshot()`).
@@ -46,18 +49,9 @@ export function getBrowserRequestScope(): BrowserRequestScope | undefined {
   return entry?.active ? entry.scope : undefined;
 }
 
-/** A local route served a page read that wrote nothing. */
-export function noteBrowserPageRead(): void {
+export function noteBrowserPageAccess(effect: "read" | "startedOrOpened"): void {
   const observed = getBrowserRequestScope()?.observed;
   if (observed) {
-    observed.pageReads += 1;
-  }
-}
-
-/** The request launched, activated or attached a browser, or opened a tab. */
-export function noteBrowserStartOrOpen(): void {
-  const observed = getBrowserRequestScope()?.observed;
-  if (observed) {
-    observed.startedOrOpened = true;
+    observed[effect] = true;
   }
 }
