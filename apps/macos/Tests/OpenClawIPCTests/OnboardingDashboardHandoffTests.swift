@@ -115,18 +115,20 @@ private func transientVerificationErrorResponse(id: String) -> Data {
         """.utf8)
 }
 
-@Suite(.serialized)
+@Suite(.serialized, .testWaitLimit)
 @MainActor
 struct OnboardingDashboardHandoffTests {
     @Test(
         .enabled(if: ProcessInfo.processInfo.environment["OPENCLAW_ONBOARDING_RENDER_DIR"] != nil),
-        arguments: ["primary", "browser", "node"])
-    func `node and browser completion do not offer primary Gateway actions`(completion: String) async throws {
+        arguments: ["later", "browser", "node"])
+    func `ready page names only its non-AI outcome`(completion: String) async throws {
         let output = try OnboardingRenderTests.outputDirectory()
         let state = AppState(preview: true)
         state.connectionMode = .local
         state.isPaused = true
         let view = OnboardingView(state: state)
+        // Choosing "Set up later" leaves an explicit unconfigured selection.
+        if completion == "later" { state.connectionMode = .unconfigured }
         if completion == "browser" { view.savedBrowserGatewayName = "Fixture browser Gateway" }
         if completion == "node" { view.finishState.connectionCompletion = .node("Fixture node Gateway") }
         _ = AppKitTestSupport.application
@@ -151,15 +153,12 @@ struct OnboardingDashboardHandoffTests {
         try #require(names.contains("You’re all set!"))
         #expect(names.contains("Gateway added") == (completion == "browser"))
         #expect(names.contains("Node setup complete") == (completion == "node"))
-        #expect(names.contains("Open Settings → Channels") == (completion == "primary"))
-        #expect(names.contains("Open Skills") == (completion == "primary"))
-        if completion != "primary" {
-            try OnboardingRenderTests.capturePage(
-                view.readyPage(),
-                name: "done-\(completion)",
-                label: "Native page · \(completion) completion fixture · navigation omitted",
-                output: output)
-        }
+        #expect(names.contains("Configure later") == (completion == "later"))
+        try OnboardingRenderTests.capturePage(
+            view.readyPage(),
+            name: "done-\(completion)",
+            label: "Native page · \(completion) completion fixture · navigation omitted",
+            output: output)
     }
 
     @Test func `saving a primary route clears browser completion and restores AI verification`() {
@@ -176,7 +175,7 @@ struct OnboardingDashboardHandoffTests {
     }
 
     @Test(arguments: [false, true])
-    func `fresh activation waits for the native steps then opens its role destination once`(
+    func `fresh activation finishes once and opens its role destination`(
         utility: Bool) async throws
     {
         let suiteName = "OnboardingFreshActivationHandoffTests-\(UUID().uuidString)"
@@ -235,10 +234,7 @@ struct OnboardingDashboardHandoffTests {
         await view.aiSetup.activate(kind: "claude-cli")
 
         #expect(view.aiSetup.connected)
-        #expect(!view.finishState.didFinish)
-        #expect(handoffs.isEmpty)
-        #expect(view.finish())
-        #expect(view.finishState.didFinish)
+        try await TestWait.observed("verified AI finishes onboarding") { view.finishState.didFinish }
         // A primary model opens its agent chat; a utility-only model cannot run the
         // agent, so OpenClaw help opens instead.
         let expected: OnboardingDashboardHandoff = utility ? .custodianOnboarding : .chat
@@ -371,11 +367,11 @@ struct OnboardingDashboardHandoffTests {
             #expect(OnboardingSystemAgentResumeStore.activationOwner(for: "local", defaults: defaults) == nil)
         } else {
             #expect(view.aiSetup.connected)
-            #expect(!view.finishState.didFinish)
-            #expect(handoffs.isEmpty)
-            #expect(view.finish())
-            #expect(view.finishState.didFinish)
+            // The live test completes onboarding; no final page asks to confirm it.
+            try await TestWait.observed("verified AI finishes onboarding") { view.finishState.didFinish }
             #expect(handoffs == [utility ? .custodianOnboarding : .dashboard])
+            #expect(!view.finish())
+            #expect(handoffs.count == 1)
             #expect(OnboardingSystemAgentResumeStore.pendingState(for: "local", defaults: defaults) == .none)
         }
         #expect(await methods.snapshot().filter { $0 != "health" } == [
@@ -428,10 +424,7 @@ struct OnboardingDashboardHandoffTests {
 
         #expect(view.aiSetup.connected)
         #expect(view.aiSetup.selectedKind == "existing-model")
-        #expect(!view.finishState.didFinish)
-        #expect(handoffs.isEmpty)
-        #expect(view.finish())
-        #expect(view.finishState.didFinish)
+        try await TestWait.observed("resumed inference finishes onboarding") { view.finishState.didFinish }
         #expect(handoffs == [.dashboard])
         #expect(!view.finish())
 
@@ -681,13 +674,10 @@ struct OnboardingDashboardHandoffTests {
             #expect(receipt?.modelTarget == .utility)
             #expect(receipt?.utilityModel == nil)
         } else {
-            // A relaunch-completed activation keeps its role destination.
+            // A relaunch-completed activation finishes on its own and keeps its role destination.
             let expected: OnboardingDashboardHandoff = utility ? .custodianOnboarding : .chat
             #expect(aiSetup.phase == .connected(expected))
-            #expect(!view.finishState.didFinish)
-            #expect(handoffs.isEmpty)
-            #expect(view.finish())
-            #expect(view.finishState.didFinish)
+            try await TestWait.observed("cold-launch verification finishes onboarding") { view.finishState.didFinish }
             #expect(handoffs == [expected])
             #expect(OnboardingSystemAgentResumeStore.pendingState(
                 for: routeIdentity,
