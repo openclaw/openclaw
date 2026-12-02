@@ -1,16 +1,19 @@
-import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
+import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
+import { monotonicNow } from "./monotonic-time.js";
 
-/** Wait outside the RPC, and only when the Gateway confirms the write never started. */
+/** Release the refused RPC so reload can drain it; never replay an uncertain write. */
 export async function waitForPluginMutationAdmission<T>(
+  timeoutMs: number,
   request: (remainingMs: number) => Promise<T>,
-  canRetry: () => boolean = () => true,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const deadline = performance.now() + 60_000;
+  const deadline = monotonicNow() + timeoutMs;
   for (;;) {
+    signal?.throwIfAborted();
     try {
-      return await request(deadline - performance.now());
+      return await request(Math.max(1, deadline - monotonicNow()));
     } catch (error) {
       if (
         !isGatewayProtocolResponseError(error) ||
@@ -18,14 +21,13 @@ export async function waitForPluginMutationAdmission<T>(
         !error.retryable ||
         !isRecord(error.details) ||
         error.details.mutationAccepted !== false ||
-        Object.keys(error.details).length !== 1 ||
         error.retryAfterMs === undefined ||
-        !(error.retryAfterMs > 0 && error.retryAfterMs < deadline - performance.now())
+        !(error.retryAfterMs > 0 && error.retryAfterMs < deadline - monotonicNow())
       ) {
         throw error;
       }
-      await sleepWithAbort(error.retryAfterMs);
-      if (performance.now() >= deadline || !canRetry()) {
+      await sleepWithAbort(error.retryAfterMs, signal);
+      if (monotonicNow() >= deadline) {
         throw error;
       }
     }

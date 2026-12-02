@@ -1,7 +1,7 @@
 import type { PluginsListResult } from "@openclaw/gateway-protocol";
+import { waitForPluginMutationAdmission } from "../../../../src/shared/plugin-lifecycle-admission.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { setPluginEnabled } from "../../lib/plugins/index.ts";
-import { waitForPluginMutationAdmission } from "../../lib/plugins/mutation-admission.ts";
 
 const SKILL_WORKSHOP_PLUGIN_ID = "skill-workshop";
 
@@ -26,6 +26,7 @@ const WORKSHOP_PUBLISH_TIMEOUT_MS = 15_000;
 export class WorkshopPluginAvailabilityOwner {
   state: WorkshopPluginAvailability | null = null;
   private client: GatewayBrowserClient | null = null;
+  private enableController?: AbortController;
   private publishTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly changed: () => void) {}
@@ -36,6 +37,7 @@ export class WorkshopPluginAvailabilityOwner {
       return;
     }
     clearTimeout(this.publishTimer);
+    this.enableController?.abort();
     this.client = client;
     this.state = client ? { status: "checking" } : null;
     if (client) {
@@ -57,16 +59,17 @@ export class WorkshopPluginAvailabilityOwner {
       return;
     }
     this.state = { status: "off", enabling: true, error: null };
-    const enabling = this.state;
-    const isCurrent = () => this.client === client && this.state === enabling;
+    const controller = new AbortController();
+    this.enableController = controller;
     this.changed();
     try {
       await waitForPluginMutationAdmission(
+        60_000,
         () => setPluginEnabled(client, SKILL_WORKSHOP_PLUGIN_ID, true),
-        isCurrent,
+        controller.signal,
       );
     } catch (error) {
-      if (isCurrent()) {
+      if (!controller.signal.aborted) {
         this.state = { status: "off", enabling: false, error };
         this.changed();
       }
@@ -74,7 +77,7 @@ export class WorkshopPluginAvailabilityOwner {
     }
     // `plugins.changed` normally loads the Workshop in place; that broadcast may be dropped
     // for a slow client, so recheck instead of leaving the button busy.
-    if (isCurrent()) {
+    if (!controller.signal.aborted) {
       this.publishTimer = setTimeout(
         () => void this.check(client, true),
         WORKSHOP_PUBLISH_TIMEOUT_MS,
@@ -83,8 +86,7 @@ export class WorkshopPluginAvailabilityOwner {
   };
 
   dispose(): void {
-    clearTimeout(this.publishTimer);
-    this.client = null;
+    this.sync(null);
   }
 
   private async check(client: GatewayBrowserClient, afterEnable = false): Promise<void> {

@@ -89,7 +89,7 @@ describe("Skill Workshop mutation admission", () => {
     const request = vi.fn<GatewayClient["request"]>();
     request.mockRejectedValueOnce(await refusal()).mockResolvedValueOnce({});
     await disableWorkshopWhenIdle({ request });
-    expect(delay).toHaveBeenCalledExactlyOnceWith(1_000);
+    expect(delay).toHaveBeenCalledExactlyOnceWith(1_000, undefined);
     expect(request.mock.calls).toEqual([
       ["plugins.setEnabled", { pluginId: "skill-workshop", enabled: false }, { timeoutMs: 20_000 }],
       ["plugins.setEnabled", { pluginId: "skill-workshop", enabled: false }, { timeoutMs: 20_000 }],
@@ -153,6 +153,6 @@ describe("Skill Workshop mutation admission", () => {
     });
     await expect(disableWorkshopWhenIdle({ request })).rejects.toBe(error);
     expect(request).toHaveBeenCalledOnce();
-    expect(delay).toHaveBeenCalledExactlyOnceWith(1_000);
+    expect(delay).toHaveBeenCalledExactlyOnceWith(1_000, undefined);
   });
 });
