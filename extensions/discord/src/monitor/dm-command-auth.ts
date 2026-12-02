@@ -187,8 +187,7 @@ export async function resolveDiscordTextCommandAccess(
   // gate for control commands and for member IDs asserted by PluralKit.
   const useCommandGate = params.hasControlCommand || params.sender.isPluralKit;
   const resolver = createDiscordIngressResolver(params);
-  const resolve = useCommandGate ? resolver.command : resolver.message;
-  return await resolve({
+  return await resolver[useCommandGate ? "command" : "message"]({
     ...createDiscordCommandContext(params, "channel", "discord-command"),
     accessGroupMembership,
     dmPolicy: "allowlist",
