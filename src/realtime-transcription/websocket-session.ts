@@ -46,6 +46,7 @@ export type RealtimeTranscriptionWebSocketSessionOptions<Event = unknown> = {
   maxReconnectAttempts?: number;
   /** Finite audio must never be silently dropped or resumed on a new provider session. */
   lifecycle?: "continuous" | "utterance";
+  /** Starts provider-specific shutdown when the caller requests close(). */
   onClose?: (transport: RealtimeTranscriptionWebSocketTransport) => void;
   onMessage?: (event: Event, transport: RealtimeTranscriptionWebSocketTransport) => void;
   onOpen?: (transport: RealtimeTranscriptionWebSocketTransport) => void;
@@ -84,6 +85,7 @@ function defaultParseMessage(payload: Buffer): unknown {
 class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscriptionSession {
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
+  private closeNotified = false;
   private currentUrl = "";
   private queuedAudio: Array<Buffer | undefined> = [];
   private queuedAudioHead = 0;
@@ -118,6 +120,7 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
     this.cancelConnecting?.();
     this.forceClose(previousSocket);
     this.closed = false;
+    this.closeNotified = false;
     this.readySinceMs = undefined;
     this.reconnecting = false;
     this.reconnectSupervisor.reset();
@@ -294,7 +297,11 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
           if (!ownsSocket()) {
             return;
           }
+          const draining = this.closed;
           this.abortCurrent();
+          if (draining) {
+            this.notifyClose();
+          }
         },
         failConnect: (error) => {
           if (ownsSocket()) {
@@ -417,6 +424,10 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
           this.closeTimer = undefined;
           if (this.closed) {
             this.forceClose(socket);
+            // A completed close handshake may omit its status code (1005).
+            if (code === 1000 || code === 1001 || code === 1005) {
+              this.notifyClose();
+            }
             return;
           }
           if (!opened || !settled) {
@@ -585,6 +596,18 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
         kind: "error",
         errorText: toStringifiedError(callbackError).message,
       });
+    }
+  }
+
+  private notifyClose(): void {
+    if (this.closeNotified) {
+      return;
+    }
+    this.closeNotified = true;
+    try {
+      this.options.callbacks.onClose?.();
+    } catch (error) {
+      this.emitError(error);
     }
   }
 

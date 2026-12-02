@@ -1,16 +1,18 @@
-import { createMemo, Show } from "solid-js";
+import { createMemo, lazy, Show } from "solid-js";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { sessionParticipantIdentityKey } from "../lib/chat/sender-label.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
-import { SidebarPanelFilter, SidebarPanelHeader } from "./app-sidebar-panel-headers.tsx";
-import { SidebarNewSessionAction, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
+import { SidebarPanelFilter } from "./app-sidebar-panel-headers.tsx";
+import { SidebarNewSessionAction } from "./app-sidebar-render.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
+import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
-import { Picker } from "./solid/select-picker.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
 
 /** The Sessions title owns the sidebar owner choice. */
+const OwnerPicker = lazy(() => import("./solid/select-picker.tsx"), { export: "Picker" });
+
 function SidebarOwnerPicker(props: { host: SessionListHost }) {
   const owners = createMemo(() => {
     // The row projection resolves the owner facet before its visibility is read.
@@ -98,7 +100,9 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
       when={owners().length > 0 || ownerId() !== null || props.host.sessionInvolvingMeFilterActive}
       fallback={<span class="sidebar-panel-header__title">{t("chat.sidebar.threads")}</span>}
     >
-      <Picker {...picker().params} />
+      <SidebarViewBoundary fallback={<span class="sidebar-panel-header__title">{label()}</span>}>
+        <OwnerPicker {...picker().params} />
+      </SidebarViewBoundary>
     </Show>
   );
 }
@@ -108,20 +112,17 @@ export function countSidebarSessionFilters(host: Pick<SessionListHost, "sessions
   return Number(host.sessionsStatusFilter !== "active");
 }
 
-export function renderSessionListToolbar(
-  host: SessionListHost & Pick<AppSidebarRenderHost, "onToggleSidebar">,
-) {
+export function renderSessionListToolbar(host: SessionListHost) {
   const statusLabel = () =>
     host.sessionsStatusFilter === "active"
       ? t("common.active")
       : t(`sessionsView.${host.sessionsStatusFilter}`);
   return (
-    <SidebarPanelHeader class="sidebar-session-toolbar" onToggleSidebar={host.onToggleSidebar}>
+    <>
       <SidebarOwnerPicker host={host} />
       <SidebarPanelFilter
         menus={host.sidebarMenus}
         menu="sessionSort"
-        expanded={host.sidebarMenus.sessionSortMenuPosition !== null}
         filtered={countSidebarSessionFilters(host) > 0}
         title={t("chat.sidebar.sortSessions")}
         label={`${t("chat.sidebar.sortSessions")} · ${statusLabel()}`}
@@ -131,7 +132,7 @@ export function renderSessionListToolbar(
         host={host}
         class="sidebar-session-toolbar__button sidebar-new-session"
       />
-    </SidebarPanelHeader>
+    </>
   );
 }
 export function renderSessionListError(host: Pick<SessionListHost, "sessionData">) {

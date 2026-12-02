@@ -80,10 +80,7 @@ type IdentityScenario = {
   switchStoreAfterAck?: boolean;
   configDuringAdmission?: (cfg: OpenClawConfig) => OpenClawConfig;
 };
-function identityScenario(
-  name: string,
-  overrides: Partial<IdentityScenario> = {},
-): IdentityScenario {
+function identityScenario(name: string, overrides: Partial<IdentityScenario>): IdentityScenario {
   return {
     name,
     raw: true,

@@ -342,7 +342,10 @@ openclaw gateway stop
 Native Windows managed startup uses a Scheduled Task named `OpenClaw Gateway`
 (or `OpenClaw Gateway (<profile>)` for named profiles). If Scheduled Task
 creation is denied, OpenClaw falls back to a per-user Startup-folder launcher
-that points at `gateway.cmd` inside the state directory.
+that points at `gateway.cmd` inside the state directory. New installs use a hidden VBS launcher.
+Reinstalling an older generated CMD login item keeps that file, so the Gateway
+can still start at sign-in when Windows Script Host is disabled. If a CMD and VBS already exist for the same Gateway
+in Startup, reinstall leaves both files in place, including operator edits.
 
   </Tab>
 
@@ -392,7 +395,7 @@ sudo systemctl enable --now openclaw-gateway[-<profile>].service
   </Tab>
 </Tabs>
 
-Invalid configuration errors exit with code `78`. Linux systemd units use `RestartPreventExitStatus=78` to stop relaunching until the config is fixed. launchd and Windows Task Scheduler do not have an equivalent per-exit-code stop rule, so the Gateway also persists rapid unclean boot history and suppresses channel/provider account auto-start after repeated startup failures. In that safe mode the control plane still starts for inspection and repair, config hot reloads and `secrets.reload` refuse automatic channel restarts, and an explicit operator `channels.start` request can override the suppression. Step-by-step recovery lives in [Restart recovery](/gateway/restart-recovery#safety-valves-and-observability).
+Invalid configuration errors exit with code `78`. Direct-Gateway Linux systemd units use `RestartPreventExitStatus=78` to stop relaunching until the config is fixed. For launcher-managed installs outside a trial, exit `78` restarts the child with crash backoff (1, 2, 5, 10, then 30 seconds indefinitely). launchd and Windows Task Scheduler do not have an equivalent per-exit-code stop rule, so the Gateway also persists rapid unclean boot history and suppresses channel/provider account auto-start after repeated startup failures. In that safe mode the control plane still starts for inspection and repair, config hot reloads and `secrets.reload` refuse automatic channel restarts, and an explicit operator `channels.start` request can override the suppression. Step-by-step recovery lives in [Restart recovery](/gateway/restart-recovery#safety-valves-and-observability).
 
 When a systemd service starts on state that needs migration while another OpenClaw process holds that state, the Gateway waits for it and then exits with code `1`, not `78`, so systemd retries instead of leaving the service down.
 

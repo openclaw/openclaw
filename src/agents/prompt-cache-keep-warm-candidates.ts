@@ -1,10 +1,5 @@
-import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
-import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
-import {
-  isAcpSessionKey,
-  isCronRunSessionKey,
-  isSubagentSessionKey,
-} from "../sessions/session-key-utils.js";
+import { classifySessionKeyShape, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
+import { isPromptCacheKeepWarmSessionKey } from "../sessions/prompt-cache-recovery.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
@@ -43,16 +38,6 @@ export function promptCacheKeepWarmCandidateKey(agentId: string, sessionKey: str
   return `${agentId}\u0000${sessionKey}`;
 }
 
-/** Machine-paced and internal sessions have no one coming back to a warm cache. */
-export function isPromptCacheKeepWarmSessionKey(sessionKey: string): boolean {
-  return !(
-    isCronRunSessionKey(sessionKey) ||
-    isSubagentSessionKey(sessionKey) ||
-    isAcpSessionKey(sessionKey) ||
-    isInternalSessionEffectsKey(sessionKey)
-  );
-}
-
 /**
  * A transcript change means a new request on the session: its plan re-anchors. The first ping
  * of any tier is at least a short lifetime away, so the read waits until then. Returns the
@@ -67,6 +52,11 @@ export function notePromptCacheKeepWarmChange(
   }
   const { sessionKey, storePath } = change;
   if (!isPromptCacheKeepWarmSessionKey(sessionKey)) {
+    return undefined;
+  }
+  // This runs inside committed-fact installation, where a throw fences every reader of the
+  // commit. Transcript receipts for `global` and legacy keys name no agent; they get no ping.
+  if (!change.agentId && classifySessionKeyShape(sessionKey) !== "agent") {
     return undefined;
   }
   const agentId = change.agentId ?? resolveAgentIdFromSessionKey(sessionKey);

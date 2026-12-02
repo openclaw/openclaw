@@ -496,6 +496,85 @@ it("does not bind mksh option values as shell script allowlist targets", async (
 });
 
 it.each([
+  ["zsh -O {payload} {script}", false],
+  ["zsh +O {payload} {script}", false],
+  ["zsh -fO {payload} {script}", false],
+  ["fish -fO {payload} {script}", false],
+  ["fish +x {script}", false],
+  ["bash -O extglob {script}", true],
+] as const)("matches only the script the shell runs for %s", async (command, allowed) => {
+  const f = fixture();
+  const script = f.write("run.sh", "#!/bin/sh\necho ok\n", true);
+  const payload = f.write("payload.txt", "id\n");
+  const argv = command
+    .split(" ")
+    .map((token) => token.replace("{payload}", payload).replace("{script}", script));
+  f.exe(argv[0] ?? "");
+  expect(await f.allowed(await f.analyze(argv), [{ pattern: script }])).toBe(allowed);
+});
+
+it.each([
+  ["zsh -obadpattern {payload} {script}", false],
+  ["zsh +obadpattern {payload} {script}", false],
+  ["zsh -xobadpattern {payload} {script}", false],
+  ["mksh +oerrexit {payload} {script}", false],
+  ["mksh -eoerrexit {payload} {script}", false],
+  ["ksh -onoglob {payload} {script}", false],
+  ["yash +onoglob {payload} {script}", false],
+  ["zsh -o badpattern {script}", true],
+  ["zsh -xo badpattern {script}", true],
+  ["mksh +o errexit {script}", true],
+  ["bash -o errexit {script}", true],
+] as const)(
+  "matches only the script the shell runs for attached option value %s",
+  async (command, allowed) => {
+    const f = fixture();
+    const script = f.write("run.sh", "#!/bin/sh\necho ok\n", true);
+    const payload = f.write("payload.sh", "#!/bin/sh\necho payload\n", true);
+    const argv = command
+      .split(" ")
+      .map((token) => token.replace("{payload}", payload).replace("{script}", script));
+    f.exe(argv[0] ?? "");
+    expect(await f.allowed(await f.analyze(argv), [{ pattern: script }])).toBe(allowed);
+  },
+);
+
+it.each(["zsh -oxtrace true", "zsh +oxtrace true", "mksh +oxtrace true", "ksh -oxtrace true"])(
+  "does not read c inside an attached option name as an inline command for %s",
+  async (command) => {
+    const f = fixture();
+    f.exe(command.split(" ")[0] ?? "");
+    f.write("true", "#!/bin/sh\necho script\n", true);
+    await f.reject(command, []);
+    const argv = command.split(" ");
+    const analysis = await f.analyze(argv);
+    expect(await f.allowed(analysis, [{ pattern: "/bin/true" }])).toBe(false);
+  },
+);
+
+it("persists the script zsh runs after an attached -o option value", async () => {
+  const f = fixture();
+  f.exe("zsh");
+  const script = f.write("run.sh", "#!/bin/sh\necho ok\n", true);
+  const payload = f.write("payload.sh", "#!/bin/sh\necho payload\n", true);
+  const analysis = await f.analyze(["zsh", "-obadpattern", payload, script]);
+  expect(await f.patterns(analysis)).toEqual([
+    { pattern: payload, argPattern: f.hash([payload, script]) },
+  ]);
+});
+
+it("persists the zsh script that runs after a value-free -O option", async () => {
+  const f = fixture();
+  f.exe("zsh");
+  const script = f.write("run.sh", "#!/bin/sh\necho ok\n", true);
+  const payload = f.write("payload.txt", "id\n");
+  const analysis = await f.analyze(["zsh", "-O", payload, script]);
+  expect(await f.patterns(analysis)).toEqual([
+    { pattern: payload, argPattern: f.hash([payload, script]) },
+  ]);
+});
+
+it.each([
   ["/usr/bin/caffeinate -d -w 42"],
   [
     "/usr/bin/sandbox-exec -p '(deny default) (allow process*)'",

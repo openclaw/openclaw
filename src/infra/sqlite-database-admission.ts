@@ -34,9 +34,11 @@ import {
   SqliteDatabaseCleanCloseSeals,
 } from "./sqlite-database-admission-seal.js";
 import { withSqliteDatabaseAdmissionSettlement } from "./sqlite-database-admission-wait.js";
+import { advanceSqliteDatabaseRowRevisions } from "./sqlite-database-generation.js";
 import { createSqliteDatabaseWriteReceipts } from "./sqlite-database-write-receipts.js";
 import { getSqliteNativeAdmissionFacts } from "./sqlite-native-admission.js";
 import { hasSqlitePostCommitScope, stageSqliteTransactionState } from "./sqlite-post-commit.js";
+import { takeSqliteRowWatchWrite } from "./sqlite-row-watch.js";
 import { sqliteSchemaOwners } from "./sqlite-schema-scope.js";
 
 export {
@@ -167,6 +169,7 @@ export const {
   readSqliteDatabaseScopedWriteTokensForPath,
   readSqliteDatabasePendingScopedWriteToken,
   readSqliteDatabaseWriteTokenForPath,
+  readSqliteDatabaseRowTokenForPath,
   readSqliteDatabasePendingWriteToken,
 } = scopedWrites;
 export { sqliteSessionIdWriteScope } from "./sqlite-database-write-receipts.js";
@@ -359,6 +362,7 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   }
   const record = state.dataWriters.get(database);
   state.dataWriters.delete(database);
+  const watchedRows = takeSqliteRowWatchWrite(database);
   if (noEffect) {
     scopedWrites.cancel(database);
     if (record) {
@@ -369,6 +373,7 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   state.localWriteRevisions.set(database, (state.localWriteRevisions.get(database) ?? 0) + 1);
   scopedWrites.finish(database, record);
   if (record) {
+    advanceSqliteDatabaseRowRevisions(record, watchedRows);
     advanceSqliteDatabaseGeneration(record, "writeRevision");
     // Clear only after publishing both receipts; a native COMMIT can outlive its worker.
     Atomics.sub(new Int32Array(record.references.get(threadId)!), 1, 1);
@@ -568,6 +573,20 @@ export function* captureSqliteDatabaseDescriptorCustodyLocations(): Iterable<str
   for (const { location } of state.registry.descriptors.values()) {
     yield location;
   }
+}
+
+/** Release registered identities, including files removed or replaced since admission. */
+export function retireSqliteDatabaseDescriptorCustody(): void {
+  withSqliteDatabaseAdmissionSettlement(() => {
+    for (const [identity, custody] of state.registry.descriptors) {
+      if (!state.registry.retireDescriptor(identity, {})) {
+        throw new Error(
+          `OpenClaw state database descriptor custody remains held for ${custody.location}.`,
+        );
+      }
+    }
+    state.localSchemaRevisions.clear();
+  });
 }
 
 /** Explicit removal or maintenance calls this only after its owner has joined native consumers. */

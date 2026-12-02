@@ -17,6 +17,8 @@ import {
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import type { ReplyPayload } from "../types.js";
+import type * as AbortRuntime from "./abort.runtime.js";
+import type { FastAbortResult } from "./abort.types.js";
 import { createPluginBindingRecord } from "./conversation-binding.test-fixtures.js";
 import {
   completeAcpSessionFixture,
@@ -27,12 +29,6 @@ import type { ReplyDispatcher } from "./reply-dispatcher.types.js";
 import type { StageSandboxMediaResult } from "./stage-sandbox-media.js";
 import { buildTestCtx } from "./test-ctx.js";
 
-type AbortResult = {
-  handled: boolean;
-  aborted: boolean;
-  rejectionReason?: "finalizing";
-  stoppedSubagents?: number;
-};
 type FastApproveResult = { handled: false } | { handled: true; reply?: ReplyPayload };
 type PluginTargetedInboundClaimOutcome = Awaited<
   ReturnType<ReturnType<typeof createHookRunner>["runInboundClaimForPluginOutcome"]>
@@ -45,13 +41,16 @@ const mocks = vi.hoisted(() => ({
     delivered: true,
     messageId: "mock",
   })),
-  tryFastAbortFromMessage: vi.fn<() => Promise<AbortResult>>(async () => ({
+  tryFastAbortFromMessage: vi.fn<() => Promise<FastAbortResult>>(async () => ({
     handled: false,
     aborted: false,
   })),
   tryFastApproveFromMessage: vi.fn<() => Promise<FastApproveResult>>(async () => ({
     handled: false,
   })),
+  tryRedeemChannelLinkCode: vi.fn<
+    () => Promise<{ handled: false } | { handled: true; reply: ReplyPayload }>
+  >(async () => ({ handled: false })),
 }));
 const globalMocks = vi.hoisted(() => ({
   logVerbose: vi.fn(),
@@ -317,19 +316,19 @@ vi.mock("./route-reply.js", () => ({
   routeReply: mocks.routeReply,
 }));
 
-vi.mock("./abort.runtime.js", () => ({
+// The real formatter states what each mocked Stop outcome stopped.
+vi.mock("./abort.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof AbortRuntime>()),
   tryFastAbortFromMessage: mocks.tryFastAbortFromMessage,
-  formatAbortReplyText: (stoppedSubagents?: number) => {
-    if (typeof stoppedSubagents !== "number" || stoppedSubagents <= 0) {
-      return "⚙️ Agent was aborted.";
-    }
-    const label = stoppedSubagents === 1 ? "sub-agent" : "sub-agents";
-    return `⚙️ Agent was aborted. Stopped ${stoppedSubagents} ${label}.`;
-  },
 }));
 
 vi.mock("./fast-approve.runtime.js", () => ({
   tryFastApproveFromMessage: mocks.tryFastApproveFromMessage,
+}));
+
+// mock-isolation: Link-code redemption writes canonical identity state outside this dispatch fixture.
+vi.mock("./channel-link-code.runtime.js", () => ({
+  tryRedeemChannelLinkCode: mocks.tryRedeemChannelLinkCode,
 }));
 
 vi.mock("../../globals.js", async (importOriginal) => {

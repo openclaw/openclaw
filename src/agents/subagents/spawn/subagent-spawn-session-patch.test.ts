@@ -22,6 +22,11 @@ import { openOpenClawAgentDatabase } from "../../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { resolveAgentWorkspaceDir } from "../../agent-scope-config.js";
+import * as cliBackends from "../../cli-backends.js";
+import { readLiveCliForkRequesterRunId } from "../../cli-fork-requester.js";
+import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
+import { createParticipationTestAuthority } from "../../participation-ceiling.test-support.js";
+import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { prepareSubagentSessionContext } from "./subagent-spawn-context.js";
 import { createInitialSubagentSession } from "./subagent-spawn-session-patch.js";
 import * as spawnRuntime from "./subagent-spawn.runtime.js";
@@ -181,6 +186,13 @@ it.each(["creation", "fork"] as const)(
         });
       const original = openDatabase("original");
       const successor = openDatabase("successor");
+      // mock-isolation: This physical-store fixture supplies the native backend's fork capability.
+      using _ =
+        operation === "fork"
+          ? vi
+              .spyOn(cliBackends, "cliBackendSupportsSessionFork")
+              .mockImplementation((provider) => provider === "claude-cli")
+          : undefined;
       for (const [database, source] of [
         [original, "original"],
         [successor, "successor"],
@@ -189,6 +201,9 @@ it.each(["creation", "fork"] as const)(
         writeSessionEntry(database, sessionKey, {
           sessionId,
           updatedAt: 1,
+          cliSessionBindings: {
+            "claude-cli": { sessionId: "native-parent", resumeCheckpointId: "reply" },
+          },
         });
         if (operation === "fork") {
           for (const message of [
@@ -201,7 +216,7 @@ it.each(["creation", "fork"] as const)(
           ]) {
             await appendTranscriptMessage(
               { agentId, sessionKey, sessionId, storePath: database.path },
-              { message },
+              { message, eventId: message.role === "user" ? "opener" : "reply" },
             );
           }
         }
@@ -248,14 +263,23 @@ it.each(["creation", "fork"] as const)(
         const result =
           operation === "creation"
             ? await spawn({ cfg })
-            : await prepareSubagentSessionContext({
-                cfg,
-                contextMode: "fork",
-                requesterAgentId: agentId,
-                targetAgentId: agentId,
-                requesterInternalKey: sessionKey,
-                childSessionKey,
-              });
+            : await withGatewayToolCallerIdentity(
+                {
+                  agentId,
+                  sessionKey,
+                  userTurnEntryId: "opener",
+                  operationalRunInstance: createOperationalRunInstanceRef("original-run"),
+                },
+                () =>
+                  prepareSubagentSessionContext({
+                    cfg,
+                    contextMode: "fork",
+                    requesterAgentId: agentId,
+                    targetAgentId: agentId,
+                    requesterInternalKey: sessionKey,
+                    childSessionKey,
+                  }),
+              );
         const originalChild = readEntry(original.path, childSessionKey);
         expect([
           result,
@@ -270,6 +294,25 @@ it.each(["creation", "fork"] as const)(
         ]);
         if (operation === "fork") {
           expect(result).toMatchObject({ mode: "fork" });
+          const child = {
+            agentId,
+            sessionId: originalChild!.sessionId,
+            sessionKey: childSessionKey,
+          };
+          expect(
+            readLiveCliForkRequesterRunId(
+              { ...child, storePath: original.path },
+              "claude-cli",
+              "opener",
+            ),
+          ).toBe("original-run");
+          expect(
+            readLiveCliForkRequesterRunId(
+              { ...child, storePath: successor.path },
+              "claude-cli",
+              "opener",
+            ),
+          ).toBeUndefined();
           expect(
             await loadTranscriptEvents({
               agentId,
@@ -477,5 +520,45 @@ it("commits group and delivery facts with creation for one host-bound admission"
     expect(takeInProcessFreshChildSession({ ...request })).toBeUndefined();
     expect(takeInProcessFreshChildSession(request)).toEqual(result.freshChild);
     expect(takeInProcessFreshChildSession(request)).toBeUndefined();
+  });
+});
+
+it("persists the entire admitted delegated source and keeps ordinary children unbound", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const participationCeiling = {
+      kind: "send" as const,
+      profileId: "participant",
+      sessionKey,
+      permission: "guarded" as const,
+      tools: ["read", "exec"],
+      toolConstraints: [["read"]],
+      execPolicy: {
+        security: "allowlist" as const,
+        ask: "always" as const,
+        denyMisses: true as const,
+      },
+      source: {
+        agentId: "main",
+        sessionId: "parent",
+        lifecycleRevision: null,
+        creatorProfileId: "creator",
+        root: "/synthetic/root",
+      },
+    };
+    const operatorAuthority = createParticipationTestAuthority(participationCeiling);
+    const snapshot = operatorAuthority.recoverySnapshot;
+    const constrained = await spawn({
+      operatorAuthority,
+      sessionPermissionPolicy: { root: "/synthetic/root", mode: "guarded" },
+    });
+    expect(constrained).toMatchObject({ status: "ok" });
+    const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+    expect(readEntry(storePath, childSessionKey)?.delegatedOperatorSource).toEqual({
+      kind: "gateway",
+      snapshot,
+    });
+    const ordinaryKey = "agent:main:subagent:ordinary";
+    expect(await spawn({ childSessionKey: ordinaryKey })).toMatchObject({ status: "ok" });
+    expect(readEntry(storePath, ordinaryKey)?.delegatedOperatorSource).toBeUndefined();
   });
 });

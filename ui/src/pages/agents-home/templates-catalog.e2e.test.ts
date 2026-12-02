@@ -15,6 +15,10 @@ import {
   type ControlUiE2eServer,
 } from "../../test-helpers/control-ui-e2e.ts";
 import {
+  hasDistinctSurfaceFill,
+  isFinalDescriptionLineReachable,
+} from "./template-preview-geometry.test-support.ts";
+import {
   agentsList,
   auditUrl,
   createTemplateCatalogFixture,
@@ -574,68 +578,164 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     await personality.getByText("Short excerpt.", { exact: true }).waitFor();
   });
 
-  it("opens automation instructions from the template row and describes the schedule in both views", async () => {
-    const { page, gateway } = await fixture(
-      { width: 1440, height: 900, timezoneId: "America/Los_Angeles" },
-      undefined,
-      undefined,
-      false,
-      "dark",
-    );
-    await gateway.setMethodResponse("templates.catalog.detail", {
-      detail: {
-        ...workflowOperator,
-        version: "1.2.0",
-        agentId: "workflow-operator",
-        contents: {
-          instructions: [{ name: "AGENTS.md", source: "AGENTS.md" }],
-          skills: [],
-          integrations: [],
-          automations: weeklyAutomations,
+  it.each([viewports[0], viewports[3]])(
+    "opens automation instructions from catalog and preview rows at $name width",
+    async (viewport) => {
+      const { page, gateway } = await fixture(
+        { ...viewport, timezoneId: "America/Los_Angeles" },
+        undefined,
+        undefined,
+        false,
+        "dark",
+      );
+      const description = "Reviews weekly progress and suggests next steps. ".repeat(60).trim();
+      const longMessage = weeklyAutomations[1]!.message + "\n\n" + "reference_".repeat(80);
+      await gateway.setMethodResponse("templates.catalog.detail", {
+        detail: {
+          ...workflowOperator,
+          version: "1.2.0",
+          agentId: "workflow-operator",
+          agentDescription: description,
+          contents: {
+            instructions: [{ name: "AGENTS.md", source: "AGENTS.md" }],
+            skills: [],
+            integrations: [],
+            automations: [
+              weeklyAutomations[0],
+              { ...weeklyAutomations[1], enabled: true, message: longMessage },
+            ],
+          },
         },
-      },
-    });
-    const weeklySchedule = "Monday at 9:00 AM · America/Los_Angeles · Disabled";
-    const detail = await openDetail(page);
-    expect((await gateway.getRequests("connect")).at(-1)).toMatchObject({
-      params: { client: { timeZone: "America/Los_Angeles" } },
-    });
-    const automations = detail.locator(".plugin-capabilities").filter({ hasText: "Weekly brief" });
-    const row = automations.locator("summary").filter({ hasText: "Weekly brief" });
-    await row.getByText(weeklySchedule, { exact: true }).waitFor();
-    await capture(page, "paused-automation-detail", automations);
-    await row.click();
-    const prompt = automations.getByText(
-      "Summarize last week's work. List anything still waiting on a decision.",
-      { exact: true },
-    );
-    await prompt.waitFor();
-    expect(await page.getByRole("dialog").count()).toBe(0);
-    const title = await row.getByText("Weekly brief", { exact: true }).boundingBox();
-    const schedule = await row.getByText(weeklySchedule, { exact: true }).boundingBox();
-    expect(title).not.toBeNull();
-    expect(schedule?.x).toBe(title!.x);
-    await capture(page, "paused-automation-inline", automations);
-    await row.click();
-    await prompt.waitFor({ state: "hidden" });
-    const midweek = automations.locator("summary").filter({ hasText: "Midweek nudge" });
-    await midweek
-      .getByText("Wednesday at 9:00 PM · America/Los_Angeles · Disabled", { exact: true })
-      .waitFor();
-    await midweek.click();
-    await automations
-      .getByText("Remind me of anything due before Friday.", { exact: true })
-      .waitFor();
+      });
+      const weekly = weeklyAutomations[0]!;
+      const weeklySchedule = "Monday at 9:00 AM · America/Los_Angeles · Disabled";
+      const detail = await openDetail(page);
+      expect((await gateway.getRequests("connect")).at(-1)).toMatchObject({
+        params: { client: { timeZone: "America/Los_Angeles" } },
+      });
+      const row = detail.getByRole("button", { name: /Weekly brief/ });
+      const dialog = page.getByRole("dialog", { name: weekly.name, exact: true });
+      const close = dialog.getByRole("button", { name: "Close", exact: true });
+      const checkDialog = async () => {
+        await dialog.getByRole("heading", { name: weekly.name, exact: true }).waitFor();
+        await dialog.getByText(weeklySchedule, { exact: true }).waitFor();
+        expect(await dialog.locator(".template-automation-message").textContent()).toBe(
+          weekly.message,
+        );
+        expect(await close.count()).toBe(1);
+        expect(await dialog.evaluate((element) => element.matches(":focus-within"))).toBe(true);
+        expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+          true,
+        );
+      };
+      await row.getByText(weeklySchedule, { exact: true }).waitFor();
+      await row.press("Enter");
+      await checkDialog();
+      await capture(page, `automation-dialog-${viewport.name}`, dialog);
+      await page.keyboard.press("Tab");
+      expect(await close.evaluate((element) => element.matches(":focus"))).toBe(true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      expect(await row.evaluate((element) => element.matches(":focus"))).toBe(true);
+      const midweek = detail.getByRole("button", { name: /Midweek nudge/ });
+      await midweek
+        .getByText("Wednesday at 9:00 PM · America/Los_Angeles · Enabled", { exact: true })
+        .waitFor();
+      await midweek.click();
+      const second = page.getByRole("dialog", { name: "Midweek nudge", exact: true });
+      const message = second.locator(".template-automation-message");
+      expect(await message.textContent()).toBe(longMessage);
+      expect(await message.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+        true,
+      );
+      await second.getByRole("button", { name: "Close", exact: true }).click();
+      await second.waitFor({ state: "hidden" });
+      expect(await midweek.evaluate((element) => element.matches(":focus"))).toBe(true);
+
+      expect(await detail.getByRole("heading", { name: /^(Skills|Plugins)$/ }).count()).toBe(0);
+      await page.goto(`${server.baseUrl}chat/main`);
+      await gateway.deferNext("templates.catalog.detail");
+      await page.locator("a.markdown-template-link").first().click();
+      const shell = page.getByRole("dialog", { name: "Template details", exact: true });
+      const loading = shell.getByRole("status", { name: "Loading template contents…" });
+      await loading.waitFor({ timeout: 5000 });
+      expect(await loading.textContent()).toBe("");
+      expect(await loading.locator(".skeleton").first().evaluate(hasDistinctSurfaceFill)).toBe(
+        true,
+      );
+      const add = shell.getByRole("button", { name: "Add", exact: true });
+      expect(await add.isDisabled()).toBe(true);
+      await gateway.resolveDeferred("templates.catalog.detail");
+      const summary = shell.getByText(description, { exact: true });
+      await summary.waitFor();
+      expect(await loading.count()).toBe(0);
+      expect(await shell.getByRole("button", { name: /Skills|Plugins|Show more/ }).count()).toBe(0);
+      expect(await add.isEnabled()).toBe(true);
+      expect(await summary.evaluate(isFinalDescriptionLineReachable)).toBe(true);
+      expect(await shell.getByRole("button", { name: /Workspace files/ }).count()).toBe(1);
+      await shell.getByRole("button", { name: /Automations/ }).click();
+      const previewRow = shell.getByRole("button", { name: /Weekly brief/ });
+      await previewRow.getByText(weeklySchedule, { exact: true }).waitFor();
+      await previewRow.click();
+      await checkDialog();
+      await capture(page, `automation-preview-${viewport.name}`, dialog);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      expect(await previewRow.evaluate((element) => element.matches(":focus"))).toBe(true);
+      expect(await gateway.getRequests("templates.add.apply")).toHaveLength(0);
+    },
+  );
+
+  it("shares reference artwork and a three-line preview across keyboard and pointer intent", async () => {
+    const entry = {
+      ...workflowOperator,
+      iconUrl: new URL("favicon-32.png", server.baseUrl).href,
+      summary: "A long catalog description that should stay readable in the full preview. ".repeat(
+        10,
+      ),
+    };
+    const { page, gateway } = await fixture(undefined, entry, undefined, true);
+    const method = "templates.catalog.search";
+    const match = { query: entry.packageName };
     await page.goto(`${server.baseUrl}chat/main`);
-    await page.locator("a.markdown-template-link").first().click();
-    const shell = page.getByRole("dialog", { name: "Template details", exact: true });
-    await shell.getByRole("button", { name: /Automations/ }).click();
-    const previewRow = shell.getByRole("button", { name: /Weekly brief/ });
-    await previewRow.getByText(weeklySchedule, { exact: true }).waitFor();
-    await previewRow.click();
-    await shell.getByText(weeklySchedule, { exact: true }).waitFor();
-    await capture(page, "paused-automation-preview", shell);
-    expect(await gateway.getRequests("templates.add.apply")).toHaveLength(0);
+    const links = page.locator("a.markdown-template-link");
+    const first = links.first();
+    const other = links.nth(1);
+    await first.focus();
+    const card = page.locator(".template-reference-card");
+    await card.waitFor();
+    const status = card.getByRole("status", { name: "Loading templates…" });
+    expect(await status.count()).toBe(1);
+    expect(await status.textContent()).toBe("");
+    const action = card.getByRole("button", { name: "View template", exact: true });
+    // Layout coordinates exclude the popover's scale-in animation; offsetTop rounds to pixels.
+    const actionTop = () => action.evaluate((el: HTMLElement) => el.offsetTop);
+    await first.locator("openclaw-template-artwork svg").waitFor();
+    const loadingTop = await actionTop();
+    await gateway.resolveDeferred(method);
+    expect(await page.getByRole("link", { name: "Workflow Operator", exact: true }).count()).toBe(
+      1,
+    );
+    await card.getByText(entry.summary.trim(), { exact: true }).waitFor();
+    const summary = card.locator("p");
+    expect(
+      await summary.evaluate(
+        (el) => el.clientHeight / Number.parseFloat(getComputedStyle(el).lineHeight),
+      ),
+    ).toBeCloseTo(3, 1);
+    expect(Math.abs((await actionTop()) - loadingTop)).toBeLessThanOrEqual(1);
+    for (const anchor of [first, other]) {
+      await expect
+        .poll(() =>
+          anchor.evaluate((link) =>
+            [...link.querySelectorAll("img")].map((image) => image.currentSrc),
+          ),
+        )
+        .toEqual([entry.iconUrl]);
+    }
+    await other.hover();
+    await card.getByText(entry.summary.trim(), { exact: true }).waitFor();
+    expect(await gateway.getRequests(method, match)).toHaveLength(1);
   });
 
   it("keeps the inline preview shell stable through category and file navigation", async () => {
@@ -769,6 +869,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
         ...workflowOperator,
         packageName: "@maker/workflow-operator",
         channel: "community",
+        iconUrl: "/apple-touch-icon.png",
       };
       const { page, gateway } = await fixture({ width, height: 900 }, community, {
         ownerHandle: "maker",
@@ -849,6 +950,12 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       await page.waitForURL(/\/chat\/workflow-operator(?:\?|$)/u);
       const pending = page.locator("openclaw-pending-session-create");
       await pending.getByText("Creating new agent", { exact: true }).waitFor();
+      if (width >= 1200) {
+        // The agent being created wears its Template's catalog image, not a generated face.
+        const avatar = page.locator(".sidebar-agent-card__avatar img").first();
+        await avatar.waitFor();
+        expect(await avatar.getAttribute("src")).toMatch(/^data:image\/png;base64,/u);
+      }
       expect(await pending.locator("textarea").isEnabled()).toBe(true);
       await pending.locator("textarea").fill("Keep my draft while setup finishes");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);

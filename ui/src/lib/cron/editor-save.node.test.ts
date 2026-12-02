@@ -10,9 +10,9 @@ import type { CronStoredJob } from "../../../../src/cron/types.js";
 import { createTestGatewayScheduler } from "../../../../src/test-utils/gateway-scheduler-clock.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { CronJob } from "../../api/types.ts";
-import { invalidateStaleDeliveryRoute } from "../../pages/cron/delivery-conversations.ts";
 import { createCronJob, cronJobsListResponse } from "../../test-helpers/cron.ts";
 import { createMethodRequest, createStateWithRequest } from "./cron.test-support.ts";
+import { invalidateStaleDeliveryRoute } from "./form.ts";
 import { addCronJob, cancelCronEdit, startCronEdit } from "./index.ts";
 import type { CronFormState, CronState } from "./types.ts";
 

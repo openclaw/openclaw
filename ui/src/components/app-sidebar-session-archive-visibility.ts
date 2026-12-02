@@ -5,10 +5,42 @@ import {
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { isSessionSnoozed } from "../lib/sessions/session-snooze.ts";
-import type { SidebarSessionStatusFilter } from "./app-sidebar-session-types.ts";
+import type {
+  SidebarSavedPinTime,
+  SidebarSessionStatusFilter,
+} from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 
-export function projectSidebarArchiveVisibility(input: {
+/** The roster, pin descriptors and adopted catalog rows share one visibility policy. */
+export function projectSidebarAgentVisibility(
+  host: {
+    readonly sessionData: SessionDataOwner;
+    readonly sessionDataContext:
+      | { sessions: Pick<SessionCapability, "deletionState" | "archiveVisibility"> }
+      | undefined;
+    readonly sessionsStatusFilter: SidebarSessionStatusFilter;
+    readonly sessionsShowSystem: boolean;
+    readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
+  },
+  selectedAgentId: string,
+  sourceRows: readonly GatewaySessionRow[],
+  deletionAgent?: (key: string) => string,
+) {
+  return projectSidebarArchiveVisibility({
+    sessionData: host.sessionData,
+    sourceRows,
+    selectedAgentId,
+    statusFilter: host.sessionsStatusFilter,
+    showSystem: host.sessionsShowSystem,
+    now: Date.now(),
+    gatewayTimeForSavedPin: host.gatewayTimeForSavedPin,
+    deletionState: (key) =>
+      host.sessionDataContext?.sessions.deletionState(key, deletionAgent?.(key) ?? selectedAgentId),
+    archiveVisibility: (key) => host.sessionDataContext?.sessions.archiveVisibility(key),
+  });
+}
+
+function projectSidebarArchiveVisibility(input: {
   sessionData: Pick<
     SessionDataOwner,
     | "childSessionRowsByParent"
@@ -21,6 +53,7 @@ export function projectSidebarArchiveVisibility(input: {
   statusFilter: SidebarSessionStatusFilter;
   showSystem?: boolean;
   now: number;
+  gatewayTimeForSavedPin?: SidebarSavedPinTime;
   deletionState: SessionCapability["deletionState"];
   archiveVisibility: SessionCapability["archiveVisibility"];
 }) {
@@ -33,6 +66,8 @@ export function projectSidebarArchiveVisibility(input: {
         visibility === "archived")
     );
   };
+  const snoozed = (row: Pick<GatewaySessionRow, "key" | "snoozedUntil">) =>
+    isSessionSnoozed(row, input.gatewayTimeForSavedPin?.(row) ?? input.now);
   const isSessionHidden = (
     row: Parameters<typeof isSystemCreatedSessionRow>[0] &
       Pick<GatewaySessionRow, "archived" | "snoozedUntil">,
@@ -40,9 +75,8 @@ export function projectSidebarArchiveVisibility(input: {
     isLifecycleHidden(row.key) ||
     (!input.showSystem && isSystemCreatedSessionRow(row)) ||
     (input.statusFilter === "archived" && row.archived !== true) ||
-    (input.statusFilter === "active" && isSessionSnoozed(row, input.now)) ||
-    (input.statusFilter === "snoozed" &&
-      (row.archived === true || !isSessionSnoozed(row, input.now)));
+    (input.statusFilter === "active" && snoozed(row)) ||
+    (input.statusFilter === "snoozed" && (row.archived === true || !snoozed(row)));
   const sourceRows = input.sourceRows;
   const knownRows = new Map(
     [...Object.values(input.sessionData.childSessionRowsByParent).flat(), ...sourceRows].map(
