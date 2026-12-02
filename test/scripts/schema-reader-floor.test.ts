@@ -126,6 +126,12 @@ it("keeps the per-agent floor for a nullable column step and fails the shared-st
   expect(message).toContain("CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS");
 });
 
+/** The floor the base's newest PostgreSQL step declares. */
+function baseFloor(family: SchemaFamily): number {
+  const { version, postgresSteps } = current[family];
+  return postgresSteps.find((step) => step.version === version)?.minReader ?? version;
+}
+
 it("requires a declared PostgreSQL floor that the SQLite step supports", () => {
   const agent = current.agent.version;
   const sql = addColumn(current.agent.sql, "session_windows", "floor_probe TEXT");
@@ -136,7 +142,7 @@ it("requires a declared PostgreSQL floor that the SQLite step supports", () => {
     evaluate("agent", {
       bump: 1,
       sql: () => sql,
-      postgresSteps: [{ version: agent + 1, minReader: agent }],
+      postgresSteps: [{ version: agent + 1, minReader: baseFloor("agent") }],
     }),
   ).toEqual([]);
   const state = current.state.version;
@@ -147,15 +153,17 @@ it("requires a declared PostgreSQL floor that the SQLite step supports", () => {
   expect(messages[1]).toContain("has no check that a step is additive");
 });
 
-it("fails a declared PostgreSQL floor above the base version", () => {
+it("fails a new PostgreSQL step whose floor is above the base step's floor", () => {
   const agent = current.agent.version;
+  const floor = baseFloor("agent");
+  expect(floor).toBeLessThan(agent);
   const [message, ...rest] = evaluate("agent", {
-    bump: 2,
+    bump: 1,
     sql: (sql) => addColumn(sql, "session_windows", "floor_probe TEXT"),
-    postgresSteps: [{ version: agent + 2, minReader: agent + 1 }],
+    postgresSteps: [{ version: agent + 1, minReader: agent }],
   });
   expect(rest).toEqual([]);
-  expect(message).toContain(`floor rises from ${agent} to ${agent + 1}`);
+  expect(message).toContain(`floor rises from ${floor} to ${agent}`);
 });
 
 it("fails a raised floor on an existing PostgreSQL step and names it", () => {
@@ -205,7 +213,10 @@ it("passes an additive step with a version bump next to unchanged existing steps
     evaluate("agent", {
       bump: 1,
       sql: (sql) => addColumn(sql, "session_windows", "floor_probe TEXT"),
-      postgresSteps: [...current.agent.postgresSteps, { version: agent + 1, minReader: agent }],
+      postgresSteps: [
+        ...current.agent.postgresSteps,
+        { version: agent + 1, minReader: baseFloor("agent") },
+      ],
     }),
   ).toEqual([]);
 });

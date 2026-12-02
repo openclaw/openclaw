@@ -47,8 +47,8 @@ Schema changes are additive by default. The `schema-reader-floor` CI check
 (`scripts/check-schema-reader-floor.mts`) fails a PR that raises a store's floor
 or changes existing tables without a version bump: a per-agent step the classifier
 of the base build rejects (the base allowlists decide, because older readers run
-them), every shared-state version bump, a PostgreSQL step without a supported
-lower `minReader`, a raised `minReader` on an existing PostgreSQL step, a new
+them), every shared-state version bump, a new PostgreSQL step without a supported
+`minReader` at or below the floor of the base's newest step, a raised `minReader` on an existing PostgreSQL step, a new
 allowlist entry for an existing table, column or index, and any edit to the
 classifier itself. The check has no in-repo bypass; maintainers land an intended
 floor raise by hand.

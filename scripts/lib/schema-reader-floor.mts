@@ -221,6 +221,8 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     const baseFloors = new Map(
       before.postgresSteps.map((step) => [step.version, step.minReader ?? step.version]),
     );
+    // The base store's PostgreSQL floor is the one its newest step declares.
+    const oldFloor = baseFloors.get(before.version) ?? before.version;
     for (const { version, minReader } of after.postgresSteps) {
       if (version <= before.version) {
         const old = baseFloors.get(version);
@@ -234,13 +236,13 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
       }
       let reason: string | undefined;
       if (minReader === undefined || minReader >= version) {
-        reason = `declares no lower floor (\`minReader\`), so its floor rises from ${before.version} to ${version}`;
-      } else if (minReader > before.version) {
-        reason = `declares floor ${minReader}, above the old floor ${before.version}, so its floor rises from ${before.version} to ${minReader}`;
+        reason = `declares no lower floor (\`minReader\`), so its floor rises from ${oldFloor} to ${version}`;
+      } else if (minReader > oldFloor) {
+        reason = `declares floor ${minReader}, above the old floor ${oldFloor}, so its floor rises from ${oldFloor} to ${minReader}`;
       } else if (family === "state") {
-        reason = `declares floor ${minReader}, but the shared-state store has no check that a step is additive, so its floor counts as ${version} (old floor ${before.version})`;
+        reason = `declares floor ${minReader}, but the shared-state store has no check that a step is additive, so its floor counts as ${version} (old floor ${oldFloor})`;
       } else if (issues.length > 0) {
-        reason = `declares floor ${minReader}, but the same per-agent SQLite step is not additive (${causes}), so its floor counts as ${version} (old floor ${before.version})`;
+        reason = `declares floor ${minReader}, but the same per-agent SQLite step is not additive (${causes}), so its floor counts as ${version} (old floor ${oldFloor})`;
       }
       if (reason) {
         messages.push(
