@@ -66,11 +66,11 @@ export function readUpdateRunRecord(db: EngineConnection, runId: string) {
 
 /** Read activity on the caller's connection so maintenance can fence its mutation. */
 export function readActiveUpdateRun(db: EngineConnection) {
-  return readUpdateRuns(db, { limit: 1, active: true })[0];
+  return readMatchingUpdateRuns(db, { limit: 1, active: true })?.[0];
 }
 
 export function readLatestUpdateRun(db: EngineConnection) {
-  return readUpdateRuns(db, { limit: 1 })[0];
+  return readMatchingUpdateRuns(db, { limit: 1 })?.[0];
 }
 
 /** A descriptor reserves its history for fenced recovery, even when its driver died.
@@ -106,9 +106,12 @@ export type UpdateRunListInput = {
   completedStep?: string;
 };
 
-export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) {
+function readMatchingUpdateRuns(
+  db: EngineConnection,
+  input: Omit<UpdateRunListInput, "includeRunId">,
+) {
   if (!tableExists(db, "update_runs")) {
-    return [];
+    return undefined;
   }
   let query = getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
     .selectFrom("update_runs")
@@ -148,13 +151,20 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
       ),
     );
   }
-  const runs = executeSqliteQuerySync(
+  return executeSqliteQuerySync(
     db,
     query
       .orderBy("created_at_ms", "desc")
       .orderBy("run_id", "desc")
       .limit(Math.max(1, Math.min(100, Math.trunc(input.limit ?? 20)))),
   ).rows.map(decodeRun);
+}
+
+export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) {
+  const runs = readMatchingUpdateRuns(db, input);
+  if (!runs) {
+    return [];
+  }
   // Restoration must retain its captured owner even after that row becomes terminal.
   if (input.includeRunId && !runs.some((run) => run.runId === input.includeRunId)) {
     const captured = readUpdateRunRecord(db, input.includeRunId);

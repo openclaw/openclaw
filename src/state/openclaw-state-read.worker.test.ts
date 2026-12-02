@@ -328,9 +328,11 @@ it("only uses its build-pinned status program when the installed query handlers 
       VALUES (?, 1, 1, 'cli', 'staging', 'running', '{}', '{}', '{}', '{}', '[]', '{}', '[]')`).run(
       id,
     );
+    // mock-isolation: Rollback removed the installed handlers before this reader's first lookup.
     vi.doMock("./openclaw-state-read-handlers.js", () => {
       throw new Error("old query files removed");
     });
+    // mock-isolation: The optional PostgreSQL prestart chunk is missing from the replaced package.
     vi.doMock("../infra/database-engine/bridge-prestart.js", () => {
       throw new Error("old bridge prestart chunk removed");
     });

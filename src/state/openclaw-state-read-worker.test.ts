@@ -60,6 +60,7 @@ it.each(["package", "embedded"] as const)(
       }
       const reply = {
         ok: true,
+        sourceAdmitted: true,
         type: command.type,
         status: { activeRun: undefined, lastRun: undefined },
       } as const;
