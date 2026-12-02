@@ -567,9 +567,8 @@ struct RootSidebar: View {
             }
             .padding(.leading, CGFloat(depth) * Self.familyIndent)
             .modifier(RootSidebarAnchoredRow(id: node.id, anchor: self.scrollAnchor))
-        case let .showMore(parentID, depth, hiddenCount):
+        case let .showMore(parentID, depth, _):
             SessionFamilyShowMoreButton(
-                hiddenCount: hiddenCount,
                 leading: CGFloat(depth) * Self.familyIndent + 10,
                 font: OpenClawType.captionMedium)
             {

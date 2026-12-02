@@ -672,9 +672,8 @@ struct CommandSessionsScreen: View {
                 }
             }
             .padding(.leading, CGFloat(depth) * Self.familyIndent)
-        case let .showMore(parentID, depth, hiddenCount):
+        case let .showMore(parentID, depth, _):
             SessionFamilyShowMoreButton(
-                hiddenCount: hiddenCount,
                 leading: CGFloat(depth) * Self.familyIndent + Self.familyIndent + 10,
                 font: OpenClawType.subheadMedium)
             {

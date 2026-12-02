@@ -108,16 +108,15 @@ struct SessionFamilyDisclosure: View {
     }
 }
 
-/// "Show N more" under a parent's last visible child.
+/// "Show more" under a parent's last visible child; each tap lists up to `SessionFamilyRows.pageSize` more.
 struct SessionFamilyShowMoreButton: View {
-    let hiddenCount: Int
     let leading: CGFloat
     let font: Font
     let action: () -> Void
 
     var body: some View {
         Button(action: self.action) {
-            Text(verbatim: Self.title(hiddenCount: self.hiddenCount))
+            Text(verbatim: Self.title)
                 .font(self.font)
                 .foregroundStyle(OpenClawSidebarPalette.muted)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -127,7 +126,7 @@ struct SessionFamilyShowMoreButton: View {
         .buttonStyle(.plain)
     }
 
-    static func title(hiddenCount: Int) -> String {
-        String(format: String(localized: "Show %lld more"), min(hiddenCount, SessionFamilyRows.pageSize))
+    static var title: String {
+        String(localized: "Show more")
     }
 }
