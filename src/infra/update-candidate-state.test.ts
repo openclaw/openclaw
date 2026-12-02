@@ -169,6 +169,61 @@ function readEvidence(file: string) {
   return database.prepare("SELECT value FROM evidence").get();
 }
 
+it.each(["state-root", "external-agent"])(
+  "projects physical subagent parent selectors through a symlinked %s",
+  async (aliasKind) => {
+    const physicalState = path.join(root, "physical-state");
+    const target = path.join(root, "copy");
+    const physicalAgent =
+      aliasKind === "state-root"
+        ? path.join(physicalState, "agents", "main", "agent", "openclaw-agent.sqlite")
+        : path.join(root, "physical-agent", "openclaw-agent.sqlite");
+    await createDatabase(physicalAgent);
+    await fs.mkdir(physicalState, { recursive: true });
+    const alias = path.join(root, "alias");
+    await fs.symlink(
+      aliasKind === "state-root" ? physicalState : path.dirname(physicalAgent),
+      alias,
+      "dir",
+    );
+    const source = aliasKind === "state-root" ? alias : physicalState;
+    const configuredAgent =
+      aliasKind === "state-root"
+        ? path.join(source, "agents", "main", "agent", "openclaw-agent.sqlite")
+        : path.join(alias, "openclaw-agent.sqlite");
+    const registry = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: source } }).db;
+    registry
+      .prepare(
+        "INSERT INTO agent_databases (agent_id, path, schema_version, last_seen_at) VALUES ('main', ?, 3, 0)",
+      )
+      .run(configuredAgent);
+    registry
+      .prepare(
+        "INSERT INTO subagent_runs (run_id, child_session_key, requester_session_key, created_at, payload_json, requester_store_path, controller_store_path) VALUES ('run', 'agent:main:child', 'agent:main:main', 0, '{}', ?, ?)",
+      )
+      .run(physicalAgent, physicalAgent);
+    await closeOpenClawStateDatabaseByPathAsync(path.join(source, "state", "openclaw.sqlite"));
+
+    await runSnapshotWorker(source, target);
+
+    using copied = openNodeSqliteDatabase(path.join(target, "state", "openclaw.sqlite"));
+    const registration = copied
+      .prepare("SELECT path FROM agent_databases WHERE agent_id = 'main'")
+      .get();
+    if (typeof registration?.path !== "string") {
+      throw new Error("Expected the copied agent registration");
+    }
+    const projected = path.join(target, registration.path);
+    expect(
+      copied.prepare("SELECT requester_store_path, controller_store_path FROM subagent_runs").get(),
+    ).toEqual({
+      requester_store_path: projected,
+      controller_store_path: projected,
+    });
+    expect(readEvidence(projected)).toEqual({ value: "preserved" });
+  },
+);
+
 it.each([false, true])(
   "refuses unisolated persisted subagent parents (legacy columns: %s)",
   async (legacy) => {

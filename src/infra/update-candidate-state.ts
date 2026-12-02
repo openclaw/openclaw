@@ -66,7 +66,7 @@ import {
   UpdateStateSchemaVersionsSchema,
   type UpdateStateSchemaVersion,
 } from "./update-candidate-state.versions.js";
-import { rebaseUpdateCandidateSubagentParents } from "./update-candidate-subagent-parents.js";
+import { rebaseUpdateCandidateSubagentParents } from "./update-candidate-subagent-parents.worker.js";
 
 export {
   readUpdateDatabaseGenerationsIsolated,
