@@ -305,6 +305,7 @@ extension OpenClawChatViewModel {
     }
 
     func noteComposerInputChanged() {
+        self.noteTypingInput()
         guard !self.isApplyingRecalledInput else { return }
         let key = self.visibleComposerKey
         self.composerRevisionsBySession[key, default: 0] &+= 1

@@ -822,10 +822,13 @@ actor LocalFixtureChatStore {
                 self.finishExternalRunTool()
             }
         }
+        self.startSharedChatTyping()
         continuation.onTermination = { [weak self] _ in
             Task { await self?.removeEventContinuation(id) }
         }
     }
+
+    var sharedChatTypingStarted = false
 
     var importedToolRows: [AnyCodable] = []
     var toolRunReplayStarted = false
