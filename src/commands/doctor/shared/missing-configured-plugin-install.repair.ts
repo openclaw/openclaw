@@ -20,6 +20,10 @@ import {
   resolveEffectiveEnableState,
 } from "../../../plugins/config-state.js";
 import {
+  resolveActivePluginInstallRoots,
+  withPluginInstallRoots,
+} from "../../../plugins/install-root-context.js";
+import {
   attachPluginInstallTransaction,
   copyPluginInstallTransactionRequest,
   resolvePluginInstallTransactionRequest,
@@ -231,65 +235,67 @@ export async function isMissingPluginInstallRepairNoOpForIds(params: {
 async function repairMissingPluginInstalls(
   params: MissingPluginInstallPlanParams,
 ): Promise<RepairMissingPluginInstallsResult> {
-  // Planning is read-only. A durable lease itself changes SQLite bytes even
-  // when it is immediately released; healthy Doctor must not acquire one just
-  // to discover there is no package or install-record repair to perform.
-  if (!params.baselineRecords) {
-    const noOp = await planMissingPluginInstallNoOp(params);
-    if (noOp) {
-      return noOp;
+  return withPluginInstallRoots(resolveActivePluginInstallRoots(params.env), async () => {
+    // Planning is read-only. A durable lease itself changes SQLite bytes even
+    // when it is immediately released; healthy Doctor must not acquire one just
+    // to discover there is no package or install-record repair to perform.
+    if (!params.baselineRecords) {
+      const noOp = await planMissingPluginInstallNoOp(params);
+      if (noOp) {
+        return noOp;
+      }
     }
-  }
-  // Rebuild the plan under the lease before any effect: pre-lease observations
-  // authorize only returning without writes, never package or record publication.
-  // Baseline, awaited review, package publication, and the index write share one generation.
-  return await withPluginLifecycleLeaseAsync({ env: params.env }, (lease) =>
-    withPluginInstallTransactions(params, lease, async (owned, assertCurrent, prepareEffect) => {
-      const dependencyRepairMarkers = new Map<string, string>();
-      let result: RepairMissingPluginInstallsResult | undefined;
-      let failure: unknown;
-      try {
-        result = await repairMissingPluginInstallsWithLease(
-          owned,
-          lease,
-          dependencyRepairMarkers,
-          assertCurrent,
-          prepareEffect,
-        );
-      } catch (error) {
-        failure = error;
-      }
-      // Markers belong to this repair only; never remove pre-existing retention.
-      const cleanupErrors: unknown[] = [];
-      for (const [pluginId, packageDir] of dependencyRepairMarkers) {
-        if (result?.repairedPluginIds?.includes(pluginId)) {
-          continue;
-        }
+    // Rebuild the plan under the lease before any effect: pre-lease observations
+    // authorize only returning without writes, never package or record publication.
+    // Baseline, awaited review, package publication, and the index write share one generation.
+    return await withPluginLifecycleLeaseAsync({ env: params.env }, (lease) =>
+      withPluginInstallTransactions(params, lease, async (owned, assertCurrent, prepareEffect) => {
+        const dependencyRepairMarkers = new Map<string, string>();
+        let result: RepairMissingPluginInstallsResult | undefined;
+        let failure: unknown;
         try {
-          await clearRetainedManagedNpmInstallMarker(packageDir, prepareEffect);
-        } catch (error) {
-          // Revoked authority preserves retention and remains the operation's failure.
-          assertCurrent();
-          cleanupErrors.push(error);
-        }
-      }
-      if (!result) {
-        if (cleanupErrors.length > 0) {
-          throw new AggregateError(
-            [failure, ...cleanupErrors],
-            "Plugin dependency repair failed and its retention markers could not be cleared.",
+          result = await repairMissingPluginInstallsWithLease(
+            owned,
+            lease,
+            dependencyRepairMarkers,
+            assertCurrent,
+            prepareEffect,
           );
+        } catch (error) {
+          failure = error;
         }
-        throw failure;
-      }
-      result.warnings.push(
-        ...cleanupErrors.map(
-          (error) => `Failed to clear dependency repair retention marker: ${String(error)}`,
-        ),
-      );
-      return result;
-    }),
-  );
+        // Markers belong to this repair only; never remove pre-existing retention.
+        const cleanupErrors: unknown[] = [];
+        for (const [pluginId, packageDir] of dependencyRepairMarkers) {
+          if (result?.repairedPluginIds?.includes(pluginId)) {
+            continue;
+          }
+          try {
+            await clearRetainedManagedNpmInstallMarker(packageDir, prepareEffect);
+          } catch (error) {
+            // Revoked authority preserves retention and remains the operation's failure.
+            assertCurrent();
+            cleanupErrors.push(error);
+          }
+        }
+        if (!result) {
+          if (cleanupErrors.length > 0) {
+            throw new AggregateError(
+              [failure, ...cleanupErrors],
+              "Plugin dependency repair failed and its retention markers could not be cleared.",
+            );
+          }
+          throw failure;
+        }
+        result.warnings.push(
+          ...cleanupErrors.map(
+            (error) => `Failed to clear dependency repair retention marker: ${String(error)}`,
+          ),
+        );
+        return result;
+      }),
+    );
+  });
 }
 
 async function repairMissingPluginInstallsWithLease(

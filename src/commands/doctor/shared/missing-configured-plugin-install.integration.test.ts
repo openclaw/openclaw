@@ -25,6 +25,7 @@ import {
   startStaticRegistry,
 } from "../../../plugins/test-helpers/npm-registry-fixtures.js";
 import * as processExecution from "../../../process/exec.js";
+import { withEnvAsync } from "../../../test-utils/env.js";
 import { npmCommandArgs } from "../../../test-utils/npm-command.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { writePluginJson as writeJson } from "./missing-configured-plugin-install.fixtures.test-support.js";
@@ -62,10 +63,16 @@ describe("Doctor same-version required dependency repair", () => {
     }
   });
 
-  it.each(["repaired", "hollow-replacement", "killed-npm", "effect-refused"] as const)(
-    "%s preserves the recorded generation and configuration through the real updater",
+  it.each([
+    { scenario: "repaired", pinDuringRepair: false },
+    { scenario: "repaired", pinDuringRepair: true },
+    { scenario: "hollow-replacement", pinDuringRepair: true },
+    { scenario: "killed-npm", pinDuringRepair: true },
+    { scenario: "effect-refused", pinDuringRepair: true },
+  ] as const)(
+    "$scenario preserves the recorded generation and configuration through the real updater (pinned=$pinDuringRepair)",
     { timeout: 180_000 },
-    (scenario) =>
+    ({ scenario, pinDuringRepair }) =>
       withOpenClawTestState(
         {
           label: `doctor-dependencies-${scenario}`,
@@ -89,183 +96,206 @@ describe("Doctor same-version required dependency repair", () => {
           vi.stubEnv("NPM_CONFIG_REGISTRY", registry);
           vi.stubEnv("npm_config_registry", registry);
           vi.stubEnv("NPM_CONFIG_CACHE", state.path("npm-cache"));
-          const npmDir = state.statePath("npm");
-          await withPluginInstallRoots(
-            {
+          const artifactRoot =
+            pinDuringRepair && scenario === "repaired"
+              ? state.path("pinned-install-root")
+              : state.stateDir;
+          const npmDir = path.join(artifactRoot, "npm");
+          const installRoots = {
+            npmDir,
+            extensionsDir: path.join(artifactRoot, "extensions"),
+            gitDir: path.join(artifactRoot, "git"),
+            stateDir: state.stateDir,
+          };
+          const installed = await withPluginInstallRoots(installRoots, async () => {
+            const installParams = {
               npmDir,
-              extensionsDir: state.statePath("extensions"),
-              gitDir: state.statePath("git"),
-              stateDir: state.stateDir,
+              spec: `${packageName}@1.0.0`,
+              timeoutMs: 120_000,
+              logger: { info() {}, warn() {} },
+            };
+            const first = await install(installParams);
+            // Corrupt a same-version generation, not just the original legacy project.
+            const installed = await install({ ...installParams, mode: "update" });
+            expect(installed.targetDir).not.toBe(first.targetDir);
+            return installed;
+          });
+          const packageInfo = managedPackage(installed.targetDir)!;
+          const dependencyDir = path.join(packageInfo.projectRoot, "node_modules", dependency);
+          await fsp.rm(dependencyDir, { recursive: true });
+          const cfg: OpenClawConfig = {
+            plugins: { allow: [packageName], entries: { [packageName]: { enabled: true } } },
+          };
+          const records: Record<string, PluginInstallRecord> = {
+            [packageName]: {
+              source: "npm",
+              spec: `${packageName}@1.0.0`,
+              version: "1.0.0",
+              installPath: installed.targetDir,
+              resolvedName: packageName,
+              resolvedVersion: "1.0.0",
+              resolvedSpec: `${packageName}@1.0.0`,
+              integrity: packages[0]!.versions[0]!.integrity,
             },
-            async () => {
-              const installParams = {
-                npmDir,
-                spec: `${packageName}@1.0.0`,
-                timeoutMs: 120_000,
-                logger: { info() {}, warn() {} },
-              };
-              const first = await install(installParams);
-              // Corrupt a same-version generation, not just the original legacy project.
-              const installed = await install({ ...installParams, mode: "update" });
-              expect(installed.targetDir).not.toBe(first.targetDir);
-              const packageInfo = managedPackage(installed.targetDir)!;
-              const dependencyDir = path.join(packageInfo.projectRoot, "node_modules", dependency);
-              await fsp.rm(dependencyDir, { recursive: true });
-              const cfg: OpenClawConfig = {
-                plugins: { allow: [packageName], entries: { [packageName]: { enabled: true } } },
-              };
-              const records: Record<string, PluginInstallRecord> = {
-                [packageName]: {
-                  source: "npm",
-                  spec: `${packageName}@1.0.0`,
-                  version: "1.0.0",
-                  installPath: installed.targetDir,
-                  resolvedName: packageName,
-                  resolvedVersion: "1.0.0",
-                  resolvedSpec: `${packageName}@1.0.0`,
-                  integrity: packages[0]!.versions[0]!.integrity,
-                },
-              };
-              await state.writeConfig(cfg);
-              await seedInstalledPluginIndex(records, { config: cfg, env: process.env });
-              const projectInputs = ["package.json", "package-lock.json"];
-              const payloadPaths = ["package.json", "openclaw.plugin.json", "dist/index.js"];
-              const immutableSnapshot = async () => ({
-                config: await fsp.readFile(state.configPath, "utf8"),
-                project: await readFiles(packageInfo.projectRoot, projectInputs),
-                payload: await readFiles(installed.targetDir, payloadPaths),
-                ...(scenario === "repaired"
-                  ? {}
-                  : {
-                      index: await readPersistedInstalledPluginIndex(),
-                      projects: (await fsp.readdir(path.join(npmDir, "projects"))).toSorted(),
-                    }),
-              });
-              const immutableBefore = await immutableSnapshot();
-              const health = () =>
-                withPluginCache(createPluginCache(), () =>
-                  detectConfiguredPluginInstallHealthIssues({ cfg }),
-                );
-              expect(await health()).toContainEqual(
-                expect.objectContaining({
-                  kind: "missing-required-dependencies",
-                  pluginId: packageName,
-                  missingRequired: [dependency],
+          };
+          await state.writeConfig(cfg);
+          await withPluginInstallRoots(installRoots, () =>
+            seedInstalledPluginIndex(records, { config: cfg, env: process.env }),
+          );
+          const projectInputs = ["package.json", "package-lock.json"];
+          const payloadPaths = ["package.json", "openclaw.plugin.json", "dist/index.js"];
+          const immutableSnapshot = async () => ({
+            config: await fsp.readFile(state.configPath, "utf8"),
+            project: await readFiles(packageInfo.projectRoot, projectInputs),
+            payload: await readFiles(installed.targetDir, payloadPaths),
+            ...(scenario === "repaired"
+              ? {}
+              : {
+                  index: await readPersistedInstalledPluginIndex(),
+                  projects: (await fsp.readdir(path.join(npmDir, "projects"))).toSorted(),
                 }),
-              );
-              let npmInstalls = 0;
-              let killedNpm = false;
-              const realRun = processExecution.runCommandWithTimeout;
-              vi.spyOn(processExecution, "runCommandWithTimeout").mockImplementation(
-                async (...args) => {
-                  const [argv, options] = args;
-                  const isInstall =
-                    npmCommandArgs(argv)?.[0] === "install" &&
-                    !argv.includes("--package-lock-only");
-                  if (scenario === "killed-npm" && isInstall) {
-                    const installOptions =
-                      typeof options === "number" ? { timeoutMs: options } : options;
-                    let npmPid: number | undefined;
-                    const killDuringDownload = (request: http.IncomingMessage) => {
-                      if (!killedNpm && npmPid && request.url?.endsWith(".tgz")) {
-                        process.kill(npmPid, "SIGKILL");
-                        killedNpm = true;
-                      }
-                    };
-                    const server = servers.at(-1)!;
-                    server.prependListener("request", killDuringDownload);
-                    try {
-                      const result = await realRun(argv, {
-                        ...installOptions,
-                        input: "",
-                        env: {
-                          ...installOptions.env,
-                          NPM_CONFIG_CACHE: state.path("repair-npm-cache"),
-                          npm_config_cache: state.path("repair-npm-cache"),
-                        },
-                        beforeInput: (pid, command) => {
-                          npmPid = pid;
-                          installOptions.beforeInput?.(pid, command);
-                        },
-                      });
-                      expect(result.signal).toBe("SIGKILL");
-                      npmInstalls++;
-                      return result;
-                    } finally {
-                      server.off("request", killDuringDownload);
-                    }
+          });
+          const immutableBefore = await immutableSnapshot();
+          const health = () =>
+            withPluginInstallRoots(installRoots, () =>
+              withPluginCache(createPluginCache(), () =>
+                detectConfiguredPluginInstallHealthIssues({ cfg }),
+              ),
+            );
+          expect(await health()).toContainEqual(
+            expect.objectContaining({
+              kind: "missing-required-dependencies",
+              pluginId: packageName,
+              missingRequired: [dependency],
+            }),
+          );
+          let npmInstalls = 0;
+          let killedNpm = false;
+          const realRun = processExecution.runCommandWithTimeout;
+          vi.spyOn(processExecution, "runCommandWithTimeout").mockImplementation(
+            async (...args) => {
+              const [argv, options] = args;
+              const isInstall =
+                npmCommandArgs(argv)?.[0] === "install" && !argv.includes("--package-lock-only");
+              if (scenario === "killed-npm" && isInstall) {
+                const installOptions =
+                  typeof options === "number" ? { timeoutMs: options } : options;
+                let npmPid: number | undefined;
+                const killDuringDownload = (request: http.IncomingMessage) => {
+                  if (!killedNpm && npmPid && request.url?.endsWith(".tgz")) {
+                    process.kill(npmPid, "SIGKILL");
+                    killedNpm = true;
                   }
-                  const result = await realRun(...args);
-                  if (isInstall && result.code === 0) {
-                    npmInstalls++;
-                    if (scenario === "hollow-replacement") {
-                      const stageDir = typeof options === "object" ? options.cwd : undefined;
-                      if (!stageDir) {
-                        throw new Error("Missing npm staging directory");
-                      }
-                      await fsp.rm(path.join(stageDir, "node_modules", dependency), {
-                        recursive: true,
-                      });
-                    }
-                  }
-                  return result;
-                },
-              );
-              const refusal = new Error("Doctor cutover refused");
-              const repair = () =>
-                withPluginCache(createPluginCache(), () =>
-                  repairMissingConfiguredPluginInstalls({
-                    cfg,
-                    timeoutMs: 120_000,
-                    workTimeoutMs: null,
-                    beforePersistentEffect: async () => {
-                      await Promise.resolve();
-                      if (scenario === "effect-refused") {
-                        throw refusal;
-                      }
+                };
+                const server = servers.at(-1)!;
+                server.prependListener("request", killDuringDownload);
+                try {
+                  const result = await realRun(argv, {
+                    ...installOptions,
+                    input: "",
+                    env: {
+                      ...installOptions.env,
+                      NPM_CONFIG_CACHE: state.path("repair-npm-cache"),
+                      npm_config_cache: state.path("repair-npm-cache"),
                     },
-                    onCapabilityConsent: async (review) => ({ reviewToken: review.reviewToken }),
-                  }),
-                );
-              if (scenario === "effect-refused") {
-                await expect(repair()).rejects.toBe(refusal);
-              } else {
-                const result = await repair();
-                if (scenario === "repaired") {
-                  expect(result.repairedPluginIds).toEqual([packageName]);
-                  const next = result.records[packageName]!;
-                  expect(next.installPath).not.toBe(installed.targetDir);
-                  expect(next).toMatchObject({
-                    version: "1.0.0",
-                    integrity: records[packageName]!.integrity,
+                    beforeInput: (pid, command) => {
+                      npmPid = pid;
+                      installOptions.beforeInput?.(pid, command);
+                    },
                   });
-                  const nextProject = managedPackage(next.installPath!)!;
-                  expect(
-                    await readJson(path.join(nextProject.projectRoot, "node_modules", dependency)),
-                  ).toMatchObject({ name: dependency });
-                  expect((await readPersistedInstalledPluginIndex())?.installRecords).toEqual(
-                    result.records,
-                  );
-                  expect(await health()).toEqual([]);
-                } else {
-                  expect(result.failedPluginIds).toEqual([packageName]);
-                  expect(result.records).toEqual(records);
-                  expect(result.warnings.join("\n")).toContain(
-                    scenario === "killed-npm" ? "npm install failed" : dependency,
-                  );
+                  expect(result.signal).toBe("SIGKILL");
+                  npmInstalls++;
+                  return result;
+                } finally {
+                  server.off("request", killDuringDownload);
                 }
               }
-              expect(npmInstalls).toBe(scenario === "effect-refused" ? 0 : 1);
-              expect(killedNpm).toBe(scenario === "killed-npm");
-              expect(hasRetainedManagedNpmInstallMarker(installed.targetDir)).toBe(
-                scenario === "repaired",
-              );
-              expect(await immutableSnapshot()).toEqual(immutableBefore);
-              await expect(fsp.stat(dependencyDir)).rejects.toMatchObject({
-                code: "ENOENT",
-              });
+              const result = await realRun(...args);
+              if (isInstall && result.code === 0) {
+                npmInstalls++;
+                if (scenario === "hollow-replacement") {
+                  const stageDir = typeof options === "object" ? options.cwd : undefined;
+                  if (!stageDir) {
+                    throw new Error("Missing npm staging directory");
+                  }
+                  await fsp.rm(path.join(stageDir, "node_modules", dependency), {
+                    recursive: true,
+                  });
+                }
+              }
+              return result;
             },
           );
+          const refusal = new Error("Doctor cutover refused");
+          const repairEnv = { ...process.env };
+          const ambientRoot = state.path("ambient-state");
+          await fsp.mkdir(ambientRoot);
+          const repairInSelectedRoots = () =>
+            withPluginCache(createPluginCache(), () =>
+              repairMissingConfiguredPluginInstalls({
+                cfg,
+                env: repairEnv,
+                timeoutMs: 120_000,
+                workTimeoutMs: null,
+                beforePersistentEffect: async () => {
+                  await Promise.resolve();
+                  if (scenario === "effect-refused") {
+                    throw refusal;
+                  }
+                },
+                onCapabilityConsent: async (review) => ({ reviewToken: review.reviewToken }),
+              }),
+            );
+          const repair = () =>
+            withEnvAsync(
+              {
+                OPENCLAW_STATE_DIR: ambientRoot,
+                OPENCLAW_CONFIG_PATH: path.join(ambientRoot, "openclaw.json"),
+              },
+              () =>
+                pinDuringRepair
+                  ? withPluginInstallRoots(installRoots, repairInSelectedRoots)
+                  : repairInSelectedRoots(),
+            );
+          if (scenario === "effect-refused") {
+            await expect(repair()).rejects.toBe(refusal);
+          } else {
+            const result = await repair();
+            if (scenario === "repaired") {
+              expect(result.repairedPluginIds).toEqual([packageName]);
+              const next = result.records[packageName]!;
+              expect(next.installPath).not.toBe(installed.targetDir);
+              expect(next).toMatchObject({
+                version: "1.0.0",
+                integrity: records[packageName]!.integrity,
+              });
+              const nextProject = managedPackage(next.installPath!)!;
+              expect(path.dirname(nextProject.projectRoot)).toBe(path.join(npmDir, "projects"));
+              expect(
+                await readJson(path.join(nextProject.projectRoot, "node_modules", dependency)),
+              ).toMatchObject({ name: dependency });
+              expect((await readPersistedInstalledPluginIndex())?.installRecords).toEqual(
+                result.records,
+              );
+              expect(await health()).toEqual([]);
+            } else {
+              expect(result.failedPluginIds).toEqual([packageName]);
+              expect(result.records).toEqual(records);
+              expect(result.warnings.join("\n")).toContain(
+                scenario === "killed-npm" ? "npm install failed" : dependency,
+              );
+            }
+          }
+          expect(await fsp.readdir(ambientRoot)).toEqual([]);
+          expect(npmInstalls).toBe(scenario === "effect-refused" ? 0 : 1);
+          expect(killedNpm).toBe(scenario === "killed-npm");
+          expect(hasRetainedManagedNpmInstallMarker(installed.targetDir)).toBe(
+            scenario === "repaired",
+          );
+          expect(await immutableSnapshot()).toEqual(immutableBefore);
+          await expect(fsp.stat(dependencyDir)).rejects.toMatchObject({
+            code: "ENOENT",
+          });
         },
       ),
   );
