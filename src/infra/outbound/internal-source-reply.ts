@@ -3,12 +3,12 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { readToolStringParam } from "../../agents/tools/common.js";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
 import type { ChannelThreadingToolContext } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseSessionDeliveryRoute } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
-import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 import { isConfiguredChannel, listConfiguredMessageChannels } from "./channel-selection.js";
 
@@ -31,11 +31,9 @@ function hasExternalRouteParam(
   ) {
     return true;
   }
-  const channel = normalizeOptionalString(params.channel);
-  const targets = [params.target, params.to, params.channelId]
-    .map(normalizeOptionalString)
-    .filter(Boolean);
-  if (!channel && targets.length === 0) {
+  const channel = readToolStringParam(params, "channel");
+  const targets = ["target", "to", "channelId"].map((key) => readToolStringParam(params, key));
+  if (!channel && !targets.some(Boolean)) {
     return false;
   }
   // Route hints may restate the admitted WebChat source, never select a new one.
@@ -44,8 +42,10 @@ function hasExternalRouteParam(
     normalizeMessageChannel(input.toolContext?.currentChannelProvider) !==
       INTERNAL_MESSAGE_CHANNEL ||
     (channel !== undefined && normalizeMessageChannel(channel) !== INTERNAL_MESSAGE_CHANNEL) ||
-    targets.some((target) => target !== sourceKey) ||
-    readTrimmedStringAlias(params, ["accountId", "threadId", "replyTo"]) !== undefined
+    targets.some((target) => target !== undefined && target !== sourceKey) ||
+    ["accountId", "threadId", "replyTo"].some(
+      (key) => readToolStringParam(params, key) !== undefined,
+    )
   );
 }
 

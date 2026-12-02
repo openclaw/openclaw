@@ -509,13 +509,15 @@ describe("WebChat message tool internal source reply", () => {
         sessionId,
       });
       const send = { action: "send", media, target: sessionKey };
-      await expect(
-        tool.execute("other-session", {
-          ...send,
-          channel: "webchat",
-          target: "agent:main:dashboard:other",
-        }),
-      ).rejects.toThrow('Unknown channel "webchat"');
+      for (const [id, route] of Object.entries({
+        "other-session": { target: "agent:main:dashboard:other" },
+        "explicit-thread": { thread_id: "other-thread" },
+        "explicit-reply": { reply_to: "other-message" },
+      })) {
+        await expect(tool.execute(id, { ...send, channel: "webchat", ...route })).rejects.toThrow(
+          'Unknown channel "webchat"',
+        );
+      }
       await tool.execute("target-only", send);
       await tool.execute("with-channel", { ...send, channel: "webchat" });
       const attachments = (await loadTranscriptEvents(scope))
