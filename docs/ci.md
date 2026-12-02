@@ -557,7 +557,10 @@ The first `checks-ui` shard also runs a curated WebKit overlay and composer-focu
 
 Control UI E2E skips Vitest requirement discovery when its selected files cannot
 include a WebKit or Gateway-runtime suite. Matching or unspecified selections
-retain the existing shard discovery before installing WebKit or preparing runtime.
+retain the existing shard discovery before installing WebKit or preparing runtime. The weighted
+sharder keeps the selected WebKit suites on one runner when their combined
+estimated time fits within the average shard. WebKit-heavy selections can still
+use multiple runners.
 
 WebKit system-package downloads retry without the first mirror after a timeout.
 Recovery uses APT's configured local text mirror list, then restores it on success
