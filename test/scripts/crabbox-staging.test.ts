@@ -482,7 +482,10 @@ describe.skipIf(process.platform === "win32")("Crabbox reusable staging ownershi
   it("flushes piped inspection JSON before exiting", async () =>
     withFixture(async (f) => {
       const preload = join(f.root, "cork-stdout.mjs");
-      writeFileSync(preload, "process.stdout.cork(); process.once('beforeExit', () => process.stdout.uncork());\n");
+      writeFileSync(
+        preload,
+        "process.stdout.cork(); process.once('beforeExit', () => process.stdout.uncork());\n",
+      );
       const result = await f.wrapper(["inspect"], {
         NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
           .filter(Boolean)

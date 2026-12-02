@@ -99,16 +99,17 @@ if (args[0] === "--") {
 if (args[0] === "staging") {
   const { runStagingCommand } = await import("./crabbox-staging.mts");
   const status = await runStagingCommand(args.slice(1), fullCheckoutSyncRoot(false), {
-      cwd: repoRoot,
-      binary:
-        findCrabboxBinary({
-          openclawRoot:
-            process.env.OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY === "1" ? undefined : repoRoot,
-          pathEnv: process.env[resolvePathEnvKey(process.env)],
-        }) ?? "crabbox",
-    });
-  await new Promise<void>((resolve, reject) => {
-    process.stdout.write("", (error) => error ? reject(error) : resolve());
+    cwd: repoRoot,
+    binary:
+      findCrabboxBinary({
+        openclawRoot:
+          process.env.OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY === "1" ? undefined : repoRoot,
+        pathEnv: process.env[resolvePathEnvKey(process.env)],
+      }) ?? "crabbox",
+  });
+  // The explicit exit must not discard JSON still queued for a pipe reader.
+  await new Promise<void>((done, reject) => {
+    process.stdout.write("", (error) => (error ? reject(error) : done()));
   });
   process.exit(status);
 }
