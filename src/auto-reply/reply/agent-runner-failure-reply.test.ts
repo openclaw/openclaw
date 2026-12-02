@@ -237,6 +237,19 @@ it("names only the fallback attempts that failed to connect", () => {
   expect(chain([refused, { ...refused, provider: "backup", model: "llama3.3" }])).toMatch(
     /^⚠️ gpufarm\/qwen3\.8-27b, backup\/llama3\.3 request failed: Couldn't connect/,
   );
+  // The backup returned HTTP 503, so its body's connection wording does not name it.
+  const answered = chain([
+    refused,
+    {
+      provider: "backup",
+      model: "llama3.3",
+      reason: "timeout",
+      status: 503,
+      error: "503 connection error",
+    },
+  ]);
+  expect(answered).toMatch(/^⚠️ gpufarm\/qwen3\.8-27b request failed: Couldn't connect/);
+  expect(answered).not.toContain("backup/llama3.3");
 });
 
 const groupCtx = { ...directContext, ChatType: "group" } as TemplateContext;
