@@ -229,7 +229,32 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
     const uiHints =
       runtimeSchema?.uiHints ??
       (await import("../config/schema-base.js")).computeBaseConfigUiHints();
-    const res = getAtPath(redactConfigObject(snapshot.config, uiHints), parsedPath);
+    const redacted = redactConfigObject(snapshot.config, uiHints);
+    let res = getAtPath(redacted, parsedPath);
+    if (
+      !res.found &&
+      parsedPath[0] === "plugins" &&
+      parsedPath[1] === "entries" &&
+      parsedPath[2] &&
+      pluginMetadataSnapshot
+    ) {
+      const { createPackEntryRecordNormalizer } =
+        await import("../plugins/plugin-manifest-id-normalizer.js");
+      const resolve = createPackEntryRecordNormalizer(
+        pluginMetadataSnapshot.manifestRegistry.plugins,
+      );
+      if (resolve) {
+        const requested = resolve(parsedPath[2]);
+        for (const key of Object.keys(snapshot.config.plugins?.entries ?? {})) {
+          if (key !== parsedPath[2] && resolve(key) === requested) {
+            res = getAtPath(redacted, [...parsedPath.slice(0, 2), key, ...parsedPath.slice(3)]);
+            if (res.found) {
+              break;
+            }
+          }
+        }
+      }
+    }
     if (!res.found || res.value === undefined) {
       const schema =
         runtimeSchema?.schema ??

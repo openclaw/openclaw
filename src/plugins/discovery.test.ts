@@ -298,6 +298,19 @@ describe("discoverOpenClawPlugins", () => {
     expect(collision?.level).toBe("error");
   });
 
+  it("keeps released IDs only for conflicting pack entries", () => {
+    packageFixture(
+      "pack",
+      {
+        extensions: ["./left/index.ts", "./right/index.ts", String.raw`src\one.ts`],
+        runtimeExtensions: ["./dist/left.js", "./dist/right.js", "./dist/one-bundle.js"],
+      },
+      ["dist/left.js", "dist/right.js", "dist/one-bundle.js"],
+      true,
+    );
+    expectCandidateOrder(discover().candidates, ["pack/left", "pack/right", "pack/one"]);
+  });
+
   it("allows linked local install records to point at TypeScript source entries", () => {
     const { pluginDir } = packageFixture(
       "linked",

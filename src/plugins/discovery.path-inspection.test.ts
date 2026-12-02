@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { discoverConfiguredPluginLoadPaths } from "./discovery.js";
 import { pluginCacheStatSync } from "./plugin-cache-files.js";
 import { resetPluginCache } from "./plugin-cache.js";
+import { writeArtifacts } from "./public-surface.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -50,4 +51,32 @@ it.skipIf(process.platform === "win32")("retains a cached stat failure's ELOOP d
       configDisposition: "preserve",
     }),
   ]);
+});
+
+it("rejects entries sharing a runtime file and keeps distinct files with the same basename", () => {
+  const root = tempDirs.make("openclaw-pack-entries-");
+  writeArtifacts(root, {
+    "package.json": {
+      name: "pack",
+      openclaw: {
+        extensions: ["./one.ts", "./two.ts", "./three.ts", "./four.ts"],
+        runtimeExtensions: ["./a/index.js", "./a/./index.js", "./b/index.js", "./c/index.js"],
+      },
+    },
+    "openclaw.plugin.json": { id: "pack", configSchema: { type: "object" } },
+    "a/index.js": "",
+    "b/index.js": "",
+    "c/index.js": "",
+  });
+  const { candidates, diagnostics } = discoverConfiguredPluginLoadPaths({ loadPaths: [root] });
+  expect(candidates.map((entry) => entry.idHint)).toEqual(["pack/three", "pack/four"]);
+  expect(diagnostics).toContainEqual(
+    expect.objectContaining({
+      level: "error",
+      pluginId: "pack",
+      message: expect.stringContaining(
+        `resolve to the same runtime file "${path.join("a", "index.js")}"`,
+      ),
+    }),
+  );
 });

@@ -51,7 +51,7 @@ import {
 } from "./manifest-owner-policy.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { isMemoryBackendRequested } from "./memory-backend.js";
-import { resolvePluginModuleExport } from "./module-export.js";
+import { matchesPluginEntryExportId, resolvePluginModuleExport } from "./module-export.js";
 import { resolveExternalPluginRuntimeDependencyRepairHint } from "./official-external-plugin-repair-hints.js";
 import { resolveConfiguredRuntimePluginInstallCandidate } from "./official-runtime-plugins.js";
 import { openPluginRootFileSync } from "./path-safety.js";
@@ -578,7 +578,7 @@ export function* loadRuntimePluginCandidate(params: {
     }
 
     const { definition, register } = resolvePluginModuleExport(mod);
-    if (definition?.id && definition.id !== record.id) {
+    if (definition?.id && !matchesPluginEntryExportId(manifestRecord, definition.id)) {
       pushPluginLoadError(
         `plugin id mismatch (config uses "${record.id}", export uses "${definition.id}")`,
       );

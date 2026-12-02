@@ -31,6 +31,7 @@ import {
   withPluginCache,
 } from "./plugin-cache.js";
 import { resolvePluginControlPlaneFingerprint } from "./plugin-control-plane-context.js";
+import { normalizeInstalledPluginIdScope } from "./plugin-manifest-id-normalizer.js";
 import {
   listPluginManifestContributionIds,
   PLUGIN_METADATA_CONTRIBUTION_KEYS,
@@ -303,7 +304,7 @@ export function projectPluginMetadataSnapshot(
   snapshot: PluginMetadataSnapshot,
   pluginIds: readonly string[] | undefined,
 ): PluginMetadataSnapshot {
-  const selectedIds = normalizePluginIdScope(pluginIds);
+  const selectedIds = normalizeInstalledPluginIdScope(pluginIds, snapshot.index.plugins);
   if (selectedIds === undefined) {
     return snapshot;
   }

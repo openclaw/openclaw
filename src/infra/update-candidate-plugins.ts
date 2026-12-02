@@ -17,11 +17,11 @@ import {
   discoverConfiguredPluginLoadPaths,
   discoverOpenClawPlugins,
   resolveBundledSourceCheckoutExtensionsDir,
-  resolvePluginPackageEntries,
 } from "../plugins/discovery.js";
 import { INSTALLED_PLUGIN_INDEX_STATE_KEY } from "../plugins/installed-plugin-index-row.js";
 import { loadBundledPluginManifestRegistry } from "../plugins/manifest-registry-build.js";
 import { resolvePackageExtensionEntries } from "../plugins/manifest.js";
+import { resolvePluginPackageEntries } from "../plugins/package-entry-resolution.js";
 import { pluginCacheRealpathSync } from "../plugins/plugin-cache-files.js";
 import type { ConfigMachineStateDatabase } from "../state/config-machine-state.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";

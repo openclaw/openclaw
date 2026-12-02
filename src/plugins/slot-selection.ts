@@ -4,6 +4,7 @@ import {
   type ContextEngineOwnerMetadata,
 } from "./config-state.js";
 import { isBundledManifestOwner } from "./manifest-owner-policy.js";
+import { readPackEntryAlias } from "./pack-entry-alias.js";
 import {
   loadPluginMetadataSnapshot,
   type PluginMetadataSnapshot,
@@ -61,6 +62,7 @@ export async function applySlotSelectionForPlugin(
   return applyExclusiveSlotSelection({
     config,
     selectedId: plugin.id,
+    selectedEntryAlias: readPackEntryAlias(plugin),
     selectedKind,
     contextEngineIds: plugin.contextEngineIds,
     legacyContextEngineOwnerId,

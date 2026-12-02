@@ -16,7 +16,7 @@ import {
   isPluginCandidateInstallOwnerAmbiguous,
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
-import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
+import { normalizePluginId, normalizePackEntryConfig } from "./config-state.js";
 import { discoverOpenClawPlugins } from "./discovery.js";
 import { enablePluginInConfig, prepareConfigForDisabledInstall } from "./enable.js";
 import type { ConfigSnapshotForInstallPersist } from "./install-config-mutation.js";
@@ -34,6 +34,7 @@ import {
   recordPluginInstallInRecords,
   withoutPluginInstallRecords,
 } from "./installed-plugin-index-records.js";
+import { readCurrentInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
 import { reconcileNpmPluginLoadPath, type PluginInstallUpdate } from "./installs.js";
 import { PluginInstallPersistedError, type PluginLifecycleRuntimeApply } from "./lifecycle.js";
@@ -43,6 +44,7 @@ import {
   resolvePluginManifestInstallOwner,
 } from "./manifest-install-owner.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
+import { readPackEntryAlias, prepareStoredPackEntryIdLookup } from "./pack-entry-alias.js";
 import { safeRealpathSync } from "./path-safety.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { resolvePluginConfigEnablement } from "./plugin-config-enablement.js";
@@ -52,6 +54,7 @@ import {
   type PluginMetadataLeaseContext,
 } from "./plugin-lifecycle-lease.js";
 import { tracePluginLifecyclePhaseAsync } from "./plugin-lifecycle-trace.js";
+import { createPackEntryRecordNormalizer } from "./plugin-manifest-id-normalizer.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { collectInstalledPluginSourceSnapshots } from "./plugin-source-snapshot-collection.js";
 import { preparePluginInstallSourceSnapshots } from "./plugin-source-snapshot-install.js";
@@ -67,13 +70,17 @@ import {
   type PluginUninstallDirectoryRemoval,
 } from "./uninstall.js";
 
-function removeInstalledPluginFromDenylist(cfg: OpenClawConfig, pluginId: string): OpenClawConfig {
+function removeInstalledPluginFromDenylist(
+  cfg: OpenClawConfig,
+  pluginId: string,
+  resolve = normalizePluginId,
+): OpenClawConfig {
   const deny = cfg.plugins?.deny;
-  const policyId = normalizePluginId(pluginId);
-  if (!Array.isArray(deny) || !deny.some((id) => normalizePluginId(id) === policyId)) {
+  const policyId = resolve(pluginId);
+  if (!Array.isArray(deny) || !deny.some((id) => resolve(id) === policyId)) {
     return cfg;
   }
-  const nextDeny = deny.filter((id) => normalizePluginId(id) !== policyId);
+  const nextDeny = deny.filter((id) => resolve(id) !== policyId);
   const plugins = {
     ...cfg.plugins,
     ...(nextDeny.length > 0 ? { deny: nextDeny } : {}),
@@ -323,9 +330,23 @@ async function persistPluginInstallOwned(
       }
       // Retain ownership with the install record, so uninstall does not need to
       // execute or even read a plugin whose files are missing or broken.
+      const resolvePackId = createPackEntryRecordNormalizer(manifests);
+      const previousIndex =
+        resolvePackId && previousInstall
+          ? await readCurrentInstalledPluginIndex({ env: params.env })
+          : null;
+      const storedId = prepareStoredPackEntryIdLookup(previousIndex?.plugins ?? []);
+      const storageNames = new Map(
+        manifests.map((manifest) => [
+          manifest.id,
+          storedId(manifest.id, readPackEntryAlias(manifest), manifest.rootDir, manifest.source),
+        ]),
+      );
       const contextEngineIdsByPlugin = Object.fromEntries(
         manifests.flatMap((manifest) =>
-          manifest.contextEngineIds ? [[manifest.id, [...manifest.contextEngineIds]]] : [],
+          manifest.contextEngineIds
+            ? [[storageNames.get(manifest.id)!, [...manifest.contextEngineIds]]]
+            : [],
         ),
       );
       const nextInstallRecord = nextInstallRecords[params.pluginId];
@@ -390,22 +411,34 @@ async function persistPluginInstallOwned(
 
       let next = reconciledConfig;
       const enabledPluginIds: string[] = [];
-      const policy = normalizePluginsConfig(reconciledConfig.plugins);
+      const policy = normalizePackEntryConfig(reconciledConfig.plugins, resolvePackId);
       for (const pluginId of ownedPluginIds) {
+        const manifest = manifestByPluginId.get(pluginId)!;
+        const runtimeId = readPackEntryAlias(manifest);
+        const packEntry = runtimeId
+          ? { id: pluginId, runtimeId, requestedId: storageNames.get(pluginId) ?? pluginId }
+          : undefined;
         const configEnablement = enablementByPluginId.get(pluginId) ?? { mode: "ready" as const };
         const policyId = normalizePluginId(pluginId);
         const { enabled: policyEnabled, ...settings } = policy.entries[policyId] ?? {};
         if (configEnablement.mode === "missing") {
-          next = prepareConfigForDisabledInstall(next, pluginId);
+          next = prepareConfigForDisabledInstall(next, pluginId, packEntry);
         }
         if (params.enable === false) {
           continue;
         }
         // Append in authored order so env-backed entries retain their write-time alignment.
-        if (next.plugins?.allow?.length) {
-          next = ensurePluginAllowlisted(next, pluginId);
+        if (
+          next.plugins?.allow?.length &&
+          !(resolvePackId && next.plugins.allow.some((id) => resolvePackId(id) === pluginId))
+        ) {
+          next = ensurePluginAllowlisted(next, storageNames.get(pluginId) ?? pluginId);
         }
-        next = removeInstalledPluginFromDenylist(next, pluginId);
+        next = removeInstalledPluginFromDenylist(
+          next,
+          pluginId,
+          resolvePackId ? (id) => resolvePackId(normalizePluginId(id)) : normalizePluginId,
+        );
         // Uninstall leaves only enabled:false and drops the package record. A direct
         // install supersedes that marker, not settings for an existing or denied plugin.
         const replaceMarker =
@@ -416,7 +449,10 @@ async function persistPluginInstallOwned(
         if (configEnablement.mode !== "ready" || (policyEnabled === false && !replaceMarker)) {
           continue;
         }
-        const enabled = enablePluginInConfig(next, pluginId, { updateChannelConfig: false });
+        const enabled = enablePluginInConfig(next, pluginId, {
+          updateChannelConfig: false,
+          packEntry,
+        });
         next = enabled.config;
         if (enabled.enabled) {
           enabledPluginIds.push(pluginId);
@@ -475,7 +511,12 @@ async function persistPluginInstallOwned(
       await using snapshots = await preparePluginInstallSourceSnapshots({
         installOwner: params.pluginId,
         installRecord: nextInstallRecord,
-        manifests,
+        manifests: manifests.map((manifest) => ({
+          id: storageNames.get(manifest.id)!,
+          rootDir: manifest.rootDir,
+          origin: manifest.origin,
+          format: manifest.format,
+        })),
         stateDir: resolveActivePluginInstallRoots(params.env).stateDir,
         assertCurrent: async () => {
           await lease.assertOwned();

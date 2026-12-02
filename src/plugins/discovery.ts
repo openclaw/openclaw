@@ -47,8 +47,10 @@ import {
   resolvePackageExtensionEntries,
   type PackageManifest,
 } from "./manifest.js";
+import { recordPackEntryAlias } from "./pack-entry-alias.js";
 import {
-  resolvePackageRuntimeExtensions,
+  derivePackagePluginIdHint,
+  resolvePluginPackageEntries,
   resolvePackageSetupSource,
 } from "./package-entry-resolution.js";
 import { PUBLIC_SURFACE_SOURCE_EXTENSIONS } from "./package-entrypoints.js";
@@ -66,7 +68,6 @@ import type { PluginDirectoryEntry } from "./plugin-cache-files.types.js";
 import { getPluginCache } from "./plugin-cache.js";
 import { tracePluginLifecyclePhase } from "./plugin-lifecycle-trace.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
-import { groupPluginRecords } from "./record-groups.js";
 import { resolvePluginSourceRoots, type PluginSourceRoots } from "./roots.js";
 import { normalizePluginDependencySpecs } from "./status-dependencies-core.js";
 
@@ -338,59 +339,6 @@ function readPackageManifest(
   return parsed.ok && isRecord(parsed.value) ? (parsed.value as PackageManifest) : null;
 }
 
-function derivePackagePluginIdHint(packageName: unknown): string | undefined {
-  const rawPackageName = normalizeOptionalString(packageName);
-  if (!rawPackageName) {
-    return undefined;
-  }
-  // Scoped package names must normalize to their unscoped runtime owner so
-  // diagnostics, config keys, and discovered plugin identities cannot diverge.
-  const unscoped = rawPackageName.slice(rawPackageName.lastIndexOf("/") + 1);
-  for (const suffix of ["-provider", "-plugin"]) {
-    if (unscoped.endsWith(suffix) && unscoped.length > suffix.length) {
-      return unscoped.slice(0, -suffix.length);
-    }
-  }
-  return normalizeOptionalString(unscoped);
-}
-
-export function resolvePluginPackageEntries(
-  params: Parameters<typeof resolvePackageRuntimeExtensions>[0] & { manifestId?: string },
-): Array<{ idHint: string; entryPath: string; source: string }> {
-  const entryIdSources = groupPluginRecords(resolvePackageRuntimeExtensions(params), (entry) => {
-    const filePath = entry.source;
-    const manifestId = params.manifestId;
-    const packageName = params.manifest?.name;
-    const fallbackId = path.basename(params.packageDir);
-    const hasMultipleExtensions = params.extensions.length > 1;
-    const base = path.basename(filePath, path.extname(filePath));
-    // Channel ids own transport diagnostics; package candidates retain their shipped plugin identity.
-    const pluginId =
-      normalizeOptionalString(manifestId) ?? derivePackagePluginIdHint(packageName) ?? fallbackId;
-    return hasMultipleExtensions ? `${pluginId}/${base}` : pluginId;
-  });
-  const entries: Array<{ idHint: string; entryPath: string; source: string }> = [];
-  for (const [idHint, sources] of entryIdSources) {
-    // Entry ids derive from basenames; colliding entries must not silently vanish in the registry.
-    if (params.extensions.length > 1 && sources.length > 1) {
-      params.diagnostics.push({
-        level: "error",
-        pluginId: idHint,
-        source: params.sourceLabel,
-        message:
-          `plugin package entries collide on derived id "${idHint}" ` +
-          `(${sources.map((entry) => path.relative(params.packageDir, entry.source)).join(", ")}); ` +
-          "rename the entry files to unique basenames",
-      });
-      continue;
-    }
-    for (const entry of sources) {
-      entries.push({ ...entry, idHint });
-    }
-  }
-  return entries;
-}
-
 function isSourceCheckoutExtensionsDir(extensionsDir: string): boolean {
   const packageRoot = path.dirname(extensionsDir);
   return (
@@ -475,6 +423,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
   function addCandidate(params: {
     idHint: string;
     effectivePluginId?: string;
+    legacyRuntimeId?: string;
     installOwner?: string;
     installOwnerAmbiguous?: true;
     diagnosticIdHint?: string;
@@ -561,7 +510,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       params.installOwner,
       params.installOwnerAmbiguous === true,
     );
-    candidates.push(candidate);
+    candidates.push(recordPackEntryAlias(candidate, params.legacyRuntimeId));
     attemptedSources.set(resolved, candidate);
   }
 
@@ -634,10 +583,12 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       source: string,
       idHint: string,
       effectivePluginId?: string,
+      legacyRuntimeId?: string,
     ): void => {
       addCandidate({
         idHint,
         ...(effectivePluginId ? { effectivePluginId } : {}),
+        legacyRuntimeId,
         diagnosticIdHint: pluginIdHint,
         source,
         ...(setupSource ? { setupSource } : {}),
@@ -657,13 +608,14 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       const entries = resolvePluginPackageEntries({
         ...packageEntryParams,
         extensions,
-        manifestId: manifestId ?? normalizeOptionalString(packageMetadata?.plugin?.id),
+        manifestId,
       });
       for (const entry of entries) {
         addPackageCandidate(
           entry.source,
           entry.idHint,
           extensions.length > 1 ? entry.idHint : undefined,
+          entry.legacyRuntimeId,
         );
       }
       return true;

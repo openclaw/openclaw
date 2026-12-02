@@ -33,6 +33,7 @@ import {
   hasMissingConfigPathActivationMetadata,
   loadInstalledPluginIndexWithDiscovery,
   projectInstalledPluginIndexPolicy,
+  projectInstalledPackIndex,
   resolveInstalledPluginIndexPolicyHash,
   type InstalledPluginIndex,
   type InstalledPluginIndexRecord,
@@ -45,6 +46,7 @@ import {
   type PluginManifestRegistry,
 } from "./manifest-registry.js";
 import { getPackageManifestMetadata, type PackageManifest } from "./manifest.js";
+import { retainStoredPackEntryIds } from "./pack-entry-alias.js";
 import { isPathInside, safeRealpathSync } from "./path-safety.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import {
@@ -423,7 +425,8 @@ export function preparePluginRegistrySnapshotReader(params: LoadPluginRegistryPa
 
 function preparePersistedRegistryValidation(params: LoadPluginRegistryParams) {
   const env = params.env ?? process.env;
-  const persistedIndex = readPersistedInstalledPluginIndexSync(params);
+  const raw = readPersistedInstalledPluginIndexSync(params);
+  const persistedIndex = raw && projectInstalledPackIndex(raw, params.config, env);
   let stalePluginFiles: boolean | undefined;
   let mismatchedBundledRoot: boolean | undefined;
   return {
@@ -447,7 +450,7 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
 ): PluginRegistrySnapshotResult {
   if (params.index) {
     return {
-      snapshot: params.index,
+      snapshot: projectInstalledPackIndex(params.index, params.config, params.env),
       source: "provided",
       diagnostics: [],
     };
@@ -544,6 +547,13 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
       ? { pluginIndexFilePath: params.filePath }
       : {}),
   });
+  if (persistedIndex && derived.index.plugins.some((row) => row.pluginId.includes("/"))) {
+    // Carry the storage binding when source freshness selects a newly discovered runtime view.
+    derived.index = {
+      ...derived.index,
+      plugins: retainStoredPackEntryIds(derived.index.plugins, persistedIndex.plugins),
+    };
+  }
   const comparePackageJsonPath =
     params.candidates !== undefined || params.discovery !== undefined || hasStalePluginFiles();
   const excludedMissingDisabledPlugins = new Map<string, string>();

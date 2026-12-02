@@ -10,6 +10,7 @@ import {
   applyTestPluginDefaults,
   createPluginActivationSource,
   normalizePluginsConfig,
+  normalizePackEntryConfig,
   resolvePreparedPluginRegistrationConfigKey,
   resolveEligibleContextEngineDeclaredOwners,
   resolveEligibleContextEngineOwnerIds,
@@ -22,8 +23,10 @@ import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snap
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "./installed-plugin-index-install-records.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-records.js";
 import type { PluginLoadOptions, PluginRuntimeSubagentMode } from "./loader-types.js";
+import { readPackEntryAlias } from "./pack-entry-alias.js";
 import { getPluginCache } from "./plugin-cache.js";
 import { resolvePluginDiscoveryContext } from "./plugin-control-plane-context.js";
+import { createPackEntryRecordNormalizer } from "./plugin-manifest-id-normalizer.js";
 import { resolvePluginRuntimeArtifactPreference } from "./plugin-runtime-artifact-selection.js";
 import { normalizePluginIdScope } from "./plugin-scope.js";
 import { inheritPreparedSyntheticAuthScope } from "./provider-synthetic-auth.js";
@@ -347,6 +350,7 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
         JSON.stringify(
           registry?.plugins.map((plugin) => [
             plugin.id,
+            readPackEntryAlias(plugin),
             plugin.contextEngineIds,
             plugin.origin,
             plugin.rootDir,
@@ -418,16 +422,32 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
       return capture().activationSource;
     },
     /** Admits the selected engine's unique eligible owner before any plugin module imports. */
-    selectContextEngineOwner(
+    prepareManifestPolicy(
       manifestPlugins: readonly ContextEngineOwnerMetadata[],
     ): PluginRuntimeLoadContextState["selectedContextEngine"] {
       const records = currentMetadataSnapshot?.registryIndex.plugins ?? manifestPlugins;
       const current = capture();
+      const resolve = createPackEntryRecordNormalizer(manifestPlugins);
+      if (resolve) {
+        const packConfig = normalizePackEntryConfig(current.cfg.plugins, resolve);
+        current.activationSource = createPluginActivationSource({
+          config: current.activationSourceConfig,
+          plugins:
+            current.cfg.plugins === current.activationSourceConfig.plugins
+              ? packConfig
+              : normalizePackEntryConfig(current.activationSourceConfig.plugins, resolve),
+        });
+        current.normalized = mergeTrustPluginConfigFromActivationSource({
+          normalized: packConfig,
+          activationSource: current.activationSource,
+        });
+      }
       const engineId = current.normalized.slots.contextEngine;
       const eligibleOwners = resolveEligibleContextEngineOwnerIds(
         current.normalized,
         engineId,
         records,
+        resolve,
       );
       if (eligibleOwners.length > 1) {
         const declaredOwners = resolveEligibleContextEngineDeclaredOwners(
@@ -440,10 +460,10 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
           `Context engine "${engineId}" has ambiguous ${ownerKind} owners: ${eligibleOwners.toSorted().join(", ")}. Select an engine with a unique plugin owner.`,
         );
       }
-      current.normalized = withContextEngineOwner(current.normalized, records);
+      current.normalized = withContextEngineOwner(current.normalized, records, resolve);
       current.activationSource = {
         ...current.activationSource,
-        plugins: withContextEngineOwner(current.activationSource.plugins, records),
+        plugins: withContextEngineOwner(current.activationSource.plugins, records, resolve),
       };
       const selectedOwner = eligibleOwners[0];
       // Preserve an unresolved declaration without hiding ordinary missing-engine diagnostics.

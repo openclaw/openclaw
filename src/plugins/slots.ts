@@ -129,6 +129,7 @@ export function resetPluginSlotsToDefaults(
 export function applyExclusiveSlotSelection(params: {
   config: OpenClawConfig;
   selectedId: string;
+  selectedEntryAlias?: string;
   selectedKind?: PluginKind | PluginKind[];
   contextEngineIds?: readonly string[];
   legacyContextEngineOwnerId?: string;
@@ -146,6 +147,13 @@ export function applyExclusiveSlotSelection(params: {
 
   for (const slotKey of slotKeys) {
     const prevSlot = slots[slotKey];
+    if (
+      prevSlot &&
+      prevSlot === params.selectedEntryAlias &&
+      (slotKey === "memory" || !params.contextEngineIds)
+    ) {
+      continue;
+    }
     let selectedSlotId = params.selectedId;
     if (slotKey === "contextEngine" && params.contextEngineIds !== undefined) {
       const engineIds = params.contextEngineIds;

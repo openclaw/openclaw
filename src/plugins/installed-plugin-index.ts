@@ -10,12 +10,14 @@ import { isBundledProviderCompatPlugin } from "./bundled-provider-compat.js";
 import {
   createPluginActivationSource,
   normalizePluginsConfig,
+  normalizePackEntryConfig,
   resolveEffectiveEnableState,
   resolveEffectivePluginActivationState,
   type PluginActivationConfigSource,
 } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery.js";
+import { bindInstalledPackEntries, type PackEntryNames } from "./installed-pack-entry.js";
 import { hasConfigPathActivationMetadataMigration } from "./installed-plugin-index-config-path-scope.js";
 import { getInstalledPluginIndexFacts } from "./installed-plugin-index-facts.js";
 import { hashJson } from "./installed-plugin-index-hash.js";
@@ -48,7 +50,9 @@ import {
   loadPluginManifestRegistryCore,
   type PluginManifestRegistry,
 } from "./manifest-registry.js";
+import { readPackEntryAlias } from "./pack-entry-alias.js";
 import { getPluginCache } from "./plugin-cache.js";
+import { createPackEntryIdNormalizer } from "./plugin-manifest-id-normalizer.js";
 import { resolvePluginMetadataEnvFingerprint } from "./plugin-metadata-env.js";
 
 export {
@@ -205,35 +209,131 @@ function buildInstalledPluginIndex(
   };
 }
 
+/** The read projection never owns the database row or the user's config. */
+export function projectInstalledPackIndex(
+  index: InstalledPluginIndex,
+  config?: OpenClawConfig,
+  env = process.env,
+): InstalledPluginIndex {
+  if (!index.plugins.some((row) => row.pluginId.includes("/"))) {
+    return index;
+  }
+  const bound = bindInstalledPackEntries(index.plugins, env);
+  if (!bound.names.length && !bound.unresolved.size) {
+    return index;
+  }
+  const eligible = bound.unresolved.size
+    ? bound.plugins.filter((row) => !bound.unresolved.has(row))
+    : bound.plugins;
+  const plugins = config
+    ? projectBoundPluginPolicy({ plugins: eligible, config, env }, bound.names)
+    : eligible;
+  if (
+    !bound.unresolved.size &&
+    bound.plugins.every((row, i) => row === index.plugins[i] && row.enabled === plugins[i]?.enabled)
+  ) {
+    return index;
+  }
+  return {
+    ...index,
+    plugins,
+    diagnostics: bound.unresolved.size
+      ? [
+          ...index.diagnostics,
+          ...Array.from(bound.unresolved, (row) => ({
+            level: "warn" as const,
+            pluginId: row.pluginId,
+            source: row.rootDir,
+            message: `Unresolved plugin entry ID "${row.pluginId}": no package declaration links it to the indexed file.`,
+          })),
+        ]
+      : index.diagnostics,
+  };
+}
+
 /**
  * Activation is the only config-owned index fact. A policy change re-projects the
  * same disk inventory in memory; only install, uninstall or source changes rescan.
  */
-export function projectInstalledPluginIndexPolicy(params: {
+type PluginIndexPolicyParams = {
   plugins: readonly InstalledPluginIndexInventoryRecord[];
   config?: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   artifactPreservingReadOnly?: boolean;
-}): InstalledPluginIndexRecord[] {
+};
+
+export function projectInstalledPluginIndexPolicy(
+  params: PluginIndexPolicyParams,
+): InstalledPluginIndexRecord[] {
+  const bound = bindInstalledPackEntries(params.plugins, params.env);
+  return projectBoundPluginPolicy(
+    { ...params, plugins: bound.plugins },
+    bound.names,
+    bound.unresolved,
+  );
+}
+
+function projectBoundPluginPolicy(
+  params: PluginIndexPolicyParams,
+  names: readonly PackEntryNames[],
+  unresolved?: ReadonlySet<InstalledPluginIndexInventoryRecord>,
+): InstalledPluginIndexRecord[] {
+  const resolve = names.length
+    ? createPackEntryIdNormalizer(
+        names,
+        params.plugins.map((row) => row.pluginId),
+      )
+    : undefined;
+  const isEnabled = prepareIndexEnablement(
+    params,
+    params.plugins.filter(isInstalledBundledProvider).map((plugin) => plugin.pluginId),
+    resolve,
+  );
+  return params.plugins.map((plugin) =>
+    Object.assign({}, plugin, {
+      enabled: !unresolved?.has(plugin) && isEnabled(plugin),
+    }),
+  );
+}
+
+function prepareIndexEnablement(
+  params: Omit<PluginIndexPolicyParams, "plugins">,
+  bundledProviderIds: string[],
+  resolve?: (id: string) => string,
+) {
   const activationConfig = withBundledPluginEnablementCompat({
     config: params.config,
     env: params.env,
-    pluginIds: params.plugins.filter(isInstalledBundledProvider).map((plugin) => plugin.pluginId),
-    activation: "defaults",
     artifactPreservingReadOnly: params.artifactPreservingReadOnly,
+    pluginIds: bundledProviderIds,
+    activation: "defaults",
   });
-  const normalizedConfig = normalizePluginsConfig(activationConfig?.plugins);
-  return params.plugins.map((plugin) => ({
-    ...plugin,
-    enabled: resolveEffectiveEnableState({
+  const config = normalizePackEntryConfig(activationConfig?.plugins, resolve);
+  return (plugin: InstalledPluginIndexInventoryRecord) =>
+    resolveEffectiveEnableState({
       id: plugin.pluginId,
       origin: plugin.origin,
       channelIds: plugin.contributions?.channels,
-      config: normalizedConfig,
+      config,
       rootConfig: activationConfig,
       enabledByDefault: isPluginEnabledByDefaultForPlatform(plugin),
-    }).enabled,
-  }));
+    }).enabled;
+}
+
+/** Source refreshes can republish released row keys under their original config policy. */
+export function prepareStoredPackEntryEnablement(
+  index: InstalledPluginIndex,
+  params: Pick<LoadInstalledPluginIndexParams, "config" | "env" | "artifactPreservingReadOnly">,
+) {
+  if (!params.config || index.refreshReason !== "source-changed") {
+    return undefined;
+  }
+  return prepareIndexEnablement(
+    { ...params, env: params.env ?? process.env },
+    index.plugins
+      .filter(isInstalledBundledProvider)
+      .map((row) => readPackEntryAlias(row) ?? row.pluginId),
+  );
 }
 
 export function loadInstalledPluginIndex(
@@ -278,11 +378,7 @@ export function isInstalledPluginEnabled(
   config?: OpenClawConfig,
   env?: NodeJS.ProcessEnv,
 ): boolean {
-  const record = index.plugins.find((plugin) => plugin.pluginId === pluginId);
-  if (!record || !config) {
-    return record?.enabled ?? false;
-  }
-  return createInstalledPluginEnabledPredicate([record], config, env)(pluginId);
+  return createInstalledPluginEnabledPredicate(index.plugins, config, env)(pluginId);
 }
 
 function isInstalledBundledProvider(record: InstalledPluginIndexInventoryRecord): boolean {
@@ -299,6 +395,11 @@ export function createInstalledPluginEnabledPredicate(
   config?: OpenClawConfig,
   env?: NodeJS.ProcessEnv,
 ): (pluginId: string) => boolean {
+  const packNames = bindInstalledPackEntries(plugins, env ?? process.env);
+  const normalize = createPackEntryIdNormalizer(
+    packNames.names,
+    packNames.plugins.map((row) => row.pluginId),
+  );
   let source: PluginActivationConfigSource | undefined;
   let bundledSource: PluginActivationConfigSource | undefined;
   let records: Map<string, InstalledPluginIndexRecord> | undefined;
@@ -306,34 +407,44 @@ export function createInstalledPluginEnabledPredicate(
     if (!records) {
       records = new Map();
       // Inventory is fixed for this operation; retain the first duplicate like find().
-      for (const entry of plugins) {
+      for (const entry of packNames.plugins) {
         if (!records.has(entry.pluginId)) {
           records.set(entry.pluginId, entry);
         }
       }
     }
-    const record = records.get(pluginId);
-    if (!record || !config) {
-      return record?.enabled ?? false;
+    const record = records.get(normalize?.(pluginId) ?? pluginId);
+    if (!record || packNames.unresolved.has(record) || !config) {
+      return Boolean(record && !packNames.unresolved.has(record) && record.enabled);
     }
     let activationSource: PluginActivationConfigSource;
     if (isInstalledBundledProvider(record)) {
       if (!bundledSource) {
-        const bundledConfig = withBundledPluginEnablementCompat({
-          config,
-          env,
-          pluginIds: plugins.filter(isInstalledBundledProvider).map((entry) => entry.pluginId),
-          activation: "defaults",
-        });
+        const bundledConfig =
+          withBundledPluginEnablementCompat({
+            config,
+            env,
+            pluginIds: plugins.filter(isInstalledBundledProvider).map((entry) => entry.pluginId),
+            activation: "defaults",
+          }) ?? config;
         // Provider compat may extend an allowlist; non-provider owners must retain the original.
         bundledSource =
           bundledConfig === config
-            ? (source ??= createPluginActivationSource({ config }))
-            : createPluginActivationSource({ config: bundledConfig });
+            ? (source ??= createPluginActivationSource({
+                config,
+                plugins: normalizePackEntryConfig(config.plugins, normalize),
+              }))
+            : createPluginActivationSource({
+                config: bundledConfig,
+                plugins: normalizePackEntryConfig(bundledConfig.plugins, normalize),
+              });
       }
       activationSource = bundledSource;
     } else {
-      activationSource = source ??= createPluginActivationSource({ config });
+      activationSource = source ??= createPluginActivationSource({
+        config,
+        plugins: normalizePackEntryConfig(config.plugins, normalize),
+      });
     }
     return resolveEffectivePluginActivationState({
       id: record.pluginId,

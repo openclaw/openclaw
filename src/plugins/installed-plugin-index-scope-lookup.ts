@@ -9,6 +9,7 @@ import type {
   InstalledPluginIndex,
   InstalledPluginIndexScopeLookup,
 } from "./installed-plugin-index-types.js";
+import { createPackEntryRecordNormalizer } from "./plugin-manifest-id-normalizer.js";
 
 const PROVIDER_CONTRIBUTION_CONTRACTS = [
   "externalAuthProviders",
@@ -120,8 +121,9 @@ export function createInstalledPluginIndexScopeLookup(
       }),
     });
   }
+  const resolvePackId = createPackEntryRecordNormalizer(index.plugins);
   const normalizeInstalledPluginId = (pluginId: string): string => {
-    const normalized = normalizePluginId(pluginId);
+    const normalized = resolvePackId?.(normalizePluginId(pluginId)) ?? normalizePluginId(pluginId);
     const lowercase = normalizeOptionalLowercaseString(normalized);
     return lowercase ? (pluginIdsByLowercase.get(lowercase) ?? normalized) : normalized;
   };

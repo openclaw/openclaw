@@ -21,7 +21,6 @@ import {
   removePluginInstallRecordFromRecords,
   withoutPluginInstallRecords,
 } from "../plugins/installed-plugin-index-records.js";
-import { preservePluginSourceAdmissions } from "../plugins/installed-plugin-index-source-admissions.js";
 import { resolveInstalledPluginIndexStateDatabaseOptions } from "../plugins/installed-plugin-index-store-path.js";
 import {
   projectInstalledPluginIndexForStore,
@@ -639,12 +638,12 @@ export async function checkPluginRegistryRepairPending(
         config: withoutPluginInstallRecords(params.config),
         installRecords: await loadRepairedPluginInstallRecords(params, []),
       });
-      preservePluginSourceAdmissions(preflight.current, current);
-      const stored = projectInstalledPluginIndexForStore({
-        ...current,
-        generatedAtMs: preflight.current.generatedAtMs,
-        refreshReason: preflight.current.refreshReason,
-      });
+      const { generatedAtMs, refreshReason } = preflight.current;
+      const stored = projectInstalledPluginIndexForStore(
+        { ...current, generatedAtMs, refreshReason },
+        preflight.current,
+        params,
+      );
       return isDeepStrictEqual(preflight.current, stored) &&
         (await detectPluginRegistryHealthIssues(params)).length === 0
         ? "none"

@@ -60,6 +60,7 @@ import {
   listManagedPlugins,
 } from "./management-service.js";
 import { isBundledManifestOwner } from "./manifest-owner-policy.js";
+import { readPackEntryAlias, packEntryConfigKeys } from "./pack-entry-alias.js";
 import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
 import { refreshPluginRegistryAfterConfigMutation } from "./registry-refresh.js";
 import { applySlotSelectionForPlugin } from "./slot-selection.js";
@@ -371,14 +372,24 @@ export async function mutateManagedPluginEnabled(
     if (!preserveAllowlist) {
       await resolveConsent();
     }
+    const runtimeId = readPackEntryAlias(installedPlugin);
+    const packEntry = runtimeId
+      ? { id: pluginId, runtimeId, requestedId: params.pluginId.trim() }
+      : undefined;
     let next = snapshot.config;
     let policyPluginId = normalizePluginId(pluginId);
     if (params.enabled) {
       // Admin selection admits one installed plugin; CLI preserves restrictive policy.
       if (!preserveAllowlist && (next.plugins?.allow?.length ?? 0) > 0) {
-        next = ensurePluginAllowlisted(next, pluginId);
+        if (
+          !packEntry ||
+          !next.plugins?.allow?.some((id) => metadata.normalizePluginId(id) === pluginId)
+        ) {
+          next = ensurePluginAllowlisted(next, pluginId);
+        }
       }
       const enableResult = enableExplicitlySelectedPluginInConfig(next, pluginId, {
+        packEntry,
         updateChannelConfig: false,
       });
       if (!enableResult.enabled) {
@@ -396,7 +407,10 @@ export async function mutateManagedPluginEnabled(
       beforePersistentApply();
       next = await applySlotSelectionForPlugin(next, pluginId, slotMetadata, beforePersistentApply);
     } else {
-      next = setPluginEnabledInConfig(next, pluginId, false, { updateChannelConfig: false });
+      next = setPluginEnabledInConfig(next, pluginId, false, {
+        updateChannelConfig: false,
+        packEntry,
+      });
     }
     const changedPaths = new Set<string>();
     collectChangedPaths(snapshot.config, next, "", changedPaths);
@@ -414,7 +428,12 @@ export async function mutateManagedPluginEnabled(
                 beforePersistentApply();
               },
               ...(cli || params.applyRuntime
-                ? { explicitSetPaths: [["plugins", "entries", policyPluginId]] }
+                ? {
+                    explicitSetPaths: (packEntry
+                      ? packEntryConfigKeys(next.plugins?.entries, packEntry)
+                      : [policyPluginId]
+                    ).map((key) => ["plugins", "entries", key]),
+                  }
                 : {}),
               ...(params.applyRuntime
                 ? {
@@ -530,6 +549,16 @@ export async function reloadManagedPlugin(
       return targets.map((target) => {
         const pluginId = metadata.normalizePluginId(target.pluginId.trim());
         const ownership = resolver.resolveReload(pluginId);
+        if (
+          !ownership.ok &&
+          pluginId.includes("/") &&
+          !metadata.index.plugins.some((row) => row.pluginId === pluginId) &&
+          !Object.hasOwn(metadata.index.installRecords, pluginId)
+        ) {
+          throw new ManagedPluginLifecycleError(
+            `Unresolved plugin entry ID "${pluginId}": no installed package declaration links it to an entry.`,
+          );
+        }
         if (!ownership.ok || ownership.value.kind === "orphan") {
           throw new ManagedPluginLifecycleError(
             ownership.ok ? `plugin not installed: ${pluginId}` : ownership.error,
@@ -548,7 +577,22 @@ export async function reloadManagedPlugin(
             );
           }
         }
-        const sourceDigests = target.sourceDigests ?? {};
+        const checkedDigests = new Map<string, string>();
+        for (const [id, digest] of Object.entries(target.sourceDigests ?? {})) {
+          const resolved = metadata.normalizePluginId(id);
+          const checked =
+            resolved === id || readPackEntryAlias(metadata.byPluginId.get(resolved) ?? {}) === id;
+          if (
+            !checked ||
+            (checkedDigests.has(resolved) && checkedDigests.get(resolved) !== digest)
+          ) {
+            throw new ManagedPluginLifecycleError(
+              `Unresolved or conflicting source expectation for "${id}"`,
+            );
+          }
+          checkedDigests.set(resolved, digest);
+        }
+        const sourceDigests = Object.fromEntries(checkedDigests);
         if (Object.keys(sourceDigests).some((id) => !ownedPluginIds.includes(id))) {
           throw new ManagedPluginLifecycleError(
             `Source expectations for ${pluginId} include a different package owner`,

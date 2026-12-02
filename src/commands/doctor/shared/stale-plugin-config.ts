@@ -21,6 +21,7 @@ import {
   listOfficialExternalPluginCatalogEntries,
   resolveOfficialExternalPluginLookupIds,
 } from "../../../plugins/official-external-plugin-catalog.js";
+import { readPackEntryAlias } from "../../../plugins/pack-entry-alias.js";
 import { normalizePluginPolicyId } from "../../../plugins/plugin-policy-id.js";
 import { defaultSlotIdForKey, hasKind, type PluginSlotKey } from "../../../plugins/slots.js";
 import { listMutableCodexRouteAgentEntries } from "./codex-route-agent-entries.js";
@@ -56,12 +57,21 @@ function collectPluginRegistryState(
   const environment = env ?? process.env;
   const defaultAgentId = tryResolveDefaultAgentId(cfg);
   const workspaceDir = defaultAgentId ? resolveAgentWorkspaceDir(cfg, defaultAgentId) : undefined;
-  const registry = loadManifestMetadataSnapshot({
-    config: cfg,
-    workspaceDir: workspaceDir ?? undefined,
-    env: environment,
-  }).manifestRegistry;
-  const knownIds = new Set(registry.plugins.map((plugin) => normalizePluginPolicyId(plugin.id)));
+  const { manifestRegistry: registry, normalizePluginId: resolveId } = loadManifestMetadataSnapshot(
+    {
+      config: cfg,
+      workspaceDir: workspaceDir ?? undefined,
+      env: environment,
+    },
+  );
+  const knownIds = new Set<string>();
+  for (const plugin of registry.plugins) {
+    knownIds.add(normalizePluginPolicyId(plugin.id));
+    const alias = readPackEntryAlias(plugin);
+    if (alias && resolveId(alias) === plugin.id) {
+      knownIds.add(normalizePluginPolicyId(alias));
+    }
+  }
   const knownContextEngineIds = new Set(
     registry.plugins
       .filter((plugin) => hasKind(plugin.kind, "context-engine"))

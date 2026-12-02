@@ -51,6 +51,7 @@ import {
 import { getPluginCache } from "./plugin-cache.js";
 import { PluginInventoryRetiredError } from "./plugin-instance-error.js";
 import { pluginInvocationContext } from "./plugin-instance-scope.js";
+import { createPackEntryRecordNormalizer } from "./plugin-manifest-id-normalizer.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { createPluginIdScopeSet, normalizePluginIdScope } from "./plugin-scope.js";
 import {
@@ -231,7 +232,7 @@ export function* loadOpenClawPluginsSteps(
   const context = resolvePluginLoadCacheContext(options);
   const logger = options.logger ?? createSubsystemLogger("plugins");
   const validateOnly = options.mode === "validate";
-  const onlyPluginIdSet = createPluginIdScopeSet(context.onlyPluginIds);
+
   const cacheEnabled = isCachedPluginRegistryLoad(options);
   if (cacheEnabled) {
     const cached = context.cacheState.get(context.cacheKey);
@@ -343,7 +344,12 @@ export function* loadOpenClawPluginsSteps(
         installRecords:
           Object.keys(context.installRecords).length > 0 ? context.installRecords : undefined,
       });
-    const selectedContextEngine = context.selectContextEngineOwner(manifestRegistry.plugins);
+    const resolvePackId =
+      context.onlyPluginIds && createPackEntryRecordNormalizer(manifestRegistry.plugins);
+    const onlyPluginIdSet = createPluginIdScopeSet(
+      resolvePackId ? context.onlyPluginIds?.map(resolvePackId) : context.onlyPluginIds,
+    );
+    const selectedContextEngine = context.prepareManifestPolicy(manifestRegistry.plugins);
     registry.diagnostics.push(...manifestRegistry.diagnostics);
     warnWhenAllowlistIsOpen({
       emitWarning: context.shouldActivate,

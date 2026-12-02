@@ -37,6 +37,7 @@ import {
   runWithPluginExecutionFrame,
 } from "./plugin-instance-invocation.js";
 import type { PluginExecutionFrame } from "./plugin-instance-invocation.types.js";
+import { normalizeInstalledPluginIdScope } from "./plugin-manifest-id-normalizer.js";
 import { resolvePluginMetadataEnvFingerprint } from "./plugin-metadata-env.js";
 import { registerPluginMetadataProcessMemoLifecycleClear } from "./plugin-metadata-lifecycle.js";
 import { registerPluginMetadataSnapshotReaders } from "./plugin-metadata-snapshot-readers.js";
@@ -387,8 +388,9 @@ function resolveCompatiblePluginMetadataSnapshot(
   if (candidate.envFingerprint !== resolvePluginMetadataEnvFingerprint(env)) {
     return undefined;
   }
-  const requestedPluginIds = normalizePluginIdScope(
+  const requestedPluginIds = normalizeInstalledPluginIdScope(
     params.pluginIds ?? params.pluginIdScope?.resolve({ index: snapshot.index }),
+    snapshot.index.plugins,
   );
   const snapshotPluginIds = normalizePluginIdScope(snapshot.pluginIds);
   if (

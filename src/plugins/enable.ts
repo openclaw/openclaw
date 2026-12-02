@@ -3,11 +3,14 @@ import { normalizeChatChannelId } from "../channels/ids.js";
 import { ensurePluginAllowlisted } from "../config/plugins-allowlist.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginCapabilityConsentHandler } from "./capability-consent.js";
-import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
+import { normalizePluginId, normalizePackEntryConfig } from "./config-state.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
+import { packEntryConfigKeys, type PackEntryWriteTarget } from "./pack-entry-alias.js";
+import { createPackEntryIdNormalizer } from "./plugin-manifest-id-normalizer.js";
 import { setPluginEnabledInConfig } from "./toggle-config.js";
 
 type PluginEnableOptions = {
+  packEntry?: PackEntryWriteTarget;
   updateChannelConfig?: boolean;
 };
 
@@ -15,14 +18,20 @@ type PluginEnableOptions = {
 export function prepareConfigForDisabledInstall(
   config: OpenClawConfig,
   pluginId: string,
+  packEntry?: PackEntryWriteTarget,
 ): OpenClawConfig {
   // Reuse the disable toggle so the staged entry lands on the canonical policy key.
-  const next = setPluginEnabledInConfig(config, pluginId, false, { updateChannelConfig: false });
+  const next = setPluginEnabledInConfig(config, pluginId, false, {
+    updateChannelConfig: false,
+    packEntry,
+  });
   const resolvedId = normalizePluginId(normalizeChatChannelId(pluginId) ?? pluginId);
   const entries = { ...next.plugins?.entries };
-  const policy = { ...entries[resolvedId] };
-  delete policy.config;
-  entries[resolvedId] = policy;
+  for (const key of packEntry ? packEntryConfigKeys(entries, packEntry) : [resolvedId]) {
+    const policy = { ...entries[key] };
+    delete policy.config;
+    entries[key] = policy;
+  }
   return { ...next, plugins: { ...next.plugins, entries } };
 }
 
@@ -42,7 +51,10 @@ export function enablePluginInConfig(
 ): PluginEnableResult {
   const builtInChannelId = normalizeChatChannelId(pluginId);
   const resolvedId = normalizePluginId(builtInChannelId ?? pluginId);
-  const plugins = normalizePluginsConfig(cfg.plugins);
+  const plugins = normalizePackEntryConfig(
+    cfg.plugins,
+    options.packEntry && createPackEntryIdNormalizer([options.packEntry]),
+  );
   if (!plugins.enabled) {
     return { config: cfg, enabled: false, pluginId: resolvedId, reason: "plugins disabled" };
   }

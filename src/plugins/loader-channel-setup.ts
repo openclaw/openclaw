@@ -3,7 +3,8 @@ import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/type
 import { isChannelConfigured } from "../config/channel-configured.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ChannelPluginLoadIntent } from "./loader-types.js";
-import { unwrapDefaultModuleExport } from "./module-export.js";
+import type { PluginManifestRecord } from "./manifest-registry.types.js";
+import { matchesPluginEntryExportId, unwrapDefaultModuleExport } from "./module-export.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import type { OpenClawPluginApi } from "./types.js";
 
@@ -174,13 +175,13 @@ export function shouldLoadChannelPluginInSetupRuntime(params: {
   );
 }
 
-export function channelPluginIdBelongsToManifest(params: {
-  channelId: string | undefined;
-  pluginId: string;
-  manifestChannels: readonly string[];
-}): boolean {
-  if (!params.channelId) {
-    return true;
-  }
-  return params.channelId === params.pluginId || params.manifestChannels.includes(params.channelId);
+export function channelPluginIdBelongsToManifest(
+  manifest: PluginManifestRecord,
+  channelId: string | undefined,
+): boolean {
+  return (
+    !channelId ||
+    matchesPluginEntryExportId(manifest, channelId) ||
+    manifest.channels.includes(channelId)
+  );
 }
