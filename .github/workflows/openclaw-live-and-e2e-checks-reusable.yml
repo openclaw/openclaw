@@ -2169,6 +2169,8 @@ jobs:
       matrix:
         group: ${{ fromJson(needs.plan_docker_lane_groups.outputs.groups_json) }}
     env:
+      OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE: downgrade
+      OPENCLAW_SCHEMA_DOWNGRADE_BASE_SHA: 3e74a8758575806b37d0b28c68072b0b5065a97e
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -2269,6 +2271,12 @@ jobs:
         uses: ./.release-harness/.github/actions/setup-release-harness
         with:
           node-version: ${{ env.NODE_VERSION }}
+
+      - name: Ensure genuine previous downgrade source
+        uses: ./.release-harness/.github/actions/ensure-base-commit
+        with:
+          base-sha: 3e74a8758575806b37d0b28c68072b0b5065a97e
+          fetch-ref: 3e74a8758575806b37d0b28c68072b0b5065a97e
 
       - name: Log in to GHCR for shared Docker E2E image
         if: inputs.shared_image_policy != 'no-push-artifact'

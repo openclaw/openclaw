@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { reportSchemaDowngradePhase } from "./release-process.mjs";
 import { runSchemaDowngrade } from "./schema-downgrade.mjs";
 
 assert(
@@ -40,6 +41,7 @@ fs.copyFileSync(
 );
 const previousPrefix = path.join(root, "previous");
 const npmCache = path.join(root, "npm-cache");
+reportSchemaDowngradePhase("downgrade.install.begin");
 execFileSync(
   "npm",
   [
@@ -55,6 +57,7 @@ execFileSync(
   ],
   { env, stdio: "inherit", timeout: 300_000 },
 );
+reportSchemaDowngradePhase("downgrade.install.end");
 await runSchemaDowngrade({
   previousRoot: path.join(previousPrefix, "lib", "node_modules", "openclaw"),
   previousPrefix,

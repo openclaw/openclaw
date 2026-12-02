@@ -10,7 +10,11 @@ import {
   runReaderCommand,
   smokeRunningReaderFixture,
 } from "./reader-fixture.mjs";
-import { killFixtureProcessGroup, startNodeFixture } from "./release-process.mjs";
+import {
+  killFixtureProcessGroup,
+  reportSchemaDowngradePhase,
+  startNodeFixture,
+} from "./release-process.mjs";
 import { inspectFixtureStores } from "./schema-store-facts.mjs";
 
 const barrierPath = fileURLToPath(new URL("./schema-downgrade-barrier.mjs", import.meta.url));
@@ -260,7 +264,17 @@ export async function runSchemaDowngrade({
       `${JSON.stringify(receipt, null, 2)}\n`,
     );
   };
+  const checkpoint = (phase) => {
+    receipt.phase = phase;
+    reportSchemaDowngradePhase(phase);
+    try {
+      save();
+    } catch (error) {
+      reportSchemaDowngradePhase("downgrade.checkpoint-write-failed", {}, error);
+    }
+  };
   try {
+    checkpoint("downgrade.previous-build");
     receipt.previousBuild = readBuild(previousRoot, previousBuild);
     assert.notEqual(
       previousBuild.commit,
@@ -268,6 +282,7 @@ export async function runSchemaDowngrade({
       "T and T+1 must be genuine different commits",
     );
     fs.mkdirSync(root, { recursive: true });
+    checkpoint("downgrade.reader-fixture");
     const fixture = await createReaderFixture({
       codeRoot: previousRoot,
       root: path.join(root, "fixture"),
@@ -282,6 +297,7 @@ export async function runSchemaDowngrade({
       build: fixture.build,
       schemaVersions: fixture.schemaVersions,
     };
+    checkpoint("downgrade.inspect-stores");
     // These are inspection copies, never recovery preimages.
     receipt.before = inspectFixtureStores(
       fixture.stateDir,
@@ -298,6 +314,7 @@ export async function runSchemaDowngrade({
       `prefix=${previousPrefix}\ncache=${npmCache ?? path.join(root, "npm-cache")}\n`,
     );
     fixture.env.PATH = `${path.join(previousPrefix, "bin")}${path.delimiter}${fixture.env.PATH ?? ""}`;
+    checkpoint("downgrade.prepare-candidate");
     try {
       receipt.preparation = await runReaderCommand(
         fixture,
@@ -318,6 +335,7 @@ export async function runSchemaDowngrade({
         { cause: error },
       );
     }
+    checkpoint("downgrade.inspect-trial");
     const launcher = fs.readFileSync(path.join(previousRoot, ".openclaw-launcher"), "utf8").trim();
     const prefix = path.dirname(launcher);
     const trialFile = path.join(prefix, "releases", ".trial");
@@ -372,6 +390,8 @@ export async function runSchemaDowngrade({
         .join(" "),
     };
     receipt.launcher.invocation = { executable: process.execPath, args, barrierPath };
+    receipt.phase = "downgrade.candidate-activation";
+    reportSchemaDowngradePhase(receipt.phase);
     save();
     const deadline = Date.now() + 300_000;
     while (Date.now() < deadline) {
@@ -466,6 +486,7 @@ export async function runSchemaDowngrade({
       failure = new Error("Required schema downgrade gate failed; see schema-downgrade.json");
     }
   } catch (error) {
+    reportSchemaDowngradePhase("downgrade.failed", {}, error);
     failure = error instanceof Error ? error : new Error(errorText(error), { cause: error });
     receipt.error = errorText(error);
     if (error?.receipt) {
@@ -484,6 +505,7 @@ export async function runSchemaDowngrade({
       failures: [...receipt.gate.failures, { message: receipt.error }],
     };
   } finally {
+    checkpoint("downgrade.cleanup");
     try {
       if (candidatePid) {
         killFixtureProcessGroup(candidatePid, "SIGKILL");

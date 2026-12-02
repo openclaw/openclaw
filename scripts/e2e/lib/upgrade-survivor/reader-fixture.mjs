@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createBuildSmokeEnv } from "../../../lib/build-smoke-env.mts";
 import { parseJsonOutputValues } from "../json-output.mjs";
-import { startNodeFixture } from "./release-process.mjs";
+import { reportSchemaDowngradePhase, startNodeFixture } from "./release-process.mjs";
 
 const readJson = async (file) => JSON.parse(await fs.readFile(file, "utf8"));
 const urlFor = (fixture) => `ws://127.0.0.1:${fixture.port}`;
@@ -25,17 +25,24 @@ async function releaseIdentity(codeRoot) {
 
 export async function runReaderCommand(fixture, codeRoot, args, timeout = 30_000) {
   const process = startNodeFixture([path.resolve(codeRoot, "openclaw.mjs"), ...args], fixture.env);
+  const operation = args[0] === "update" ? "update" : args[1] === "probe" ? "probe" : "rpc";
+  reportSchemaDowngradePhase("reader.command.begin", {
+    pid: process.child.pid,
+    operation,
+    timeout,
+  });
   let timer;
+  let timedOut = false;
   /** @type {Error | undefined} */
   let failure;
   try {
     const exit = await Promise.race([
       process.done,
       new Promise((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`Release CLI timed out after ${timeout}ms`)),
-          timeout,
-        );
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error(`Release CLI timed out after ${timeout}ms`));
+        }, timeout);
       }),
     ]);
     if (process.error()) {
@@ -49,10 +56,31 @@ export async function runReaderCommand(fixture, codeRoot, args, timeout = 30_000
     return values[0];
   } catch (error) {
     failure = error instanceof Error ? error : new Error(String(error), { cause: error });
+    reportSchemaDowngradePhase(
+      "reader.command.failed",
+      {
+        pid: process.child.pid,
+        operation,
+        timedOut,
+        exitCode: process.child.exitCode,
+        signal: process.child.signalCode,
+      },
+      failure,
+    );
     throw failure;
   } finally {
     clearTimeout(timer);
+    reportSchemaDowngradePhase("reader.command.stop.begin", {
+      pid: process.child.pid,
+      operation,
+      timedOut,
+    });
     const exit = await process.stop();
+    reportSchemaDowngradePhase("reader.command.stop.end", {
+      pid: process.child.pid,
+      operation,
+      ...exit,
+    });
     if (failure) {
       failure.command = { exit, output: process.output(), error: process.error()?.message };
     }
@@ -60,6 +88,7 @@ export async function runReaderCommand(fixture, codeRoot, args, timeout = 30_000
 }
 
 function gatewayCall(fixture, codeRoot, method, params) {
+  reportSchemaDowngradePhase("reader.rpc.begin", { method });
   return runReaderCommand(
     fixture,
     codeRoot,
@@ -121,7 +150,9 @@ async function checkRunningGateway(fixture, codeRoot, gateway, run) {
       );
     }
     const build = receipt.expectedBuild;
+    reportSchemaDowngradePhase("reader.ready.begin", { pid: gateway.child.pid });
     await waitReady(fixture, gateway);
+    reportSchemaDowngradePhase("reader.ready.end", { pid: gateway.child.pid });
     receipt.ready = true;
     receipt.probe = await runReaderCommand(fixture, codeRoot, [
       "gateway",
@@ -155,6 +186,7 @@ async function checkRunningGateway(fixture, codeRoot, gateway, run) {
     receipt.status = "passed";
   } catch (error) {
     failure = error instanceof Error ? error : new Error(String(error), { cause: error });
+    reportSchemaDowngradePhase("reader.gateway.failed", { pid: gateway.child.pid }, failure);
     receipt.failureKind = error?.failureKind ?? "compatibility";
     receipt.failure = { message: failure.message, command: error?.command };
   } finally {
@@ -183,7 +215,9 @@ async function withGateway(fixture, codeRoot, run) {
     receipt = error.receipt;
     throw error;
   } finally {
+    reportSchemaDowngradePhase("reader.gateway.stop.begin", { pid: gateway.child.pid });
     const exit = await gateway.stop();
+    reportSchemaDowngradePhase("reader.gateway.stop.end", { pid: gateway.child.pid, ...exit });
     if (receipt) {
       receipt.gateway = { exit, output: gateway.output(), error: gateway.error()?.message };
     }
@@ -261,6 +295,7 @@ async function readFixture(fixture, codeRoot) {
 }
 
 export async function createReaderFixture({ codeRoot, root, port, env = process.env }) {
+  reportSchemaDowngradePhase("reader.fixture.begin");
   const home = path.resolve(root, "home");
   const fixtureEnv = {
     ...createBuildSmokeEnv(home, env),
@@ -273,14 +308,19 @@ export async function createReaderFixture({ codeRoot, root, port, env = process.
   const stateDir = fixtureEnv.OPENCLAW_STATE_DIR;
   const configPath = fixtureEnv.OPENCLAW_CONFIG_PATH;
   // Refuse to reuse a previous run's state rather than silently contaminating the baseline.
+  reportSchemaDowngradePhase("reader.mkdir-parent");
   await fs.mkdir(path.dirname(home), { recursive: true });
+  reportSchemaDowngradePhase("reader.mkdir-home");
   await fs.mkdir(home, { mode: 0o700 });
+  reportSchemaDowngradePhase("reader.mkdir-state");
   await fs.mkdir(stateDir, { mode: 0o700 });
   const agents = ["ops", "research"];
   for (const agentId of agents) {
+    reportSchemaDowngradePhase("reader.mkdir-workspace", { agentId });
     await fs.mkdir(path.join(stateDir, "workspaces", agentId), { recursive: true });
   }
   const token = `reader-fixture-${randomUUID()}`;
+  reportSchemaDowngradePhase("reader.write-config");
   await fs.writeFile(
     configPath,
     JSON.stringify({
@@ -309,6 +349,7 @@ export async function createReaderFixture({ codeRoot, root, port, env = process.
     }),
     { mode: 0o600 },
   );
+  reportSchemaDowngradePhase("reader.release-identity");
   const identity = await releaseIdentity(codeRoot);
   const fixture = {
     home,
@@ -320,6 +361,7 @@ export async function createReaderFixture({ codeRoot, root, port, env = process.
     env: fixtureEnv,
     port,
   };
+  reportSchemaDowngradePhase("reader.seed.begin");
   fixture.seedReceipt = await withGateway(fixture, codeRoot, async () => {
     for (const agentId of agents) {
       const label = `reader-continuity-${agentId}`;
@@ -379,6 +421,7 @@ export async function createReaderFixture({ codeRoot, root, port, env = process.
     fixture.expected.cron.push(cronContent(job));
     return await readFixture(fixture, codeRoot);
   });
+  reportSchemaDowngradePhase("reader.fixture.end");
   return fixture;
 }
 
