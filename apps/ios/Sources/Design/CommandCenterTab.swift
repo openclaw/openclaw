@@ -636,8 +636,6 @@ struct CommandSessionsScreen: View {
 
     /// Child rows line up under the parent's title, so each level moves in by the icon and its gap.
     static let familyIndent: CGFloat = 32
-    /// The line under a parent runs through the center of its icon.
-    static let familyGuideOffset: CGFloat = 21
 
     private func familyRows(
         _ section: SessionListSection,
@@ -674,10 +672,8 @@ struct CommandSessionsScreen: View {
                 }
             }
             .padding(.leading, CGFloat(depth) * Self.familyIndent)
-            .background { self.familyGuides(depth: depth) }
-        case let .showMore(parentID, depth, hiddenCount):
+        case let .showMore(parentID, depth, _):
             SessionFamilyShowMoreButton(
-                hiddenCount: hiddenCount,
                 leading: CGFloat(depth) * Self.familyIndent + Self.familyIndent + 10,
                 font: OpenClawType.subheadMedium)
             {
@@ -685,16 +681,7 @@ struct CommandSessionsScreen: View {
                     self.shownChildren[parentID] = SessionFamilyRows.nextLimit(after: self.shownChildren[parentID])
                 }
             }
-            .background { self.familyGuides(depth: depth) }
             .accessibilityIdentifier("SessionDashboard.ShowMore.\(parentID)")
-        }
-    }
-
-    private func familyGuides(depth: Int) -> some View {
-        ZStack(alignment: .leading) {
-            ForEach(0..<depth, id: \.self) { level in
-                SessionFamilyGuide(offset: Self.familyGuideOffset + CGFloat(level) * Self.familyIndent)
-            }
         }
     }
 

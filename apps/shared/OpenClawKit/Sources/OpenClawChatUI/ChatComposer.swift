@@ -224,6 +224,7 @@ struct OpenClawChatComposer: View {
                         owner: OpenClawChatAttachmentCaptureOwner(viewModel: self.viewModel))
                 },
                 onClose: self.closeAddSheet)
+                .id(self.viewModel.composerCapabilityOwnerID)
         }
         // A picker counts as gone once it starts to leave, so the keyboard is asked for then, not after its tile
         // is ready.
@@ -433,11 +434,14 @@ struct OpenClawChatComposer: View {
 
     @ViewBuilder
     private var composerContextRows: some View {
+        // On the phone the reply is a pill above the composer (ChatReplyPill); the composer stays as it is.
+        #if !os(iOS)
         if let replyTarget = viewModel.replyTarget {
             ChatReplyPreview(target: replyTarget) {
                 self.inputModel?.clearReplyTarget()
             }
         }
+        #endif
 
         #if !os(iOS)
         // The phone composer becomes the Talk surface itself (ChatTalkComposerRow).

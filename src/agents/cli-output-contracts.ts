@@ -12,6 +12,7 @@ import type {
   MessagingToolSourceReplyPayload,
 } from "./embedded-agent-messaging.types.js";
 import type { ToolSummaryTrace } from "./embedded-agent-runner/types.js";
+import type { McpConnectAction } from "./mcp-connect-action.js";
 
 export type CliUsage = CliBackendJsonlUsage;
 
@@ -106,6 +107,8 @@ export type CliOutput = {
   toolTrustedLocalMedia?: boolean;
   /** Child sessions accepted by the turn-scoped loopback tool capture. */
   acceptedSessionSpawns?: AcceptedSessionSpawn[];
+  /** The latest sign-in button a tool asked the reply to show. */
+  latestMcpConnectAction?: McpConnectAction;
   yielded?: true;
   yieldAcknowledgment?: string;
 };

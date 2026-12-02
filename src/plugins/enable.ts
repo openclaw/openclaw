@@ -4,6 +4,7 @@ import { ensurePluginAllowlisted } from "../config/plugins-allowlist.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginCapabilityConsentHandler } from "./capability-consent.js";
 import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
+import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
 import { setPluginEnabledInConfig } from "./toggle-config.js";
 
@@ -89,6 +90,7 @@ export async function enablePluginWithCapabilityConsent(
     env?: NodeJS.ProcessEnv;
     workspaceDir?: string;
     onCapabilityConsent?: PluginCapabilityConsentHandler;
+    preserveBundledDefaultEnablement?: boolean;
     recordOfficialCapabilities?: boolean;
     beforePersistentEffect?: () => void | Promise<void>;
     beforePersistentApply?: () => void;
@@ -104,7 +106,7 @@ export async function enablePluginWithCapabilityConsent(
       const { loadInstalledPluginIndexInstallRecords } =
         await import("./installed-plugin-index-records.js");
       const records = await loadInstalledPluginIndexInstallRecords({ env: options.env });
-      if (Object.keys(records).length === 0) {
+      if (!options.preserveBundledDefaultEnablement && Object.keys(records).length === 0) {
         return result;
       }
       const { resolvePluginMetadataSnapshot } = await import("./plugin-metadata-snapshot.js");
@@ -116,6 +118,15 @@ export async function enablePluginWithCapabilityConsent(
       });
       const id = metadata.normalizePluginId(result.pluginId);
       const installed = metadata.index.plugins.find((plugin) => plugin.pluginId === id);
+      if (
+        options.preserveBundledDefaultEnablement &&
+        installed?.origin === "bundled" &&
+        installed.enabled &&
+        isPluginEnabledByDefaultForPlatform(installed)
+      ) {
+        // Adding an explicit entry would replace the live plugin when only credentials changed.
+        return { ...result, config: cfg };
+      }
       // Compare the original state, never the synthetic enabled config. Legacy
       // plugins already running remain available without retroactive consent.
       if (

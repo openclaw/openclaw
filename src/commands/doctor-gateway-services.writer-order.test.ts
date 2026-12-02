@@ -15,7 +15,6 @@ import {
 } from "../secrets/store/secret-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { VERSION } from "../version.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import { prepareWriterContext } from "./doctor-gateway-services.writer-order.test-support.js";
 
@@ -287,10 +286,11 @@ describe("Doctor gateway config writer ordering", () => {
     },
   );
 
+  // Without a configured primary, writes keep the era stamp until Doctor decides the model.
   it.each([
-    { parent: "legacy writable", defer: undefined, expectedVersion: "2026.5.16-beta.4" },
-    { parent: "explicit deferral", defer: "1", expectedVersion: VERSION },
-  ])("preserves update recovery bytes for a $parent parent", async ({ defer, expectedVersion }) => {
+    { parent: "legacy writable", defer: undefined },
+    { parent: "explicit deferral", defer: "1" },
+  ])("preserves update recovery bytes for a $parent parent", async ({ defer }) => {
     await withDoctorConfigPreflightHome(async (home) => {
       await withEnvAsync(
         {
@@ -321,7 +321,7 @@ describe("Doctor gateway config writer ordering", () => {
 
           const committedBytes = await fs.readFile(configPath, "utf8");
           expect(JSON.parse(committedBytes)).toMatchObject({
-            meta: { lastTouchedVersion: expectedVersion },
+            meta: { lastTouchedVersion: "2026.5.16-beta.4" },
             gateway: { port: 19090 },
           });
           expect(ctx.cfgForPersistence).not.toBe(initialBaseline);

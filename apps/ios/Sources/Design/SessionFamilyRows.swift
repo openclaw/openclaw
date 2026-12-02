@@ -74,8 +74,8 @@ enum SessionFamilyRows {
     }
 }
 
-/// The trailing disclosure on a parent row: a chevron that turns down when the children are open, and while
-/// they are closed, how many there are.
+/// The trailing disclosure on a parent row, as on the web sidebar: how many children the parent has, then a
+/// chevron that turns down while they are open.
 struct SessionFamilyDisclosure: View {
     let parentID: String
     let childCount: Int
@@ -86,13 +86,10 @@ struct SessionFamilyDisclosure: View {
 
     var body: some View {
         Button(action: self.toggle) {
-            HStack(spacing: 4) {
-                if !self.isExpanded {
-                    Text(verbatim: self.childCount.formatted())
-                        .font(self.countFont)
-                        .monospacedDigit()
-                        .transition(.opacity)
-                }
+            HStack(spacing: 5) {
+                Text(verbatim: self.childCount.formatted())
+                    .font(self.countFont)
+                    .monospacedDigit()
                 Image(systemName: "chevron.right")
                     .font(self.font)
                     .rotationEffect(.degrees(self.isExpanded ? 90 : 0))
@@ -106,38 +103,20 @@ struct SessionFamilyDisclosure: View {
         .buttonStyle(.plain)
         .accessibilityLabel(self.isExpanded
             ? String(localized: "Hide Sub-sessions") : String(localized: "Show Sub-sessions"))
-        .accessibilityValue(self.isExpanded ? "" : self.childCount.formatted())
+        .accessibilityValue(self.childCount.formatted())
         .accessibilityIdentifier("SessionFamily.Disclosure.\(self.parentID)")
     }
 }
 
-/// The thin line that runs down the left of a parent's children, so they read as one family.
-struct SessionFamilyGuide: View {
-    /// From the row's leading edge to the line's center.
-    let offset: CGFloat
-
-    var body: some View {
-        Rectangle()
-            .fill(OpenClawSidebarPalette.hairline)
-            .frame(width: 1)
-            .frame(maxHeight: .infinity)
-            .padding(.leading, self.offset - 0.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityHidden(true)
-            .allowsHitTesting(false)
-    }
-}
-
-/// "Show N more" under a parent's last visible child.
+/// "Show more" under a parent's last visible child; each tap lists up to `SessionFamilyRows.pageSize` more.
 struct SessionFamilyShowMoreButton: View {
-    let hiddenCount: Int
     let leading: CGFloat
     let font: Font
     let action: () -> Void
 
     var body: some View {
         Button(action: self.action) {
-            Text(verbatim: Self.title(hiddenCount: self.hiddenCount))
+            Text(verbatim: Self.title)
                 .font(self.font)
                 .foregroundStyle(OpenClawSidebarPalette.muted)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -147,7 +126,7 @@ struct SessionFamilyShowMoreButton: View {
         .buttonStyle(.plain)
     }
 
-    static func title(hiddenCount: Int) -> String {
-        String(format: String(localized: "Show %lld more"), min(hiddenCount, SessionFamilyRows.pageSize))
+    static var title: String {
+        String(localized: "Show more")
     }
 }
