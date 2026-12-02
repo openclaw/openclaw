@@ -87,3 +87,31 @@ it.each([
     assertion.not.toThrow();
   }
 });
+
+it("names the path and errno when an ordinary permission error blocks the check", () => {
+  const denied = path.join(root, "denied");
+  fs.mkdirSync(denied);
+  const target = path.join(denied, "raw.txt");
+  const realLstat = fs.lstatSync.bind(fs);
+  vi.spyOn(fs, "lstatSync").mockImplementation(((candidate: fs.PathLike, ...rest: unknown[]) => {
+    if (String(candidate) === denied) {
+      throw Object.assign(new Error(`EACCES: permission denied, lstat '${denied}'`), {
+        code: "EACCES",
+        path: denied,
+      });
+    }
+    return (realLstat as (...args: unknown[]) => unknown)(candidate, ...rest);
+  }) as typeof fs.lstatSync);
+
+  let failure: unknown;
+  try {
+    assertNotUpdateCapturePath(target, stateDir);
+  } catch (error) {
+    failure = error;
+  }
+  expect(failure).toBeInstanceOf(Error);
+  const message = (failure as Error).message;
+  expect(message).toContain("Private update capture marker is unreadable; export refused.");
+  expect(message).toContain(denied);
+  expect(message).toContain("EACCES");
+});
