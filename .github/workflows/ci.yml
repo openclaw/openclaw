@@ -5190,7 +5190,7 @@ jobs:
       matrix:
         phase: [tests]
     runs-on: *hosted_xcode_runner
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && matrix.phase == 'tests' && 75 || 30 }}
+    timeout-minutes: &macos_swift_timeout_minutes ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && matrix.phase == 'tests' && 75 || 30 }}
     env:
       NATIVE_RUNTIME_ARTIFACT_ID: ${{ needs.build-artifacts.outputs.native_runtime_artifact_id }}
       BUNDLED_RECOVERY_RUNTIME: ${{ needs.build-artifacts.outputs.bundled_recovery_runtime }}
@@ -5200,6 +5200,8 @@ jobs:
     steps: &macos_swift_steps
       - name: Start Swift cache clock
         id: swift-cache-clock
+        env:
+          JOB_TIMEOUT_MINUTES: *macos_swift_timeout_minutes
         continue-on-error: true
         timeout-minutes: 1
         run: |
@@ -5210,6 +5212,8 @@ jobs:
           assert sys.version_info >= (3, 10), "Native job clock requires Python 3.10+"
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"started={time.monotonic()}", file=output)
+              deadline = int(time.time()) + 60 * int(os.environ["JOB_TIMEOUT_MINUTES"])
+              print(f"deadline={deadline}", file=output)
           PYTHON
 
       - *platform_checkout_step
@@ -5566,6 +5570,8 @@ jobs:
 
       - name: Swift test
         id: swift-test
+        env:
+          MACOS_SWIFT_JOB_DEADLINE: ${{ steps.swift-cache-clock.outputs.deadline }}
         if: ${{ !cancelled() && steps.select-xcode.outcome == 'success' && steps.macos-native-assets.outcome == 'success' && matrix.phase == 'tests' && steps.swift-test-build.outcome == 'success' && (hashFiles('apps/macos/Sources/OpenClaw/NativeExecPolicyOwner.swift') == '' || steps.native-test-cli.outcome == 'success') }}
         run: |
           set -euo pipefail

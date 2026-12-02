@@ -216,7 +216,7 @@ suite.define(() => {
       expect(await talk.count()).toBe(0);
       expect(narrowBox).not.toBeNull();
       expect(await send.boundingBox()).toEqual(narrowBox);
-      expect(await primaryStyle(send)).toEqual(narrowStyle);
+      await expect.poll(() => primaryStyle(send)).toEqual(narrowStyle);
       expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
     });
   });

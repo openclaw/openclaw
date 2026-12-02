@@ -192,6 +192,9 @@ final-output delivery.
 
 ### Failure notifications
 
+When you set a failure-alert webhook destination on an automation, use an HTTP
+or HTTPS URL. The Gateway rejects an invalid URL before saving the change.
+
 Failure-alert webhooks stay **Unknown** when the request may have reached the
 receiver but its response is lost. An explicit HTTP rejection or a failure proven
 to precede sending records **Not delivered** and allows the in-app fallback

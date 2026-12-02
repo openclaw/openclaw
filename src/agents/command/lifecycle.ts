@@ -27,7 +27,13 @@ const formatLifecycleError = (error: unknown): string => {
   const staleInstall = classifyGatewayStaleInstall(error);
   return staleInstall
     ? staleInstall.error.message
-    : formatErrorMessageForDisplay(error, renderFailoverCodeUserCopy(getFailoverErrorCode(error)));
+    : formatErrorMessageForDisplay(
+        error,
+        renderFailoverCodeUserCopy(
+          getFailoverErrorCode(error),
+          isFailoverError(error) ? error.reason : undefined,
+        ),
+      );
 };
 
 /** chat.send's capacity copy (rate limit, overload, billing) as the session's failure notice. */

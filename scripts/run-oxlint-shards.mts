@@ -636,7 +636,12 @@ export function selectCoreOxlintStripe(
     throw new Error("--core-stripe requires a non-empty core-only shard selection");
   }
   const targets = shards
-    .filter((_, index) => index % stripe.total === stripe.index - 1)
+    // The five-row CI plan otherwise puts both Gateway and UI on its longest row.
+    .filter((shard, index) =>
+      stripe.total === 5 && shard.name === "core:ui"
+        ? stripe.index === 4
+        : index % stripe.total === stripe.index - 1,
+    )
     .flatMap((shard) => shard.args.slice(2));
   // Remote full gates and explicit CI stripes can run large targets separately.
   // Published Git updaters keep full lint aggregated under their fixed command deadline.

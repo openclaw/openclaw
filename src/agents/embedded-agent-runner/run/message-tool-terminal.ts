@@ -8,6 +8,8 @@ import {
   resolveAgentAssistantTurnId,
 } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import type { SourceReplyDeliveryMode } from "../../../auto-reply/get-reply-options.types.js";
+import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
+import { markOriginalSourceReplyDelivered } from "../../../sessions/session-controller.original-reply.js";
 import {
   isDeliveredMessageToolOnlySourceReplyResult,
   resolveMessageToolSourceReplyFinal,
@@ -22,7 +24,10 @@ import { captureToolAuthoredSourceReply } from "../../embedded-agent-tool-author
 import type { AfterToolCallContext, AfterToolCallResult, Agent } from "../../runtime/index.js";
 import { normalizeToolPolicyName } from "../../tool-policy-shared.js";
 import { isToolResultError, readToolResultDetails } from "../../tool-result-error.js";
-import { createSourceReplyBatchCompletion } from "../../tool-source-reply-completion.js";
+import {
+  consumeSavedProgressCard,
+  createSourceReplyBatchCompletion,
+} from "../../tool-source-reply-completion.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "../../tools/sessions-yield-tool.js";
 
 type MessageToolTerminalRoute = Omit<
@@ -105,6 +110,7 @@ export function installMessageToolTerminalHook(
   params: MessageToolTerminalRoute & {
     agent: Agent;
     onDeliveredSourceReply?: () => void;
+    progressCardRefreshOperation?: ReplyOperation;
   },
 ): void {
   const finalReplyInputs = new Set<object>();
@@ -127,12 +133,18 @@ export function installMessageToolTerminalHook(
   // Let sibling tools settle, then finish without another model request.
   setInternalToolTurnCompletion(params.agent, (context) => {
     const directFinal = finalReplyInputs.has(context.inputScope);
-    const completed = nestedCompletion.complete(
-      context.toolResults,
-      directFinal,
-      context.inputScope,
-    );
+    const batch = nestedCompletion.complete(context.toolResults, directFinal, context.inputScope);
     finalReplyInputs.clear();
+    const saved = consumeSavedProgressCard(
+      context.inputScope,
+      batch.inputSettled,
+      context.toolResults,
+    );
+    const completed =
+      (saved &&
+        params.progressCardRefreshOperation &&
+        markOriginalSourceReplyDelivered(params.progressCardRefreshOperation)) ||
+      batch.delivered;
     // A nested final send ends the run under the same open-input rule as a direct one.
     return (
       previousCompletion?.(context) === true ||

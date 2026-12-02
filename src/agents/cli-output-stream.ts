@@ -479,7 +479,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         parsed.subtype === "success" &&
         !text &&
         toolTracker.pendingByIndex.size === 0 &&
-        toolTracker.startedIds.size === 0 &&
+        toolTracker.startedTools.size === 0 &&
         toolTracker.resultDeliveredIds.size === 0;
       output = {
         ...result,

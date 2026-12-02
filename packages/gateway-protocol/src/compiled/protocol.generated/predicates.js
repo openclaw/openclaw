@@ -1823,7 +1823,7 @@ var External = [
     /(^name$|^path$|^hidden$)/u,
     /(^requestId$|^agentId$)/u,
     /(^type$|^id$|^ok$|^payload$)/u,
-    /(^type$|^environmentId$|^sessionId$|^ownerEpoch$|^rpcSetVersion$|^protocolFeatures$|^credentialExpiresAtMs$|^toolSurface$|^policy$)/u,
+    /(^type$|^environmentId$|^sessionId$|^ownerEpoch$|^rpcSetVersion$|^protocolFeatures$|^credentialExpiresAtMs$|^toolSurface$|^reportModelCalls$|^policy$)/u,
     /(^generation$|^presentation$|^tools$|^policy$)/u,
     /(^codeMode$|^toolSearch$|^toolSearchDirectoryLean$|^forceDirectMessageTool$|^skills$)/u,
     /(^enabled$|^executor$|^mode$|^timeoutMs$|^memoryLimitBytes$|^maxOutputBytes$|^maxSnapshotBytes$|^maxPendingToolCalls$|^snapshotTtlSeconds$|^searchDefaultLimit$|^maxSearchLimit$)/u,
@@ -16799,7 +16799,7 @@ var External = [
       check_64(value.deleteTranscript)) &&
     (value.expectedSessionId === void 0 ||
       !("expectedSessionId" in value) ||
-      check_65(value.expectedSessionId)) &&
+      check_19(value.expectedSessionId)) &&
     (value.expectedLifecycleRevision === void 0 ||
       !("expectedLifecycleRevision" in value) ||
       check_65(value.expectedLifecycleRevision)) &&
@@ -22832,6 +22832,9 @@ var External = [
     check_2713(value.protocolFeatures) &&
     check_8(value.credentialExpiresAtMs) &&
     (value.toolSurface === void 0 || !("toolSurface" in value) || check_3423(value.toolSurface)) &&
+    (value.reportModelCalls === void 0 ||
+      !("reportModelCalls" in value) ||
+      check_331(value.reportModelCalls)) &&
     check_3453(value.policy),
   check_3422 = (value) => typeof value == "string" && value === "worker-hello-ok",
   check_3423 = (value) =>
