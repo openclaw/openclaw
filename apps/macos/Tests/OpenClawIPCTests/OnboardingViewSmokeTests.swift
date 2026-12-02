@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import OpenClawDiscovery
+@testable import OpenClawDiscovery
 import OpenClawIPC
 import OpenClawKit
 import Testing
@@ -589,6 +589,11 @@ struct OnboardingViewSmokeTests {
             aiPageIndex: 3,
             connectionMode: .remote,
             connected: false))
+    }
+
+    @Test func `nearby leaves out this Mac's own Gateway`() {
+        let view = OnboardingView(state: AppState(preview: true))
+        #expect(view.gatewayDiscovery.filterLocalGateways)
     }
 
     @Test func `unresolved nearby gateway preserves the saved SSH target`() async {

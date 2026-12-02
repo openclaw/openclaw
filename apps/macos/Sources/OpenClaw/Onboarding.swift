@@ -927,9 +927,9 @@ struct OnboardingView: View {
         initialError: String? = nil,
         state: AppState = AppStateStore.shared,
         openClawIDService: any OnboardingOpenClawIDService = OnboardingOpenClawIDSignInService(),
+        // Nearby lists other computers; "On this Mac" already covers this Mac's own Gateway.
         discoveryModel: GatewayDiscoveryModel = GatewayDiscoveryModel(
-            localDisplayName: InstanceIdentity.displayName,
-            filterLocalGateways: false),
+            localDisplayName: InstanceIdentity.displayName),
         aiSetupGateway: GatewayConnection = .shared,
         systemAgentDefaults: UserDefaults = AppDefaults.standard,
         aiSetupRouteIdentityProvider: (@MainActor () -> String?)? = nil,
