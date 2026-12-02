@@ -68,6 +68,7 @@ export type ChatProps = Omit<
   | "commentAttachments"
   | "commentsDisabled"
   | "onAddToChat"
+  | "resolveHomeAgentSelection"
   | "onCompanionSelection"
   | "onNewSessionSelection"
   | "onOpenSidebar"
@@ -146,13 +147,14 @@ export type ChatProps = Omit<
     sessionSuggestions?: readonly SessionSuggestion[];
     sessionSuggestionLiveResolutions?: ReadonlyMap<string, boolean>;
     sessionSuggestionRole?: SessionSharingRole;
-    sessionSuggestionBusyIds?: ReadonlySet<string>;
+    sessionSuggestionBusyIds?: Pick<ReadonlySet<string>, "has">;
     sessionSuggestionsArchived?: boolean;
     onCloseSessionSuggestion?: (id: string) => void;
     canResolveSessionSuggestions?: boolean;
     onResolveSessionSuggestion?: (
       suggestion: SessionSuggestion,
       resolution: SessionSuggestionResolution,
+      beforeHide?: (composer: HTMLTextAreaElement | null) => void,
     ) => void;
     detailsEnabled?: boolean;
     hideComposerSessionCards?: boolean;
@@ -169,6 +171,7 @@ export function createChatViewFrame(
   props: ChatProps,
   focusComposer: (replacement?: boolean) => void,
   asyncQuestions: AsyncQuestionPresentation,
+  presentation?: () => ChatProps,
 ) {
   // The request session hosts the card; only sourceSessionKey names the requester.
   const approvalSourceSessionKey = props.inlineApproval?.sourceSessionKey;
@@ -277,7 +280,7 @@ export function createChatViewFrame(
   const startupLabel = createMemo(() =>
     chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
-  const threadProps: ChatThreadProps = merge(props, {
+  const threadProps: ChatThreadProps = merge(presentation ?? props, {
     asyncQuestions,
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
@@ -308,6 +311,17 @@ export function createChatViewFrame(
     onSteerNow:
       props.connected && props.canSteerNow && historyState
         ? (runId: string) => void mutateChatPendingInput(historyState, { kind: "steer", runId })
+        : undefined,
+    resolveHomeAgentSelection:
+      props.canSend && !props.suggestionComposer
+        ? (sourceNode) => {
+            const dock = props.applicationContext?.assistantDock;
+            return dock?.canAttachHomeSelection(sourceNode)
+              ? (selection) => {
+                  dock.attachHomeSelection(selection.text);
+                }
+              : undefined;
+          }
         : undefined,
     onCompanionSelection:
       props.canSend && !props.suggestionComposer && props.onCompanionStageAttachment

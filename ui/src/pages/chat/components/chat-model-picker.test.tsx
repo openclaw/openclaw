@@ -34,11 +34,7 @@ function keydown(input: HTMLInputElement, key: string) {
   flush();
 }
 
-function accountSection(
-  onSelect = vi.fn(),
-  open = false,
-  selectionKind: "automatic" | "personal" = "automatic",
-) {
+function accountSection(onSelect = vi.fn(), selectionKind: "automatic" | "personal" = "automatic") {
   return {
     prefetch: undefined,
     onClose() {},
@@ -48,7 +44,7 @@ function accountSection(
       selectedIdentity: "Current account",
       options: [{ value: "current", label: "Needle account" }],
       currentValue: "current",
-      open,
+      open: false,
       error: null,
       loading: null,
       onNextPage: undefined,
@@ -436,7 +432,7 @@ it("keeps personal account recovery searchable with an empty catalog", async () 
     open: true,
     modelOptions: [],
     modelCatalogState: { hasSnapshot: true, status: "ready" },
-    accountSection: accountSection(selectAccount, false, "personal"),
+    accountSection: accountSection(selectAccount, "personal"),
     onModelSetup: vi.fn(),
   });
   await waitForMenu(container);

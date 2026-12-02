@@ -43,9 +43,11 @@ struct LocalDeviceSettingsScreen: View {
                 self.appearanceSection(snapshot)
                 self.deviceSection(snapshot)
                 self.voiceSection(snapshot)
+                self.statusChimesSection(snapshot.voice)
                 self.permissionsSection(snapshot)
             case .voiceAndTalk:
                 self.voiceSection(snapshot)
+                self.statusChimesSection(snapshot.voice)
                 Section {
                     // Read-only: the phrase Siri answers to. A bare label read as a dead action row.
                     SettingsDescriptionRow(
@@ -167,6 +169,26 @@ struct LocalDeviceSettingsScreen: View {
         }
     }
 
+    private func statusChimesSection(_ voice: DeviceSettingsSnapshot.Voice) -> some View {
+        let canReply = voice.talkReplyChimeAvailable == true
+        return Section {
+            self.toggle("Listening", key: .talkStartChimeEnabled, value: voice.talkStartChimeEnabled)
+            self.toggle("Call end", key: .talkEndChimeEnabled, value: voice.talkEndChimeEnabled)
+            self.toggle(
+                "Ready for reply",
+                key: .talkReplyChimeEnabled,
+                value: canReply && voice.talkReplyChimeEnabled == true)
+                .disabled(!canReply)
+        } header: {
+            SettingsSectionTitle("Status chimes")
+        } footer: {
+            if !canReply {
+                SettingsFootnote("Live is always listening")
+            }
+        }
+        .disabled(!voice.supported)
+    }
+
     /// The language Talk listens in: Automatic, the phone's own languages, then every other one the
     /// recognizer supports, each named in its own language.
     private var talkLanguagePicker: some View {
@@ -259,7 +281,7 @@ struct LocalDeviceSettingsScreen: View {
         {
             Text(title).font(SettingsType.label)
         }
-        .tint(OpenClawBrand.ok)
+        .tint(OpenClawBrand.switchOn)
         .disabled(onlyOff && value != true)
         .accessibilityIdentifier("LocalDeviceSettings." + key.rawValue)
     }

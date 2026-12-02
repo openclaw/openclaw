@@ -5,6 +5,7 @@ type SaveResource = typeof import("./media.js").saveMessageResourceFeishu;
 const saveMessageResourceFeishu = vi.hoisted(() => vi.fn<SaveResource>());
 vi.mock("./media.js", () => ({ saveMessageResourceFeishu }));
 import { resolveFeishuMediaList } from "./bot-content.js";
+import { parsePostContent } from "./post.js";
 
 const cfg = createFeishuTestConfig({ dmPolicy: "open" });
 const download = (content: unknown, messageType = "post") =>
@@ -51,21 +52,75 @@ describe("resolveFeishuMediaList post files[]", () => {
     );
   });
 
-  it("downloads multiple top-level files without text", async () => {
-    const files = [file("file_aug", "aug.zip"), file("file_sep", "sep.zip")];
-    expect(await download({ title: "", content: [[]], content_v2: [[]], files })).toEqual([
-      document("aug.zip", "application/zip"),
-      document("sep.zip", "application/zip"),
-    ]);
-    expect(saveMessageResourceFeishu.mock.calls.map(([request]) => request)).toMatchObject(
-      files.map(({ file_key, file_name }) => ({
-        messageId: "msg-files",
-        fileKey: file_key,
-        originalFilename: file_name,
-        type: "file",
-      })),
-    );
-  });
+  it.each(
+    (["direct", "locale", "outer"] as const).flatMap((wrapper) =>
+      [false, true].flatMap((caption) =>
+        Array.from({ length: 8 }, (_, mask) => ({ wrapper, caption, mask })),
+      ),
+    ),
+  )(
+    "preserves post files ($wrapper, caption=$caption, mask=$mask)",
+    async ({ wrapper, caption, mask }) => {
+      const inline = (mask & 1) !== 0;
+      const topA = (mask & 2) !== 0;
+      const topB = (mask & 4) !== 0;
+      const files = [
+        ...(topA ? [file("file_a", "a.zip"), file("file_a", "duplicate.zip")] : []),
+        ...(topB ? [file("file_b", "b.zip")] : []),
+        { ...file("folder", "ignored.zip"), is_folder: true },
+        file("invalid/key", "invalid.zip"),
+      ];
+      const inlineMedia = { tag: "media", file_key: "file_a", file_name: "inline.csv" };
+      const payload = {
+        title: "",
+        content: [
+          [
+            ...(caption ? [{ tag: "text", text: "Files attached" }] : []),
+            ...(inline ? [inlineMedia] : []),
+          ],
+        ],
+      };
+      const content =
+        wrapper === "direct"
+          ? { ...payload, files }
+          : wrapper === "locale"
+            ? { en_us: { ...payload, files } }
+            : { post: { en_us: payload }, files };
+      const expected = [
+        ...(inline
+          ? [{ key: "file_a", name: "inline.csv", kind: "video" }]
+          : topA
+            ? [{ key: "file_a", name: "a.zip", kind: "document" }]
+            : []),
+        ...(topB ? [{ key: "file_b", name: "b.zip", kind: "document" }] : []),
+      ];
+      expect(await download(content)).toEqual(
+        expected.map(({ name, kind }) => ({
+          path: `/tmp/${name}`,
+          contentType: name.endsWith(".csv") ? "text/csv" : "application/zip",
+          kind,
+        })),
+      );
+      expect(
+        saveMessageResourceFeishu.mock.calls.map(([request]) => ({
+          messageId: request.messageId,
+          key: request.fileKey,
+          name: request.originalFilename,
+          type: request.type,
+        })),
+      ).toEqual(
+        expected.map(({ key, name }) => ({ messageId: "msg-files", key, name, type: "file" })),
+      );
+      const parsed = JSON.stringify(content);
+      expect(
+        parsePostContent(parsed, { renderMediaPlaceholders: false, emptyTextFallback: "" })
+          .textContent,
+      ).toBe(caption ? "Files attached" : "");
+      expect(parsePostContent(parsed, { includeTopLevelFiles: false }).attachments).toEqual(
+        inline ? [{ kind: "file", key: "file_a", fileName: "inline.csv" }] : [],
+      );
+    },
+  );
 
   it("keeps unnamed top-level files as documents when download supplies the filename", async () => {
     saveMessageResourceFeishu.mockResolvedValue(saved("report.pdf", "application/pdf"));

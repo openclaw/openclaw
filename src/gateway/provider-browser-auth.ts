@@ -231,8 +231,12 @@ function respond(res: ServerResponse, status: number, message: string): void {
   res.end(
     renderOAuthPage({
       title: "Provider sign-in",
-      heading: message,
-      message: "Return to OpenClaw for the sign-in result.",
+      heading: status >= 400 ? "Sign-in didn’t complete" : "Sign-in response received",
+      message:
+        status >= 400
+          ? `${message} Return to OpenClaw to try again.`
+          : "You can close this tab and return to OpenClaw for the sign-in result.",
+      state: status >= 400 ? "error" : undefined,
     }),
   );
 }

@@ -10,7 +10,10 @@ import {
   validateMessageActionParams,
   validateSendParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { sendDurableMessageBatchCore } from "../../channels/message/runtime.js";
+import {
+  durableMessageBatchMayHaveReachedRecipient,
+  sendDurableMessageBatchCore,
+} from "../../channels/message/runtime.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
 import { resolveChannelThreadAddressing } from "../../channels/thread-addressing.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
@@ -59,6 +62,7 @@ import {
 } from "./message-action-context.js";
 import {
   buildGatewayDeliveryPayload,
+  captureProgressPostMutation,
   createGatewayInflightAuthorityFailure,
   createGatewayInflightResult,
   createGatewayInflightSuccess,
@@ -111,6 +115,8 @@ export const sendHandlers: GatewayRequestHandlers = {
       authorization: trustedContext.messageActionAuthorization,
       assertClientUploadAllowed,
     });
+    const runId = client?.internal?.agentRuntimeIdentity?.operationalRunInstance.runId;
+    const settleMutation = captureProgressPostMutation(runId, request.action);
     const assertDirectAdapterHandoff = messageAuthority.assertDirectAdapterHandoff;
     const onPlatformSendDispatch = messageAuthority.onPlatformSendDispatch;
     const downstreamToolContext = trustedContext.toolContext
@@ -275,7 +281,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                 idempotencyKey: request.idempotencyKey,
                 toolCallId: trustedContext.sourceReplyToolCallId,
                 sourceReplyFinal: trustedContext.sourceReplyFinal,
-                runId: client?.internal?.agentRuntimeIdentity?.operationalRunInstance.runId,
+                runId,
               };
               // Attachment preparation may outlive the caller's turn capability.
               if (!authorize()) {
@@ -341,6 +347,9 @@ export const sendHandlers: GatewayRequestHandlers = {
                   },
                 });
                 payload = result.payload;
+                if (result.kind === "action") {
+                  settleMutation?.(channel, accountId, result.toolResult);
+                }
               } else {
                 await messageAuthority.beforeDeliveryAttempt();
                 assertDirectAdapterHandoff?.();
@@ -360,6 +369,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                   });
                 }
                 payload = extractToolPayload(handled);
+                settleMutation?.(channel, accountId, handled);
               }
               await scheduleDeliveredSourceReplyTranscriptMirror({
                 context,
@@ -666,6 +676,32 @@ export const sendHandlers: GatewayRequestHandlers = {
               messageIds: send.results.map((result) => result.messageId),
               receipt: send.receipt,
               visibleReplySent: true,
+            });
+          }
+          if (
+            send.status === "suppressed" &&
+            send.reason === "cancelled_by_message_sending_hook" &&
+            !durableMessageBatchMayHaveReachedRecipient(send)
+          ) {
+            if (!authorize()) {
+              return createGatewayInflightAuthorityFailure({ context, dedupeKey, channel });
+            }
+            // Older clients treat every successful send response as delivery.
+            return createGatewayInflightResult({
+              context,
+              dedupeKey,
+              channel,
+              result: {
+                ok: false,
+                error: errorShape(
+                  ErrorCodes.INVALID_REQUEST,
+                  "Message was suppressed by a message_sending hook.",
+                  {
+                    retryable: false,
+                    details: { deliveryStatus: "suppressed", suppressionReason: send.reason },
+                  },
+                ),
+              },
             });
           }
           const results = send.status === "sent" ? send.results : [];

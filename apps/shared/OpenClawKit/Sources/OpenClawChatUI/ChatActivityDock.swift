@@ -1,5 +1,11 @@
 import SwiftUI
 
+/// The phone's task progress switch, like the web chat's `chatShowTaskProgress`: kept on this device only. Off hides
+/// the task progress pill; the saved plan and other clients are unchanged.
+public enum OpenClawChatTaskProgress {
+    public static let showKey = "openclaw.chat.showTaskProgress"
+}
+
 /// The composer dock's activity, right above the approval card it also holds: the pill row when there is
 /// any, and the sheet each pill opens. Order from the transcript down: status strip, pills, approval card,
 /// composer.
@@ -13,6 +19,7 @@ struct ChatActivityDock: View {
     @Environment(\.openClawOpenChildChat) private var openChildChat
     @State private var pendingChild: (key: String, name: String)?
     @State private var sheet: ChatActivitySheet?
+    @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
     #endif
     /// The approval card draws nothing without an approval, so its height says whether one waits.
     @State private var approvalShown = false
@@ -41,7 +48,8 @@ struct ChatActivityDock: View {
     var body: some View {
         #if os(iOS)
         let signature = self.viewModel.progressCard.map { String(describing: $0) }
-        let showsProgress = signature.map { !self.dismissedProgressCards.contains($0) } ?? false
+        let notDismissed = signature.map { !self.dismissedProgressCards.contains($0) } ?? false
+        let showsProgress = self.showsTaskProgress && notDismissed
         let childRequest = self.viewModel.healthOK ? self.viewModel.activityChildrenRequest : nil
         let input = self.viewModel.activityInput(approvalPending: self.approvalShown, showsProgress: showsProgress)
         let scope = self.viewModel.prVisibilityScope
@@ -68,9 +76,8 @@ struct ChatActivityDock: View {
                 pills: pills,
                 sheetIsOpen: self.sheet != nil,
                 pullRequests: self.viewModel.linkedPullRequests,
-                onHide: { id in
-                    ChatPRVisibility.shared.setHidden(true, ids: [id], in: scope)
-                }, onOpen: { kind in
+                visibilityScope: scope,
+                onOpen: { kind in
                     switch kind {
                     case .subagents:
                         // A child can be pushed from this sheet. Don't restore the parent's keyboard
@@ -83,7 +90,10 @@ struct ChatActivityDock: View {
                         self.sheet = .subagents
                     case .goal: self.sheet = .goal
                     case .progress: self.sheet = .progress
-                    case let .pullRequest(id): self.sheet = .pullRequest(id)
+                    case let .pullRequest(id):
+                        self.sheet = .pullRequest(id, showsList: self.viewModel.linkedPullRequests.count > 1)
+                    case let .suggestion(id): self.sheet = .suggestion(id)
+                    case .approvalWaiting: break
                     }
                 })
                 .chatColumn(self.column)
@@ -110,6 +120,14 @@ struct ChatActivityDock: View {
                     .openClawSheetHeaderEdge()
             }
             .onChange(of: self.viewModel.sessionKey) { _, _ in self.sheet = nil }
+            .task(id: pills.first { !$0.isPassive && $0.kind.isSuggestion }?.kind) {
+                // Screenshots open the owner's first suggestion without a tap.
+                guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-suggestion-sheet"),
+                      self.sheet == nil,
+                      case let .suggestion(id)? = pills.first(where: { !$0.isPassive && $0.kind.isSuggestion })?.kind
+                else { return }
+                self.sheet = .suggestion(id)
+            }
         #else
         self.accessory?.chatColumn(self.column).modifier(ChatComposerPanelsYield())
         #endif

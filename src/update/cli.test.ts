@@ -24,6 +24,7 @@ import {
 } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
+import type { UpdateRunOutcome } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
 import type * as TargetModule from "./target.js";
@@ -91,7 +92,11 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
 }));
 const prepared = vi.hoisted(() => [] as unknown[]);
 const prepareReply = vi.hoisted(() =>
-  vi.fn(async () => ({ status: "current" as const, version: "2026.11.6", pluginsChanged: false })),
+  vi.fn<() => Promise<UpdateRunOutcome>>(async () => ({
+    status: "current",
+    version: "2026.11.6",
+    pluginsChanged: false,
+  })),
 );
 // mock-isolation: preparation builds a real release; this test checks only the channel it is given.
 vi.mock("./run.js", async (importOriginal) => ({
@@ -174,13 +179,14 @@ afterEach(async () => {
 
   confirmDowngrade.mockReset();
   createRun.mockClear();
-  mutateConfig.mockClear();
+  mutateConfig.mockReset();
   sent.length = 0;
   prepared.length = 0;
   prepareReply.mockReset();
   runsGet.length = 0;
   restartReply.mockReset();
   useWireGateway.enabled = false;
+  vi.unstubAllEnvs();
   process.exitCode = undefined;
 });
 
@@ -384,6 +390,123 @@ it("says the update is still running when the --timeout budget ends first", asyn
   ]);
   expect(process.exitCode).toBe(1);
 });
+
+it.each(
+  ([undefined, "stable"] as const).flatMap((storedChannel) =>
+    (
+      [
+        "refused",
+        "failed",
+        "local-failed",
+        "rolled-back",
+        "succeeded",
+        "skipped",
+        "running",
+        "unknown",
+        "lost-observation",
+        "consent-failed",
+      ] as const
+    ).map((outcome) => ({ storedChannel, outcome })),
+  ),
+)(
+  "persists the correct channel after $outcome (previous=$storedChannel)",
+  async ({ storedChannel, outcome }) => {
+    const configPath = path.join(home.home, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({ update: { channel: storedChannel, checkOnStart: false } }),
+    );
+    const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+    mutateConfig.mockImplementation(actual.mutateConfigFileWithRetry);
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    if (outcome === "consent-failed") {
+      capabilities.push(false, true);
+      runsGet.push(() => ({ run: { status: "succeeded" } }));
+    }
+    if (outcome === "local-failed") {
+      const reason = "database-schema-preflight";
+      prepareReply.mockResolvedValueOnce({
+        status: "failed",
+        reason,
+        message: "Target schema is older",
+        record: createUpdateRunRecordFixture(gatewayRunId, { status: "failed", reason }),
+      });
+      vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(undefined);
+    } else if (outcome !== "refused") {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const deadline = Date.now() + 5_000;
+      runsGet.push(() => {
+        vi.setSystemTime(deadline);
+        if (outcome === "lost-observation") {
+          throw new Error("The Gateway outcome is unavailable.");
+        }
+        return {
+          run:
+            outcome === "unknown"
+              ? null
+              : { status: outcome === "consent-failed" ? "failed" : outcome, phase: "staging" },
+        };
+      });
+    }
+    const update = runReleaseUpdateCli({
+      json: true,
+      restart: outcome !== "local-failed",
+      runningRoot: root,
+      channel: "beta",
+      storedChannel,
+      timeoutMs: 5_000,
+      acceptCapabilities: outcome === "consent-failed",
+    });
+    if (outcome === "refused" || outcome === "lost-observation") {
+      await expect(update).rejects.toThrow(
+        outcome === "refused" ? "refused for the test" : "The Gateway outcome is unavailable.",
+      );
+    } else {
+      await update;
+    }
+    if (outcome === "local-failed") {
+      expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runId: gatewayRunId,
+          status: "failed",
+          reason: "database-schema-preflight",
+        }),
+      );
+      expect(process.exitCode).toBe(1);
+    }
+    const saved = JSON.parse(await fs.readFile(configPath, "utf8"));
+    const restore = ["refused", "failed", "local-failed", "rolled-back"].includes(outcome);
+    expect(saved.update).toEqual({
+      ...(restore ? storedChannel && { channel: storedChannel } : { channel: "beta" }),
+      checkOnStart: false,
+    });
+  },
+);
+
+it.each(["refused", "failed"] as const)(
+  "surfaces a config restore write failure after a known %s update",
+  async (outcome) => {
+    const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+    mutateConfig
+      .mockImplementationOnce(actual.mutateConfigFileWithRetry)
+      .mockRejectedValueOnce(new Error("Config storage is unavailable."));
+    if (outcome === "failed") {
+      runsGet.push(() => ({ run: { status: "failed" } }));
+    }
+    await expect(
+      runReleaseUpdateCli({
+        json: true,
+        restart: true,
+        runningRoot: root,
+        channel: "beta",
+        storedChannel: "stable",
+      }),
+    ).rejects.toThrow("Config storage is unavailable.");
+  },
+);
 
 it.each([true, false])(
   "gates consent and checkout fields on the capability (%s)",

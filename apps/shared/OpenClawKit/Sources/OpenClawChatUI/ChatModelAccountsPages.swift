@@ -447,6 +447,7 @@ private struct ChatModelSignInStepSection: View {
             Toggle(isOn: model.confirmation) {
                 Text(ChatModelAccountsCopy.confirm).font(OpenClawChatTypography.settingsBody)
             }
+            .tint(OpenClawChatTheme.switchOn)
         case "select":
             Picker(selection: model.selection) {
                 ForEach(Array(parseWizardOptions(self.step.options).enumerated()), id: \.offset) { index, option in

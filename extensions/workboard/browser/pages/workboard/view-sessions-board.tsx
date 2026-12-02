@@ -1,4 +1,5 @@
 /** @jsxImportSource @solidjs/web */
+/// <reference lib="es2024.collection" />
 import type { WorkboardBoardSummary, WorkboardSessionFacts } from "@openclaw/workboard-contract";
 import { dynamic, type JSX } from "@solidjs/web";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
@@ -12,6 +13,7 @@ import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
 import { agentDisplayName } from "./agent-filter.ts";
 import type { SessionsBoardController } from "./sessions-board-controller.ts";
 import { RelativeTime } from "./view-card-time.tsx";
+import { workboardLinkedSessionTitle } from "./view-helpers.tsx";
 import { closeWorkboardPopoverOnAction, workboardPopoverRef } from "./view-popover.ts";
 import { boardScrollEdgesRef } from "./view-scroll-fade.ts";
 import { SessionStatusBadge, type SessionStatusPresentation } from "./view-session-status.tsx";
@@ -25,7 +27,7 @@ function PullRequestBadge(props: { request: WorkboardSessionFacts["pullRequests"
     <Badge
       class="workboard-session-pr"
       data-state={props.request.state}
-      title={props.request.title}
+      aria-description={props.request.title}
       href={props.request.url || undefined}
       target={props.request.url ? "_blank" : undefined}
       rel={props.request.url ? "noreferrer" : undefined}
@@ -89,33 +91,42 @@ export function SessionsBoard(props: SessionsBoardProps) {
       });
     }
     const agents = listSelectableAgents(host.agents.rows);
+    const pending = controller.pendingMove;
+    const move = snapshot?.columns.some((column) => column.id === pending?.columnId)
+      ? pending
+      : undefined;
     const sessions = (snapshot?.sessions ?? [])
       .filter((session) => !host.agents.scopeId || session.agentId === host.agents.scopeId)
-      .map((session) => ({
-        key: session.key,
-        agentId: session.agentId,
-        columnId: session.columnId,
-        reason: session.reason,
-        headline: session.observerDigest?.headline,
-        lastActivityAt: session.lastActivityAt,
-        title: session.label || session.derivedTitle || session.key,
-        agentName: agentDisplayName(
-          agents.find((agent) => agent.id === session.agentId),
-          session.agentId,
-        ),
-        sourceLabel: t(`workboard.sessionsBoard.source.${session.source}`),
-        status: {
-          state: session.run === "active" ? "running" : session.run,
-          label: t(`workboard.sessionsBoard.run.${session.run}`),
-          detail: "",
-          visible: true,
-          tone: session.run === "active" ? "live" : session.run === "failed" ? "blocked" : "idle",
-        } satisfies SessionStatusPresentation,
-        pullRequests: session.pullRequests.toSorted(
-          (left, right) =>
-            PULL_REQUEST_STATE_PRIORITY[left.state] - PULL_REQUEST_STATE_PRIORITY[right.state],
-        ),
-      }));
+      .map((session) => {
+        const moving = move?.key === session.key && move.sessionId === session.sessionId;
+        return {
+          moving,
+          key: session.key,
+          agentId: session.agentId,
+          columnId: moving ? move.columnId : session.columnId,
+          reason: session.reason,
+          headline: session.observerDigest?.headline,
+          lastActivityAt: session.lastActivityAt,
+          title: workboardLinkedSessionTitle(session),
+          agentName: agentDisplayName(
+            agents.find((agent) => agent.id === session.agentId),
+            session.agentId,
+          ),
+          sourceLabel: t(`workboard.sessionsBoard.source.${session.source}`),
+          status: {
+            state: session.run === "active" ? "running" : session.run,
+            label: t(`workboard.sessionsBoard.run.${session.run}`),
+            detail: "",
+            visible: true,
+            tone: session.run === "active" ? "live" : session.run === "failed" ? "blocked" : "idle",
+          } satisfies SessionStatusPresentation,
+          pullRequests: session.pullRequests.toSorted(
+            (left, right) =>
+              PULL_REQUEST_STATE_PRIORITY[left.state] - PULL_REQUEST_STATE_PRIORITY[right.state],
+          ),
+        };
+      });
+    const sessionsByColumn = Map.groupBy(sessions, (session) => session.columnId);
     const scope = snapshot?.board.sessions?.scope ?? props.board.sessions?.scope;
     const filtered = hasSessionsScopeFilters(scope);
     const scopedEmpty =
@@ -155,7 +166,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
         label: column.label,
         description: column.description,
         color: host.components.resolveAppearanceColor(column.color) || "var(--muted)",
-        sessions: sessions.filter((session) => session.columnId === column.id),
+        sessions: sessionsByColumn.get(column.id) ?? [],
       })),
     };
   });
@@ -313,9 +324,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
                             },
                           ]}
                           data-session-key={session().key}
-                          title={[session().title, session().sourceLabel, session().reason]
-                            .filter(Boolean)
-                            .join("\n")}
+                          aria-busy={session().moving ? "true" : undefined}
                           draggable={state().writable ? "true" : "false"}
                           onClick={() =>
                             props.host.sessions.open({
@@ -327,7 +336,17 @@ export function SessionsBoard(props: SessionsBoardProps) {
                           onDragEnd={() => props.controller.drag()}
                         >
                           <span class="workboard-session-tile__header">
-                            <button class="workboard-session-tile__title" type="button">
+                            <button
+                              class="workboard-session-tile__title"
+                              type="button"
+                              aria-description={
+                                session().moving
+                                  ? undefined
+                                  : [session().sourceLabel, session().reason]
+                                      .filter(Boolean)
+                                      .join("\n")
+                              }
+                            >
                               {session().title}
                             </button>
                             {state().canWrite ? (
@@ -356,7 +375,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
                           <span class="workboard-session-tile__meta">
                             <span
                               class="workboard-session-tile__agent"
-                              title={`${session().agentName} (agent:${session().agentId})`}
+                              aria-description={`agent:${session().agentId}`}
                             >
                               <AgentAvatar
                                 agentId={session().agentId}
@@ -381,9 +400,13 @@ export function SessionsBoard(props: SessionsBoardProps) {
                           ) : null}
                           <span
                             class="workboard-session-tile__time"
-                            title={formatDateTimeMs(session().lastActivityAt)}
+                            aria-description={formatDateTimeMs(session().lastActivityAt)}
                           >
-                            <RelativeTime timestamp={session().lastActivityAt} now={Date.now()} />
+                            {session().moving ? (
+                              t("workboard.sessionsBoard.moving")
+                            ) : (
+                              <RelativeTime timestamp={session().lastActivityAt} now={Date.now()} />
+                            )}
                           </span>
                         </div>
                       )}

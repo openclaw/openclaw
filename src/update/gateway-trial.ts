@@ -1,5 +1,6 @@
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunStep } from "../infra/update-run-record.js";
 import {
@@ -17,7 +18,7 @@ import {
   collectReleases,
   readTrial,
   readUpdateLock,
-  releaseUpdateLock,
+  retireDeadUpdateLock,
   resolvePrefix,
   writeTrial,
   type Trial,
@@ -98,21 +99,19 @@ export function schedulePluginMaintenance(): void {
         if (getAsyncWorkSignal()?.aborted) {
           return;
         }
-        const nextAction =
-          pluginIds.length > 0
-            ? `openclaw plugins reload ${pluginIds.join(" ")}`
-            : "openclaw plugins update --all";
+        const { fact } = createPluginMaintenanceRetry(
+          pluginIds.length ? "reload" : "update",
+          pluginIds,
+        );
         step = {
           ...step,
           step: "plugins",
           status: "failed",
           endedAtMs: Date.now(),
-          detail: redactSensitiveText(
-            [step?.detail, String(error), `Run \`${nextAction}\` to retry activation.`]
-              .filter(Boolean)
-              .join("\n"),
-            { mode: "tools" },
-          ),
+          failureFacts: [fact],
+          detail: redactSensitiveText([step?.detail, String(error)].filter(Boolean).join("\n"), {
+            mode: "tools",
+          }),
         };
       }
       // History is only an output: ordinary boots neither create runs nor send notices.
@@ -128,7 +127,7 @@ export function schedulePluginMaintenance(): void {
       } else if (step.detail) {
         // A successful child can defer repair. With no writable history step,
         // its warning detail is the operator's only recovery guidance.
-        log.warn(step.detail);
+        log.warn([step.detail, step.failureFacts?.[0]?.message].filter(Boolean).join("\n"));
       }
     }, getAsyncWorkSignal()),
   );
@@ -171,7 +170,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     // The terminal trial handed ownership to this Gateway, not its expired preparer.
     const preparationLock = await readUpdateLock(prefix);
     if (preparationLock?.dead) {
-      await releaseUpdateLock(prefix);
+      await retireDeadUpdateLock(preparationLock, prefix);
     }
     await recordUpdateRunVerificationAsync(trial.runId, {
       runningVersion: VERSION,
@@ -231,7 +230,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     if ((await getUpdateRunAsync(lock.runId))?.status === "running") {
       await finishUpdateRunAsync(lock.runId, { status: "failed", reason: "interrupted" });
     }
-    await releaseUpdateLock(prefix);
+    await retireDeadUpdateLock(lock, prefix);
   }
 }
 

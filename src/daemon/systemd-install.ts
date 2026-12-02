@@ -210,7 +210,7 @@ async function writeSystemdUnit(
     warn,
     beforeRecovery,
   }: Omit<GatewayServiceInstallArgs, "stdout">,
-  load?: (beforeAction?: (action: string) => void) => Promise<void>,
+  load?: (replacing: boolean, beforeAction?: (action: string) => void) => Promise<void>,
 ): Promise<{ unitPath: string; backedUp: boolean }> {
   await withGatewayServiceInstallationRecovery(
     async () => {
@@ -455,9 +455,12 @@ async function writeSystemdUnit(
       }
       if (load) {
         if (recovery) {
-          await withGatewayServiceInstallationRecovery(() => load(recovery.beforeAction), restore);
+          await withGatewayServiceInstallationRecovery(
+            () => load(existingUnit !== null, recovery.beforeAction),
+            restore,
+          );
         } else {
-          await load();
+          await load(existingUnit !== null);
         }
       }
       return { unitPath, backedUp: existingUnit !== null };
@@ -559,7 +562,7 @@ export async function stageSystemdService({
 export async function installSystemdService(
   args: GatewayServiceInstallArgs,
 ): Promise<{ unitPath: string }> {
-  const load = async (beforeAction?: (action: string) => void) => {
+  const load = async (replacing: boolean, beforeAction?: (action: string) => void) => {
     const { env, preserveAutoStart } = args;
     const unitName = `${resolveSystemdServiceName(env)}.service`;
     // A system unit may appear after publication. Refuse before the user manager
@@ -590,12 +593,15 @@ export async function installSystemdService(
       }
       throw new Error(`systemctl ${action} failed: ${detail || "unknown error"}`.trim());
     };
-    for (const action of ["daemon-reload", "enable", "restart"] as const) {
-      if (action === "enable" && preserveAutoStart) {
-        continue;
-      }
-      await runActivation(action);
+    await runActivation("daemon-reload");
+    if (!preserveAutoStart) {
+      await runActivation("enable");
     }
+    if (replacing) {
+      // Replacing a broken ExecStart does not clear the old unit's start-limit counter.
+      await execSystemctlUser(env, ["reset-failed", unitName]);
+    }
+    await runActivation("restart");
   };
   const { unitPath, backedUp } = await writeSystemdUnit(args, load);
   if (

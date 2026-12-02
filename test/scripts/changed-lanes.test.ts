@@ -874,6 +874,7 @@ describe("scripts/changed-lanes", () => {
   it.each([
     ["config/assertion-safety-baseline.txt", "check:assertion-safety"],
     ["config/max-lines-baseline.txt", "check:max-lines-ratchet"],
+    ["config/update-lines-baseline.txt", "check:update-lines-ratchet"],
   ])("targets mixed-owner lint while retaining the guard for %s", (baseline, guard) => {
     const result = detectChangedLanes([
       baseline,

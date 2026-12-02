@@ -243,7 +243,7 @@ describe("isolated Vitest admission", () => {
     },
   );
   it.each([
-    ["test/vitest/vitest.unit-fast.config.ts", "src/plugins/source-checkout-runtime.test.ts"],
+    ["test/vitest/vitest.bundled.config.ts", "src/plugins/loader.test.ts"],
     [
       "test/vitest/vitest.ui-e2e.config.ts",
       "ui/src/e2e/command-palette-catalog.real-gateway.e2e.test.ts",

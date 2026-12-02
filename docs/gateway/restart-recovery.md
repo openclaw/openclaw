@@ -575,8 +575,11 @@ On macOS, a terminated update helper can leave the selected Gateway LaunchAgent
 installed but unloaded and disabled across logins. `openclaw doctor` and
 `openclaw doctor --fix` diagnose this state. After successful standalone repair,
 `--fix` starts and verifies an already-stopped managed Gateway whose service
-targets the current installation. Update-time Doctor leaves activation with the
-updater. If the update was interrupted or installation safety is uncertain,
+targets the current installation. An explicit `openclaw gateway stop --disable`
+records the operator’s decision, even when the updater already unloaded the service.
+After interactive repairs, Doctor asks whether to turn that Gateway back on. The default is No.
+With `--fix`, `--yes`, or `--non-interactive`, Doctor leaves it stopped and prints the start command. Update-time Doctor
+leaves activation with the updater. If the update was interrupted or installation safety is uncertain,
 rerun `openclaw update` or use Doctor and triage before starting it manually.
 Once verified, run `openclaw gateway start` (or
 `openclaw --profile <profile> gateway start`) to re-enable and start that service.

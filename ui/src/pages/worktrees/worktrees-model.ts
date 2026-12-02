@@ -20,6 +20,19 @@ import { createManagedWorktree } from "../../lib/worktrees/create-worktree.ts";
 
 registerSessionOrganizationEnglish();
 
+export function cleanupReason(reason: string) {
+  if (reason.startsWith("Checkout preserved: nested-repository;")) {
+    return t("worktrees.nestedRepositoryReason");
+  }
+  if (reason.startsWith("Checkout preserved: repository-corrupt; repair the checkout,")) {
+    return t("worktrees.damagedRepositoryReason");
+  }
+  if (reason.startsWith("Checkout preserved: permission-denied; repair the checkout,")) {
+    return t("worktrees.permissionReason");
+  }
+  return reason;
+}
+
 /** Request admission stays synchronous while Solid projects this page's presentation. */
 export class WorktreesModel {
   records: WorktreeRecord[] = [];
@@ -163,14 +176,26 @@ export class WorktreesModel {
     if (!scope || !this.operatorAccess.canAdmin || this.operationPending) {
       return;
     }
-    if (
-      !(await showConfirmDialog({
-        title: t("worktrees.confirmDeleteCheckout"),
-        message: t("worktrees.confirmDeleteBody"),
+    const preserved = record.cleanup?.state === "preserved" ? record.cleanup : undefined;
+    const confirmRetry = (reason: string) =>
+      showConfirmDialog({
+        title: t("worktrees.retryCleanup"),
+        message: t("worktrees.confirmRetryCleanup", { reason: cleanupReason(reason) }),
         details: record.path,
-        confirmLabel: t("common.delete"),
+        confirmLabel: t("common.retry"),
         danger: true,
-      })) ||
+      });
+    const confirmed = preserved
+      ? await confirmRetry(preserved.reason)
+      : await showConfirmDialog({
+          title: t("worktrees.confirmDeleteCheckout"),
+          message: t("worktrees.confirmDeleteBody"),
+          details: record.path,
+          confirmLabel: t("common.delete"),
+          danger: true,
+        });
+    if (
+      !confirmed ||
       !this.gateway.isCurrent(scope) ||
       !this.operatorAccess.canAdmin ||
       this.operationPending
@@ -182,19 +207,26 @@ export class WorktreesModel {
     await this.runOperation(scope, async () => {
       const result = await scope.client.request<WorktreesRemoveResult>("worktrees.remove", {
         id: record.id,
+        ...(preserved ? { retryPreserved: true } : {}),
       });
       if (!this.gateway.isCurrent(scope) || result.removed) {
         return;
       }
       const retryPreserved = Boolean(result.preserved);
       const reason = result.preserved?.reason ?? result.snapshotError ?? "";
-      const retry = await showConfirmDialog({
-        title: retryPreserved ? t("common.retry") : t("worktrees.confirmForceDeleteTitle"),
-        message: retryPreserved ? reason : t("worktrees.confirmForceDelete", { error: reason }),
-        details: record.path,
-        confirmLabel: retryPreserved ? t("common.retry") : t("common.delete"),
-        danger: true,
-      });
+      if (preserved) {
+        this.update({ error: reason || null });
+        return;
+      }
+      const retry = retryPreserved
+        ? await confirmRetry(reason)
+        : await showConfirmDialog({
+            title: t("worktrees.confirmForceDeleteTitle"),
+            message: t("worktrees.confirmForceDelete", { error: reason }),
+            details: record.path,
+            confirmLabel: t("common.delete"),
+            danger: true,
+          });
       if (!this.gateway.isCurrent(scope) || !this.operatorAccess.canAdmin) {
         return;
       }

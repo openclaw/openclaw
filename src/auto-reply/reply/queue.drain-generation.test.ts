@@ -62,7 +62,7 @@ describe.each(["followup", "collect"] as const)("queued %s", (mode) => {
         expect(finishCorrelation).toHaveBeenCalledTimes(custody === "unadopted" ? 1 : 0);
         expect(getExistingFollowupQueue(key)).toBeUndefined();
       } finally {
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
       }
     },
   );
@@ -170,7 +170,7 @@ describe.each(["followup", "collect"] as const)("queued %s", (mode) => {
       await vi.advanceTimersByTimeAsync(250);
       if (outcome === "shutdown") {
         expect(claim?.released).toBe(true);
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         await vi.advanceTimersByTimeAsync(0);
       }
       await queued.controllerInput!.settlement.promise;
@@ -183,7 +183,7 @@ describe.each(["followup", "collect"] as const)("queued %s", (mode) => {
       expect(getExistingFollowupQueue(key)).toBeUndefined();
     } finally {
       release?.();
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
       await predecessor.dispose();
       restoreActivePluginRegistrySnapshot(original);
     }

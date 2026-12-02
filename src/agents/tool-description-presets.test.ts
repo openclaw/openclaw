@@ -13,11 +13,15 @@ import {
 it("keeps ask_user native-control requirements visible to the model", () => {
   const description = describeAskUserTool();
 
+  expect(description).toContain("only the actual question or human-action request");
+  expect(description).toContain("preamble, progress, context, commands, and explanatory prose");
+  expect(description).toContain("regular assistant message BEFORE calling this tool");
   expect(description).toContain("exactly one question per call");
   expect(description).toContain("native controls");
   expect(description).toContain("Put every selectable choice in `options`");
   expect(description).toContain("Use `multiSelect` only");
   expect(description).toContain("observed external prerequisite");
+  expect(description).toContain("try supported recovery within current permissions before asking");
   expect(description).toContain("Do not invent approval or manual prerequisites");
   expect(description).toContain("not the current user-requested turn");
   expect(description).toContain("finish the turn first");
