@@ -16,7 +16,10 @@ import {
   liveSessions,
 } from "./sessions-page.test-support.ts";
 
-vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: vi.fn() }));
+vi.mock("../../components/confirm-dialog.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/confirm-dialog.ts")>()),
+  showConfirmDialog: vi.fn(),
+}));
 vi.mock("../../components/input-dialog.tsx", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/input-dialog.tsx")>()),
   showInputDialog: vi.fn(),
