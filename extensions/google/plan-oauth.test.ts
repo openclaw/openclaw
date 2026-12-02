@@ -8,6 +8,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerGooglePlanChatPaste } from "./plan-chat-paste.js";
 import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.js";
 
+// Plugin state is host-brokered; tests keep the plugin's keyed store in memory.
+const pluginState = vi.hoisted(() => new Map<string, unknown>());
+vi.mock("openclaw/plugin-sdk/plugin-state-store-runtime", () => ({
+  createPluginStateKeyedStore: (pluginId: string, { namespace }: { namespace: string }) => {
+    const id = (key: string) => `${pluginId}/${namespace}/${key}`;
+    return {
+      register: async (key: string, value: unknown) => void pluginState.set(id(key), value),
+      lookup: async (key: string) => pluginState.get(id(key)),
+      delete: async (key: string) => pluginState.delete(id(key)),
+    };
+  },
+}));
+
 const CLIENT_ID = "627614795142-8cahe9iqbo1i08bqtjap2dap8gtd1p2f.apps.googleusercontent.com";
 
 type Sent = { body: URLSearchParams; dpop: string };
@@ -365,6 +378,56 @@ describe("Sign in with Google (AI Ultra)", () => {
     server.close(() => closed.resolve());
     await closed.promise;
   });
+
+  it.each([
+    ["without the Gemini permission", { scope: "openid email" }],
+    ["without a refresh token", { refresh_token: undefined }],
+  ])(
+    "asks for consent on the next sign-in only after one comes back %s",
+    async (_case, shortGrant) => {
+      pluginState.clear();
+      const urls: URL[] = [];
+      let grant: Record<string, unknown> = shortGrant;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          Response.json({
+            access_token: "access",
+            expires_in: 3599,
+            refresh_token: "refresh",
+            scope: "openid email https://www.googleapis.com/auth/generative-language.peruserquota",
+            id_token: `e30.${Buffer.from(
+              JSON.stringify({
+                iss: "https://accounts.google.com",
+                aud: CLIENT_ID,
+                sub: "1076915035",
+                email: "user@example.com",
+                nonce: urls.at(-1)?.searchParams.get("nonce"),
+                exp: Math.floor(Date.now() / 1000) + 3600,
+              }),
+            ).toString("base64url")}.sig`,
+            ...grant,
+          }),
+        ),
+      );
+      const signIn = () =>
+        googlePlanAuthMethod.run(
+          signInContext(async (url) => {
+            urls.push(url);
+            return `${url.searchParams.get("redirect_uri")}?code=auth-code&state=${url.searchParams.get("state")}`;
+          }),
+        );
+
+      await expect(signIn()).rejects.toThrow();
+      grant = {};
+      await signIn();
+      await signIn();
+
+      expect(urls.map((url) => url.searchParams.get("prompt"))).toEqual([null, "consent", null]);
+      expect(urls[1]?.searchParams.get("login_hint")).toBe("user@example.com");
+      expect(urls[2]?.searchParams.get("login_hint")).toBeNull();
+    },
+  );
 });
 
 describe("signing in again to a Google AI Ultra plan account", () => {

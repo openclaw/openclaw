@@ -13,6 +13,7 @@ import type {
   ProviderAuthMethod,
   ProviderAuthResult,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { createPluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-store-runtime";
 import {
   buildOauthProviderAuthResult,
   generatePkceVerifierChallenge,
@@ -262,18 +263,27 @@ async function exchangeCode(
     },
     ctx.signal,
   );
-  if (!hasPlanScope(token.scope)) {
-    throw new ProviderAuthFailure("scope_missing", {
-      providerDetail:
-        'Google sign-in finished without the Gemini permission. When you sign in again, keep "Use your Google Account to access generative AI capabilities" checked.',
-    });
-  }
-  if (!token.refresh) {
-    throw new ProviderAuthFailure("grant_rejected", {
-      providerDetail: "Google returned no refresh token for this sign-in.",
-    });
+  if (!hasPlanScope(token.scope) || !token.refresh) {
+    // Google remembers a partial grant and can skip its consent screen next time, so the
+    // next sign-in asks for consent again (Google: omit prompt unless the grant came back short).
+    let email: string | undefined;
+    try {
+      email = readIdentity(token.idToken, attempt.nonce).email;
+    } catch {
+      // The hint is optional; consent alone lets the user fix the grant.
+    }
+    await reconsentStore(ctx).register(RECONSENT_KEY, email ? { email } : {});
+    throw hasPlanScope(token.scope)
+      ? new ProviderAuthFailure("grant_rejected", {
+          providerDetail: "Google returned no refresh token for this sign-in.",
+        })
+      : new ProviderAuthFailure("scope_missing", {
+          providerDetail:
+            'Google sign-in finished without the Gemini permission. When you sign in again, keep "Use your Google Account to access generative AI capabilities" checked.',
+        });
   }
   const { sub, email } = readIdentity(token.idToken, attempt.nonce);
+  await reconsentStore(ctx).delete(RECONSENT_KEY);
   // Signing in again keeps the account's existing profile (multi-account by Google `sub`).
   const existing = ctx.existingProfiles?.find(
     ({ credential }) =>
@@ -308,11 +318,22 @@ async function exchangeCode(
   });
 }
 
+// One machine-local fact: the last sign-in came back short, so the next one asks for consent.
+const RECONSENT_KEY = "next-sign-in";
+function reconsentStore(ctx: Pick<ProviderAuthContext, "env">) {
+  return createPluginStateKeyedStore<{ email?: string }>("google", {
+    namespace: "plan-reconsent",
+    maxEntries: 1,
+    env: ctx.env,
+  });
+}
+
 function buildAuthorizeUrl(params: {
   challenge: string;
   state: string;
   nonce: string;
   redirectUri: string;
+  reconsent?: { email?: string };
 }) {
   return `${AUTH_URL}?${new URLSearchParams({
     client_id: CLIENT_ID,
@@ -323,6 +344,8 @@ function buildAuthorizeUrl(params: {
     code_challenge_method: "S256",
     state: params.state,
     nonce: params.nonce,
+    ...(params.reconsent ? { prompt: "consent" } : {}),
+    ...(params.reconsent?.email ? { login_hint: params.reconsent.email } : {}),
   })}`;
 }
 
@@ -344,8 +367,9 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const { verifier, challenge } = generatePkceVerifierChallenge();
   const state = generateOAuthState();
   const nonce = generateOAuthState();
+  const reconsent = await reconsentStore(ctx).lookup(RECONSENT_KEY);
   const authorizeUrl = (redirectUri: string) =>
-    buildAuthorizeUrl({ challenge, state, nonce, redirectUri });
+    buildAuthorizeUrl({ challenge, state, nonce, redirectUri, reconsent });
   const chatLogin =
     ctx.isRemote && ctx.oauth.authorize !== undefined && ctx.prompter.openUrl === undefined;
 
