@@ -11,7 +11,8 @@ import UniformTypeIdentifiers
 enum PhotoAlbumFixture {
     static var messages: [OpenClawChatMessage]? {
         #if DEBUG
-        self.message(timestamp: Date().timeIntervalSince1970 * 1000).map { [$0] }
+        SinglePhotoFixture.current?.messages ?? self.message(timestamp: Date().timeIntervalSince1970 * 1000)
+            .map { [$0] }
         #else
         nil
         #endif
@@ -111,7 +112,10 @@ extension LocalFixtureChatTransport {
         playback _: OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
     {
         guard kind == .image else { return nil }
-        return PhotoAlbumFixture.image(id: artifactId, side: 768).map(OpenClawChatLoadedMedia.data)
+        let image = SinglePhotoFixture.current?.image(id: artifactId) ?? PhotoAlbumFixture.image(
+            id: artifactId,
+            side: 768)
+        return image.map(OpenClawChatLoadedMedia.data)
     }
 }
 #endif
