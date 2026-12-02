@@ -769,8 +769,18 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         1_048_576,
         "Unattended update removed or changed the saved Ollama Cloud output cap",
       );
+      let configBackup = env.OPENCLAW_CONFIG_PATH + ".pre-update";
+      if (reportsRun) {
+        // The resident launcher restores the preimage named by this release's trial manifest.
+        const manifest = readJson(path.join(path.dirname(selectedPackageRelease.path), ".restore"));
+        assert.equal(manifest.runId, recorded.runId, "Config backup belongs to another update");
+        configBackup = manifest.files.find(
+          (entry) => entry.live === env.OPENCLAW_CONFIG_PATH,
+        )?.preimage;
+        assert(configBackup, "Restore manifest omitted the original config");
+      }
       assert.deepEqual(
-        readJson(env.OPENCLAW_CONFIG_PATH + ".pre-update").plugins.entries["memory-wiki"].config,
+        readJson(configBackup).plugins.entries["memory-wiki"].config,
         legacyWikiConfig,
         "Update backup lost the original Memory Wiki settings",
       );
