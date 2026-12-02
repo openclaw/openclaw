@@ -61,7 +61,7 @@ for (const [draft, flush] of [
   ["/btw What did that mean?", "before"],
   ["/btw What did that mean?", "after"],
   ["/followup Keep these notes", "before"],
-]) {
+] as const) {
   it(`keeps "${draft}" when input flushes ${flush} reset finishes`, async ({ signal }) => {
     const resetReleasePath = path.join(tempDirs.make("openclaw-command-reset-"), "release");
     const fixture = await startTuiFixture({
