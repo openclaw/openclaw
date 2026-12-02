@@ -308,6 +308,9 @@ export function createPluginRegistry(registryOptions: PluginRegistryParams) {
           }
         : {}),
       handlers: {
+        ...(registrationMode === "full"
+          ? { registerFilePreviewProvider: bound.registerFilePreviewProvider }
+          : {}),
         ...(registrationCapabilities.capabilityHandlers
           ? {
               ...bound,

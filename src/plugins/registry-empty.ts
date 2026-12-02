@@ -10,6 +10,7 @@ export const pluginArrays = [
   "providers",
   "modelCatalogProviders",
   "sessionCatalogs",
+  "filePreviewProviders",
   "cliBackends",
   "decisionProviders",
   "embeddingProviders",

@@ -262,6 +262,7 @@ export function SidebarFileFallback(props: {
   name: string;
   file: FilePreviewSource;
   controls: FileViewControls;
+  previewText?: string;
 }) {
   return (
     <section class="sidebar-file-view sidebar-file-view--desktop">
@@ -287,20 +288,29 @@ export function SidebarFileFallback(props: {
         </div>
       </div>
       <div class="sidebar-file-view__workspace-body">
-        <PanelEmptyState
-          presentation="desktop"
-          icon={<Icon name="fileText" />}
-          heading={t("chat.attachments.previewUnavailable")}
-          description={t("chat.detailPanel.downloadToView")}
-          action={
-            <FileDownloadButton
-              scopeKey={props.file.artifactId ?? props.file.path}
-              download={props.file.download}
-              class="btn btn--sm"
-              showLabel
+        <Show
+          when={props.previewText !== undefined}
+          fallback={
+            <PanelEmptyState
+              presentation="desktop"
+              icon={<Icon name="fileText" />}
+              heading={t("chat.attachments.previewUnavailable")}
+              description={t("chat.detailPanel.downloadToView")}
+              action={
+                <FileDownloadButton
+                  scopeKey={props.file.artifactId ?? props.file.path}
+                  download={props.file.download}
+                  class="btn btn--sm"
+                  showLabel
+                />
+              }
             />
           }
-        />
+        >
+          <pre class="sidebar-attachment-preview__text" data-plugin-file-preview="true">
+            {props.previewText}
+          </pre>
+        </Show>
       </div>
     </section>
   );

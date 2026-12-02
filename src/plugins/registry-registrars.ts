@@ -85,6 +85,28 @@ function startDecisionProviderService() {}
 export function createPluginRegistrars(state: PluginRegistryState) {
   const { registry, reportRegistrationError, reportRegistrationWarning } = state;
   const providers = createProviderRegistrars(state);
+  const registerFilePreviewProvider = (
+    record: PluginRecord,
+    provider: Parameters<OpenClawPluginApi["registerFilePreviewProvider"]>[0],
+  ) => {
+    if (
+      !canRegisterInstalledTrustedHook(record) ||
+      !Array.isArray(provider?.extensions) ||
+      provider.extensions.length === 0 ||
+      provider.extensions.length > 32 ||
+      !Array.from(provider.extensions).every(
+        (ext) => typeof ext === "string" && /^\.[a-z0-9][a-z0-9_-]{0,31}$/.test(ext),
+      ) ||
+      typeof provider.render !== "function"
+    ) {
+      reportRegistrationError(
+        record,
+        "file preview providers require an explicitly enabled plugin and valid extensions and renderer",
+      );
+      return;
+    }
+    registry.filePreviewProviders.push(state.createRegistration(record, { provider }));
+  };
 
   const registerDecisionProvider = (
     record: PluginRecord,
@@ -639,6 +661,7 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     registerTypedHook,
     ...createNetworkRegistrars(state),
     ...providers,
+    registerFilePreviewProvider,
     ...createOperationRegistrars(state),
     ...createHostRegistrars(state),
     ...createMemoryRegistrars(state),

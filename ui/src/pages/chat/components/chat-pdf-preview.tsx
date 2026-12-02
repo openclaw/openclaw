@@ -25,14 +25,6 @@ const PDF_PREVIEW_TIMEOUT_MS = 10_000;
 // Chromium uses view/navpanes; Firefox uses zoom/pagemode. Keep the native toolbar.
 const PDF_VIEWER_FRAGMENT = "#view=FitH&navpanes=0&zoom=page-width&pagemode=none";
 
-export function isPdfAttachment(rawMimeType: string, filename: string): boolean {
-  const mimeType = rawMimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  return (
-    mimeType === "application/pdf" ||
-    ((!mimeType || mimeType === "application/octet-stream") && /\.pdf$/i.test(filename))
-  );
-}
-
 /** Owns the bounded, browser-native PDF surface for same-origin attachments. */
 export function ChatPdfPreview(props: {
   src: string;

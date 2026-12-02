@@ -294,6 +294,7 @@ async function handleSessionFilesRead(
                 : await getSessionWorkspaceFile({
                     ...loaded,
                     ...query,
+                    includePluginPreview: request.params.includePluginPreview,
                     assertCurrent,
                     authorizeHostRead: hostRead.authorizeHostRead,
                   });

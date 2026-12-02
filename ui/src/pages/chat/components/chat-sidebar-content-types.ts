@@ -222,6 +222,7 @@ export type AttachmentSidebarRuntime = {
 export type AttachmentSidebarContent = Omit<AttachmentSidebarSource, "src"> & {
   kind: "attachment";
   file?: FilePreviewSource;
+  pluginPreviewText?: string;
   attachmentKind?: "audio" | "video" | "document" | "image";
   /** Reads the original through its media owner without selecting a download-only renderer. */
   readForAttachment?: (

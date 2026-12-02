@@ -73,11 +73,16 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
   const getFile = (
     key: string,
     path: string,
-    options: { agentId?: string | null; messageEntryId?: string } = {},
+    options: {
+      agentId?: string | null;
+      messageEntryId?: string;
+      includePluginPreview?: boolean;
+    } = {},
   ) =>
     requestCurrent<SessionWorkspaceGetResult>("sessions.files.get", {
       sessionKey: key,
       path,
+      ...(options.includePluginPreview ? { includePluginPreview: true } : {}),
       ...(options.messageEntryId ? { messageEntryId: options.messageEntryId } : {}),
       ...(options.agentId?.trim() ? { agentId: options.agentId.trim() } : {}),
     });

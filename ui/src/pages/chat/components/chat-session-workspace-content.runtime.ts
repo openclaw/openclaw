@@ -158,13 +158,14 @@ function createSessionWorkspaceFileContent(
       root: result.root,
       download,
     };
-    if (file.mimeType === "application/pdf") {
+    if (file.mimeType === "application/pdf" || file.pluginPreviewText !== undefined) {
       return {
         kind: "attachment",
         attachmentKind: "document",
         title: name,
         mimeType: file.mimeType,
         sizeBytes: file.size,
+        pluginPreviewText: file.pluginPreviewText,
         sourceIdentity: JSON.stringify([
           gatewayUrl,
           result.sessionKey,
@@ -451,7 +452,11 @@ async function readSessionFileReference(
   path: string,
   messageEntryId?: string,
 ): Promise<{ result: SessionWorkspaceGetResult; actionPath: string } | null> {
-  const options = { agentId, ...(messageEntryId ? { messageEntryId } : {}) };
+  const options = {
+    agentId,
+    includePluginPreview: true,
+    ...(messageEntryId ? { messageEntryId } : {}),
+  };
   const read = async (actionPath: string) => {
     try {
       const result = await state.sessions.getFile(sessionKey, actionPath, options);
