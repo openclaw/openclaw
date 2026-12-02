@@ -6,7 +6,9 @@ import {
   stylePromptTitle,
 } from "../../packages/terminal-core/src/prompt-style.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { resolveConfigPath } from "../config/config.js";
+import { readSourceConfigBestEffort, resolveConfigPath } from "../config/config.js";
+import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
+import { createNewerSqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { resolveCleanupPlanForDryRun, resolveCleanupPlanForRemoval } from "./cleanup-plan.js";
 import { stopGatewayForCleanup } from "./cleanup-service.js";
@@ -98,6 +100,36 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   }
 
   runtime.log(`Recommended first: ${formatCliCommand("openclaw backup create")}`);
+  if (scope === "config+creds+sessions" && !dryRun) {
+    const { preflightOpenClawDatabaseSchemas } =
+      await import("../state/openclaw-database-preflight.js");
+    const env = process.env;
+    const { incompatible } = await preflightOpenClawDatabaseSchemas(
+      {
+        env,
+        preserveSourceArtifacts: true,
+        configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(
+          await readSourceConfigBestEffort(),
+          { env },
+        ),
+      },
+      "runtime",
+    );
+    const [database] = incompatible;
+    if (database) {
+      runtime.error(
+        createNewerSqliteSchemaVersionError(
+          `OpenClaw ${database.kind} database`,
+          database.path,
+          database.foundVersion,
+          database.supportedVersion,
+          database.writerAppVersion,
+        ).message,
+      );
+      runtime.exit(1);
+      return;
+    }
+  }
   if (dryRun) {
     runtime.log("[dry-run] stop gateway service");
   } else if (!(await stopGatewayForCleanup(runtime, "reset"))) {

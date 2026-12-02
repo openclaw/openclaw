@@ -49,6 +49,7 @@ imports remain owned by Doctor; reset does not recursively delete session direct
 
 - Run `openclaw backup create` first for a restorable snapshot before removing local state.
 - Both scopes that remove sessions require exclusive state ownership, except with `--dry-run`. If an unmanaged or externally supervised Gateway is still running, reset refuses before removing any selected data and asks you to stop it first.
+- Before stopping the managed gateway, `config+creds+sessions` checks whether this build can read the database schemas. If a database requires a newer build, reset refuses without removing config, credentials, or session history.
 - Workspace setup state and attestations are rows in the shared SQLite database. `full` removes them with the state directory. There are no current attestation sidecar files to remove separately.
 - If archive-file removal fails after session rows are deleted, reset reports the exact remaining files for manual cleanup. It never deletes unrelated files merely because their names look like session archives.
 - Once reset acquires ownership, a failure in one session store does not skip cleanup of other stores, config, or the OAuth directory. Failed stores retain any history whose removal was refused.

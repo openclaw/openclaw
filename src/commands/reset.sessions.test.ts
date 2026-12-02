@@ -361,6 +361,33 @@ describe("reset canonical sessions", () => {
       }),
   );
 
+  it.each(["state", "agent"] as const)(
+    "refuses a newer %s schema before removing anything",
+    (kind) =>
+      withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
+        const credentials = await state.writeText("credentials/fixture", "keep credentials");
+        const config = await fs.readFile(state.configPath, "utf8");
+        const databasePath =
+          kind === "state"
+            ? state.statePath("state", "openclaw.sqlite")
+            : sessionScope(state).storePath;
+        await fs.mkdir(path.dirname(databasePath), { recursive: true });
+        {
+          using db = new DatabaseSync(databasePath);
+          db.exec("PRAGMA user_version = 9999");
+        }
+        const { runtime, error } = silentRuntime();
+
+        await expect(reset(runtime)).rejects.toMatchObject({ name: "ExitError", code: 1 });
+
+        expect(error).toHaveBeenCalledWith(
+          expect.stringContaining("uses newer schema version 9999"),
+        );
+        await expectFileText(state.configPath, config);
+        await expectFileText(credentials, "keep credentials");
+      }),
+  );
+
   it("refuses to remove an OAuth directory that contains the active state lock", () =>
     withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
       const marker = await state.writeText("fixture", "keep state");
