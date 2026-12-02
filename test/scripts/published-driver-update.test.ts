@@ -176,7 +176,7 @@ it("compares logical transcripts after SQLite reallocates their physical rowids"
       db.prepare("INSERT INTO published_driver_retained VALUES(41,?)").run(
         "published update keeps π \0 雪",
       );
-      if (!target.agentId) {
+      if (!("agentId" in target)) {
         db.exec("CREATE TABLE node_worker_launches(launch_id TEXT PRIMARY KEY)");
         continue;
       }
@@ -224,7 +224,7 @@ it("compares logical transcripts after SQLite reallocates their physical rowids"
     }
   }
   const before = inspectPublishedDriverSqlite(root, 0);
-  for (const target of targets.filter(({ agentId }) => agentId)) {
+  for (const target of targets.filter((candidate) => "agentId" in candidate)) {
     const db = new DatabaseSync(target.path);
     try {
       db.exec("UPDATE transcript_events SET rowid=rowid+100");
