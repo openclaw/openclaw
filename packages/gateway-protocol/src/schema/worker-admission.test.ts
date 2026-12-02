@@ -419,6 +419,22 @@ describe("worker protocol schemas", () => {
     );
   });
 
+  it.each([
+    { phase: "attempt_started" },
+    { phase: "attempt_completed", outcome: "succeeded" },
+  ])("accepts a long provider tool-call ID in $phase observations", (observation) => {
+    const liveParams = params(
+      event("exec_audit", {
+        ...observation,
+        name: "read",
+        toolCallId: "call_1|" + "x".repeat(451),
+        attemptId: "attempt-1",
+      }),
+    );
+    check(liveRequest, liveParams);
+    check(validateLive, liveParams);
+  });
+
   it("carries provider-issued tool-call IDs longer than the identifier budget", () => {
     // A Copilot diagnostic run produced a 458-character tool-call ID; provider
     // IDs are opaque upstream strings, unlike the internal worker identifiers.

@@ -19004,7 +19004,7 @@ var External = [
       (unique_1901, unique_1902) => External[967].test(unique_1901) || check_2(value[unique_1901]),
     ) &&
     check_302(value.name) &&
-    check_302(value.toolCallId) &&
+    check_292(value.toolCallId) &&
     check_302(value.attemptId) &&
     check_2831(value.phase),
   check_2831 = (value) => typeof value == "string" && value === "attempt_started",
@@ -19021,7 +19021,7 @@ var External = [
       (unique_1903, unique_1904) => External[968].test(unique_1903) || check_2(value[unique_1903]),
     ) &&
     check_302(value.name) &&
-    check_302(value.toolCallId) &&
+    check_292(value.toolCallId) &&
     check_302(value.attemptId) &&
     check_2833(value.phase) &&
     check_2834(value.outcome),

@@ -381,7 +381,7 @@ const WorkerLiveToolCommonProperties = {
 
 const WorkerToolAttemptFields = {
   name: WorkerIdentifierSchema,
-  toolCallId: WorkerIdentifierSchema,
+  toolCallId: WorkerProviderToolCallIdSchema,
   attemptId: WorkerIdentifierSchema,
 };
 const WorkerToolAttemptSchema = Type.Union([
