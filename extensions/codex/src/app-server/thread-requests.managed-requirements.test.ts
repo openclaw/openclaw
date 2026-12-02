@@ -73,7 +73,17 @@ describe("configured app-server managed requirements", () => {
         restrictedToolSurface: false,
         denyWebSearch: true,
       }),
-    ).rejects.toThrow("cannot override required web_search modes");
+    ).rejects.toThrow(
+      'Codex tool policy cannot override required web_search modes: managed requirements set allowedWebSearchModes without "disabled". Ask your administrator to allow "disabled", or remove web_search from this agent\'s tools.deny; no turn was started.',
+    );
+
+    await expect(
+      assertCodexManagedRequirementsDoNotOverrideToolPolicy({ request: rejectRequest } as never, {
+        restrictedToolSurface: true,
+      }),
+    ).rejects.toThrow(
+      'Codex tool policy cannot override required web_search modes: managed requirements set allowedWebSearchModes without "disabled". Ask your administrator to allow "disabled", or select an agent tool policy that allows web_search; no turn was started.',
+    );
 
     const allowRequest = vi.fn(async () => ({
       requirements: { allowedWebSearchModes: ["disabled", "cached"] },

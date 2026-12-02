@@ -651,7 +651,9 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
         throw new Error("Codex configRequirements/read returned invalid web search requirements");
       }
       if (allowedModes.length > 0 && !allowedModes.includes("disabled")) {
-        throw new Error("Codex tool policy cannot override required web_search modes");
+        throw new Error(
+          `Codex tool policy cannot override required web_search modes: managed requirements set allowedWebSearchModes without "disabled". Ask your administrator to allow "disabled", or ${options.denyWebSearch ? "remove web_search from this agent's tools.deny" : "select an agent tool policy that allows web_search"}; no turn was started.`,
+        );
       }
     }
   }
@@ -683,7 +685,9 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
         continue;
       }
       if (enabled && deniedByToolPolicy) {
-        throw new Error(`Codex tool policy cannot override required feature ${feature}`);
+        throw new Error(
+          `Codex tool policy cannot override required feature ${feature}: managed requirements pin features.${feature} on. Ask your administrator to allow disabling features.${feature}, or ${additionalDeniedFeatures.has(canonicalFeature) ? "remove the conflicting tool from this agent's tools.deny" : "select an agent tool policy that allows this feature"}; no turn was started.`,
+        );
       }
     }
   }

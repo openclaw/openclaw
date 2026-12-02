@@ -102,7 +102,9 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
           featureRequirements: { [feature]: true },
         },
       );
-      await expect(result).rejects.toThrow(`cannot override required feature ${feature}`);
+      await expect(result).rejects.toThrow(
+        `Codex tool policy cannot override required feature ${feature}: managed requirements pin features.${feature} on. Ask your administrator to allow disabling features.${feature}, or remove the conflicting tool from this agent's tools.deny; no turn was started.`,
+      );
       expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
     },
   );
@@ -113,7 +115,9 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
       { config: {}, layers: [] },
       { allowedWebSearchModes: ["cached", "live"] },
     );
-    await expect(result).rejects.toThrow("cannot override required web_search modes");
+    await expect(result).rejects.toThrow(
+      'Codex tool policy cannot override required web_search modes: managed requirements set allowedWebSearchModes without "disabled". Ask your administrator to allow "disabled", or remove web_search from this agent\'s tools.deny; no turn was started.',
+    );
     expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
   });
 
@@ -121,7 +125,9 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
     "fails closed when a legacy managed layer pins delegation on (%s) for a session-tool deny",
     async (_shape, configRead) => {
       const { request, result } = run("sessions_send", configRead, {});
-      await expect(result).rejects.toThrow(/cannot override managed feature multi_agent/);
+      await expect(result).rejects.toThrow(
+        /cannot override managed feature multi_agent.*Ask your administrator to allow disabling features\..*tools\.deny; no turn was started\./,
+      );
       expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
     },
   );
@@ -140,7 +146,9 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
         legacy({ [feature]: true }, [`features.${feature}`]),
         {},
       );
-      await expect(result).rejects.toThrow(`cannot override managed feature ${feature}`);
+      await expect(result).rejects.toThrow(
+        `Codex tool policy cannot override managed feature ${feature}: managed configuration pins features.${feature} on. Ask your administrator to allow disabling features.${feature}, or remove the conflicting tool from this agent's tools.deny; no turn was started.`,
+      );
       expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
     },
   );
@@ -155,7 +163,9 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
       },
       {},
     );
-    await expect(result).rejects.toThrow("cannot override managed feature tool_suggest");
+    await expect(result).rejects.toThrow(
+      "Codex tool policy cannot override managed feature tool_suggest: managed configuration pins features.tool_suggest on. Ask your administrator to allow disabling features.tool_suggest, or remove the conflicting tool from this agent's tools.deny; no turn was started.",
+    );
     expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
   });
 
@@ -180,7 +190,8 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
           },
         ],
       },
-      message: "cannot override managed setting tools.experimental_request_user_input.enabled",
+      message:
+        "Codex tool policy cannot override managed setting tools.experimental_request_user_input.enabled: managed configuration pins tools.experimental_request_user_input.enabled on. Ask your administrator to allow disabling tools.experimental_request_user_input.enabled, or remove ask_user from this agent's tools.deny; no turn was started.",
     },
     {
       name: "web_search mode in legacy layer",
@@ -190,7 +201,8 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
         origins: { web_search: { name: LEGACY_FILE, version: "sha256:x" } },
         layers: [],
       },
-      message: "cannot override managed setting web_search",
+      message:
+        'Codex tool policy cannot override managed setting web_search: managed configuration pins web_search to a non-disabled mode. Ask your administrator to allow "disabled", or remove web_search from this agent\'s tools.deny; no turn was started.',
     },
     {
       name: "web_search mode without an origin",
@@ -200,7 +212,8 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
         origins: {},
         layers: [managedLayer({ web_search: "live" })],
       },
-      message: "cannot override managed setting web_search",
+      message:
+        'Codex tool policy cannot override managed setting web_search: managed configuration pins web_search to a non-disabled mode. Ask your administrator to allow "disabled", or remove web_search from this agent\'s tools.deny; no turn was started.',
     },
   ])(
     "fails closed when a legacy managed layer pins $name for a $denied deny",

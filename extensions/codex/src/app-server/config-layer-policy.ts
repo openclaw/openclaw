@@ -167,7 +167,9 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
         // Codex reports a table's (and a boolean's) origin on its enabled field.
         const origin = origins?.[`features.${key}.enabled`] ?? origins?.[`features.${key}`];
         if (isNonOverridable(origin, featureKeys, isCodexFeatureEnabled)) {
-          throw new Error(`Codex tool policy cannot override managed feature ${feature}`);
+          throw new Error(
+            `Codex tool policy cannot override managed feature ${feature}: managed configuration pins features.${key} on. Ask your administrator to allow disabling features.${key}, or remove the conflicting tool from this agent's tools.deny; no turn was started.`,
+          );
         }
       }
     }
@@ -179,7 +181,9 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
       readEffectiveSetting(key) === true &&
       isNonOverridable(origin, [key], (value) => value === true)
     ) {
-      throw new Error(`Codex tool policy cannot override managed setting ${key}`);
+      throw new Error(
+        `Codex tool policy cannot override managed setting ${key}: managed configuration pins ${key} on. Ask your administrator to allow disabling ${key}, or remove ask_user from this agent's tools.deny; no turn was started.`,
+      );
     }
   }
   if (options.webSearchDenied) {
@@ -188,7 +192,9 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
       enablesSearch(readEffectiveSetting("web_search")) &&
       isNonOverridable(origins?.web_search, ["web_search"], enablesSearch)
     ) {
-      throw new Error("Codex tool policy cannot override managed setting web_search");
+      throw new Error(
+        'Codex tool policy cannot override managed setting web_search: managed configuration pins web_search to a non-disabled mode. Ask your administrator to allow "disabled", or remove web_search from this agent\'s tools.deny; no turn was started.',
+      );
     }
   }
 }
