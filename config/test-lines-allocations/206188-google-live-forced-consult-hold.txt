@@ -1,5 +1,5 @@
 # Forced-consult output hold for Google Live (#206188), stacked on #210272 (152 of these lines).
-# The 506 lines above the standard allowance drive the real relay session and the Google provider
+# The 673 lines above the standard allowance drive the real relay session and the Google provider
 # through provider turn orders seen live: reply before, with and after the transcript, cleared and
 # late-played captions, repeated consult calls, and reconnect, cancellation and failed-send paths.
-506
+673
