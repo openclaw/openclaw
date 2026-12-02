@@ -40,6 +40,7 @@ export function claimSessionControllerTask(
   };
   input.taskTurnKind = kind;
   input.task = (claim) => {
+    input.reject = undefined;
     try {
       input.abortSignal.throwIfAborted();
       start(claim);
