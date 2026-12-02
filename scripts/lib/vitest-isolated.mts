@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  sharedVitestExcludePatterns,
+  vitestE2eTestGlob,
+} from "../../test/vitest/vitest.pattern-file.ts";
+import {
+  controlUiE2eTestGlobs,
+  uiE2eRealGatewayTestFiles,
+} from "../../test/vitest/vitest.ui-paths.mjs";
 import { resolvePnpmRunner } from "../pnpm-runner.mts";
 import { resolveFsSafePackageManifest } from "./fs-safe-windows-helper-asset.mts";
 import { copyWorkerNativeArchiveCache } from "./fs-safe-worker-native-assets.mts";
@@ -106,7 +114,9 @@ export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<stri
   }
   const files = collectVitestFileFilters(argv);
   const configs: string[] = [];
-  for (const file of files) {
+  for (const filter of files) {
+    // Check the snapshot key without rewriting Vitest's original file/name filters.
+    const file = filter.replace(/^\.\//u, "");
     if (
       !isIsolatedSourcePath(file) ||
       !/\.(?:test|e2e)\.[cm]?[jt]sx?$/u.test(file) ||
@@ -151,16 +161,17 @@ export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<stri
     if (!values.has(key) && !booleans.has(key)) {
       throw new Error(`Unsupported isolated Vitest option: ${key}`);
     }
-    const value =
-      equals < 0 ? (values.has(key) ? argv[++index] : undefined) : arg.slice(equals + 1);
+    const inline = equals >= 0 && equals < arg.length - 1;
+    const value = inline ? arg.slice(equals + 1) : values.has(key) ? argv[++index] : undefined;
     if (values.has(key) && (!value || value.startsWith("-"))) {
       throw new Error(`Missing value for ${key}`);
     }
     if (key === "--config" || key === "-c") {
-      if (!value || !copied.has(value) || !isIsolatedSourcePath(value)) {
+      const config = value?.replace(/^\.\//u, "");
+      if (!config || !copied.has(config) || !isIsolatedSourcePath(config)) {
         throw new Error("Isolated config must be a tracked relative source file.");
       }
-      configs.push(value);
+      configs.push(config);
     }
     if (key === "--configLoader" && value !== "runner") {
       throw new Error("Isolated Vitest requires the runner config loader.");
@@ -265,6 +276,61 @@ export function isolatedVitestCreateArgs(options: {
 }
 
 type CommandResult = { code: number; stdout: string };
+export async function snapshotIsolatedVitestSource(
+  root: string,
+  snapshot: string,
+  argv: string[],
+  git: (args: string[]) => Promise<CommandResult>,
+) {
+  const listed = await git(["ls-files", "--cached", "-z"]);
+  if (listed.code !== 0) {
+    throw new Error("Cannot enumerate tracked working-tree source.");
+  }
+  const source = copyIsolatedVitestSource(
+    root,
+    snapshot,
+    listed.stdout.split("\0").filter(Boolean),
+  );
+  admitIsolatedVitestArgs(argv, source.copied);
+  if (collectVitestFileFilters(argv).length === 0) {
+    // Discovery ignores Git's ignore rules. Check names, never untracked contents.
+    const candidates = await git([
+      "ls-files",
+      "--cached",
+      "--others",
+      "-z",
+      "--",
+      ...controlUiE2eTestGlobs.map((glob) => ":(glob)" + glob),
+      ...uiE2eRealGatewayTestFiles,
+    ]);
+    if (candidates.code !== 0) {
+      throw new Error("Cannot enumerate Control UI E2E tests.");
+    }
+    const { minimatch } = await import("minimatch");
+    const excluded = sharedVitestExcludePatterns.filter((glob) => glob !== vitestE2eTestGlob);
+    const missing = candidates.stdout
+      .split("\0")
+      .find(
+        (file) =>
+          file &&
+          !source.copied.has(file) &&
+          !excluded.some((glob) => minimatch(file, glob, { dot: true })) &&
+          fs.existsSync(path.join(root, file)),
+      );
+    if (missing) {
+      if (!isIsolatedSourcePath(missing)) {
+        throw new Error(
+          "Control UI E2E discovery includes a private or unsupported source path. Move the test to an admitted source directory.",
+        );
+      }
+      throw new Error(
+        "Stage or move the untracked Control UI E2E test before isolated discovery: " + missing,
+      );
+    }
+  }
+  return source;
+}
+
 export type IsolatedPodmanCommand = (
   args: string[],
   options?: { stream?: boolean; cleanup?: boolean },
@@ -574,11 +640,6 @@ export async function runIsolatedVitest(
     if (config.Env !== undefined && !Array.isArray(config.Env)) {
       throw new Error("Invalid image environment metadata.");
     }
-    const listed = await invoke("git", ["ls-files", "--cached", "-z"]);
-    if (listed.code !== 0) {
-      throw new Error("Cannot enumerate tracked working-tree source.");
-    }
-    const tracked = listed.stdout.split("\0").filter(Boolean);
     const base = path.join(root, ".openclaw", "tmp");
     fs.mkdirSync(base, { recursive: true });
     if (fs.realpathSync(base) !== base) {
@@ -587,8 +648,9 @@ export async function runIsolatedVitest(
     temporary = fs.mkdtempSync(path.join(base, "vitest-isolated-"));
     const snapshot = path.join(temporary, "source");
     fs.mkdirSync(snapshot);
-    const source = copyIsolatedVitestSource(root, snapshot, tracked);
-    admitIsolatedVitestArgs(argv, source.copied);
+    const source = await snapshotIsolatedVitestSource(root, snapshot, argv, (args) =>
+      invoke("git", args),
+    );
     const manifest: unknown = JSON.parse(
       fs.readFileSync(path.join(snapshot, "package.json"), "utf8"),
     );

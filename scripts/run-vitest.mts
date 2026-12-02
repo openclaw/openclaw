@@ -1099,26 +1099,42 @@ export async function runVitest(
   const invocations = execution
     ? resolveBoundedVitestInvocations(vitestArgs, { env })
     : [vitestArgs];
-  const sourceMode =
-    !execution || execution.options.watch || resolveExplicitVitestMode(vitestArgs) === "watch";
+  const watch = execution?.options.watch || resolveExplicitVitestMode(vitestArgs) === "watch";
+  const sourceMode = !execution || watch;
   const config = resolveVitestConfigArg(vitestArgs);
   const relativeConfig = config
     ? toRepoRelativeArg(path.resolve(config), repoRoot)
     : config === null && !sourceMode && process.cwd() === repoRoot
       ? "vitest.config.ts"
       : "";
-  if (relativeConfig === "test/vitest/vitest.ui-e2e.config.ts" && !sourceMode) {
+  if (relativeConfig === "test/vitest/vitest.ui-e2e.config.ts" && (execution || watch)) {
     if (process.platform === "linux" && isSecretEgressProxyEnv(env, "HTTP_PROXY")) {
+      if (watch) {
+        throw new Error(
+          "Control UI watch mode cannot observe host edits in an isolated snapshot. Run once without --watch, or watch on a keyless host.",
+        );
+      }
       const hostInput = Object.keys(env).find(
         (key) =>
           env[key] &&
           (key.startsWith("OPENCLAW_UI_E2E_") ||
             key.startsWith("OPENCLAW_CONTROL_UI_E2E_") ||
-            /^(?:OPENCLAW|DAYBREAK)_(?:.*_)?(?:CAPTURE|PROOF|LIVE|SHOT|SCREENSHOT|VIDEO_DIR|OUTPUT_DIR)(?:_|$)/u.test(
+            /^(?:OPENCLAW|DAYBREAK)_(?:.*_)?(?:CAPTURE|PROOF|LIVE|SHOT|SCREENSHOTS?|VIDEO_DIR|OUTPUT_DIR)(?:_|$)/u.test(
               key,
             ) ||
             key.startsWith("OPENCLAW_DESKTOP_REAL_") ||
-            key === "OPENCLAW_VITEST_INCLUDE_FILE"),
+            key.startsWith("OPENCLAW_GITHUB_TOOL_") ||
+            key.startsWith("OCID_") ||
+            [
+              "OPENCLAW_TERMINAL_UPLOAD_EXPECT_PRESENT",
+              "OPENCLAW_CATALOG_DASHBOARD_MS",
+              "OPENCLAW_DEEPSEEK_UI_PACKAGE",
+              "OPENCLAW_MEMBER_DEVICES_UI_ROOT",
+              "OPENCLAW_E2E_USE_PREBUILT_DIST",
+              "OPENCLAW_VITEST_INCLUDE_FILE",
+              "BUN_BIN",
+              "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH",
+            ].includes(key)),
       );
       if (hostInput) {
         throw new Error(
