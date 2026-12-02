@@ -8,6 +8,7 @@ import {
   modelOption as option,
   modelPickerProps as pickerProps,
   mountModelPicker as mountPicker,
+  selectModelProvider,
   waitForModelMenu as waitForMenu,
 } from "./chat-model-picker.test-support.tsx";
 
@@ -563,4 +564,45 @@ it("renders the Claude login command as code and omits the redundant empty restr
   );
   expect(view.container.textContent).toContain("No models are permitted by your admin.");
   expect(view.container.querySelector("[data-chat-model-policy]")).toBeNull();
+});
+
+it("shows compact names beside the maker's mark and keeps full names for search and screen readers", async () => {
+  const { container } = mountPicker({
+    open: true,
+    selectedModelValue: "openai/gpt-6.2-astra",
+    triggerModelValue: "openai/gpt-6.2-astra",
+    triggerModelLabel: "GPT-6.2 Astra",
+    modelOptions: [
+      option("openai", "gpt-6.2-astra", { label: "GPT-6.2 Astra" }),
+      option("openai", "gpt-6.2-astra-healthcare", { label: "GPT-6.2 Astra Healthcare" }),
+      option("openai", "gpt-5.5", { label: "GPT-5.5" }),
+      option("openai", "team-sol", { label: "6.2 Sol" }),
+      option("openai", "gpt-6.2-sol", { label: "GPT-6.2 Sol" }),
+      option("clawrouter", "anthropic/claude-opus-5-5", { label: "Claude Opus 5.5" }),
+    ],
+  });
+  await waitForMenu(container);
+  const trigger = container.querySelector<HTMLElement>(".chat-controls__model-trigger")!;
+  expect(trigger.querySelector(".chat-controls__inline-select-label")?.textContent).toBe(
+    "6.2 Astra",
+  );
+  expect(trigger.getAttribute("aria-label")).toContain("GPT-6.2 Astra");
+  const row = (value: string) => control(container, "option", value)!;
+  const visible = (value: string) =>
+    row(value).querySelector(".chat-controls__model-option-name")?.textContent;
+  expect(visible("openai/gpt-6.2-astra")).toBe("6.2 Astra");
+  expect(visible("openai/gpt-6.2-astra-healthcare")).toBe("6.2 Astra Healthcare");
+  expect(row("openai/gpt-6.2-astra").getAttribute("aria-label")).toBe("GPT-6.2 Astra");
+  // A version alone names nothing; a custom name keeps the catalog model's family apart from it.
+  expect(visible("openai/gpt-5.5")).toBe("GPT-5.5");
+  expect(visible("openai/team-sol")).toBe("6.2 Sol");
+  expect(visible("openai/gpt-6.2-sol")).toBe("GPT-6.2 Sol");
+  // A router's mark does not say who made the model.
+  selectModelProvider(container, "clawrouter");
+  expect(visible("clawrouter/anthropic/claude-opus-5-5")).toBe("Claude Opus 5.5");
+
+  const search = container.querySelector<HTMLInputElement>(modelControlSelector("search"))!;
+  searchFor(search, "gpt-6.2 astra");
+  expect(row("openai/gpt-6.2-astra").hidden).toBe(false);
+  expect(control(container, "option", "openai/gpt-5.5")?.hidden ?? true).toBe(true);
 });

@@ -146,6 +146,7 @@ function optionPresentation(options: ModelPresentationProps) {
     selected,
     context: contextOption ? context : undefined,
     modelLabel,
+    visibleLabel: options.compactLabel ?? modelLabel,
     runtimeLabel,
     chatOnlyHelp,
     detail,
@@ -418,7 +419,7 @@ function ModelOptionButton(
       </span>
       <span class="chat-controls__model-option-copy">
         <span class="chat-controls__model-option-title">
-          <span class="chat-controls__model-option-name">{props.presentation.modelLabel}</span>
+          <span class="chat-controls__model-option-name">{props.presentation.visibleLabel}</span>
           <Show when={props.entry.isDefault}>
             <span class="chat-controls__model-state-label chat-controls__model-state-label--default">
               {defaultLabel()}

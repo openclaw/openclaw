@@ -188,6 +188,7 @@ struct ChatModelPickerSheet: View {
     @ViewBuilder
     private func rootContent(_ catalog: ChatModelPickerCatalog) -> some View {
         let query = self.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let names = Self.visibleNames(catalog)
         if !query.isEmpty {
             let results = catalog.search(query)
             if results.isEmpty {
@@ -203,7 +204,7 @@ struct ChatModelPickerSheet: View {
                 .accessibilityIdentifier("chat-model-picker-no-results")
             } else {
                 Section {
-                    ForEach(results) { self.modelRow($0, catalog: catalog, showsProvider: true) }
+                    ForEach(results) { self.modelRow($0, catalog: catalog, names: names, showsProvider: true) }
                 }
             }
         } else if self.viewModel.modelChoices.isEmpty {
@@ -228,14 +229,16 @@ struct ChatModelPickerSheet: View {
             // A model can sit in two sections at once; each section keeps its own row identities.
             if !catalog.favorites.isEmpty {
                 Section {
-                    ForEach(catalog.favorites) { self.modelRow($0, catalog: catalog, showsProvider: true) }
+                    ForEach(catalog.favorites) {
+                        self.modelRow($0, catalog: catalog, names: names, showsProvider: true)
+                    }
                 } header: {
                     Text("Favorites").font(OpenClawChatTypography.settingsSectionHeader)
                 }
             }
             if !catalog.recents.isEmpty {
                 Section {
-                    ForEach(catalog.recents) { self.modelRow($0, catalog: catalog, showsProvider: true) }
+                    ForEach(catalog.recents) { self.modelRow($0, catalog: catalog, names: names, showsProvider: true) }
                 } header: {
                     Text("Recent").font(OpenClawChatTypography.settingsSectionHeader)
                 }
@@ -247,7 +250,7 @@ struct ChatModelPickerSheet: View {
             }
             Section {
                 if catalog.providers.count == 1, let provider = catalog.providers.first {
-                    ForEach(provider.models) { self.modelRow($0, catalog: catalog, showsProvider: false) }
+                    ForEach(provider.models) { self.modelRow($0, catalog: catalog, names: names, showsProvider: false) }
                 } else {
                     ForEach(catalog.providers) { self.providerRow($0) }
                 }
@@ -262,15 +265,24 @@ struct ChatModelPickerSheet: View {
         }
     }
 
+    /// Each row's name beside its mark; VoiceOver and search keep the full name.
+    static func visibleNames(_ catalog: ChatModelPickerCatalog) -> [String: String] {
+        ChatModelCompactName.pickerNames(catalog.providers) { section, model in
+            ChatProviderMarks.markProviderID(provider: section.id, modelID: model.modelID)
+        }
+    }
+
     private func modelRow(
         _ model: OpenClawChatModelChoice,
         catalog: ChatModelPickerCatalog,
+        names: [String: String],
         showsProvider: Bool) -> some View
     {
         let provider = catalog.provider(for: model)
         return ChatModelPickerModelRow(
             viewModel: self.viewModel,
             model: model,
+            visibleName: names[model.selectionID],
             providerID: provider?.id ?? model.provider,
             providerName: showsProvider ? provider?.displayName : nil,
             onPick: self.onPick)
@@ -337,6 +349,7 @@ private struct ChatModelPickerProviderPage: View {
 
     var body: some View {
         let provider = self.catalog.providers.first { $0.id == self.providerID }
+        let names = ChatModelPickerSheet.visibleNames(self.catalog)
         List {
             if let provider, self.viewModel.modelAvailabilityIsSessionScoped, let need = provider.signInNeed {
                 ChatModelPickerSignInSection(providerID: provider.id, need: need)
@@ -346,6 +359,7 @@ private struct ChatModelPickerProviderPage: View {
                     ChatModelPickerModelRow(
                         viewModel: self.viewModel,
                         model: model,
+                        visibleName: names[model.selectionID],
                         providerID: self.providerID,
                         providerName: nil,
                         onPick: self.onPick)
@@ -363,6 +377,8 @@ private struct ChatModelPickerProviderPage: View {
 private struct ChatModelPickerModelRow: View {
     let viewModel: OpenClawChatViewModel
     let model: OpenClawChatModelChoice
+    /// Compact beside the maker's mark; nil shows the full name.
+    let visibleName: String?
     let providerID: String
     let providerName: String?
     let onPick: () -> Void
@@ -388,7 +404,8 @@ private struct ChatModelPickerModelRow: View {
                     provider: self.providerID,
                     modelID: self.model.modelID) ?? self.providerID)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: name).font(OpenClawChatTypography.settingsBody).foregroundStyle(Color.primary)
+                    Text(verbatim: self.visibleName ?? name).font(OpenClawChatTypography.settingsBody)
+                        .foregroundStyle(Color.primary)
                     if !detail.isEmpty {
                         Text(verbatim: detail).font(OpenClawChatTypography.settingsFootnote).foregroundStyle(.secondary)
                     }
