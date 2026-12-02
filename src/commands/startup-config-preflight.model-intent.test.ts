@@ -4,6 +4,7 @@ import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js
 import { resolveConfiguredPrimaryModelForAgent } from "../agents/utility-model.js";
 import { runConfigSet } from "../cli/config-cli.js";
 import { createConfigIO } from "../config/io.factory.js";
+import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listManualSetupInferenceDetection } from "../system-agent/setup-inference-detect.js";
 import { applySystemAgentModelSelection } from "../system-agent/setup-model-selection.js";
@@ -56,7 +57,9 @@ it("keeps first-run model setup pending through the Workshop migration, an unrel
       model: "local-fixture/local",
     });
     await io.writeConfigFile(chosen);
-    expect((await read()).agents?.defaults?.model).toEqual({ primary: "local-fixture/local" });
+    expect(resolveAgentModelPrimaryValue((await read()).agents?.defaults?.model)).toBe(
+      "local-fixture/local",
+    );
     expect((await read()).meta?.lastTouchedVersion).not.toBeUndefined();
   });
 });
@@ -79,5 +82,22 @@ it("keeps a generic utility-only config write usable for chat and setup without 
       model: "local",
     });
     expect((await listManualSetupInferenceDetection("main")).setupComplete).toBe(true);
+  });
+});
+
+it("keeps setup pending after a generic utility-only write without provider rows when chat has no model", async () => {
+  await withOpenClawTestState({ label: "generic-utility-without-provider" }, async (state) => {
+    await state.writeConfig({ gateway: { mode: "local" }, plugins: { enabled: false } });
+    await runConfigSet({
+      path: "agents.defaults.utilityModel",
+      value: "openai/gpt-6-astra",
+      cliOptions: {},
+      runtime: createTestRuntime(),
+    });
+    const saved: OpenClawConfig = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+    expect(saved.agents?.defaults?.model).toBeUndefined();
+    expect(saved.meta?.migrations?.utilityModelSeparation).toBeUndefined();
+    expect(resolveDefaultModelForAgent({ cfg: saved, agentId: "main" })).toBeUndefined();
+    expect((await listManualSetupInferenceDetection("main")).setupComplete).toBe(false);
   });
 });
