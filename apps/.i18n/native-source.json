@@ -2755,6 +2755,8 @@
     {"path":"apps/macos/Sources/OpenClaw/GatewayProcessManager+Policy.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.8f37555919219a6f","source":"Stopped"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelAccounts.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.6ee08a87eb7544c6","source":"Claude Code"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelAccounts.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.eb95c9cc37254e9e","source":"Other"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatReplyAttribution.swift","kind":"ui-call","surface":"apple","id":"native.apple.363788441e12b348","source":"Shows the original message"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatReplyAttribution.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.bc1a427cb9fa271e","source":"Reply to %@"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatTimeline.kt","kind":"ui-call","surface":"android","id":"native.android.401c71da65e65d68","source":"Compacted history"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatTimeline.kt","kind":"ui-call","surface":"android","id":"native.android.600c4a8ae1a9d24c","source":"Session reset"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatTimeline.kt","kind":"ui-call","surface":"android","id":"native.android.5e81b684e1330769","source":"System"},
