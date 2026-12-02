@@ -191,8 +191,8 @@ export function selectResetPlacementFactsSql(database: Pick<TranscriptReadDataba
   const facts = getActiveTranscriptKysely(database)
     .selectFrom("session_transcript_active_event_facts as facts")
     .select("facts.dependency_navigation_json")
-    .where("facts.session_id", "=", sql.ref<string>("transcript_events.session_id"))
-    .where("facts.seq", "=", sql.ref<number>("transcript_events.seq"));
+    .where("facts.session_id", "=", sql.ref<string>("transcript_events.session_id")) // kysely-allow-raw: fixed outer column
+    .where("facts.seq", "=", sql.ref<number>("transcript_events.seq")); // kysely-allow-raw: fixed outer column
   const type = transcriptPredicateSql(database.db, "navigation_type");
   return /* kysely-allow-raw: only custom rows and assistant messages can carry placement facts. */ sql<
     string | null

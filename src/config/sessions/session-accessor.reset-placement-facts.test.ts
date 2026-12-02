@@ -31,14 +31,16 @@ it.each([
         timestamp: 1,
       });
       await manager.appendMessageAsync({ ...assistantText("started"), timestamp: 2 });
-      const resultId = await manager.appendMessageAsync({
+      // A pending result, as a background run records it while the chat is mid-turn.
+      const pending = {
         ...assistantText(legacyRows ? "report line. ".repeat(400) : "report ready"),
         provider: "openclaw",
         model: "automation-result",
         excludeFromContext: true,
         openclawModelPlacement: "pending",
         timestamp: 3,
-      });
+      };
+      const resultId = await manager.appendMessageAsync(pending);
       const markerId = await manager.appendCustomEntryAsync(
         BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
         { afterEntryId: manager.getAppendParentId(), resultEntryIds: [resultId] },
@@ -55,7 +57,7 @@ it.each([
              JOIN transcript_events event USING (session_id, seq)
              WHERE identity.session_id = ? AND identity.event_id IN (?, ?) ORDER BY event.seq`,
           )
-          .all(sessionId, resultId, markerId) as { seq: number; compressed: number }[];
+          .all(sessionId, resultId ?? null, markerId) as { seq: number; compressed: number }[];
         expect(rows.map((row) => row.compressed)).toEqual([1, 0]);
         const drop = database.prepare(
           "DELETE FROM session_transcript_active_event_facts WHERE session_id = ? AND seq = ?",
