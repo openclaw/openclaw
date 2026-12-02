@@ -1,10 +1,7 @@
 import { channel } from "node:diagnostics_channel";
 import type { WorkerModelObservation } from "../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
-import {
-  assertWorkerTurnInputAdmitted,
-  getWorkerTurnModelObserver,
-} from "./placement-turn-claim-events.js";
+import { getAdmittedWorkerTurnModelObserver } from "./placement-turn-claim-events.js";
 
 const workerModelChannel = channel("openclaw.worker.model");
 const MAX_MODEL_OBSERVATION_PAST_SKEW_MS = 300_000;
@@ -43,12 +40,14 @@ export function createWorkerModelObservationRpc(
   ) => { ok: boolean },
 ) {
   return async (identity: WorkerConnectionIdentity, request: WorkerModelObservation) => {
-    const owner = getWorkerTurnModelObserver(identity);
-    if (!owner || !validate(identity, request.runEpoch, { kind: "inference" }).ok) {
+    if (!validate(identity, request.runEpoch, { kind: "inference" }).ok) {
       return UNAVAILABLE;
     }
     try {
-      assertWorkerTurnInputAdmitted(identity);
+      const owner = getAdmittedWorkerTurnModelObserver(identity, request.stage);
+      if (!owner) {
+        return UNAVAILABLE;
+      }
       owner(request);
       return { ok: true as const, result: { recorded: true as const } };
     } catch {

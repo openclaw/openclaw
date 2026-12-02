@@ -161,6 +161,19 @@ async function pendingWorker() {
   return { provider, descriptor, worker };
 }
 
+function observeModelCalls() {
+  const observed: Record<string, unknown>[] = [];
+  const events = channel("openclaw.worker.model");
+  const capture = (event: unknown) => {
+    if (isRecord(event)) {
+      observed.push(event);
+    }
+  };
+  events.subscribe(capture);
+  onTestFinished(() => events.unsubscribe(capture));
+  return observed;
+}
+
 function addSiblingModel(startup: NativeInferenceStartup) {
   startup.config.models.push({ ...startup.config.models[0]!, id: "other-worker-model" });
   startup.credentials[`${MODEL.provider}/other-worker-model`] = "synthetic-other-worker-key";
@@ -177,15 +190,7 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("reports two native calls and a provider retry even when Gateway does not acknowledge observations", async () => {
-      const observed: Record<string, unknown>[] = [];
-      const events = channel("openclaw.worker.model");
-      const capture = (event: unknown) => {
-        if (isRecord(event)) {
-          observed.push(event);
-        }
-      };
-      events.subscribe(capture);
-      onTestFinished(() => events.unsubscribe(capture));
+      const observed = observeModelCalls();
       const requests: string[] = [];
       const tool = wireCall("proof", "read", JSON.stringify({ path: "note.txt" }));
       const [answer, secret, rawError] = [
@@ -236,14 +241,8 @@ describe.skipIf(process.platform === "win32")(
       expect(typeof first).toBe("string");
       expect(typeof second).toBe("string");
       expect(first).not.toBe(second);
-      expect(
-        observed.map(({ modelCallId, stage, attempt, httpStatus }) => [
-          modelCallId,
-          stage,
-          attempt,
-          httpStatus,
-        ]),
-      ).toEqual([
+      const stages = observed.map((e) => [e.modelCallId, e.stage, e.attempt, e.httpStatus]);
+      expect(stages).toEqual([
         [first, "started", undefined, undefined],
         [first, "attempt", 1, 200],
         [first, "succeeded", undefined, undefined],
@@ -387,6 +386,7 @@ describe.skipIf(process.platform === "win32")(
     );
 
     it("cancels pending native HTTP and settles without submitting new transcript messages", async () => {
+      const observed = observeModelCalls();
       const { provider, worker } = await pendingWorker();
       const before = messages();
       const commitsBefore = owner().requestParams("worker.transcript.commit").length;
@@ -396,6 +396,9 @@ describe.skipIf(process.platform === "win32")(
       expect(outcome.result).toMatchObject({ status: "failed", reason: "turn-failed" });
       await withinTest(provider.disconnected, activeTestSignal);
       expect(provider.requests).toHaveLength(1);
+      expect(observed[0]?.stage).toBe("started");
+      const modelCallId = observed[0]?.modelCallId;
+      expect(observed.at(-1)).toMatchObject({ modelCallId, stage: "cancelled" });
       expect(messages()).toEqual(before);
       expect(owner().requestParams("worker.transcript.commit")).toHaveLength(commitsBefore);
       const finishing = owner()
