@@ -90,3 +90,13 @@ export function buildCommonCommandRunParams(
     bootstrapPromptWarningSignature: options.bootstrapPromptWarningSignaturesSeen.at(-1),
   } satisfies Partial<RunEmbeddedAgentInternalParams>;
 }
+
+/** As channel CLI turns do (agent-runner-cli-dispatch.ts): after admission, if still current. */
+export function publishCliStartOnExecution(params: AgentAttemptParams, assertCurrent: () => void) {
+  return async () => {
+    await params.opts.onExecutionStarted?.();
+    (params.deferredLifecycle?.signal ?? params.opts.abortSignal)?.throwIfAborted();
+    assertCurrent();
+    params.emitLifecycleStart?.();
+  };
+}

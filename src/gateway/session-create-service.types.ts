@@ -18,7 +18,10 @@ import type {
 import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { SessionTranscriptAssistantMessage } from "../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { AgentRuntimeSpawnModelAutoSelection } from "./agent-runtime-session-spawn-context.js";
+import type {
+  AgentRuntimeSessionSpawnContext,
+  AgentRuntimeSpawnModelAutoSelection,
+} from "./agent-runtime-session-spawn-context.js";
 import type {
   ModelAccountConnectAction,
   UserModelAccountSelection,
@@ -150,12 +153,8 @@ export type CreateGatewaySessionParams = {
    */
   spawnDepth?: number;
   /** Trusted effective policy captured by an in-process visible spawn. */
-  spawnToolPolicy?: {
-    version: 1;
+  spawnToolPolicy?: AgentRuntimeSessionSpawnContext["inheritedToolPolicy"] & {
     completionOwnerSessionKey?: string;
-    delegatedToolPolicy?: SessionEntry["delegatedToolPolicy"];
-    allow: string[];
-    deny: string[];
   };
   deviceFolder?: SessionEntry["deviceFolder"];
   spawnedCwd?: string;

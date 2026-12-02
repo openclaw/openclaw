@@ -234,6 +234,9 @@ public struct OpenClawChatEffortControl: View {
                 }
             }
             .toggleStyle(.switch)
+            #if os(iOS)
+            .tint(OpenClawChatTheme.switchOn)
+            #endif
             .controlSize(.small)
             .disabled(!self.supportsFastMode)
             .accessibilityLabel("Fast mode")

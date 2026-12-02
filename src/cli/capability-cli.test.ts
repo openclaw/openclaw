@@ -1933,5 +1933,36 @@ describe("capability cli", () => {
       }
     },
   );
+
+  it("includes capabilitiesByModel in infer image providers output", async () => {
+    const h3Capabilities = {
+      generate: { maxCount: 10, supportsSize: true, supportsResolution: true },
+      edit: { enabled: true, maxCount: 10, maxInputImages: 16, supportsSize: true },
+    };
+    mocks.listRuntimeImageGenerationProviders.mockReturnValueOnce([
+      {
+        id: "minimax",
+        label: "MiniMax",
+        defaultModel: "image-01",
+        models: ["image-01", "MiniMax-H3-Image"],
+        capabilities: {
+          generate: { maxCount: 9, supportsSize: false },
+          edit: { enabled: true, maxCount: 9, maxInputImages: 1, supportsSize: false },
+        },
+        capabilitiesByModel: { "MiniMax-H3-Image": h3Capabilities },
+      } as never,
+    ]);
+
+    await runCap("infer", "image", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({
+        id: "minimax",
+        defaultModel: "image-01",
+        models: ["image-01", "MiniMax-H3-Image"],
+        capabilitiesByModel: { "MiniMax-H3-Image": h3Capabilities },
+      }),
+    ]);
+  });
 });
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

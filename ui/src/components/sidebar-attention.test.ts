@@ -13,10 +13,7 @@ import {
   type SidebarAttentionStore,
 } from "../app/sidebar-attention-store.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
-import {
-  createApplicationContextProvider,
-  hiddenScopeUpgradeCapability,
-} from "../test-helpers/application-context.ts";
+import { createApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { createStorageMock as createTestStorageMock } from "../test-helpers/storage.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
@@ -229,7 +226,9 @@ describe("sidebar attention refresh ownership", () => {
   });
 
   async function mountAttention(
-    overrides: Partial<Pick<ApplicationContext, "agentSelection" | "gateway" | "overlays">> = {},
+    overrides: Partial<
+      Pick<ApplicationContext, "agentSelection" | "settingsAgentSelection" | "gateway" | "overlays">
+    > = {},
   ) {
     const sources = {
       config: { current: { openclawIdEnabled: false }, subscribe: () => () => undefined },
@@ -244,7 +243,6 @@ describe("sidebar attention refresh ownership", () => {
         state: { selectedId: null, scopeId: null },
         subscribe: () => () => undefined,
       },
-      scopeUpgrade: hiddenScopeUpgradeCapability,
       ...overrides,
       agents: { state: { agentsList: null }, subscribe: () => () => undefined },
     } as unknown as Parameters<typeof createSidebarAttentionStore>[0];
@@ -779,6 +777,31 @@ describe("sidebar attention refresh ownership", () => {
       expect(element.querySelector('[data-approval-id="approval-1"]')).not.toBeNull();
     },
   );
+
+  it("opens provider recovery with the alert's agent, not the previous Settings agent", async () => {
+    const request = respond({ "cron.list": cronResponse(), "models.authStatus": authStatus(1) });
+    const { gateway } = createGatewayHarness(mockClient(request));
+    const settings = selection("research");
+    settings.set = (id) => {
+      settings.state.selectedId = id;
+    };
+    const { element, trigger } = await mountAttention({
+      gateway,
+      agentSelection: selection("writer"),
+      settingsAgentSelection: settings,
+    });
+    const navigate = vi.fn(() => settings.state.selectedId);
+    element.onNavigate = navigate;
+    await openPanel(element, trigger);
+    const primary = () =>
+      attention(element, "modelAuthExpired")?.querySelector<HTMLButtonElement>(
+        ".sidebar-issues-panel__action--primary",
+      );
+    await waitForFast(() => expect(primary()).toBeTruthy());
+    primary()!.click();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("model-providers", undefined);
+    expect(navigate).toHaveReturnedWith("writer");
+  });
 
   it("opens top-mounted attention downward and offers account help", async () => {
     const request = queuedResponses({

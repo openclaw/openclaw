@@ -4,6 +4,38 @@ import Testing
 
 struct WebChatDocumentRouteTests {
     @Test(arguments: ["", "/control", "/control/"])
+    @MainActor
+    func `private chat documents keep their return path query and outer hash`(_ mount: String) throws {
+        let base = try #require(URL(string: "https://gateway.invalid\(mount)"))
+        let prefix = mount.isEmpty ? "" : "/control"
+        let path = prefix + "/chat/main/~key/topic%2F%2B?draft=C%2B%2B+draft&dashboard=expanded"
+        let route = try #require(URL(string: "https://gateway.invalid" + path + "#token=synthetic%2Btoken"))
+        let url = WebChatRoute.documentURL(for: route, baseURL: base)
+        let entry = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(entry.path == prefix + "/__openclaw__/session-entry")
+        let search = try #require(entry.percentEncodedQuery).replacingOccurrences(of: "+", with: "%20")
+        #expect(URLComponents(string: "?" + search)?.queryItems == [.init(name: "path", value: path)])
+        #expect(entry.percentEncodedFragment == "token=synthetic%2Btoken")
+    }
+
+    @Test(arguments: [
+        "https://foreign.invalid/control/chat/main",
+        "https://gateway.invalid:444/control/chat/main",
+        "https://gateway.invalid/controller/chat/main",
+        "https://gateway.invalid/control/settings",
+        "https://gateway.invalid/control/chatty/main",
+        "https://gateway.invalid/control/chat/",
+        "https://gateway.invalid/control/chat/main?catalog=codex&host=local&thread=t1",
+        "https://gateway.invalid/control/__openclaw__/session-entry?path=%2Fcontrol%2Fchat%2Fmain#panel=details",
+    ])
+    @MainActor
+    func `other documents load unchanged`(_ route: String) throws {
+        let base = try #require(URL(string: "https://gateway.invalid/control/"))
+        let url = try #require(URL(string: route))
+        #expect(WebChatRoute.documentURL(for: url, baseURL: base) == url)
+    }
+
+    @Test(arguments: ["", "/control", "/control/"])
     func `native documents enter the private app shell while navigation stays canonical`(_ mount: String) throws {
         let base = try #require(URL(string: "https://gateway.invalid\(mount)"))
         let url = try #require(WebChatRoute.documentURL(
@@ -50,6 +82,8 @@ struct WebChatDocumentRouteTests {
             .init(name: "draft", value: "Keep this draft"),
             .init(name: "__openclawComposerFocus", value: "1"),
         ])
+        #expect(WebChatRoute.dashboardSearch(draft: nil) == nil)
+        #expect(WebChatRoute.dashboardSearch(draft: "", focusComposer: true) == "?__openclawComposerFocus=1")
     }
 
     @Test func `global aliases and qualified exact sessions retain their canonical destinations`() throws {

@@ -21,6 +21,7 @@ import { readAgentRuntimeExecutionLineage } from "../../../gateway/agent-runtime
 import type { AgentRuntimeIdentity } from "../../../gateway/agent-runtime-identity-token.js";
 import { callGateway } from "../../../gateway/call.js";
 import { createGatewayInstanceRuntime } from "../../../gateway/server-instance-runtime.js";
+import { registerGatewayLifecycleRuntime } from "../../../gateway/server-lifecycle-runtime-context.js";
 import { createRequestGatewayMethodRegistry } from "../../../gateway/server-methods.js";
 import type { GatewayRequestContext } from "../../../gateway/server-methods/types.js";
 import {
@@ -63,6 +64,7 @@ import {
 import { assertAgentHarnessExecutionEnvironment } from "../../harness/execution-environment.js";
 import type { AgentHarness } from "../../harness/types.js";
 import { prepareOperatorModelPolicy } from "../../operator-model-policy.js";
+import { registerNativePluginListCases } from "../../plugin-native-subagent.list.test-support.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../../prepared-model-runtime.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
 import {
@@ -149,74 +151,6 @@ async function writeTestConfig(maxChildrenPerAgent?: number) {
   return config;
 }
 
-beforeEach(async () => {
-  state = await createOpenClawTestState({
-    label: "spawn-production-boundary",
-    prepareProfileCatalog: true,
-  });
-  await resetPreparedModelRuntimeHarness(state);
-  runEmbeddedAgent.mockReset();
-  stateDir = state.stateDir;
-  runtimeConfig = await writeTestConfig();
-  const preparedRuntime = getPreparedModelRuntimeMocks();
-  preparedRuntime.modelRegistry.fork.mockImplementation((authStorage) =>
-    ModelRegistry.inMemory(authStorage),
-  );
-  const model = {
-    api: "openai-completions" as const,
-    baseUrl: "https://example.invalid/v1",
-    contextWindow: 4_096,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    id: "test-model",
-    input: ["text" as const],
-    maxTokens: 1_024,
-    name: "Test model",
-    provider: "custom",
-    reasoning: false,
-  };
-  preparedRuntime.configuredAgentIds = ["main"];
-  preparedRuntime.configuredAgentDirs.set("main", state.agentDir("main"));
-  preparedRuntime.configuredWorkspaces.set("main", stateDir);
-  preparedRuntime.buildPreparedModelCatalogSnapshot.mockResolvedValue({
-    entries: [model],
-    routeVariants: [model],
-  });
-  await resetSubagentRegistryForTests({ persist: false });
-  preparedRuntime.loadAgentRuntimePluginRegistryHandle.mockImplementation(
-    () => getActivePluginRegistry() ?? createTestRegistry([]),
-  );
-  vi.mocked(runSubagentAnnounceFlow).mockResolvedValue("delivered");
-  vi.mocked(callGateway).mockImplementation(
-    async <T>(request: Parameters<typeof callGateway>[0]) => {
-      if (request.method !== "agent.wait") {
-        throw new Error(`Unexpected registry RPC ${request.method}`);
-      }
-      return { status: "pending" } as T;
-    },
-  );
-  settleRootWork = observeRootWork();
-});
-
-afterEach(async ({ task }) => {
-  // Join finite completion tails before asserting that their registry roots retired.
-  await settleSubagentRegistryPersistenceWork(() => settleRootWork());
-  // Retire workspace observers before fixture cleanup removes their roots.
-  const { closeSkillsWatchers } = await import("../../../skills/runtime/refresh.js");
-  await closeSkillsWatchers(true);
-  await resetSubagentRegistryForTests({ persist: false });
-  for (const sdkHost of gatewayResources.splice(0)) {
-    await sdkHost.scheduler.stop();
-    await sdkHost.close();
-  }
-  vi.mocked(runSubagentAnnounceFlow).mockReset();
-  vi.mocked(callGateway).mockReset();
-  clearRuntimeConfigSnapshot();
-  clearConfigCache();
-  releaseProfileCatalog?.();
-  releaseProfileCatalog = undefined;
-  await cleanupPreparedModelRuntimeHarness(state, task.result?.state === "fail");
-});
-
 async function createBoundParent(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   settings: { maxChildrenPerAgent?: number; guestProfileId?: string } = {},
@@ -275,11 +209,20 @@ async function createBoundGateway(bound: Awaited<ReturnType<typeof createBoundPa
     return validateRuntimeAuthority(identity);
   };
   const methodRegistry = createRequestGatewayMethodRegistry();
-  const runtime = createGatewayInstanceRuntime({
+  const instanceRuntime = createGatewayInstanceRuntime({
     getContext: () => context,
     getMethodRegistry: () => methodRegistry,
     isDispatchAvailable: () => true,
   });
+  // This fixture stands in for the listening Gateway, which owns the process lifecycle runtime.
+  const releaseLifecycleRuntime = registerGatewayLifecycleRuntime(instanceRuntime.lifecycle);
+  const runtime = {
+    ...instanceRuntime,
+    close: () => {
+      instanceRuntime.close();
+      releaseLifecycleRuntime();
+    },
+  };
   context.createAgentTurnFacade = runtime.createAgentTurnFacade;
   context.lifecycleRuntime = runtime.lifecycle;
   vi.spyOn(runtime.lifecycle, "waitForAgent").mockResolvedValue({ status: "pending" });
@@ -384,7 +327,77 @@ async function createGuestParent(audit = true) {
   return { bound, source, modelPolicy, scopes: guestRole.scopes };
 }
 
+registerNativePluginListCases();
+
 describe("recursive spawn production boundary", () => {
+  beforeEach(async () => {
+    state = await createOpenClawTestState({
+      label: "spawn-production-boundary",
+      prepareProfileCatalog: true,
+    });
+    await resetPreparedModelRuntimeHarness(state);
+    runEmbeddedAgent.mockReset();
+    stateDir = state.stateDir;
+    runtimeConfig = await writeTestConfig();
+    const preparedRuntime = getPreparedModelRuntimeMocks();
+    preparedRuntime.modelRegistry.fork.mockImplementation((authStorage) =>
+      ModelRegistry.inMemory(authStorage),
+    );
+    const model = {
+      api: "openai-completions" as const,
+      baseUrl: "https://example.invalid/v1",
+      contextWindow: 4_096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      id: "test-model",
+      input: ["text" as const],
+      maxTokens: 1_024,
+      name: "Test model",
+      provider: "custom",
+      reasoning: false,
+    };
+    preparedRuntime.configuredAgentIds = ["main"];
+    preparedRuntime.configuredAgentDirs.set("main", state.agentDir("main"));
+    preparedRuntime.configuredWorkspaces.set("main", stateDir);
+    preparedRuntime.buildPreparedModelCatalogSnapshot.mockResolvedValue({
+      entries: [model],
+      routeVariants: [model],
+    });
+    await resetSubagentRegistryForTests({ persist: false });
+    preparedRuntime.loadAgentRuntimePluginRegistryHandle.mockImplementation(
+      () => getActivePluginRegistry() ?? createTestRegistry([]),
+    );
+    vi.mocked(runSubagentAnnounceFlow).mockResolvedValue("delivered");
+    vi.mocked(callGateway).mockImplementation(
+      async <T>(request: Parameters<typeof callGateway>[0]) => {
+        if (request.method !== "agent.wait") {
+          throw new Error(`Unexpected registry RPC ${request.method}`);
+        }
+        return { status: "pending" } as T;
+      },
+    );
+    settleRootWork = observeRootWork();
+  });
+
+  afterEach(async ({ task }) => {
+    // Join finite completion tails before asserting that their registry roots retired.
+    await settleSubagentRegistryPersistenceWork(() => settleRootWork());
+    // Retire workspace observers before fixture cleanup removes their roots.
+    const { closeSkillsWatchers } = await import("../../../skills/runtime/refresh.js");
+    await closeSkillsWatchers(true);
+    await resetSubagentRegistryForTests({ persist: false });
+    for (const sdkHost of gatewayResources.splice(0)) {
+      await sdkHost.scheduler.stop();
+      await sdkHost.close();
+    }
+    vi.mocked(runSubagentAnnounceFlow).mockReset();
+    vi.mocked(callGateway).mockReset();
+    clearRuntimeConfigSnapshot();
+    clearConfigCache();
+    releaseProfileCatalog?.();
+    releaseProfileCatalog = undefined;
+    await cleanupPreparedModelRuntimeHarness(state, task.result?.state === "fail");
+  });
+
   it.each([
     ["owner", "456", true],
     ["guest", "789", false],

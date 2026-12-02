@@ -301,6 +301,8 @@ function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
 }
 
 const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
+  // Tells the agent a default search fell back to any-word matching.
+  ...(o.queryMode === "any" ? { queryMode: o.queryMode } : {}),
   hits: o.hits.map((h) => leanHit(h, true)),
   resultCount: o.resultCount,
   total: o.total,
@@ -477,7 +479,7 @@ function leanReceipt(r: Receipt, keepRequestId = false): LeanReceipt {
     id: r.id,
     revision: r.revision,
     hash: r.hash,
-    ...(r.state === "published" ? {} : { state: r.state, message: r.message }),
+    ...(r.state !== "published" || !r.id ? { state: r.state, message: r.message } : {}),
     ...(items?.length
       ? {
           items: items.map(({ key, id, revision, hash }) => ({ key, id, revision, hash })),
@@ -492,10 +494,25 @@ function leanReceipt(r: Receipt, keepRequestId = false): LeanReceipt {
   };
 }
 
-const leanRemember = (o: RememberOutput): Static<typeof LeanRememberOutput> => ({
-  items: o.items,
-  receipt: o.receipt ? leanReceipt(o.receipt) : null,
-});
+function leanRemember(o: RememberOutput): Static<typeof LeanRememberOutput> {
+  const receipt = o.receipt ? leanReceipt(o.receipt, true) : null;
+  if (receipt && o.receipt?.state === "conflict") {
+    return {
+      items: [],
+      receipt,
+      error: `Knowledge could not publish request ${o.receipt.requestId}. ${o.receipt.message} Inspect its receipt with knowledge_mutation.`,
+    };
+  }
+  if (receipt && o.receipt?.state === "published" && o.items.length === 0) {
+    receipt.state = "published";
+    receipt.message = o.message;
+  }
+  return {
+    items: o.items,
+    ...(o.requestId ? { requestId: o.requestId } : {}),
+    receipt,
+  };
+}
 
 // A changed source is reconciled against the prior batch's requestId, so it stays.
 const leanSourceCheck = (

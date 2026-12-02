@@ -138,6 +138,35 @@ describe("flattenMarkdownToPlainText", () => {
     expect(flattenMarkdownToPlainText(input)).toBe(expected);
   });
 
+  it("keeps the literal text of code spans across quoted lines", () => {
+    let seed = 0x196690;
+    const draw = (limit: number) => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * limit);
+    };
+    const atoms = ["__init__", "**/*.ts", "> note", "a`b", "x > y"];
+    for (let sample = 0; sample < 32; sample++) {
+      const lines = Array.from({ length: 1 + draw(4) }, () => {
+        const quote = Array.from({ length: draw(4) }, () => (draw(2) ? "> " : ">")).join("");
+        const spans = Array.from({ length: 1 + draw(3) }, () => {
+          const literal = Array.from({ length: 1 + draw(3) }, () => atoms[draw(atoms.length)]).join(
+            "/",
+          );
+          const ticks = literal.includes("`") || draw(2) ? "``" : "`";
+          return { literal, markdown: `${ticks}${literal}${ticks}` };
+        });
+        return {
+          markdown: quote + spans.map((span) => span.markdown).join(" "),
+          plain: spans.map((span) => span.literal).join(" "),
+        };
+      });
+      const markdown = lines.map((line) => line.markdown).join("\n");
+      expect(flattenMarkdownToPlainText(markdown), markdown).toBe(
+        lines.map((line) => line.plain).join(" "),
+      );
+    }
+  });
+
   it.each(["*", "_", "~~"])("preserves repeated unmatched %s openers", (marker) => {
     const text = ` ${marker}field`.repeat(8_192);
     expect(flattenMarkdownToPlainText(text)).toBe(text.trim());

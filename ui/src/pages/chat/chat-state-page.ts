@@ -5,11 +5,7 @@ import {
 } from "../../app/command-client-presentation.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createGatewayControlUiReloadOptions } from "../../app/gateway-control-ui-reload.ts";
-import {
-  autoPromptNotificationsOnSend,
-  hasActiveNotificationPromptGesture,
-  shouldAutoPromptNotificationsOnSend,
-} from "../../app/notifications-auto-prompt.ts";
+import { promptComposerNotifications } from "../../app/notifications-auto-prompt.ts";
 import { loadLocalUserIdentity, loadSettings, patchSettings } from "../../app/settings.ts";
 import { retryStaleChunkReloadWhenReachable } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
@@ -39,7 +35,7 @@ import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-sessi
 import { initializeChatPaneSettings } from "./chat-pane-startup-subscriptions.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
-import { attachChatRealtimeActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
+import { attachChatRealtimePageActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import {
   moveQueuedChatMessage,
@@ -143,6 +139,7 @@ export function createPageState(
   const presentedFields = {
     settings,
     inlineCommandPresentation: page.inlineCommandPresentation,
+    chatSessionCommandCatalog: undefined as ChatPageHost["chatSessionCommandCatalog"],
     assistantName: assistantIdentity.name,
     assistantAvatar: assistantIdentity.avatar,
     assistantAvatarStatus: assistantIdentity.avatarStatus ?? null,
@@ -268,10 +265,6 @@ export function createPageState(
     basePath: context.basePath,
     resourceBasePath: context.resourceBasePath,
     chatLocalInputHistoryBySession: {},
-    chatInputHistorySessionKey: null,
-    chatInputHistoryItems: null,
-    chatInputHistoryIndex: -1,
-    chatDraftBeforeHistory: null,
     chatStreamRenderFrame: null,
     chatLastScrollTop: 0,
     chatLastScrollHeight: 0,
@@ -311,13 +304,14 @@ export function createPageState(
   state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
   state.handleChatInputHistoryKey = (input) => handleChatInputHistoryKey(state, input);
   initializeChatPaneSettings(state, page);
-  attachChatRealtimeActions(
+  attachChatRealtimePageActions(
     state,
     () => !chatProviderReviewRow(state)?.providerReview,
     (message, runId) =>
       requestChatSend(state, {
         message,
         runId,
+        useTalkSettings: true,
         expectedLeafEntryId: resolveDisplayedLeafEntryId(state),
       }),
     async () => {
@@ -345,21 +339,23 @@ export function createPageState(
     const isCommand =
       parseSlashCommand(message) !== null ||
       (isChatStopCommand(message) && hasAbortableSessionRun(state));
-    if (
-      shouldAutoPromptNotificationsOnSend({
+    const onOutboxAdmitted = promptComposerNotifications(
+      context,
+      {
         connected: state.connected,
-        directComposerSend:
-          messageOverride === undefined &&
-          options === undefined &&
-          hasActiveNotificationPromptGesture(),
+        directComposerSend: messageOverride === undefined && options === undefined,
         message,
         hasAttachments: state.chatAttachments.length > 0,
         isCommand,
-      })
-    ) {
-      autoPromptNotificationsOnSend(context);
-    }
-    return handleSendChat(state, messageOverride, options, submissionAction);
+      },
+      true,
+    );
+    return handleSendChat(
+      state,
+      messageOverride,
+      onOutboxAdmitted ? { onOutboxAdmitted } : options,
+      submissionAction,
+    );
   };
   state.handleAbortChat = (options) => handleAbortChat(state, options);
   state.removeQueuedMessage = (id, source = "remove") => {
@@ -706,6 +702,19 @@ export function createPageState(
             return;
           }
           value = next;
+          const workspace = state.sessionWorkspaceState;
+          if (
+            key === "sessionsResult" &&
+            workspace?.diffContent &&
+            workspace.sessionKey === state.sessionKey &&
+            state.sessionWorktreeRemoved
+          ) {
+            // A closed Review can miss both removal and restore between renders.
+            if (state.sidebarContent === workspace.diffContent) {
+              state.sidebarContent = null;
+            }
+            delete workspace.diffContent;
+          }
           onChange?.();
         },
       });
@@ -713,6 +722,9 @@ export function createPageState(
   }
   Object.defineProperty(state, "sessionWorkspaceReadDisabledReason", {
     get: () => selectedChatSessionRow(state)?.workspaceReadDisabledReason,
+  });
+  Object.defineProperty(state, "sessionWorktreeRemoved", {
+    get: () => (selectedChatSessionRow(state)?.worktreeState ?? "ready") !== "ready",
   });
   // SAFETY: This literal owns every enumerable key passed to the projection.
   return projectChatFields(state, Object.keys(presentedFields) as (keyof typeof presentedFields)[]);
