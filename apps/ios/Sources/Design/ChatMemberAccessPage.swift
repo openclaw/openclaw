@@ -50,8 +50,9 @@ struct ChatMemberAccessPage: View {
                         hue: OpenClawChatParticipantColors.hue(for: profileID),
                         size: 34)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(verbatim: self.person.name).font(.headline).lineLimit(1).truncationMode(.tail)
-                        Text("Access").font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: self.person.name)
+                            .font(OpenClawChatTypography.headline).lineLimit(1).truncationMode(.tail)
+                        Text("Access").font(OpenClawChatTypography.caption).foregroundStyle(.secondary)
                     }
                 }
                 .accessibilityElement(children: .combine)
