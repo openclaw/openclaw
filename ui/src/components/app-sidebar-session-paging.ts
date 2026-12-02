@@ -295,14 +295,17 @@ export async function loadMoreSidebarSection(
     host.effectiveSessionsGrouping() === grouping &&
     sessions.isConnectionScopeCurrent(scope) &&
     query() === initialQuery;
-  const hold = (known: Set<string>, existing: Set<string>) => {
+  const hold = (known: Set<string>, existing: Set<string>, source?: string) => {
     if (!current()) {
       return;
     }
     // A reply that lands after Cancel shows sections that did not exist, since no
     // search end is left to reveal them.
     const ended = !searching.has(sectionId);
-    const found = rows().filter((row) => !known.has(row.key));
+    // Only this read's additions: rows another group's read revealed meanwhile stay shown.
+    const result = source === undefined ? data.sessionsResult : pages.page(source)?.result;
+    const read = new Set(result?.sessions.map((row) => row.key));
+    const found = rows().filter((row) => !known.has(row.key) && read.has(row.key));
     for (const section of groupSidebarSessionRows(found, { grouping })) {
       if (
         section.rows.length &&
@@ -332,10 +335,9 @@ export async function loadMoreSidebarSection(
       const previous = sidebarSectionResult(host, sectionId);
       const known = new Set(rows().map((row) => row.key));
       const existing = shown();
+      const source = sidebarSectionSource(host, sectionId);
       await Promise.race([
-        readSidebarPage(data, sidebarSectionSource(host, sectionId)).then(() =>
-          hold(known, existing),
-        ),
+        readSidebarPage(data, source).then(() => hold(known, existing, source)),
         search.cancelled,
       ]);
       if (search.stopped || !current()) {

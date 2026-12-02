@@ -240,6 +240,43 @@ suite.define(() => {
     });
   });
 
+  it("keeps a row one group revealed when another group's read lands later", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const row = (group: string, index: number) =>
+        sessionRow(`agent:main:${group}-${index}`, `${group} ${index}`, 100 - index, {
+          category: group,
+        });
+      const roster = [row("Design", 0), row("Research", 0)];
+      const gateway = await installMockGateway(page, {
+        sessions: roster,
+        sessionKey: roster[0]!.key,
+        sessionGroups: ["Design", "Research"],
+        methodResponses: {
+          "sessions.list": {
+            cases: [{ response: sessionsListResponse(roster, { hasMore: true, nextOffset: 2 }) }],
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, roster[0]!.key));
+      const sidebar = page.locator("openclaw-app-sidebar");
+      const section = (id: string) => sidebar.locator(`[data-session-section="category:${id}"]`);
+      for (const group of ["Design", "Research"]) {
+        await gateway.deferNext("sessions.list", { group });
+        await section(group).getByRole("button", { name: "Show more", exact: true }).click();
+        await gateway.waitForRequest("sessions.list", { match: { group } });
+      }
+      for (const [index, group] of ["Design", "Research"].entries()) {
+        await gateway.resolveDeferred(
+          "sessions.list",
+          sessionsListResponse([roster[index], row(group, 1)]),
+          { match: { group } },
+        );
+        await section(group).getByText(`${group} 1`, { exact: true }).waitFor();
+      }
+      expect(await section("Design").getByText("Design 1", { exact: true }).count()).toBe(1);
+    });
+  });
+
   it("keeps other groups, focus and the reading position still while one group reads", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const other = Array.from({ length: 16 }, (_, index) =>
