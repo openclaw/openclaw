@@ -152,7 +152,7 @@ describe("oMLX setup through the inference catalog", () => {
     });
   });
 
-  it("discovers chat models and prepares a keyless model with server context", async () => {
+  it("saves a connection without pinning discovered limits unless discovery is disabled", async () => {
     const fetchMock = fixture();
     const ctx = guidedContext();
     await expect(detectOmlxAvailability(ctx)).resolves.toBe(true);
@@ -165,15 +165,18 @@ describe("oMLX setup through the inference catalog", () => {
       profiles: [],
       defaultModel: `omlx/${modelId}`,
     });
-    expect(
-      prepared?.configPatch?.models?.providers?.omlx?.models?.every(
-        (model) => model.inference?.chat !== false,
-      ),
-    ).toBe(true);
     expect(prepared?.configPatch?.models?.providers?.omlx).toMatchObject({
       api: "openai-completions",
       apiKey: "omlx-local",
       baseUrl: localUrl,
+      models: [],
+    });
+    const replace = await prepareOmlx({
+      ...ctx,
+      config: { models: { mode: "replace" } },
+      modelRef: `omlx/${modelId}`,
+    });
+    expect(replace?.configPatch?.models?.providers?.omlx).toMatchObject({
       models: [
         { id: "custom-chat", contextWindow: 8_192 },
         { id: modelId, contextWindow: 32_768 },
@@ -492,6 +495,7 @@ describe("oMLX setup through the inference catalog", () => {
     const ctx = nonInteractiveContext();
     const config = await configureOmlxNonInteractive(ctx);
     expect(config?.models?.providers?.omlx?.apiKey).toBe("omlx-local");
+    expect(config?.models?.providers?.omlx?.models).toEqual([]);
     expect(config?.agents?.defaults?.model).toMatchObject({ primary: `omlx/${modelId}` });
     expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
   });
