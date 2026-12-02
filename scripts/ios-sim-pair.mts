@@ -147,54 +147,42 @@ const tap = (pattern: RegExp) => ui(["tap", "--element-ref", ref(pattern)]);
 const waitFor = (selector: string[], options: { quiet?: boolean } = {}) =>
   ui(["wait-for-ui", "--predicate", "exists", ...selector, "--timeout-ms", "25000"], options);
 
-type UIElement = {
-  ref: string;
-  role?: string;
-  label?: string;
-  actions: string[];
-  frame: { y: number; height: number };
-};
-
-// These buttons are in the onboarding ScrollView. An offscreen match still exists, but
-// has no tap action. Swipe within the captured area instead of using a screen preset.
 function tapOnboardingButton(label: string) {
-  const positions: number[] = [];
   const quiet = { quiet: true };
-  for (;;) {
+  const readButton = () => {
     const output = waitFor(
       ["--role", "button", "--label", label, "--output", "json", "--verbose"],
       quiet,
     );
-    const elements: UIElement[] = JSON.parse(output).data.capture.elements;
-    const index = elements.findLastIndex(
-      (element) => element.role === "button" && element.label === label,
-    );
-    const button = elements[index] ?? fail(`No ${label} button in wait result.`);
-    positions.push(button.frame.y);
-    if (button.actions.includes("tap")) {
-      if (positions.length > 1) {
-        console.error(`ios:sim:pair: ${label} tappable at y=${positions.join(" -> ")}.`);
-      }
-      ui(["tap", "--element-ref", button.ref], quiet);
-      return;
-    }
-    const areas = elements
-      .slice(0, index)
-      .filter((element) => element.actions.includes("swipeWithin"));
-    const area = areas.findLast((element) => element.role === "scroll-view") ?? areas.at(-1);
-    if (!area || positions.length > 4) {
+    const matches: { ref: string; actions: string[]; frame: { y: number } }[] =
+      JSON.parse(output).data.waitMatch.matches;
+    return matches.at(-1) ?? fail(`No ${label} button in wait result.`);
+  };
+  let button = readButton();
+  if (!button.actions.includes("tap")) {
+    // MobileBuildMCP 2.7.1 bundles AXe 1.8. Its swipe can exit successfully on the Duo
+    // without moving the UI. AXe's scroll-until uses the active display and hit-tests the label.
+    const axe = process.env.MOBILEBUILDMCP_AXE_PATH || "axe";
+    const help = spawnSync(axe, ["gesture", "--help"], { encoding: "utf8" });
+    if (help.status !== 0 || !help.stdout.includes("--until-label")) {
       fail(
-        `${label} not tappable at y=${positions.join(" -> ")}; ${area ? "swipe limit reached" : "no scroll area"}.`,
+        `${label} is offscreen. Install AXe with gesture --until-label; see Setup in .agents/skills/ios-e2e/SKILL.md.`,
       );
     }
-    console.error(
-      `ios:sim:pair: ${label} y=${button.frame.y}; swiping up in ${area.role} y=${area.frame.y} height=${area.frame.height}.`,
-    );
-    ui(
-      ["swipe", "--within-element-ref", area.ref, "--direction", "up", "--post-delay", "0.5"],
-      quiet,
-    );
+    const fromY = button.frame.y;
+    console.error(`ios:sim:pair: revealing ${label} from y=${fromY} on the active display.`);
+    run(axe, ["gesture", "scroll-up", "--until-label", label, "--udid", udid], {
+      quiet: label === "Go to Chat",
+    });
+    button = readButton();
+    if (!button.actions.includes("tap")) {
+      fail(
+        `${label} still has no tap action after scroll-until (y=${fromY} -> ${button.frame.y}).`,
+      );
+    }
+    console.error(`ios:sim:pair: ${label} tappable at y=${button.frame.y}.`);
   }
+  ui(["tap", "--element-ref", button.ref], quiet);
 }
 
 run("xcrun", [
