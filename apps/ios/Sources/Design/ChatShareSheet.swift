@@ -8,6 +8,8 @@ struct ChatShareSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var isSearching = false
+    /// The person whose access page is open; screenshots open it with `--openclaw-open-member-access <id>`.
+    @State private var shownMemberID: String?
 
     var body: some View {
         let people = self.viewModel.sessionPeople.filter { $0.isYou || $0.access != nil }
@@ -20,7 +22,29 @@ struct ChatShareSheet: View {
                     Section("Invite") { ForEach(candidates) { self.candidate($0) } }
                 }
                 if !people.isEmpty {
-                    Section("People with access") { ForEach(people) { self.row($0) } }
+                    Section("People with access") {
+                        ForEach(people) { person in
+                            if self.viewModel.canManageSessionSharing, !person.isYou, person.access != .owner {
+                                Button { self.shownMemberID = person.id } label: {
+                                    HStack {
+                                        self.row(person)
+                                        Image(systemName: "chevron.forward")
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                self.row(person)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationDestination(item: self.$shownMemberID) { id in
+                if let person = self.viewModel.sessionPeople.first(where: { $0.id == id }) {
+                    ChatMemberAccessPage(viewModel: self.viewModel, person: person)
                 }
             }
             .listStyle(.insetGrouped)
@@ -63,7 +87,12 @@ struct ChatShareSheet: View {
         .task {
             self.viewModel.loadSessionMembers()
             // Screenshots open the invite search without a tap.
-            if ProcessInfo.processInfo.arguments.contains("--openclaw-open-share-invite") { self.isSearching = true }
+            let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--openclaw-open-share-invite") { self.isSearching = true }
+            if let flag = arguments.firstIndex(of: "--openclaw-open-member-access"), flag + 1 < arguments.count {
+                try? await Task.sleep(for: .seconds(1))
+                self.shownMemberID = arguments[flag + 1]
+            }
         }
     }
 

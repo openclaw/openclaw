@@ -45,6 +45,19 @@ extension OpenClawChatViewModel {
         return true
     }
 
+    /// Changes the level of someone who already has access.
+    @discardableResult
+    public func setSessionMemberAccess(_ profileID: String, access: OpenClawChatSessionAccess) async -> Bool {
+        guard await self.sendSharingChange("session.members.setAccess", profileID, access) else { return false }
+        if let index = self.sessionPresence.members?.members.firstIndex(where: { $0.identityId == profileID }) {
+            self.sessionPresence.members?.members[index].access = access.rawValue
+        }
+        if let index = self.sessionPresence.members?.permissions?.firstIndex(where: { $0.identityId == profileID }) {
+            self.sessionPresence.members?.permissions?[index].level = access.rawValue
+        }
+        return true
+    }
+
     private func sendSharingChange(
         _ method: String,
         _ profileID: String,
