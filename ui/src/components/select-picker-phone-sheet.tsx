@@ -1,10 +1,9 @@
 import { onSettled } from "solid-js";
-import { bindSheetDismissGesture } from "../lib/motion/sheet-dismiss.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { IconButton } from "./solid/icon-button.tsx";
-import "./solid/phone-sheet.css";
+import "./solid/phone-sheet-surface.css";
 
-/** The sheet decorates the open picker's own overlay; the picker keeps focus and selection. */
+/** Mount with the picker's own overlay so its sheet entrance settles before overlay-after-show. */
 export default function PickerPhoneSheetChrome(props: {
   surface: () => HTMLElement;
   dismiss: () => void;
@@ -15,29 +14,22 @@ export default function PickerPhoneSheetChrome(props: {
     const surface = props.surface();
     surface.setAttribute("data-picker-phone-sheet", "");
     let mounted = true;
-    const release = bindSheetDismissGesture({
-      surface,
-      handle: grabber,
-      dismiss: () => {
-        if (mounted) {
-          props.dismiss();
-        }
-      },
-    });
+    let release: (() => void) | undefined;
+    async function bindSwipe() {
+      const { bindPickerSheetSwipe } = await import("./select-picker-sheet-swipe.ts");
+      if (mounted) {
+        release = bindPickerSheetSwipe(surface, grabber, () => {
+          if (mounted) {
+            props.dismiss();
+          }
+        });
+      }
+    }
+    void bindSwipe();
     return () => {
       mounted = false;
-      release();
+      release?.();
       surface.removeAttribute("data-picker-phone-sheet");
-      // A menu can return to an anchored page after a swipe on the same surface.
-      if (surface.style.pointerEvents === "none" || surface.style.transform) {
-        for (const animation of surface.getAnimations()) {
-          if (animation.effect?.getTiming().fill === "forwards") {
-            animation.cancel();
-          }
-        }
-        surface.style.removeProperty("transform");
-        surface.style.removeProperty("pointer-events");
-      }
     };
   });
   return (

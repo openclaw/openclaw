@@ -21,6 +21,7 @@ import { nativeListener } from "../lib/solid-native-listener.ts";
 import type { OverlayPlacement } from "./overlay-anchor.ts";
 import { createOverlay } from "./overlay-lifecycle.ts";
 import type { OverlayNativeAdapter } from "./overlay-types.ts";
+import PickerPhoneSheetChrome from "./select-picker-phone-sheet.tsx";
 import { PickerOptionContent, PickerTriggerContent } from "./select-picker-presentation.tsx";
 import { pickerSearchInputProps } from "./select-picker-search.ts";
 import type { PickerOption, PickerParams, PickerGroup } from "./select-picker-types.ts";
@@ -35,7 +36,6 @@ import { createPhoneSheetLayout } from "./solid/phone-sheet-layout.ts";
 import "./solid/overlay.css";
 
 type Section<Option> = { group?: PickerGroup; options: Option[]; expanded: boolean };
-const PickerPhoneSheetChrome = lazy(() => import("./select-picker-phone-sheet.tsx"));
 const PickerWindow = lazy(() => import("./select-picker-window.tsx"));
 let nextId = 0;
 const sheetAdapter: OverlayNativeAdapter = {

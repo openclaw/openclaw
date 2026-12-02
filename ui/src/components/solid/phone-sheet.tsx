@@ -7,6 +7,7 @@ import { tabbableElements } from "../focus-navigation.ts";
 import { IconButton } from "./icon-button.tsx";
 import { createPhoneSheetLayout } from "./phone-sheet-layout.ts";
 import { Popover, type PopoverHandle } from "./popover.tsx";
+import "./phone-sheet-surface.css";
 import "./phone-sheet.css";
 
 export { createPhoneSheetLayout };

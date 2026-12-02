@@ -106,7 +106,8 @@ suite.define(() => {
         const source = picker.getByRole("menuitem", { name: longName });
         const bounds = (await source.boundingBox())!;
         // A long label once put the source selector's arrow outside a narrow phone.
-        await page.touchscreen.tap(bounds.x + bounds.width - 6, bounds.y + bounds.height / 2);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
+        await source.tap({ position: { x: bounds.width - 6, y: bounds.height / 2 } });
         await page.getByRole("menuitem", { name: "Manuals", exact: true }).tap();
         await expect
           .poll(() => picker.getByRole("searchbox").evaluate((el) => el === document.activeElement))
