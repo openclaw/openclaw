@@ -357,6 +357,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
               current: metadataTarget[0]!,
               entryPlans: [],
               historicalGenerationIds: [],
+              admissionSessionIds: [],
               targetSnapshot: metadataTarget,
             },
           },
@@ -574,7 +575,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
           return result;
         },
         {
-          additionalIdentities: prepared.historicalGenerationIds,
+          additionalIdentities: prepared.admissionSessionIds,
           receiptsOnCommit: {
             generations: [
               ...new Set([
