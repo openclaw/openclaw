@@ -263,17 +263,26 @@ final class ChatModelSignInModel {
         }
     }
 
-    /// A sign-in page that returns to `http://127.0.0.1:<port>` can return to this device, wherever the
+    /// The Google AI Ultra sign-in page that returns to `http://127.0.0.1:<port>` can return to this device, wherever
+    /// the
     /// Gateway runs, so the app listens there while the page is open.
-    static func loopbackRedirect(of step: WizardStep) -> (url: URL, port: UInt16, path: String)? {
+    static func loopbackRedirect(of step: WizardStep, authChoice: String?) -> ChatModelSignInLoopback.Redirect? {
+        guard authChoice == "google/google-ai-ultra" else { return nil }
         guard wizardStepType(step) == "text", wizardStepExecutor(step) != "gateway",
               let url = step.externalurl.flatMap(URL.init(string:)), url.scheme == "https" || url.scheme == "http",
-              let redirect = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                  .queryItems?.first(where: { $0.name == "redirect_uri" })?.value.flatMap(URLComponents.init(string:)),
+              let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let state = query.first(where: { $0.name == "state" })?.value, !state.isEmpty,
+              query.filter({ $0.name == "state" }).count == 1,
+              let redirect = query.first(where: { $0.name == "redirect_uri" })?.value
+                  .flatMap(URLComponents.init(string:)),
                   redirect.scheme == "http", redirect.host == "127.0.0.1",
                   let port = redirect.port.flatMap(UInt16.init(exactly:)), port > 0
         else { return nil }
-        return (url, port, redirect.path.isEmpty ? "/" : redirect.path)
+        return .init(
+            url: url,
+            port: port,
+            path: redirect.percentEncodedPath.isEmpty ? "/" : redirect.percentEncodedPath,
+            state: state)
     }
 
     /// The redirect answers only the step whose page produced it, as a paste would.

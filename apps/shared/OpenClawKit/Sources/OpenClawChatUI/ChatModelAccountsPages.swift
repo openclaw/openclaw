@@ -342,9 +342,10 @@ private struct ChatModelSignInStepSection: View {
 
     var body: some View {
         @Bindable var model = self.model
+        let redirect = ChatModelSignInModel.loopbackRedirect(of: self.step, authChoice: self.model.attempt?.id)
         let answers = wizardStepExecutor(self.step) != "gateway" && self.step.id != WizardStep.starting.id
         Section {
-            if let message = self.step.message?.trimmedNonEmpty {
+            if redirect == nil, let message = self.step.message?.trimmedNonEmpty {
                 Text(verbatim: message)
                     .font(OpenClawChatTypography.settingsBody)
                     .textSelection(.enabled)
@@ -363,7 +364,7 @@ private struct ChatModelSignInStepSection: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("model-auth-device-code")
             }
-            if let redirect = ChatModelSignInModel.loopbackRedirect(of: self.step) {
+            if let redirect {
                 Button {
                     Task { await self.signIn(redirect) }
                 } label: {
@@ -371,6 +372,15 @@ private struct ChatModelSignInStepSection: View {
                 }
                 .disabled(self.loopback != nil)
                 .accessibilityIdentifier("model-auth-external-url")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(ChatModelAccountsCopy.pasteFallback)
+                        .font(OpenClawChatTypography.settingsFootnote)
+                        .foregroundStyle(.secondary)
+                    Link(destination: redirect.url) {
+                        Text(ChatModelAccountsCopy.openInBrowser).font(OpenClawChatTypography.settingsFootnote)
+                    }
+                    .accessibilityIdentifier("model-auth-browser-fallback")
+                }
             } else if let rawURL = self.step.externalurl, let url = URL(string: rawURL),
                       url.scheme == "https" || url.scheme == "http", url.host != nil
             {
@@ -425,9 +435,9 @@ private struct ChatModelSignInStepSection: View {
         }
     }
 
-    private func signIn(_ redirect: (url: URL, port: UInt16, path: String)) async {
+    private func signIn(_ redirect: ChatModelSignInLoopback.Redirect) async {
         let stepID = self.step.id
-        guard let loopback = try? ChatModelSignInLoopback(port: redirect.port, path: redirect.path) else {
+        guard let loopback = try? ChatModelSignInLoopback(redirect) else {
             self.openURL(redirect.url)
             return
         }
@@ -651,6 +661,14 @@ enum ChatModelAccountsCopy {
 
     static var openSignInPage: String {
         String(localized: "Open sign-in page")
+    }
+
+    static var openInBrowser: String {
+        String(localized: "Open in browser")
+    }
+
+    static var pasteFallback: String {
+        String(localized: "If sign-in doesn’t finish, paste the address from your browser.")
     }
 
     static var continueTitle: String {

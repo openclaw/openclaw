@@ -46,6 +46,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -64,16 +66,20 @@ internal fun ProviderSignInDialog(
   val state by controller.state.collectAsState()
   val uriHandler = LocalUriHandler.current
   val context = LocalContext.current
-  val scope = rememberCoroutineScope()
   val step = state.wizard?.get("step")?.jsonObject
+  val signInScope = key(controller, step?.get("id")) { rememberCoroutineScope() }
   var listener by remember(controller, step?.get("id")) { mutableStateOf<ServerSocket?>(null) }
-  DisposableEffect(listener) {
-    val socket = listener
-    onDispose { socket?.close() }
+  var ordinaryBrowserOpen by remember(controller, step?.get("id")) { mutableStateOf(false) }
+  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+    if (ordinaryBrowserOpen) {
+      listener?.close()
+      listener = null
+      ordinaryBrowserOpen = false
+    }
   }
   val authTab =
     rememberLauncherForActivityResult(AuthTabIntent.AuthenticateUserResultContract()) { result ->
-      if (result.resultCode != AuthTabIntent.RESULT_OK) listener = null
+      if (result.resultCode != AuthTabIntent.RESULT_OK) listener?.close()
     }
   var apiKeyProvider by remember(controller) { mutableStateOf<String?>(null) }
   var apiKey by remember(controller) { mutableStateOf("") }
@@ -160,39 +166,46 @@ internal fun ProviderSignInDialog(
         }
         step?.let {
           it["title"]?.jsonPrimitive?.content?.let { title -> Text(title, style = ClawTheme.type.title) }
-          it["message"]?.jsonPrimitive?.content?.let { message -> Text(message) }
+          val loopback = providerLoopbackRedirect(state.activeAuthChoice, it)
+          if (loopback == null) it["message"]?.jsonPrimitive?.content?.let { message -> Text(message) }
           it["deviceCode"]?.jsonObject?.get("code")?.jsonPrimitive?.content?.let { code ->
             SelectionContainer { Text(code, style = ClawTheme.type.title) }
           }
-          val loopback = providerLoopbackRedirect(it)
           it["externalUrl"]?.jsonPrimitive?.content?.let { url ->
             TextButton(onClick = {
               if (loopback == null) {
                 uriHandler.openUri(url)
               } else {
-                scope.launch {
+                signInScope.launch {
                   listener?.close()
                   val browser = authTabBrowser(context)
                   val socket = bindLoopbackRedirect(loopback.port)
-                  listener = socket
-                  if (socket != null) {
-                    launch {
-                      socket.awaitLoopbackRedirect(loopback.path, closeAuthTab = browser != null)?.let { redirect ->
-                        controller.answerAppRedirect(loopback.stepId, redirect)
-                      }
-                    }
-                  }
-                  if (socket == null || browser == null) {
+                  if (socket == null) {
                     uriHandler.openUri(url)
-                  } else {
-                    val tab = AuthTabIntent.Builder().build()
-                    tab.intent.setPackage(browser)
-                    tab.launch(authTab, url.toUri(), AUTH_TAB_DONE_SCHEME)
+                    return@launch
+                  }
+                  listener = socket
+                  try {
+                    if (browser == null) {
+                      ordinaryBrowserOpen = true
+                      uriHandler.openUri(url)
+                    } else {
+                      val tab = AuthTabIntent.Builder().build()
+                      tab.intent.setPackage(browser)
+                      tab.launch(authTab, url.toUri(), AUTH_TAB_DONE_SCHEME)
+                    }
+                    socket.awaitLoopbackRedirect(loopback, closeAuthTab = browser != null)?.let { redirect ->
+                      controller.answerAppRedirect(loopback.stepId, redirect)
+                    }
+                  } finally {
+                    socket.close()
+                    if (listener === socket) listener = null
                   }
                 }
               }
             }) { Text(nativeString("Open sign-in page")) }
           }
+          if (loopback != null) Text(nativeString("If sign-in doesn’t finish, paste the address from your browser."), style = ClawTheme.type.caption)
           if (it["executor"]?.jsonPrimitive?.content == "gateway") {
             CircularProgressIndicator()
           } else {
