@@ -43,4 +43,5 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     CONTROL_PLANE_WRITE,
   ],
   ["templates.add.status", "templates-add", "operator.admin", "2026.11", OBSERVATION],
+  ["mcp.authStatus", "mcp-auth-status", "operator.read", "2026.11"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

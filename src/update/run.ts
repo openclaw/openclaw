@@ -13,7 +13,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
@@ -23,6 +23,7 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
+import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord, UpdateRunStep } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
@@ -93,6 +94,7 @@ export async function prepareUpdate(params: {
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
+  const remainingMs = () => Math.max(1, deadline - Date.now());
   const env = params.env ?? process.env;
   const prefix = resolvePrefix(env);
   const node = params.node ?? process.execPath;
@@ -106,7 +108,7 @@ export async function prepareUpdate(params: {
       node,
       env,
       channel: params.channel,
-      timeoutMs: Math.max(1, deadline - Date.now()),
+      timeoutMs: remainingMs(),
       acceptCapabilities: params.acceptCapabilities,
     });
     await recordUpdateRunStepAsync(params.runId, step, { env });
@@ -205,7 +207,7 @@ export async function prepareUpdate(params: {
         }
       }
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
-        timeoutMs: Math.min(10_000, Math.max(1, deadline - Date.now())),
+        timeoutMs: Math.min(10_000, remainingMs()),
       });
       const install = missingGit
         ? ({ kind: "package" } as const)
@@ -224,7 +226,7 @@ export async function prepareUpdate(params: {
         const ownership = {
           root: runningRoot,
           installKind: install.kind,
-          timeoutMs: Math.max(1, deadline - Date.now()),
+          timeoutMs: remainingMs(),
         };
         await assertGlobalUpdateOwner(ownership);
         if (missingGit) {
@@ -249,7 +251,7 @@ export async function prepareUpdate(params: {
           checkout: gitCheckout,
           tag: params.tag,
           sha: params.sha,
-          timeoutMs: Math.max(1, deadline - Date.now()),
+          timeoutMs: remainingMs(),
           staging: staging.path,
           onReplaySkipped: async (detail) => {
             await recordUpdateRunStepAsync(
@@ -291,26 +293,18 @@ export async function prepareUpdate(params: {
       }
       // The serving build decides, not the checkout HEAD: a pull without a rebuild still runs the
       // old code. An unknown build commit prepares a release.
-      if (
-        target.kind === "git" &&
-        (await gitTargetIsCurrent(target, serving.sha, Math.max(1, deadline - Date.now())))
-      ) {
+      if (target.kind === "git" && (await gitTargetIsCurrent(target, serving.sha, remainingMs()))) {
         return await current(target.version);
       }
       // System-level services can keep their definition: both package entry points already
       // forward through this marker. Refuse an unwritable global package before preparing.
-      if (
-        install.kind === "package" &&
-        !runningRoot.startsWith(path.join(prefix, "releases") + path.sep)
-      ) {
+      const releases = path.join(prefix, "releases");
+      const globalPackage =
+        install.kind === "package" && !runningRoot.startsWith(releases + path.sep);
+      if (globalPackage) {
         const marker = path.join(runningRoot, ".openclaw-launcher");
         try {
-          const exists = await fs.stat(marker).catch((error: unknown) => {
-            if (!hasErrnoCode(error, "ENOENT")) {
-              throw error;
-            }
-            return null;
-          });
+          const exists = await fs.stat(marker).catch(ignoreMissingPath);
           await fs.access(exists ? marker : runningRoot, fsConstants.W_OK);
         } catch {
           return await fail(
@@ -321,19 +315,8 @@ export async function prepareUpdate(params: {
       }
       const releaseAwareGit =
         target.kind !== "git" ||
-        (await gitTargetSupportsReleaseUpdates(
-          target.checkout,
-          target.sha,
-          Math.max(1, deadline - Date.now()),
-        ));
-      const checked = await preflight({
-        kind: install.kind,
-        target,
-        runningRoot,
-        prefix,
-        node,
-        env,
-      });
+        (await gitTargetSupportsReleaseUpdates(target.checkout, target.sha, remainingMs()));
+      const checked = await preflight({ target, runningRoot, prefix, node, env });
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
@@ -363,7 +346,7 @@ export async function prepareUpdate(params: {
               replayedRoot: target.replayedRoot,
               staging: staging.path,
               node,
-              timeoutMs: Math.max(1, deadline - Date.now()),
+              timeoutMs: remainingMs(),
               onStep,
             })
           : await preparePackage({
@@ -375,7 +358,7 @@ export async function prepareUpdate(params: {
                   ? resolveNpmCommand([])
                   : [npmBesideNode(node)],
               node,
-              timeoutMs: Math.max(1, deadline - Date.now()),
+              timeoutMs: remainingMs(),
               env,
               onStep,
             });
@@ -475,10 +458,7 @@ export async function prepareUpdate(params: {
         }
         previous = await fs.readlink(slot);
       }
-      if (
-        install.kind === "package" &&
-        !runningRoot.startsWith(path.join(prefix, "releases") + path.sep)
-      ) {
+      if (globalPackage) {
         const warnings: string[] = [];
         await stageReleaseService({
           runningRoot,
@@ -512,7 +492,7 @@ export async function prepareUpdate(params: {
             node,
             env,
             channel: params.channel,
-            timeoutMs: Math.max(1, deadline - Date.now()),
+            timeoutMs: remainingMs(),
             acceptCapabilities: params.acceptCapabilities,
           });
           await recordUpdateRunStepAsync(params.runId, step, { env });
@@ -641,10 +621,7 @@ async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.Pr
   };
 }
 
-/**
- * Plugins follow the serving core and report their required maintenance result separately
- * from core activation. A failed step keeps the core serving but fails the aggregate run.
- */
+/** Reports plugin maintenance separately from core activation. */
 export async function runPluginMaintenance(params: {
   root: string;
   node: string;
@@ -703,31 +680,21 @@ export async function runPluginMaintenance(params: {
     : [];
   if (failed && messages.length === 0) {
     // The CLI's failure renderer owns this prefix; earlier stderr may be runtime warnings.
-    const reasonPrefix = "[openclaw] Reason: ";
-    const reason = stripAnsi(result.stderr)
-      .split(/\r?\n/u)
-      .find((line) => line.startsWith(reasonPrefix))
-      ?.slice(reasonPrefix.length);
-    messages.push(
-      reason ||
-        result.stderr.trim() ||
-        (result.code === null ? "timed out" : `exited ${result.code}`),
-    );
+    const reason = /^\[openclaw\] Reason: (.*)$/mu.exec(stripAnsi(result.stderr))?.[1];
+    const fallback = result.code === null ? "timed out" : `exited ${result.code}`;
+    messages.push(reason || result.stderr.trim() || fallback);
   }
-  const nextAction = failed
-    ? `openclaw plugins update ${failures.map((outcome) => outcome.pluginId).join(" ") || "--all"}`
-    : undefined;
-  if (nextAction && !plugins?.warnings?.some((warning) => warning.guidance.length > 0)) {
-    messages.push(`Run \`${nextAction}\` to retry.`);
-  }
+  const failedIds = failures.map((outcome) => outcome.pluginId);
+  const retry = failed ? createPluginMaintenanceRetry("update", failedIds) : undefined;
   return {
     plugins,
-    ...(nextAction ? { nextAction } : {}),
+    ...(retry ? { nextAction: retry.command } : {}),
     step: {
       step: "plugins",
       status: failed ? "failed" : "completed",
       startedAtMs,
       endedAtMs: Date.now(),
+      ...(retry ? { failureFacts: [retry.fact] } : {}),
       ...(messages.length > 0 ? { detail: messages.join("\n") } : {}),
     },
   };
