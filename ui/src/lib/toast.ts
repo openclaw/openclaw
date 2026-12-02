@@ -132,15 +132,11 @@ class ToastOwner {
   private publishPending = false;
   private homeLayer: HTMLElement | undefined;
   private stopPlacementSync: (() => void) | undefined;
-  private drawerLaneObserver: ResizeObserver | undefined;
   private releaseCutouts: (() => void) | undefined;
 
   laneElement(lane: ToastLane, element: HTMLElement | undefined) {
     if (element) {
       this.lanes.set(lane, element);
-      if (lane !== "anchored") {
-        this.drawerLaneObserver?.observe(element);
-      }
     } else {
       this.lanes.delete(lane);
     }
@@ -225,31 +221,6 @@ class ToastOwner {
         );
       syncPlacement();
       this.stopPlacementSync = listen(window, "resize", syncPlacement);
-    } else if (homeLayer?.matches(".nav-drawer")) {
-      // The drawer owns the whole navigation surface. Keep its controls below
-      // the actual toast stack, including wrapped text and expanded lanes.
-      const observer = new ResizeObserver(() => {
-        const bottom = Math.max(
-          0,
-          ...TOAST_LANES.map((lane) => this.lanes.get(lane)?.getBoundingClientRect().bottom ?? 0),
-        );
-        homeLayer.style.setProperty(
-          "--drawer-toast-clearance",
-          Math.max(0, bottom - homeLayer.getBoundingClientRect().top) + "px",
-        );
-      });
-      this.drawerLaneObserver = observer;
-      for (const lane of TOAST_LANES) {
-        const element = this.lanes.get(lane);
-        if (element) {
-          observer.observe(element);
-        }
-      }
-      this.stopPlacementSync = () => {
-        observer.disconnect();
-        this.drawerLaneObserver = undefined;
-        homeLayer.style.removeProperty("--drawer-toast-clearance");
-      };
     } else {
       this.host.style.removeProperty("--app-toast-shell-top");
     }
