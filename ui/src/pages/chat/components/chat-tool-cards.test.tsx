@@ -32,7 +32,7 @@ const query = (root: ParentNode | null | undefined, selector: string) =>
 const textOf = (root: ParentNode, selector: string) => root.querySelector(selector)?.textContent;
 const cardPart = (root: ParentNode, part: string) => query(root, `.chat-tool-card__${part}`);
 const change = (path: string, diff: string, type = "update") => ({ path, kind: { type }, diff });
-const patchCard = (args: ToolCard["args"], extra: Partial<ToolCard> = {}): ToolCard => ({
+const patchCard = (args: ToolCard["args"], extra: Partial<ToolCard>): ToolCard => ({
   id: "patch",
   name: "apply_patch",
   args,
@@ -327,7 +327,6 @@ it("marks expanded raw block-art output so QR whitespace uses block-art renderin
   });
 
   const code = query(container, "code.markdown-block-art");
-  expect(code).not.toBeNull();
   expect(code?.textContent).toBe(blockArt);
 });
 
