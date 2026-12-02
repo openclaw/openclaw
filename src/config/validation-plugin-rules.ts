@@ -458,6 +458,11 @@ export function validatePreparedConfigWithPlugins(
     }
     const seen = new Set<string>();
     for (const ref of configuredRefs) {
+      // Catalog suppressions hide chat model rows; image, video and music generation selections
+      // name generation models, which the chat catalog does not list.
+      if (ref.capability === "media") {
+        continue;
+      }
       const slashIndex = ref.value.indexOf("/");
       if (slashIndex <= 0 || slashIndex >= ref.value.length - 1) {
         continue;
