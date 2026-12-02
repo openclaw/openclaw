@@ -78,10 +78,6 @@ const ChatCommentPins = lazy(() => import("./chat-comment-pins.tsx"), {
   export: "ChatCommentPins",
 });
 
-const TranscriptSearchStatus = lazy(() => import("./chat-transcript-search-content.tsx"), {
-  export: "TranscriptSearchStatus",
-});
-
 const EMPTY_ENTRY_KEYS: ReadonlyMap<string, string> = new Map();
 
 function navigateCronRunLink(event: Event, props: ChatThreadProps): boolean {
@@ -365,6 +361,7 @@ function ChatThreadContent(
   const showLoadingSkeleton = createMemo(() => current().projection.showLoadingSkeleton);
   const isLoading = createMemo(() => current().projection.isLoading);
   const isEmpty = createMemo(() => current().projection.isEmpty);
+  const noSearchMatches = createMemo(() => current().projection.noSearchMatches());
   const routeLoading = createMemo(() => input.props.routeLoadingSkeleton && showLoadingSkeleton());
   const commentPins = () =>
     input.props.commentAttachments?.some((attachment) => attachment.selectionAnnotation);
@@ -421,7 +418,7 @@ function ChatThreadContent(
               <PanelLoadingSkeleton variant="chat" label={t("chat.thread.loading")} />
             )
           ) : undefined}
-          {isEmpty() && !showLoadingSkeleton() && !current().projection.emptySearch ? (
+          {isEmpty() && !showLoadingSkeleton() && !noSearchMatches() ? (
             <div class="agent-chat__empty">{t("chat.thread.noMessages")}</div>
           ) : undefined}
         </div>
@@ -602,12 +599,10 @@ function ChatThreadContent(
           }}
         />
         <div class="chat-thread-content">
-          <Show when={current().projection.emptySearch}>
-            {(result) => (
-              <Loading>
-                <TranscriptSearchStatus source={result()} query={search().read().query} />
-              </Loading>
-            )}
+          <Show when={noSearchMatches()}>
+            <div class="chat-thread-inner agent-chat__empty" role="status">
+              {t("chat.thread.noMatches")}
+            </div>
           </Show>
           {contents()}
           {input.children}
