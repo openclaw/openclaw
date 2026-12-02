@@ -134,14 +134,15 @@ export type CodexUsageLimitNotice = {
   nativeUsageLimit?: string;
   resetAtMs?: number;
   retry?: ReturnType<typeof readCodexUsageRetry>;
-  activeLimitId?: string;
+  requestLimitId?: string;
+  namedLimitId?: string;
   needsRateLimits: boolean;
   code?: string;
 };
 
 export function resolveCodexUsageLimitNotice(
   params: CodexUsageLimitInput,
-  previous?: Pick<CodexUsageLimitNotice, "retry" | "activeLimitId">,
+  previous?: Pick<CodexUsageLimitNotice, "retry" | "requestLimitId" | "namedLimitId">,
 ): CodexUsageLimitNotice | undefined {
   if (params.codexErrorInfo !== "usageLimitExceeded") {
     return undefined;
@@ -153,24 +154,17 @@ export function resolveCodexUsageLimitNotice(
   const named = /^you[’']ve hit your usage limit for (.+?)\. (?=Switch to another model)/iu.exec(
     message ?? "",
   )?.[1];
-  // A snapshot attached directly to a refusal describes its active metered
-  // bucket. Account reads can contain unrelated buckets with opaque IDs.
-  const activeLimitId =
-    previous?.activeLimitId ??
+  const requestLimitId =
     (params.rateLimitsSource === "request" && isJsonObject(params.rateLimits)
       ? normalizeOptionalString(params.rateLimits.limitId)
-      : undefined);
-  const scoped = snapshots.filter((snapshot) => {
-    if (!named) {
-      return !message || isCodexLimitSnapshot(snapshot);
-    }
-    if (activeLimitId && snapshot.limitId && snapshot.limitId !== activeLimitId) {
-      return false;
-    }
-    return snapshot.limitName
-      ? snapshot.limitName === named
-      : Boolean(activeLimitId && !isCodexLimitSnapshot(snapshot) && !isReserveSnapshot(snapshot));
+      : undefined) ?? previous?.requestLimitId;
+  const scoped = selectRefusalBuckets(snapshots, {
+    message,
+    name: named,
+    requestLimitId,
+    namedLimitId: previous?.namedLimitId,
   });
+  const modelLimit = Boolean(named || (requestLimitId && requestLimitId !== CODEX_LIMIT_ID));
   const candidates = scoped.filter(snapshotHasDisplayableData);
   const blocking = selectBlockingRateLimitSnapshot(candidates, ordinaryUsageAllowed);
   const workspaceReason = workspaceLimitMessages.find(([, text]) => message?.startsWith(text));
@@ -187,7 +181,7 @@ export function resolveCodexUsageLimitNotice(
   const mismatch =
     params.rateLimitsSource === "account" &&
     !blocking &&
-    (named
+    (modelLimit
       ? candidates.length > 0
       : ordinaryUsageAllowed === true ||
         (ordinaryUsageAllowed === undefined && candidates.length > 0));
@@ -217,12 +211,12 @@ export function resolveCodexUsageLimitNotice(
   const deadline = retry?.atMs ?? observedReset;
   const resetAtMs = windowMatchesRequest && exhausted ? deadline : undefined;
   const parts: string[] = [prefix];
-  if (exhausted && blocking && (isCodexLimitSnapshot(blocking) || named)) {
+  if (exhausted && blocking && (isCodexLimitSnapshot(blocking) || modelLimit)) {
     const period =
       exhausted.window.windowDurationMins === 5 * 60
         ? "5-hour"
         : formatBlockingLimitPeriod(exhausted, entries);
-    const label = named && !blocking.limitName ? undefined : formatLimitLabel(blocking);
+    const label = modelLimit && !blocking.limitName ? undefined : formatLimitLabel(blocking);
     const limit = [windowMatchesRequest && period, label, "limit"].filter(Boolean).join(" ");
     parts.push(`You’ve reached ${label ? "your" : "this model’s"} ${limit}.`);
   }
@@ -259,7 +253,11 @@ export function resolveCodexUsageLimitNotice(
     nativeUsageLimit,
     resetAtMs,
     retry,
-    activeLimitId: named && scoped.length === 1 ? (scoped[0]?.limitId ?? activeLimitId) : undefined,
+    requestLimitId,
+    namedLimitId:
+      named && !requestLimitId && scoped.length <= 1
+        ? (scoped[0]?.limitId ?? previous?.namedLimitId)
+        : undefined,
     needsRateLimits: params.rateLimitsSource !== "account" && resetAtMs === undefined,
     code,
   };
@@ -408,6 +406,43 @@ export function buildCodexAppServerUsageSnapshot(
     }
   }
   return result;
+}
+
+function selectRefusalBuckets(
+  snapshots: RateLimitSnapshot[],
+  {
+    message,
+    name,
+    requestLimitId,
+    namedLimitId,
+  }: {
+    message?: string;
+    name?: string;
+    requestLimitId?: string;
+    namedLimitId?: string;
+  },
+): RateLimitSnapshot[] {
+  if (!name) {
+    if (requestLimitId) {
+      return snapshots.filter((s) => (s.limitId ?? CODEX_LIMIT_ID) === requestLimitId);
+    }
+    return message ? snapshots.filter(isCodexLimitSnapshot) : snapshots;
+  }
+  // A request ID belongs to this refusal. An ID learned by matching a display
+  // name is only a fallback for snapshots that omit the name.
+  const byName = snapshots.filter(
+    (s) => s.limitName === name && (!requestLimitId || !s.limitId || s.limitId === requestLimitId),
+  );
+  if (byName.length) {
+    return byName;
+  }
+  const id = requestLimitId ?? namedLimitId;
+  return id
+    ? snapshots.filter(
+        (s) =>
+          s.limitId === id && !s.limitName && !isCodexLimitSnapshot(s) && !isReserveSnapshot(s),
+      )
+    : [];
 }
 
 function selectBlockingRateLimitSnapshot(

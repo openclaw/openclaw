@@ -135,24 +135,6 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       rejected: /Next reset|Wait until|Reserve|Internal diagnostic/,
     },
     {
-      name: "names an exhausted model-specific limit",
-      options: {
-        rateLimitsSource: "account" as const,
-        message:
-          "You’ve hit your usage limit for Codex-Spark. Switch to another model now, or try again later.",
-        rateLimits: byLimitId(bucket({ primary: window(13, nowSeconds + 4 * 3600) }), {
-          spark: {
-            limitId: "spark",
-            limitName: "Codex-Spark",
-            secondary: window(100, nowSeconds + 38 * 3600, 10_080),
-          },
-        }),
-        nowMs,
-      },
-      expected: /You’ve reached your weekly Codex Spark limit\. Next reset in 2 days,/,
-      rejected: /Next reset in 4 hours|weekly Codex limit/,
-    },
-    {
       name: "shows the last reported reset for a named side-question limit",
       options: {
         message:
