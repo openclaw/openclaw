@@ -3945,7 +3945,6 @@ extension NodeAppModel {
                problem != self.gatewayPreconnectProblem?.problem
             {
                 self.lastGatewayProblem = nil
-                LiveActivityManager.shared.handleReconnect()
             }
         }
         if self.connection.isPaused {
@@ -4011,7 +4010,6 @@ extension NodeAppModel {
         // The failure belongs to a target that has not committed, so no session phase changes.
         self.lastGatewayProblem = problem
         self.setGatewayConnectionProgress(nil)
-        self.showGatewayConnectionProblemAttention(problem)
     }
 
     func cancelGatewayPreconnectVerification() {
@@ -4040,7 +4038,6 @@ extension NodeAppModel {
     {
         guard self.apply(.failed(problem), to: .node, route: route) else { return }
         self.lastGatewayProblem = problem
-        self.showGatewayConnectionProblemAttention(problem)
     }
 
     func applyOperatorGatewayConnectionProblem(
@@ -4052,18 +4049,6 @@ extension NodeAppModel {
             host: self.activeGatewayConnectConfig?.url.host)
         guard self.apply(.failed(problem), to: .operator, route: route) else { return }
         self.lastGatewayProblem = problem
-        self.showGatewayConnectionProblemAttention(problem)
-    }
-
-    private func showGatewayConnectionProblemAttention(_ problem: GatewayConnectionProblem) {
-        if problem.needsPairingApproval || problem.pauseReconnect {
-            LiveActivityManager.shared.showAttention(
-                statusText: problem.needsPairingApproval
-                    ? String(localized: "Approval needed")
-                    : String(localized: "Action required"),
-                agentName: self.activeAgentName,
-                sessionKey: self.mainSessionKey)
-        }
     }
 
     private func shouldStartOperatorGatewayLoop(
@@ -4566,7 +4551,6 @@ extension NodeAppModel {
             self.autoConnectEnabledGeneration = self.gatewayConnectGeneration
             UserDefaults.standard.set(true, forKey: "gateway.autoconnect")
         }
-        LiveActivityManager.shared.handleReconnect()
         guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID) else { return }
         let requiresForegroundSignIn = self.activeGatewayConnectConfig?.ingressAuthorization != nil
         ShareGatewayRelaySettings.saveConfig(ShareGatewayRelayConfig(
@@ -4680,7 +4664,7 @@ extension NodeAppModel {
                                 guard self.apply(.dropped, to: .operator, route: (routeGeneration, stableID))
                                 else { return }
                                 self.talkMode.updateGatewayConnected(false)
-                                LiveActivityManager.shared.endActivity(reason: "operator_disconnected")
+                                // The Live Activity turns to "No updates since …" until the Gateway is back.
                             }
                             GatewayDiagnostics.log("operator gateway disconnected reason=\(reason)")
                             await MainActor.run {
@@ -4949,10 +4933,6 @@ extension NodeAppModel {
                 }
                 if !self.isLocalGatewayFixtureEnabled {
                     self.apply(.attemptStarted, to: .node, route: (routeGeneration, stableID))
-                    LiveActivityManager.shared.showConnecting(
-                        reconnect: self.connection.node == .connecting(reconnect: true),
-                        agentName: self.activeAgentName,
-                        sessionKey: self.mainSessionKey)
                 }
                 let epochMs = Int(Date().timeIntervalSince1970 * 1000)
                 let reconnectAuth = self.currentGatewayReconnectAuth(fallback: config)
