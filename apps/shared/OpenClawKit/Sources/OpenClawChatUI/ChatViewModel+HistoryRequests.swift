@@ -63,6 +63,25 @@ extension OpenClawChatViewModel {
             requireCurrentInvalidation: requireCurrentInvalidation)
     }
 
+    func refreshHistoryOnOpen(request: HistoryRequest, preservingHeldHistory: Bool) async -> RunHistoryRefreshResult {
+        let policy = HistoryRefreshPolicy(
+            preservingOptimisticLocalMessages: preservingHeldHistory,
+            syncThinkingOptions: true)
+        #if os(iOS)
+        // A run can change while the Gateway reads its transcript. Retry the read, not the connection.
+        for _ in 0..<2 {
+            let result = await self.refreshHistory(request: request, policy: policy)
+            guard let delay = result.retryAfterMs, delay <= 2000 else { return result }
+            do {
+                try await Task.sleep(for: .milliseconds(delay))
+            } catch {
+                return .failed
+            }
+        }
+        #endif
+        return await self.refreshHistory(request: request, policy: policy)
+    }
+
     /// The transaction owns both the wire read and its single publication. Sharing only a raw
     /// response makes every follower retry when the first consumer advances the accepted cursor.
     func refreshHistory(

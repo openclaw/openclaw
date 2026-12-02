@@ -119,7 +119,7 @@ export function createChatSendMessageInjectionStarter(params: {
   userTurnTranscriptRecorder: NonNullable<
     ReplyBackendQueueMessageOptions["userTurnTranscriptRecorder"]
   >;
-  replaceQuestion?: (assertCurrent: () => void) => Promise<void>;
+  replaceQuestion?: () => void;
   logGateway: GatewayRequestContext["logGateway"];
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -155,10 +155,8 @@ export function createChatSendMessageInjectionStarter(params: {
       assertCurrent,
     });
     let handedOff = false;
-    let questionReplacement: Promise<void> | undefined;
     let join: Awaited<ReturnType<typeof prepareReplyMessageContinuation>> | undefined;
-    const release = async () => {
-      await questionReplacement;
+    const release = () => {
       if (join?.kind === "prepared") {
         join.release();
       }
@@ -364,17 +362,15 @@ export function createChatSendMessageInjectionStarter(params: {
           ...(replaceQuestion
             ? {
                 onQueueAccepted: (accepted: boolean) => {
-                  if (accepted) {
+                  if (accepted && !params.abortSignal.aborted) {
                     // Admit the actual message before waking the waiting tool.
-                    questionReplacement = replaceQuestion(() => {
-                      assertCurrent();
-                      preparedJoin?.read();
-                      delivery.assertCurrent();
-                    }).catch(() => {
+                    try {
+                      replaceQuestion();
+                    } catch {
                       params.logGateway.warn(
                         "Could not replace the pending question with chat input.",
                       );
-                    });
+                    }
                   }
                 },
               }
@@ -415,7 +411,7 @@ export function createChatSendMessageInjectionStarter(params: {
       return admissionRefused ? undefined : attempt;
     } finally {
       if (!handedOff) {
-        await release();
+        release();
       }
     }
   };

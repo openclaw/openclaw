@@ -50,7 +50,7 @@ describe("registered mcp.authLogin shared links", () => {
       redirect.searchParams.set("code", "fixture-code");
       const response = await fetch(redirect);
       expect(response.status).toBe(200);
-      expect(await response.text()).toContain("Return to the chat.");
+      expect(await response.text()).toContain("You can close this tab and return to the chat.");
       expect(await readMcpOAuthCredentialsStatus(identity())).toMatchObject({
         state: "authorized",
       });

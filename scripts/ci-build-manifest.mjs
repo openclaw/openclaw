@@ -1523,7 +1523,7 @@ const workerPresetOwner =
 const workerCachePreset = (shard) => {
   if (
     shard.requiresDist ||
-    shard.pretestBuildMode ||
+    (shard.pretestBuildMode && shard.pretestBuildMode !== "runtime") ||
     !workerPresetOwner?.resolveCiVitestWorkerPreset
   ) {
     return undefined;
