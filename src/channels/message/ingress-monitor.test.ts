@@ -67,7 +67,7 @@ describe("channel ingress monitor", () => {
     await withQueue(async (queue) => {
       const monitor = createMonitor(queue, vi.fn());
       const request = new AsyncWorkScope();
-      const requestClosed = createDeferredCore<void>();
+      const requestClosed = createDeferredCore();
       const delivery = request.run(() =>
         monitor.dispatchDirect(async () => {
           await requestClosed.promise;
