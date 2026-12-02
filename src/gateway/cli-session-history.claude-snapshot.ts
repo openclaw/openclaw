@@ -1,20 +1,17 @@
 import fs from "node:fs";
-import readline from "node:readline";
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CliSessionReseedReceipt } from "../config/sessions.js";
 import { normalizeCliSessionReseedReceipt } from "../config/sessions/cli-session-binding.js";
 import {
   appendCoalescedClaudeCliToolMessage,
   createClaudeReseedImportState,
-  decodeClaudeCliProjectEntry,
-  type ClaudeCliProjectEntry,
+  visitClaudeCliProjectEntries,
   parseClaudeCliHistoryEntry,
   redactClaudeCliHistoryMessage,
   resolveClaudeCliSessionFilePathAsync,
 } from "./cli-session-history.claude.js";
+import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.types.js";
 
-const YIELD_BYTES = 256 * 1024;
 const OVERSIZED_JSONL_LINE_CHARS = 1024 * 1024;
 const OVERSIZED_HISTORY_PLACEHOLDER =
   "[Claude CLI history record omitted from context because it exceeded 1 MiB.]";
@@ -124,58 +121,38 @@ export async function visitClaudeCliSessionMessages(
   }
   const messages: Message[] = [];
   const toolNames = new Map<string, string>();
-  const lines = readline.createInterface({
-    input: fs.createReadStream(filePath, {
-      encoding: "utf8",
-      ...(byteLength === undefined ? {} : { end: byteLength - 1 }),
-    }),
-    crlfDelay: Number.POSITIVE_INFINITY,
-  });
   const reseedState = createClaudeReseedImportState(params);
-  let bytesSinceYield = 0;
-  let lineNumber = 0;
-  // Production imports already run in the history worker. A pathological decode can
-  // fail that read under its heap limit; the external transcript is never changed.
-  for await (const line of lines) {
-    lineNumber += 1;
-    const oversized = line.length > OVERSIZED_JSONL_LINE_CHARS;
-    if (oversized) {
-      bytesSinceYield = 0;
-      await yieldToEventLoop();
-    } else {
-      bytesSinceYield += Buffer.byteLength(line, "utf8") + 1;
-      if (bytesSinceYield >= YIELD_BYTES) {
-        bytesSinceYield = 0;
-        await yieldToEventLoop();
+  await visitClaudeCliProjectEntries(
+    filePath,
+    (decoded, lineNumber, lineChars) => {
+      try {
+        const entry =
+          lineChars > OVERSIZED_JSONL_LINE_CHARS ? projectOversizedClaudeEntry(decoded) : decoded;
+        if (!entry) {
+          return;
+        }
+        const message = parseClaudeCliHistoryEntry(
+          entry,
+          params.cliSessionId,
+          lineNumber,
+          toolNames,
+          {
+            reseedMode: "recover",
+            reseedState,
+          },
+        );
+        if (message) {
+          appendCoalescedClaudeCliToolMessage(messages, message);
+        }
+      } catch {
+        // Ignore malformed external history entries.
       }
-      if (!line.trim()) {
-        continue;
-      }
-    }
-    let parsedMessage: Message | null = null;
-    try {
-      const decoded = decodeClaudeCliProjectEntry(line);
-      const entry = oversized ? projectOversizedClaudeEntry(decoded) : decoded;
-      if (!entry) {
-        continue;
-      }
-      parsedMessage = parseClaudeCliHistoryEntry(
-        entry,
-        params.cliSessionId,
-        lineNumber,
-        toolNames,
-        { reseedMode: "recover", reseedState },
-      );
-    } catch {
-      // Ignore malformed external history entries.
-    }
-    if (parsedMessage) {
-      appendCoalescedClaudeCliToolMessage(messages, parsedMessage);
       if (messages.length > 1) {
         visit(redactClaudeCliHistoryMessage(messages.shift()!));
       }
-    }
-  }
+    },
+    byteLength,
+  );
   for (const message of messages) {
     visit(redactClaudeCliHistoryMessage(message));
   }
