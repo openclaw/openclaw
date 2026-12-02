@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { threadId } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasPendingAgentStartupColumns } from "../state/openclaw-agent-db-additive-columns.js";
@@ -100,11 +101,40 @@ function decodeSealValue(_key: string, value: unknown): unknown {
 // A checkpoint can include DDL from another process, outside our in-memory revisions.
 // Offset 40 is the schema cookie in SQLite's main file header. Use our retained fd:
 // closing an extra descriptor can release this process's SQLite locks.
-function matchesCheckpointedCatalog(descriptor: number, schema: unknown): boolean {
+const schemaCookieOffset = 40;
+const readDescriptor = promisify(fs.read);
+
+export async function readCheckpointedSchemaCookieAsync(descriptor: number) {
+  const cookie = Buffer.alloc(4);
+  try {
+    const { bytesRead } = await readDescriptor(
+      descriptor,
+      cookie,
+      0,
+      cookie.length,
+      schemaCookieOffset,
+    );
+    return bytesRead === cookie.length ? cookie.readInt32BE() : null;
+  } catch {
+    // An unreadable checkpoint leaves the seal unusable; ordinary verification still runs.
+    return undefined;
+  }
+}
+
+function matchesCheckpointedCatalog(
+  descriptor: number,
+  schema: unknown,
+  preparedCookie?: number | null,
+): boolean {
+  if (!isRecord(schema) || typeof schema.schemaVersion !== "number") {
+    return false;
+  }
+  if (preparedCookie !== undefined) {
+    return preparedCookie === schema.schemaVersion;
+  }
   const cookie = Buffer.alloc(4);
   return (
-    isRecord(schema) &&
-    fs.readSync(descriptor, cookie, 0, cookie.length, 40) === cookie.length &&
+    fs.readSync(descriptor, cookie, 0, cookie.length, schemaCookieOffset) === cookie.length &&
     cookie.readInt32BE() === schema.schemaVersion
   );
 }
@@ -151,6 +181,7 @@ export class SqliteDatabaseCleanCloseSeals {
     record: Admission,
     prepared?: {
       seal: ReturnType<typeof readSqliteCleanCloseSeal>;
+      schemaCookie: number | null | undefined;
       refusal?: import("./sqlite-clean-close-seal.js").SqliteCleanCloseSealRefusal;
     },
   ): void {
@@ -248,11 +279,11 @@ export class SqliteDatabaseCleanCloseSeals {
       }
       const schema = facts.find(([name]) => name === "sqlite-schema")?.[2];
       // Reject old completed-validation receipts before publishing any reader-visible facts.
-      if (!(schema.tableSql instanceof Map)) {
+      if (!(schema.tableSql instanceof Map) || (prepared && prepared.schemaCookie === undefined)) {
         return;
       }
       if (
-        !matchesCheckpointedCatalog(record.descriptor, schema) ||
+        !matchesCheckpointedCatalog(record.descriptor, schema, prepared?.schemaCookie) ||
         hasPendingAgentStartupColumns(schema.tableSql)
       ) {
         record.cleanCloseRefusal = "schema-mismatch";

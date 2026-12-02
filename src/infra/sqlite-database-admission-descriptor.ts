@@ -17,7 +17,10 @@ import {
   type Admission,
   type SqliteDatabaseAdmissionLocation,
 } from "./sqlite-database-admission-record.js";
-import type { SqliteDatabaseCleanCloseSeals } from "./sqlite-database-admission-seal.js";
+import {
+  readCheckpointedSchemaCookieAsync,
+  type SqliteDatabaseCleanCloseSeals,
+} from "./sqlite-database-admission-seal.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
 import {
   assertDatabaseFileIdentity,
@@ -210,6 +213,8 @@ export function createSqliteDatabaseDescriptorOwner(
             throw new Error("SQLite database changed identity during admission");
           }
         }
+        // Capture the current catalog after path validation, immediately before publication.
+        const schemaCookie = seal ? await readCheckpointedSchemaCookieAsync(descriptor) : undefined;
         params.assertCurrent();
         const current = state.registry.records.get(identity(opened));
         const record =
@@ -219,7 +224,7 @@ export function createSqliteDatabaseDescriptorOwner(
         rollbackDescriptor = undefined;
         state.registry.observeLocation(filename, record.identity);
         if (exists) {
-          seals.load(record, { seal, refusal });
+          seals.load(record, { seal, refusal, schemaCookie });
         } else {
           seals.markLoaded(record);
         }

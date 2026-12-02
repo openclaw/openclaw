@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { sqliteDatabaseSealSchemaFor } from "../state/openclaw-database-seal-schema.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { writeSqliteCleanCloseSeal } from "./sqlite-clean-close-seal.js";
+import { readSqliteSchemaCookie } from "./sqlite-schema-contract.js";
 import { readDatabaseIdentityBirthtime } from "./sqlite-worker-identity.js";
 import { storageProcessTestEntrypoints } from "./storage-process-runtime.test-support.js";
 
@@ -77,6 +79,7 @@ it("admits the loaded SQLite library once before sibling workers open databases"
 const sealDirectories = useAutoCleanupTempDirTracker(afterEach);
 it.for([
   ["valid", false],
+  ["stale-catalog", false],
   ["late-malformed", false],
   ["valid", true],
   ["late-malformed", true],
@@ -84,7 +87,11 @@ it.for([
   "prepares a cold owned descriptor with a %s seal after runtime initialization (canceled retry: %s)",
   async ([mode, retry], { signal }) => {
     const location = path.join(sealDirectories.make("sqlite-owned-seal-"), "owner.sqlite");
-    fs.writeFileSync(location, "", { mode: 0o600 });
+    const database = new DatabaseSync(location);
+    // Materialize a real SQLite header with an empty catalog.
+    database.exec("VACUUM");
+    const schemaVersion = Number(readSqliteSchemaCookie(database));
+    database.close();
     const file = fs.statSync(location, { bigint: true });
     const schema = sqliteDatabaseSealSchemaFor("other");
     expect(schema).toBeDefined();
@@ -97,9 +104,16 @@ it.for([
         verifiedAt,
         facts: JSON.stringify([
           ["sqlite.full-verification", false, verifiedAt],
-          ["sqlite-schema", true, { tableSql: { sealType: "map", entries: [] } }],
+          [
+            "sqlite-schema",
+            true,
+            {
+              schemaVersion: mode === "stale-catalog" ? schemaVersion + 1 : schemaVersion,
+              tableSql: { sealType: "map", entries: [] },
+            },
+          ],
         ]),
-        identity: mode === "valid" ? schema.identity : { ...schema.identity, runtime: 0 },
+        identity: mode === "late-malformed" ? { ...schema.identity, runtime: 0 } : schema.identity,
       }),
     ).toBe(true);
     const expectedIdentity = {
@@ -222,6 +236,9 @@ it.for([
       expect(observed.unpublished).toBe(0);
     }
     expect(observed.accepted).toBe(mode === "valid");
+    if (mode === "stale-catalog") {
+      expect(observed.refusal).toBe("schema-mismatch");
+    }
     if (mode === "late-malformed") {
       expect(observed.refusal).toBe("malformed-proof");
     }
