@@ -1,6 +1,6 @@
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 
-type HeldOutput = { deliver: () => void; audio?: true };
+type HeldOutput = { deliver: () => void; audio?: true; captionReceivedAtMs?: number };
 
 /**
  * Delays provider output while a forced consult decides who answers the person.
@@ -8,10 +8,10 @@ type HeldOutput = { deliver: () => void; audio?: true };
  * A provider that always answers audio (Google Live) starts speaking when the person
  * stops, before the forced consult for that transcript begins. The relay cannot tell
  * that reply from one it requested, so it never chooses to drop output. Held audio is
- * dropped only when the provider cancels it, which makes the client flush it unplayed
- * anyway. Everything else is delivered in order: transcripts and marks always, audio by
- * the next provider callback or the deadline. The hold therefore behaves like a slower
- * provider connection.
+ * dropped only when playback is cleared, by the provider or by a local cancel, which
+ * makes the client flush it unplayed anyway. Everything else is delivered in order:
+ * transcripts and marks always, audio by the next provider callback or the deadline. The
+ * hold therefore behaves like a slower provider connection.
  */
 export class TalkRealtimeRelayHeldOutput {
   private held: HeldOutput[] | undefined;
@@ -22,8 +22,16 @@ export class TalkRealtimeRelayHeldOutput {
   /**
    * `replyStartHoldMs` holds the start of a reply nobody asked for, because the
    * transcript of the speech it answers can trail its first audio.
+   *
+   * `deliverUnplayedCaption` delivers a caption whose audio was cleared while held. That
+   * caption was not played late, so whatever dates it should use when it was received.
    */
-  constructor(private readonly replyStartHoldMs = 0) {}
+  constructor(
+    private readonly replyStartHoldMs = 0,
+    private readonly deliverUnplayedCaption: (deliver: () => void, receivedAtMs: number) => void = (
+      deliver,
+    ) => deliver(),
+  ) {}
 
   /** Hold provider output for at most `maxMs` from now; output already held stays held. */
   hold(maxMs: number): void {
@@ -46,7 +54,9 @@ export class TalkRealtimeRelayHeldOutput {
    */
   clearAudio(): void {
     for (const output of this.take()) {
-      if (!output.audio) {
+      if (output.captionReceivedAtMs !== undefined) {
+        this.deliverUnplayedCaption(output.deliver, output.captionReceivedAtMs);
+      } else if (!output.audio) {
         output.deliver();
       }
     }
@@ -87,7 +97,10 @@ export class TalkRealtimeRelayHeldOutput {
             this.defer({ deliver: () => request.onMark?.(markName, acknowledge) }),
           onTranscript: (role, ...transcript) => {
             if (role === "assistant") {
-              this.defer({ deliver: () => request.onTranscript?.(role, ...transcript) });
+              this.defer({
+                captionReceivedAtMs: Date.now(),
+                deliver: () => request.onTranscript?.(role, ...transcript),
+              });
               return;
             }
             // The person's words pass held output: they decide whether it stays held.

@@ -241,6 +241,16 @@ export function createTalkRealtimeRelaySession(
   });
   const heldOutput = new TalkRealtimeRelayHeldOutput(
     params.forceAgentConsultOnFinalTranscript ? FORCED_CONSULT_REPLY_START_HOLD_MS : 0,
+    (deliver, receivedAtMs) => {
+      const last = harness.transcript.at(-1);
+      deliver();
+      // Echo matching looks back from when a caption was recorded. The hold delayed this
+      // one but played none of it late, so its window must not move with the delay.
+      const recorded = harness.transcript.at(-1);
+      if (recorded && recorded !== last && recorded.role === "assistant") {
+        recorded.at = new Date(receivedAtMs).toISOString();
+      }
+    },
   );
   const bridgeRequest: Parameters<typeof harness.createBridge>[0] = {
     provider: outputOwnership.bind(heldOutput.bind(params.provider), runAgentConsult),

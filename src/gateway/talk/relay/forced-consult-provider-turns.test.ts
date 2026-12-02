@@ -108,22 +108,50 @@ it.each([
   [
     "the provider completes it",
     (relay: ForcedRelay) => relay.provider().onResponseDone?.({ status: "completed" }),
+    [],
   ],
-  ["nothing settles it in time", () => vi.advanceTimersByTimeAsync(750)],
+  ["nothing settles it in time", () => vi.advanceTimersByTimeAsync(750), []],
   [
     "the provider reconnects",
     (relay: ForcedRelay) =>
       relay.provider().onEvent?.({ direction: "client", type: "session.continuity.reset" }),
+    ["clear"],
   ],
-])("delivers the automatic reply when %s", async (_label, settle) => {
+] as const)("delivers the automatic reply when %s", async (_label, settle, after) => {
   const relay = await createForcedRelay();
   await relay.ask("What is the capital of France?", "Paris.");
   expect(relay.heard()).toEqual([]);
   await settle(relay);
   expect(relay.heard()).toEqual(["Paris."]);
   // It went out before whatever the settling signal itself caused.
-  expect(relay.types().slice(relay.types().indexOf("audio") + 1)).not.toContain("audio");
+  const caused = relay.types().slice(relay.types().indexOf("audio") + 1);
+  expect(caused).not.toContain("audio");
+  expect(caused).toEqual(expect.arrayContaining([...after]));
 });
+
+it.each([
+  // Nothing of the reply was played, so its caption is as old as when the provider sent it.
+  ["no longer once its audio was cleared unplayed", 400, 2],
+  // Played at the end of the hold, the reply can echo for as long as if it arrived then.
+  ["still when its audio played late", undefined, 1],
+] as const)(
+  "takes the words of a held caption for an echo %s",
+  async (_label, clearAfterMs, consults) => {
+    const relay = await createForcedRelay();
+    const reply = "The capital of France is Paris.";
+    await relay.ask("What is the capital of France?", reply);
+    relay.provider().onTranscript?.("assistant", reply, true);
+    if (clearAfterMs !== undefined) {
+      await vi.advanceTimersByTimeAsync(clearAfterMs);
+      relay.provider().onClearAudio("barge-in");
+    }
+    // Just past the echo lookback, counted from when the provider sent the caption.
+    await vi.advanceTimersByTimeAsync(12_200 - (clearAfterMs ?? 0));
+    relay.say(reply);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(relay.forcedCalls()).toHaveLength(consults);
+  },
+);
 
 it.each([
   ["cancels the turn", "clear", [], (relay: ForcedRelay) => relay.cancel()],
