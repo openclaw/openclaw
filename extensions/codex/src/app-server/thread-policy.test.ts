@@ -7,6 +7,7 @@ import {
 } from "./thread-lifecycle.test-fixtures.js";
 import {
   assertAdoptedCodexThreadResumeAllowed,
+  assertReviewedThread,
   refreshCodexThreadPolicy,
 } from "./thread-policy.js";
 import { buildThreadResumeParams, buildThreadStartParams } from "./thread-requests.js";
@@ -143,6 +144,23 @@ describe("adopted thread restart wait", () => {
       expect(spans).toEqual(["thread-read-adoption-status"]);
     } finally {
       await h.client.closeAndWait();
+    }
+  });
+});
+
+describe("provider review thread", () => {
+  const acknowledgment = (nativeThreadId: string) =>
+    ({ read: () => ({ phase: "pending", review: { nativeThreadId } }) }) as never;
+
+  it("continues only on the reviewed native thread", () => {
+    const binding = { threadId: "reviewed-thread" };
+    expect(assertReviewedThread(acknowledgment("reviewed-thread"), binding)).toBe(binding);
+    expect(assertReviewedThread(undefined, binding)).toBe(binding);
+    // A replaced or missing binding cannot reach the reviewed turn; only a fresh lifecycle can.
+    for (const replaced of [{ threadId: "replacement-thread" }, undefined]) {
+      expect(() => assertReviewedThread(acknowledgment("reviewed-thread"), replaced)).toThrow(
+        "This chat's Codex thread was replaced, so it can't continue from the reviewed turn. Reset this chat or start a new chat.",
+      );
     }
   });
 });

@@ -24,8 +24,8 @@ type SessionWorkStartEntry = Pick<
   Partial<Pick<InternalSessionEntry, "updatedAt">>;
 
 type SessionWorkStartOptions = {
-  /** Already-accepted transcript/delivery results settle without dispatching new model work. */
-  purpose?: "accepted-result-settlement";
+  /** Already-accepted results settle, and a reset replaces the lifecycle, without new model work. */
+  purpose?: "accepted-result-settlement" | "lifecycle-reset";
   expectedSessionId?: string;
   /** Only workspace preparers and lifecycle cancellation may enter pending sessions. */
   allowPendingWorkspace?: true;
@@ -111,7 +111,7 @@ export function resolveSessionWorkStartBlock(
       true,
     );
   }
-  if (entry?.providerReview && options?.purpose !== "accepted-result-settlement") {
+  if (entry?.providerReview && !options?.purpose) {
     try {
       if (!options?.providerReviewAcknowledgment) {
         return new SessionWorkStartError(

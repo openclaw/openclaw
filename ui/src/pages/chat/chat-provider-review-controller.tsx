@@ -109,10 +109,11 @@ export function createChatProviderReview(deps: {
       checking: false,
     };
   });
+  // The run's own reason names the next step; a generic retry hint would contradict it.
   const failureMessage = (error?: string) =>
-    [t("chat.providerReview.continuationFailed"), error ? formatUiError(error) : null]
-      .filter(Boolean)
-      .join(" ");
+    error
+      ? `${t("chat.providerReview.continuationFailedWithReason")} ${formatUiError(error)}`
+      : t("chat.providerReview.continuationFailed");
   // Each review owns its transaction state so a retired request cannot hold its replacement.
   const activity = createMemo(() => {
     const current = binding();
