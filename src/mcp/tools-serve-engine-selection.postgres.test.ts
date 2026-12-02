@@ -7,6 +7,7 @@ import { getEnvironmentData } from "node:worker_threads";
 import pg from "pg";
 import { afterAll, describe, expect, it } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { nativeProcessTestEntrypoints } from "../infra/native-process-runtime.test-support.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 
@@ -84,11 +85,7 @@ function runNode(
 }
 
 async function bootstrapPostgresState(env: NodeJS.ProcessEnv) {
-  const url = resolveRuntimeWorkerUrl({
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "tools-serve-engine-selection.postgres.test-support",
-    distWorkerPath: "mcp/tools-serve-engine-selection.postgres.test-support.js",
-  });
+  const url = resolveRuntimeWorkerUrl(nativeProcessTestEntrypoints.toolsServePostgresState);
   const { child, stderr } = runNode(resolveRuntimeWorkerArgv(url), env);
   child.stdin?.end();
   const [code] = await once(child, "exit");
