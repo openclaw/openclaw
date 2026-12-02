@@ -591,8 +591,10 @@ Markdown inputs remain selected; workspace templates under
 When `docker-seed-e2e` selects the published upgrade survivor, it uploads
 `docker-seed-upgrade-survivor-proof` even after a failure. The artifact contains
 scheduler summaries and sanitized survivor reports. Failed reports include
-bounded, redacted baseline and candidate agent-turn output; private scenario
-state and raw logs remain outside the upload.
+bounded, redacted baseline and candidate agent-turn output. Both successful and
+failed legacy-operator reports keep bounded, redacted formerly bundled Doctor
+proof output and registry logs; private scenario state and raw logs remain
+outside the upload.
 
 Full upstream `main` pushes run the operator config and prior-release state
 startup corpora once through the Node `runtime-config` owner. Upstream pull
