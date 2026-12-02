@@ -97,7 +97,7 @@ export function assertReviewedThread<Binding extends { threadId: string } | unde
   const reviewedThreadId = acknowledgment?.read().review.nativeThreadId;
   if (reviewedThreadId !== undefined && binding?.threadId !== reviewedThreadId) {
     throw new Error(
-      "This chat's Codex thread was replaced, so it can't continue from the reviewed turn. Reset this chat or start a new chat.",
+      "This chat's Codex thread is not the thread the provider reviewed, so it can't continue. Reset this chat or start a new chat.",
     );
   }
   return binding;

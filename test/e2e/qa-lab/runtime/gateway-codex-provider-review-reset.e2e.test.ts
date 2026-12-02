@@ -181,8 +181,9 @@ it(
       expect((await waitRun(continued.runId)).status).toBe("error");
       const failed = await describe();
       expect(failed.providerReview).toMatchObject({ id: paused.providerReview!.id });
-      expect(failed.lastRunError).toContain("thread was replaced");
-      expect(failed.lastRunError).toMatch(/reset/i);
+      expect(failed.lastRunError).toBe(
+        "This chat's Codex thread is not the thread the provider reviewed, so it can't continue. Reset this chat or start a new chat.",
+      );
       expect(await turnStarts()).toHaveLength(1);
 
       const reset = await client.request<{ ok: boolean; entry?: { sessionId: string } }>(
