@@ -544,10 +544,17 @@ extension OpenClawChatViewModel {
             let size = ByteCountFormatter()
             size.countStyle = .file
             size.allowsNonnumericFormatting = false
+            let format = if available < limits.maxBytes {
+                String(localized: """
+                This video is %1$@ and only %2$@ is left in this message. \
+                Remove other attachments and select it again, or choose a smaller video.
+                """)
+            } else {
+                String(localized: "This video is %1$@, over the %2$@ limit for a message. Choose a smaller video.")
+            }
             self.reportAttachmentFailure(
                 String(
-                    format: String(
-                        localized: "This video is %1$@, more than the %2$@ left for attachments in this message."),
+                    format: format,
                     size.string(fromByteCount: Int64(bytes)),
                     size.string(fromByteCount: Int64(available))),
                 preparation: preparation)

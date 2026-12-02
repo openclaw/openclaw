@@ -60,5 +60,7 @@ final class PickedVideoAttachmentTests: XCTestCase {
         XCTAssertEqual(model.attachments.map(\.fileName), ["notes.zip"])
         let failure = try XCTUnwrap(model.preparingAttachments.first?.failure)
         XCTAssertTrue(failure.contains(ByteCountFormatter.string(fromByteCount: 1000, countStyle: .file)))
+        XCTAssertTrue(failure.contains("select it again"))
+        XCTAssertTrue(failure.contains("smaller video"))
     }
 }
