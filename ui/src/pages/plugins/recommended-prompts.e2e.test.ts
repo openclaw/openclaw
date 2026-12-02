@@ -146,6 +146,55 @@ async function expectUnsent(
 describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () => {
   beforeAll(setupPluginsE2e);
   afterAll(teardownPluginsE2e);
+  it("shows recovery when the desktop example lookup fails but the plugin page is available", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: responses(),
+    });
+    try {
+      await page.goto(new URL(catalogPath, server.baseUrl).href);
+      await recommendation(page).first().waitFor();
+      const after = await gateway.deferNext("plugins.catalog.get", {
+        id: calendarDiscoveryPlugin.id,
+      });
+      const url = new URL(tryPath(prompts[1]), page.url());
+      const openExample = () =>
+        evaluateControlUiContext(page, (app, location) => app.navigate("plugins", location), {
+          pathname: url.pathname,
+          search: url.search,
+        });
+      await openExample();
+      await gateway.waitForRequest("plugins.catalog.get", { after });
+      await gateway.rejectDeferred("plugins.catalog.get", {
+        code: "UNAVAILABLE",
+        message: "Synthetic example lookup unavailable",
+      });
+      await expect.poll(() => recommendation(page).first().isEnabled()).toBe(true);
+      const notice = page.getByRole("alert").filter({ hasText: "Reopen the example in ClawHub" });
+      await notice.waitFor({ timeout: 2500 });
+      expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+      if (capture) {
+        const dir = createControlUiE2eArtifactDir("desktop-example-lookup-failed");
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          page.locator("#control-ui-main"),
+          [notice, page.locator(".plugin-recommended-prompts")],
+          { animations: "disabled" },
+        );
+        writeFileSync(dir + "/lookup-failed.png", frame.png);
+      }
+      await openExample();
+      await page.getByRole("button", { name: "Install and continue", exact: true }).waitFor();
+      expect(await notice.count()).toBe(0);
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
   it("opens the exact published example from the desktop handoff without sending", async () => {
     const context = await newContext();
     const page = await context.newPage();
@@ -290,6 +339,12 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         ).toBe(0);
         expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
         expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        expect(
+          await page
+            .getByRole("alert")
+            .filter({ hasText: "Reopen the example in ClawHub" })
+            .count(),
+        ).toBe(0);
         if (kind === "legacy") {
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
           await proof(page, "legacy-link-listing");

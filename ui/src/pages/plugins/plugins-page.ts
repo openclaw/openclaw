@@ -105,6 +105,7 @@ export function createPluginsPage(options: {
     pathname: () => routeData?.location.pathname,
     accessBlockedReason,
     setMessage,
+    setPageNotice: (pageNotice) => setState({ pageNotice }),
     publish,
   });
   const help = createPluginHelp(context);

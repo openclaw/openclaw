@@ -34,9 +34,17 @@ export function createPluginPromptLaunch(host: {
   pathname: () => string | undefined;
   accessBlockedReason: (mutationAllowed?: boolean) => string | null;
   setMessage: (key: string, message: PluginRowMessage | null) => void;
+  setPageNotice: (message: PluginRowMessage | null) => void;
   publish: () => void;
 }) {
   let resolving: AbortController | null = null;
+  let lookupNotice: PluginRowMessage | null = null;
+  const clearLookupNotice = () => {
+    if (lookupNotice && host.state.pageNotice === lookupNotice) {
+      host.setPageNotice(null);
+    }
+    lookupNotice = null;
+  };
   let pending: {
     prompt: string;
     rowKey: string;
@@ -221,6 +229,7 @@ export function createPluginPromptLaunch(host: {
       resolving = null;
       pending?.confirmation?.abort();
       pending = null;
+      clearLookupNotice();
     },
     async select(prompt: string) {
       const target = selected();
@@ -268,6 +277,19 @@ export function createPluginPromptLaunch(host: {
       resolving?.abort();
       const controller = new AbortController();
       const agentIntent = host.context.agentSelection.intentRevision;
+      const isCurrent = () =>
+        !controller.signal.aborted &&
+        host.isActive() &&
+        host.gateway().isCurrent(scope) &&
+        host.context.router.getState().location.pathname === pathname &&
+        host.context.agentSelection.intentRevision === agentIntent;
+      const reportLookupFailure = () => {
+        if (isCurrent()) {
+          lookupNotice = { kind: "error", text: t("pluginsPage.recommendedPrompts.lookupFailed") };
+          host.setPageNotice(lookupNotice);
+        }
+      };
+      clearLookupNotice();
       resolving = controller;
       host.publish();
       let catalog: PluginDiscoveryDetailResult;
@@ -275,6 +297,7 @@ export function createPluginPromptLaunch(host: {
         // Resolve current published examples, never the installed manifest or local fallback.
         catalog = await loadPluginDiscoveryDetail(scope.client, catalogId, controller.signal);
       } catch {
+        reportLookupFailure();
         return;
       } finally {
         if (resolving === controller) {
@@ -282,15 +305,14 @@ export function createPluginPromptLaunch(host: {
           host.publish();
         }
       }
-      if (
-        controller.signal.aborted ||
-        !host.isActive() ||
-        !host.gateway().isCurrent(scope) ||
-        host.context.router.getState().location.pathname !== pathname ||
-        host.context.agentSelection.intentRevision !== agentIntent ||
-        catalog.plugin.id !== catalogId ||
-        catalog.detail.origin !== "clawhub"
-      ) {
+      if (!isCurrent() || catalog.plugin.id !== catalogId) {
+        return;
+      }
+      if (catalog.detail.remoteError) {
+        reportLookupFailure();
+        return;
+      }
+      if (catalog.detail.origin !== "clawhub") {
         return;
       }
       const encoder = new TextEncoder();
