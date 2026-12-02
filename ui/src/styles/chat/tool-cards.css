@@ -1045,6 +1045,8 @@
 /* Expanded operations stay compact inside their own rail. The transcript owns
    list scrolling; individual output blocks retain their existing bounds. */
 .chat-activity-group__body {
+  --chat-run-block-gap: var(--space-2);
+  --chat-prose-inset: initial;
   display: flex;
   flex-direction: column;
   gap: var(--chat-activity-row-gap, 4px);

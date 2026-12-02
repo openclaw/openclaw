@@ -216,6 +216,14 @@ does not show them in the sidebar. To browse them in place, turn them on in
 For shared-home settings and authentication details, see
 [Native Codex state](/plugins/codex-harness/native-features#share-threads-with-codex-desktop-and-cli).
 
+### Claude Code login
+
+If Claude Code is installed but not signed in, or its sign-in expired or was
+revoked, OpenClaw tells you which when you test it. For a local Gateway,
+choose **Open Terminal** to run `claude auth login`. For a remote Gateway,
+run `claude auth login` on the Gateway host. After signing in, choose
+**Try again** to test Claude Code.
+
 ### Other connections
 
 <AccordionGroup>

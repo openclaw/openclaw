@@ -1,20 +1,11 @@
-import { formatCliCommand } from "../cli/command-format.js";
-import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import { resolveGatewayPort } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import {
-  configuredMcpOAuthClient,
-  hasRegisteredOAuthRedirect,
-  McpOAuthClientConfigError,
-} from "./mcp-oauth-provider.js";
-import {
-  isMcpOAuthStoreBoundToClient,
-  projectMcpOAuthCredentialsStatus,
-} from "./mcp-oauth-status.js";
+import { configuredMcpOAuthClient, McpOAuthClientConfigError } from "./mcp-oauth-provider.js";
+import { isMcpOAuthStoreBoundToClient } from "./mcp-oauth-status.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import {
   assertMcpOAuthClientRedirect,
@@ -77,7 +68,6 @@ export async function startOperatorMcpOAuthLink(
 ): Promise<McpOAuthLinkStart> {
   const { identity, config } = resolveConnection(params, connection);
   const redirectUrl = resolveMcpOAuthLinkRedirectUrl(params.cfg);
-  let started: McpOAuthLinkStart | "pinned";
   try {
     params.assertCurrent?.();
     const stored = await readMcpOAuthStore(identity.storeKey);
@@ -94,53 +84,27 @@ export async function startOperatorMcpOAuthLink(
     if (pending) {
       assertMcpOAuthClientRedirect(identity.serverName, config.oauth, redirectUrl);
     }
-    // Saved tokens keep their original client registration. A client registered for another
-    // callback cannot complete this redirect, so stop before publishing a doomed attempt.
-    // A pre-registered client never reuses a stored registration.
-    const client = stored.clientInformation;
-    const pinnedToOtherCallback =
-      !pending &&
-      !clientBinding &&
-      stored.tokens !== undefined &&
-      projectMcpOAuthCredentialsStatus(stored).state !== "authorized" &&
-      client !== undefined &&
-      "redirect_uris" in client &&
-      Array.isArray(client.redirect_uris) &&
-      !hasRegisteredOAuthRedirect(client.redirect_uris, redirectUrl);
-    if (pinnedToOtherCallback) {
-      started = "pinned";
-    } else {
-      const result =
-        pending && stored.lastAuthorizationUrl
-          ? { status: "redirect" as const, authorizationUrl: stored.lastAuthorizationUrl }
-          : await startMcpOAuthAuthorization(identity, config, { redirectUrl });
-      params.assertCurrent?.();
-      started =
-        result.status === "authorized"
-          ? { status: "authorized", serverName: params.serverName }
-          : {
-              status: "redirect",
-              serverName: params.serverName,
-              authorizationUrl: result.authorizationUrl,
-              redirectUrl,
-              usesPublicOrigin: Boolean(resolveGatewayPublicOrigin(params.cfg)),
-            };
-    }
+    const result =
+      pending && stored.lastAuthorizationUrl
+        ? { status: "redirect" as const, authorizationUrl: stored.lastAuthorizationUrl }
+        : await startMcpOAuthAuthorization(identity, config, { redirectUrl });
+    params.assertCurrent?.();
+    return result.status === "authorized"
+      ? { status: "authorized", serverName: params.serverName }
+      : {
+          status: "redirect",
+          serverName: params.serverName,
+          authorizationUrl: result.authorizationUrl,
+          redirectUrl,
+          usesPublicOrigin: Boolean(resolveGatewayPublicOrigin(params.cfg)),
+        };
   } catch (error) {
     // Client settings errors name the fix and carry no provider text or secrets.
     if (error instanceof McpOAuthClientConfigError) {
       throw error;
     }
-    throw new Error("MCP sign-in could not be started. Try connecting again.", { cause: error });
+    throw new Error("MCP sign-in could not be started. Try connecting again.");
   }
-  if (started !== "pinned") {
-    return started;
-  }
-  throw new Error(
-    `MCP server "${params.serverName}" was signed in through a different callback, so a sign-in link cannot renew it. ` +
-      `Run ${formatCliCommand(`openclaw mcp logout ${quoteCliArg(params.serverName)}`)} and connect again, ` +
-      "or sign in from the terminal with the Gateway stopped to keep the current credentials until renewal.",
-  );
 }
 
 /** Complete only a link-flow callback for this shared identity, never a Settings attempt. */

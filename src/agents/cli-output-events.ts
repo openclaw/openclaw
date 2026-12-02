@@ -9,7 +9,6 @@ import {
 } from "../../packages/markdown-core/src/reasoning-tags.js";
 import type { CliBackendConfig, CliBackendParsedJsonlEvent } from "../plugins/cli-backend.types.js";
 import type {
-  CliNativeReply,
   CliOutput,
   CliStreamingDelta,
   CliThinkingDelta,
@@ -22,7 +21,6 @@ import type {
 import {
   isClaudeStreamJsonDialect,
   isClaudeSubagentRecord,
-  isClaudeSyntheticNoResponse,
   isClaudeToolResultBlockType,
   isClaudeToolUseBlockType,
   isGeminiStreamJsonDialect,
@@ -688,41 +686,6 @@ export function partitionLeadingTaggedReasoning(
 export function claudeVisibleText(text: string): string {
   const visible = partitionLeadingTaggedReasoning(text, true);
   return visible.pending ? "" : visible.visibleText.trim();
-}
-
-/**
- * One completed Claude assistant record as a native reply. Thinking, tool blocks and the
- * synthetic no-response record are excluded. The record's own time keeps its canonical copy
- * at the native position between the tool records around it.
- */
-export function claudeNativeReply(
-  record: Record<string, unknown>,
-  cliSessionId: string,
-  externalId: string,
-): CliNativeReply | undefined {
-  const content = isRecord(record.message) ? record.message.content : undefined;
-  const text =
-    Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
-      ? claudeVisibleText(
-          content
-            .flatMap((block) =>
-              isRecord(block) && block.type === "text" && typeof block.text === "string"
-                ? [block.text]
-                : [],
-            )
-            .join(""),
-        )
-      : "";
-  const recordedAt =
-    typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
-  return text
-    ? {
-        text,
-        cliSessionId,
-        externalId,
-        timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
-      }
-    : undefined;
 }
 
 export function createLeadingTaggedReasoningRouter() {

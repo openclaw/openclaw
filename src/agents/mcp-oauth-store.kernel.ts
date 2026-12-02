@@ -271,10 +271,10 @@ export function readMcpOAuthStatusesInDatabase(
   const rowsByKey = new Map(rows.map((row) => [row.store_key, row]));
   // Decode in caller order so a corrupt row reports the same first failing principal.
   return queries.map(({ storeKey, client }) =>
-    projectMcpOAuthCredentialsStatus(
-      storeFromRow(storeKey, rowsByKey.get(toUSVString(storeKey))),
+    projectMcpOAuthCredentialsStatus(storeFromRow(storeKey, rowsByKey.get(toUSVString(storeKey))), {
       client,
-    ),
+      includeRecheck: true,
+    }),
   );
 }
 
