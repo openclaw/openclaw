@@ -8,7 +8,7 @@ import {
   resolveCodeModeConfig,
 } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
-import { resolveBuiltInModelProfile } from "./model-profile.js";
+import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
 import {

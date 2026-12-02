@@ -15,8 +15,9 @@ import {
 } from "../agent-tool-availability.js";
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import * as modelProfile from "../model-profile.js";
+import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
+import * as builtInModelProfiles from "../model-profiles/built-in.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
@@ -223,7 +224,7 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
   );
 
   it("uses a selected profile's mode and search limits in local and placed Tool Search controls", async () => {
-    const resolveFixture = modelProfile.prepareOpenClawModelProfiles(
+    const resolveFixture = prepareOpenClawModelProfiles(
       {
         schemaVersion: 2,
         profiles: [
@@ -253,7 +254,7 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       },
       { fallbackProfileId: "openclaw/base", baseProfileIds: ["openclaw/base"] },
     );
-    vi.spyOn(modelProfile, "resolveBuiltInModelProfile").mockImplementation(resolveFixture);
+    vi.spyOn(builtInModelProfiles, "resolveBuiltInModelProfile").mockImplementation(resolveFixture);
     const params: Omit<RuntimeOptions, "modelToolsEnabled"> = {
       config: { tools: { codeMode: false } },
       modelProvider: "test",

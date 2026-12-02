@@ -3,17 +3,14 @@ import {
   type AgentProfileV2Origin,
   type AgentProfileV2ResolutionOptions,
   type AgentProfileV2Requirements,
-  parseAgentProfileV2Yaml,
   prepareAgentProfileRegistryV2,
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { z } from "zod";
-import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 
 const OPENCLAW_OWNER = "openclaw.ai";
-const BASE_PROFILE_ID = "openclaw/base";
 
-const toolSearchDefaultsSchema = z.strictObject({
+export const toolSearchDefaultsSchema = z.strictObject({
   enabled: z.boolean(),
   mode: z.enum(["tools", "directory"]),
   searchDefaultLimit: z.number().int().positive(),
@@ -46,7 +43,7 @@ function resolveExplicitProfile(
 ): AgentProfileV2ResolutionOptions["explicit"] {
   const profileId = agent ?? defaults;
   if (profileId === undefined || profileId === "auto") {
-    return;
+    return undefined;
   }
   return { profileId, source: agent !== undefined ? "agent-explicit" : "defaults-explicit" };
 }
@@ -144,19 +141,3 @@ export function prepareOpenClawModelProfiles(
     return { resolved, toolSearch: Object.freeze(toolSearch) };
   };
 }
-
-export const resolveBuiltInModelProfile = prepareOpenClawModelProfiles(
-  { schemaVersion: 2, profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML)], bindings: [] },
-  {
-    fallbackProfileId: BASE_PROFILE_ID,
-    baseProfileIds: [BASE_PROFILE_ID],
-    packIdentities: { [BASE_PROFILE_ID]: "openclaw/built-in" },
-  },
-);
-
-const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
-
-/** Shared defaults for callers that resolve Tool Search without a selected model. */
-export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(
-  toolSearchDefaultsSchema.parse(builtInBase.toolSearch.defaults),
-);

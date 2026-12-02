@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { describe, expect, it } from "vitest";
-import { prepareOpenClawModelProfiles, resolveBuiltInModelProfile } from "./model-profile.js";
+import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
+import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 
 const baseProfileId = "openclaw/base";
