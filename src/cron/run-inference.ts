@@ -143,8 +143,9 @@ export async function prepareCronRunInference(params: {
   let candidateRuntime: string | undefined;
   return {
     runParams: (provider) => (provider === pinnedProvider ? pinned : live),
+    // The captured runtime stays the job's runtime even when its account is selected live.
     runtimeSessionEntry: (entry, provider) =>
-      resolveCronRuntimeSessionEntry(pinnedProvider ? binding : undefined, entry, provider),
+      resolveCronRuntimeSessionEntry(binding, entry, provider),
     assertCandidate(provider, cliExecution, runtime) {
       if (provider !== pinnedProvider) {
         return;
