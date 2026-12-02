@@ -422,13 +422,18 @@ internal fun OpenClawWearApp(
 
   val actionBusy = state.loading || state.sending || state.contextChangeBusy || state.hasActiveStream
   val inputEnabled = state.connected && snapshot?.activeSessionId != null && state.canSubmitReply
+  val editor = state.copyEditor?.takeIf { it.target == target }
+  val original = editor?.original ?: retryAttempt
   val recoveryActions: (@Composable () -> Unit)? =
-    if (retryAttempt != null && target != null) {
+    if (original != null && target != null) {
       {
         WearMessageRecoveryActions(
-          attempt = retryAttempt,
-          draft = draft.text,
+          original = original.message,
+          draft = draft?.text.orEmpty(),
+          editing = editor != null,
+          originalUnconfirmed = original === retryAttempt,
           enabled = inputEnabled && !actionBusy,
+          onStartEdit = { draft?.let { viewModel.beginDraftCopy(target, it) } },
           onEdit = { viewModel.editDraft(target, it) },
           onSend = { submitMessage(target, it, draft) },
         )
@@ -437,7 +442,7 @@ internal fun OpenClawWearApp(
       null
     }
   val recoveryNotice = (state.draftNotice as? WearDraftNotice.Unconfirmed)?.attempt
-  val dialogActions = recoveryActions.takeIf { recoveryNotice === retryAttempt }
+  val dialogActions = recoveryActions.takeIf { editor != null || recoveryNotice === retryAttempt }
   OpenClawWearTheme(themeMode = themeMode) {
     AppScaffold {
       OpenClawWearScreens(
@@ -574,23 +579,23 @@ internal fun OpenClawWearApp(
         },
         onStopSpeaking = speaker::stop,
       )
-      state.draftNotice?.let { notice ->
-        if (dialogActions != null) {
-          WearMessageRecoveryDialog(
-            edited = retryAttempt != null && draft.text.trim() != retryAttempt.message,
-            onDismiss = viewModel::dismissDraftNotice,
-            content = dialogActions,
-          )
-          return@let
-        }
-        AlertDialog(
-          visible = true,
-          onDismissRequest = viewModel::dismissDraftNotice,
-          title = { Text(stringResource(notice.title)) },
-          text = { Text(stringResource(notice.detail)) },
-          confirmButton = { AlertDialogDefaults.ConfirmButton(onClick = viewModel::dismissDraftNotice) },
-          dismissButton = {},
+      if (dialogActions != null) {
+        WearMessageRecoveryDialog(
+          edited = editor != null && (retryAttempt == null || draft.text.trim() != editor.original.message),
+          onDismiss = if (editor == null) viewModel::dismissDraftNotice else viewModel::closeDraftCopy,
+          content = dialogActions,
         )
+      } else {
+        state.draftNotice?.let { notice ->
+          AlertDialog(
+            visible = true,
+            onDismissRequest = viewModel::dismissDraftNotice,
+            title = { Text(stringResource(notice.title)) },
+            text = { Text(stringResource(notice.detail)) },
+            confirmButton = { AlertDialogDefaults.ConfirmButton(onClick = viewModel::dismissDraftNotice) },
+            dismissButton = {},
+          )
+        }
       }
     }
   }

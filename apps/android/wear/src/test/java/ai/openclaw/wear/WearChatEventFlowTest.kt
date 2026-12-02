@@ -1526,6 +1526,13 @@ class WearChatEventFlowTest {
         flow.sendFails = true
         flow.send()
         val original = flow.runId
+        if (confirmation == "final") {
+          val chat = checkNotNull(flow.state.selectedSession)
+          flow.vm.openSession(chat.copy(key = "agent:main:other"))
+          flow.idle()
+          flow.vm.openSession(chat)
+          flow.idle()
+        }
         flow.vm.editDraft(target, "Edited message")
         flow.sendErrorCode = "invalid_request"
         val gate = CompletableDeferred<Unit>()
@@ -1534,12 +1541,16 @@ class WearChatEventFlowTest {
         flow.vm.sendReply(target, edited.text, edited)
         flow.idle()
         confirmation?.let { flow.emit(it, eventRunId = original) }
+        if (confirmation == "final") {
+          flow.historyMessages = """[{"id":"original-result","role":"assistant","content":"Original reply","idempotencyKey":"$original"}]"""
+        }
         gate.complete(Unit)
         flow.idle()
 
         val kept = checkNotNull(flow.vm.drafts.value[target])
         assertEquals("Edited message", kept.text)
         assertEquals("Original request available for retry", original.takeIf { confirmation == null }, kept.attempt?.idempotencyKey)
+        if (confirmation == "final") assertTrue(flow.state.messages.any { it.id == "original-result" })
         if (confirmation == "delta") assertEquals(WearPendingReply(original), flow.state.pendingReply)
         if (confirmation == null) {
           flow.sendFails = false
@@ -1550,6 +1561,27 @@ class WearChatEventFlowTest {
       }
     }
   }
+
+  @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun confirmingTheOriginalLeavesItsPrefilledCopyOpen() =
+    withFlow { flow ->
+      flow.observeApp()
+      flow.sendFails = true
+      flow.send()
+      val original = flow.runId
+      flow.clickAppAction("Edit as a new message", inDialog = true)
+      flow.emit("final", eventRunId = original)
+      flow.settleApp()
+      val field = checkNotNull(flow.editableDraft(inDialog = true))
+      assertEquals("Hello", field.config[SemanticsProperties.EditableText].text)
+      field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("My copy"))
+      flow.sendFails = false
+      flow.clickAppAction("Send new message", inDialog = true)
+      flow.idle()
+      assertEquals(listOf("Hello", "My copy"), flow.sentMessages)
+      assertTrue(flow.runId != original)
+    }
 
   @Test
   @Config(qualifiers = "w400dp-h800dp-mdpi")
@@ -3404,10 +3436,12 @@ class WearChatEventFlowTest {
 
     fun submitFromApp(text: String) {
       dismissDeliveryNotice()
-      if (hasAppText("Edit as a new message")) clickAppAction("Edit as a new message")
-      editableDraft()?.let { field ->
+      val recovery = hasAppText("Edit as a new message")
+      if (recovery) clickAppAction("Edit as a new message")
+      editableDraft(inDialog = recovery)?.let { field ->
         assertEquals(true, field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString(text)))
-        assertEquals(true, composerAction().config[SemanticsActions.OnClick].action?.invoke())
+        val send = appAction("Send new message", "Send again", "Send", inDialog = recovery)
+        assertEquals(true, send.config[SemanticsActions.OnClick].action?.invoke())
         idle()
         return
       }

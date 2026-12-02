@@ -1,6 +1,5 @@
 package ai.openclaw.wear
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,11 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -66,19 +61,20 @@ internal fun WearMessageRecoveryDialog(
 
 @Composable
 internal fun WearMessageRecoveryActions(
-  attempt: WearSendAttempt,
+  original: String,
   draft: String,
+  editing: Boolean,
+  originalUnconfirmed: Boolean,
   enabled: Boolean,
+  onStartEdit: () -> Unit,
   onEdit: (String) -> Unit,
   onSend: (String) -> Unit,
 ) {
-  var editing by rememberSaveable(attempt.idempotencyKey) { mutableStateOf(false) }
-  val changed = editing && draft.trim() != attempt.message
+  val changed = editing && (!originalUnconfirmed || draft.trim() != original)
   val colors = OpenClawWearTheme.colors
   val messageSurface = Modifier.fillMaxWidth().background(colors.surfaceRaised, RoundedCornerShape(13.dp))
   val editLabel = stringResource(R.string.recovery_edit_copy)
 
-  BackHandler(enabled = editing) { editing = false }
   Column(
     modifier = Modifier.fillMaxWidth(),
     horizontalAlignment = Alignment.CenterHorizontally,
@@ -86,15 +82,21 @@ internal fun WearMessageRecoveryActions(
   ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
       Text(
-        stringResource(if (changed) R.string.recovery_first_may_arrive else R.string.recovery_maybe),
+        stringResource(
+          when {
+            !originalUnconfirmed -> R.string.recovery_new_message
+            changed -> R.string.recovery_first_may_arrive
+            else -> R.string.recovery_maybe
+          },
+        ),
         color = colors.text,
         textAlign = TextAlign.Center,
         fontWeight = FontWeight.Medium,
         fontSize = 15.sp,
         lineHeight = 17.sp,
       )
-      if (changed) {
-        Text(attempt.message, color = colors.textMuted, textAlign = TextAlign.Center, fontSize = 13.sp, lineHeight = 16.sp)
+      if (changed && originalUnconfirmed) {
+        Text(original, color = colors.textMuted, textAlign = TextAlign.Center, fontSize = 13.sp, lineHeight = 16.sp)
       }
     }
     if (editing) {
@@ -120,7 +122,7 @@ internal fun WearMessageRecoveryActions(
             messageSurface.padding(horizontal = 12.dp, vertical = 7.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
           ) {
-            if (changed) Text(label, color = colors.textMuted, fontSize = 12.sp, lineHeight = 14.sp)
+            if (changed && originalUnconfirmed) Text(label, color = colors.textMuted, fontSize = 12.sp, lineHeight = 14.sp)
             input()
           }
         },
@@ -131,7 +133,7 @@ internal fun WearMessageRecoveryActions(
       }
     } else {
       Text(
-        attempt.message,
+        original,
         modifier = messageSurface.padding(horizontal = 10.dp, vertical = 5.dp),
         color = colors.text,
         textAlign = TextAlign.Center,
@@ -140,7 +142,7 @@ internal fun WearMessageRecoveryActions(
       )
     }
 
-    val message = if (editing) draft else attempt.message
+    val message = if (editing) draft else original
     WearButton(
       primary = true,
       label = stringResource(if (changed) R.string.recovery_send_new else R.string.recovery_send_again),
@@ -150,7 +152,7 @@ internal fun WearMessageRecoveryActions(
     )
     if (!editing) {
       Box(
-        Modifier.fillMaxWidth().clickable(role = Role.Button) { editing = true }.minimumInteractiveComponentSize(),
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onStartEdit).minimumInteractiveComponentSize(),
         contentAlignment = Alignment.Center,
       ) {
         Text(editLabel, color = colors.text, textAlign = TextAlign.Center, fontSize = 13.sp, lineHeight = 15.sp)

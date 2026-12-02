@@ -140,6 +140,11 @@ private fun WearReplyTerminal.anchorHistory(messages: List<WearChatMessage>): We
   return copy(history = WearReplyHistory(ownMessage ?: messages.lastOrNull { it.role == "assistant" }))
 }
 
+internal data class WearCopyEditor(
+  val target: WearDraftTarget,
+  val original: WearSendAttempt,
+)
+
 internal data class WearUiState(
   val loading: Boolean = true,
   val connected: Boolean = false,
@@ -154,6 +159,7 @@ internal data class WearUiState(
   val sessions: List<WearSession> = emptyList(),
   val selectedSession: WearSession? = null,
   val draftNotice: WearDraftNotice? = null,
+  val copyEditor: WearCopyEditor? = null,
   val phoneActiveSessionKey: String? = null,
   // Navigation preference only. Chat events, input and drafts use selectedSession, never this hint.
   val sessionToRestore: WearSession? = null,
@@ -775,7 +781,9 @@ internal class WearViewModel(
     if (target == null || runId == null) return
     if (accepted) confirmOriginalOfCopy(draft.attempt, runId, terminal)
     if (draft.attempt?.idempotencyKey != runId) return
-    setDraft(target, if (accepted && !draft.editedAfterSend) null else WearComposerDraft(draft.text))
+    val editor = state.value.copyEditor
+    val keepCopy = editor?.target == target && editor.original === draft.attempt
+    setDraft(target, if (accepted && !draft.editedAfterSend && !keepCopy) null else WearComposerDraft(draft.text))
   }
 
   private fun confirmOriginalOfCopy(
@@ -792,6 +800,18 @@ internal class WearViewModel(
 
   private fun showDraftNotice(notice: WearDraftNotice?) {
     mutableState.update { it.copy(draftNotice = notice) }
+  }
+
+  fun beginDraftCopy(
+    target: WearDraftTarget,
+    draft: WearComposerDraft,
+  ) {
+    val original = draft.attempt ?: return
+    if (drafts.value[target] === draft) mutableState.update { it.copy(copyEditor = WearCopyEditor(target, original)) }
+  }
+
+  fun closeDraftCopy() {
+    mutableState.update { it.copy(copyEditor = null) }
   }
 
   fun dismissDraftNotice() = showDraftNotice(null)
@@ -848,6 +868,7 @@ internal class WearViewModel(
     val retryingUncertainDelivery = tracker.retryingUncertainDelivery
     // Sending the original again can leave a separately edited copy in the composer.
     val savedText = recoveryDraft?.text ?: text
+    if (state.value.copyEditor?.target == target) mutableState.update { it.copy(copyEditor = null) }
     setDraft(target, WearComposerDraft(savedText, attempt, editedAfterSend = savedText.trim() != normalized))
     if (session != null) {
       mutableState.update {
@@ -913,10 +934,8 @@ internal class WearViewModel(
                 failure = err.toWearConversationFailure(),
               )
             }
-            restoredPending?.let {
-              onOriginalRestored(it.runId)
-              if (it.terminalAwaitingHistory != null && session != null) reloadHistoryIfSelected(session, generation)
-            }
+            restoredPending?.let { onOriginalRestored(it.runId) }
+            if (prior?.terminalAwaitingHistory != null && session != null) reloadHistoryIfSelected(session, generation)
           }
         } else {
           tracker.markAmbiguous(attempt)
