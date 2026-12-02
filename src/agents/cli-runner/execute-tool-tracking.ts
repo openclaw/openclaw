@@ -436,10 +436,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         if (candidates.length === 1 && candidates[0]) {
           const candidate = candidates[0];
           candidate.outcome = terminalOutcome;
-          candidate.browserTab =
-            !candidate.ambiguous && toolName === "browser" && call.outcome === "completed"
-              ? readToolResultDetails(call.result)?.browserTab
-              : undefined;
+          Deadline.recordCliLoopbackPresentation(candidate, toolName, call);
         } else if (candidates.length > 1) {
           markCliLoopbackCallsAmbiguous(candidates);
         }
@@ -696,10 +693,11 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     handleCliToolUseStart,
     handleCliToolResult,
     resolveCliLoopbackTerminalOutcome,
-    resolveCliLoopbackBrowserTab(toolCallId: string): unknown {
+    /** The loopback call behind a CLI tool result, when correlation is unambiguous. */
+    resolveCliLoopbackCall(toolCallId: string): Deadline.CliLoopbackCall | undefined {
       const activeTool = activeCliTools.get(toolCallId);
       const call = activeTool?.loopbackCall;
-      return activeTool?.loopbackAmbiguous || call?.ambiguous ? undefined : call?.browserTab;
+      return activeTool?.loopbackAmbiguous || call?.ambiguous ? undefined : call;
     },
     finishDeliveryTracking,
     finalizeCapture,

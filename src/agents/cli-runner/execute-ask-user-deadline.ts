@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import type * as Loopback from "../../gateway/mcp-http.loopback-runtime.js";
+import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { readToolResultDetails } from "../tool-result-error.js";
 import { resolveQuestionTimeoutMs } from "../tools/ask-user-tool-normalization.js";
 
 type McpTerminalOutcome = Loopback.McpLoopbackToolCallTerminalOutcome;
@@ -11,6 +13,7 @@ export type CliLoopbackCall = {
   boundToolCallId?: string;
   outcome?: CliToolTerminalOutcome;
   browserTab?: unknown;
+  mcpConnect?: McpConnectAction;
   ambiguous: boolean;
   ambiguityGroup?: CliLoopbackAmbiguityGroup;
 };
@@ -30,6 +33,18 @@ export function matchesCliLoopbackCall(
   return (
     stripOpenClawMcpToolPrefix(toolName) === call.toolName && isDeepStrictEqual(toolArgs, call.args)
   );
+}
+
+/** Keeps the result facts Claude drops when it relays a loopback result as text. */
+export function recordCliLoopbackPresentation(
+  candidate: CliLoopbackCall,
+  toolName: string,
+  call: { outcome: string; result?: unknown },
+): void {
+  const result = !candidate.ambiguous && call.outcome === "completed" ? call.result : undefined;
+  candidate.browserTab =
+    toolName === "browser" ? readToolResultDetails(result)?.browserTab : undefined;
+  candidate.mcpConnect = readMcpConnectAction(result);
 }
 
 export function createAskUserDeadlineTracking(
