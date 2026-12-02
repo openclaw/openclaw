@@ -261,31 +261,36 @@ export class AcpGatewayAgent {
         ? fallbackKey
         : await this.resolveSessionKeyFromMeta({ meta, fallbackKey });
     let sessionKey = requestedKey;
+    let through: string | undefined;
+    let history: Awaited<ReturnType<typeof readGatewayReplayHistory>>;
     if (mode === "new" && !explicit) {
-      const receipt = await this.gateway.request<{ key: string }>("sessions.create", {
-        key: sessionKey,
-        cwd: params.cwd,
-      });
-      sessionKey = receipt.key ?? sessionKey;
-    }
-    // The Gateway names the empty chat's start, so even a fresh chat is read once.
-    const history = await readGatewayReplayHistory(this.gateway, sessionKey, mode !== "load");
-    if (!history) {
-      throw (await loadAcpSdkModule()).RequestError.internalError(
-        undefined,
-        "Could not open this session: Gateway history was unavailable or changed while loading. Reconnect to the Gateway and reload the session in your editor. If it still fails, open the chat in the Control UI.",
+      // The committed receipt is the result. A later read failure must not make the
+      // editor retry and create another chat.
+      const receipt = await this.gateway.request<{ key: string; historyStart?: string }>(
+        "sessions.create",
+        { key: sessionKey, cwd: params.cwd },
       );
-    }
-    const through = history.through;
-    sessionKey = history.key ?? sessionKey;
-    if (mode === "resume" && !history.key && !existing && !explicit && ledgerKey) {
-      const resolved = await this.gateway.request<{ key?: string }>("sessions.resolve", {
-        key: ledgerKey,
-      });
-      if (!resolved?.key) {
-        throw new Error(`Session key not found: ${ledgerKey}`);
+      sessionKey = receipt.key ?? sessionKey;
+      through = receipt.historyStart;
+    } else {
+      history = await readGatewayReplayHistory(this.gateway, requestedKey, mode !== "load");
+      if (!history) {
+        throw (await loadAcpSdkModule()).RequestError.internalError(
+          undefined,
+          "Could not open this session: Gateway history was unavailable or changed while loading. Reconnect to the Gateway and reload the session in your editor. If it still fails, open the chat in the Control UI.",
+        );
       }
-      sessionKey = resolved.key;
+      through = history.through;
+      sessionKey = history.key ?? requestedKey;
+      if (mode === "resume" && !history.key && !existing && !explicit && ledgerKey) {
+        const resolved = await this.gateway.request<{ key?: string }>("sessions.resolve", {
+          key: ledgerKey,
+        });
+        if (!resolved?.key) {
+          throw new Error(`Session key not found: ${ledgerKey}`);
+        }
+        sessionKey = resolved.key;
+      }
     }
     const sessionSnapshot =
       mode === "resume" && (!existing || sessionKey !== existing.sessionKey)
@@ -326,7 +331,7 @@ export class AcpGatewayAgent {
       }
     }
     const previous = replay.checkpoints?.at(-1);
-    if (rerouted && !history.key) {
+    if (rerouted && !history?.key) {
       throw (await loadAcpSdkModule()).RequestError.invalidParams(
         undefined,
         "The selected Gateway chat was not found. Check the session key or label and reopen it in your editor.",
@@ -357,7 +362,7 @@ export class AcpGatewayAgent {
         boundary: checkpoint,
       });
     }
-    if (mode === "load") {
+    if (mode === "load" && history) {
       for (const update of mergeSessionUpdates(history, replay)) {
         await this.sessionUpdates.emit({ sessionId, update });
       }

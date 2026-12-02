@@ -337,7 +337,8 @@ This is a retained-content estimate, not a limit on SQLite file, page, or WAL si
 
 An ACP attachment records the last visible Gateway message ID in a private
 ledger event. For an empty chat it records the opaque `historyStart` that
-`chat.history` returns instead. The Gateway derives that value from the chat's
+`chat.history` returns instead; a chat the bridge creates takes it from the
+`sessions.create` result, so creation is not followed by a history read. The Gateway derives that value from the chat's
 first transcript, which compaction and other same-key rotations keep, so a chat
 deleted and created again with the same key gets a different start and does not
 show the deleted chat's editor events. Empty-chat checkpoints written as `null`

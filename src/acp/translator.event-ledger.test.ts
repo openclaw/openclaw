@@ -16,6 +16,9 @@ async function createHarness(
     eventLedger,
     sessions: [],
     request: (method, params) => {
+      if (method === "sessions.create") {
+        return { key: params?.key, historyStart: "start:chat" };
+      }
       if (method === "chat.history") {
         return {
           sessionInfo: { key: params?.sessionKey },

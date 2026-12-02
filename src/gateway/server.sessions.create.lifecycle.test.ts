@@ -188,6 +188,25 @@ test.for([
   },
 );
 
+test("sessions.create returns a new empty chat's history start, matching chat.history", async () => {
+  const key = "agent:main:dashboard:empty-history-start";
+  const { ws } = await openClient();
+  try {
+    const created = await rpcReq<{ historyStart?: string }>(ws, "sessions.create", { key });
+    const history = await rpcReq<{ historyStart?: string }>(ws, "chat.history", {
+      sessionKey: key,
+      limit: 1,
+    });
+    expect(created.payload?.historyStart).toEqual(expect.any(String));
+    expect(created.payload?.historyStart).toBe(history.payload?.historyStart);
+    const adopted = await rpcReq<{ historyStart?: string }>(ws, "sessions.create", { key });
+    expect(adopted).toMatchObject({ ok: true });
+    expect(adopted.payload?.historyStart).toBeUndefined();
+  } finally {
+    await closeGatewayTestWebSocket(ws);
+  }
+});
+
 test("sessions.create registers a category only after the session commit succeeds", async () => {
   const category = "Deferred category";
   const bindCreation = vi.fn(() => {

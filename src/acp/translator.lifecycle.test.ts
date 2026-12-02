@@ -98,8 +98,9 @@ it.each<Route>([
     expect(request.mock.calls).toEqual([
       ...(lookup ? [["sessions.resolve", lookup]] : []),
       ...(reset ? [["sessions.reset", { key: selectedKey }]] : []),
-      ...(expected === undefined ? [["sessions.create", { key: selectedKey, cwd }]] : []),
-      ["chat.history", { sessionKey: selectedKey, limit: 1, maxChars: 1 }],
+      ...(expected === undefined
+        ? [["sessions.create", { key: selectedKey, cwd }]]
+        : [["chat.history", { sessionKey: selectedKey, limit: 1, maxChars: 1 }]]),
       ["sessions.list", { limit: 200, search: selectedKey, includeDerivedTitles: true }],
     ]);
   },
@@ -330,6 +331,46 @@ it("loads the current chat and its ACP events by either handle across detach and
     expect.soft(await load(handle)).toEqual(["New chat", "high", "off"]);
   }
 });
+
+it.each([
+  ["start:fresh", ["high"]],
+  [undefined, []],
+] as const)(
+  "returns the first committed chat when history fails after session/new (receipt start %s)",
+  async (historyStart, replayed) => {
+    const created: string[] = [];
+    let unavailable = 2;
+    const { agent, request, sessionUpdate } = fixture([], async (method, params) => {
+      if (method === "sessions.create") {
+        created.push(String(params?.key));
+        return { ok: true, key: params?.key, ...(historyStart ? { historyStart } : {}) };
+      }
+      if (method === "chat.history") {
+        if (unavailable-- > 0) {
+          throw new Error("Gateway history unavailable");
+        }
+        return { messages: [], historyStart, sessionInfo: { key: created.at(-1) } };
+      }
+      return method === "sessions.list" ? sessions([]) : { ok: true };
+    });
+    const editorRequest = createNewSessionRequest(cwd);
+    // An editor retries session/new after an error, which would commit a second chat.
+    const { sessionId } = await agent
+      .newSession(editorRequest)
+      .catch(() => agent.newSession(editorRequest));
+    expect(created).toEqual([`acp-bridge:${sessionId}`]);
+    expect(request.mock.calls.filter(([method]) => method === "chat.history")).toEqual([]);
+    await agent.setSessionMode({ sessionId, modeId: "high" });
+    unavailable = 0;
+    sessionUpdate.mockClear();
+    await agent.loadSession(createLoadSessionRequest(sessionId, cwd));
+    expect(
+      sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === "current_mode_update" ? [update.currentModeId] : [],
+      ),
+    ).toEqual(replayed);
+  },
+);
 
 it("does not replay editor events from a deleted chat when its key is recreated", async () => {
   // Both chats share a creation time; only the Gateway's history start tells them apart.

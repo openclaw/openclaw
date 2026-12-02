@@ -90,6 +90,24 @@ export function validateFreshSessionConstraints(input: FreshSessionConstraints) 
   return undefined;
 }
 
+/** A new row starts with no transcript unless a seed, initializer or catalog continuation fills it. */
+export function startsWithEmptyTranscript(
+  entry: Pick<SessionEntry, "initializationPending">,
+  params: Pick<
+    CreateGatewaySessionParams,
+    "initialEntry" | "initialAssistantMessage" | "initialCatalogContinuation"
+  >,
+  isNew: boolean,
+): boolean {
+  return (
+    isNew &&
+    !entry.initializationPending &&
+    !params.initialEntry &&
+    !params.initialAssistantMessage &&
+    !params.initialCatalogContinuation
+  );
+}
+
 /** Commit initial transcript content and its known context with the session row. */
 export function withInitialSessionTranscript<T extends object>(
   result: T,
@@ -102,13 +120,7 @@ export function withInitialSessionTranscript<T extends object>(
 ) {
   const message = params.initialAssistantMessage;
   // Seeded histories and pending initializers own their accounting; adopted rows keep theirs.
-  if (
-    options.isNew &&
-    !entry.initializationPending &&
-    !params.initialEntry &&
-    !message &&
-    !params.initialCatalogContinuation
-  ) {
+  if (startsWithEmptyTranscript(entry, params, options.isNew)) {
     entry.totalTokens = 0;
     entry.totalTokensFresh = true;
     entry.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
