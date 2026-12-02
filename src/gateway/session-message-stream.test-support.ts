@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect } from "vitest";
@@ -42,7 +43,9 @@ export async function expectSessionStreamFanout({
         typeof payload?.runId === "string"
       ) {
         const events = runs.get(payload.runId) ?? [];
-        events.push(`${frame.event}:${frame.event === "chat" ? payload.state : payload.stream}`);
+        const eventState = frame.event === "chat" ? payload.state : payload.stream;
+        assert(typeof eventState === "string");
+        events.push(`${frame.event}:${eventState}`);
         runs.set(payload.runId, events);
       }
     });
