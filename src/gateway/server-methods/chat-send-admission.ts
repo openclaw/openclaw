@@ -22,16 +22,11 @@ import {
   isProgressCardRefreshInputProvenance,
   progressCardRefreshRunProjection,
 } from "../../sessions/input-provenance.js";
-import type {
-  ReplyMessageInjectionTarget,
-  ReplyOperation,
-} from "../../sessions/session-controller.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
   readSessionControllerAdmissionError,
 } from "../../sessions/session-controller.lifecycle.js";
-import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasRpcSourceForController,
   isRpcSourceRegistered,
@@ -70,6 +65,7 @@ import {
   resolveChatSendRequestConflict,
 } from "./chat-send-pre-admission.js";
 import type { ChatSendAdmissionParams } from "./chat-send-pre-admission.types.js";
+import { prepareChatSendQuestionReplacement } from "./chat-send-question-replacement.js";
 import {
   createPendingChatSendReservationAccess,
   inspectGoalChatSendRetry,
@@ -78,7 +74,7 @@ import {
 import { bindChatSendPreparedSession } from "./chat-send-session-binding.js";
 import { captureAdmittedChatSendSessionSettings } from "./chat-send-session-settings.js";
 import { prepareChatSendSessionEntry } from "./chat-send-session.js";
-import { prepareActiveSteerInput } from "./chat-send-steer-target.js";
+import { captureChatSendReplyTargets, prepareActiveSteerInput } from "./chat-send-steer-target.js";
 import {
   admitChatSendUploads,
   assertChatSendExclusiveAdmission,
@@ -90,9 +86,13 @@ import {
   respondChatSendWorkAdmissionFailure,
   withCurrentChatSendRetry,
 } from "./chat-send-work-admission.js";
+import type { GatewayRequestHandlerOptions } from "./types.js";
 
 /** Reserve the session lifecycle and register the abortable run before attachment work. */
-export async function admitChatSend(params: ChatSendAdmissionParams) {
+export async function admitChatSend(
+  params: ChatSendAdmissionParams,
+  handler?: GatewayRequestHandlerOptions,
+) {
   const { request, session, respond, context, client, diagnostics } = params;
   const { p, turnKind } = request;
   const steer = prepareActiveSteerInput(request, session, respond);
@@ -113,7 +113,6 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     backingSessionId,
     agentId,
     resolvedSessionModel: sessionModel,
-    activeRunScopeKey,
     timeoutMs,
     expectedLeafEntryId,
   } = session;
@@ -193,8 +192,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
         }).catch(clearReservationAndThrow)
       : undefined;
   let admittedSessionId = preparedGoalEntry?.entry.sessionId ?? backingSessionId ?? clientRunId;
-  let expectedActiveReplyOperation: ReplyOperation | undefined;
-  let replyTargetsCaptured = false;
+  let replyTargets: ReturnType<typeof captureChatSendReplyTargets> | undefined;
   let gatewayWorkAdmission: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
   let localGoalAdmission = false;
   let localInputAdmission = false;
@@ -204,7 +202,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
   let admittedSessionEntry: InternalSessionEntry | undefined;
   let admittedSessionSettings: ReturnType<typeof captureAdmittedChatSendSessionSettings>;
   let assertInitialSkillSelection: (() => void) | undefined;
-  let messageInjectionTarget: ReplyMessageInjectionTarget | undefined;
+  let replaceQuestion: (() => void) | undefined;
   let reservationSuperseded = false;
   let supersedingResult: DedupeEntry | undefined;
   let assertSourceAuthority: (() => void) | undefined = params.assertCurrent;
@@ -362,19 +360,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
           throw new Error(archivedError);
         }
         admittedSessionId = latestSessionId ?? backingSessionId ?? clientRunId;
-        if (!replyTargetsCaptured) {
-          // Retain original opaque targets, including absence, across placement waits.
-          // A message to people never steers the active run.
-          messageInjectionTarget = request.activeSteer
-            ? steer.target
-            : p.queueMode === "steer" && !request.humanAddressed && !request.participating
-              ? captureCurrentReplyMessageInjectionTarget(
-                  admittedRunAbort.entry?.input.mailbox.owner.id ?? activeRunScopeKey,
-                )
-              : undefined;
-          expectedActiveReplyOperation = admittedRunAbort.entry?.input.mailbox.owner.active;
-          replyTargetsCaptured = true;
-        }
+        replyTargets ??= captureChatSendReplyTargets(request, steer.target, admittedRunAbort.entry);
         if (request.goalOperation?.action === "start" && !latestEntry && !requestedSessionId) {
           const prepared = preparedGoalEntry!;
           initialSessionEntry = prepared.entry;
@@ -403,7 +389,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
           isLocalChatInputAdmission(params, latestSession, initialSessionEntry, placement, acpMeta);
         const idleForInput =
           (localInput || params.sessionCreate === true) &&
-          expectedActiveReplyOperation === undefined &&
+          replyTargets.expectedActiveReplyOperation === undefined &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
@@ -481,6 +467,15 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     });
     if ((runtimeGoal || request.activeSteer) && !capturedOperator.authority) {
       throw new Error("This input requires a current authenticated operator request.");
+    }
+    if (handler && replyTargets?.target) {
+      replaceQuestion = await prepareChatSendQuestionReplacement(
+        handler,
+        request,
+        sessionKey,
+        replyTargets.target.runId,
+        capturedOperator.authority?.grant,
+      );
     }
     admittedRunAbort.initializeTiming({ now: Date.now(), timeoutMs });
     workPhase?.finish();
@@ -659,7 +654,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
       retireOperatorRunCancellation: capturedOperator.retireCancellation,
       admittedSessionSettings,
       admittedSessionId,
-      ...(expectedActiveReplyOperation ? { expectedActiveReplyOperation } : {}),
+      expectedActiveReplyOperation: replyTargets?.expectedActiveReplyOperation,
       sourceRef,
       bindAcceptedInputAuthority: (assertCurrent: () => void) => {
         assertAcceptedInputAuthority = () => {
@@ -687,7 +682,12 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
       lifecycleGeneration,
       markInputAccepted: reservation.markInputAccepted,
       interruptedActiveRun,
-      messageInjectionTarget,
+      // Only a bound question takes a default Send off its normal dispatch path.
+      messageInjectionTarget:
+        request.activeSteer || p.queueMode === "steer" || replaceQuestion
+          ? replyTargets?.target
+          : undefined,
+      replaceQuestion,
       originatingRoute,
       rejectSessionRoutingChanged,
       releaseSourceWorkAdmission: retainedWork.release,

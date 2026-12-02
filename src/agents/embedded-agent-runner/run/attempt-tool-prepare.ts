@@ -1,3 +1,7 @@
+import {
+  getAgentToolExecutionContext,
+  resolveAgentAssistantTurnId,
+} from "../../../../packages/agent-core/src/tool-execution-context.js";
 import type { SessionPermissionMode } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { messageToolOwnsVisibleReply } from "../../../auto-reply/source-reply-delivery-mode.js";
 import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
@@ -24,6 +28,7 @@ import type { CodeModeSkill } from "../../code-mode-skills.js";
 import { loadPairedComputerUseAvailabilityForSurface } from "../../computer-use-node-capabilities.js";
 import { prepareConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../conversation-tool-policy-pipeline.js";
+import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
@@ -72,6 +77,18 @@ type OpenClawCodingToolsOptions = NonNullable<
   Parameters<typeof createOpenClawCodingToolsInternalAsync>[0]
 >;
 type SkillUsagePaths = OpenClawCodingToolsOptions["skillUsagePaths"];
+
+// One structured dispatch invokes one child. Code Mode can invoke several distinct children.
+function knowledgeRememberCallKey(toolCallId: string) {
+  const call = getAgentToolExecutionContext();
+  return (
+    call &&
+    JSON.stringify([
+      resolveAgentAssistantTurnId(call.assistantMessage) ?? call.assistantMessage.timestamp,
+      call.toolCall.name === TOOL_CALL_RAW_TOOL_NAME ? call.toolCall.id : toolCallId,
+    ])
+  );
+}
 
 export async function prepareEmbeddedAttemptToolBase(params: {
   agentDir: string;
@@ -389,19 +406,20 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         agentId: params.setup.sessionAgentId,
         spillOwner,
         ...buildConversationContext(),
-        ...(attempt.prompt?.includes("knowledge_plan_conversations") && completionCheck
-          ? {
-              toolBindings: {
-                ...attempt.toolBindings,
+        toolBindings: {
+          ...attempt.toolBindings,
+          knowledge_remember: knowledgeRememberCallKey,
+          ...(attempt.prompt?.includes("knowledge_plan_conversations") && completionCheck
+            ? {
                 knowledge_conversation_history_after: (key: string) =>
                   completionCheck.conversationScribe?.historyAfter(key),
                 knowledge_plan_conversations: (key: string, updatedAt: number) =>
                   completionCheck.conversationScribe?.isListedAt(key, updatedAt) ?? true,
                 knowledge_finish_conversation: (key: string, through: number) =>
                   completionCheck.conversationScribe?.publicationWindow(key, through),
-              },
-            }
-          : {}),
+              }
+            : {}),
+        },
         exec: {
           ...attempt.execOverrides,
           admitShellCall: createShellCallAdmission(attempt),

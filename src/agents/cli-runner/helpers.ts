@@ -28,6 +28,7 @@ import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file
 import {
   detectAndLoadPromptImages,
   detectImageReferences,
+  formatPromptImageHydrationError,
 } from "../embedded-agent-runner/run/images.js";
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
@@ -353,9 +354,7 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
       })
     : undefined;
   if (imageResult?.failedMediaCount) {
-    throw new Error(
-      `failed to hydrate ${imageResult.failedMediaCount} structured image attachment(s) for CLI input`,
-    );
+    throw new Error(formatPromptImageHydrationError(imageResult, "CLI"));
   }
   return imageResult?.images ?? params.images ?? [];
 }

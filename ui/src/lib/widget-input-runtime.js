@@ -70,15 +70,47 @@
       const hasContent =
         // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Sizing needs rendered text, excluding styles and hidden content.
         root.innerText.trim() ||
-        Array.from(root.getElementsByTagNameNS("http://www.w3.org/2000/svg", "*")).some(
-          (element) => {
-            if (!(element instanceof SVGGeometryElement || element instanceof SVGTextElement)) {
-              return false;
-            }
+        Array.from(root.querySelectorAll("*")).some((element) => {
+          if (element instanceof SVGGeometryElement || element instanceof SVGTextElement) {
             const rect = element.getBoundingClientRect();
             return rect.width > 0 || rect.height > 0;
-          },
-        );
+          }
+          if (
+            !(element instanceof HTMLElement) ||
+            !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+          ) {
+            return false;
+          }
+          const rect = element.getBoundingClientRect();
+          // Dimensions alone may be a script placeholder. A generated bar can paint its box.
+          return [null, "::before", "::after"].some((pseudo) => {
+            if (!pseudo && (!rect.width || !rect.height)) {
+              return false;
+            }
+            const style = getComputedStyle(element, pseudo);
+            if (
+              pseudo &&
+              (style.content === "none" ||
+                style.content === "normal" ||
+                style.display === "none" ||
+                (style.width === "0px" &&
+                  style.paddingLeft === "0px" &&
+                  style.paddingRight === "0px" &&
+                  style.borderLeftWidth === "0px" &&
+                  style.borderRightWidth === "0px") ||
+                (style.height === "0px" &&
+                  style.paddingTop === "0px" &&
+                  style.paddingBottom === "0px" &&
+                  style.borderTopWidth === "0px" &&
+                  style.borderBottomWidth === "0px") ||
+                style.visibility !== "visible" ||
+                style.opacity === "0")
+            ) {
+              return false;
+            }
+            return style.backgroundImage !== "none" || !style.backgroundColor.endsWith(", 0)");
+          });
+        });
       host.postMessage(
         {
           type: "openclaw:widget-size",

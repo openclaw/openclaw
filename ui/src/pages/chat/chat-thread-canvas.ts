@@ -90,6 +90,11 @@ export function collectCanvasTurns(
     }
     if (role === "assistant" && message && matchesSearch(item.message)) {
       canvasTurn.lastMatchingAssistantIndex = index;
+      // A chat.final display copy is not a second placement instruction for a
+      // widget already owned by its recorded tool result.
+      if (readLiveTerminalRunId(item.message)) {
+        return canvasTurn;
+      }
       canvasTurn.previews.push(
         ...message.content.flatMap((block) =>
           block.type === "canvas" ? [{ preview: block.preview, item }] : [],

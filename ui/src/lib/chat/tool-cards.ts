@@ -225,8 +225,12 @@ export function resolveToolCardOutcome(
 }
 
 export function isRoutineWidgetReceipt(card: ToolCard): boolean {
+  const call = unwrapToolCallForDisplay(card);
   return (
-    unwrapToolCallForDisplay(card).name.trim().toLowerCase() === "show_widget" &&
+    call.name.trim().toLowerCase() === "show_widget" &&
+    (card.preview?.surface === "assistant_message" ||
+      (card.outputText === undefined &&
+        asNullableRecord(asNullableRecord(call.args)?.presentation)?.target !== "node_panel")) &&
     !readNodePermissionRequest(asNullableRecord(card.details)?.permissionMissing) &&
     !isToolCardError(card) &&
     card.activity?.status !== "failed" &&

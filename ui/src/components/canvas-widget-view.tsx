@@ -101,7 +101,10 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
       },
     );
     const height = () =>
-      read().contentHeight ?? props.preferredHeight ?? (props.inputPreview ? 0 : 420);
+      read().contentHeight ??
+      (source() ? props.inputFrameHeight : undefined) ??
+      props.preferredHeight ??
+      (props.inputPreview ? 0 : 420);
     return (
       <CanvasWidgetFrame
         state={read()}
@@ -128,6 +131,7 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
       messageTimestamp: { default: undefined, type: Number },
       title: { default: "" },
       preferredHeight: { default: undefined, type: Number },
+      inputFrameHeight: { default: undefined, attribute: false },
       onHeightChange: { default: undefined, attribute: false },
       onPresentationReady: { default: undefined, attribute: false },
       connectionGeneration: { default: 0 },

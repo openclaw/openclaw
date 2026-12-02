@@ -12,6 +12,30 @@ function subscriber(options: { caps?: string[]; core?: string[] } = {}) {
   const ctx = createMessageUpdateContext({ onAgentEvent });
   ctx.params.clientCaps = options.caps ?? ["inline-widgets"];
   ctx.params.coreBuiltinToolNames = new Set(options.core ?? ["show_widget"]);
+  ctx.params.toolSearchCatalogRef = {
+    current: {
+      counterScope: "widget-preview",
+      searchCount: 0,
+      describeCount: 0,
+      callCount: 0,
+      entries: [
+        {
+          id: "openclaw:core:show_widget",
+          source: "openclaw",
+          sourceName: "core",
+          name: "show_widget",
+          description: "Render widget",
+          tool: {
+            name: "show_widget",
+            label: "Widget",
+            description: "Render widget",
+            parameters: Type.Object({}),
+            execute: async () => ({ content: [], details: undefined }),
+          },
+        },
+      ],
+    },
+  };
   return {
     ctx,
     receive: createEmbeddedAgentSessionEventHandler(ctx),
@@ -28,30 +52,6 @@ it.each(["show_widget", "dispatch_action"])(
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1000);
     const { ctx, receive, events } = subscriber();
-    ctx.params.toolSearchCatalogRef = {
-      current: {
-        counterScope: "widget-preview",
-        searchCount: 0,
-        describeCount: 0,
-        callCount: 0,
-        entries: [
-          {
-            id: "openclaw:core:show_widget",
-            source: "openclaw",
-            sourceName: "core",
-            name: "show_widget",
-            description: "Render widget",
-            tool: {
-              name: "show_widget",
-              label: "Widget",
-              description: "Render widget",
-              parameters: Type.Object({}),
-              execute: async () => ({ content: [], details: undefined }),
-            },
-          },
-        ],
-      },
-    };
     let release!: () => void;
     ctx.state.pendingEventChain = new Promise<void>((resolve) => {
       release = resolve;
@@ -108,6 +108,40 @@ it.each(["show_widget", "dispatch_action"])(
     ).toBe(true);
     expect(snapshots[0].html).toContain("Café 雪 🦀");
     expect(snapshots.length).toBeLessThanOrEqual(Math.ceil(json.length / 512) + 1);
+  },
+);
+
+it.each(["show_widget", "dispatch_action"])(
+  "publishes a compact %s widget before the end, even with its id last",
+  async (name) => {
+    const h = subscriber();
+    const tool: ToolCall = { type: "toolCall", id: "short", name, arguments: {} };
+    const message = makeAgentAssistantMessage({ content: [tool] });
+    const html = "<style>b{color:blue}</style><b>27%</b>";
+    const input = { title: "Meter", widget_code: html };
+    const json = JSON.stringify(
+      name === "dispatch_action" ? { args: input, id: "openclaw:core:show_widget" } : input,
+    );
+    const fragments = [
+      json.slice(0, json.indexOf("blue}") + 5),
+      json.slice(0, json.indexOf("</b>") + 5),
+      json.slice(0, -1),
+      json,
+    ];
+    for (const fragment of fragments) {
+      tool.partialJson = fragment;
+      await h.receive({
+        type: "message_update",
+        message,
+        assistantMessageEvent: {
+          type: "toolcall_delta",
+          contentIndex: 0,
+          delta: "",
+          partial: message,
+        },
+      });
+    }
+    expect(h.events().map((event) => event.data.preview)).toEqual([{ title: "Meter", html }]);
   },
 );
 

@@ -1,4 +1,5 @@
 import { parseStreamingJson } from "@openclaw/ai/internal/runtime";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import {
@@ -100,12 +101,18 @@ export function createWidgetInputPreviewCapture() {
       }
       const state = previous ?? { checkedAt: 0, checkedLength: 0, snapshots: 0, shown: false };
       const now = Date.now();
-      // Bound work before parsing cumulative JSON. Tiny token fragments do no scans.
+      // Short calls may never reach the normal stride. Their complete arguments can arrive
+      // in a delta before toolcall_end. A closing CSS brace is not a complete JSON object.
+      const compactArgs =
+        !previous && json.length < MIN_PREVIEW_ADVANCE_CHARS && json.trimEnd().endsWith("}")
+          ? safeParseJsonRecord(json)
+          : undefined;
       if (
         state.snapshots >= MAX_PREVIEW_SNAPSHOTS ||
-        (state.checkedAt > 0 && now - state.checkedAt < MIN_PREVIEW_INTERVAL_MS) ||
-        (json.length >= state.checkedLength &&
-          json.length - state.checkedLength < MIN_PREVIEW_ADVANCE_CHARS)
+        (!compactArgs &&
+          ((state.checkedAt > 0 && now - state.checkedAt < MIN_PREVIEW_INTERVAL_MS) ||
+            (json.length >= state.checkedLength &&
+              json.length - state.checkedLength < MIN_PREVIEW_ADVANCE_CHARS)))
       ) {
         return undefined;
       }
@@ -113,7 +120,9 @@ export function createWidgetInputPreviewCapture() {
       state.checkedAt = now;
       state.checkedLength = json.length;
       state.snapshots += 1;
-      const args = widgetArguments(parseStreamingJson(json, { preserveValidControlEscapes: true }));
+      const args = widgetArguments(
+        compactArgs ?? parseStreamingJson(json, { preserveValidControlEscapes: true }),
+      );
       if (!args || !inlineHtmlArguments(args)) {
         return retract();
       }

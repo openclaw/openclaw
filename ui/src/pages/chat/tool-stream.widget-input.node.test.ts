@@ -7,26 +7,32 @@ import { handleAgentEvent } from "./tool-stream.ts";
 
 afterEach(() => vi.useRealTimers());
 
-it("keeps a live widget after its prose with one key from partial input to document", () => {
-  useToolStreamFakeTimers();
-  const host = createHost({ chatRunId: "run" });
-  const emit = (seq: number, data: Record<string, unknown>) => {
-    handleAgentEvent(
-      host,
-      agentEvent("run", seq, "tool", { ...data, name: "show_widget", toolCallId: "call" }),
-    );
-    vi.advanceTimersByTime(100);
-  };
-  const props = createProps({
-    runId: "run",
-    runWorking: true,
-    streamStartedAt: 1,
-    showToolCalls: false,
-    messages: [{ role: "user", content: "Show the chart", timestamp: 1 }],
-  });
-  const transcript = (stream: string) =>
-    buildCachedChatItems({ ...props, stream, toolMessages: host.chatToolMessages }).flatMap(
-      (item): string[] =>
+it.each(["text boundary", "commentary item"] as const)(
+  "keeps the widget with its %s through the first later token",
+  (source) => {
+    useToolStreamFakeTimers();
+    const host = createHost({ chatRunId: "run" });
+    const emit = (seq: number, data: Record<string, unknown>) => {
+      handleAgentEvent(
+        host,
+        agentEvent("run", seq, "tool", { ...data, name: "show_widget", toolCallId: "call" }),
+      );
+      vi.advanceTimersByTime(100);
+    };
+    const props = createProps({
+      runId: "run",
+      runWorking: true,
+      streamStartedAt: 1,
+      showToolCalls: false,
+      messages: [{ role: "user", content: "Show the chart", timestamp: 1 }],
+    });
+    const transcript = (stream: string) =>
+      buildCachedChatItems({
+        ...props,
+        stream,
+        streamSegments: host.chatStreamSegments,
+        toolMessages: host.chatToolMessages,
+      }).flatMap((item): string[] =>
         item.kind === "stream"
           ? [item.text]
           : item.kind === "group"
@@ -36,34 +42,43 @@ it("keeps a live widget after its prose with one key from partial input to docum
                 ),
               )
             : [],
-    );
-  emit(1, { phase: "widget_preview", preview: { title: "Chart", html: "<p>3" } });
-  const input = transcript("Intro");
-  expect(input).toEqual(["Intro", expect.any(String), "input"]);
-  emit(2, {
-    phase: "result",
-    result: {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify({
-            kind: "canvas",
-            view: {
-              backend: "canvas",
-              id: "cv_chart",
-              url: "/__openclaw__/canvas/documents/cv_chart/index.html",
-            },
-            presentation: { target: "assistant_message" },
-          }),
-        },
-      ],
-    },
-  });
-  expect(transcript("Intro")).toEqual(["Intro", input[1], "url"]);
-  expect(transcript("")).toEqual([input[1], "url"]);
-  // The first token of the next paragraph uses the cached stream-onset projection.
-  expect(transcript("Next")).toEqual(["Next", input[1], "url"]);
-});
+      );
+    if (source === "commentary item") {
+      handleAgentEvent(
+        host,
+        agentEvent("run", 1, "item", { kind: "preamble", itemId: "intro", progressText: "Intro" }),
+      );
+    }
+    emit(2, { phase: "widget_preview", preview: { title: "Chart", html: "<p>3" } });
+    const buffer = source === "text boundary" ? "Intro" : "";
+    const input = transcript(buffer);
+    expect(input).toEqual(["Intro", expect.any(String), "input"]);
+    host.chatStream = buffer;
+    emit(3, { phase: "start", ...(buffer ? { textLengthBeforeTool: buffer.length } : {}) });
+    emit(4, {
+      phase: "result",
+      result: {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              kind: "canvas",
+              view: {
+                backend: "canvas",
+                id: "cv_chart",
+                url: "/__openclaw__/canvas/documents/cv_chart/index.html",
+              },
+              presentation: { target: "assistant_message" },
+            }),
+          },
+        ],
+      },
+    });
+    expect(transcript(buffer)).toEqual(["Intro", input[1], "url"]);
+    expect(transcript("")).toEqual(["Intro", input[1], "url"]);
+    expect(transcript("Next")).toEqual(["Intro", input[1], "url", "Next"]);
+  },
+);
 
 it("uses cumulative run-scoped widget snapshots and retires them on result or cancellation", () => {
   useToolStreamFakeTimers();

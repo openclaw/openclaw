@@ -17,6 +17,7 @@ import {
 } from "./history-merge.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
+import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
 import { resetToolStreamRun } from "./tool-stream-state.ts";
 
 type SessionMessageApplySource =
@@ -147,10 +148,24 @@ export function applySessionMessagePayload(
   );
   if (isAssistant && projection.messages.includes(message)) {
     prunePersistedAssistantStreamSegments(state, message);
+    // A native assistant tool-use row carries its own preamble before the Gateway
+    // sends the empty replacement delta. A replay or another call must not take
+    // a later tail just because it contains the same words.
+    const committedPreamble =
+      assistantOwnerRunId &&
+      state.chatStream &&
+      sourceRecord.stopReason === "toolUse" &&
+      incoming.sequence !== null &&
+      extractText(message) === state.chatStream &&
+      extractToolMessageRefs(message).some(({ id }) => {
+        const call = state.toolStreamById.get(buildToolStreamIdentity(assistantOwnerRunId, id));
+        return call !== undefined && !call.resultReceived;
+      });
     // Terminal rows replace the live tail; keyed commentary replaces only its segment.
     if (
       assistantOwnerRunId &&
       (runActive === false ||
+        committedPreamble ||
         ((normalizeSessionProjectionRunId(event.runId) === assistantOwnerRunId ||
           incoming.idempotencyKey === `cli-assistant:${assistantOwnerRunId}`) &&
           !readAssistantStreamSegmentIdentity(message)))

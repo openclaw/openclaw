@@ -541,14 +541,6 @@ function CanvasPreview(props: {
     <div
       ref={widgetActionsPlacementRef(hasActions)}
       class="chat-tool-card__preview"
-      style={{
-        "--widget-height-duration":
-          props.preview.render === "url" &&
-          props.preview.inputViewId &&
-          props.options?.widgetLayout?.read(`canvas:${props.preview.inputViewId}`)
-            ? "var(--duration-normal)"
-            : undefined,
-      }}
       data-content-kind={
         props.preview.render === "input"
           ? "widget-input"

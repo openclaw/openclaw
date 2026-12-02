@@ -79,6 +79,28 @@ it("grows inert HTML/SVG under the Control UI HTTP policy and blocks generated r
         }
       });
     });
+    await update(
+      '<style>.swatch{height:24px;background:#247bb5}</style><div class="swatch"></div>',
+    );
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "inputHeight")))
+      .toBeGreaterThan(0);
+    await update('<div style="min-height:200px"></div>');
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, "inputHeight"))).toBe(0);
+    await update(
+      '<style>.meter::before{content:"";display:block;height:0;padding-bottom:10%;background:#247bb5}</style><div class="meter"></div>',
+    );
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "inputHeight")))
+      .toBeGreaterThan(0);
+    await update('<div style="min-height:200px"></div>');
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, "inputHeight"))).toBe(0);
+    await update(
+      '<style>.meter{position:relative}.meter::before{content:"";position:absolute;top:0;left:0;width:96px;height:24px;background:#247bb5}</style><div class="meter"></div>',
+    );
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "inputHeight")))
+      .toBeGreaterThan(0);
     await update('<svg viewBox="0 0 100 30"><circle cx="15" cy="15" r="10"/></svg>');
     await expect
       .poll(() => page.evaluate(() => Reflect.get(window, "inputHeight")))

@@ -39,7 +39,7 @@ import {
 } from "./manager-registry.js";
 import { waitForMemoryReindexLock } from "./manager-reindex-lock.js";
 import type { MemoryIndexIdentityState } from "./manager-reindex-state.js";
-import { runMemorySearchMaintenance } from "./manager-search-maintenance.js";
+import * as searchMaintenance from "./manager-search-maintenance.js";
 import { MemorySearchOrchestration } from "./manager-search-orchestration.js";
 import { collectMemoryStatusSnapshot, resolveStatusProviderInfo } from "./manager-status-state.js";
 import type { MemoryEmbeddingBatchConfig } from "./manager-sync-base.js";
@@ -239,7 +239,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     super(params.maintenanceSource?.automaticRebuildNotice);
     this.managerRegistry = params.managerRegistry;
     const effectiveSettings = resolveEffectiveMemorySearchSettings(params.settings);
-    const dbPath = params.databaseOptions.path;
     this.cacheKey = params.cacheKey;
     this.acquireLocalService = params.acquireLocalService;
     this.backgroundRunner = params.runInBackgroundContext;
@@ -250,7 +249,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     this.memoryFiles = params.memoryFiles;
     this.settings = {
       ...effectiveSettings,
-      store: { ...effectiveSettings.store, databasePath: dbPath },
+      store: { ...effectiveSettings.store, databasePath: params.databaseOptions.path },
     };
     this.providerRequirement = params.providerRequirement;
     this.providerLifecycle = { mode: "pending", requestedProvider: this.settings.provider };
@@ -338,11 +337,15 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   protected async syncPublishedIndexInBackground(params: { reason: string }): Promise<void> {
     await this.syncing?.catch(() => undefined);
     if (this.reindexProgress) {
-      return await this.syncAdmitted(params);
+      return await this.syncBackground(params);
     }
     await this.syncOutcomes.track(() =>
-      runMemorySearchMaintenance({
+      searchMaintenance.runMemorySearchMaintenance({
         reason: params.reason,
+        owner: this,
+        isOwnerClosing: () => this.closing || this.closed,
+        syncManager: (manager, syncParams) => manager.syncBackground(syncParams),
+        abortManager: (manager) => manager.beginClosing(),
         takeDirtyGeneration: () => this.takeSearchMaintenanceRequest(),
         restoreDirtyGeneration: (generation) => this.adoptReindexRetryState(generation),
         acquireManager: () =>
@@ -353,14 +356,11 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
             acquireLocalService: this.acquireLocalService,
             maintenanceSource: this,
           }),
-      }).catch((error: unknown) => {
-        if (
-          this.providerRequirement.mode === "optional" &&
-          isMemoryEmbeddingOperationError(error)
-        ) {
-          this.markEmbeddingBootstrapFailure(error, { retainProvider: this.provider !== null });
-        }
-        throw error;
+        onEmbeddingError:
+          this.providerRequirement.mode === "optional"
+            ? (e) =>
+                this.markEmbeddingBootstrapFailure(e, { retainProvider: Boolean(this.provider) })
+            : undefined,
       }),
     );
   }
@@ -710,6 +710,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
 
   private async closeOnce(): Promise<void> {
     this.beginClosing();
+    searchMaintenance.abortMemorySearchMaintenance(this);
     this.sessionSyncQueue.clear();
     await this.awaitManagerIdle();
     this.closed = true;

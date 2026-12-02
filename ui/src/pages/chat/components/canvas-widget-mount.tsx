@@ -1,5 +1,5 @@
 import { spread } from "@solidjs/web";
-import { createSignal, omit, onSettled, Show, useContext } from "solid-js";
+import { createSignal, omit, onSettled, Show, untrack, useContext } from "solid-js";
 import {
   CanvasWidgetView,
   type OpenClawCanvasWidgetView,
@@ -49,6 +49,8 @@ function CanvasWidgetHost(props: {
   onElement: CanvasWidgetMountProps["onElement"];
 }) {
   const presented = useContext(ContentPresentation);
+  // The predecessor belongs to this keyed mount, not to later property updates.
+  const inputKey = untrack(() => props.inputKey);
   let container!: HTMLSpanElement;
   const [element, setElement] = createSignal<OpenClawCanvasWidgetView>();
   onSettled(() => {
@@ -61,7 +63,6 @@ function CanvasWidgetHost(props: {
     Object.assign(view, props.properties);
     view.presentationActive = presented();
     let surface = retained?.surface ?? view;
-    const inputKey = props.inputKey;
     const prior =
       !retained && inputKey && container.isConnected ? parkedWidgets.get(inputKey) : undefined;
     if (prior && inputKey && prior.element.inputPreview && prior.element.previewFrame) {
@@ -70,20 +71,22 @@ function CanvasWidgetHost(props: {
       const layers = document.createElement("span");
       const cover = document.createElement("span");
       const output = document.createElement("span");
-      layers.style.display = "grid";
-      cover.style.gridArea = output.style.gridArea = "1 / 1";
+      // Only the visible preview contributes geometry until the document paints.
+      // A history receipt can drop the provisional height before that happens.
+      layers.style.cssText = "display:block;position:relative";
+      cover.style.display = "contents";
+      output.style.cssText = "position:absolute;inset:0;visibility:hidden";
       cover.inert = true;
       cover.setAttribute("aria-hidden", "true");
-      output.style.visibility = "hidden";
       layers.append(output, cover);
       container.append(layers);
+      view.inputFrameHeight = Number.parseFloat(prior.container.style.height) || undefined;
       cover.moveBefore(prior.element, null);
       releaseParking(inputKey, prior);
       view.onPresentationReady = () => {
         view.onPresentationReady = undefined;
         cover.remove();
-        output.style.visibility = "";
-        layers.style.display = output.style.display = "contents";
+        layers.style.cssText = output.style.cssText = "display:contents";
       };
       output.append(view);
       surface = layers;

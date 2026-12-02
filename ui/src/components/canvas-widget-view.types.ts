@@ -6,6 +6,8 @@ export type CanvasWidgetViewProps = {
   messageTimestamp?: number;
   title: string;
   preferredHeight?: number;
+  /** Last painted input frame, before the saved document reports its own height. */
+  inputFrameHeight?: number;
   onHeightChange?: (height: number | null, settled?: boolean) => number | undefined;
   /** Release an inert cover when the document or a visible status takes over. */
   onPresentationReady?: () => void;

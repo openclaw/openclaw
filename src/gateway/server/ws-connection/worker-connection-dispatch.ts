@@ -34,6 +34,11 @@ import {
   validateWorkerInferenceStartParams,
 } from "../../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
+  WORKER_MODEL_OBSERVATION_METHOD,
+  WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
+  validateWorkerModelObservation,
+} from "../../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import {
   WORKER_TURN_ADMISSION_METHOD,
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
   validateWorkerTurnAdmissionParams,
@@ -72,6 +77,7 @@ export type WorkerConnectionService = Pick<
       | "startInference"
       | "cancelInference"
       | "admitTurn"
+      | "observeModel"
       | "refreshGitHubBinding"
       | "execApproval"
     >
@@ -173,6 +179,16 @@ export async function dispatchWorkerRequest(params: {
       );
       return;
     }
+  }
+  if (params.request.method === WORKER_MODEL_OBSERVATION_METHOD) {
+    const operation = service.observeModel;
+    return execute(
+      WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
+      validateWorkerModelObservation,
+      operation && ((request) => operation.call(service, params.identity, request)),
+      workerProtocolError("invalid-frame"),
+      () => workerProtocolError("gateway-unavailable"),
+    );
   }
   if (params.request.method === WORKER_TURN_ADMISSION_METHOD) {
     const operation = service.admitTurn;

@@ -68,7 +68,6 @@ import {
   hasRenderableNormalizedMessage,
   insertionIndexesForBounds,
   type ChatProjection,
-  createChatSearchMatcher,
   rawMessageTimestamp,
   insertChatItemsByTimestamp,
   sanitizeStreamText,
@@ -146,22 +145,18 @@ export function buildChatItems(
   if (facts) {
     facts.history = history;
   }
-  const searchFiltering = props.searchOpen === true && Boolean(props.searchQuery?.trim());
-  const matchSource = createChatSearchMatcher(
-    searchFiltering ? (props.searchQuery ?? "") : "",
-    props.messageRecovery,
-    props.skillCommands,
-  );
+  const matchSource = props.searchOpen ? props.searchQuery?.matches : undefined;
+  const searchFiltering = Boolean(matchSource);
   // Canvas lookahead and row filtering share one result per source in this build.
   // Derived inline/canvas messages have their own identity and search text.
   const searchMatches = searchFiltering ? new Map<unknown, boolean>() : undefined;
   const matchesSearch = (message: unknown) => {
-    if (!searchMatches) {
+    if (!searchMatches || !matchSource) {
       return true;
     }
     let matches = searchMatches.get(message);
     if (matches === undefined) {
-      matches = matchSource(message);
+      matches = matchSource(message, props.messageRecovery, props.skillCommands);
       searchMatches.set(message, matches);
     }
     return matches;
@@ -404,7 +399,8 @@ export function buildChatItems(
     );
     return pending ? { ...bounds, beforeKey: pending.key } : (bounds ?? undefined);
   };
-  const widgetTails: Array<{ item: ChatItem; bounds?: TurnInsertionBounds }> = [];
+  const widgetTails: ChatProjection[] = [];
+  const completedWidgets: Array<{ widget: ChatProjection; tool: ChatProjection }> = [];
   for (const { projection, preview, afterSend } of toolItems) {
     if (!preview) {
       continue;
@@ -422,16 +418,21 @@ export function buildChatItems(
     const inputKey =
       preview.preview.render === "input" ? preview.preview.viewId : preview.preview.inputViewId;
     if (inputKey && !searchFiltering) {
-      // A live widget follows its turn’s prose, including text not yet in history.
-      // Keep its presentation key when its real document replaces the input.
-      widgetTails.push({
+      // The pending tool can still be introduced by the live tail. After its
+      // result arrives, place the widget with the call rather than later prose.
+      const widget: ChatProjection = {
         item: {
           kind: "message",
           key: `widget:${inputKey}`,
           message: createCanvasAssistantMessage(preview, preview.timestamp),
         },
         bounds: canvasBounds,
-      });
+      };
+      if (preview.preview.render === "input") {
+        widgetTails.push(widget);
+      } else {
+        completedWidgets.push({ widget, tool: projection });
+      }
       continue;
     }
     attachCanvasToTurn(items, projection.item, preview, canvasBounds, searchFiltering);
@@ -625,6 +626,13 @@ export function buildChatItems(
       });
     }
   }
+  for (const { widget, tool } of completedWidgets) {
+    projections.push({
+      ...widget,
+      bounds: tool.bounds ?? widget.bounds,
+      predecessorKey: tool.predecessorKey,
+    });
+  }
   insertChatItemsByTimestamp(items, projections);
 
   // The active claw is telemetry, not a placeholder: it stays through visible
@@ -692,7 +700,13 @@ export function buildChatItems(
       ...optionalRunIdentity(workingRunId),
     };
     // A cached onset uses the indicator slot; with widgets there, rebuild on the first token.
-    if (facts && !activeReasoning && !searchFiltering && !widgetTails.length) {
+    if (
+      facts &&
+      !activeReasoning &&
+      !searchFiltering &&
+      !widgetTails.length &&
+      !completedWidgets.length
+    ) {
       streamOnset = prepareChatStreamOnset(props, items, indicator, hasEmptyLiveStream);
     }
     appendActiveRunItem(items, activeTurnBounds, indicator);

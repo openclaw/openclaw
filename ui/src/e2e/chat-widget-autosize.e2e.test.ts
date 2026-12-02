@@ -96,6 +96,7 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}chat`);
         await gateway.waitForRequest("connect");
+        await page.getByText("Show an observations widget.", { exact: true }).waitFor();
         const emit = (phase: string, data: Record<string, unknown>, seq: number) =>
           gateway.emitGatewayEvent("agent", {
             runId: "widget-height",
@@ -202,6 +203,23 @@ suite.define(() => {
           .contentFrame()
           .getByText("Review complete.", { exact: true })
           .waitFor({ timeout: 2000 });
+        // The saved row can provide a new preferred height before the real
+        // document is painted. Only the visible frame should size this card.
+        const savedView = resultCard.locator("openclaw-canvas-widget-view").filter({
+          hasNot: page.locator('iframe[sandbox="allow-scripts"]'),
+        });
+        await savedView.evaluate((element) => {
+          Object.assign(element, { preferredHeight: 420 });
+        });
+        await expect
+          .poll(() =>
+            savedView
+              .getByRole("status", { includeHidden: true })
+              .first()
+              .evaluate((status) => status.getBoundingClientRect().height),
+          )
+          .toBe(420);
+        expect((await resultCard.boundingBox())!.height).toBeCloseTo(learned, 0);
         await gateway.resolveDeferred("canvas.document.view");
         await heldPreview.waitFor({ state: "detached" });
         await preview.waitFor({ state: "detached" });
@@ -209,6 +227,10 @@ suite.define(() => {
           .locator('[data-content-kind="canvas-html"] iframe')
           .contentFrame()
           .frameLocator("iframe");
+        const outputFrame = resultCard.locator("iframe");
+        expect(await outputFrame.evaluate((el) => getComputedStyle(el).transitionDuration)).toBe(
+          "0s",
+        );
         await completed.getByRole("button", { name: "Count observation" }).click();
         await completed.getByRole("button", { name: "Counted" }).waitFor();
         const heights = await page.evaluate(() => {
