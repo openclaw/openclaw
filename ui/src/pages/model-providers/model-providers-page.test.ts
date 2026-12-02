@@ -122,7 +122,7 @@ describe("ModelProvidersPage agent scope", () => {
     page.loaderPending = true;
     await page.updateComplete;
     expect(page.view.props.authStatus).toBe(data);
-    expect(page.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(page.querySelector(".model-providers__loading")).toBeNull();
     expect(page.querySelector("[data-provider-id]")).toBe(row);
 
     page.loaderPending = false;
@@ -978,7 +978,7 @@ it("finishes loading with a system-only roster and keeps global defaults editabl
     await runtimeConfig.ensureLoaded();
     await page.updateComplete;
     expect(selection.state.selectedId).toBeNull();
-    expect(page.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(page.querySelector(".model-providers__loading")).toBeNull();
     expect(page.renderRoot.textContent).toContain("No agents");
 
     const groups = page.querySelectorAll(

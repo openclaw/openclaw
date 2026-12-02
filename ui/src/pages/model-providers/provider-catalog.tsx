@@ -199,6 +199,8 @@ export function ProviderCatalog(props: {
     [provider.id, ...provider.authProviders].find((id) =>
       props.connected.has(canonicalModelAuthProviderId(id)),
     );
+  // First-run discovery keeps Connect as its add-another-account entry point.
+  const manageId = (provider: LoginProvider) => props.renderLocal && connectedId(provider);
   return (
     <section class="settings-section model-providers__catalog" data-models-catalog>
       <SettingsSectionHeader
@@ -250,11 +252,17 @@ export function ProviderCatalog(props: {
             onInput={(event) => setDraft(event.currentTarget.value)}
           />
         </CatalogDiscoverySearch>
-        {props.renderLocal?.({
-          get query() {
-            return needle();
-          },
-        })}
+        <Show when={props.renderLocal}>
+          {(renderLocal) => (
+            <div class="model-providers__local-slot" data-searching={needle() ? "true" : undefined}>
+              {renderLocal()({
+                get query() {
+                  return needle();
+                },
+              })}
+            </div>
+          )}
+        </Show>
         <Show
           when={shown().length > 0}
           fallback={props.loading ? <SettingsLoadingSkeleton rows={2} /> : undefined}
@@ -274,14 +282,14 @@ export function ProviderCatalog(props: {
                   description={waysIn(provider())}
                   status={connectedId(provider()) ? "connected" : undefined}
                   actionLabel={t(
-                    connectedId(provider())
+                    manageId(provider())
                       ? "modelProviders.catalog.manage"
                       : "modelProviders.catalog.connect",
                   )}
-                  disabled={!connectedId(provider()) && props.disabled}
+                  disabled={!manageId(provider()) && props.disabled}
                   onConnect={() => {
                     const entry = provider();
-                    const id = connectedId(entry);
+                    const id = manageId(entry);
                     if (id) props.onManage(id);
                     else props.onConnect(entry.id);
                   }}

@@ -534,6 +534,19 @@
   flex: none;
 }
 
+/* Keep remote actions stationary as the local chunk and discovery results arrive.
+ * Longer runtime lists scroll here; deliberate searches and collapses reclaim the space. */
+.model-providers__local-slot {
+  block-size: clamp(10rem, 24vh, 15rem);
+  overflow-y: auto;
+}
+
+.model-providers__local-slot[data-searching],
+.model-providers__local-slot:has(.model-providers__catalog-heading button[aria-expanded="false"]) {
+  block-size: auto;
+  overflow: visible;
+}
+
 .model-providers__catalog-group {
   min-width: 0;
 }

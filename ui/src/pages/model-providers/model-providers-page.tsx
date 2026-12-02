@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -72,7 +73,14 @@ export function ModelProvidersContent(props: {
       onDiscover={() => setAdvancedOpen(true)}
       renderLocal={(search) => (
         <Errored fallback={() => <p role="alert">{t("modelProviders.catalog.localLoadError")}</p>}>
-          <Loading>
+          <Loading
+            fallback={
+              <div aria-busy="true">
+                <h3>{t("modelProviders.catalog.local")}</h3>
+                <SettingsLoadingSkeleton rows={2} />
+              </div>
+            }
+          >
             <ModelSetup
               routeData={settingsSetupRoute}
               agentLabel={discoveryData().agentLabel}
