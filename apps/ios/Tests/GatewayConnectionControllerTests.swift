@@ -629,6 +629,7 @@ private func pendingHandoffDiagnostic(
         #expect(!withoutApprovalScope.scopesAreExplicit)
         #expect(withoutApprovalScope.caps == [
             OpenClawGatewayClientCapability.agentKind,
+            OpenClawGatewayClientCapability.approvals,
             OpenClawGatewayClientCapability.inlineWidgets,
             OpenClawGatewayClientCapability.modelSelectionPolicy,
             OpenClawGatewayClientCapability.ultrafast,
