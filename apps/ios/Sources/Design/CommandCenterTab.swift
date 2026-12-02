@@ -171,6 +171,9 @@ struct CommandSessionsScreen: View {
 
     /// Archived rows are not in the live roster; this screen reads them when that filter is on.
     @State private var archived: [OpenClawChatSessionEntry] = []
+    @State private var archivedRosterIsComplete = false
+    @State private var activityFilter: CommandSessionActivityFilter = .all
+    @State private var presentedAttention: OpenClawChatAttentionPresentation?
     @State private var isLoadingArchived = false
     @State private var archiveLoadFailed = false
     /// Notice for a partially loaded archive; rendered alongside the retained rows, never instead of them.
@@ -194,12 +197,18 @@ struct CommandSessionsScreen: View {
         let mainSessionKey = self.resolvedMainSessionKey
         let categories = self.sessionCategories
         let visible = self.visibleSessions(mainSessionKey: mainSessionKey)
-        let sections = self.sections(visible, categories: categories)
+        let snapshot = self.activitySnapshot(sessions: visible, mainSessionKey: mainSessionKey)
+        let sections = self.sections(snapshot: snapshot, categories: categories)
         ScrollView {
             // A plain stack, like the card it replaces: rows move between groups live, and a lazy stack
             // drew group headers over the wrong rows when groups came and went.
             VStack(alignment: .leading, spacing: 0) {
                 self.notices
+                CommandSessionActivityFilterBar(selection: self.$activityFilter, snapshot: snapshot)
+                    .padding(.horizontal, 10)
+                if !snapshot.isConnected {
+                    self.noticeText(String(localized: "Connect to filter current activity."))
+                }
                 if self.loadFailed {
                     self.loadFailure
                 } else if self.isLoading, visible.isEmpty {
@@ -220,7 +229,11 @@ struct CommandSessionsScreen: View {
                             section,
                             topPadding: section.id == sections.first?.id ? 8 : Self.interGroupSpacing)
                         { session in
-                            self.sessionRow(session, mainSessionKey: mainSessionKey, categories: categories)
+                            self.sessionRow(
+                                session,
+                                mainSessionKey: mainSessionKey,
+                                categories: categories,
+                                attention: snapshot.attention(for: session))
                         }
                     }
                 }
@@ -259,11 +272,17 @@ struct CommandSessionsScreen: View {
                 self.statusScope = .active
             }
         }
-        .task(id: visible) {
+        .onChange(of: self.appModel.isCommandSessionListAvailable) { _, connected in
+            if !connected { self.activityFilter = .all }
+        }
+        .onChange(of: self.appModel.chatViewModelIdentityID) { _, _ in
+            self.activityFilter = .all
+            self.presentedAttention = nil
+        }
+        .onChange(of: self.sourceSessions) { _, _ in self.now = .now }
+        .task(id: self.activityDeadlines) {
             self.now = .now
-            while let wake = OpenClawChatSessionSnooze.nextWake(
-                in: self.visibleSessions(mainSessionKey: self.resolvedMainSessionKey), now: self.now)
-            {
+            while let wake = self.activityDeadlines.filter({ $0 > self.now }).min() {
                 do {
                     try await Task.sleep(for: .seconds(max(0, wake.timeIntervalSinceNow) + 0.001))
                     try Task.checkCancellation()
@@ -465,13 +484,44 @@ struct CommandSessionsScreen: View {
     private func sessionRow(
         _ session: OpenClawChatSessionEntry,
         mainSessionKey: String,
-        categories: [String]) -> some View
+        categories: [String],
+        attention: OpenClawChatAttentionSummary?) -> some View
     {
         let stateLine = SessionListGrouping.stateLine(session, approval: self.approval(for: session))
         let title = SessionPresentation.title(session)
         let mark = SessionRowActivityMark(session: session)
         let isUnread = session.unread == true
-        return Button {
+        return HStack(spacing: 8) {
+            self.sessionButton(session, title: title, stateLine: stateLine, mark: mark, isUnread: isUnread)
+            if let attention {
+                OpenClawChatAttentionBadge(
+                    summary: attention,
+                    targetID: "session:\(session.key)",
+                    presentation: self.$presentedAttention)
+            }
+        }
+        .commandSessionActions(
+            session: session,
+            mainSessionKey: mainSessionKey,
+            categories: categories,
+            isArchived: session.archived == true,
+            isEnabled: self.sessionControlsAvailable,
+            canArchive: ChatSessionSidebarModel.canArchiveSession(session, mainSessionKey: mainSessionKey),
+            canDelete: ChatSessionSidebarModel.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey),
+            archivesSession: { self.statusScope != .archived && session.archived != true },
+            performMutation: self.performMutation,
+            fork: { self.forkSession(session) })
+        .modifier(RootSidebarAnchoredRow(id: session.key, anchor: self.scrollAnchor))
+    }
+
+    private func sessionButton(
+        _ session: OpenClawChatSessionEntry,
+        title: String,
+        stateLine: SessionRowStateLine?,
+        mark: SessionRowActivityMark,
+        isUnread: Bool) -> some View
+    {
+        Button {
             self.openSessionKey(session.key, preview: session)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -514,18 +564,6 @@ struct CommandSessionsScreen: View {
             isPinned: session.pinned == true,
             isUnread: isUnread,
             isWorking: mark == .working && stateLine != .subagentsWorking))
-        .commandSessionActions(
-            session: session,
-            mainSessionKey: mainSessionKey,
-            categories: categories,
-            isArchived: session.archived == true,
-            isEnabled: self.sessionControlsAvailable,
-            canArchive: ChatSessionSidebarModel.canArchiveSession(session, mainSessionKey: mainSessionKey),
-            canDelete: ChatSessionSidebarModel.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey),
-            archivesSession: { self.statusScope != .archived && session.archived != true },
-            performMutation: self.performMutation,
-            fork: { self.forkSession(session) })
-        .modifier(RootSidebarAnchoredRow(id: session.key, anchor: self.scrollAnchor))
     }
 
     /// One footnote line: the state in its color, then " · " and the detail, truncated at the tail.
@@ -581,13 +619,46 @@ struct CommandSessionsScreen: View {
             .filter { self.statusScope.includes($0, at: self.now, currentSessionKey: currentKey) }
     }
 
-    private func sections(_ visible: [OpenClawChatSessionEntry], categories: [String]) -> [SessionListSection] {
-        SessionListGrouping.sections(
-            visible,
+    private var attentionRequests: [OpenClawChatAttentionRequest] {
+        let questions = self.appModel.chatPresentation.isCurrent(appModel: self.appModel)
+            ? self.appModel.chatPresentation.viewModel?.pendingQuestionAttentionRequests ?? [] : []
+        return questions + self.appModel.pendingApprovalAttentionRequests
+    }
+
+    private var activityDeadlines: [Date] {
+        self.attentionRequests.map { Date(timeIntervalSince1970: $0.expiresAtMs / 1000) }
+            + self.sourceSessions.compactMap { session in
+                OpenClawChatSessionSnooze.nextWake(in: [session], now: self.now)
+            }
+    }
+
+    private func activitySnapshot(
+        sessions: [OpenClawChatSessionEntry],
+        mainSessionKey: String) -> CommandSessionActivitySnapshot
+    {
+        CommandSessionActivitySnapshot(
+            sessions: sessions,
+            requests: self.attentionRequests,
+            mainSessionKey: mainSessionKey,
+            activeAgentID: self.appModel.chatAgentId,
+            sessionRoutingContract: self.appModel.chatSessionRoutingContract,
+            isConnected: self.appModel.isCommandSessionListAvailable,
+            isComplete: self.statusScope == .archived
+                ? self.archivedRosterIsComplete : self.sidebarModel.isSessionRosterComplete,
+            now: self.now)
+    }
+
+    private func sections(
+        snapshot: CommandSessionActivitySnapshot,
+        categories: [String]) -> [SessionListSection]
+    {
+        let grouped = SessionListGrouping.sections(
+            snapshot.sessions(matching: self.activityFilter),
             knownCategories: categories,
             needsApproval: { self.approval(for: $0) != nil },
             held: self.heldPlacement,
             personalPins: self.appModel.displayedSidebarPins)
+        return self.activityFilter == .all ? grouped : grouped.filter { !$0.sessions.isEmpty }
     }
 
     private func updateHeldPlacement(_ shown: [SessionListSection]) {
@@ -723,6 +794,11 @@ struct CommandSessionsScreen: View {
         guard self.appModel.isCommandSessionListAvailable else {
             return String(localized: "Offline")
         }
+        switch self.activityFilter {
+        case .needsYou: return String(localized: "No sessions need you")
+        case .working: return String(localized: "No sessions working")
+        case .all: break
+        }
         switch self.statusScope {
         case .active: return String(localized: "No sessions")
         case .snoozed: return String(localized: "No snoozed sessions")
@@ -732,7 +808,12 @@ struct CommandSessionsScreen: View {
     }
 
     private var emptyDetail: String {
-        switch self.statusScope {
+        switch self.activityFilter {
+        case .needsYou: return String(localized: "Pending questions or approvals appear here.")
+        case .working: return String(localized: "Active or queued work appears here.")
+        case .all: break
+        }
+        return switch self.statusScope {
         case .active: String(localized: "Start a chat to see it here.")
         case .snoozed: String(localized: "Snoozed sessions appear here until they wake.")
         case .automations: String(localized: "Automation sessions appear here.")
@@ -807,6 +888,7 @@ struct CommandSessionsScreen: View {
             guard !Task.isCancelled, self.statusScope == .archived,
                   self.appModel.chatTranscriptCacheGatewayID == sourceGatewayID else { return }
             self.archived = CommandCenterTab.listedSessions(roster.sessions)
+            self.archivedRosterIsComplete = roster.isComplete
             self.partialLoadText = roster.incompleteLoadMessage
         } catch is CancellationError {
             return
@@ -814,6 +896,7 @@ struct CommandSessionsScreen: View {
             guard !Task.isCancelled, self.statusScope == .archived else { return }
             self.partialLoadText = nil
             self.archived = []
+            self.archivedRosterIsComplete = false
             self.archiveLoadFailed = true
         }
     }
