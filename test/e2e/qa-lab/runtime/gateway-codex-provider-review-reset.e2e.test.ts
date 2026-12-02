@@ -114,7 +114,11 @@ it(
           mode: GATEWAY_CLIENT_MODES.WEBCHAT,
           origin: ORIGIN,
         },
-        { timeoutMs: 30_000, timeoutMessage: "control client hello timed out" },
+        {
+          timeoutMs: 30_000,
+          timeoutMessage: "control client hello timed out",
+          closeMessage: "gateway closed",
+        },
       );
     let client = await connect();
     const turnStarts = async () =>
