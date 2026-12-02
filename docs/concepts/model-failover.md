@@ -598,11 +598,12 @@ messages remain held for individual review and retry.
 Continuation sends the acknowledged message exactly once as the next user turn.
 Runtime context stays separate, and existing transcript messages remain unchanged.
 
-To drop a pending review instead, reset the chat in the Control UI. A reset
+To drop a pending review instead, reset the session (`sessions.reset`). A reset
 starts a fresh session lifecycle, like a new chat: it sends nothing to the
 provider, discards the pending review and its findings, and does not continue
-the reviewed turn. Ordinary sends, Talk, and queued input stay paused until the
-review is continued or the chat is reset.
+the reviewed turn. The Control UI keeps the composer paused during a review, so
+there start a new chat instead. Ordinary sends, Talk, and queued input stay
+paused until the review is continued or the session is reset.
 
 Ordinary API-key Responses and incognito conversations do not offer continuation.
 Missing or incomplete findings also cannot authorize one. A stopped conversation
