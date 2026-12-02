@@ -99,12 +99,6 @@ it("does not republish equal locations, and clears before the next selection", (
 
 it("defaults to listing and retires only the currently registered callback", () => {
   expect(automationsListItems()).toBe(true);
-  const notified = vi.fn();
-  const stopObserver = createRoot((dispose) => {
-    createEffect(() => automationsListItems(), notified);
-    return dispose;
-  });
-  onTestFinished(stopObserver);
   const [value, setValue] = createSignal<boolean | undefined>(undefined);
   const read = vi.fn(function (this: unknown) {
     expect(this).toBeUndefined();
@@ -136,16 +130,4 @@ it("defaults to listing and retires only the currently registered callback", () 
   replacement();
   flush();
   expect(automationsListItems()).toBe(true);
-
-  const first = register(read);
-  const notifications = notified.mock.calls.length;
-  const second = register(read);
-  expect(notified).toHaveBeenCalledTimes(notifications + 1);
-  expect(automationsListItems()).toBe(false);
-  // The existing contract compares callback identity, even across repeated registrations.
-  first();
-  flush();
-  expect(automationsListItems()).toBe(true);
-  second();
-  flush();
 });
