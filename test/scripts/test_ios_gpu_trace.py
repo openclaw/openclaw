@@ -36,16 +36,21 @@ class GPUTraceExportTest(unittest.TestCase):
                 self.assertEqual(guard(out, '--smoke', lock), 0)
             self.assertEqual(list(shared.iterdir()), [existing]); self.assertEqual(list(out.iterdir()), [])
 
-    def test_attached_simulator_recording_can_finish_a_slow_save(self):
+    def test_simulator_attach_logs_pid_check_and_tool_output_on_success_and_failure(self):
         start = runpy.run_path(str(Path(__file__).resolve().parents[2]/'scripts/ios-gpu-scheduler.py'))['start']
         udid = 'DEADBEEF-1234-4567-89AB-1234567890AB'; pid = os.getpid()
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder); status = root/'scheduler-status.jsonl'; native = subprocess.Popen
+            root = Path(folder); native = subprocess.Popen
             def recorder(args, **kw):
+                if args[1:]==['simctl','spawn',udid,'launchctl','list']:
+                    listing = f'PID\tStatus\tLabel\n{pid}0\t0\tother\n-\t{pid}\tother.{pid}'
+                    if not fail: listing += f'\n{pid}\t0\ttarget'
+                    return native([sys.executable,'-c',f'print({listing!r})'], **kw)
                 self.assertEqual(args[args.index('--device')+1], udid)
                 self.assertEqual(args[args.index('--attach')+1], str(pid))
                 self.assertEqual(args[args.index('--time-limit')+1], '2s')
                 script = "import os,sys,time; os.mkdir(sys.argv[1]); print('Recording completed. Saving output file...',flush=True); time.sleep(.4)"
+                if fail: script = "import sys; print('stdout detail'); sys.stderr.write('Cannot find process for provided pid'); sys.exit(21)"
                 return native([sys.executable,'-c',script,args[args.index('--output')+1]], **kw)
             clock = Mock(wraps=time)
             clock.monotonic.side_effect = lambda: time.monotonic() + (96 if '"event":"saving"' in status.read_text() else 0)
@@ -55,9 +60,16 @@ class GPUTraceExportTest(unittest.TestCase):
                  patch.object(start.__globals__['ctypes'],'CDLL',return_value=notify), \
                  patch.object(subprocess,'check_output',return_value=folder), patch.object(subprocess,'Popen',recorder), \
                  patch.object(shutil,'disk_usage',return_value=shutil.disk_usage(root)._replace(free=40<<30)):
-                self.assertEqual(start(root, udid, pid, 2), 0)
-            stopped = next(r for r in map(json.loads,status.read_text().splitlines()) if r['event']=='stopped')
-            self.assertEqual((stopped['reason'],stopped['code']), ('recorder-exit',0))
+                for fail in (False, True):
+                    trial = root/str(fail); trial.mkdir(); status = trial/'scheduler-status.jsonl'
+                    self.assertEqual(start(trial, udid, pid, 2), 2 if fail else 0)
+                    events = {r['event']:r for r in map(json.loads,status.read_text().splitlines())}
+                    check = events['pre-attach']; self.assertEqual((check['device'],check['targetPid'],check['listed']), (udid,pid,not fail))
+                    self.assertEqual(events['xctrace-stderr']['text'], 'Cannot find process for provided pid' if fail else '')
+                    if fail:
+                        self.assertEqual(events['xctrace-stdout']['text'], 'stdout detail\n')
+                        self.assertEqual(events['stopped']['diagnostic'], 'target-pid-not-found')
+                    else: self.assertEqual(events['stopped']['reason'], 'recorder-exit')
 
     def test_smoke_requires_both_off_cpu_states_on_one_thread(self):
         api = runpy.run_path(str(Path(__file__).resolve().parents[2]/'scripts/ios-gpu-scheduler.py'))

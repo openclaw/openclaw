@@ -5,7 +5,7 @@ start TMP UDID PID: attach to one simulator workload PID, no prompt/elevation. T
 Watch TMP/scheduler-status.jsonl for ready (Darwin notification) or error.
 export TMP GPU_JSONL NEW_RESULT: scheduling-only JSON Lines; final summary
 is authoritative about gaps, caps and exit status. Keep the private capture
-on the ephemeral host until export finishes. No stacks or tool output copied.
+on the ephemeral host until export finishes. Recorder logs contain local tool diagnostics.
 """
 import ctypes
 import datetime as dt
@@ -56,6 +56,7 @@ def classify(raw):
     for code, terms in [('access-denied', (b'not permitted', b'permission', b'not authorized', b'not allowed', b'access denied', b'insufficient privilege', b'root privileges')),
                         ('template-unavailable', (b'unknown template', b'template not found', b'could not find template')),
                         ('document-missing-template', (b'document missing template',)),
+                        ('target-pid-not-found', (b'cannot find process for provided pid',)),
                         ('option-unsupported', (b'unknown option', b'unrecognized option', b'invalid option')),
                         ('disk-full', (b'no space left',)), ('tool-unavailable', (b'unable to find utility',))]:
         if any(term in s for term in terms): return code
@@ -127,6 +128,26 @@ def retire_raw(journal):
     journal.unlink()
 
 
+def target_check(udid, pid):
+    # launchctl lists jobs, not every process. Do not replace the verified PID with a label lookup.
+    try:
+        jobs = sp.run([XCRUN,'simctl','spawn',udid,'launchctl','list'],capture_output=True,timeout=5)
+        result = dict(listExit=jobs.returncode, listed=None)
+        if jobs.returncode:
+            result['listError'] = jobs.stderr[:1024].decode('utf-8','replace')
+        else:
+            needle = str(pid).encode(); rows = (line.split(None,2) for line in jobs.stdout.splitlines())
+            row = next((r for r in rows if len(r)==3 and r[0]==needle), None)
+            result['listed'] = row is not None
+            if row: result['jobLabel'] = row[2][:512].decode('utf-8','replace')
+    except (OSError,sp.TimeoutExpired) as e:
+        result = dict(listExit=None, listed=None, listError=type(e).__name__)
+    try: os.kill(pid,0); exists = True
+    except PermissionError: exists = True
+    except ProcessLookupError: exists = False
+    return dict(result, hostPidExists=exists)
+
+
 def start(tmp, udid, pid, seconds=RECORD_SEC):
     stop = []
     def request_stop(sig, _frame): stop.append(sig)
@@ -160,52 +181,51 @@ def start(tmp, udid, pid, seconds=RECORD_SEC):
             status('starting', device=udid, targetPid=pid, instrument=instrument, timeLimitSec=seconds, saveLimitSec=SAVE_SEC, softPrivateBytes=TRACE_BUDGET, freeFloorBytes=FREE_FLOOR,
                    monotonicIsMachAbsolute='mach_absolute_time' in time.get_clock_info('monotonic').implementation)
             # xctrace stages large intermediates, not just the visible .trace.
-            p = sp.Popen(args, cwd=private, env=xctrace_env(private), start_new_session=True,
-                         stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT, preexec_fn=cap_record_file)
-            born = time.monotonic(); disk_check = born; ready = False; diagnostic = None; reason = 'recorder-exit'
-            deadline = born + 35; saving = False; tail = b''
-            marker = b'saving output file'
-            with selectors.DefaultSelector() as sel:
-                sel.register(p.stdout, selectors.EVENT_READ)
-                while p.poll() is None:
-                    for key, _ in sel.select(.25):
-                        b = os.read(key.fd, 8192)
-                        if b:
-                            diagnostic = classify(b) or diagnostic
-                            message = tail + b.lower()
-                            if not saving and marker in message:
-                                saving = True; deadline = time.monotonic() + SAVE_SEC
-                                status('saving', saveLimitSec=SAVE_SEC)
-                                print(f'Instruments is saving the trace (up to {SAVE_SEC}s); resource guards remain active.', flush=True)
-                            tail = message[-(len(marker)-1):]
-                        else: sel.unregister(key.fd)
-                    now = time.monotonic()
-                    if not ready and (saving or notified()):
-                        ready = True
-                        if not saving: deadline = now + seconds + SAVE_SEC
-                        status('ready', source='xctrace-saving' if saving else 'darwin-notification')
-                    stopping = stop or (Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'STOP').exists()
-                    if stopping or now >= disk_check:
-                        disk_check = now+.5
-                        new = raw_files(shared) - before
-                        observe_raw(p.pid, new - owned.keys(), owned, Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'raw-files.jsonl')
-                        if any((free := shutil.disk_usage(path).free) < FREE_FLOOR or initial-free >= TRACE_BUDGET
-                               for path, initial in volumes.items()) or private_bytes(private) + sum(
-                               f.stat().st_size for f in owned if f.exists()) >= TRACE_BUDGET:
-                            reason = 'storage-limit'; break
-                    if stopping: reason = 'signal'; break
-                    if now >= deadline: reason = 'finalize-timeout' if ready else 'ready-timeout'; break
-            # Drain residual diagnostic bytes during finalization without ever
-            # persisting tool text. A reader prevents a full pipe blocking save.
-            import threading
-            def drain():
-                nonlocal diagnostic
-                while True:
-                    b = os.read(p.stdout.fileno(), 8192)
-                    if not b: break
-                    diagnostic = classify(b) or diagnostic
-            reader = threading.Thread(target=drain, daemon=True); reader.start()
-            finish(p, signal.SIGTERM if reason in ('signal','storage-limit') else signal.SIGINT, 2); reader.join(1)
+            with (private/'record.stdout').open('x+b') as stdout, (private/'record.stderr').open('x+b') as stderr:
+                check = target_check(udid, pid)
+                status('pre-attach', device=udid, targetPid=pid, **check)
+                if not check['hostPidExists']: raise Gap('target-pid-exited-before-attach')
+                if stop or (Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'STOP').exists(): raise Gap('signal')
+                p = sp.Popen(args, cwd=private, env=xctrace_env(private), start_new_session=True,
+                             stdin=sp.DEVNULL, stdout=stdout, stderr=stderr, preexec_fn=cap_record_file)
+                born = time.monotonic(); disk_check = born; ready = saving = False; reason = 'recorder-exit'
+                deadline = born + 35; diagnostic = None
+                try:
+                    while True:
+                        now = time.monotonic()
+                        if not saving and any(b'saving output file' in os.pread(f.fileno(),8192,max(0,os.fstat(f.fileno()).st_size-8192)).lower()
+                                              for f in (stdout,stderr)):
+                            saving = True; deadline = now + SAVE_SEC
+                            status('saving', saveLimitSec=SAVE_SEC)
+                            print(f'Instruments is saving the trace (up to {SAVE_SEC}s); resource guards remain active.', flush=True)
+                        if not ready and (saving or notified()):
+                            ready = True
+                            if not saving: deadline = now + seconds + SAVE_SEC
+                            status('ready', source='xctrace-saving' if saving else 'darwin-notification')
+                        if p.poll() is not None: break
+                        stopping = stop or (Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'STOP').exists()
+                        if stopping or now >= disk_check:
+                            disk_check = now+.5
+                            new = raw_files(shared) - before
+                            observe_raw(p.pid, new - owned.keys(), owned, Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'raw-files.jsonl')
+                            if any((free := shutil.disk_usage(path).free) < FREE_FLOOR or initial-free >= TRACE_BUDGET
+                                   for path, initial in volumes.items()) or private_bytes(private) + sum(
+                                   f.stat().st_size for f in owned if f.exists()) >= TRACE_BUDGET:
+                                reason = 'storage-limit'; break
+                        if stopping: reason = 'signal'; break
+                        if now >= deadline: reason = 'finalize-timeout' if ready else 'ready-timeout'; break
+                        time.sleep(.25)
+                finally:
+                    finish(p, signal.SIGTERM if reason in ('signal','storage-limit') else signal.SIGINT, 2)
+                    # Read after reap: even an immediate exit or a final write during shutdown is recorded.
+                    for name, f in (('stdout',stdout),('stderr',stderr)):
+                        size = os.fstat(f.fileno()).st_size; omitted = max(0,size-4096)
+                        raw = os.pread(f.fileno(),4096 if not omitted else 2048,0)
+                        if omitted: raw += b'\n[...]\n' + os.pread(f.fileno(),2048,size-2048)
+                        status('xctrace-'+name, text=raw.decode('utf-8','replace'), bytes=size, omittedBytes=omitted)
+                        diagnostic = classify(raw) or diagnostic
+                if not diagnostic and p.returncode:
+                    diagnostic = f'xctrace-exit:{p.returncode}' if reason=='recorder-exit' else reason
             status('stopped', reason=reason, code=p.returncode, ready=ready, tracePresent=trace.exists(),
                    privateBytes=private_bytes(private), diagnostic=diagnostic)
             if not ready or not trace.exists() or p.returncode != 0 or reason != 'recorder-exit':
@@ -215,8 +235,6 @@ def start(tmp, udid, pid, seconds=RECORD_SEC):
             status('error', code=str(e) if isinstance(e,Gap) else type(e).__name__, errno=getattr(e,'errno',None))
             return 2
         finally:
-            if p is not None:
-                finish(p, signal.SIGINT, 8); p.stdout.close()
             if lib is not None and token.value >= 0: lib.notify_cancel(token)
             if p is not None:
                 remaining = raw_files(shared) - before - owned.keys()
@@ -432,7 +450,7 @@ def export(tmp,sampler,result,match=None):
             clock=[{k:r[k] for k in ('event','wallNs','monotonicNs','readSpanNs')} for r in facts
                    if r.get('event') in ('starting','ready','stopped') and all(type(r.get(k)) is int for k in ('wallNs','monotonicNs','readSpanNs'))]
             known={'access-denied','template-unavailable','option-unsupported','disk-full','tool-unavailable','free-space-floor',
-                   'notify-check-failed','notify-register-failed','macos-xcrun-required','ready-timeout','storage-limit',
+                   'target-pid-not-found','target-pid-exited-before-attach','notify-check-failed','notify-register-failed','macos-xcrun-required','ready-timeout','storage-limit',
                    'finalize-timeout','recorder-not-finalized','signal','child-unreaped','OSError','AttributeError','FileExistsError','PermissionError'}
             errors=[r.get('code') for r in facts if r.get('event')=='error']
             stopped=next((r for r in facts if r.get('event')=='stopped'),{})
