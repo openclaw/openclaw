@@ -172,9 +172,6 @@ export async function respondToDiscordVoiceTranscript(
     replyText = text;
   }
 
-  if (!conversationCurrent()) {
-    return;
-  }
   if (!replyText) {
     logVoiceVerbose(
       `reply empty: guild ${entry.guildId} channel ${entry.channelId} user ${userId}`,
@@ -182,40 +179,40 @@ export async function respondToDiscordVoiceTranscript(
     return;
   }
 
-  const voiceReplyAudio = await synthesizeVoiceReplyAudio({
-    cfg: params.cfg,
-    override: params.discordConfig.voice?.tts,
-    replyText,
-    speakerLabel: ingress.speakerLabel,
-  });
-  if (voiceReplyAudio.status === "empty") {
-    logVoiceVerbose(
-      `tts skipped (empty): guild ${entry.guildId} channel ${entry.channelId} user ${userId}`,
-    );
-    return;
-  }
-  if (voiceReplyAudio.status === "failed") {
-    logger.warn(`discord voice: TTS failed: ${voiceReplyAudio.error}`);
-    return;
-  }
-  const streamFailure = voiceReplyAudio.mode === "file" ? voiceReplyAudio.streamFailure : undefined;
-  if (streamFailure && !entry.ttsStreamFallbackWarned) {
-    entry.ttsStreamFallbackWarned = true;
-    logger.warn(
-      `discord voice: streaming TTS failed provider=${streamFailure.provider} reasonCode=${streamFailure.reasonCode}; using file fallback`,
-    );
-  }
-
-  const releaseAudio =
-    voiceReplyAudio.mode === "stream"
-      ? voiceReplyAudio.release
-      : () => unlinkIfExists(voiceReplyAudio.audioPath);
-  // Synthesis can settle after leave; release before the playback queue gets ownership.
-  if (entry.sessionLifecycle.status === "stopped") {
-    await releaseAudio?.();
-    return;
-  }
+  // Queue the text, not a live provider stream whose request deadline is already running.
   params.enqueuePlayback(entry, async () => {
+    if (!conversationCurrent()) {
+      return;
+    }
+    const voiceReplyAudio = await synthesizeVoiceReplyAudio({
+      cfg: params.cfg,
+      override: params.discordConfig.voice?.tts,
+      replyText,
+      speakerLabel: ingress.speakerLabel,
+    });
+    if (voiceReplyAudio.status === "empty") {
+      logVoiceVerbose(
+        `tts skipped (empty): guild ${entry.guildId} channel ${entry.channelId} user ${userId}`,
+      );
+      return;
+    }
+    if (voiceReplyAudio.status === "failed") {
+      logger.warn(`discord voice: TTS failed: ${voiceReplyAudio.error}`);
+      return;
+    }
+    const streamFailure =
+      voiceReplyAudio.mode === "file" ? voiceReplyAudio.streamFailure : undefined;
+    if (streamFailure && !entry.ttsStreamFallbackWarned) {
+      entry.ttsStreamFallbackWarned = true;
+      logger.warn(
+        `discord voice: streaming TTS failed provider=${streamFailure.provider} reasonCode=${streamFailure.reasonCode}; using file fallback`,
+      );
+    }
+
+    const releaseAudio =
+      voiceReplyAudio.mode === "stream"
+        ? voiceReplyAudio.release
+        : () => unlinkIfExists(voiceReplyAudio.audioPath);
     try {
       if (entry.sessionLifecycle.status === "stopped") {
         return;
