@@ -12,7 +12,7 @@ import {
   projectContextEngineAssemblyForCodex,
   renderMessageBody,
 } from "./context-engine-projection.js";
-import type { JsonValue } from "./protocol.js";
+import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec, JsonValue } from "./protocol.js";
 import { buildCodexUserInput } from "./user-input.js";
 
 const FRAGMENT_PREFIX =
@@ -26,6 +26,23 @@ type ProjectionParams = Parameters<typeof projectContextEngineAssemblyForCodex>[
 type PromptBudget = NonNullable<
   Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]
 > & { contextTokens: number };
+
+export function renderCodexToolSpecsForHistoryBudget(
+  specs: readonly CodexDynamicToolSpec[],
+): string {
+  // Codex loads deferred schemas on tool search. Reserve only their discovery metadata.
+  const renderFunction = (tool: CodexDynamicToolFunctionSpec) =>
+    tool.deferLoading === true
+      ? { type: tool.type, name: tool.name, description: tool.description, deferLoading: true }
+      : tool;
+  return JSON.stringify(
+    specs.map((spec) =>
+      spec.type === "namespace"
+        ? { ...spec, tools: spec.tools.map(renderFunction) }
+        : renderFunction(spec),
+    ),
+  );
+}
 
 export function reserveCodexHistoryBudget(promptBudget: PromptBudget | undefined) {
   if (!promptBudget) {

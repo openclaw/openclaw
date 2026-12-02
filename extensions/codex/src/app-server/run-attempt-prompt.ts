@@ -14,7 +14,10 @@ import {
 } from "./attempt-context.js";
 import { isNonEmptyString } from "./attempt-workspace-context.js";
 import type { CodexNativeModelContext } from "./client-workspace-state.js";
-import { reserveCodexHistoryBudget } from "./context-engine-history-items.js";
+import {
+  renderCodexToolSpecsForHistoryBudget,
+  reserveCodexHistoryBudget,
+} from "./context-engine-history-items.js";
 import { prepareCodexContextEngineHistory } from "./context-engine-history.js";
 import {
   CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
@@ -230,7 +233,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
               : [openClawBaseInstructions, baseDeveloperInstructions]),
             refreshableInstructions,
             collaboration.developer_instructions ?? undefined,
-            JSON.stringify(toolBridge.specs),
+            renderCodexToolSpecsForHistoryBudget(toolBridge.specs),
           ),
           prompt: joinPresentSections(
             params.prompt,
