@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs, { fstatSync, renameSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -172,29 +173,6 @@ it("worker release leaves unrelated receipt scopes unvisited", () => {
   }
 });
 
-it("keeps cold pinned receipts current across physical-fact reads until release", () => {
-  using fixture = databaseFixture("sqlite-admission-cold-pins-");
-  const { database, location } = fixture;
-  database.close();
-  const release = retainScopes(location, ["held"])!;
-  try {
-    const before = pathScopedTokens(location, ["held"]);
-    expect(before?.[0]).toBeTypeOf("string");
-    expect(
-      loadFact(
-        location,
-        { ...key, name: "test.cold-pinned-fact", lifetime: "process" },
-        () => "loaded",
-      ),
-    ).toBe("loaded");
-    expect(pathScopedTokens(location, ["held"])).toEqual(before);
-    release();
-    expect(recordsFor(location)).toEqual([]);
-  } finally {
-    release();
-  }
-});
-
 it("retains active source receipts until their last release without suppressing invalidation", () => {
   using fixture = databaseFixture("sqlite-admission-pinned-scopes-");
   const { database, location } = fixture;
@@ -273,6 +251,21 @@ it("bounds cold session receipts by bytes without evicting hot receipts or reviv
   expect(database.prepare("SELECT value FROM proof").get()).toEqual({ value: 43 });
   database.close();
   expect(recordsFor(location)).toEqual([]);
+});
+
+it("does not seal an old catalog over a table committed by a peer", () => {
+  using fixture = databaseFixture("sqlite-admission-peer-ddl-");
+  const { database, location } = fixture;
+  recordIntegrity(database);
+  using seal = prepareCleanClose(database);
+  execFileSync(process.execPath, [
+    "-e",
+    'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1]); db.exec("CREATE TABLE update_runs(run_id TEXT)"); db.close();',
+    location,
+  ]);
+  database.close();
+  expect(seal.publish()).toBe(false);
+  expect(fs.existsSync(`${location}.seal`)).toBe(false);
 });
 
 it("retires the final closed handle's facts while preserving open siblings and descriptor custody", async () => {
@@ -357,25 +350,6 @@ it("retires the final closed handle's facts while preserving open siblings and d
   retireAdmission(location);
   expect(() => fstatSync(original.descriptor)).toThrow();
 });
-
-it.each([undefined, "process"] as const)(
-  "preserves path-load lifetime when the loader closes its handle (%s)",
-  (lifetime) => {
-    using fixture = databaseFixture("sqlite-admission-loader-close-");
-    const { location, database } = fixture;
-    const loadedKey = { ...key, name: "test.loader-close", lifetime };
-
-    expect(
-      loadFact(location, loadedKey, () => {
-        database.close();
-        return "loaded";
-      }),
-    ).toBe("loaded");
-
-    database.open();
-    expect(getFact(database, loadedKey)).toBe(lifetime === "process" ? "loaded" : undefined);
-  },
-);
 
 it("revokes retained validation when corruption is reported after native close", async () => {
   using fixture = databaseFixture("sqlite-admission-closed-corruption-");

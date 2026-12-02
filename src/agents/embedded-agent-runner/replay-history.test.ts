@@ -8,7 +8,10 @@ import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
 import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
-import { OPENCLAW_TRANSCRIPT_ARTIFACT_API } from "../../shared/transcript-only-openclaw-assistant.js";
+import {
+  OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+  STOPPED_PARTIAL_MODEL_TAG,
+} from "../../shared/transcript-only-openclaw-assistant.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
@@ -596,6 +599,24 @@ describe("normalizeAssistantReplayContent", () => {
       transcriptArtifact("gateway-injected"),
     ];
     expect(normalize(messages)).toMatchObject([{ role: "user" }, { provider: "amazon-bedrock" }]);
+  });
+
+  it("replays a stopped partial with streamed text; notices and textless partials stay out", () => {
+    const stoppedRow = (content: unknown[]) =>
+      ({
+        ...transcriptArtifact("gateway-injected"),
+        content,
+        openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+      }) as unknown as AgentMessage;
+    const stopped = stoppedRow([textBlock("partial answer"), textBlock(STOPPED_PARTIAL_MODEL_TAG)]);
+    // A media-only partial (tag only) or an older row with no model content must never reach a
+    // provider as `content: []`.
+    const tagOnly = stoppedRow([textBlock(STOPPED_PARTIAL_MODEL_TAG)]);
+    const legacyEmpty = stoppedRow([]);
+    const notice = transcriptArtifact("gateway-injected");
+    expect(
+      normalize([user("question"), stopped, user("continue"), notice, tagOnly, legacyEmpty]),
+    ).toEqual([user("question"), stopped, user("continue")]);
   });
 
   it.each([

@@ -10,6 +10,8 @@ import type {
 import type { CronRunRecoveryOutcome } from "./run-recovery.types.js";
 
 export type CronScheduleMaintenanceOptions = {
+  /** Recheck user-zone windows on config publication; null selects the host fallback. */
+  activeHoursUserTimezone?: string | null;
   recomputeExpired?: boolean;
   nowMs?: number;
   repairFutureCronNextRunAtMs?: boolean;
@@ -28,6 +30,7 @@ export type CronSchedulerConfig = {
   /** See `cron.drainQueue`. */
   providerBackoff?: CronProviderBackoffSnapshot;
   cronConfig?: CronConfig;
+  userTimezone?: string;
   defaultAgentId?: string;
   configuredChannels?: string[];
   maxMissedJobsPerRestart?: number;

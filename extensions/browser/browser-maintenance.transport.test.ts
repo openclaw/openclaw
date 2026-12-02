@@ -8,6 +8,7 @@ import { setupMaintenance } from "./browser-maintenance.test-support.js";
 import { resolveCdpTabOwnership } from "./src/browser/cdp.helpers.js";
 import { createCdpFixture, cdpResult } from "./src/browser/cdp.test-support.js";
 import { resolveBrowserConfig } from "./src/browser/config.js";
+import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./src/browser/constants.js";
 import * as registry from "./src/browser/session-tab-registry.js";
 
 it("closes owned tabs over their transports and rechecks claims after runtime lookup", async () => {
@@ -119,4 +120,38 @@ it("closes owned tabs over their transports and rechecks claims after runtime lo
       resetPluginStateStoreForTests();
     }
   });
+});
+
+it("retries sandbox closes until an unreachable tab reaches the retirement age", async () => {
+  const cdp = createCdpFixture({});
+  onTestFinished(() => cdp.close());
+  let reachable = false;
+  let attempts = 0;
+  const control = await cdp.listenHttp((req, res) => {
+    attempts++;
+    if (reachable) {
+      res.writeHead(503).end("fetch failed");
+    } else {
+      req.socket.destroy();
+    }
+  });
+  const tab = {
+    sessionKey: "agent:main:unreachable",
+    targetId: "sandbox",
+    route: {
+      kind: "browser-control" as const,
+      baseUrl: `http://127.0.0.1:${(control.address() as AddressInfo).port}`,
+    },
+  };
+  await registry.trackSessionBrowserTab({ ...tab, now: 0 });
+  onTestFinished(() => registry.untrackSessionBrowserTab(tab));
+  const sweep = (now: number) => registry.sweepTrackedBrowserTabs({ now, idleMs: 1 });
+  await sweep(BROWSER_TAB_UNREACHABLE_RETIRE_MS - 1);
+  reachable = true;
+  await sweep(BROWSER_TAB_UNREACHABLE_RETIRE_MS);
+  reachable = false;
+  await expect(sweep(BROWSER_TAB_UNREACHABLE_RETIRE_MS)).resolves.toBe(0);
+  expect(attempts).toBe(3);
+  await sweep(BROWSER_TAB_UNREACHABLE_RETIRE_MS + 1);
+  expect(attempts).toBe(3);
 });

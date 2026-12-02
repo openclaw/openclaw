@@ -23,14 +23,18 @@ import {
   withPluginCache,
 } from "../plugins/plugin-cache.js";
 import * as pluginMetadata from "../plugins/plugin-metadata-snapshot.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { modelDefinition, providerConfig } from "./model-auth.fixtures.test-support.js";
+import { harnessRegistry } from "./model-catalog-fixtures.test-support.js";
+import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   applyRemoteModelCatalogUpdate,
+  getPreparedModelRuntimeSnapshot,
   loadPublishedGatewayReplyDispatchRuntime,
   refreshPreparedModelRuntimeSnapshots as refresh,
   type PreparedModelRuntimeLease,
@@ -119,6 +123,110 @@ async function replyDispatchAgent() {
 afterEach(() => setRemoteModelCatalogOverlaySourcesForTest());
 
 describe("catalog source change on a running Gateway", () => {
+  it.each(["running", "queued"] as const)(
+    "reacquires only the %s scoped native discovery after a compatible replacement",
+    async (mode) => {
+      const provider = "acp-kilocode";
+      const blockerProvider = "acp-blocker";
+      const stale = { provider, id: "retired", name: "Retired", nativeRuntime: provider };
+      const next = { provider, id: "current", name: "Current", nativeRuntime: provider };
+      const started = createDeferred();
+      const blockerStarted = createDeferred();
+      const releaseBlocker = createDeferred();
+      const releaseOld = createDeferred();
+      const releaseNew = createDeferred();
+      let replacing = false;
+      const discover = vi.fn(async () => {
+        if (!replacing) {
+          started.resolve();
+          await releaseOld.promise;
+          return [stale];
+        }
+        await releaseNew.promise;
+        return [next];
+      });
+      const blocker = vi.fn(async () => {
+        blockerStarted.resolve();
+        await releaseBlocker.promise;
+        return [];
+      });
+      const unrelated = vi.fn(async () => []);
+      mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(() => {
+        const registry = createEmptyPluginRegistry();
+        for (const [id, loadModelCatalog, declared] of [
+          [blockerProvider, blocker, true],
+          [provider, discover, true],
+          // Ordinary discovery can probe undeclared harnesses. Replay must not.
+          ["acp-unrelated", unrelated, false],
+        ] as const) {
+          registry.agentHarnesses.push(
+            ...harnessRegistry(id, {
+              id,
+              ...(declared ? { modelCatalogProviderIds: [id] } : {}),
+              loadModelCatalog,
+            }).agentHarnesses,
+          );
+        }
+        return registry;
+      });
+      await startGateway();
+      const input = fixture.agentInput("default", config);
+      const original = getPreparedModelRuntimeSnapshot(input)!;
+      const held =
+        mode === "queued"
+          ? original.loadNativeModelCatalog!({
+              provider: blockerProvider,
+              modelId: "held",
+              runtime: blockerProvider,
+            }).catch((error: unknown) => error)
+          : undefined;
+      let retired: Promise<unknown> | undefined;
+      try {
+        if (held) {
+          await blockerStarted.promise;
+        }
+        retired = original.loadFullModelCatalog!({
+          refresh: true,
+          providerIds: [provider],
+          wait: true,
+        }).catch((error: unknown) => error);
+        if (mode === "running") {
+          await started.promise;
+        } else {
+          expect(original.readFullModelCatalog!()?.pendingProviders).toContain(blockerProvider);
+          expect(discover).not.toHaveBeenCalled();
+        }
+        replacing = true;
+        stored.mockReturnValue(bundle(300));
+        expect(await applyRemoteModelCatalogUpdate(() => config)).toBe("published");
+        const replacement = getPreparedModelRuntimeSnapshot(input)!;
+        expect(replacement).not.toBe(original);
+        expect(replacement.readFullModelCatalog!()?.pendingProviders).toEqual([provider]);
+        // Settle the replacement while the old lookups remain held. Only passive reads observe it.
+        await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(mode === "running" ? 2 : 1));
+        releaseNew.resolve();
+        await vi.waitFor(() => {
+          const published = replacement.readFullModelCatalog!();
+          expect(published?.entries).toContainEqual(expect.objectContaining(next));
+          expect(published?.pendingProviders).toBeUndefined();
+        });
+        expect(unrelated).not.toHaveBeenCalled();
+        expect(blocker).toHaveBeenCalledTimes(mode === "running" ? 0 : 1);
+        releaseOld.resolve();
+        releaseBlocker.resolve();
+        expect(await retired).toBeInstanceOf(PreparedModelRuntimePublicationSupersededError);
+        expect(replacement.readFullModelCatalog!()?.entries).not.toContainEqual(
+          expect.objectContaining(stale),
+        );
+      } finally {
+        releaseOld.resolve();
+        releaseNew.resolve();
+        releaseBlocker.resolve();
+        await Promise.all([retired, held]);
+      }
+    },
+  );
+
   const mirror = "https://catalog-mirror.example.test/models/v3/catalog.json";
   const changed: OpenClawConfig = {
     ...config,

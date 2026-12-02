@@ -4,6 +4,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { isWithinDir } from "@openclaw/fs-safe/path";
 import { isControlUiFocusPath } from "@openclaw/session-url-contract";
+import { isSelfContainedSvg } from "../../packages/gateway-protocol/src/svg-image.js";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAvatarMime } from "../shared/avatar-policy.js";
@@ -43,7 +44,11 @@ import {
   respondHeadForControlUiFile,
 } from "./control-ui-static.js";
 import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
-import { sendHttpImageResponse } from "./http-image-response.js";
+import {
+  applyHttpImageContentSecurityPolicy,
+  createHttpImageRepresentation,
+  sendHttpImageResponse,
+} from "./http-image-response.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 import { getRemoteControlUiIngressContext } from "./ingress-attribution.js";
 import { readControlUiRootAsset, type ControlUiRootState } from "./server-control-ui-root.js";
@@ -161,16 +166,34 @@ export async function handleControlUiAvatarRequest(
       return true;
     }
 
-    res.setHeader("Content-Type", resolveAvatarMime(projection.file.path));
-    res.setHeader("Cache-Control", "no-cache");
+    // Workspace avatar files are agent-writable, so they are images, never documents:
+    // the sandbox CSP and self-contained SVG gate keep them out of the Gateway origin.
+    const contentType = resolveAvatarMime(projection.file.path);
     if (req.method === "HEAD") {
       res.statusCode = 200;
+      res.setHeader("content-type", contentType);
+      res.setHeader("cache-control", "no-cache");
+      res.setHeader("cross-origin-resource-policy", "same-origin");
+      res.setHeader("x-content-type-options", "nosniff");
+      applyHttpImageContentSecurityPolicy(res);
+      res.setHeader("content-disposition", 'attachment; filename="avatar"');
       // Admission records GET's exact byte count without reading the avatar.
-      res.setHeader("Content-Length", String(projection.file.stat.size));
+      res.setHeader("content-length", String(projection.file.stat.size));
       res.end();
       return true;
     }
-    res.end(projection.file.body);
+    const body = projection.file.body ? Buffer.from(projection.file.body) : undefined;
+    if (!body || (contentType === "image/svg+xml" && !isSelfContainedSvg(body.toString("utf8")))) {
+      respondControlUiNotFound(res);
+      return true;
+    }
+    sendHttpImageResponse({
+      req,
+      res,
+      image: createHttpImageRepresentation(body, contentType),
+      filename: "avatar",
+      cacheControl: "no-cache",
+    });
     return true;
   } catch {
     if (!res.writableEnded && !res.destroyed) {

@@ -58,6 +58,7 @@ import {
 import type { ConverseProxyTransportFactory } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   applyAnthropicRefusal,
+  applyAnthropicThinkingBindingControls,
   createDeferredEventBuffer,
   notifyLlmRequestActivity,
 } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -82,8 +83,9 @@ import {
 } from "./bedrock-options.js";
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
+  isAmazonErgoModel,
   isClaude5BedrockModel,
-  resolveBedrockClaudeThinkingProfile,
+  resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
 
@@ -137,7 +139,8 @@ function streamBedrock(
     const output = buildAssistantMessage({
       model: { api: "bedrock-converse-stream", provider: model.provider, id: model.id },
       content: [],
-      usage: createEmptyTransportUsage(),
+      // A stream without a metadata event measured nothing; handleMetadata replaces this.
+      usage: { ...createEmptyTransportUsage(), contextUsage: { state: "unavailable" } },
       stopReason: "stop",
     });
 
@@ -363,12 +366,8 @@ function streamBedrock(
       const cacheRetention = resolveBedrockCacheRetention(cachePolicy, options.cacheRetention);
       const cachePoint = resolveBedrockCachePoint(cachePolicy, cacheRetention);
       const additionalModelRequestFields = buildAdditionalModelRequestFields(model, options);
-      const thinking = (additionalModelRequestFields as Record<string, unknown> | undefined)
-        ?.thinking;
-      const sendsAdaptiveThinking =
-        thinking !== null &&
-        typeof thinking === "object" &&
-        (thinking as { type?: unknown }).type === "adaptive";
+      const thinking = asOptionalRecord(asOptionalRecord(additionalModelRequestFields)?.thinking);
+      const sendsAdaptiveThinking = thinking?.type === "adaptive";
       const toolConfig = convertToolConfig(
         context.tools,
         fable5 || sendsAdaptiveThinking
@@ -673,9 +672,8 @@ function requiresMandatoryAdaptiveThinking(model: Model<"bedrock-converse-stream
 
 function resolveMandatoryAdaptiveDefault(model: Model<"bedrock-converse-stream">): ThinkingLevel {
   const defaultLevel =
-    resolveBedrockClaudeThinkingProfile(model.id, model.params).defaultLevel ??
-    resolveBedrockClaudeThinkingProfile(resolveClaudeProfileNameModelId(model.name) ?? "")
-      .defaultLevel;
+    resolveBedrockThinkingProfile(model.id, model.params).defaultLevel ??
+    resolveBedrockThinkingProfile(resolveClaudeProfileNameModelId(model.name) ?? "").defaultLevel;
   switch (defaultLevel) {
     case "minimal":
     case "low":
@@ -964,10 +962,10 @@ function convertMessages(
 
         const toolResults = group.map((resultMessage) => createBedrockToolResult(resultMessage));
 
-        // GPT-5.6 Sol accepts user images but rejects images nested in tool results.
-        // Keep all tool outputs contiguous before labeled images, without rewriting history.
+        // Only Claude keeps tool-result images nested; other routes reject or do not document them.
+        // Keep tool outputs contiguous before labeled images, without rewriting history.
         const attachedImages: ContentBlock[] = [];
-        const userContent: ContentBlock[] = model.id.includes("openai.gpt-5.6-sol")
+        const userContent: ContentBlock[] = !isAnthropicClaudeModel(model)
           ? toolResults.map((block): ContentBlock => {
               const images: ContentBlock[] = [];
               const content = (block.toolResult.content ?? []).filter((part) => {
@@ -1070,6 +1068,13 @@ function buildAdditionalModelRequestFields(
   model: Model<"bedrock-converse-stream">,
   options: BedrockOptions,
 ): DocumentType | undefined {
+  if (isAmazonErgoModel(model)) {
+    const effort = options.reasoning;
+    // Ergo always reasons; lower unsupported off/minimal requests, never send "none".
+    return effort
+      ? { reasoning_config: effort === "off" || effort === "minimal" ? "low" : effort }
+      : undefined;
+  }
   // Mandatory-adaptive Claude routes preserve the public `off` control by
   // lowering effort instead of silently falling back to the route's default.
   const mandatoryAdaptiveThinking = requiresMandatoryAdaptiveThinking(model);
@@ -1095,14 +1100,17 @@ function buildAdditionalModelRequestFields(
   if (isAnthropicClaudeModel(model)) {
     // GovCloud Bedrock currently rejects the Claude thinking.display field.
     // Omit it there until the GovCloud Converse schema catches up.
-    const display = isGovCloudBedrockTarget(model, options)
-      ? undefined
-      : (options.thinkingDisplay ?? "summarized");
+    const govCloud = isGovCloudBedrockTarget(model, options);
+    const display = govCloud ? undefined : (options.thinkingDisplay ?? "summarized");
     if (supportsAdaptiveThinking(model)) {
-      return {
+      const fields = {
         thinking: { type: "adaptive", ...(display !== undefined ? { display } : {}) },
         output_config: { effort: mapThinkingLevelToEffort(model, reasoning) },
       };
+      // Same controls as direct API-key requests; GovCloud keeps rejection recovery for the
+      // same schema lag as display.
+      const binding = govCloud ? undefined : applyAnthropicThinkingBindingControls(fields, "");
+      return binding ? { ...fields, anthropic_beta: binding["anthropic-beta"].split(",") } : fields;
     }
     const defaultBudgets: Record<ThinkingLevel, number> = {
       minimal: 1024,

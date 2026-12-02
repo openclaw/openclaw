@@ -41,8 +41,9 @@ import {
   readTuiSessionProjectionScope,
   reduceTuiSessionProjection,
 } from "./tui-session-projection.js";
+import { describeTuiStop, sendTuiStop, TUI_TURN_ONLY_STOP } from "./tui-session-stop.js";
 import * as submit from "./tui-submit-state.js";
-import { renderTuiHistoryToolResult } from "./tui-tool-activity.js";
+import { includeTuiHistoryMessage, renderTuiHistoryToolResult } from "./tui-tool-activity.js";
 import type {
   TuiHistoryLoadResult,
   TuiOptions,
@@ -498,10 +499,7 @@ export function createSessionActions(context: SessionActionContext) {
         scope: readTuiSessionProjectionScope(state),
         options: {
           shouldIncludeMessage: (message) =>
-            Boolean(message) &&
-            typeof message === "object" &&
-            ((message as { role?: unknown }).role !== "toolResult" ||
-              (state.sessionInfo.verboseLevel ?? "off") !== "off"),
+            includeTuiHistoryMessage(message, state.sessionInfo.verboseLevel),
         },
       });
       chatLog.clearAll();
@@ -617,7 +615,7 @@ export function createSessionActions(context: SessionActionContext) {
     }
   };
 
-  const abortActive = async (params?: { preferActive?: boolean }) => {
+  const abortActive = async (params?: { wholeSession?: boolean }) => {
     const admission = submit.resolveTuiSessionActionAdmission(state);
     if (admission.status === "blocked") {
       chatLog.addSystem(submit.tuiSessionActionBlockedMessage(admission, opts.local === true));
@@ -627,7 +625,7 @@ export function createSessionActions(context: SessionActionContext) {
     if (
       opts.local === true &&
       state.activityStatus === "finishing context" &&
-      !params?.preferActive &&
+      !params?.wholeSession &&
       !submit.getPendingSubmitAcceptedRunId(state)
     ) {
       chatLog.addSystem("agent is finishing context; wait for it to finish before aborting");
@@ -654,7 +652,7 @@ export function createSessionActions(context: SessionActionContext) {
         sessionKey: selection.sessionKey,
         ...(!parseAgentSessionKey(selection.sessionKey) ? { agentId: selection.agentId } : {}),
       };
-      const result = await client.abortChat(target);
+      const result = await sendTuiStop(client, target, params?.wholeSession, pendingRunId);
       const history = result.aborted
         ? undefined
         : await client.loadHistory({ ...target, limit: 1 });
@@ -663,9 +661,10 @@ export function createSessionActions(context: SessionActionContext) {
         return;
       }
       if (!result.aborted && sessionInfo?.hasActiveRun !== false) {
-        chatLog.addSystem("run is still active; waiting for completion", {
-          coalesceConsecutive: true,
-        });
+        chatLog.addSystem(
+          result.turnOnly ? TUI_TURN_ONLY_STOP : "run is still active; waiting for completion",
+          { coalesceConsecutive: true },
+        );
         tui.requestRender();
         return;
       }
@@ -715,6 +714,10 @@ export function createSessionActions(context: SessionActionContext) {
         (result.aborted || (!state.activeChatRunId && !submit.hasPendingSubmit(state)))
       ) {
         setActivityStatus(result.aborted ? "aborted" : "idle");
+      }
+      const note = await describeTuiStop(client, target, result, { ...params, local: opts.local });
+      if (note && isCurrentAbort()) {
+        chatLog.addSystem(note);
       }
     } catch (err) {
       if (!isCurrentAbort()) {

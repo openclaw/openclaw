@@ -1,6 +1,7 @@
 import { asNullableRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
+import type { ChannelAccountSnapshot } from "../../api/types.ts";
 import { ChannelIcon } from "../../components/solid/channel-icon.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -14,7 +15,6 @@ import { ChannelSettingsSlot } from "./channel-settings-presentation.tsx";
 import { channelDetailPresentations } from "./detail-presentation.ts";
 import { channelDocsUrl } from "./hub-meta.ts";
 import {
-  ChannelConfig,
   ChannelConfigActions,
   ChannelConfigFeedback,
   ChannelConfigStatus,
@@ -93,6 +93,19 @@ function failedProbeDetail(params: ChannelDetailParams) {
     : null;
 }
 
+function channelAccountTitle(channelId: string, account: ChannelAccountSnapshot): string {
+  if (channelDetailPresentations.get(channelId)?.accounts?.titleSource === "botUsername") {
+    const username = readStringField(
+      asNullableRecord(asNullableRecord(account.probe)?.bot),
+      "username",
+    )?.trim();
+    if (username) {
+      return formatUiExternalText(`@${username}`);
+    }
+  }
+  return formatUiExternalText(account.name) || account.accountId;
+}
+
 /**
  * Why it needs attention, once. An issue already says what to do, so the raw error
  * and the failed check behind it wait in Details.
@@ -100,11 +113,28 @@ function failedProbeDetail(params: ChannelDetailParams) {
 function ChannelProblem(params: ChannelDetailParams) {
   const owned = () => params.props.presentation.details.has(params.channelId);
   const issues = createMemo(() => channelIssues(params));
-  const severalAccounts = () =>
+  const accounts = createMemo(() =>
     resolveChannelAccounts(
       params.props.channels.channelsSnapshot?.channelAccounts,
       params.channelId,
-    ).length > 1;
+    ),
+  );
+  const issueAccountLabel = (id: string) => {
+    const account = accounts().find((row) => row.accountId === id);
+    if (!account) {
+      return formatUiExternalText(id);
+    }
+    if (accounts().length === 1) {
+      return null;
+    }
+    const title = channelAccountTitle(params.channelId, account);
+    const ambiguous =
+      title !== id &&
+      accounts().some(
+        (other) => other.accountId !== id && channelAccountTitle(params.channelId, other) === title,
+      );
+    return formatUiExternalText(ambiguous ? [title, id].join(" · ") : title);
+  };
   const fallback = createMemo(() => {
     const readError = params.props.channels.channelsError;
     if (readError) {
@@ -142,8 +172,8 @@ function ChannelProblem(params: ChannelDetailParams) {
         <For each={issues()}>
           {(issue) => (
             <div class="channels-detail__issue">
-              <Show when={severalAccounts()}>
-                <strong>{formatUiExternalText(issue.accountId)}</strong>
+              <Show when={issueAccountLabel(issue.accountId)}>
+                {(label) => <strong>{label()}</strong>}
               </Show>
               <div>{formatUiExternalText(issue.message)}</div>
               {issue.fix ? <div>{formatUiExternalText(issue.fix)}</div> : undefined}
@@ -173,21 +203,12 @@ function ChannelAccounts(params: ChannelDetailParams) {
     <Show when={shown()}>
       <div class="settings-group">
         <For each={accounts()} keyed={(account) => account.accountId}>
-          {(account) => {
-            const username = () =>
-              presentation()?.accounts?.titleSource === "botUsername"
-                ? readStringField(
-                    asNullableRecord(asNullableRecord(account().probe)?.bot),
-                    "username",
-                  )
-                : undefined;
-            return (
-              <ChannelAccount
-                title={username() ? `@${username()}` : account().name || account().accountId}
-                account={account()}
-              />
-            );
-          }}
+          {(account) => (
+            <ChannelAccount
+              title={channelAccountTitle(params.channelId, account())}
+              account={account()}
+            />
+          )}
         </For>
       </div>
     </Show>
@@ -250,7 +271,7 @@ function ChannelDetailFacts(params: ChannelDetailParams) {
   };
   return (
     <Show when={rows().length + connected().length > 0}>
-      <SettingsDisclosure title={t("channels.hub.details")}>
+      <SettingsDisclosure info title={t("channels.hub.details")}>
         <ChannelFacts rows={[...connected(), ...rows()]} />
       </SettingsDisclosure>
     </Show>
@@ -299,17 +320,13 @@ export function renderChannelDetail(params: {
         </div>
         <div class="oc-dialog__body channels-detail__body">
           <ChannelProblem channelId={params.channelId} props={params.props} />
-          {owned() ? (
-            <ChannelSettingsSlot
-              channelId={params.channelId}
-              presentation={params.props.presentation.details}
-            />
-          ) : (
-            <>
-              <ChannelAccounts channelId={params.channelId} props={params.props} />
-              <ChannelConfig channelId={params.channelId} props={params.props} />
-            </>
-          )}
+          <Show when={!owned()}>
+            <ChannelAccounts channelId={params.channelId} props={params.props} />
+          </Show>
+          <ChannelSettingsSlot
+            channelId={params.channelId}
+            presentation={params.props.presentation.details}
+          />
           {renderChannelPairingDetail(params.channelId, params.props)}
           <Show when={!owned()}>
             <ChannelDetailFacts channelId={params.channelId} props={params.props} />

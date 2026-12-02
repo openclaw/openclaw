@@ -32,6 +32,7 @@ import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { CronJobCreate } from "../types.js";
 import {
   createAuthorityCronService,
@@ -58,7 +59,10 @@ await Promise.all([
     runtime.prewarmConfigDrivenReplyRuntime(),
   ),
 ]);
-installRequesterCronAuthorityTestHooks();
+function workspaceOwner() {
+  return { ...CREATOR, id: ensureProfileForEmail("workspace-owner@example.test").id };
+}
+installRequesterCronAuthorityTestHooks(workspaceOwner);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const createRepo = useManagedWorktreeTestRepository();
 
@@ -135,7 +139,7 @@ it.each([
     sessionStartedAt: Date.now(),
     lastInteractionAt: Date.now(),
     lifecycleRevision: "original",
-    createdActor: CREATOR,
+    createdActor: workspaceOwner(),
     spawnedCwd: boundWorkspace,
     worktree: worktree
       ? { id: worktree.id, branch: worktree.branch, repoRoot: worktree.repoRoot }
@@ -151,7 +155,7 @@ it.each([
       spawnedCwd: scenario === "foreign-unbound" ? undefined : foreignWorkspace,
       createdActor:
         scenario === "foreign-same-owner"
-          ? CREATOR
+          ? creatorEntry.createdActor
           : { type: "human", source: "profile", id: "another-person" },
       worktree: undefined,
     },

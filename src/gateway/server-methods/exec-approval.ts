@@ -34,6 +34,7 @@ import { resolveSystemRunApprovalRequestContext } from "../../infra/system-run-a
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { normalizeCommandSpans } from "../../shared/exec-approval-command-spans.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
+import { prepareExecApprovalParticipation } from "../exec-approval-participation.js";
 import { InvalidApprovalIdError } from "../exec-approval-registration.js";
 import {
   buildCronExecOperationBinding,
@@ -46,7 +47,10 @@ import {
   captureApprovalWorkerOwner,
   registerPendingApprovalRecord,
 } from "./approval-registration.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import {
+  captureApprovalAuditBinding,
+  createApprovalRequestAuthority,
+} from "./approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
 import {
   handleApprovalWaitDecision,
@@ -149,6 +153,7 @@ export function createExecApprovalHandlers(
           return;
         }
         const workerOwner = captureApprovalWorkerOwner(trustedAgentRuntime);
+        const bindAudit = captureApprovalAuditBinding(trustedAgentRuntime);
         const approvalContext = resolveSystemRunApprovalRequestContext({
           host,
           command: p.command,
@@ -364,9 +369,18 @@ export function createExecApprovalHandlers(
           }
           throw error;
         }
+        record.participation = await prepareExecApprovalParticipation(
+          trustedAgentRuntime,
+          runtimeConfig,
+        );
         bindApprovalRequesterMetadata({ record, client });
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
+          bindAudit?.(record, {
+            kind: "exec",
+            toolName: "exec",
+            toolCallId: request.toolCallId,
+          });
         }
         const trustedExecutionIdentity = trustedAgentRuntime?.executionIdentity;
         if (trustedExecutionIdentity && requestRunId === trustedExecutionIdentity.runId) {
@@ -421,8 +435,12 @@ export function createExecApprovalHandlers(
           suppressDelivery: p.suppressDelivery,
           // The gateway-derived cron fact wins even when an older in-process
           // caller omits the flag: cron cards belong on approval surfaces only.
+          // Participation approvals reach only the bound creator's connections;
+          // forwarders, push and channel routes cannot resolve them.
           deliverToApprovalClientsOnly:
-            p.deliverToApprovalClientsOnly === true || cronExecutionSource !== null,
+            p.deliverToApprovalClientsOnly === true ||
+            cronExecutionSource !== null ||
+            record.participation !== undefined,
           forwardRequest: opts?.forwarder?.handleRequested.bind(opts.forwarder),
           getIosPushDelivery: () => opts?.iosPushDelivery,
         });
@@ -569,6 +587,7 @@ export function createExecApprovalHandlers(
           decision: decisionLocal,
           resolvedBy,
           resolver,
+          operatorReview,
           guard,
         }) => {
           if (autoReviewResolution) {
@@ -576,6 +595,7 @@ export function createExecApprovalHandlers(
           }
           const grantOptions = {
             guard,
+            operatorReview,
             ...(grantExpiresAtMs !== undefined ? { grantExpiresAtMs } : {}),
           };
           return resolver

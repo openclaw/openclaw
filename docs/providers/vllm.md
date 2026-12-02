@@ -148,6 +148,62 @@ To keep the provider dynamic without listing every model, add a wildcard to the 
 
 ## Advanced configuration
 
+### Realtime Talk with vLLM-Omni
+
+Use a named Talk provider entry for a vLLM-Omni Realtime duplex endpoint.
+The entry name (here `haru`) is yours; the protocol selects the WebSocket adapter,
+independently of the model. This is separate from the vLLM chat provider.
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "haru", // Change to "openai" to switch providers.
+      transport: "gateway-relay",
+      providers: {
+        openai: { model: "gpt-realtime-2.1" },
+        haru: {
+          protocol: "vllm-omni-duplex",
+          model: "higurashi-ai/Haru-4B",
+          baseUrl: "ws://localhost:8000/v1/realtime",
+          turnDetection: "none",
+          audio: {
+            input: { encoding: "pcm_f32le", primeSilenceSamples: 3200 },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+Keep the models on their respective entries: a top-level `talk.realtime.model`
+would override both. `baseUrl` is the full WebSocket endpoint; the adapter sets
+`duplex=1` and `autostart=0` to send the session settings before starting audio.
+If the server requires a bearer token, set `providers.haru.apiKey` for that
+endpoint. OpenClaw does not reuse OpenAI credentials for it.
+
+| Setting under the provider entry  | Supported values                                                                    |
+| --------------------------------- | ----------------------------------------------------------------------------------- |
+| `protocol`                        | `vllm-omni-duplex`                                                                  |
+| `turnDetection`                   | `none` (default) for model-managed turns, or `server-vad` for servers supporting it |
+| `audio.input.encoding`            | `pcm16` (default) or `pcm_f32le`                                                    |
+| `audio.input.sampleRateHz`        | 8,000–48,000 Hz; default 24,000                                                     |
+| `audio.input.primeSilenceSamples` | Startup silence at the input sample rate; default 0                                 |
+| `audio.input.frameSamples`        | Optional exact input append size after resampling; 1 sample to 1 second of input    |
+| `audio.output.encoding`           | `pcm16` (default) or `g711_ulaw`                                                    |
+| `audio.output.sampleRateHz`       | 8,000–48,000 Hz for PCM16 (default 24,000); 8,000 Hz for μ-law                      |
+
+By default, the adapter sends microphone chunks after the silence primer and
+leaves model framing to vLLM-Omni, as in the Haru example above. Set
+`audio.input.frameSamples` only if your server requires fixed-size appends. If
+you also prime with silence, `primeSilenceSamples` must be a multiple of
+`frameSamples` so the primer never includes microphone audio. Closing the
+session discards any incomplete frame.
+
+This supports direct spoken conversation, not agent tools or forced agent
+consults. Existing OpenAI provider settings and defaults are unchanged.
+
 ### Prioritize interactive requests
 
 When interactive and background work share one vLLM engine, enable native
@@ -261,7 +317,7 @@ migration.
   </Accordion>
 
   <Accordion title="DeepSeek V4 thinking controls">
-    For vLLM model IDs containing `deepseek-v4` or `deepseek_v4`, configure `reasoning: true`. OpenClaw sends the selected effort through `chat_template_kwargs.reasoning_effort`, with both `thinking` and `enable_thinking` set to `true`. Declared efforts and `reasoningEffortMap` use the same shared resolver as other OpenAI-compatible models.
+    For vLLM model IDs containing `deepseek-v4` or `deepseek_v4`, configure `reasoning: true`. OpenClaw sends the selected effort through `chat_template_kwargs.reasoning_effort`, with both `thinking` and `enable_thinking` set to `true`. Declared efforts and `reasoningEffortMap` use the same shared resolver as other OpenAI-compatible models. The DeepSeek V4 template accepts an integer from 1 to 100 or the words `low`, `medium`, `high` and `max`, so an effort that resolves to `"1"` through `"100"` (for example `thinkingLevelMap: { medium: "50" }`) is sent as a JSON integer; every other value is sent unchanged.
 
     `/think off` sends both template flags as `false`, because vLLM enables DeepSeek thinking when either flag is true. Hosted DeepSeek's root `thinking` object and root `reasoning_effort` are removed. Existing explicit template kwargs and the final `params.extra_body` override remain authoritative. Explicit Qwen thinking formats take precedence over the model-name match.
 

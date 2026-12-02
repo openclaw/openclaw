@@ -13,15 +13,15 @@ import {
   type SidebarAttentionItem,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
-import { readOpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
-import "../test-helpers/load-styles.ts";
-import "../styles/hub-tabs.css";
-import "../styles/sidebar-attention-floating.css";
-import "../styles/sidebar-issues.css";
 import {
   SidebarAttentionPanel,
   type SidebarAttentionPanelParams,
 } from "./sidebar-attention-panel.runtime.tsx";
+import "../test-helpers/load-styles.ts";
+import "../styles/hub-tabs.css";
+import "../styles/sidebar-attention-floating.css";
+import "../styles/sidebar-issues.css";
+import { readSidebarOpenClawIdAttention } from "./sidebar-attention-store.test-support.ts";
 // Upgrade the real element: the floating layout once regressed because a base
 // class stamped inline `display: contents`, which only a live upgrade reveals.
 import "./sidebar-attention.tsx";
@@ -71,7 +71,6 @@ function inboxEntries(attention: SidebarAttentionItem[], mentions: MentionInboxI
     approvals: [],
     attention,
     mentions,
-    scopeUpgrade: null,
     update: null,
   });
 }
@@ -188,16 +187,14 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
   it.each(["system", "mentions", "all"] as const)(
     "dismisses only the selected %s tab without mixing mentions and local snoozes",
     (selectedTab) => {
-      const automation: SidebarAttentionItem = {
+      const secondWarning: SidebarAttentionItem = {
         ...authWarning,
-        category: "automations",
-        kind: "cronFailed",
-        label: "Nightly report",
-        dismissal: { kind: "cronFailed", signature: "nightly-report" },
-        signature: "nightly-report",
+        label: "Anthropic",
+        dismissal: { kind: "modelAuthExpired", signature: "anthropic" },
+        signature: "anthropic",
       };
       const entries = inboxEntries(
-        [authWarning, automation],
+        [authWarning, secondWarning],
         [inboxMention("mention-a"), inboxMention("mention-b")],
       );
       const params = panelParams(entries);
@@ -218,7 +215,7 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
         selectedTab === "system" ? [] : [[["mention-a"]]],
       );
       expect(vi.mocked(params.onDismiss).mock.calls).toEqual(
-        selectedTab === "mentions" ? [] : [[authWarning.dismissal], [automation.dismissal]],
+        selectedTab === "mentions" ? [] : [[authWarning.dismissal], [secondWarning.dismissal]],
       );
     },
   );
@@ -435,6 +432,7 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
 
     await page.elementLocator(row).hover();
     await expect.poll(() => style(dismiss).opacity).toBe("1");
+    expect(bounds(dismiss).right).toBe(bounds(part(shell, "mobile-close")).right);
     expect(style(age).visibility).toBe("hidden");
     expect({ row: bounds(row).height, title: bounds(part(shell, "entity")).width }).toEqual(before);
   });
@@ -498,7 +496,7 @@ it.each([
           : { link: { browserRequests: [request] } },
       ),
     );
-    const attention = await readOpenClawIdAttention(gateway, () => true);
+    const attention = await readSidebarOpenClawIdAttention(gateway);
     const params = panelParams(attention!.items(Date.now()));
     const opened = vi.fn();
     params.onOpen = opened;

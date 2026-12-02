@@ -20,6 +20,7 @@ import {
   isReplyOperationAbortable,
   sessionControllers,
 } from "./session-controller.state.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export function bindSessionControllerSource(
   input: SessionControllerInput,
@@ -62,6 +63,7 @@ export function beginSessionControllerSourceInjection(
   options: { keepOrderOnDecline?: boolean; retryWithdrawnSteer?: boolean } = {},
 ): SessionControllerSourceInjection {
   if (
+    input.source?.operatorAuthority?.participationCeiling !== undefined ||
     (input.phase !== "preparing" && input.phase !== "waiting") ||
     (input.injectionAttempted &&
       !(options.retryWithdrawnSteer && input.steerNow && input.custody.enqueued)) ||
@@ -191,7 +193,7 @@ export function beginSessionControllerSourceInjection(
         throw error;
       }
     },
-    accepted(accepted) {
+    accepted(accepted, steerNow) {
       if (!started || finished || input.injection !== pending) {
         return;
       }
@@ -199,6 +201,14 @@ export function beginSessionControllerSourceInjection(
         // Native acceptance releases successors; final settlement alone decides replay custody.
         // Native commits can depend on later input, e.g. an answer to a pending question.
         settleSessionControllerSourceInjectionOrder(input, true);
+        input.steerNow = steerNow ?? input.steerNow;
+        // Accepted input changes the chat's pending rows without a transcript append.
+        emitSessionLifecycleEvent({
+          sessionKey: input.mailbox.key,
+          agentId: input.mailbox.owner.target?.agentId,
+          reason: "agent.input.steering",
+          scope: "runtime",
+        });
       }
     },
     finish,
@@ -213,7 +223,7 @@ export function retireSessionControllerSourceCancellation(input: SessionControll
 /** Resolve inline/reset policy on the original input before publishing runnable work. */
 export function updateSessionControllerSourcePolicy(
   input: SessionControllerInput,
-  policy: QueueSettings,
+  requestedPolicy: QueueSettings,
 ): void {
   const assertConfigurable = () => {
     if (
@@ -229,6 +239,9 @@ export function updateSessionControllerSourcePolicy(
   assertConfigurable();
   input.sourceAdapter?.authority?.assertCurrent?.();
   assertConfigurable();
+  const policy = input.source?.operatorAuthority?.participationCeiling
+    ? { ...requestedPolicy, mode: "followup" as const }
+    : requestedPolicy;
   const wasInterrupt = input.policy.mode === "interrupt";
   input.policy = Object.freeze({ ...policy });
   if (policy.mode === "interrupt" && !wasInterrupt && !input.claim) {
@@ -355,14 +368,15 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
 /** Requests cancellation of one exact source; actual write/adoption settlement stays owned. */
 export function abortSessionControllerInput(
   input: SessionControllerInput,
-  reason?: unknown,
+  reason: unknown,
   assertCurrent: () => void = () => {},
+  stopDuringWithdrawal = false,
 ): boolean {
   assertCurrent();
   if (
     input.phase === "consumed" ||
     input.custody.cancellationRetired ||
-    input.withdrawalHolds ||
+    (input.withdrawalHolds && !stopDuringWithdrawal) ||
     input.cancelling ||
     input[inputCancellation].signal.aborted
   ) {
@@ -498,8 +512,12 @@ export function holdSessionControllerSourceWithdrawal(
     input.retirementRequested = true;
     input.cancelling = true;
     try {
-      input[inputCancellation].abort(reason);
-      input.sourceAdapter?.cancel?.(reason);
+      // A committed access loss can already have stopped this exact input. The
+      // durable discard still succeeds, but must not cancel or publish twice.
+      if (!input[inputCancellation].signal.aborted) {
+        input[inputCancellation].abort(reason);
+        input.sourceAdapter?.cancel?.(reason);
+      }
     } finally {
       input.cancelling = false;
       release();

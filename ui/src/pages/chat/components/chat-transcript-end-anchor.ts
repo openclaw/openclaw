@@ -1,7 +1,9 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../scroll.ts";
 import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
-import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
+import {
+  CHAT_TRANSCRIPT_END_THRESHOLD_PX,
+  publishTranscriptScroll,
+} from "./chat-transcript-scroll-events.ts";
 
 /** Sample an owned end journey through the range owner's existing frame queue. */
 export function createTranscriptEndSettlement(

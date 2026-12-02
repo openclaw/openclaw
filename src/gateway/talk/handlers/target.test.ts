@@ -426,6 +426,30 @@ it.each(["agent", "hidden", "sandbox"] as const)(
   },
 );
 
+it.each(["none", "agent-consult"] as const)(
+  "launches a direct realtime provider without a consult when the client sends %s",
+  async (brain) => {
+    const provider = { id: "test-voice", capabilities: { supportsToolCalls: false } };
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValueOnce({
+      provider,
+      providerConfig: {},
+      capabilities: provider.capabilities,
+    });
+
+    const respond = await dispatch("talk.session.create", {
+      provider: provider.id,
+      mode: "realtime",
+      transport: "gateway-relay",
+      brain,
+    });
+
+    expectCreated(respond, expect.objectContaining({ provider: provider.id, brain: "none" }));
+    expect(mocks.createRelay).toHaveBeenCalledWith(
+      expect.objectContaining({ provider, controlSource: "none", tools: [] }),
+    );
+  },
+);
+
 it("keeps keyless transcription independent of Talk agent selection", async () => {
   delete config.talk;
   mocks.transcriptionProviders.mockReturnValue([
