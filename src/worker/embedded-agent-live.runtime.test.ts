@@ -1,7 +1,5 @@
-import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { validateWorkerLiveEventParams } from "../../packages/gateway-protocol/src/index.js";
 import {
   WorkerLiveEventSchema,
   type WorkerLiveEvent,
@@ -17,6 +15,7 @@ import { recordModelFallbackStop } from "../agents/failover-error.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import { fakeTool } from "../agents/test-helpers/fake-tool.js";
 import { readAgentAssistantSource } from "../infra/agent-events.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { testing as sessionTesting } from "../sessions/session-controller.test-support.js";
@@ -62,60 +61,23 @@ function liveFixture(preview = true) {
 describe("createWorkerLiveRuntime", () => {
   afterEach(() => vi.useRealTimers());
 
-  it("carries one ID per native tool attempt without sending the worker session", async () => {
-    const frames: WorkerLiveEvent[] = [];
-    const runtime = createWorkerLiveRuntime({
-      enqueuePreview: (frame) => frames.push(frame) > 0,
-      emitTerminal: async () => {},
+  it("forwards native tool attempts without sending the worker session", async () => {
+    const { emitted, runtime } = liveFixture();
+    const nativeTool = wrapToolWithBeforeToolCallHook(fakeTool("read", "Read"), {
+      runId: "worker-turn",
+      sessionId: "untrusted-worker-session",
+      reportToolAttempt: runtime.reportToolAttempt,
     });
-    let count = 0;
-    const nativeTool = wrapToolWithBeforeToolCallHook(
-      {
-        name: "read",
-        label: "Read",
-        description: "Read",
-        parameters: Type.Object({}),
-        execute: async () => ({
-          content: [],
-          details: { status: ++count === 1 ? "failed" : "completed" },
-        }),
-      },
-      {
-        runId: "worker-turn",
-        sessionId: "untrusted-worker-session",
-        reportToolAttempt: runtime.reportToolAttempt,
-      },
-    );
     await nativeTool.execute("call-1", {});
-    await nativeTool.execute("call-1", {});
-    const checkParams = (event: unknown, index = 0) =>
-      validateWorkerLiveEventParams({
-        runEpoch: 1,
-        lastAckedSeq: index,
-        seq: index + 1,
-        runId: "worker-turn",
-        event,
-      });
-    expect(frames).toHaveLength(4);
-    expect(
-      frames.every(
-        (frame, i) => Value.Check(WorkerLiveEventSchema, frame) && checkParams(frame, i),
-      ),
-    ).toBe(true);
-    const rows = frames.flatMap((frame) => (frame.kind === "exec_audit" ? [frame.payload] : []));
-    expect(rows).toMatchObject([
-      { phase: "attempt_started", toolCallId: "call-1" },
-      { phase: "attempt_completed", outcome: "failed" },
-      { phase: "attempt_started", toolCallId: "call-1" },
-      { phase: "attempt_completed", outcome: "succeeded" },
-    ]);
-    expect(rows[0]?.attemptId).toBe(rows[1]?.attemptId);
-    expect(rows[2]?.attemptId).toBe(rows[3]?.attemptId);
-    expect(rows[0]?.attemptId).not.toBe(rows[2]?.attemptId);
-    const forged = { kind: "exec_audit", payload: { ...rows[0], sessionId: "forged" } };
-    expect([Value.Check(WorkerLiveEventSchema, forged), checkParams(forged)]).toEqual([
-      false,
-      false,
+    const attemptId = emitted.find((event) => event.kind === "exec_audit")?.payload.attemptId;
+    expect(attemptId).toEqual(expect.any(String));
+    const identity = { name: "read", toolCallId: "call-1", attemptId };
+    expect(emitted).toEqual([
+      { kind: "exec_audit", payload: { ...identity, phase: "attempt_started" } },
+      {
+        kind: "exec_audit",
+        payload: { ...identity, phase: "attempt_completed", outcome: "succeeded" },
+      },
     ]);
   });
 

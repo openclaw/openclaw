@@ -393,9 +393,11 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
     }
   };
   const reportToolAttempt = (payload: WorkerToolAttempt) => {
-    // Telemetry must not fail tool execution if framing or preview enqueue throws.
+    // Dropping an observation must not disable chat previews or fail the tool.
     try {
-      enqueueLive({ kind: "exec_audit", payload });
+      if (previewEnabled) {
+        client.enqueuePreview({ kind: "exec_audit", payload });
+      }
     } catch {
       // Drop the single observation and keep the turn running.
     }
