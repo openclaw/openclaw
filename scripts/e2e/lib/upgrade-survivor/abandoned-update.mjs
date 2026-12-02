@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
+import { gatewayListenerPid } from "./gateway-listener-pid.mjs";
 import { readDatabase } from "./observations.mjs";
 
 const runId = "f9bdb286-8f8a-4b72-a792-3ca83ad07605";
@@ -121,50 +122,6 @@ function processIdentity(pid) {
   assert.notEqual(fields[0], "Z", "service process is a zombie");
   assert(fields[19], "process start time is missing");
   return { pid, startTime: fields[19] };
-}
-
-function gatewayListenerPid(supervisorPid) {
-  const listeningSockets = new Set(
-    ["tcp", "tcp6"].flatMap((name) =>
-      fs
-        .readFileSync(`/proc/net/${name}`, "utf8")
-        .trim()
-        .split("\n")
-        .slice(1)
-        .map((line) => line.trim().split(/\s+/u))
-        .filter(
-          (fields) => fields[3] === "0A" && Number.parseInt(fields[1].split(":")[1], 16) === 18789,
-        )
-        .map((fields) => `socket:[${fields[9]}]`),
-    ),
-  );
-  assert(listeningSockets.size > 0, "the Gateway port must have a listening socket");
-  const descendants = [supervisorPid];
-  const listeners = [];
-  for (const pid of descendants) {
-    const children = fs
-      .readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
-      .trim()
-      .split(/\s+/u)
-      .filter(Boolean)
-      .map(Number);
-    descendants.push(...children);
-    const ownsListener = fs.readdirSync(`/proc/${pid}/fd`).some((fd) => {
-      try {
-        return listeningSockets.has(fs.readlinkSync(`/proc/${pid}/fd/${fd}`));
-      } catch (error) {
-        if (error.code === "ENOENT") {
-          return false;
-        }
-        throw error;
-      }
-    });
-    if (ownsListener) {
-      listeners.push(pid);
-    }
-  }
-  assert.equal(listeners.length, 1, "one supervised Gateway must own the listening port");
-  return listeners[0];
 }
 
 function service(pidFile, logFile, output) {
