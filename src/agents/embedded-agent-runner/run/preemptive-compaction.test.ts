@@ -3,8 +3,10 @@
 import type { ToolResultMessage } from "@openclaw/llm-core";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import "../../test-helpers/agent-session-token-mock.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createZeroUsageFixture } from "../../test-helpers/usage-fixtures.js";
 import { estimateToolResultReductionPotential } from "../tool-result-truncation.js";
 
@@ -134,6 +136,38 @@ function makeAssistantToolCall(args: unknown): AgentMessage {
 }
 
 describe("preemptive-compaction", () => {
+  it("admits a screenshot on Astra without discounting the same history on another route", () => {
+    const model = makeProviderModelFixture({
+      id: "gpt-6-astra",
+      provider: "openai",
+      api: "openai-chatgpt-responses",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+      input: ["text", "image"],
+    });
+    const screenshot = makeToolResultMessage();
+    // The PNG IHDR describes 1200 x 745 pixels, independent of compressed byte count.
+    screenshot.content.push({
+      type: "image",
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAABLAAAALp",
+    });
+    freezeJsonSnapshot(screenshot);
+    const pressure = (activeModel: typeof model) =>
+      resolveProjectedRequestPressure({
+        context: { messages: [screenshot] },
+        replay: { model: activeModel },
+        contextTokenBudget: 1500,
+        reserveTokens: 0,
+      });
+    expect(pressure(model).route).toBe("fits");
+    expect(
+      pressure({ ...model, api: "openai-responses", baseUrl: "https://api.openai.com/v1" }).route,
+    ).toBe("fits");
+    expect(pressure({ ...model, baseUrl: "https://proxy.example/v1" }).route).not.toBe("fits");
+    expect(pressure({ ...model, id: "gpt-6.2-astra" }).route).not.toBe("fits");
+    expect(pressure(model).route).toBe("fits");
+  });
+
   it("admits a fresh request with a large description-heavy tool catalog", () => {
     const tools = Array.from({ length: 101 }, (_, index) => ({
       name: "knowledge_record_" + index,
