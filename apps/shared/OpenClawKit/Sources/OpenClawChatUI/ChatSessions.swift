@@ -382,6 +382,8 @@ public struct OpenClawChatSendTarget: Hashable, Sendable {
     public let expectedSessionRoutingContract: String?
     public let expectedSessionSettings: OpenClawChatSessionSettingsExpectation?
     public let queueMode: OpenClawChatQueueMode?
+    /// The recorded message this one replies to; only a live send carries the link.
+    public internal(set) var replyToId: String?
 
     public init(
         agentID: String?,

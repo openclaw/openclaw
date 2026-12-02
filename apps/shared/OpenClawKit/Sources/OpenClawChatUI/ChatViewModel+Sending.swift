@@ -320,10 +320,20 @@ extension OpenClawChatViewModel {
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
 
-        /// An attachment-only send carries empty text, as the Control UI sends it.
+        /// An attachment-only send carries empty text, as the Control UI sends it. A reply to a recorded
+        /// message is sent linked to it, with its own text only (web `chat-send-submit.ts`).
         var outgoingMessageText: String {
+            self.replyToID == nil ? self.quotedMessageText : self.trimmed
+        }
+
+        /// The reply as a quote of the original, for a send that can't carry the link.
+        var quotedMessageText: String {
             guard let replyTarget else { return self.trimmed }
             return ChatReplyQuote.prepend(message: self.trimmed, replyTarget: replyTarget)
+        }
+
+        var replyToID: String? {
+            self.replyTarget?.sourceMessageID
         }
     }
 
@@ -604,7 +614,8 @@ extension OpenClawChatViewModel {
     private func enqueueOutboxDraft(_ draft: SendDraft) async {
         let accepted = await self.enqueueOutboxCommand(
             id: draft.sendID,
-            text: draft.outgoingMessageText,
+            // A queued command carries text only, so a reply keeps its quote there.
+            text: draft.quotedMessageText,
             draftInput: draft.input,
             draftRevision: draft.composerRevision,
             draftComposerKey: draft.composerSessionKey,
@@ -757,12 +768,14 @@ extension OpenClawChatViewModel {
             let sendSessionSettingsExpectation = self.composerSessionSettingsExpectation()
             let thinkingLevel = effectiveThinkingLevelForSend(attempt.storedThinkingLevel)
             preparedDelivery = (self.durableSessionSettingsExpectation(), thinkingLevel)
+            var target = OpenClawChatSendTarget(
+                agentID: attempt.draft.session.deliveryAgentID,
+                expectedSessionRoutingContract: attempt.draft.session.sessionRoutingContract,
+                expectedSessionSettings: sendSessionSettingsExpectation)
+            target.replyToId = attempt.draft.replyToID
             let response = try await transport.sendMessage(
                 sessionKey: sessionKey,
-                target: OpenClawChatSendTarget(
-                    agentID: attempt.draft.session.deliveryAgentID,
-                    expectedSessionRoutingContract: attempt.draft.session.sessionRoutingContract,
-                    expectedSessionSettings: sendSessionSettingsExpectation),
+                target: target,
                 message: attempt.draft.outgoingMessageText,
                 thinking: thinkingLevel,
                 idempotencyKey: attempt.runId,
