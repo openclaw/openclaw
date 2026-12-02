@@ -120,6 +120,11 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   ) => ((completed?: boolean) => void) | undefined;
 };
 
+export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
+  /** Only the automatic source owner without an explicit delivery observer may confirm progress. */
+  confirmSourceProgress?: true;
+};
+
 export type EmbeddedRunAttemptInternalParams = EmbeddedRunAttemptParams &
   Pick<
     RunEmbeddedAgentInternalParams,

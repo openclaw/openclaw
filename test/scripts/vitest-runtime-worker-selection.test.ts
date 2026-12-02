@@ -73,6 +73,7 @@ const ciVolumeTargets = [
   "test/scripts/type-suppression-inventory.test.ts",
 ];
 const ciFailedTests = "test/scripts/ci-failed-tests.test.ts";
+const prProvision = "test/scripts/pr-worktree-provision.test.ts";
 const changedLanes = "test/scripts/changed-lanes.test.ts";
 const lifecycleCheck = "test/scripts/check-runtime-process-lifecycle.test.ts";
 const ciGitChecks = ["test/scripts/ci-git-owner.test.ts", "test/scripts/ci-linux-git.test.ts"];
@@ -374,6 +375,11 @@ it.each([
     config: "test/vitest/vitest.tooling.config.ts",
     preset: "tooling",
   },
+  {
+    name: "native PR provisioning",
+    targets: [prProvision],
+    config: "test/vitest/vitest.infra.config.ts",
+  },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
   { name: "recap freshness", targets: [recapFreshness], config: gatewayDatabase },
@@ -417,6 +423,9 @@ it.each([
   { targets: [ciFailedTests], extraArgs: false, preset: "tooling" },
   { targets: [ciFailedTests, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [ciFailedTests], extraArgs: true, preset: "full" },
+  { targets: [prProvision], extraArgs: false, preset: "runtime" },
+  { targets: [prProvision, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [prProvision], extraArgs: true, preset: "full" },
   { targets: ciVolumeTargets, extraArgs: false, preset: "runtime" },
   { targets: [...ciVolumeTargets, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [githubReadTarget], extraArgs: false, preset: "runtime" },

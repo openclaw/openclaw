@@ -120,6 +120,7 @@ const runtimeOnlyUnitFiles = new Set([
   "test/scripts/eager-import-closure.test.ts",
   "test/scripts/lint-suppressions.test.ts",
   "test/scripts/plugin-sdk-surface-report.test.ts",
+  "test/scripts/pr-worktree-provision.test.ts",
   "test/scripts/pr-wrapper-source-closure.test.ts",
   "test/scripts/runtime-process-build-graph.test.ts",
   "test/scripts/type-suppression-inventory.test.ts",

@@ -82,6 +82,20 @@ function mockVideoTask(taskId: string, completed: Record<string, unknown>): void
   );
 }
 
+function mockV2VideoTask(
+  taskId: string,
+  task: Record<string, unknown>,
+  baseResp: Record<string, unknown> = { status_code: 0 },
+): void {
+  mockJson({ task_id: taskId });
+  download.mockResolvedValueOnce(
+    Response.json({
+      task: { id: taskId, status: "succeeded", ...task },
+      base_resp: baseResp,
+    }),
+  );
+}
+
 describe.each([
   ["video", generateVideo],
   ["music", generateMusic],
@@ -236,6 +250,316 @@ describe("minimax video generation provider", () => {
     expectAllowPrivateNetworkPolicy(
       expectMinimaxGuardedFetchCall(1, "https://example.com/portal.mp4").options,
     );
+  });
+
+  it("advertises H3 models while keeping Hailuo 2.3 default and V1 model capability guards", () => {
+    const provider = buildMinimaxVideoGenerationProvider();
+    expect(provider.defaultModel).toBe("MiniMax-Hailuo-2.3");
+    expect(provider.models).toEqual(
+      expect.arrayContaining([
+        "MiniMax-Hailuo-2.3",
+        "MiniMax-H3",
+        "MiniMax-H3-Highspeed",
+        "MiniMax-H3-Lite",
+        "MiniMax-H3-Max",
+      ]),
+    );
+    expect(provider.capabilities.imageToVideo?.maxInputImages).toBe(1);
+    expect(provider.capabilities.imageToVideo?.maxInputImagesByModel?.["MiniMax-H3"]).toBe(9);
+    expect(provider.capabilities.videoToVideo?.maxInputVideos).toBe(0);
+    expect(provider.capabilities.videoToVideo?.maxInputVideosByModel?.["MiniMax-H3"]).toBe(3);
+    expect(provider.capabilities.videoToVideo?.maxInputAudiosByModel?.["MiniMax-H3"]).toBe(3);
+    expect(
+      provider.resolveModelCapabilities?.({
+        provider: "minimax",
+        model: "MiniMax-Hailuo-2.3",
+        cfg: {},
+      }),
+    ).toMatchObject({
+      generate: { maxDurationSeconds: 10, supportsAspectRatio: false },
+      videoToVideo: { enabled: false },
+    });
+    expect(
+      provider.resolveModelCapabilities?.({ provider: "minimax", model: "MiniMax-H3", cfg: {} }),
+    ).toMatchObject({
+      generate: { maxDurationSeconds: 15, resolutions: ["768P", "2K"], supportsAspectRatio: true },
+      videoToVideo: { enabled: true },
+    });
+  });
+
+  it("runs MiniMax-H3 text-to-video via V2 create, poll, and direct download", async () => {
+    mockV2VideoTask("task-h3-t2v", {
+      model: "MiniMax-H3",
+      status: "Succeeded",
+      content: { url: "https://example.com/h3-out.mp4" },
+      resolution: "2K",
+      duration: 4,
+      ratio: "16:9",
+    });
+    mockDownload("video/mp4", "h3-mp4-bytes");
+
+    const result = await generateVideo({
+      model: "MiniMax-H3",
+      prompt: "Sunlit ocean waves",
+      resolution: "2K",
+      durationSeconds: 4,
+      aspectRatio: "adaptive",
+      cfg: videoConfig(),
+    });
+
+    expect(mockCallArg(post)).toMatchObject({
+      url: "https://api.minimax.io/v2/video_generation",
+      body: {
+        model: "MiniMax-H3",
+        content: [{ type: "text", text: "Sunlit ocean waves" }],
+        resolution: "2K",
+        duration: 4,
+        ratio: "16:9",
+      },
+    });
+    expectPolicyFetch(0, "https://api.minimax.io/v2/query/video_generation/task-h3-t2v");
+    expectAllowPrivateNetworkPolicy(
+      expectMinimaxGuardedFetchCall(1, "https://example.com/h3-out.mp4").options,
+    );
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({
+      model: "MiniMax-H3",
+      videos: [{ buffer: Buffer.from("h3-mp4-bytes"), mimeType: "video/mp4" }],
+      metadata: {
+        taskId: "task-h3-t2v",
+        status: "Succeeded",
+        videoUrl: "https://example.com/h3-out.mp4",
+        resolution: "2K",
+        duration: 4,
+        ratio: "16:9",
+      },
+    });
+  });
+
+  it("sends MiniMax-H3 first+last frame image-to-video and omits ratio", async () => {
+    mockV2VideoTask("task-h3-i2v", {
+      model: "MiniMax-H3-Highspeed",
+      content: { url: "https://example.com/h3-i2v.mp4" },
+    });
+    mockDownload();
+
+    await generateVideo({
+      model: "MiniMax-H3-Highspeed",
+      prompt: "Morph between frames",
+      aspectRatio: "16:9",
+      inputImages: [
+        { url: "https://example.com/first.png" },
+        { buffer: Buffer.from("last-png"), mimeType: "image/png" },
+      ],
+    });
+
+    const body = mockCallArg(post).body as Record<string, unknown>;
+    expect(body).toEqual({
+      model: "MiniMax-H3-Highspeed",
+      content: [
+        { type: "text", text: "Morph between frames" },
+        {
+          type: "image_url",
+          image_url: { url: "https://example.com/first.png" },
+          role: "first_frame",
+        },
+        {
+          type: "image_url",
+          image_url: { url: `data:image/png;base64,${Buffer.from("last-png").toString("base64")}` },
+          role: "last_frame",
+        },
+      ],
+      resolution: "768P",
+      duration: 6,
+    });
+    expect(body).not.toHaveProperty("ratio");
+  });
+
+  it("sends MiniMax-H3 multimodal reference-to-video inputs with adaptive default ratio", async () => {
+    mockV2VideoTask("task-h3-r2v", {
+      model: "MiniMax-H3",
+      content: { url: "https://example.com/h3-r2v.mp4" },
+    });
+    mockDownload();
+
+    await generateVideo({
+      model: "MiniMax-H3",
+      prompt: "Combine subject, motion, and soundtrack",
+      inputImages: [{ url: "https://example.com/char.png", role: "reference_image" }],
+      inputVideos: [{ buffer: Buffer.from("ref-vid"), mimeType: "video/mp4" }],
+      inputAudios: [{ buffer: Buffer.from("ref-aud"), mimeType: "audio/mpeg" }],
+    });
+
+    expect(mockCallArg(post).body).toEqual({
+      model: "MiniMax-H3",
+      content: [
+        { type: "text", text: "Combine subject, motion, and soundtrack" },
+        {
+          type: "image_url",
+          image_url: { url: "https://example.com/char.png" },
+          role: "reference_image",
+        },
+        {
+          type: "video_url",
+          video_url: { url: `data:video/mp4;base64,${Buffer.from("ref-vid").toString("base64")}` },
+          role: "reference_video",
+        },
+        {
+          type: "audio_url",
+          audio_url: { url: `data:audio/mpeg;base64,${Buffer.from("ref-aud").toString("base64")}` },
+          role: "reference_audio",
+        },
+      ],
+      resolution: "768P",
+      duration: 6,
+      ratio: "adaptive",
+    });
+  });
+
+  it("uses concrete default ratio 16:9 for MiniMax-H3-Lite reference-to-video", async () => {
+    mockV2VideoTask("task-h3-lite-r2v", {
+      model: "MiniMax-H3-Lite",
+      content: { url: "https://example.com/h3-lite-r2v.mp4" },
+    });
+    mockDownload();
+
+    await generateVideo({
+      model: "MiniMax-H3-Lite",
+      prompt: "Animate character",
+      inputImages: [{ url: "https://example.com/char.png", role: "reference_image" }],
+    });
+
+    expect(mockCallArg(post).body).toMatchObject({
+      model: "MiniMax-H3-Lite",
+      ratio: "16:9",
+      content: [
+        { type: "text", text: "Animate character" },
+        {
+          type: "image_url",
+          image_url: { url: "https://example.com/char.png" },
+          role: "reference_image",
+        },
+      ],
+    });
+  });
+
+  it("allows a lone last_frame image for H3 image-to-video", async () => {
+    mockV2VideoTask("task-h3-last-frame", {
+      model: "MiniMax-H3",
+      content: { url: "https://example.com/h3-last.mp4" },
+    });
+    mockDownload();
+
+    await generateVideo({
+      model: "MiniMax-H3",
+      prompt: "Lead into the ending frame",
+      inputImages: [{ url: "https://example.com/end.png", role: "last_frame" }],
+    });
+
+    expect(mockCallArg(post).body).toEqual({
+      model: "MiniMax-H3",
+      content: [
+        { type: "text", text: "Lead into the ending frame" },
+        {
+          type: "image_url",
+          image_url: { url: "https://example.com/end.png" },
+          role: "last_frame",
+        },
+      ],
+      resolution: "768P",
+      duration: 6,
+    });
+  });
+
+  it.each([
+    ["MiniMax-H3", "2K", 4, "2K", 4],
+    ["MiniMax-H3-Max", "2K", 4, "768P", 5],
+    ["MiniMax-H3-Highspeed", "480P", 15, "480P", 15],
+    ["MiniMax-H3-Lite", "2K", 4, "768P", 4],
+  ] as const)(
+    "applies model-specific H3 bounds for %s (%s, %ss -> %s, %ss)",
+    async (model, resolution, durationSeconds, expectedResolution, expectedDuration) => {
+      mockV2VideoTask(`task-${model}`, { content: { url: "https://example.com/bounds.mp4" } });
+      mockDownload();
+      await generateVideo({ model, resolution, durationSeconds, aspectRatio: "9:16" });
+      expect(mockCallArg(post).body).toMatchObject({
+        model,
+        resolution: expectedResolution,
+        duration: expectedDuration,
+        ratio: "9:16",
+      });
+    },
+  );
+
+  it.each<[string, Partial<VideoGenerationRequest>, RegExp]>([
+    [
+      "mixing first_frame with reference_image",
+      {
+        model: "MiniMax-H3",
+        inputImages: [
+          { url: "https://example.com/1.png", role: "first_frame" },
+          { url: "https://example.com/2.png", role: "reference_image" },
+        ],
+      },
+      /cannot mix first_frame\/last_frame/u,
+    ],
+    [
+      "mixing last_frame with reference video",
+      {
+        model: "MiniMax-H3",
+        inputImages: [{ url: "https://example.com/1.png", role: "last_frame" }],
+        inputVideos: [{ url: "https://example.com/ref.mp4" }],
+      },
+      /cannot mix first_frame\/last_frame/u,
+    ],
+    [
+      "exceeding 12 total reference items",
+      {
+        model: "MiniMax-H3",
+        inputImages: Array.from({ length: 8 }, (_, i) => ({ url: `https://example.com/${i}.png` })),
+        inputVideos: Array.from({ length: 3 }, (_, i) => ({ url: `https://example.com/${i}.mp4` })),
+        inputAudios: Array.from({ length: 2 }, (_, i) => ({ url: `https://example.com/${i}.mp3` })),
+      },
+      /at most 12 total reference inputs/u,
+    ],
+    [
+      "V1 video inputs",
+      { model: "MiniMax-Hailuo-2.3", inputVideos: [{ url: "https://example.com/ref.mp4" }] },
+      /does not support video reference inputs/u,
+    ],
+    [
+      "V1 audio inputs",
+      { model: "MiniMax-Hailuo-2.3", inputAudios: [{ url: "https://example.com/ref.mp3" }] },
+      /does not support audio reference inputs/u,
+    ],
+    [
+      "V1 multiple images",
+      {
+        model: "MiniMax-Hailuo-2.3",
+        inputImages: [{ url: "https://example.com/1.png" }, { url: "https://example.com/2.png" }],
+      },
+      /supports at most 1 input image/u,
+    ],
+  ])("rejects invalid request (%s) before I/O", async (_label, overrides, pattern) => {
+    await expect(generateVideo(overrides)).rejects.toThrow(pattern);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "failed",
+      { status: "failed", error: { message: "safety policy rejected" } },
+      "MiniMax video generation failed: safety policy rejected",
+    ],
+    ["canceled", { status: "Canceled" }, "MiniMax video generation canceled"],
+    [
+      "succeeded without content.url",
+      { status: "succeeded", content: {} },
+      "MiniMax video generation completed without a video URL",
+    ],
+  ] as const)("handles V2 task terminal error (%s)", async (_label, task, message) => {
+    mockV2VideoTask("task-h3-err", task);
+    await expect(generateVideo({ model: "MiniMax-H3" })).rejects.toThrow(message);
   });
 });
 
