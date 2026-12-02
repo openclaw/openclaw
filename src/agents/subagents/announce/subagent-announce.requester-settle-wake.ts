@@ -450,7 +450,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     const directOrigin = resolveAnnounceOrigin(requesterEntry, requesterSessionOrigin);
     // The request hash covers raw input, before transcript hooks. Keep those exact bytes
     // in the wake owner; the accepted transcript may contain only the hook's projection.
-    const wakeMessage = buildRequesterSettleWakeMessage({
+    const liveMessage = buildRequesterSettleWakeMessage({
       findings: preparedFindings.text,
       requireVisibleReply,
       parentOnly,
@@ -460,9 +460,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       pendingMembers,
       completionChannel: directOrigin?.channel,
       requesterOrigin: directOrigin,
-      retainedMessage:
-        state.privateInput?.runId === directIdempotencyKey ? state.privateInput.message : undefined,
     });
+    const wakeMessage =
+      state.privateInput?.runId === directIdempotencyKey ? state.privateInput.message : liveMessage;
     const dispatchState = {
       ...state,
       privateInput: {
@@ -481,7 +481,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (!reservedInput) {
       return false;
     }
-    if (preparedFindings.turnTainted && state.privateInput?.runId !== directIdempotencyKey) {
+    if (preparedFindings.turnTainted && wakeMessage === liveMessage) {
       markNetworkChildResult(reservedInput);
     }
     controllerInput = reservedInput;
