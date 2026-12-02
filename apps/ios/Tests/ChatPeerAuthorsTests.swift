@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import OpenClawChatUI
 
@@ -54,5 +55,15 @@ struct ChatPeerAuthorsTests {
     @Test func `initials take the first two words`() {
         #expect(OpenClawChatParticipantColors.initials(for: "Mariana Albuquerque Fontes") == "MA")
         #expect(OpenClawChatParticipantColors.initials(for: "obviyus") == "O")
+    }
+
+    @Test func `a reactions pill takes the color of the bubble it hangs from`() {
+        for scheme in [ColorScheme.light, .dark] {
+            let josh = OpenClawChatParticipantColors.hue(for: "mock-user-josh")
+            #expect(ChatReactionPillLabel.bubbleFill(peerHue: josh, scheme: scheme, accent: nil)
+                == OpenClawChatParticipantColors.bubble(hue: josh, scheme: scheme))
+            #expect(ChatReactionPillLabel.bubbleFill(peerHue: nil, scheme: scheme, accent: nil)
+                == OpenClawChatTheme.userBubbleSurface(in: scheme, accent: nil))
+        }
     }
 }
