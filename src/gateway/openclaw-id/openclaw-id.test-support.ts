@@ -62,6 +62,11 @@ export function memoryStore() {
         placeholders.set(id, { displayName: input.name, role: input.role });
         return { id, displayName: placeholders.get(id)!.displayName };
       },
+      deleteInvitePlaceholders: async (profileIds: readonly string[]) => {
+        for (const id of profileIds) {
+          placeholders.delete(id);
+        }
+      },
       link: async () => ({ ok: false, code: "profile_changed" }) as const,
       save: async (input: { accountId: string; name?: string | null; email?: string | null }) => {
         const previous = profiles.get(input.accountId);

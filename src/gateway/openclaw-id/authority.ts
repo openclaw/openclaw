@@ -49,6 +49,7 @@ import {
 } from "./claw-store.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
+  deleteEndedInvitePlaceholders,
   selectInviteProfile,
   type InviteRegistration,
   type InviteRegistrationResult,
@@ -73,6 +74,7 @@ import {
 } from "./membership-views.js";
 import { createNodeInviteOperations } from "./node-invites.js";
 import { createRebindOperations } from "./rebind-operations.js";
+import { createTokenBindingOperations } from "./token-binding-operations.js";
 import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 import { createUnlinkOperations } from "./unlink-operations.js";
 
@@ -230,6 +232,7 @@ export function createOpenClawIdAuthority(
       writeFailure = undefined;
     }
     record = next;
+    await deleteEndedInvitePlaceholders(previous, next, profiles);
     // Publish only committed People/display facts, before any network side effects.
     if (
       previous?.authority !== next.authority ||
@@ -553,6 +556,7 @@ export function createOpenClawIdAuthority(
     },
 
     ...createNodeInviteOperations({ serialize, load, commit }),
+    ...createTokenBindingOperations({ serialize, load, commit }),
 
     ...createRebindOperations({ serialize, load, commit }),
     ...createUnlinkOperations({ serialize, load, commit, emptyRecord }),
@@ -610,26 +614,6 @@ export function createOpenClawIdAuthority(
       )?.peer_key;
     },
 
-    /** Records (or replaces) the device key a token was issued to. */
-    bindToken(deviceId: string, role: string, peerKey: string): Promise<void> {
-      return serialize(async () => {
-        const current = await load();
-        if (!current) {
-          return;
-        }
-        const others = (current.token_bindings ?? []).filter(
-          (binding) => binding.device_id !== deviceId || binding.role !== role,
-        );
-        await commit({
-          ...current,
-          token_bindings: [
-            ...others,
-            { device_id: deviceId, role, peer_key: peerKey, bound_at: nowSeconds() },
-          ],
-        });
-      });
-    },
-
     /** The tunnel-issued tokens bound to these device keys (from memory; load first). */
     tokensBoundTo(peerKeys: readonly string[]): DeviceTokenRef[] {
       return listBoundMemberTokens(record, peerKeys);
@@ -642,45 +626,6 @@ export function createOpenClawIdAuthority(
      */
     async orphanedTokens(): Promise<DeviceTokenRef[]> {
       return listOrphanedMemberTokens(await load());
-    },
-
-    /** Drops the bindings of tokens whose revocation was confirmed. */
-    unbindTokens(tokens: readonly DeviceTokenRef[]): Promise<void> {
-      return serialize(async () => {
-        const current = await load();
-        const confirmed = (binding: { device_id: string; role: string; peer_key: string }) =>
-          tokens.some(
-            (token) =>
-              token.deviceId === binding.device_id &&
-              token.role === binding.role &&
-              token.peerKey === binding.peer_key,
-          );
-        if (current && (current.token_bindings ?? []).some(confirmed)) {
-          await commit({
-            ...current,
-            token_bindings: (current.token_bindings ?? []).filter((binding) => !confirmed(binding)),
-          });
-        }
-      });
-    },
-
-    /** Drops the bindings of removed device keys; returns the (device, role) tokens to revoke. */
-    unbindPeers(peerKeys: readonly string[]): Promise<Array<{ deviceId: string; role: string }>> {
-      return serialize(async () => {
-        const current = await load();
-        const removed = (current?.token_bindings ?? []).filter((binding) =>
-          peerKeys.includes(binding.peer_key),
-        );
-        if (current && removed.length > 0) {
-          await commit({
-            ...current,
-            token_bindings: (current.token_bindings ?? []).filter(
-              (binding) => !peerKeys.includes(binding.peer_key),
-            ),
-          });
-        }
-        return removed.map((binding) => ({ deviceId: binding.device_id, role: binding.role }));
-      });
     },
 
     /** Only this member account's devices, without owner, invite or other-account details. */

@@ -351,3 +351,35 @@ export function ensureOpenClawIdInvitePlaceholder(
     { operationLabel: "user-profiles.openclaw-id.invite-placeholder" },
   );
 }
+
+/** Deletes the listed profiles that are still unlinked invite placeholders; returns their IDs. */
+export function deleteOpenClawIdInvitePlaceholders(
+  input: { profileIds: readonly string[] },
+  options: UserProfileMutationOptions,
+): string[] {
+  ensureUserProfilesSchema(options);
+  return runUserProfileWriteTransaction(
+    ({ db }) => {
+      const deleted = input.profileIds.filter((id) => isOpenClawIdInvitePlaceholder(db, id));
+      if (deleted.length === 0) {
+        return [];
+      }
+      const kysely = userProfilesDb(db);
+      options.mutation?.before(db, ...deleted);
+      executeSqliteQuerySync(
+        db,
+        kysely.deleteFrom("user_profile_identities").where("profile_id", "in", deleted),
+      );
+      executeSqliteQuerySync(db, kysely.deleteFrom("user_profiles").where("id", "in", deleted));
+      options.mutation?.authority(...deleted);
+      options.mutation?.identity(...deleted);
+      publishUserProfileAuthorityChange(db, ...deleted);
+      publishUserProfileIdentityChange(db, ...deleted);
+      options.mutation?.publish(...deleted);
+      publishUserProfilesChange(db, ...deleted);
+      return deleted;
+    },
+    options,
+    { operationLabel: "user-profiles.openclaw-id.delete-invite-placeholders" },
+  );
+}

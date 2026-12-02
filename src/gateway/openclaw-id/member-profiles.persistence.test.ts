@@ -552,6 +552,49 @@ it("folds a placeholder into the profile its invitee's account already holds", a
   ).toBeUndefined();
 });
 
+it("deletes a placeholder once its last invite is denied or swept", async ({ state }) => {
+  state.applyEnv();
+  const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
+  const register = async (invite: Awaited<ReturnType<typeof ownerInvite>>) => {
+    const result = await claw.authority.registerInvite(
+      { cap: invite.cap, proofKey: invite.proofKey, placeholder: true },
+      "tunnel",
+    );
+    return result.ok ? result.profileId! : "";
+  };
+  const denied = await ownerInvite(claw, { email: "dana@example.test" });
+  const deniedProfile = await register(denied);
+  const mail = await redemptionMail({
+    clawId: claw.clawId,
+    inviteId: denied.inviteId,
+    proofKey: denied.proofKey,
+    accountId: "acct-dana",
+    email: "dana@example.test",
+  });
+  await claw.authority.redeem(mail.message.payload.redemption, mail.message.from);
+  expect(await prepareUserProfileRoleAuthority(deniedProfile)).toBeDefined();
+  expect(
+    await claw.authority.submit(
+      await claw.sign({ op: "deny_invite", invite_id: denied.inviteId }),
+      "tunnel",
+    ),
+  ).toMatchObject({ ok: true });
+  expect(await prepareUserProfileRoleAuthority(deniedProfile)).toBeUndefined();
+
+  const lapsed = await ownerInvite(claw, { email: "eve@example.test", expiresIn: 60 });
+  const lapsedProfile = await register(lapsed);
+  try {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 361_000);
+    expect(await prepareUserProfileRoleAuthority(lapsedProfile)).toBeDefined();
+    // The next authority write sweeps the expired invite and its placeholder.
+    await register(await ownerInvite(claw, { email: "next@example.test" }));
+    expect(await prepareUserProfileRoleAuthority(lapsedProfile)).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // A personal profile without an OpenClaw ID subject row is never linked by a matching email:
 // not by member sign-in, another profile's link, invite approval or tunnel admission.
 it("never binds an unlinked profile to an account that reports its email", async ({ state }) => {
