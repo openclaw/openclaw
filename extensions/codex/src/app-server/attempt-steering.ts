@@ -103,6 +103,7 @@ export type CodexSteeringQueueOptions = Pick<
   | "allowPendingUserInputAnswer"
   | "onQueueAccepted"
   | "onQueueSettled"
+  | "onQueueConsumed"
   | "userTurnTranscriptRecorder"
   | "waitForTranscriptCommit"
 >;
@@ -201,6 +202,7 @@ export function createCodexSteeringQueue(params: {
     }
     acceptItem(item);
     pendingMessages.delete(item);
+    item.onQueueConsumed?.();
     item.onQueueSettled?.();
     item.resolve();
   };

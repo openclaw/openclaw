@@ -472,8 +472,8 @@ async function settleOwedExecWake(
  * Steers the stored exit result into the run that started the command when that run is still
  * the chat's active turn (#196732): otherwise its queued wake would start a second turn after
  * the answer. The run's consumption hides the stored row and retires the wake: a confirmed
- * steer, or a steer the run consumes after its confirmation deadline (its transcript write). A
- * refused or never-consumed steer leaves the wake to deliver the result in its FIFO place.
+ * steer, or the runtime's consumption receipt after its confirmation deadline. A refused or
+ * never-consumed steer leaves the wake to deliver the result in its FIFO place.
  */
 async function deliverExitToStartingRun(owed: Owed, runId: string, retireWake: () => void) {
   const { agentId, storePath, sessionKey } = owed.to;
@@ -522,9 +522,9 @@ async function deliverExitToStartingRun(owed: Owed, runId: string, retireWake: (
               : undefined;
           },
           errorContext: "exec completion steered into its starting run",
-          // A late consumption (after an unconfirmed steer) still settles here.
-          onMessagePersisted: () => settleConsumed(),
         }),
+        // Codex can consume after its confirmation deadline; only that receipt settles late.
+        onQueueConsumed: () => void settleConsumed(),
       },
     });
     if (steer.status === "accepted") {
