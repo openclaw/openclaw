@@ -24,7 +24,11 @@ final class LiveActivityManager {
     private let lockScreenLinger: TimeInterval = 15 * 60
     private let voiceSamplePublishDelay = Duration.milliseconds(500)
     /// Without an update for this long, the widget treats the state as out of date.
-    private let staleAfter: TimeInterval = 300
+    static let staleAfter: TimeInterval = 300
+    static let renewalInterval: TimeInterval = 240
+    private var producerCanRenew = false
+    private var renewalTask: Task<Void, Never>?
+    private var identityAgentID: String?
 
     private var turn: LiveActivityTurnInput?
     private var voice: LiveActivityVoiceInput?
@@ -55,14 +59,18 @@ final class LiveActivityManager {
     /// Settings turned the feature on or off. Off ends every activity right away.
     func preferenceChanged() {
         if self.isEnabled {
+            self.scheduleTerminalExpiry()
             self.reconcile(reason: "enabled")
         } else {
             self.endAll(reason: "disabled")
         }
     }
 
-    func updateTurn(_ input: LiveActivityTurnInput?) {
-        guard input != self.turn || !self.hasReceivedInput else { return }
+    func updateTurn(_ input: LiveActivityTurnInput?, contextChanged: Bool = false) {
+        guard contextChanged || input != self.turn || !self.hasReceivedInput else { return }
+        if let terminal = self.tracker.terminal, terminal.sessionKey != input?.turn.sessionKey {
+            self.endCurrentActivity(reason: "session_changed", final: nil, dismissal: .immediate)
+        }
         self.turn = input
         self.hasReceivedInput = true
         self.tracker.observe(input, identity: self.identity, now: .now)
@@ -97,7 +105,23 @@ final class LiveActivityManager {
         }
     }
 
-    func updateIdentity(agentName: String, badge: String, avatar: UIImage?, agentID: String) {
+    /// Sample the turn and its identity together; an agent switch cannot publish half of either context.
+    func updateContext(
+        _ turn: LiveActivityTurnInput?,
+        agentName: String,
+        badge: String,
+        avatar: UIImage?,
+        agentID: String)
+    {
+        let previous = self.identity
+        let agentChanged = self.identityAgentID != agentID
+        if agentChanged {
+            if self.identityAgentID != nil {
+                self.endCurrentActivity(reason: "agent_changed", final: nil, dismissal: .immediate)
+            }
+            self.tracker = LiveActivityTurnTracker()
+        }
+        self.identityAgentID = agentID
         var identity = LiveActivityIdentity(agentName: agentName, badge: badge, avatarFile: self.identity.avatarFile)
         let source = avatar.map { ObjectIdentifier($0) }
         if source != self.avatarSource {
@@ -105,9 +129,8 @@ final class LiveActivityManager {
             self.avatar = avatar
             identity.avatarFile = avatar.flatMap { OpenClawActivityAvatarStore.store($0, key: agentID) }
         }
-        guard identity != self.identity else { return }
         self.identity = identity
-        self.reconcile(reason: "identity")
+        self.updateTurn(turn, contextChanged: agentChanged || previous != identity)
     }
 
     /// Stopped by you: the activity ends right away instead of showing how the turn ended.
@@ -119,6 +142,7 @@ final class LiveActivityManager {
     /// The app is going away from the Gateway (background, disconnect, another Gateway). An ending
     /// stays on the Lock Screen; unfinished work says when the last update arrived.
     func endActivity(reason: String) {
+        self.setProducerCanRenew(false)
         self.turn = nil
         self.voice = nil
         self.voiceSampleBuffer.reset()
@@ -177,17 +201,25 @@ final class LiveActivityManager {
         if let current = self.currentState {
             next.stepID = current.line == next.line ? current.stepID : current.stepID &+ 1
         }
-        if let activity = self.currentActivity, activity.activityState == .active,
-           activity.attributes.agentName == self.identity.agentName,
+        let attributes = LiveActivityPayload.attributes(agentName: self.identity.agentName, sessionKey: sessionKey)
+        guard let bounded = LiveActivityPayload.fit(next, attributes: attributes) else {
+            // Even the session link cannot fit. Do not leave an unrelated or obsolete activity behind.
+            self.endCurrentActivity(reason: "payload_too_large", final: nil, dismissal: .immediate)
+            return
+        }
+        if let activity = self.currentActivity, activity.activityState == .active || activity.activityState == .stale,
+           activity.attributes.agentName == attributes.agentName,
            activity.attributes.sessionKey == sessionKey
         {
-            self.enqueueUpdate(activity: activity, state: next)
+            self.enqueueUpdate(activity: activity, state: bounded)
+            self.updateRenewal()
             return
         }
         if self.currentActivity != nil {
             self.endCurrentActivity(reason: "context_changed", final: nil, dismissal: .immediate)
         }
-        self.startActivity(state: next, sessionKey: sessionKey)
+        self.startActivity(state: bounded, attributes: attributes)
+        self.updateRenewal()
     }
 
     /// Nothing to show. A turn that just ended keeps its ending on the Lock Screen.
@@ -209,8 +241,7 @@ final class LiveActivityManager {
     private func scheduleTerminalExpiry() {
         self.terminalTask?.cancel()
         self.terminalTask = nil
-        guard let terminal = self.tracker.terminal else { return }
-        let deadline = terminal.endedAt.addingTimeInterval(LiveActivityTurnTracker.terminalIslandSeconds)
+        guard self.isEnabled, let deadline = self.tracker.pendingTerminalDeadline(now: .now) else { return }
         self.terminalTask = Task {
             try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
             guard !Task.isCancelled else { return }
@@ -223,19 +254,19 @@ final class LiveActivityManager {
 
     // MARK: - ActivityKit
 
-    private func startActivity(state: OpenClawActivityAttributes.ContentState, sessionKey: String) {
+    private func startActivity(state: OpenClawActivityAttributes.ContentState, attributes: OpenClawActivityAttributes) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             self.logger.info("Live Activities disabled in iOS settings; skipping start")
             return
         }
         do {
             let activity = try Activity.request(
-                attributes: OpenClawActivityAttributes(agentName: self.identity.agentName, sessionKey: sessionKey),
+                attributes: attributes,
                 content: ActivityContent(state: state, staleDate: self.staleDate(for: state)),
                 pushType: nil)
             self.currentActivity = activity
             self.currentState = state
-            self.currentSessionKey = sessionKey
+            self.currentSessionKey = attributes.sessionKey
             self.logger.info("started live activity id=\(activity.id, privacy: .public)")
             // An ending left on the Lock Screen gives way to the new work, so cards never stack.
             for other in Activity<OpenClawActivityAttributes>.activities where other.id != activity.id {
@@ -267,14 +298,52 @@ final class LiveActivityManager {
                     await activity.update(pending.content)
                 }
             }
-            self.updateTask = nil
+            if self.currentActivity?.id == activity.id { self.updateTask = nil }
+        }
+    }
+
+    func setProducerCanRenew(_ available: Bool) {
+        self.producerCanRenew = available
+        self.updateRenewal()
+    }
+
+    private func updateRenewal() {
+        guard self.producerCanRenew, self.isEnabled, self.currentActivity != nil,
+              Self.renewedState(self.currentState, now: .now) != nil
+        else {
+            self.renewalTask?.cancel()
+            self.renewalTask = nil
+            return
+        }
+        guard self.renewalTask == nil else { return }
+        self.renewalTask = Task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(Self.renewalInterval)) } catch { return }
+                guard !Task.isCancelled, self.producerCanRenew, self.isEnabled,
+                      let activity = self.currentActivity,
+                      let renewed = Self.renewedState(self.currentState, now: .now) else { return }
+                self.enqueueUpdate(activity: activity, state: renewed)
+            }
+        }
+    }
+
+    nonisolated static func renewedState(
+        _ state: OpenClawActivityAttributes.ContentState?, now: Date) -> OpenClawActivityAttributes.ContentState?
+    {
+        guard var state else { return nil }
+        switch state.phase {
+        case .thinking, .working, .listening, .speaking, .muted:
+            state.updatedAt = now
+            return state
+        case .offline, .approval, .question, .finished, .failed:
+            return nil
         }
     }
 
     private func staleDate(for state: OpenClawActivityAttributes.ContentState) -> Date? {
         switch state.phase {
         case .finished, .failed, .offline: nil
-        default: Date().addingTimeInterval(self.staleAfter)
+        default: Date().addingTimeInterval(Self.staleAfter)
         }
     }
 
@@ -308,6 +377,8 @@ final class LiveActivityManager {
         final: OpenClawActivityAttributes.ContentState?,
         dismissal: ActivityUIDismissalPolicy)
     {
+        self.renewalTask?.cancel()
+        self.renewalTask = nil
         guard let activity = self.currentActivity else { return }
         self.updateTask?.cancel()
         self.updateTask = nil

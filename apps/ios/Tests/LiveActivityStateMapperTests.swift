@@ -49,6 +49,122 @@ struct LiveActivityStateMapperTests {
         .init(title: "Running pnpm test", genericTitle: "Running commands", isPending: true),
     ]
 
+    private static func completedTracker() -> LiveActivityTurnTracker {
+        var tracker = LiveActivityTurnTracker()
+        for turn in [Self.turn(), Self.turn(active: false, reply: "Reply in A", replyID: UUID())] {
+            tracker.observe(.init(turn: turn, approval: nil, isConnected: true), identity: Self.identity, now: Self.now)
+        }
+        return tracker
+    }
+
+    @Test func `completed turn does not follow another idle chat`() throws {
+        var tracker = Self.completedTracker()
+        let terminal = try #require(tracker.terminal)
+        #expect(terminal.sessionKey == "agent:main:fix")
+        var next = Self.turn(active: false)
+        next.sessionKey = "agent:other:idle"
+        let input = LiveActivityTurnInput(turn: next, approval: nil, isConnected: true)
+        tracker.observe(input, identity: Self.identity, now: Self.now.addingTimeInterval(1))
+        #expect(tracker.terminal == nil)
+        #expect(LiveActivityStateMapper.state(
+            turn: input,
+            terminal: tracker.terminal,
+            voice: nil,
+            identity: Self.identity,
+            lastUpdate: Self.now) == nil)
+    }
+
+    @Test func `reenable restores only remaining terminal lifetime`() {
+        var tracker = Self.completedTracker()
+        let deadline = Self.now.addingTimeInterval(120)
+        let remaining = tracker.pendingTerminalDeadline(now: Self.now.addingTimeInterval(90))
+        #expect(remaining == deadline)
+        let expired = tracker.pendingTerminalDeadline(now: deadline)
+        #expect(expired == nil)
+        #expect(tracker.terminal == nil)
+    }
+
+    @Test func `oversized requests keep exact routing and fall back to the app`() throws {
+        let long = String(repeating: "🐙\n\"", count: 2048)
+        let attributes = LiveActivityPayload.attributes(agentName: long, sessionKey: "agent:main:fix")
+        let approval = LiveActivityApprovalInput(
+            id: "exact-approval",
+            command: long,
+            summary: "Inspect output",
+            allowedDecisions: ["allow-once", "deny"])
+        var question = Self.turn(question: long)
+        question.questionID = "exact-question"
+        question.questionOptions = ["Yes", long]
+        let states = try [
+            #require(Self.state(Self.turn(), approval: approval)),
+            #require(Self.state(question)),
+            #require(Self.state(Self.turn(plan: [.init(text: long, status: .inProgress)]))),
+        ]
+        for state in states {
+            let fitted = try #require(LiveActivityPayload.fit(state, attributes: attributes))
+            let size = try JSONEncoder().encode(fitted).count + JSONEncoder().encode(attributes).count
+            #expect(size <= LiveActivityPayload.byteBudget)
+            #expect(fitted.approvalID == state.approvalID)
+            #expect(fitted.questionID == state.questionID)
+            let view = OpenClawActivityPresentation(state: fitted)
+            if state.phase == .approval {
+                #expect(view.actions == [.review])
+                #expect(view.lockLines.first?.text == "Inspect output")
+                #expect(fitted.command == nil)
+            } else if state.phase == .question {
+                #expect(view.actions == [.answer])
+            } else {
+                #expect(fitted.line?.hasSuffix("…") == true)
+            }
+        }
+        let small = try #require(Self.state(Self.turn()))
+        #expect(LiveActivityPayload.fit(small, attributes: attributes) == small)
+        #expect(LiveActivityPayload.fit(small, attributes: .init(agentName: "A", sessionKey: long)) == nil)
+    }
+
+    @Test func `muted work preserves microphone through widget decoding`() throws {
+        let voice = LiveActivityVoiceInput(isListening: false, isSpeaking: false, isMuted: true, samples: nil)
+        let working = try #require(Self.state(Self.turn(steps: Self.tools), voice: voice))
+        let decoded = try JSONDecoder().decode(
+            OpenClawActivityAttributes.ContentState.self,
+            from: JSONEncoder().encode(working))
+        #expect(decoded.phase == .working)
+        #expect(OpenClawActivityPresentation(state: decoded).call == .init(isMuted: true, showsStop: true))
+    }
+
+    @MainActor @Test func `quiet call renews before staleness without audio`() throws {
+        let voice = LiveActivityVoiceInput(isListening: false, isSpeaking: false, isMuted: true, samples: nil)
+        let state = try #require(Self.state(Self.turn(active: false), voice: voice))
+        let tick = Self.now.addingTimeInterval(LiveActivityManager.renewalInterval)
+        #expect(tick < Self.now.addingTimeInterval(LiveActivityManager.staleAfter))
+        let renewed = try #require(LiveActivityManager.renewedState(state, now: tick))
+        #expect(renewed.updatedAt == tick)
+        #expect(tick.addingTimeInterval(LiveActivityManager.staleAfter) > Self.now.addingTimeInterval(301))
+        #expect(OpenClawActivityPresentation(state: renewed).call == .init(isMuted: true, showsStop: false))
+        for phase in [OpenClawActivityAttributes.ContentState.Phase.offline, .finished, .failed, .approval, .question] {
+            var ineligible = state
+            ineligible.phase = phase
+            #expect(LiveActivityManager.renewedState(ineligible, now: tick) == nil)
+        }
+    }
+
+    @Test func `previous widget payloads load without microphone field`() throws {
+        typealias State = OpenClawActivityAttributes.ContentState
+        let decoder = JSONDecoder()
+        let previous = try decoder.decode(
+            State.self,
+            from: Data(#"{"phase":"muted","caption":"Agent","inCall":true}"#.utf8))
+        #expect(previous.isMicrophoneMuted)
+        #expect(OpenClawActivityPresentation(state: previous).call?.isMuted == true)
+        let legacy = try decoder.decode(
+            State.self,
+            from: Data(#"{"status":"toolRunning","startedAt":123,"agentBadge":"A","toolName":"read"}"#.utf8))
+        #expect(legacy.phase == .working)
+        #expect(legacy.badge == "A")
+        #expect(legacy.updatedAt == Date(timeIntervalSinceReferenceDate: 123))
+        #expect(OpenClawActivityPresentation(state: legacy, isStale: true).compactMark == .offline)
+    }
+
     @Test func `a turn without a step yet is thinking`() throws {
         let state = try #require(Self.state(Self.turn()))
         let presentation = OpenClawActivityPresentation(state: state)

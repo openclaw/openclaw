@@ -68,6 +68,7 @@ struct OpenClawActivityAttributes: ActivityAttributes {
         var avatarFile: String?
         /// Voice chat is on. The activity shows Mute and End call.
         var inCall: Bool
+        var isMicrophoneMuted: Bool
         var canStopWork: Bool
         /// The open question's card, so a choice can answer it.
         var questionID: String?
@@ -94,6 +95,7 @@ struct OpenClawActivityAttributes: ActivityAttributes {
             badge: String? = nil,
             avatarFile: String? = nil,
             inCall: Bool = false,
+            isMicrophoneMuted: Bool = false,
             canStopWork: Bool = false,
             questionID: String? = nil,
             questionOptions: [String]? = nil,
@@ -115,6 +117,7 @@ struct OpenClawActivityAttributes: ActivityAttributes {
             self.badge = badge
             self.avatarFile = avatarFile
             self.inCall = inCall
+            self.isMicrophoneMuted = isMicrophoneMuted
             self.canStopWork = canStopWork
             self.questionID = questionID
             self.questionOptions = questionOptions
@@ -125,7 +128,7 @@ struct OpenClawActivityAttributes: ActivityAttributes {
         private enum CodingKeys: String, CodingKey {
             case phase, caption, line, lockLine, previousLine, previousLockLine, nextLine, command
             case approvalID, allowedDecisions, reply, updatedAt, badge, avatarFile, inCall, canStopWork
-            case questionID, questionOptions
+            case questionID, questionOptions, isMicrophoneMuted
             case voiceSamples, stepID
         }
 
@@ -164,6 +167,8 @@ struct OpenClawActivityAttributes: ActivityAttributes {
                 badge: container.decodeIfPresent(String.self, forKey: .badge),
                 avatarFile: container.decodeIfPresent(String.self, forKey: .avatarFile),
                 inCall: container.decodeIfPresent(Bool.self, forKey: .inCall) ?? false,
+                isMicrophoneMuted: container
+                    .decodeIfPresent(Bool.self, forKey: .isMicrophoneMuted) ?? (phase == .muted),
                 canStopWork: container.decodeIfPresent(Bool.self, forKey: .canStopWork) ?? false,
                 questionID: container.decodeIfPresent(String.self, forKey: .questionID),
                 questionOptions: container.decodeIfPresent([String].self, forKey: .questionOptions),

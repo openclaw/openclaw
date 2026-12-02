@@ -18,7 +18,8 @@ enum LiveActivityFixture {
 
     static func play(_ name: String) async {
         let manager = LiveActivityManager.shared
-        manager.updateIdentity(agentName: "Molty", badge: "M", avatar: self.avatar(), agentID: "main")
+        manager.updateContext(self.idle(), agentName: "Molty", badge: "M", avatar: self.avatar(), agentID: "main")
+        manager.setProducerCanRenew(true)
         if let tour = self.tours[name] {
             for (state, seconds) in tour {
                 self.apply(state)
@@ -41,6 +42,7 @@ enum LiveActivityFixture {
 
     private static var tours: [String: [(String, Double)]] {
         var tours = ["tour": self.tourParts.flatMap(\.self)]
+        tours["switch-after-finish"] = [("finished", 8), ("other-chat", 10)]
         for (index, part) in self.tourParts.enumerated() {
             tours["tour-\(index + 1)"] = part
         }
@@ -49,13 +51,15 @@ enum LiveActivityFixture {
 
     private static func apply(_ name: String) {
         let manager = LiveActivityManager.shared
-        if ["listening", "speaking", "muted", "voice-working"].contains(name) {
+        let workingCall = name == "voice-working" || name == "muted-working"
+        let muted = name == "muted" || name == "muted-working"
+        if ["listening", "speaking", "muted"].contains(name) || workingCall {
             manager.updateVoice(LiveActivityVoiceInput(
-                isListening: name == "listening" || name == "voice-working",
+                isListening: name == "listening" || workingCall,
                 isSpeaking: name == "speaking",
-                isMuted: name == "muted",
-                samples: name == "muted" ? nil : [60, 140, 90, 200]))
-            manager.updateTurn(name == "voice-working" ? self.input(self.toolTurn()) : self.idle())
+                isMuted: muted,
+                samples: muted ? nil : [60, 140, 90, 200]))
+            manager.updateTurn(workingCall ? self.input(self.toolTurn()) : self.idle())
             return
         }
         manager.updateVoice(nil)
@@ -76,6 +80,16 @@ enum LiveActivityFixture {
                     command: "rm -rf dist && pnpm build",
                     summary: "Clean and rebuild",
                     allowedDecisions: ["allow-once", "deny"])))
+        case "long-approval":
+            manager.updateTurn(self.input(self.toolTurn(), approval: LiveActivityApprovalInput(
+                id: "fixture-long",
+                command: "echo " + String(repeating: "x", count: 8192),
+                summary: "Check the generated output",
+                allowedDecisions: ["deny", "allow-once"])))
+        case "other-chat":
+            manager.updateTurn(self.input(OpenClawChatLiveTurn(
+                sessionKey: "agent:main:other",
+                sessionTitle: "Other chat")))
         case "review":
             manager.updateTurn(self.input(
                 self.planTurn(current: 5),

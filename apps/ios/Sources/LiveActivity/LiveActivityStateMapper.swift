@@ -64,6 +64,9 @@ struct LiveActivityTurnTracker: Equatable {
     private var busyReplyID: UUID?
 
     mutating func observe(_ input: LiveActivityTurnInput?, identity: LiveActivityIdentity, now: Date) {
+        if self.terminal?.sessionKey != input?.turn.sessionKey {
+            self.terminal = nil
+        }
         guard let input else {
             self.busySessionKey = nil
             return
@@ -112,6 +115,12 @@ struct LiveActivityTurnTracker: Equatable {
         return true
     }
 
+    /// Re-enabling uses the original end time, not a new two-minute window.
+    mutating func pendingTerminalDeadline(now: Date) -> Date? {
+        _ = self.expireTerminal(now: now)
+        return self.terminal?.endedAt.addingTimeInterval(Self.terminalIslandSeconds)
+    }
+
     /// Stopped by you: the activity ends right away instead of showing the ending.
     mutating func dismissTerminal() {
         self.terminal = nil
@@ -140,11 +149,12 @@ enum LiveActivityStateMapper {
                 // In voice chat the caption is the agent: you talk to the agent, not to a session.
                 state.caption = identity.agentName
                 state.inCall = true
+                state.isMicrophoneMuted = voice.isMuted
                 state.canStopWork = input.turn.isActive
                 state.previousLine = nil
                 state.previousLockLine = nil
                 state.nextLine = nil
-                state.voiceSamples = voice.samples
+                state.voiceSamples = nil
             }
         } else if let voice {
             state = self.voiceState(voice, identity: identity)
@@ -173,6 +183,7 @@ enum LiveActivityStateMapper {
             phase: phase,
             caption: identity.agentName,
             inCall: true,
+            isMicrophoneMuted: voice.isMuted,
             voiceSamples: phase == .muted ? nil : voice.samples)
     }
 

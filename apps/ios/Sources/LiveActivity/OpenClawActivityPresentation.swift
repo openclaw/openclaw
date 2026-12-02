@@ -112,7 +112,7 @@ struct OpenClawActivityPresentation: Equatable {
                 // In a call the line is the action, never a plan window.
                 self.islandLines = [Line(text: state.line ?? Self.thinking, indicator: .arc, style: .current)]
                 self.lockLines = [Line(text: state.lockScreenLine ?? Self.thinking, indicator: .arc, style: .current)]
-                self.call = CallControls(isMuted: false, showsStop: state.canStopWork)
+                self.call = CallControls(isMuted: state.isMicrophoneMuted, showsStop: state.canStopWork)
             }
         case .approval:
             self.compactMark = .need

@@ -18,22 +18,33 @@ final class LiveActivityCoordinator {
             guard let appModel else { return }
             await Self.perform(command, appModel: appModel)
         }
-        self.observeTurn()
+        self.observeContext()
         self.observeVoice()
         self.observeAudioLevel()
-        self.observeIdentity()
+        self.observeProducerAvailability()
     }
 
     // MARK: - Turn
 
-    private func observeTurn() {
+    private func observeContext() {
         guard let appModel else { return }
         let input = withObservationTracking {
-            Self.turnInput(appModel: appModel)
+            let owner = appModel.chatPresentation
+            return (
+                Self.turnInput(appModel: appModel),
+                owner.presentationAgentName,
+                owner.presentationAgentBadge,
+                owner.presentationAgentAvatar,
+                owner.presentationAgentID)
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observeTurn() }
+            Task { @MainActor in self?.observeContext() }
         }
-        LiveActivityManager.shared.updateTurn(input)
+        LiveActivityManager.shared.updateContext(
+            input.0,
+            agentName: input.1,
+            badge: input.2,
+            avatar: input.3,
+            agentID: input.4)
     }
 
     static func turnInput(appModel: NodeAppModel) -> LiveActivityTurnInput? {
@@ -93,25 +104,16 @@ final class LiveActivityCoordinator {
         LiveActivityManager.shared.updateVoiceLevel(level)
     }
 
-    // MARK: - Identity
+    // MARK: - Producer availability
 
-    private func observeIdentity() {
+    private func observeProducerAvailability() {
         guard let appModel else { return }
-        let identity = withObservationTracking {
-            let owner = appModel.chatPresentation
-            return (
-                name: owner.presentationAgentName,
-                badge: owner.presentationAgentBadge,
-                avatar: owner.presentationAgentAvatar,
-                id: owner.presentationAgentID)
+        let available = withObservationTracking {
+            !appModel.isBackgrounded && appModel.isOperatorGatewayConnected
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observeIdentity() }
+            Task { @MainActor in self?.observeProducerAvailability() }
         }
-        LiveActivityManager.shared.updateIdentity(
-            agentName: identity.name,
-            badge: identity.badge,
-            avatar: identity.avatar,
-            agentID: identity.id)
+        LiveActivityManager.shared.setProducerCanRenew(available)
     }
 
     // MARK: - Buttons
