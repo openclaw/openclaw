@@ -133,7 +133,7 @@ extension ChatTranscriptCacheStoreTests {
         _ = await store.confirmBranchChange(
             .init(sessionKey: "main", agentID: "main"), activeLeafEntryID: "leaf-2", lastError: "Branch changed")
         let parked = try #require(await store.loadCommands().first)
-        #expect(parked.lastError?.hasPrefix("Branch changed\n# branch-park:") == true)
+        #expect(parked.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
 
         #expect(await store.cancelCommand(id: "ambiguous", moveToDraftKey: key, revision: 1) == .missing)
         #expect(await store.loadCommands().map(\.id) == ["ambiguous"])
@@ -169,16 +169,15 @@ extension ChatTranscriptCacheStoreTests {
     @Test func `restore takes only the pinned failure of a row that never left the device`() async throws {
         let key = "agent:main:main"
         let expiredError = OpenClawChatSQLiteTranscriptCache.outboxExpiredError
-        let unconfirmedError = OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
         let stale = Date().timeIntervalSince1970 - OpenClawChatSQLiteTranscriptCache.outboxCommandMaxAge - 60
         #expect(await store.enqueueCommand(outboxCommand(id: "never-sent", text: "never sent", createdAt: stale)))
         #expect(await store.enqueueCommand(outboxCommand(id: "migrated", text: "migrated", createdAt: stale)))
         #expect(await store.enqueueCommand(outboxCommand(
-            id: "retried", text: "retried", createdAt: stale, status: .failed, lastError: unconfirmedError)))
-        // Retrying an unconfirmed row keeps its identity; that row then expires unsent.
+            id: "retried", text: "retried", createdAt: stale, status: .failed, lastError: "rejected")))
+        // Retrying a rejected row keeps its identity; that row then expires after an attempt left the device.
         #expect(await store.markCommandRetriedIfPresent(
             id: "retried",
-            expectation: .init(attemptVersion: 1, retryCount: 0, lastError: unconfirmedError),
+            expectation: .init(attemptVersion: 1, retryCount: 0, lastError: "rejected"),
             agentID: "main",
             deliverySessionKey: "agent:main:main",
             routingContract: "per-sender|main|main",
