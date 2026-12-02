@@ -225,10 +225,11 @@ export async function loginChutes(params: {
   const url = `${CHUTES_AUTHORIZE_ENDPOINT}?${query}`;
   const redirectUri = params.app.redirectUri;
   const redirect = new URL(redirectUri);
-  await params.onAuth({ url });
-  // The listener and the paste step race; the paste step keeps its field open until the answer
-  // fits this sign-in. A redirect that is not a loopback address leaves only the paste.
-  const codeAndState = await waitForLocalOAuthCallback({
+  const linkShown = Promise.withResolvers<void>();
+  // The listener binds before the link is shown; the paste step opens once it is. The paste
+  // keeps its field open until the answer fits this sign-in. A redirect that is not a loopback
+  // address leaves only the paste.
+  const callback = waitForLocalOAuthCallback({
     expectedState: state,
     timeoutMs: 3 * 60 * 1000,
     port: redirect.port ? Number.parseInt(redirect.port, 10) : 80,
@@ -238,8 +239,19 @@ export async function loginChutes(params: {
     hostname: redirect.hostname === "[::1]" ? "::1" : redirect.hostname || "127.0.0.1",
     onProgress: params.onProgress,
     ...(params.signal ? { signal: params.signal } : {}),
-    paste: (pasteSignal) => params.onPrompt({ message: "Paste the redirect URL" }, pasteSignal),
+    paste: async (pasteSignal) => {
+      await linkShown.promise;
+      return await params.onPrompt({ message: "Paste the redirect URL" }, pasteSignal);
+    },
   });
+  // A failed link step also ends the paste wait and the listener; its error is reported below.
+  void linkShown.promise.catch(() => undefined);
+  void callback.catch(() => undefined);
+  await params.onAuth({ url }).then(linkShown.resolve, (error: unknown) => {
+    linkShown.reject(error);
+    throw error;
+  });
+  const codeAndState = await callback;
 
   params.onProgress?.("Exchanging code for tokens...");
   const app = params.app;

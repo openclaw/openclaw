@@ -120,12 +120,11 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
 
       const authorizeUrl = buildAuthorizationUrl(OPENROUTER_OAUTH_REDIRECT_URI);
       ctx.runtime.log(`\nOpen this URL in your LOCAL browser:\n\n${authorizeUrl}\n`);
-      await ctx.openUrl(authorizeUrl).catch(() => undefined);
-      // The paste prompt follows at once; a running spinner would draw over it.
-      progress.stop("Sign-in link ready");
-      // The listener and the paste step race; onProgress keeps the listener open after a
-      // refusal. OpenRouter nests the state inside callback_url, so it is the expected state.
-      const callback = await waitForLocalOAuthCallback({
+      const linkShown = Promise.withResolvers<void>();
+      // The listener binds before the link opens; the paste step opens once it has. onProgress
+      // keeps the listener open after a refusal. OpenRouter nests the state inside
+      // callback_url, so it is the expected state.
+      const callback = waitForLocalOAuthCallback({
         expectedState: state,
         timeoutMs: OPENROUTER_OAUTH_TIMEOUT_MS,
         port: OPENROUTER_OAUTH_CALLBACK_PORT,
@@ -134,8 +133,11 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
         successTitle: "OpenRouter authorization received",
         onProgress: (message, reason) => progress.update(message, reason),
         ...(ctx.signal ? { signal: ctx.signal } : {}),
-        paste: (signal) =>
-          ctx.prompter.text({
+        paste: async (signal) => {
+          await linkShown.promise;
+          // A running spinner would draw over the prompt.
+          progress.stop("Sign-in link ready");
+          return await ctx.prompter.text({
             message: "Paste the OpenRouter redirect URL",
             placeholder: `${OPENROUTER_OAUTH_REDIRECT_URI}?state=...&code=...`,
             signal,
@@ -147,9 +149,13 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
                 return formatErrorMessage(error);
               }
             },
-          }),
+          });
+        },
       });
-      return callback.code;
+      void callback.catch(() => undefined);
+      await ctx.openUrl(authorizeUrl).catch(() => undefined);
+      linkShown.resolve();
+      return (await callback).code;
     })();
     // The link step ended the first progress line before the paste prompt opened.
     progress.stop();

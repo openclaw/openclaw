@@ -191,14 +191,14 @@ it("completes local sign-in from a pasted redirect without a loopback request", 
   const onPrompt = vi.fn<Parameters<typeof loginChutes>[0]["onPrompt"]>(
     async () => `${REDIRECT_URI}?code=code_test&state=${state}`,
   );
-  await expect(
-    login({
-      onAuth: async ({ url }) => {
-        state = new URL(url).searchParams.get("state") ?? "";
-      },
-      onPrompt,
-    }),
-  ).resolves.toMatchObject({ access, refresh });
+  const onAuth = vi.fn(async ({ url }: { url: string }) => {
+    state = new URL(url).searchParams.get("state") ?? "";
+  });
+  await expect(login({ onAuth, onPrompt })).resolves.toMatchObject({ access, refresh });
+  // The listener starts before the browser opens, so a fast browser return is not refused.
+  expect(waitForLocalOAuthCallbackMock.mock.invocationCallOrder[0]).toBeLessThan(
+    onAuth.mock.invocationCallOrder[0]!,
+  );
   expect(onPrompt).toHaveBeenCalledOnce();
   expect(onPrompt.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
 });
