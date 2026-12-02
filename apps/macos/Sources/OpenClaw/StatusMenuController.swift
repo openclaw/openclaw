@@ -225,7 +225,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             case .connected: .connected
             case .connecting: .connecting
             case .disconnected: .disconnected
-            case .degraded: .degraded
+            case .degraded:
+                ControlChannel.protectedTokenFailure(self.controlChannel.state, in: self.state.connectionMode) == nil
+                    ? .degraded : .protectedToken
             }
         }
         let snapshot = StatusMenuDescriptor.Snapshot(

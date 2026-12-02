@@ -68,7 +68,7 @@ struct ConnectionSettingsView: View {
                 self.nearbyGatewaysSection
             }
 
-            self.dashboardSettingsSection
+            if self.protectedTokenFailure == nil { self.dashboardSettingsSection }
         }
         .formStyle(.grouped)
         .onAppear { self.updateActiveWork(active: self.isActive) }
@@ -119,6 +119,7 @@ struct ConnectionSettingsView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if self.protectedTokenFailure != nil, !self.healthShowsTokenHelp { self.tokenHelpLink }
                 }
 
                 Spacer(minLength: 12)
@@ -191,8 +192,26 @@ struct ConnectionSettingsView: View {
         }
     }
 
+    private var protectedTokenFailure: String? {
+        ControlChannel.protectedTokenFailure(ControlChannel.shared.state, in: self.state.connectionMode)
+    }
+
+    private var healthShowsTokenHelp: Bool {
+        guard let failure = self.protectedTokenFailure else { return false }
+        return self.healthStore.degradedSummary == failure
+    }
+
+    private var tokenHelpLink: some View {
+        Link(ControlChannel.tokenHelpTitle, destination: ControlChannel.tokenHelpURL)
+            .environment(\.openURL, AppActivation.shared.openURLAction)
+    }
+
     private var localGatewayFailure: String? {
-        self.state.connectionMode == .local ? self.gatewayManager.lastFailureReason : nil
+        guard self.state.connectionMode == .local else { return nil }
+        let readiness = self.gatewayManager.lastFailureReason
+        guard let token = self.protectedTokenFailure else { return readiness }
+        if let readiness, readiness != token { return "\(readiness)\n\(token)" }
+        return token
     }
 
     private var controlStatusLine: String {
@@ -425,22 +444,30 @@ private enum RemoteStatus: Equatable {
 
 extension ConnectionSettingsView {
     private var healthRow: some View {
-        LabeledContent {
-            HStack(spacing: 8) {
-                Button("Retry now") {
-                    Task { await HealthStore.shared.refresh(onDemand: true) }
+        let showsHelp = self.healthShowsTokenHelp
+        return LabeledContent {
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(spacing: 8) {
+                    Button("Retry now") {
+                        Task { await HealthStore.shared.refresh(onDemand: true) }
+                    }
+                    .disabled(self.healthStore.isRefreshing)
+                    Button("Open logs") { self.revealLogs() }
                 }
-                .disabled(self.healthStore.isRefreshing)
-                Button("Open logs") { self.revealLogs() }
+                if showsHelp { self.tokenHelpLink }
             }
         } label: {
             HStack(spacing: 8) {
                 Circle()
                     .fill(self.healthStore.state.tint)
                     .frame(width: 8, height: 8)
-                Text(self.healthStore.summaryLine)
+                if showsHelp, !self.healthStore.isRefreshing {
+                    Text("Health check could not connect to the local Gateway.")
+                } else {
+                    Text(self.healthStore.summaryLine)
+                }
             }
-            if let detail = self.healthStore.detailLine {
+            if let detail = self.healthStore.detailLine, detail != self.protectedTokenFailure {
                 Text(detail)
             }
         }
