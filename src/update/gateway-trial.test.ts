@@ -172,16 +172,7 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
         termination: "exit",
       });
     } else if (phase) {
-      await writeTrial({
-        v: 2,
-        runId: "pending-update",
-        phase,
-        target: "releases/new/openclaw",
-        previous: "releases/old/openclaw",
-        version: VERSION,
-        attempts: 0,
-        createdAt: Date.now(),
-      });
+      await writeTrial({ ...trialFor("pending-update", phase), attempts: 0 });
     }
     await bootReady();
     await Promise.all(backgroundWork);
@@ -399,7 +390,17 @@ it.each([
     );
     // An earlier healthy receipt must not qualify an unknown current registry.
     if (plugins === "unknown") {
-      await updateWrites.recordUpdateRunVerificationAsync(run.runId, { pluginErrors: [] }, options);
+      await updateWrites.recordUpdateRunVerificationAsync(
+        run.runId,
+        {
+          serviceRunning: true,
+          versionMatch: true,
+          coreReady: true,
+          settled: true,
+          pluginErrors: [],
+        },
+        options,
+      );
     }
     const trial: Trial = {
       ...trialFor(run.runId, status === "succeeded" ? "committed" : "rolled-back"),
