@@ -20,14 +20,20 @@ export type TranscriptMutationOptions = {
   /** The projection writer supplies sibling CTE postimages, which RETURNING cannot reread. */
   writeWindowMutation?: (update: TranscriptWindowUpdate) => SessionTranscriptAuthority | undefined;
   projectionReady?: boolean;
+  unchangedPrefix?: SessionTranscriptAuthority["unchangedPrefix"];
 };
 
-export function projectTranscriptMutationPublication(
-  rowTranscript: SessionRowTranscriptProjection | undefined,
-  publicationAssistant: SessionTranscriptAuthority["lastAssistantMessage"],
-): Pick<
+export function projectTranscriptMutationPublication({
+  rowTranscript,
+  publicationAssistant,
+  unchangedPrefix,
+}: TranscriptMutationOptions): Pick<
   SessionTranscriptAuthority,
-  "hasMessages" | "lastMessagePreview" | "lastAssistantMessage" | "terminalModel"
+  | "hasMessages"
+  | "lastMessagePreview"
+  | "lastAssistantMessage"
+  | "terminalModel"
+  | "unchangedPrefix"
 > {
   return {
     ...(rowTranscript
@@ -38,6 +44,7 @@ export function projectTranscriptMutationPublication(
           terminalModel: rowTranscript.terminalModel,
         }
       : {}),
+    ...(unchangedPrefix && { unchangedPrefix }),
     ...(publicationAssistant !== undefined ? { lastAssistantMessage: publicationAssistant } : {}),
   };
 }

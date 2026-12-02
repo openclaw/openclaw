@@ -500,7 +500,8 @@ For its remote exceptions, `.crabbox.yaml` defaults to `boat` and local Actions
 hydration. The OpenClaw wrapper selects `class: fast` (8 vCPU / 16 GB) for new
 Boat leases unless sizing or an alternate `CRABBOX_CONFIG` is explicit. The
 repository keeps `class: standard`: native Crabbox uses 4 vCPU / 8 GB on Boat,
-and other providers retain their existing sizing. Boat account environment secrets
+and other providers retain their existing sizing. New AWS Linux builds require
+16 GiB by default ([remote proof](/reference/test/remote-proof)). Boat account environment secrets
 are disabled with `asciiBox.noEnv`; `asciiBox.noSnapshots` disables snapshots and
 `asciiBox.visibility: private` keeps new VMs private. The configured Crabbox
 environment allowlist still applies. Explicit Blacksmith Testbox workflows

@@ -66,7 +66,8 @@ struct ChatActivityChild: Equatable, Identifiable {
             let r = (right.createdAt ?? right.startedAt ?? .greatestFiniteMagnitude, right.startedAt ?? 0, right.key)
             return l < r
         }.enumerated().map { index, row in
-            Self(
+            let activeModel = ChatPayloadDecoding.trimmedNonEmptyString(row.activeModel)
+            return Self(
                 key: row.key,
                 name: ChatSessionSidebarModel.displayName(for: row),
                 state: self.state(of: row),
@@ -74,8 +75,8 @@ struct ChatActivityChild: Equatable, Identifiable {
                 endedAt: row.endedAt,
                 runtimeMs: row.runtimeMs,
                 order: index,
-                model: row.model,
-                modelProvider: row.modelProvider)
+                model: activeModel ?? row.model,
+                modelProvider: activeModel == nil ? row.modelProvider : row.activeModelProvider)
         }
     }
 }
