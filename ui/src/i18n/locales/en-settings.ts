@@ -1421,6 +1421,8 @@ const enSettings = {
         "Open {name} on the computer running OpenClaw and check its sign-in, then check again.",
       signInCommandHint:
         "Run {command} in a terminal on the computer running OpenClaw to sign in, then check again.",
+      updateCommandHint:
+        "{name} could not list models. Update it with {command} in a terminal on the computer running OpenClaw, then check again.",
       discoveryHint:
         "Open {name} on the computer running OpenClaw and check its access and sign-in, then check again.",
       toggle: "Use {name}",

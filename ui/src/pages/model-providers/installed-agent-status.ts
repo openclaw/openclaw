@@ -9,6 +9,8 @@ export type InstalledAgent = {
   enabled: boolean;
   /** Terminal command that signs the app's own CLI in on the Gateway host. */
   signInCommand?: string;
+  /** Terminal command that updates the app's own CLI when it cannot list models. */
+  updateCommand?: string;
 };
 
 const INSTALLATION_STATUS = {
@@ -43,7 +45,13 @@ export function installedAgentStatus(params: {
     if (typeof configuredEnabled === "boolean") {
       status = { kind: "warn", labelKey: "modelProviders.status.modelsUnavailable" };
     }
-    hint = t("modelProviders.installedAgents.discoveryHint", { name: agent.name });
+    // An app's own CLI that cannot list models is most often too old to serve ACP.
+    hint = agent.updateCommand
+      ? t("modelProviders.installedAgents.updateCommandHint", {
+          name: agent.name,
+          command: agent.updateCommand,
+        })
+      : t("modelProviders.installedAgents.discoveryHint", { name: agent.name });
   } else if (card && card.availableModelCount > 0) {
     status = { kind: "ok", labelKey: "modelProviders.installedAgents.status.modelsAvailable" };
   } else if (!card?.checkingModels && !params.discovering()) {

@@ -87,9 +87,9 @@ providers, and billing. See the
 
 Antigravity runs as `agy acp` when the Antigravity CLI (1.5 or later) is on `PATH`; it uses the
 CLI's own Google sign-in (`agy acp --login`) and account model catalog.
-An installed standalone `agy_acp_server.par` runtime from the ACP registry (`agy_acp_server.exe` on
-Windows) keeps priority, with its own sign-in. A configured `agents.antigravity` command replaces
-both. See the
+Without the CLI on `PATH`, the standalone `agy_acp_server.par` runtime from the ACP registry
+(`agy_acp_server.exe` on Windows) is the fallback, with its own sign-in. A configured
+`agents.antigravity` command replaces both. See the
 [Antigravity setup notes](https://docs.openclaw.ai/tools/acp-agents-setup#google-antigravity-in-native-chat).
 
 Catalog refresh closes its local connection. The native agent owns any history it creates.

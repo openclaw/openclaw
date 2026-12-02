@@ -15,6 +15,7 @@ import type { OpenClawPluginService, OpenClawPluginServiceContext } from "../run
 import { prepareAcpxCodexAuthConfig } from "./codex-auth-bridge.js";
 import { DEFAULT_ACPX_TIMEOUT_SECONDS } from "./config-schema.js";
 import { resolveAcpxPluginConfig, toAcpMcpServers } from "./config.js";
+import { withNativeCliLaunches } from "./native-cli-launch.js";
 import {
   ACPX_PROBE_LEASE_SESSION_KEY,
   createAcpxProcessLeaseStore,
@@ -310,7 +311,9 @@ export function createAcpxRuntimeService(
           openclawProcessLeaseStore: processLeaseStore,
           openclawWrapperRoot: wrapperRoot,
           sessionStore: createFileSessionStore({ stateDir: pluginConfig.stateDir }),
-          agentRegistry: createAgentRegistry({ overrides: pluginConfig.agents }),
+          agentRegistry: createAgentRegistry({
+            overrides: withNativeCliLaunches(pluginConfig.agents),
+          }),
           getProbeAgent,
           mcpServers: toAcpMcpServers(pluginConfig.mcpServers),
           pluginToolsMcpBridgeEnabled: pluginConfig.pluginToolsMcpBridge,

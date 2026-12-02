@@ -19,7 +19,6 @@ import type {
   McpServerConfig,
   ResolvedAcpxPluginConfig,
 } from "./config-schema.js";
-import { resolveNativeCliAgentDefaults } from "./native-cli-launch.js";
 export { type ResolvedAcpxPluginConfig } from "./config-schema.js";
 
 const MANAGED_MCP_BRIDGES = [
@@ -220,7 +219,7 @@ export function resolveAcpxPluginConfig(params: {
     openClawToolsMcpBridge,
     moduleUrl: params.moduleUrl,
   });
-  const configuredAgents = Object.fromEntries(
+  const agents = Object.fromEntries(
     Object.entries(normalized.agents ?? {}).map(([name, entry]) => {
       const cmd = entry.command;
       // Only explicit absolute paths bypass parsing; workspace files must not
@@ -229,8 +228,6 @@ export function resolveAcpxPluginConfig(params: {
       return [normalizeLowercaseStringOrEmpty(name), [...command, ...(entry.args ?? [])]];
     }),
   );
-  // A configured command always wins over a native agent's own CLI launch.
-  const agents = { ...resolveNativeCliAgentDefaults(configuredAgents), ...configuredAgents };
 
   return {
     cwd,

@@ -5,7 +5,6 @@
 - Control UI: show a dismissible Inbox notice in the last day of a Google AI Ultra plan sign-in, with a link to sign in again in Models. Dismissals stay saved for that sign-in after reloading.
 - Setup: `openclaw setup --baseline` no longer writes the starter workspace files (`AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md`) or runs `git init`; the agent's first conversation creates them. Scripts that edit the generated templates right after baseline setup should ship their own files instead; the first conversation keeps existing files.
 - Models: OpenAI-protocol routes that accept the `strict` tool field (native OpenAI, Azure OpenAI, OpenRouter, or `compat.supportsStrictMode: true`) now send every tool with `strict: false`. Strict tools measured slower on gpt-6.2-sol (about +0.4 s per request) with no fewer invalid tool arguments. Custom endpoints that do not declare the field send tools exactly as before.
-- ACP: Google Antigravity in **Models → Installed agents** now runs through the `agy` CLI (`agy acp`, CLI 1.5 or later) when it is on the Gateway's `PATH`, using the CLI's own sign-in. A signed-in CLI lists its models with no download, `PATH` edit, `ANTIGRAVITY_HARNESS_PATH` or `settings.json`. A CLI that is not signed in shows **Sign-in required** with the command to run (`agy acp --login`). An installed standalone `agy_acp_server.par` runtime keeps priority as before, and a configured `agents.antigravity` command still wins.
 
 ### Fixes
 

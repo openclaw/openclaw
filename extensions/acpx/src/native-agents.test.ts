@@ -2,8 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
-import { resolveAcpxPluginConfig } from "./config.js";
-import { listAcpxNativeAgents } from "./native-agents.js";
+import { createAcpxAgentRegistry, listAcpxNativeAgents } from "./native-agents.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const antigravity = [
@@ -32,30 +31,36 @@ function hostPath(files: Record<string, string>) {
   return dir;
 }
 
-it.skipIf(process.platform === "win32")(
-  "launches Antigravity through its CLI's own ACP server when the CLI is on PATH",
-  () => {
-    const dir = hostPath({ agy: agyBody });
-    const agy = path.join(dir, "agy");
+const launchOf = (rawConfig: unknown) =>
+  createAcpxAgentRegistry(rawConfig).inspect("antigravity")?.launch;
+const registryRuntime: Record<string, string> = { "agy_acp_server.par": "process.exit(0);" };
 
-    expect(resolveAcpxPluginConfig({ rawConfig: {} }).agents.antigravity).toEqual([agy, "acp"]);
-    expect(listAcpxNativeAgents({}, antigravity)).toEqual([
-      expect.objectContaining({ installation: "installed", signInCommand: `${agy} acp --login` }),
-    ]);
+it.skipIf(process.platform === "win32")(
+  "launches Antigravity through its CLI's own ACP server first when the CLI is on PATH",
+  () => {
+    for (const files of [{ agy: agyBody }, { ...registryRuntime, agy: agyBody }]) {
+      const agy = path.join(hostPath(files), "agy");
+
+      expect(launchOf({})).toEqual({ kind: "installed", argv: [agy, "acp"] });
+      expect(listAcpxNativeAgents({}, antigravity)).toEqual([
+        expect.objectContaining({
+          installation: "installed",
+          signInCommand: `${agy} acp --login`,
+          updateCommand: `${agy} update`,
+        }),
+      ]);
+    }
   },
 );
 
 it.skipIf(process.platform === "win32")(
-  "keeps an installed registry runtime, with or without the CLI",
+  "falls back to the registry runtime without the CLI",
   () => {
-    const registryRuntime: Record<string, string> = { "agy_acp_server.par": "process.exit(0);" };
-    for (const files of [registryRuntime, { ...registryRuntime, agy: agyBody }]) {
-      hostPath(files);
-      expect(resolveAcpxPluginConfig({ rawConfig: {} }).agents).toStrictEqual({});
-      const [agent] = listAcpxNativeAgents({}, antigravity);
-      expect(agent).toMatchObject({ installation: "installed" });
-      expect(agent).not.toHaveProperty("signInCommand");
-    }
+    const par = path.join(hostPath(registryRuntime), "agy_acp_server.par");
+    expect(launchOf({})).toEqual({ kind: "installed", argv: [par] });
+    const [agent] = listAcpxNativeAgents({}, antigravity);
+    expect(agent).toMatchObject({ installation: "installed" });
+    expect(agent).not.toHaveProperty("signInCommand");
 
     hostPath({});
     expect(listAcpxNativeAgents({}, antigravity)).toEqual([
@@ -68,9 +73,7 @@ it.skipIf(process.platform === "win32")("keeps a configured Antigravity command"
   const dir = hostPath({ agy: agyBody, custom: "process.exit(0);" });
   const rawConfig = { agents: { antigravity: { command: path.join(dir, "custom") } } };
 
-  expect(resolveAcpxPluginConfig({ rawConfig }).agents.antigravity).toEqual([
-    path.join(dir, "custom"),
-  ]);
+  expect(launchOf(rawConfig)).toEqual({ kind: "installed", argv: [path.join(dir, "custom")] });
   const [agent] = listAcpxNativeAgents(rawConfig, antigravity);
   expect(agent).toMatchObject({ installation: "installed" });
   expect(agent).not.toHaveProperty("signInCommand");

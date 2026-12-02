@@ -2,7 +2,7 @@ import { createAgentRegistry } from "acpx/agent-registry";
 import { renderAgentCommand } from "./command-line.js";
 import { AcpxNativeAgentsSchema, type AcpxNativeAgentId } from "./config-schema.js";
 import { resolveAcpxPluginConfig } from "./config.js";
-import { resolveNativeCliLaunch } from "./native-cli-launch.js";
+import { resolveNativeCliLaunch, withNativeCliLaunches } from "./native-cli-launch.js";
 
 type NativeAgentDescriptor = {
   id: AcpxNativeAgentId;
@@ -15,6 +15,8 @@ type AcpxNativeAgentStatus = NativeAgentDescriptor & {
   enabled: boolean;
   /** Terminal command that signs the agent's own CLI in on the Gateway host. */
   signInCommand?: string;
+  /** Terminal command that updates the agent's own CLI when it cannot serve ACP. */
+  updateCommand?: string;
 };
 
 export function isAcpxNativeAgentEnabled(flags: unknown, agent: AcpxNativeAgentId): boolean {
@@ -23,7 +25,7 @@ export function isAcpxNativeAgentEnabled(flags: unknown, agent: AcpxNativeAgentI
 
 export function createAcpxAgentRegistry(rawConfig: unknown) {
   const config = resolveAcpxPluginConfig({ rawConfig });
-  return createAgentRegistry({ overrides: config.agents });
+  return createAgentRegistry({ overrides: withNativeCliLaunches(config.agents) });
 }
 
 export function listAcpxNativeAgents(
@@ -34,17 +36,20 @@ export function listAcpxNativeAgents(
   const registry = createAgentRegistry({ overrides: config.agents });
   const enabled = AcpxNativeAgentsSchema.parse(rawConfig?.nativeAgents);
   return agents.map((agent): AcpxNativeAgentStatus => {
-    const cliLaunch = resolveNativeCliLaunch(agent.id);
-    const launch = config.agents[agent.id];
-    const usesCli =
-      cliLaunch !== undefined &&
-      Array.isArray(launch) &&
-      launch.join("\0") === cliLaunch.argv.join("\0");
+    // A configured command replaces the agent's own CLI launch.
+    const cli = Object.hasOwn(config.agents, agent.id)
+      ? undefined
+      : resolveNativeCliLaunch(agent.id);
     return {
       ...agent,
-      installation: registry.inspect(agent.id)?.launch.kind ?? "unverified",
+      installation: cli ? "installed" : (registry.inspect(agent.id)?.launch.kind ?? "unverified"),
       enabled: enabled?.[agent.id] !== false,
-      ...(usesCli ? { signInCommand: renderAgentCommand(cliLaunch.signInCommand) } : {}),
+      ...(cli
+        ? {
+            signInCommand: renderAgentCommand(cli.signInCommand),
+            updateCommand: renderAgentCommand(cli.updateCommand),
+          }
+        : {}),
     };
   });
 }
