@@ -1,4 +1,7 @@
-import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
+import {
+  resolveNonDefaultTemperatureEffort,
+  resolveOpenAIThinkingApi,
+} from "@openclaw/model-catalog-core/model-catalog-types";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 /**
  * OpenAI-compatible reasoning-effort normalization. Different GPT families
@@ -191,11 +194,10 @@ export function supportsOpenAITemperature(
     }
   }
   const id = normalizeModelId(typeof model.id === "string" ? model.id : undefined);
-  if (id === "gpt-5.5" && temperature !== undefined && temperature !== 1) {
-    const api = resolveOpenAIThinkingApi(model.api);
-    if (api === "openai-completions" || api === "openai-responses") {
-      // Omitting effort lets the endpoint choose its default reasoning.
-      return effort === "none";
+  if (temperature !== undefined && temperature !== 1) {
+    const requiredEffort = resolveNonDefaultTemperatureEffort(id, model.api);
+    if (requiredEffort !== undefined) {
+      return effort === requiredEffort;
     }
   }
   return (
