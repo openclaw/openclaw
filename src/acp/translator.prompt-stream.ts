@@ -24,6 +24,7 @@ import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
 import { AcpTranslatorDisconnects } from "./translator.disconnects.js";
 import type {
   AcpAgentWaitResult,
+  AcpDisconnectContext,
   AcpPendingApprovalRelay,
   AcpPendingPrompt,
 } from "./translator.prompt-state.js";
@@ -97,7 +98,8 @@ export class AcpTranslatorPromptStream {
       gateway,
       this.pendingPrompts,
       (sessionId, runId) => this.getPendingPrompt(sessionId, runId),
-      (sessionId, pending, result) => this.settleRecoveredPrompt(sessionId, pending, result),
+      (sessionId, pending, result, context) =>
+        this.settleRecoveredPrompt(sessionId, pending, result, context),
       (pending, error, options) => this.rejectPendingPrompt(pending, error, options),
       log,
     );
@@ -659,8 +661,17 @@ export class AcpTranslatorPromptStream {
     sessionId: string,
     pending: AcpPendingPrompt,
     result: AcpAgentWaitResult,
+    context: AcpDisconnectContext,
   ): Promise<void> {
     const reply = await this.readCommittedReply(pending, result);
+    if (
+      reply.unavailable === "history-request-failed" &&
+      pending.disconnectContext &&
+      pending.disconnectContext !== context
+    ) {
+      // The newer disconnect owns the next history read and its grace deadline.
+      return;
+    }
     // A live final or cancellation can win while history is being read.
     if (!this.claimPendingPrompt(pending)) {
       return;

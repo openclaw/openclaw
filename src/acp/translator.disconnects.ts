@@ -23,6 +23,7 @@ export class AcpTranslatorDisconnects {
       sessionId: string,
       pending: AcpPendingPrompt,
       result: AcpAgentWaitResult,
+      context: AcpDisconnectContext,
     ) => Promise<void>,
     private readonly rejectPendingPrompt: (
       pending: AcpPendingPrompt,
@@ -191,7 +192,7 @@ export class AcpTranslatorDisconnects {
       result?.status === "error" ||
       (result?.status === "timeout" && hasVisibleReply)
     ) {
-      await this.settleRecoveredPrompt(sessionId, currentPending, result);
+      await this.settleRecoveredPrompt(sessionId, currentPending, result, disconnectContext);
       return false;
     }
     if (deadlineExpired) {

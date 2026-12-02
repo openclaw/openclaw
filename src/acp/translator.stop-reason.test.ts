@@ -23,7 +23,9 @@ const emptyReply = { status: "ok", terminalReply: { disposition: "empty" } };
 const timeout = { status: "timeout" };
 type RequestHandler = (params?: Record<string, unknown>) => unknown;
 
-function harness(options: { send?: RequestHandler; wait?: RequestHandler } = {}) {
+function harness(
+  options: { send?: RequestHandler; wait?: RequestHandler; history?: RequestHandler } = {},
+) {
   const sessionStore = createInMemorySessionStore();
   sessionStore.createSession({ sessionId, sessionKey, cwd: "/tmp" });
   const eventLedger = createTestAcpEventLedger();
@@ -46,6 +48,9 @@ function harness(options: { send?: RequestHandler; wait?: RequestHandler } = {})
       nextSend.resolve(runId);
       nextSend = createDeferred<string>();
       return options.send ? options.send(params) : new Promise<never>(() => {});
+    }
+    if (method === "chat.history") {
+      return options.history?.(params) ?? {};
     }
     return method === "agent.wait" ? (options.wait?.(params) ?? {}) : {};
   });
@@ -271,6 +276,39 @@ describe("acp translator stop reason mapping", () => {
     expect(prompt.settlement).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     await expect(prompt.result).rejects.toThrow("Gateway disconnected: 1006: second disconnect");
+  });
+
+  it("recovers the saved reply after a second disconnect interrupts history", async () => {
+    vi.useFakeTimers();
+    const entered = createDeferred();
+    let runId = "";
+    const history = vi.fn((): unknown => ({
+      messages: [{ role: "assistant", content: "saved reply", __openclaw: { runId } }],
+    }));
+    const h = harness({
+      send: () => ({}),
+      wait: () => ({ status: "ok", terminalReply: { disposition: "visible" } }),
+      history,
+    });
+    history.mockImplementationOnce(() => {
+      h.agent.handleGatewayDisconnect("1006: second disconnect");
+      entered.resolve();
+      throw closeError();
+    });
+    const prompt = h.start();
+    runId = await prompt.sent;
+    reconnect(h.agent);
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(prompt.settlement).not.toHaveBeenCalled();
+    h.agent.handleGatewayReconnect();
+    await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
+    const chunks = h.sessionUpdate.mock.calls
+      .map(([event]) => event.update)
+      .filter((update) => update.sessionUpdate === "agent_message_chunk");
+    expect(chunks).toEqual([
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "saved reply" } },
+    ]);
   });
 
   it("isolates replacement disconnect handling from a cancelled send's late success", async () => {
