@@ -14,7 +14,8 @@ import {
 } from "./build-artifact-cache.mts";
 import {
   hashVitestWorkerArtifact,
-  verifyVitestWorkerArtifacts,
+  verifyVitestWorkerInputs,
+  verifyVitestWorkerOutputs,
   type VitestWorkerManifest,
 } from "./vitest-worker-artifacts.mts";
 import type { VitestWorkerPreset } from "./vitest-worker-descriptor.mts";
@@ -233,14 +234,15 @@ export async function createVitestWorkerCache(
         const bytes = await fs.promises.readFile(path.join(location.outputRoot, "manifest.json"));
         manifest = JSON.parse(bytes.toString("utf8"));
         const inventory = outputInventory(directory, manifest, bytes);
-        if (
-          !inventory ||
-          !matchesInventory(record, manifest, inventory) ||
-          !(await hasExactInventory(location.outputRoot, inventory, false))
-        ) {
+        if (!inventory || !matchesInventory(record, manifest, inventory)) {
           return undefined;
         }
-        await verifyVitestWorkerArtifacts(location.outputRoot, manifest);
+        // Changed source cannot reuse this generation; avoid walking its output tree.
+        await verifyVitestWorkerInputs(manifest);
+        if (!(await hasExactInventory(location.outputRoot, inventory, false))) {
+          return undefined;
+        }
+        await verifyVitestWorkerOutputs(location.outputRoot, manifest);
         outputs = inventory;
       } catch {
         return undefined;

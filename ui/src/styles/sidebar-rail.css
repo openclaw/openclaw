@@ -247,15 +247,17 @@
       color: var(--text-strong);
     }
 
-    /* Preserve the build's existing hover guard while splitting the subject keys. */
     @media (hover: hover) {
-      &:hover,
-      &[aria-current="page"],
-      &[aria-pressed="true"],
-      &.nav-item--active {
+      &:hover {
         --rail-control-surface: var(--rail-hover-surface);
         background: var(--rail-control-surface);
         color: var(--text-strong);
+      }
+
+      &[aria-current="page"]:hover,
+      &[aria-pressed="true"]:hover,
+      &.nav-item--active:hover {
+        --rail-control-surface: var(--rail-selected-hover-surface);
       }
     }
 
@@ -263,12 +265,8 @@
     &[aria-pressed="true"],
     &.nav-item--active {
       --rail-control-surface: var(--sidebar-rail-selected-surface);
-    }
-
-    &[aria-current="page"]:hover,
-    &[aria-pressed="true"]:hover,
-    &.nav-item--active:hover {
-      --rail-control-surface: var(--rail-selected-hover-surface);
+      background: var(--rail-control-surface);
+      color: var(--text-strong);
     }
 
     &:active {

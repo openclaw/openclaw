@@ -164,13 +164,20 @@ request; these handlers neither create catalog offers nor activate Worker routes
 Google format declarations and Bedrock embedding offers still require their
 schema/runtime owners' qualification.
 
+Bedrock memory calls require the exact `aws-bedrock` / `embed_text` POST route,
+matching native formats and one of the nine qualified `bedrock/<upstream>` text
+identities. Regional profiles and model aliases do not inherit that permission.
+The catalog must be a recent observation scoped to the same router proxy key.
+An OpenAI-format offer cannot substitute for this contract. These checks preserve
+native and manifest model binding without consulting or signing with AWS credentials.
+
 Direct providers and ClawRouter share the native client builders and vector
 readers. Every response batch must have complete, finite vectors with the admitted
 count and dimensions. The consumer stages split batches until all requests succeed.
 Routed Bedrock Cohere v4 accepts 256, 512, 1024, or 1536 dimensions.
 The direct Bedrock plugin also passes 384 and 768 to its configured endpoint.
 Known Google and Bedrock model IDs supply the input limit for memory chunking.
-For custom catalog aliases the upstream model is known only after discovery.
+For supported non-Bedrock catalog aliases the upstream model is known only after discovery.
 Oversized text for a lower-limit native alias is rejected before dispatch.
 Dimension/task/input settings partition index identity. Credential refresh,
 cancellation, one 30-second deadline, bounded response bytes and SSRF controls

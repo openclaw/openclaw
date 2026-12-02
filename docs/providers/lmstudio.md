@@ -273,6 +273,11 @@ the default trust.
 
 ### Context overflow
 
+For guided app setup, load a tool-capable model with a context length of at
+least 32,768 tokens. OpenClaw uses the loaded instance’s context length, not
+the advertised maximum. If setup asks for more context, reload the model in
+LM Studio with a larger context length, then try again.
+
 When LM Studio rejects a prompt because it exceeds the loaded context, OpenClaw attempts
 [compaction and retry](/concepts/compaction), including for older servers that report
 `Trying to keep the first N tokens` and `the model is loaded with context length of only M tokens, which is not enough`.

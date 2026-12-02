@@ -10,8 +10,12 @@ struct ChatComposerPanelBridge: ViewModifier {
 
     func body(content: Content) -> some View {
         #if os(iOS)
+        let space = self.panels.map(ObjectIdentifier.init)
         content
-            .anchorPreference(key: ChatComposerSurfaceAnchorKey.self, value: .bounds) { $0 }
+            .onGeometryChange(for: CGRect?.self) { proxy in
+                space.map { proxy.frame(in: .named($0)) }
+            } action: { self.panels?.composerFrame = $0 }
+            .onDisappear { self.panels?.composerFrame = nil }
             .onChange(of: self.panels?.focusRequest) { _, _ in self.composer.focusDraft() }
             .onChange(of: self.composer.isFocused) { _, focused in
                 if focused { self.panels?.dismiss() }
@@ -56,6 +60,8 @@ enum ChatComposerPanel: Equatable {
 @Observable
 final class ChatComposerPanelController {
     private(set) var panel: ChatComposerPanel?
+    /// The composer's bounds in this host's coordinates. Scrolling the transcript does not move it.
+    var composerFrame: CGRect?
     /// The open effort bar's height, so the status strip can sit above it.
     var effortBarHeight: CGFloat = 0
     /// The status strip's surface in global coordinates, kept clear of the bar's tap-outside area.
@@ -117,15 +123,6 @@ extension EnvironmentValues {
     @Entry var openClawChatComposerPanels: ChatComposerPanelController?
 }
 
-/// The composer surface, so the effort bar floats on its top edge and shares its width.
-struct ChatComposerSurfaceAnchorKey: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
 extension View {
     /// Presents the phone composer's model picker sheet and floats its effort bar over this chat.
     public func openClawChatComposerPanels(viewModel: OpenClawChatViewModel) -> some View {
@@ -144,15 +141,16 @@ struct ChatComposerPanelHost: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.openClawChatComposerPanels, self.controller)
-            .overlayPreferenceValue(ChatComposerSurfaceAnchorKey.self) { anchor in
+            .overlay {
                 GeometryReader { proxy in
-                    if self.controller.panel == .effort, let anchor {
-                        self.effortBar(composer: proxy[anchor], proxy: proxy)
+                    if self.controller.panel == .effort, let composer = self.controller.composerFrame {
+                        self.effortBar(composer: composer, proxy: proxy)
                     }
                 }
                 // Animate the floating bar, not the chat or its composer while the model sheet dismisses.
                 .animation(self.reduceMotion ? nil : .smooth(duration: 0.22), value: self.controller.panel == .effort)
             }
+            .coordinateSpace(name: ObjectIdentifier(self.controller))
             .sheet(
                 isPresented: Binding(
                     get: { self.controller.panel == .model },
