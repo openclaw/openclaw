@@ -57,6 +57,41 @@ it("keeps pasted /exit in chat and /stop shared", async ({ signal }) => {
   }
 }, 25_000);
 
+it("keeps a /followup draft during reset and sends it once after reset", async ({ signal }) => {
+  const resetReleasePath = path.join(tempDirs.make("openclaw-followup-reset-"), "release");
+  const fixture = await startTuiFixture({
+    env: {
+      OPENCLAW_TUI_PTY_RESET_RELEASE_PATH: resetReleasePath,
+      OPENCLAW_TUI_PTY_SUBMIT_BURST_WINDOW_MS: "50",
+    },
+  });
+  const draft = "/followup Keep these notes";
+  try {
+    await fixture.run.waitForOutput("local ready", 20_000);
+    await fixture.run.write("/reset\r", { delay: false });
+    await fixture.waitForLogEntry((entry) => entry.method === "resetSession", signal);
+    await fixture.run.write(`${draft}\r`, { delay: false });
+    await fixture.run.waitForOutput("session change in progress; wait for /reset to finish");
+    await writeFile(resetReleasePath, "released\n");
+    await fixture.run.waitForOutput("session main (Reset session after)");
+    await waitForSynchronizedFrameRows(
+      fixture.run,
+      (rows) => rows.some((row) => row.includes(draft)),
+      OUTPUT_TIMEOUT_MS,
+    );
+    expect(await sentEntries(fixture.logPath)).toEqual([]);
+    await fixture.run.write("\r", { delay: false });
+    await fixture.waitForLogEntry((entry) => entry.method === "sendChat", signal);
+    await fixture.run.write("/exit\r", { delay: false });
+    expect((await fixture.run.waitForExit()).exitCode).toBe(0);
+    expect(await sentEntries(fixture.logPath)).toMatchObject([
+      { payload: { message: draft, sessionKey: "agent:main:main" } },
+    ]);
+  } finally {
+    await fixture.cleanup();
+  }
+}, 25_000);
+
 for (const nativePaste of [false, true]) {
   const input = nativePaste ? "large paste with default macOS coalescing" : "typed suffix";
   it.skipIf(nativePaste && process.platform !== "darwin")(
