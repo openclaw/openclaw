@@ -58,6 +58,25 @@ describe("channel ingress monitor", () => {
     });
   });
 
+  it("keeps an acknowledged direct delivery running after its transport request closes", async () => {
+    await withQueue(async (queue) => {
+      const monitor = createMonitor(queue, vi.fn());
+      const request = new AsyncWorkScope();
+      const requestClosed = createDeferredCore<void>();
+      const delivery = request.run(() =>
+        monitor.dispatchDirect(async () => {
+          await requestClosed.promise;
+          getAsyncWorkSignal()?.throwIfAborted();
+          await trackAsyncWork(async () => {});
+        }),
+      );
+      request.beginClose(new Error("client closed the webhook connection"));
+      requestClosed.resolve();
+      await expect(delivery).resolves.toBeUndefined();
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+    });
+  });
+
   it("creates named plain and reasoned ingress errors", () => {
     const PayloadError = createChannelIngressError("TestIngressPayloadError");
     const PermanentError = createChannelIngressError<"invalid-event">("TestIngressPermanentError", {
