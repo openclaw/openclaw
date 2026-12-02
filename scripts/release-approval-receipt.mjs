@@ -294,7 +294,7 @@ export function verifyReleaseApprovalReceipt({
   parentRun,
   parentJobs,
   approvals,
-  readLatestRunAttempt,
+  readLatestRunAttempt = () => undefined,
   artifact,
 }) {
   validateReleaseApprovalReceipt(receipt);
@@ -365,7 +365,7 @@ export function verifyReleaseApprovalReceipt({
   const receiptAttempt = Number(receipt.parentRunAttempt);
   if (
     !npmApprovals(approvals).some((entry) => entry.user?.login === receipt.approver) &&
-    (readLatestRunAttempt?.() ?? receiptAttempt) === receiptAttempt
+    (readLatestRunAttempt() ?? receiptAttempt) === receiptAttempt
   ) {
     throw new Error("Release approval approver is not in the approved npm-release history.");
   }
