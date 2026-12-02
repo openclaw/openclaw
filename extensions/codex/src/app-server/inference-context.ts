@@ -14,7 +14,7 @@ const MAX_RETAINED_REQUEST_BYTES = 32 * 1024 * 1024;
 export type CodexInferenceStreamParams = Parameters<
   NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>
 >[0]["streamParams"];
-type PreparedPrefix = { text: string };
+type PreparedPrefix = { text: string; cacheKey?: string };
 const retained = defineCodexBuildState("openclaw.codexPreparedRequests", () => ({
   requests: new Map<PreparedPrefix, { body: JsonObject; bytes: number }>(),
   bytes: 0,
@@ -71,6 +71,7 @@ type Registration = {
   forkPrefix?: JsonObject;
   denyToolCalls: boolean;
   streamParams?: CodexInferenceStreamParams;
+  cacheKey?: string;
   controller: AbortController;
   assertCurrent: () => void;
   release: () => void;
@@ -104,6 +105,8 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       forkPrefix?: JsonObject;
       denyToolCalls?: boolean;
       streamParams?: CodexInferenceStreamParams;
+      /** The run's own prompt-cache key; ChatGPT routes its cache by the session-id header. */
+      cacheKey?: string;
     }) {
       assertOpen();
       params.signal.throwIfAborted();
@@ -131,6 +134,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           forkPrefix: params.forkPrefix,
           denyToolCalls: params.denyToolCalls === true,
           streamParams: params.streamParams,
+          cacheKey: params.cacheKey,
           controller,
           assertCurrent: () => {
             assertOpen();
@@ -158,8 +162,9 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           const prefix = prefixes.get(params.threadId);
           if (prefix) {
             prefix.text = params.text;
+            prefix.cacheKey = params.cacheKey;
           } else {
-            prefixes.set(params.threadId, { text: params.text });
+            prefixes.set(params.threadId, { text: params.text, cacheKey: params.cacheKey });
           }
         }
         params.signal.addEventListener("abort", registration.release, { once: true });
@@ -220,9 +225,15 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         forkPrefix: request?.body,
         retainPrefix: false,
         denyToolCalls: true,
+        // The fork replays the parent's prefix, so it must route to the parent's cache.
+        cacheKey: prefix.cacheKey,
         signal: params.signal,
         assertCurrent: params.assertCurrent,
       });
+    },
+    /** The cache key a thread's native requests route under, while its context is retained. */
+    cacheKey(threadId: string) {
+      return roots.get(threadId)?.cacheKey ?? prefixes.get(threadId)?.cacheKey;
     },
     forget(threadId: string) {
       forgetRequest(prefixes.get(threadId));

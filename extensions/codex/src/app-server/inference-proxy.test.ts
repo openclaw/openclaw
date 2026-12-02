@@ -24,6 +24,7 @@ const transport = vi.hoisted(() => {
     resolve: vi.fn(),
     upstream: "",
     dials: [] as string[],
+    wsHeaders: [] as unknown[],
     wsAgents,
   };
 });
@@ -48,6 +49,7 @@ vi.mock("openclaw/plugin-sdk/websocket-runtime", async (original) => {
         if (value.startsWith("wss:")) {
           transport.dials.push(value);
           transport.wsAgents.push(options?.agent);
+          transport.wsHeaders.push(options?.headers);
           super(transport.upstream, options);
         } else {
           super(url, options);
@@ -67,6 +69,7 @@ beforeEach(() => {
     lookup: undefined,
   });
   transport.wsAgents.length = 0;
+  transport.wsHeaders.length = 0;
   transport.dials = [];
 });
 afterEach(async () => {
@@ -351,6 +354,85 @@ it.each(["HTTP", "WebSocket"] as const)(
     expect(store.read(identity)).toEqual(binding);
   },
 );
+
+it("routes a run's own cache key per account on HTTP and the WebSocket handshake", async () => {
+  const final = '{"type":"response.completed","response":{"id":"synthetic"}}';
+  transport.fetch.mockImplementation(async () => ({
+    response: new Response(final),
+    release: async () => {},
+  }));
+  await upstreamFixture(final);
+  const proxy = await createCodexInferenceProxy({
+    upstream: new URL("https://api.openai.com/v1"),
+    assertCurrent: () => {},
+  });
+  proxies.push(proxy);
+  const controller = new AbortController();
+  const register = (threadId: string, cacheKey?: string) =>
+    proxy.context.register({
+      threadId,
+      text: "",
+      cacheKey,
+      signal: controller.signal,
+      assertCurrent: () => {},
+    });
+  const generations = new Map<string, string>();
+  for (const [threadId, cacheKey] of [
+    ["cron-run-1", "openclaw-cron-job"],
+    ["cron-run-2", "openclaw-cron-job"],
+    ["chat", undefined],
+  ] as const) {
+    generations.set(threadId, (await register(threadId, cacheKey)).generation);
+  }
+  const fork = await proxy.context.fork({
+    sourceThreadId: "cron-run-1",
+    threadId: "side-question",
+    signal: controller.signal,
+    assertCurrent: () => {},
+  });
+  generations.set("side-question", fork.generation);
+  const nativeHeaders = (threadId: string, account: string) => ({
+    "session-id": threadId,
+    "thread-id": threadId,
+    ...(account ? { "chatgpt-account-id": account } : {}),
+  });
+  const routedHttp = async (threadId: string, account = "account-a") => {
+    const result = await post(
+      proxy.baseUrl + "/responses",
+      {
+        model: "synthetic",
+        input: [],
+        client_metadata: {
+          "x-codex-turn-metadata": JSON.stringify({
+            thread_id: threadId,
+            request_kind: "turn",
+            [CODEX_INFERENCE_GENERATION_KEY]: generations.get(threadId),
+          }),
+        },
+      },
+      { "content-type": "application/json", ...nativeHeaders(threadId, account) },
+    );
+    expect(result.status).toBe(200);
+    return transport.fetch.mock.lastCall?.[0].init.headers["session-id"];
+  };
+  const first = await routedHttp("cron-run-1");
+  expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  // A second session with the same run key lands on the first one's cache route.
+  expect(await routedHttp("cron-run-2")).toBe(first);
+  expect(await routedHttp("side-question")).toBe(first);
+  // The same key under another account never shares a route; keyless runs keep native routing.
+  expect(await routedHttp("cron-run-2", "account-b")).not.toBe(first);
+  expect(await routedHttp("chat")).toBe("chat");
+  expect(await routedHttp("cron-run-2", "")).toBe("cron-run-2");
+
+  const socket = new WebSocket(proxy.baseUrl.replace("http:", "ws:") + "/responses", {
+    headers: nativeHeaders("cron-run-2", "account-a"),
+  });
+  cleanups.push(() => socket.terminate());
+  await once(socket, "open");
+  expect(transport.wsHeaders).toEqual([expect.objectContaining({ "session-id": first })]);
+  controller.abort();
+});
 
 describe("private inference HTTP relay", () => {
   it("resolves host OAuth only for admitted Responses requests and refreshes once after 401", async () => {

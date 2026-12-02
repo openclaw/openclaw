@@ -271,7 +271,7 @@ export async function createCodexInferenceProxy(
         let body = upload.body;
         for (let attempt = 0; attempt < (params.oauth ? 2 : 1); attempt++) {
           const headers: Record<string, string> = {
-            ...relayHeaders(req.headers),
+            ...relayHeaders(req.headers, context),
             "content-length": String(upload.length),
           };
           stage = "authorization";
@@ -486,7 +486,7 @@ export async function createCodexInferenceProxy(
             ).lookup;
         assertHandshakeCurrent();
         target.protocol = "wss:";
-        const headers = relayHeaders(req.headers);
+        const headers = relayHeaders(req.headers, context);
         for (const key of Object.keys(headers)) {
           if (key.startsWith("sec-websocket-")) {
             delete headers[key];
