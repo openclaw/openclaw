@@ -187,10 +187,19 @@ export async function closeChildAcpRuntimesForParent(params: {
   try {
     params.assertCurrent?.();
     children = (await listAcpSessionEntries({ cfg: params.cfg })).filter(
-      ({ entry, sessionKey }) => {
+      ({ entry, acp, sessionKey }) => {
         if (
           !entry ||
           (entry.spawnedBy !== params.parentKey && entry.parentSessionKey !== params.parentKey)
+        ) {
+          return false;
+        }
+        // A one-shot child closes its runtime when its turn ends and is never resumed, so a
+        // reset has nothing to close or prepare for it once it is no longer running.
+        if (
+          params.reason === "session-reset" &&
+          acp?.mode === "oneshot" &&
+          acp.state !== "running"
         ) {
           return false;
         }
