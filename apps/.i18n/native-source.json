@@ -1177,6 +1177,7 @@
     {"path":"apps/ios/Sources/Chat/SessionDashboardScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.d800fa5d7ab06b98","source":"Done"},
     {"path":"apps/ios/Sources/Chat/SessionDashboardScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.c44c318ad4b96a10","source":"Dashboard"},
     {"path":"apps/ios/Sources/Chat/SessionDashboardScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.0fe3c9913c021a70","source":"Open Desktop"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMentionPicker.swift","kind":"ui-call","surface":"apple","id":"native.apple.be6dbd51c19f23f8","source":"People to mention"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerPhotosPick.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e1b4868eadd02c2e","source":"Couldn’t load this attachment. Try again."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/WatchMessageJournal.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.c2d029e25ee77004","source":"Delivery could not be confirmed. Check Chat on iPhone before sending again."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/WatchMessageJournal.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.13a835c61c382115","source":"The Gateway delivery target changed. Review this message on iPhone."},
