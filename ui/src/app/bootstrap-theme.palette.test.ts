@@ -72,6 +72,13 @@ it("keeps native palette authoritative across web edits, Gateway branding, and n
     document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
     expect(document.documentElement.dataset.theme).toBe("beacon");
     expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#ffc233");
+    appearance.theme = "tide";
+    appearance.themeMode = "light";
+    Object.assign(appearance.variables, { "--bg": "#f7f9fb", "--accent": "#ffc233" });
+    window.dispatchEvent(new Event("openclaw:native-appearance-changed"));
+    document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
+    expect(document.documentElement.style.getPropertyValue("--accent")).toBe("#ffc233");
+    expect(document.documentElement.style.getPropertyValue("--ring")).toBe("#000000");
   } finally {
     theme.dispose();
     gateway.stop();

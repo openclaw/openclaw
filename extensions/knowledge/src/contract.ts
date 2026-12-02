@@ -24,7 +24,7 @@ import {
   ReconcileEvidenceOutput,
 } from "./evidence-reconciliation-contract.js";
 import {
-  BatchInput,
+  BatchToolInput,
   SourceCheckInput,
   SourceCheckOutput,
   VerifyInput,
@@ -39,6 +39,10 @@ import {
   Summary,
 } from "./inspection-contract.js";
 import { MaintenanceStatus } from "./maintenance-contract.js";
+import {
+  MemoryImportProgressInput,
+  MemoryImportProgressOutput,
+} from "./memory-import-progress-contract.js";
 import { text } from "./model.js";
 import {
   AnnotateInput,
@@ -46,7 +50,7 @@ import {
   SavePage,
   ClaimInput,
   RelationshipInput,
-  CorrectInput,
+  CorrectToolInput,
   WithdrawInput,
   MergeInput,
   UnmergeInput,
@@ -61,7 +65,7 @@ import { HUB_PAGE_BUDGET_CHARS, PAGE_BUDGET_CHARS } from "./page-budget.js";
 import { QueryFreshness } from "./query-freshness.js";
 import { RecentInput, RecentOutput } from "./recent.js";
 import { RelinkInput, RelinkOutput } from "./relink-contract.js";
-import { RememberInput, RememberOutput } from "./remember-contract.js";
+import { conversationTools, RememberInput, RememberOutput } from "./remember-contract.js";
 import { SearchInput, SearchOutput, LookupInput, LookupOutput } from "./retrieval-contract.js";
 import { SessionActivityInput, SessionActivityOutput } from "./session-activity.js";
 import {
@@ -252,7 +256,7 @@ export const contract = defineFeatureContract({
       description:
         "Publish 1–25 items; max 1 MiB. Unique item keys: 1–40 characters, start with lowercase a-z, then only a-z, 0-9, _ or - (e.g. morgan_hale, not MorganHale). Refs must match keys exactly. Batch-level UUID, vault ID, ontology hash. Refs: @key; body links: [[@key|label]]. Upload evidence first; no inline source. Page edit: existing id + revision + hash. Arrays/fields replace; omitted preserves. Validate all, then journal. Retry: same UUID + payload, or knowledge_resume. Source unchanged: old receipt; new payload ignored. Source changed: reconcile, set expectedPreviousRequestId. Receipt state/Git applies to all items. No dedup, correction or rollback." +
         BUDGET_NOTE,
-      input: BatchInput,
+      input: BatchToolInput,
       output: receipt,
       tool: { name: "knowledge_publish_batch", label: "Publish knowledge batch" },
     },
@@ -267,7 +271,7 @@ export const contract = defineFeatureContract({
     annotate: {
       kind: "action",
       description:
-        "Revision-fenced, evidence-backed metadata annotation without changing assertion text or lifecycle. Set source-page association, identity uncertainty/candidates, speaker-attribution confidence, continuity links, or explicit fixture classification; replace a claim's linked entity pages (entities); append retained evidence to an unchanged assertion. Omitted fields are preserved; supplied arrays replace. Only fixture classification may change historical records. Similarity is not supersession, candidate identity is not a merge, and source grouping is not an ingestion batch. Inspect the target and evidence first; a reason and exact revision/hash are required.",
+        "Revision-fenced, evidence-backed metadata annotation without changing assertion text or lifecycle. Set source-page association, identity uncertainty/candidates, speaker-attribution confidence, continuity links, or explicit fixture classification; replace a claim's linked entity pages (entities); append retained evidence to an unchanged assertion; add or remove a page's aliases (aliases.add, aliases.remove) without rewriting its body. entities, aliases and addEvidence are top-level siblings beside annotations, not inside it; omit annotations for entity-, alias- or evidence-only changes. An identity-key alias (email:<address>) already on another active page of the same type is rejected; merge those pages instead. Omitted fields are preserved; supplied arrays replace. Only fixture classification may change historical records. Similarity is not supersession, candidate identity is not a merge, and source grouping is not an ingestion batch. Inspect the target and evidence first; a reason and exact revision/hash are required.",
       input: AnnotateInput,
       output: receipt,
       tool: { name: "knowledge_annotate", label: "Annotate knowledge context" },
@@ -331,16 +335,28 @@ export const contract = defineFeatureContract({
     save_page: {
       kind: "action",
       description:
-        "Create or edit a page in the authorized scope. requestId must be a generated lowercase UUID, never a source ID or slug; it may be omitted only during a host pre-compaction memory flush, when Knowledge derives it from the flush ID and normalized title. Creates omit id/expectedRevision/expectedHash; edits require all three from knowledge_record. Reuse requestId and identical payload for retries; inspect knowledge_mutation after an uncertain result. Calls share a serialized service lane, not a multi-record transaction. Aliases, tags, dependencies and fields replace their collections when supplied (empty clears); omission preserves on edit. Optional expectedOntologyFingerprint fences the observed schema. Append file evidence returned by knowledge_attach using attachments (no count cap). Legacy source text remains supported; saved pages are immediately available with no approval step. A published receipt is a completed save; accepted publication conflicts retain recovery material and block publication. Requests rejected before acceptance are not saved." +
+        "Create or edit a page in the authorized scope. requestId must be a generated lowercase UUID, never a source ID or slug; it may be omitted only during a host pre-compaction memory flush, when Knowledge derives it from the flush ID and normalized title. Creates omit id/expectedRevision/expectedHash; edits require all three from knowledge_record. Reuse requestId and identical payload for retries; inspect knowledge_mutation after an uncertain result. Calls share a serialized service lane, not a multi-record transaction. Aliases, tags, dependencies and fields replace their collections when supplied (empty clears); omission preserves on edit. To change only aliases, use knowledge_annotate aliases. Optional expectedOntologyFingerprint fences the observed schema. Append file evidence returned by knowledge_attach using attachments (no count cap). Legacy source text remains supported; saved pages are immediately available with no approval step. A published receipt is a completed save; accepted publication conflicts retain recovery material and block publication. Requests rejected before acceptance are not saved." +
         BUDGET_NOTE,
       input: SavePage,
       output: receipt,
       tool: { name: "knowledge_save_page", label: "Save knowledge page" },
     },
+    ...conversationTools,
+    memory_import_progress: {
+      kind: "action",
+      description:
+        "Learn from Memory only. Check up to 100 selected workspace-relative paths and get available SHA-256 hashes and completed paths. Supply an observed hash when the host cannot read the workspace. After all saves for one file finish, or it has nothing new to save, complete it using the path and hash from check. Sources are left unchanged.",
+      input: MemoryImportProgressInput,
+      output: MemoryImportProgressOutput,
+      tool: {
+        name: "knowledge_memory_import_progress",
+        label: "Save or check Memory import progress",
+      },
+    },
     remember: {
       kind: "action",
       description:
-        "Cheapest durable save: 1–20 claims (decision, preference, commitment, fact, event, belief) in one call, no search or readback needed. Give short attribution and the supporting conversation excerpt; it is retained as their evidence. Optional subject (exact page ID, title or alias) links each claim to a uniquely matching page; otherwise it is saved unlinked and reported. Never creates pages. Exact repeats return duplicate with the saved claim. One claim per item; never agent inference. Commitments are not scheduled. Use knowledge-capture to revise page prose.",
+        "Cheapest durable save: 1–20 claims (decision, preference, commitment, fact, event, belief) in one call, no search or readback needed. Give short attribution and the supporting conversation excerpt; it is retained as their evidence. Optional subject (exact page ID, title or alias) links each claim to a uniquely matching page; otherwise it is saved unlinked and reported. Never creates pages. Exact repeats return duplicate with the saved claim. One claim per item; never agent inference. Save outcomes, not progress toward them, and prefer the user's words over your observations. Commitments are not scheduled. Use knowledge-capture to revise page prose.",
       input: RememberInput,
       output: Type.Union([LeanRememberOutput, RememberOutput]),
       tool: { name: "knowledge_remember", label: "Remember knowledge" },
@@ -373,7 +389,7 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Agent-only explicit correction of an exact claim or typed relationship. Inspect the target's revision/hash and current ontology first. Publish a complete evidence-backed replacement of the same kind and supersede the original in one recoverable logical mutation. User correction evidence may be retained with knowledge_attach. Reason is required; contradiction alone is not authorization. Same request/payload returns the same receipt; pending/conflicted publication blocks reads. Receipt includes original/replacement IDs and known unresolved dependencies; no automatic propagation rewrite or erasure.",
-      input: CorrectInput,
+      input: CorrectToolInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
     },
@@ -525,7 +541,7 @@ export const contract = defineFeatureContract({
     grep: {
       kind: "query",
       description:
-        "Find records by words in titles, aliases and bodies. Use for discovery when the exact identity is unknown. Rank authorized valid knowledge by title/alias/body keywords with SQLite FTS5. Default: all word tokens, active records. Saved pages need no approval. mode=any ORs literal words; mode=phrase matches their order. No raw FTS/regex operators. lifecycle=superseded/all includes history, never withdrawn records. An active search also matches superseded wording and lists the current replacement after direct matches, with via naming the earlier revision that matched. Filters apply before ranking. Agents get compact hits (id, title for pages, type, revision, 16-character hash, short snippet; default limit 10). index (present only when unavailable) and total=null mean failed retrieval, not no matches. Compare snapshot across pages; restart on changes. Not exhaustive inventory: use knowledge_records. No embeddings.",
+        "Find authorized records by title, alias, or body (SQLite FTS5; no embeddings). Default: active records, all words; on a miss, any non-stopword (queryMode=any). Stopwords alone give no default hits. English inflections match. Explicit all/any/phrase never retry; phrase requires adjacent words in order. No raw FTS or regex. Saved pages need no approval. lifecycle=superseded/all includes history, never withdrawn records. Active searches list replacements matched by superseded wording after direct hits; via identifies the earlier revision. Filters apply before ranking. Compact hits: id, page title, type, revision, 16-character hash, snippet; default limit 10. index and total=null mean retrieval failed, not zero hits. Restart pagination if the snapshot changes. For exhaustive inventory, use knowledge_records.",
       input: SearchInput,
       output: Type.Union([LeanSearchOutput, SearchOutput]),
       tool: { name: "knowledge_grep", label: "Search knowledge" },

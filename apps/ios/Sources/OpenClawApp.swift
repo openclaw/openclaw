@@ -4,8 +4,16 @@ import OpenClawChatUI
 import OpenClawKit
 import os
 import SwiftUI
+import TipKit
 import UIKit
 @preconcurrency import UserNotifications
+
+/// Keep native menu actions neutral without changing link or button tints elsewhere.
+private struct PrimaryInkMenuStyle: MenuStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Menu(configuration).tint(.primary)
+    }
+}
 
 enum WatchPromptAction: Sendable {
     case delivery(OpenClawWatchChatDeliveryCommand)
@@ -600,7 +608,12 @@ struct OpenClawApp: App {
         // Retired unattended deep-link key; no build reads it.
         UserDefaults.standard.removeObject(forKey: "deeplink.agent.key")
         OpenClawType.installUIKitAppearance()
-        let appModel = NodeAppModel(audioAdmissionInitiallyAllowed: false, restoringSavedGatewayRoute: true)
+        // Tips stay hidden until the store is configured; closing one is remembered across launches.
+        try? Tips.configure()
+        let appModel = NodeAppModel(
+            voiceNoteRecorder: Self.voiceNoteRecorder,
+            audioAdmissionInitiallyAllowed: false,
+            restoringSavedGatewayRoute: true)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--openclaw-reset-onboarding") {
             // Reruns must exercise onboarding instead of saved pairing state.
@@ -613,7 +626,21 @@ struct OpenClawApp: App {
             UserDefaults.standard.set(true, forKey: "gateway.onboardingComplete")
             UserDefaults.standard.set(true, forKey: "gateway.hasConnectedOnce")
             UserDefaults.standard.set(true, forKey: "onboarding.quickSetupDismissed")
+            // A run that turned task progress off must not hide it from the next fixture.
+            UserDefaults.standard.removeObject(forKey: OpenClawChatTaskProgress.showKey)
             appModel.enterScreenshotFixtureMode()
+            if let state = Self.talkFixtureState {
+                appModel.talkMode.enterChatFixture(state)
+                if ProcessInfo.processInfo.arguments.contains("--openclaw-talk-fixture-live") {
+                    appModel.setTalkEnabled(true)
+                } else if let seconds = Self.talkFixtureStartDelay {
+                    // Talk turned on from outside the composer (Shortcuts, another client) over a draft.
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(seconds))
+                        appModel.setTalkEnabled(true)
+                    }
+                }
+            }
             if Self.screenshotNotificationGuidanceEnabled {
                 appModel._debug_presentNotificationPermissionGuidancePromptForScreenshot()
             }
@@ -633,11 +660,15 @@ struct OpenClawApp: App {
     var body: some Scene {
         WindowGroup {
             RootTabs()
-                .tint(OpenClawBrand.accent)
+                .openClawToasts(self.appModel.toasts)
+                #if DEBUG
+                .task { await Self.sendDebugSpokenTurnIfRequested(self.appModel) }
+                #endif
+                .menuStyle(PrimaryInkMenuStyle())
+                .tint(OpenClawBrand.defaultTint)
                 .font(OpenClawType.body)
                 .environment(self.appearanceModel)
                 .environment(\.openClawNativeAppearance, self.appearanceModel.appearance)
-                .foregroundStyle(OpenClawBrand.text)
                 .preferredColorScheme(self.appearanceModel.preference.colorScheme)
                 .environment(self.appModel)
                 .environment(self.appModel.voiceWake)
@@ -654,6 +685,16 @@ struct OpenClawApp: App {
                     #if DEBUG
                     if Self.liveActivityVoicePreviewEnabled {
                         LiveActivityManager.shared.startVoicePreview()
+                    }
+                    if let command = Self.voiceWakeFixtureCommand {
+                        // UI tests: hear `command` every few seconds, as if spoken, with no microphone
+                        // and no send. Only the toast reacts to it.
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .seconds(4))
+                            self.appModel.voiceWake.lastTriggeredCommand = nil
+                            try? await Task.sleep(for: .milliseconds(100))
+                            self.appModel.voiceWake.lastTriggeredCommand = command
+                        }
                     }
                     #endif
                 }
@@ -682,11 +723,60 @@ struct OpenClawApp: App {
         #endif
     }
 
+    private static var voiceNoteRecorder: OpenClawVoiceNoteRecorder {
+        #if DEBUG
+        if self.screenshotModeEnabled, ProcessInfo.processInfo.arguments.contains("--openclaw-voice-note-fixture") {
+            return OpenClawVoiceNoteRecorder(capture: VoiceNoteFixtureCapture())
+        }
+        #endif
+        return OpenClawVoiceNoteRecorder()
+    }
+
+    #if DEBUG
+    private static var talkFixtureState: TalkModeManager.ChatFixtureState? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--openclaw-talk-fixture"), index + 1 < arguments.count
+        else { return nil }
+        return TalkModeManager.ChatFixtureState(rawValue: arguments[index + 1])
+    }
+
+    private static var talkFixtureStartDelay: Double? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--openclaw-talk-fixture-start-after"), index + 1 < arguments.count
+        else { return nil }
+        return Double(arguments[index + 1])
+    }
+    #endif
+
+    #if DEBUG
+    @MainActor
+    private static func sendDebugSpokenTurnIfRequested(_ appModel: NodeAppModel) async {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--openclaw-talk-say"), index + 1 < arguments.count else { return }
+        for _ in 0..<60 where !appModel.talkMode.isGatewayConnected {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        await appModel.talkMode._debug_sendSpokenTurn(arguments[index + 1])
+    }
+    #endif
+
     private static var screenshotNotificationGuidanceEnabled: Bool {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-notification-guidance")
         #else
         false
+        #endif
+    }
+
+    private static var voiceWakeFixtureCommand: String? {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--openclaw-voice-wake-fixture"),
+              arguments.indices.contains(index + 1)
+        else { return nil }
+        return arguments[index + 1]
+        #else
+        nil
         #endif
     }
 
@@ -701,7 +791,7 @@ struct OpenClawApp: App {
     @MainActor
     private func applyWindowTint() {
         for window in Self.connectedWindows() {
-            window.tintColor = OpenClawBrand.uiAccent
+            window.tintColor = OpenClawBrand.uiDefaultTint
         }
     }
 

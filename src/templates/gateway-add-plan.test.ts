@@ -1,4 +1,11 @@
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -274,6 +281,74 @@ describe("Gateway Template Add plan", () => {
     expect(readFileSync(path.join(retained, "USER.md"), "utf8")).toBe("retained operator note");
   });
 
+  it.each(
+    (["physical", "parent", "chain", "direct"] as const).flatMap((alias) =>
+      ["none", "same", "parent", "child"].map((owner) => ({ alias, owner })),
+    ),
+  )(
+    "preserves admitted workspace identity through $alias with $owner ownership",
+    async ({ alias, owner }) => {
+      const root = realpathSync(tempDirs.make("openclaw-templates-gateway-admitted-"));
+      const physicalRoot = path.join(root, "physical");
+      const workspace = path.join(physicalRoot, "workspace");
+      mkdirSync(workspace, { recursive: true });
+      const parentAlias = path.join(root, "parent");
+      const chainAlias = path.join(root, "chain");
+      const directAlias = path.join(root, "direct");
+      symlinkSync(physicalRoot, parentAlias, "dir");
+      symlinkSync(parentAlias, chainAlias, "dir");
+      symlinkSync(workspace, directAlias, "dir");
+      const aliases = {
+        physical: workspace,
+        parent: path.join(parentAlias, "workspace"),
+        chain: path.join(chainAlias, "workspace"),
+        direct: directAlias,
+      };
+      const marker = Buffer.from("keep this operator note unchanged\n");
+      const markerPath = path.join(workspace, "operator-note.txt");
+      writeFileSync(markerPath, marker);
+      const foreignWorkspace =
+        owner === "same"
+          ? workspace
+          : owner === "parent"
+            ? physicalRoot
+            : path.join(workspace, "owned");
+      const source = await readGatewayPackageFixture();
+      const config: GatewayTemplateAddPlanningContext["config"] = {
+        agents: { entries: owner === "none" ? {} : { other: { workspace: foreignWorkspace } } },
+      };
+      const build = (admittedWorkspace: string) =>
+        buildGatewayTemplateAddPlan(source, {
+          config,
+          agentId: "workflow-operator",
+          admittedWorkspace,
+          sourceMcpServers: {},
+        });
+      const canonical = await build(workspace);
+      const plan = alias === "physical" ? canonical : await build(aliases[alias]);
+
+      expect(plan.agent.workspace).toBe(workspace);
+      expect(plan.blockers.map((blocker) => blocker.code)).toEqual(
+        owner === "none" ? [] : ["workspace_collision"],
+      );
+      const writes = plan.actions.filter(
+        (action) => action.kind === "workspace" || action.kind === "workspaceFile",
+      );
+      expect(writes.length).toBeGreaterThan(1);
+      for (const action of writes) {
+        expect(action.blocked).toBe(owner !== "none");
+      }
+      if (owner === "none") {
+        expect(plan.actions.filter((action) => action.blocked)).toEqual([]);
+      }
+      if (alias !== "physical") {
+        expect(plan.planIntegrity).toBe(canonical.planIntegrity);
+      }
+      expect(readdirSync(workspace)).toEqual(["operator-note.txt"]);
+      expect(readFileSync(markerPath)).toEqual(marker);
+    },
+  );
+
   it.each([
     [2, 3],
     [1024, 1025],
@@ -383,8 +458,47 @@ describe("Gateway Template Add plan", () => {
     },
   );
 
+  it.each([
+    [
+      "pager-duty",
+      'Plugin "pager-duty" is not in plugins.allow. Add "pager-duty" to plugins.allow, then add this Template again.',
+    ],
+    [
+      undefined,
+      "This plugin is disabled. Enable it in Plugins; reinstall it there first if needed.",
+    ],
+  ])(
+    "reviews a plugin blocked by plugins.allow with its runtime id (%s)",
+    async (allowlistPluginId, message) => {
+      const source = await readGatewayPackageFixture("incident-response");
+      const config = { agents: { entries: {} }, plugins: { allow: ["other-plugin"] } };
+      const plan = await buildGatewayTemplateAddPlan(source, {
+        config,
+        sourceMcpServers: {},
+        packagePreflight: async () => ({
+          ok: false,
+          code: "plugin_disabled",
+          message: "Local preview detail /tmp/source/plugins/pager-duty",
+          ...(allowlistPluginId ? { allowlistPluginId } : {}),
+        }),
+      });
+      const projected = projectGatewayTemplateAddPlan(plan, source, trust, config);
+
+      expect(projected.blockers).toContainEqual({
+        code: "plugin_disabled",
+        path: "$.plugins[0]",
+        message,
+      });
+      expect(JSON.stringify(projected.blockers)).not.toContain("/tmp/source");
+    },
+  );
+
   it("reviews configured access and recurring work without exposing source secrets", async () => {
     const source = await readGatewayPackageFixture("incident-response");
+    source.manifest.agent.tools = {
+      allow: ["read", "write", "web_fetch"],
+      deny: ["exec", "browser"],
+    };
     const config = { agents: { entries: {} } };
     const plan = await buildGatewayTemplateAddPlan(source, {
       config,

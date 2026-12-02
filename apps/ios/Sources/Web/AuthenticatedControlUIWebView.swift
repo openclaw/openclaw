@@ -133,8 +133,9 @@ enum AuthenticatedControlUI {
     {
         guard let config, let pageURL else { return nil }
         var payload: [String: Any] = ["gatewayUrl": config.url.absoluteString]
-        let token = config.token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let password = config.password?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let credentials = config.operatorCredentials
+        let token = credentials.token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let password = credentials.password?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let storedToken = storedOperatorToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let usesNativeConnectAuth = Self.storedOperatorAuthorization(
             config: config,
@@ -1003,24 +1004,34 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
     }
 
     private var appearanceScript: String? {
-        guard self.usesNativeEmbed, let nativeAppearance else { return nil }
-        let palette = self.colorScheme == .dark ? nativeAppearance.dark : nativeAppearance.light
-        let payload: [String: Any] = [
-            "theme": nativeAppearance.themeID,
-            "themeMode": self.colorScheme == .dark ? "dark" : "light",
-            "variables": palette.webVariables,
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
-              let json = String(data: data, encoding: .utf8)
-        else { return nil }
+        guard self.usesNativeEmbed else { return nil }
+        let json: String
+        if let nativeAppearance {
+            let palette = self.colorScheme == .dark ? nativeAppearance.dark : nativeAppearance.light
+            let payload: [String: Any] = [
+                "theme": nativeAppearance.themeID,
+                "themeMode": self.colorScheme == .dark ? "dark" : "light",
+                "variables": palette.webVariables,
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+                  let serialized = String(data: data, encoding: .utf8)
+            else { return nil }
+            json = serialized
+        } else {
+            json = "null"
+        }
         let origin = AuthenticatedControlUI.jsStringLiteral(AuthenticatedControlUI.originString(for: self.url))
         return """
         (() => {
           if (location.origin !== \(origin)) return;
           const appearance = \(json);
+          const style = document.documentElement.style;
+          for (const name of Object.keys(window.__OPENCLAW_NATIVE_APPEARANCE__?.variables ?? {})) {
+            style.removeProperty(name);
+          }
           window.__OPENCLAW_NATIVE_APPEARANCE__ = appearance;
-          for (const [name, value] of Object.entries(appearance.variables)) {
-            document.documentElement.style.setProperty(name, value);
+          for (const [name, value] of Object.entries(appearance?.variables ?? {})) {
+            style.setProperty(name, value);
           }
           window.dispatchEvent(new Event("openclaw:native-appearance-changed"));
         })();

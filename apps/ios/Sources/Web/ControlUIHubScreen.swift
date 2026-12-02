@@ -144,19 +144,10 @@ struct ControlUIHubScreen: View {
         }
         .navigationTitle(self.page.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(
-            self.usesNativeNavigationChrome || self.headerSidebarAction != nil ? .visible : .hidden,
-            for: .navigationBar)
+        .modifier(OpenClawSidebarRevealToolbarVisibility(action: self.headerSidebarAction) { isRevealShown in
+            self.usesNativeNavigationChrome || isRevealShown ? .visible : .hidden
+        })
         .toolbar {
-            if self.usesNativeNavigationChrome, let gatewayAction {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: gatewayAction) {
-                        Image(systemName: "antenna.radiowaves.left.and.right")
-                            .font(OpenClawType.subheadSemiBold)
-                    }
-                    .accessibilityLabel("Gateway settings")
-                }
-            }
             if let headerSidebarAction {
                 OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
             }

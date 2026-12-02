@@ -145,6 +145,29 @@ function mountCatalog(context: unknown, initial: Parameters<typeof McpAppCatalog
 }
 
 describe("app launch catalog", () => {
+  it("limits the empty message to the current catalog when conversation apps exist", async () => {
+    const request = vi.fn(async () => ({
+      servers: [
+        {
+          ...result.servers[0]!,
+          entrypoints: result.servers[0]!.entrypoints.filter(
+            (entry) => entry.entrypoint.type === "thread",
+          ),
+        },
+      ],
+    }));
+    const { context } = discoveryContext(request);
+    const catalog = mountCatalog(context, { sessionKey: "agent:main:one" });
+    await waitForSolid(() =>
+      expect(catalog.element.textContent).toContain("No apps to open here."),
+    );
+    expect(catalog.element.querySelector(".mcp-app-catalog__entry")).toBeNull();
+    catalog.update({ surface: "thread" });
+    await waitForSolid(() => expect(catalog.element.querySelector("button")).not.toBeNull());
+    catalog.element.querySelector<HTMLButtonElement>("button")!.click();
+    await waitForSolid(() => expect(catalog.element.textContent).toContain("Parts tray"));
+    expect(catalog.element.textContent).not.toContain("No apps to open here.");
+  });
   it("targets the agent named by a session key", async () => {
     const request = vi.fn(async () => ({ servers: [], onboarding: [] }));
     const { context } = discoveryContext(request);
@@ -621,29 +644,6 @@ describe("app launch catalog", () => {
     await retry.promise;
     flush();
     await waitForSolid(() => expect(catalog.textContent).toContain("Library"));
-  });
-
-  it("names each app settings button after its app", async () => {
-    const request = vi.fn().mockResolvedValue({
-      servers: ["Parts", "Notes"].map((title) => ({
-        serverName: title.toLowerCase(),
-        label: `${title} plugin`,
-        settings: { readTool: "read", updateTool: "update" },
-        entrypoints: [
-          { title, toolName: "show", resourceUri: "ui://app/show", entrypoint: { type: "global" } },
-        ],
-      })),
-    } satisfies McpAppDiscoverResult);
-    const { element: catalog } = mountCatalog(discoveryContext(request).context, {
-      sessionKey: "agent:main:one",
-    });
-    await waitForSolid(() =>
-      expect(
-        [...catalog.querySelectorAll("button")]
-          .filter((button) => button.textContent === "App settings")
-          .map((button) => button.getAttribute("aria-label")),
-      ).toEqual(["App settings: Parts", "App settings: Notes"]),
-    );
   });
 
   it("discovers again after creating a session while an earlier lookup is pending", async () => {

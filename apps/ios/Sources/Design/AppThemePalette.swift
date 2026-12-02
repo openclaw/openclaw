@@ -97,7 +97,7 @@ extension OpenClawNativePalette {
             "--primary-foreground": .primaryText, "--accent-foreground": .primaryText,
             "--chat-send-bg": .primary, "--chat-send-foreground": .primaryText,
             "--chat-user-bg": .userMessageSurface, "--chat-user-text": .text,
-            "--ring": .accent, "--code-bg": .codeBackground,
+            "--code-bg": .codeBackground,
         ]
         return tokens.reduce(into: [:]) { result, entry in
             guard let argb = self.colors[entry.value] else { return }

@@ -363,6 +363,11 @@ describe("buildLineMessageContext", () => {
       postback: { data: "line.action=volume_up&line.device=Living%20Room" },
       expected: "line action volume_up device Living Room",
     },
+    {
+      name: "agent button",
+      postback: { data: "::pick:a line.action=volume_up" },
+      expected: "callback_data: pick:a line.action=volume_up",
+    },
   ];
 
   it.each(postbackSelectionCases)(
@@ -521,27 +526,47 @@ describe("buildLineMessageContext", () => {
   });
 
   it.each<{
+    name: string;
     text: string;
     spans: [number, number][];
     expected: string;
     mention?: webhook.TextMessageContent["mention"];
   }>([
+    ...Array.from({ length: 8 }, (_, mask) => mask).flatMap((mask) =>
+      ["", "😂", "e\u0301🇯🇵"].flatMap((prefix, prefixIndex) =>
+        [false, true].map((reverse) => {
+          let text = `${prefix}call foo()`;
+          let expected = text;
+          const spans: [number, number][] = [];
+          for (let slot = 0; slot < 3; slot += 1) {
+            if (slot === 2) {
+              text += " tail ";
+              expected += " tail ";
+            }
+            const empty = (mask & (1 << slot)) !== 0;
+            const alternative = empty ? "()" : "(hello)";
+            spans.push([text.length, alternative.length]);
+            text += alternative;
+            expected += empty ? "[emoji]" : alternative;
+          }
+          return {
+            name: `generated mask=${mask} prefix=${prefixIndex} ${reverse ? "reverse" : "forward"}`,
+            text,
+            spans: reverse ? spans.toReversed() : spans,
+            expected,
+          };
+        }),
+      ),
+    ),
     {
-      text: "😂() (hello)",
-      spans: [
-        [2, 2],
-        [5, 7],
-      ],
-      expected: "😂[emoji] (hello)",
-    },
-    {
+      name: "mention",
       text: "@openclaw3 ()",
       spans: [[11, 2]],
       expected: "@openclaw3 [emoji]",
       mention: { mentionees: [{ type: "user" as const, index: 0, length: 10, isSelf: true }] },
     },
   ])(
-    "projects LINE emoji metadata without losing text: $text",
+    "projects LINE emoji metadata without losing text: $name",
     async ({ text, spans, expected, mention }) => {
       const context = await buildMessageContext(
         createMessageEvent(

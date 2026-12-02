@@ -53,8 +53,10 @@ final class AppAppearanceModel {
         }
     }
 
-    var appearance: OpenClawNativeAppearance {
-        OpenClawNativeAppearance(
+    var appearance: OpenClawNativeAppearance? {
+        // The default uses the current native surface and control colors, not the Android palette.
+        guard self.family != .claw || self.accentHex != nil || self.gatewayAccentHex != nil else { return nil }
+        return OpenClawNativeAppearance(
             themeID: self.family.rawValue,
             light: self.palette(dark: false),
             dark: self.palette(dark: true))
@@ -101,6 +103,8 @@ final class AppAppearanceModel {
 
     func complete(_ entry: Pending) {
         guard self.pending.contains(entry) else { return }
+        // A read that started before this acknowledgement may still hold the previous server value.
+        self.revisions[entry.key, default: 0] &+= 1
         if !self.localOnly.contains(entry.key), self.editScope == entry.scope {
             self.apply(entry.key, value: entry.value, defaults: self.defaults)
         }

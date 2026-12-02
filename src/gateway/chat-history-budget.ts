@@ -5,11 +5,20 @@ import {
   readToolErrorFlag,
 } from "../chat/tool-content.js";
 import { readTranscriptDisplayPosition } from "../chat/transcript-display-position.js";
+import {
+  findTranscriptToolPreamble,
+  type TranscriptPreambleSource,
+} from "../config/sessions/transcript-tool-preamble.js";
 import type { AgentHistoryActivity } from "../infra/agent-activity-events.js";
-import { jsonUtf8Bytes, jsonUtf8BytesOrInfinity } from "../infra/json-utf8-bytes.js";
+import {
+  jsonUtf8Bytes,
+  jsonUtf8BytesOrInfinity,
+  stringifyJsonWithUtf8Bytes,
+} from "../infra/json-utf8-bytes.js";
 import { logLargePayload } from "../logging/diagnostic-payload.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
+import { SerializedJsonArray, SerializedJsonField } from "./serialized-json.js";
 import { readChatHistoryMessageId } from "./session-history-tail.js";
 
 const DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES = 6 * 1024 * 1024; // keep history responses comfortably under client WS limits
@@ -17,9 +26,10 @@ const DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES = 6 * 1024 * 1024; // keep history
 export const getMaxChatHistoryMessagesBytes = () => DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES;
 
 export const CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES = 128 * 1024;
+export const CHAT_HISTORY_ACTIVITY_FRAMING_BYTES = 13;
 const CHAT_HISTORY_OVERSIZED_PLACEHOLDER = "[chat.history omitted: message too large]";
 const CHAT_HISTORY_UNAVAILABLE_SENTINEL =
-  "[chat.history unavailable: transcript too large to display; the full history is preserved on disk]";
+  "[chat.history unavailable: chat history too large to display; the full history is preserved on disk]";
 let chatHistoryOmittedEmitCount = 0;
 
 export function createChatHistoryActivityProjection(
@@ -68,11 +78,7 @@ export function createChatHistoryByteCounter(
   return {
     messageBytes,
     framingBytes: (messages: unknown[]) =>
-      messages.some((message) => activity?.has(message)) ? 13 : 0,
-    messagesBytes: (messages: unknown[]) =>
-      (messages.some((message) => activity?.has(message)) ? 15 : 2) +
-      messages.reduce<number>((bytes, message) => bytes + messageBytes(message), 0) +
-      Math.max(0, messages.length - 1),
+      messages.some((message) => activity?.has(message)) ? CHAT_HISTORY_ACTIVITY_FRAMING_BYTES : 0,
   };
 }
 
@@ -128,6 +134,7 @@ export function buildOversizedHistoryPlaceholder(message?: unknown): Record<stri
     typeof metadata.idempotencyKey === "string" ? metadata.idempotencyKey : undefined;
   const turnBoundary = metadata.turnBoundary === true;
   const transcriptPosition = readTranscriptDisplayPosition(metadata.transcriptPosition);
+  const transport = asOptionalRecord(metadata.transport);
   return {
     role,
     timestamp,
@@ -142,6 +149,7 @@ export function buildOversizedHistoryPlaceholder(message?: unknown): Record<stri
       ...(metadataIdempotencyKey ? { idempotencyKey: metadataIdempotencyKey } : {}),
       ...(turnBoundary ? { turnBoundary: true } : {}),
       ...(transcriptPosition ? { transcriptPosition } : {}),
+      ...(transport ? { transport } : {}),
       truncated: true,
       reason: "oversized",
     },
@@ -171,19 +179,18 @@ export function replaceOversizedChatHistoryMessages(params: {
 
 export function reportOmittedChatHistory(params: {
   omittedCount: number;
-  normalizedBytes: number;
   maxHistoryBytes: number;
   logDebug: (message: string) => void;
 }): number {
-  const { omittedCount, normalizedBytes, maxHistoryBytes, logDebug } = params;
+  const { omittedCount, maxHistoryBytes, logDebug } = params;
   if (omittedCount === 0) {
     return 0;
   }
   chatHistoryOmittedEmitCount += omittedCount;
+  // Sizing discarded input here would undo bounded page selection.
   logLargePayload({
     surface: "gateway.chat.history",
     action: "truncated",
-    bytes: normalizedBytes,
     limitBytes: maxHistoryBytes,
     count: omittedCount,
     reason: "chat_history_budget",
@@ -194,37 +201,89 @@ export function reportOmittedChatHistory(params: {
   return omittedCount;
 }
 
-export function boundInFlightRunSnapshotForChatHistory(params: {
+function evictedPreamble(
+  snapshot: InFlightRunSnapshot,
+  retained: number,
+  page: unknown[] | SerializedJsonArray,
+  source?: TranscriptPreambleSource,
+) {
+  const match = findTranscriptToolPreamble(
+    snapshot,
+    (snapshot.events?.length ?? 0) - retained,
+    () => (page instanceof SerializedJsonArray ? page.materialize() : page),
+    source,
+  );
+  return (
+    match && {
+      wire: { textFromMessage: match.messageIndex, text: snapshot.text.slice(match.end) },
+      source: match.source,
+    }
+  );
+}
+
+type InFlightRunBudget = {
   snapshot: InFlightRunSnapshot | undefined;
-  messages: unknown[];
-  getMessagesBytes?: () => number;
+  messages: unknown[] | SerializedJsonArray;
+  messagesBytes?: number;
   maxBytes: number;
-}): InFlightRunSnapshot | undefined {
+  preambleSource?: TranscriptPreambleSource;
+  onPreambleBudgetMiss?: (minimumSnapshotBytes: number, source: TranscriptPreambleSource) => void;
+};
+
+export function boundInFlightRunSnapshotForChatHistory(
+  params: InFlightRunBudget & { encodeSnapshot?: false },
+): InFlightRunSnapshot | undefined;
+export function boundInFlightRunSnapshotForChatHistory(
+  params: InFlightRunBudget & { encodeSnapshot: boolean },
+): InFlightRunSnapshot | SerializedJsonField | undefined;
+export function boundInFlightRunSnapshotForChatHistory(
+  params: InFlightRunBudget & { encodeSnapshot?: boolean },
+): InFlightRunSnapshot | SerializedJsonField | undefined {
   if (!params.snapshot) {
     return undefined;
   }
-  const messagesBytes = params.getMessagesBytes?.() ?? jsonUtf8Bytes(params.messages);
-  const snapshotBytes = jsonUtf8Bytes(params.snapshot);
-  if (messagesBytes + snapshotBytes <= params.maxBytes) {
-    return params.snapshot;
+  const messagesBytes = params.messagesBytes ?? jsonUtf8Bytes(params.messages);
+  let bounded = params.snapshot;
+  let boundedJson: string | undefined;
+  const reply = () =>
+    params.encodeSnapshot && boundedJson !== undefined
+      ? new SerializedJsonField(boundedJson, bounded)
+      : bounded;
+  const retainIfWithinBudget = (
+    candidate: InFlightRunSnapshot,
+    source?: TranscriptPreambleSource,
+  ): boolean => {
+    const { bytes, json } = stringifyJsonWithUtf8Bytes(candidate);
+    if (!(messagesBytes + bytes <= params.maxBytes)) {
+      if (source) {
+        params.onPreambleBudgetMiss?.(bytes, source);
+      }
+      return false;
+    }
+    bounded = candidate;
+    boundedJson = json;
+    return true;
+  };
+  // A smaller page may lose its input anchor. Keep the first page's proof only if the
+  // fresh run still marks the same call beside the same delivered native row.
+  const retried = params.preambleSource
+    ? evictedPreamble(params.snapshot, 0, params.messages, params.preambleSource)
+    : undefined;
+  const full = retried ? { ...params.snapshot, ...retried.wire } : params.snapshot;
+  if (retainIfWithinBudget(full)) {
+    return reply();
   }
   // Recovery priority is run adoption, authoritative timing, active progress,
   // plan replay, and opportunistic text. Explicit empty projections
   // authoritatively clear stale client state when a richer snapshot cannot fit.
-  let bounded: InFlightRunSnapshot = {
+  const minimum: InFlightRunSnapshot = {
     runId: params.snapshot.runId,
     text: "",
     ...(params.snapshot.sessionAbortable ? { sessionAbortable: true } : {}),
     ...(params.snapshot.events ? { events: [] } : {}),
     ...(params.snapshot.plan ? { plan: { steps: [] } } : {}),
   };
-  const retainIfWithinBudget = (candidate: InFlightRunSnapshot): boolean => {
-    if (!(messagesBytes + jsonUtf8Bytes(candidate) <= params.maxBytes)) {
-      return false;
-    }
-    bounded = candidate;
-    return true;
-  };
+  bounded = minimum;
 
   if (params.snapshot.startedAt !== undefined) {
     retainIfWithinBudget({ ...bounded, startedAt: params.snapshot.startedAt });
@@ -250,8 +309,27 @@ export function boundInFlightRunSnapshotForChatHistory(params: {
     retainIfWithinBudget({ ...bounded, plan: params.snapshot.plan });
   }
 
+  let completeTail = !params.snapshot.text;
   if (params.snapshot.text) {
-    retainIfWithinBudget({ ...bounded, text: params.snapshot.text });
+    const preamble =
+      retried ?? evictedPreamble(params.snapshot, bounded.events?.length ?? 0, params.messages);
+    if (!preamble) {
+      completeTail = retainIfWithinBudget({ ...bounded, text: params.snapshot.text });
+    } else if (retainIfWithinBudget({ ...bounded, ...preamble.wire })) {
+      completeTail = true;
+    } else {
+      // The next raw delta needs this receipt even when the answer itself cannot fit.
+      const { text, textFromMessage } = preamble.wire;
+      const receipt = { ...minimum, textFromMessage };
+      completeTail = retainIfWithinBudget({ ...receipt, text });
+      if (!completeTail && !retainIfWithinBudget({ ...bounded, textFromMessage })) {
+        retainIfWithinBudget(receipt, preamble.source);
+      }
+    }
   }
-  return bounded;
+  // An omitted suffix is not an authoritative text baseline for a live client.
+  if (completeTail && params.snapshot.textThroughEventSeq !== undefined) {
+    retainIfWithinBudget({ ...bounded, textThroughEventSeq: params.snapshot.textThroughEventSeq });
+  }
+  return reply();
 }

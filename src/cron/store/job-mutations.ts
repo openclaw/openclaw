@@ -1,7 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  sessionCreatorProfileId,
+  sessionIsolationProfileId,
+} from "../../config/sessions/session-entry-provenance.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
+import { cronDeclarationOwnedBy } from "../declaration-owner.js";
 import { retireTransferredCronAuthority } from "../human-owner.js";
 import {
   decodePluginCommandSchedule,
@@ -98,24 +103,47 @@ export function planCronJobMutation(
           ? undefined
           : decodePluginCommandSchedule(options.pluginCommand);
       const key = normalizeOptionalString(mutation.input.declarationKey);
+      if (mutation.input.activationPending && key) {
+        throw new TypeError("A script copy cannot replace an existing declaration.");
+      }
       const matches = key
-        ? previous.jobs.filter(
-            (job) =>
-              job.declarationKey === key &&
-              (!mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id)),
-          )
+        ? previous.jobs.filter((job) => {
+            if (
+              job.declarationKey !== key ||
+              (options.keepDeclarationFor &&
+                !cronDeclarationOwnedBy(job, options.keepDeclarationFor))
+            ) {
+              return false;
+            }
+            const visible = !mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id);
+            if (options.keepDeclarationFor && !visible) {
+              // Includes a concurrent creation after admission. Never expose it or create a duplicate.
+              throw new Error("cron declarationKey is unavailable in the current scope; retry");
+            }
+            return visible;
+          })
         : [];
       if (matches.length > 1) {
         throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
       }
       previousJob = matches[0];
+      if (previousJob && options.keepDeclarationFor) {
+        plan.job = previousJob;
+        plan.created = false;
+        plan.updated = false;
+        return plan;
+      }
       if (previousJob && (previousJob.pluginCommand !== undefined || pluginCommand !== undefined)) {
         const existingCommandJob = previousJob;
         // A declaration retry is never fresh authority or a fresh run budget.
         const candidate = createJob(
           { deps: { nowMs: () => existingCommandJob.createdAtMs, defaultAgentId, cronConfig } },
           mutation.input,
-          { ...validation, scheduledToolPolicy: options.scheduledToolPolicy ?? undefined },
+          {
+            ...validation,
+            createdActor: previousJob.createdActor ?? options.createdActor,
+            scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
+          },
         );
         applyCronStreamSandboxTarget(candidate, options.streamSandbox);
         if (
@@ -189,6 +217,7 @@ export function planCronJobMutation(
           {
             ...validation,
             createdAtMs: mutation.createdAtMs,
+            createdActor: options.createdActor,
             scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
           },
         );
@@ -218,8 +247,12 @@ export function planCronJobMutation(
         }
         if (options.createdActor) {
           nextJob.createdActor = options.createdActor;
-          if (options.createdActor.type === "human" && options.createdActor.source === "profile") {
-            nextJob.ownerProfileId = options.createdActor.id;
+          // Human-requested work follows the initiator; autonomous jobs keep their existing default.
+          const ownerProfileId =
+            sessionCreatorProfileId(options.createdActor) ??
+            sessionIsolationProfileId(options.createdActor);
+          if (ownerProfileId) {
+            nextJob.ownerProfileId = ownerProfileId;
           }
         }
         if (options.sourceConversation) {
@@ -273,6 +306,9 @@ export function planCronJobMutation(
         streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,
       });
+      if (options.watchedCommandExited) {
+        nextJob.state.oneShotEnded = true;
+      }
     }
     if (previousJob?.pluginCommand !== undefined) {
       // Disable preserves the original envelope, requester authority, and attempt count.
@@ -310,6 +346,14 @@ export function planCronJobMutation(
     if (nextJob.runtimeAuthority) {
       // Native inference authority replaces, rather than supplements, host credentials.
       delete nextJob.inferenceBinding;
+    }
+    if (
+      nextJob.payload.kind !== "systemEvent" ||
+      nextJob.inferenceBinding ||
+      nextJob.runtimeAuthority ||
+      nextJob.runtimeAuthorityRecoveryRequired
+    ) {
+      delete nextJob.systemEventAccount;
     }
     reconcileCronChannelRequesterAuthority({
       job: nextJob,

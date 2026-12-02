@@ -269,7 +269,12 @@ wss.on("connection", (ws) => {
       return;
     }
     const params = req.params ?? {};
-    requests.push({ method: req.method, sessionKey: params.sessionKey, id: params.id });
+    requests.push({
+      method: req.method,
+      sessionKey: params.sessionKey,
+      id: params.id,
+      includeDerivedTitles: params.includeDerivedTitles,
+    });
     console.log(JSON.stringify(requests.at(-1)));
     const reply = (payload) =>
       ws.send(JSON.stringify({ type: "res", id: req.id, ok: true, payload }));
@@ -369,6 +374,7 @@ wss.on("connection", (ws) => {
             },
             {
               key: mainKey,
+              sessionId: "synthetic-main-session",
               displayName: "Home",
               label: "Home",
               kind: "direct",
@@ -400,11 +406,22 @@ wss.on("connection", (ws) => {
       case "chat.history":
         reply({
           sessionKey: params.sessionKey ?? mainKey,
-          sessionId: "synthetic-session",
+          sessionId:
+            params.sessionKey === "agent:main:snooze-active"
+              ? "synthetic-snooze-active"
+              : "synthetic-main-session",
           messages: [
             {
               role: "assistant",
-              content: [{ type: "text", text: "Your research workspace is ready." }],
+              content: [
+                {
+                  type: "text",
+                  text:
+                    params.sessionKey === "agent:main:snooze-active"
+                      ? "Your planning notes are ready."
+                      : "Your research workspace is ready.",
+                },
+              ],
               timestamp: created,
             },
           ],

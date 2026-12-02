@@ -79,6 +79,26 @@ struct AppAppearanceModelTests {
         #expect(owner.pending.first?.value == "#5a9bef")
     }
 
+    @Test func `acknowledgement fences an older read that returns after the queue drains`() throws {
+        let name = "AppAppearanceModelTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let owner = AppAppearanceModel(userDefaults: defaults)
+        #expect(owner.appearance == nil)
+        owner.prepareSync(scope: .init(gatewayID: "gateway-a", profileID: "alice"))
+        owner.selectAccent("#5a9bef")
+        let edit = try #require(owner.pending.first)
+        let revisionsBeforeRead = owner.revisions
+
+        owner.complete(edit)
+        #expect(owner.pending.isEmpty)
+        owner.applyRemote([.accent: "#ffc233"], revisions: revisionsBeforeRead, protected: [])
+        #expect(owner.accentHex == "#5a9bef")
+
+        owner.applyRemote([.accent: "#9b7aef"], revisions: owner.revisions, protected: [])
+        #expect(owner.accentHex == "#9b7aef")
+    }
+
     @Test func `native colors and primary ink use the resolved android palette`() {
         let light = AppThemeFamily.tide.palette(dark: false, accentHex: nil)
         let dark = AppThemeFamily.tide.palette(dark: true, accentHex: nil)

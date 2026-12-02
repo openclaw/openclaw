@@ -233,12 +233,20 @@ export function syncControlUiSystemChrome(
 }
 
 export function applyControlUiAccent(userAccent?: string): void {
-  // The native host already resolved profile and Gateway accent precedence.
+  const root = document.documentElement;
+  // Native owns the palette, but the web focus outline still needs contrast against it.
   if (nativeAppearance()) {
+    const computed = getComputedStyle(root);
+    const accent = resolveThemeColor(computed, "--accent");
+    if (/^#[0-9a-f]{6}$/i.test(accent)) {
+      const surfaces = ["--primary", ...LINK_SURFACES]
+        .map((surface) => resolveThemeColor(computed, surface))
+        .filter((color) => /^#[0-9a-f]{6}$/i.test(color));
+      root.style.setProperty("--ring", controlUiAccentFocus(accent, surfaces));
+    }
     return;
   }
   userAccentOverride = userAccent;
-  const root = document.documentElement;
   // An explicit theme selection must not expose the lower-precedence seam color.
   const accent =
     userAccentOverride === "theme" ? undefined : (userAccentOverride ?? operatorSeamColor);

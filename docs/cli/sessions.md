@@ -241,6 +241,13 @@ for preview and deletion details.
 If a managed worktree cannot be removed safely, the command reports the preserved
 branch and path for manual cleanup.
 
+If deletion commits but its transcript archive cannot be exported, resolve the
+reported problem and run the same delete command again. A retry for a missing
+session recovers only that key's pending deletion archives. It reports
+`archive_recovered`, not a second deletion, and cannot delete a session created
+after the lookup. Recovery requires a Gateway that supports the absent-session
+guard; an older Gateway rejects the request without deleting anything.
+
 Both lifecycle commands:
 
 - accept multiple keys and report one ordered result per key;
@@ -393,7 +400,7 @@ openclaw sessions cleanup --json
   for active work to finish, or explicitly delete sessions you no longer want
   to retain.
 
-Optional cold transcript extraction has its own background worker and
+Cold transcript extraction is enabled by default after 30 inactive days, with its own background worker and
 **Run now** action in
 [Settings → Agent Defaults → Session](/gateway/config-agents/sessions#cold-storage).
 It uses `session.maintenance.coldStorage.afterDays` and preserves inactive

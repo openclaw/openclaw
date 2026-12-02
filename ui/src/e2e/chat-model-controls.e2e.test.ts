@@ -1,3 +1,4 @@
+import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
@@ -8,7 +9,153 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Control UI model and effort controls" });
 
+async function expectComposerControlsToFit(
+  composers: Locator,
+  { count = 1, minimumEffortWidth = 44, message = "composer controls fit" } = {},
+) {
+  await expect
+    .poll(
+      () =>
+        composers.evaluateAll(
+          (inputs, minimumWidth) =>
+            inputs.map((input) => {
+              const model = input.querySelector('[data-chat-model-select="true"]');
+              const effort = input.querySelector('[data-chat-thinking-select="true"]');
+              const actions = input.querySelector(".agent-chat__composer-actions");
+              if (!model || !effort || !actions) {
+                return null;
+              }
+              const composerBox = input.getBoundingClientRect();
+              const modelBox = model.getBoundingClientRect();
+              const effortBox = effort.getBoundingClientRect();
+              const actionsBox = actions.getBoundingClientRect();
+              const controls = [modelBox, effortBox, actionsBox];
+              return {
+                visible: [model, effort, actions].every((control) =>
+                  control.checkVisibility({ visibilityProperty: true }),
+                ),
+                targetSizes:
+                  controls.every((box) => box.width > 0 && box.height > 0) &&
+                  effortBox.width >= minimumWidth,
+                inside: controls.every(
+                  (box) =>
+                    box.left >= composerBox.left - 1 &&
+                    box.right <= composerBox.right + 1 &&
+                    box.top >= composerBox.top - 1 &&
+                    box.bottom <= composerBox.bottom + 1,
+                ),
+                ordered:
+                  modelBox.right <= effortBox.left + 1 &&
+                  (Math.max(modelBox.right, effortBox.right) <= actionsBox.left + 1 ||
+                    Math.max(modelBox.bottom, effortBox.bottom) <= actionsBox.top + 1),
+                rectangles: [composerBox, ...controls].map((box) => box.toJSON()),
+              };
+            }),
+          minimumEffortWidth,
+        ),
+      { message },
+    )
+    .toMatchObject(
+      Array.from({ length: count }, () => ({
+        visible: true,
+        targetSizes: true,
+        inside: true,
+        ordered: true,
+      })),
+    );
+}
+
 suite.define(() => {
+  it.each(["chat", "new"])(
+    "opens setup directly from an empty automatic-account model control in /%s",
+    async (route) => {
+      await suite.withPage({ viewport: { width: 1240, height: 794 } }, async ({ page }) => {
+        await installMockGateway(page, {
+          // A configured default keeps /new on its composer; without one it already
+          // shows the full-page model setup action rather than a model picker.
+          agentModel: route === "new" ? "example/model-a" : null,
+          models: [],
+          presenceUsers: [{ id: "synthetic-operator", self: true }],
+          methodResponses: {
+            "models.list": {
+              models: [],
+              accountSelection: { kind: "automatic", label: "Automatic account selection" },
+            },
+          },
+        });
+        await page.goto(new URL(route, suite.server.baseUrl).href);
+        const composer = page.locator(".agent-chat__input").first();
+        const setup = composer.getByRole("button", { name: "Set up a model", exact: true });
+        await setup.waitFor();
+        expect(await composer.locator(".chat-controls__model-picker").count()).toBe(0);
+        if (route === "chat") {
+          await setup.click();
+        } else {
+          await setup.press("Enter");
+        }
+        await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/model-providers");
+        // The connect link lands on the provider catalog with its search focused.
+        const search = page.locator("[data-models-catalog-search]");
+        await expect
+          .poll(() => search.evaluate((node) => node === document.activeElement))
+          .toBe(true);
+      });
+    },
+  );
+
+  it.each(
+    ["chat", "new"].flatMap((route) => [false, true].map((restricted) => ({ route, restricted }))),
+  )(
+    "does not declare a pending model catalog empty in /$route (restricted=$restricted)",
+    async ({ route, restricted }) => {
+      await suite.withPage(
+        { viewport: { width: 1280, height: 900 }, locale: "en-US" },
+        async ({ page }) => {
+          const model = {
+            id: "model-a",
+            name: "Example Model",
+            provider: "example",
+            contextWindow: 128_000,
+          };
+          const modelSelectionPolicy = restricted ? { restricted: true } : undefined;
+          const emptyLabel = restricted
+            ? "No models are permitted by your admin."
+            : "No models available";
+          const gateway = await installMockGateway(page, {
+            agentModel: "example/model-a",
+            models: [],
+            sessionInfo: { model: "model-a", modelProvider: "example" },
+            methodResponses: {
+              "models.list": { models: [], pendingProviders: ["example"], modelSelectionPolicy },
+            },
+          });
+          await page.goto(new URL(route, suite.server.baseUrl).href);
+          const trigger = page.locator("[data-chat-model-select]").first();
+          await trigger.waitFor();
+          await trigger.click();
+          const picker = page.locator(".chat-controls__model-picker[open]").first();
+          await picker.locator("[data-chat-model-search]").waitFor();
+          const prematureLabel = await trigger.textContent();
+          await gateway.setMethodResponse("models.list", { models: [model], modelSelectionPolicy });
+          await gateway.emitGatewayEvent("chat.metadata.changed", {});
+          await picker.locator('[data-chat-model-option="example/model-a"]').waitFor();
+          await gateway.setMethodResponse("models.list", { models: [], modelSelectionPolicy });
+          await gateway.emitGatewayEvent("chat.metadata.changed", {});
+          if (restricted) {
+            await expect.poll(() => trigger.textContent()).toContain(emptyLabel);
+          } else {
+            await page
+              .locator(".agent-chat__input")
+              .first()
+              .getByRole("button", { name: "Set up a model", exact: true })
+              .waitFor();
+            expect(await picker.count()).toBe(0);
+          }
+          expect(prematureLabel).not.toContain(emptyLabel);
+        },
+      );
+    },
+  );
   it("hides the routed-model suffix and standard-only speed controls without changing the route", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const id = "anthropic/claude-opus-5-5";
@@ -101,12 +248,16 @@ suite.define(() => {
       expect(await picker.locator("[data-chat-model-catalog-state]").count()).toBe(0);
       const refresh = picker.locator(".chat-controls__model-search-wrap [data-chat-model-refresh]");
       expect(await refresh.count()).toBe(0);
+      const search = picker.locator("[data-chat-model-search]");
+      // Shortcuts activate after the cold panel loads and stay live when it reopens.
+      await trigger.press("/");
+      expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
       const requestsBeforeReopen = (await gateway.getRequests("models.list")).length;
       await trigger.click();
       await trigger.click();
       expect((await gateway.getRequests("models.list")).length).toBe(requestsBeforeReopen);
-      const search = picker.locator("[data-chat-model-search]");
-      await search.click();
+      await trigger.press("/");
+      expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
       await search.pressSequentially("Model 0999");
       expect(await search.inputValue()).toBe("Model 0999");
       const result = picker.locator('[data-chat-model-option="example/model-999"]');
@@ -133,7 +284,7 @@ suite.define(() => {
       expect(await result.getAttribute("data-chat-model-highlighted")).not.toBeNull();
       expect(await picker.locator("[data-chat-model-catalog-state]").count()).toBe(0);
       expect(await picker.getAttribute("open")).not.toBeNull();
-      await result.click();
+      await trigger.press("1");
       await expect.poll(() => trigger.textContent()).toContain("Model 0999");
       expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
         expectedSessionId: "session:agent:main:main",
@@ -145,9 +296,13 @@ suite.define(() => {
         await sessions.click();
       }
       await expect.poll(() => sessions.getAttribute("aria-pressed")).toBe("true");
+      const collapse = page
+        .locator("openclaw-app-sidebar")
+        .getByRole("button", { name: "Collapse sidebar", exact: true });
       const toggleSidebar = async () => {
         for (const pressed of ["false", "true"]) {
-          await sessions.click();
+          // Sessions reopens a collapsed panel; the panel header collapses it.
+          await (pressed === "false" ? collapse : sessions).click();
           await expect.poll(() => sessions.getAttribute("aria-pressed")).toBe(pressed);
           await page.locator(".shell").evaluate(async (shell) => {
             await new Promise<void>((resolve) => {
@@ -242,8 +397,11 @@ suite.define(() => {
             },
             "users.listModelAccounts": {
               profileId: "test-person",
-              // Reopening retries an empty inventory; a populated one stays cached.
-              accounts: input === "keyboard" ? [] : [personal],
+              accounts: Array.from({ length: 12 }, (_, index) => ({
+                ...personal,
+                authProfileId: "openai:extra-" + index,
+                label: "Saved account " + index,
+              })),
               nextCursor: "accounts-page-2",
               links: [{ provider: "openai", authProfileId: work.authProfileId, updatedAt: 1 }],
             },
@@ -270,112 +428,72 @@ suite.define(() => {
             })
             .toBe(true);
         }
+        const rpc = "users.listModelAccounts";
+        const popover = picker.locator(".chat-controls__account-popover");
+        const manage = popover.locator('[data-chat-account-option="manage"]');
+        const loading = popover.locator(".chat-controls__account-page-loader");
+        await gateway.waitForRequest(rpc);
+        await expect.poll(() => trigger.isEnabled()).toBe(true);
+        const baseline = (await gateway.getRequests(rpc)).length;
+        await gateway.deferNext(rpc, { cursor: "accounts-page-2" });
         await trigger.click();
-        const more = picker.locator('[data-chat-account-option="more"]');
-        await expect.poll(() => more.isVisible()).toBe(true);
         expect(await currentOption.textContent()).toContain("personal@example.com");
-        await trigger.click();
-        await expect.poll(() => more.isVisible()).toBe(false);
-        await expect.poll(() => picker.isVisible()).toBe(true);
-        await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("false");
-        const refreshRequests = await gateway.getRequests("users.listModelAccounts");
-        if (input === "keyboard") {
-          await gateway.deferNext("users.listModelAccounts", {});
-        }
-        await trigger.press("Enter");
-        await expect.poll(() => more.isVisible()).toBe(true);
-        const pendingMoreTarget = more;
-        if (input === "keyboard") {
-          const refresh = await gateway.waitForRequest("users.listModelAccounts", {
-            after: refreshRequests.length,
-          });
-          expect(refresh.params).toEqual({});
-          const loading = picker.locator('[data-chat-account-option="loading"]');
-          await expect.poll(() => loading.isVisible()).toBe(true);
-          expect(await pendingMoreTarget.isDisabled()).toBe(true);
-          await pendingMoreTarget.focus();
-          await gateway.resolveDeferred("users.listModelAccounts", {
-            profileId: "test-person",
-            accounts: [personal],
-            nextCursor: "accounts-page-2",
-            links: [{ provider: "openai", authProfileId: work.authProfileId, updatedAt: 1 }],
-          });
-          await expect.poll(() => loading.isVisible()).toBe(false);
-          await expect.poll(() => pendingMoreTarget.isEnabled()).toBe(true);
-          await expect
-            .poll(() => pendingMoreTarget.evaluate((element) => element === document.activeElement))
-            .toBe(true);
-        } else {
-          expect(await gateway.getRequests("users.listModelAccounts")).toEqual(refreshRequests);
-        }
         expect(await currentOption.getAttribute("aria-selected")).toBe("true");
-        const loading = picker.locator('[data-chat-account-option="loading"]');
-        const beginAccountPage = async (cursor: string) => {
-          const requestsBefore = await gateway.getRequests("users.listModelAccounts");
-          await gateway.deferNext("users.listModelAccounts", { cursor });
-          const beforeUrl = page.url();
-          if (input === "keyboard") {
-            await page.keyboard.press("Enter");
-          } else {
-            await pendingMoreTarget.click();
-          }
-          await expect
-            .poll(
-              async () =>
-                (await gateway.getRequests("users.listModelAccounts")).length >
-                  requestsBefore.length || page.url() !== beforeUrl,
-            )
-            .toBe(true);
-          expect(page.url()).toBe(beforeUrl);
-          const request = await gateway.waitForRequest("users.listModelAccounts", {
-            after: requestsBefore.length,
-          });
-          expect(request.params).toEqual({ cursor });
-          await expect.poll(() => loading.isVisible()).toBe(true);
-          expect(await pendingMoreTarget.isDisabled()).toBe(true);
-          if (input === "keyboard") {
-            await page.keyboard.press("Enter");
-          } else {
-            await pendingMoreTarget.hover();
-            expect(await pendingMoreTarget.evaluate((row) => row.matches(":hover"))).toBe(true);
-            await page.mouse.down();
-            await page.mouse.up();
-          }
-          expect(await gateway.getRequests("users.listModelAccounts")).toHaveLength(
-            requestsBefore.length + 1,
-          );
-          expect(page.url()).toBe(beforeUrl);
-        };
-        await beginAccountPage("accounts-page-2");
-        await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
-        await gateway.resolveDeferred("users.listModelAccounts", {
+        expect(await picker.locator('[data-chat-account-option="more"]').count()).toBe(0);
+        expect(await gateway.getRequests(rpc)).toHaveLength(baseline);
+        // The fixture overflows. Reaching the footer via focus or wheel loads the next page.
+        if (input === "keyboard") {
+          await manage.focus();
+        } else {
+          await currentOption.hover();
+          await page.mouse.wheel(0, 2_000);
+        }
+        expect((await gateway.waitForRequest(rpc, { after: baseline })).params).toEqual({
+          cursor: "accounts-page-2",
+        });
+        await expect.poll(() => loading.isVisible()).toBe(true);
+        await expect
+          .poll(() =>
+            loading.evaluate((loader) => {
+              const skeleton = loader.querySelector(".chat-controls__account-page-skeleton");
+              if (!skeleton || getComputedStyle(skeleton).animationName !== "none") {
+                return false;
+              }
+              const box = skeleton.getBoundingClientRect();
+              return loader.contains(
+                document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2),
+              );
+            }),
+          )
+          .toBe(true);
+        const lastAccount = popover.locator('[data-chat-account-option^="account:"]').last();
+        const [loaderBox, accountBox, manageBox] = await Promise.all(
+          [loading, lastAccount, manage].map((row) => row.boundingBox()),
+        );
+        expect(loaderBox!.y).toBeGreaterThanOrEqual(accountBox!.y + accountBox!.height - 1);
+        expect(loaderBox!.y + loaderBox!.height).toBeLessThanOrEqual(manageBox!.y + 1);
+        expect(await currentOption.isVisible()).toBe(true);
+        expect(await gateway.getRequests(rpc)).toHaveLength(baseline + 1);
+        await gateway.deferNext(rpc, { cursor: "accounts-page-3" });
+        await gateway.resolveDeferred(rpc, {
           profileId: "test-person",
           accounts: [work],
           nextCursor: "accounts-page-3",
-          links: [{ provider: "openai", authProfileId: work.authProfileId, updatedAt: 1 }],
+          links: [],
         });
-        await expect.poll(() => loading.isVisible()).toBe(false);
-        await expect.poll(() => pendingMoreTarget.isEnabled()).toBe(true);
         if (input === "keyboard") {
-          expect(await pendingMoreTarget.evaluate((row) => row === document.activeElement)).toBe(
-            true,
-          );
+          expect(await manage.evaluate((row) => row === document.activeElement)).toBe(true);
+          await manage.scrollIntoViewIfNeeded();
+        } else {
+          await manage.hover();
+          await page.mouse.wheel(0, 2_000);
         }
-        await beginAccountPage("accounts-page-3");
-        const manage = picker.locator('[data-chat-account-option="manage"]');
-        if (input === "keyboard") {
-          await manage.focus();
-        }
-        await gateway.resolveDeferred("users.listModelAccounts", {
-          profileId: "test-person",
-          accounts: [],
-          links: [{ provider: "openai", authProfileId: work.authProfileId, updatedAt: 1 }],
+        expect((await gateway.waitForRequest(rpc, { after: baseline + 1 })).params).toEqual({
+          cursor: "accounts-page-3",
         });
+        await gateway.resolveDeferred(rpc, { profileId: "test-person", accounts: [], links: [] });
         await expect.poll(() => loading.isVisible()).toBe(false);
-        await expect.poll(() => more.isVisible()).toBe(false);
-        if (input === "keyboard") {
-          expect(await manage.evaluate((button) => button === document.activeElement)).toBe(true);
-        }
+        expect(await gateway.getRequests(rpc)).toHaveLength(baseline + 2);
         const workOption = picker.locator(
           `[data-chat-account-option="account:${work.authProfileId}"]`,
         );
@@ -383,7 +501,7 @@ suite.define(() => {
         expect(await workOption.textContent()).toContain("work@example.com");
         await trigger.click();
         const search = composer.locator("[data-chat-model-search]");
-        await search.fill("account");
+        await search.fill("workspace");
         await expect.poll(() => workOption.isVisible()).toBe(true);
         if (input === "keyboard") {
           await workOption.press("Enter");
@@ -509,31 +627,9 @@ suite.define(() => {
         for (const width of [320, 375, 393, 430, 560, 768, 1280]) {
           await page.setViewportSize({ width, height: 900 });
           await composer.locator("textarea").click();
-          await expect
-            .poll(
-              async () => {
-                const [modelBox, effortBox, actionsBox, composerBox] = await Promise.all([
-                  model.boundingBox(),
-                  effort.boundingBox(),
-                  composer.locator(".agent-chat__composer-actions").boundingBox(),
-                  composer.boundingBox(),
-                ]);
-                return Boolean(
-                  modelBox &&
-                  effortBox &&
-                  actionsBox &&
-                  composerBox &&
-                  modelBox.width > 0 &&
-                  effortBox.width >= 44 &&
-                  modelBox.x >= composerBox.x &&
-                  modelBox.x + modelBox.width <= effortBox.x + 1 &&
-                  effortBox.x + effortBox.width <= actionsBox.x + 1 &&
-                  actionsBox.x + actionsBox.width <= composerBox.x + composerBox.width + 1,
-                );
-              },
-              { message: `nonoverlapping ${route} controls at ${width}px` },
-            )
-            .toBe(true);
+          await expectComposerControlsToFit(composer, {
+            message: `nonoverlapping ${route} controls at ${width}px`,
+          });
           const label = await model
             .locator(".chat-controls__inline-select-label")
             .evaluate((node) => ({
@@ -633,30 +729,11 @@ suite.define(() => {
           await expect
             .poll(() =>
               panes.evaluateAll((inputs) =>
-                inputs.every((input) => {
-                  const paneModel = input.querySelector<HTMLElement>(
-                    '[data-chat-model-select="true"]',
-                  );
-                  const paneEffort = input.querySelector<HTMLElement>(
-                    '[data-chat-thinking-select="true"]',
-                  );
-                  const actions = input.querySelector<HTMLElement>(".agent-chat__composer-actions");
-                  if (!paneModel || !paneEffort || !actions) {
-                    return false;
-                  }
-                  const modelBox = paneModel.getBoundingClientRect();
-                  const effortBox = paneEffort.getBoundingClientRect();
-                  return (
-                    input.getBoundingClientRect().width <= 480 &&
-                    modelBox.width > 0 &&
-                    effortBox.width > 0 &&
-                    modelBox.right <= effortBox.left + 1 &&
-                    effortBox.right <= actions.getBoundingClientRect().left + 1
-                  );
-                }),
+                inputs.every((input) => input.getBoundingClientRect().width <= 480),
               ),
             )
             .toBe(true);
+          await expectComposerControlsToFit(panes, { count: 2, minimumEffortWidth: 0 });
         }
         await model.click();
         await composer.locator("[data-chat-model-search]").fill("Speed only");
@@ -747,17 +824,7 @@ suite.define(() => {
         }
         await expect.poll(() => effort.getAttribute("aria-label")).toBe("Speed: Standard");
         await composer.locator("textarea").click();
-        const [modelBox, effortBox, actionsBox] = await Promise.all([
-          model.boundingBox(),
-          effort.boundingBox(),
-          composer.locator(".agent-chat__composer-actions").boundingBox(),
-        ]);
-        expect(modelBox).not.toBeNull();
-        expect(effortBox).not.toBeNull();
-        expect(actionsBox).not.toBeNull();
-        expect(modelBox!.x + modelBox!.width).toBeLessThanOrEqual(effortBox!.x + 1);
-        expect(effortBox!.x + effortBox!.width).toBeLessThanOrEqual(actionsBox!.x + 1);
-        expect(effortBox!.width).toBeGreaterThanOrEqual(44);
+        await expectComposerControlsToFit(composer);
         await effort.click();
         expect(await composer.locator("[data-chat-thinking-slider]").count()).toBe(0);
         await composer.getByRole("radio", { name: "Fast", exact: true }).click();

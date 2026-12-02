@@ -172,7 +172,6 @@ describe("approved OpenClaw ID account menu", () => {
           <OpenClawIdIdentityMenu
             position={{ x: 0, bottom: 400, width: 280 }}
             nativeGatewaySnapshot={null}
-            canPairDevice={false}
             basePath=""
             gatewayVersion={null}
             updateAvailable={false}
@@ -181,7 +180,6 @@ describe("approved OpenClaw ID account menu", () => {
             triggerWidth={280}
             onClose={onClose}
             onNavigate={() => {}}
-            onPairMobile={() => {}}
           />
         ),
         { wrapper: createSolidApplicationContextProvider(context).wrapper },
@@ -315,7 +313,7 @@ describe("approved OpenClaw ID account menu", () => {
     expect(signedIn.labels).toContain("Sign out of OpenClaw ID");
     // Signing in grants nothing: remote access setup and owner tools stay on this computer.
     expect(signedIn.labels).not.toContain("Move to new keys");
-    expect(signedIn.labels).not.toContain("Your devices");
+    expect(signedIn.labels).not.toContain("Signed-in devices");
     vi.useRealTimers();
   });
 
@@ -368,17 +366,21 @@ describe("approved OpenClaw ID account menu", () => {
     expect(menu(status({ status: { state: "off" } })).text.trim()).toBe("");
   });
 
-  it("local signed-out shows only the sign-in button and keeps the local identity", () => {
+  it("local signed-out shows sign-in, keeps the local identity, and still offers Unlink", () => {
     const current = status({ link: linked });
     expect(openClawIdMenuIdentity(current)).toEqual({
       name: "Local access",
       detail: "This computer",
     });
-    expect(menu(current).labels).toEqual(["Sign in with OpenClaw ID"]);
+    // Unlinking needs only this computer's Gateway key, not an OpenClaw ID sign-in.
+    expect(menu(current).labels).toEqual(["Sign in with OpenClaw ID", "Unlink from OpenClaw ID"]);
     const entries = menu(current);
-    expect(entries.text.trim()).toBe("");
+    expect(entries.text.trim()).toBe("Unlink from OpenClaw ID");
     expect(entries.rows[0]?.render).toBeTypeOf("function");
-    expect(menu(current).text).not.toMatch(/People|\bAccess\b|Make reachable|Regenerate|Unlink/);
+    expect(menu(status()).labels).toEqual(["Sign in with OpenClaw ID"]);
+    expect(menu(status({ channel: null, link: linked })).labels).not.toContain(
+      "Unlink from OpenClaw ID",
+    );
   });
 
   it.each([
@@ -441,7 +443,7 @@ describe("approved OpenClaw ID account menu", () => {
       name: "Owner",
       detail: "owner@example.test · Owner",
     });
-    expect(menu(current).labels).toEqual(["Your devices"]);
+    expect(menu(current).labels).toEqual(["Signed-in devices"]);
     expect(menu(current).text).toContain("End-to-end encryptedOwner phone · this device");
     expect(menu(current).text).not.toMatch(
       /reachable|crabd|People|\bAccess\b|Sign in|Regenerate|never-display/,
@@ -454,7 +456,7 @@ describe("approved OpenClaw ID account menu", () => {
     ["operator", "Operator"],
     ["guest", "guest"],
   ] as const)(
-    "remote %s shows own email, role and known inviter with no owner items",
+    "remote %s shows own identity and member device actions without owner controls",
     (role, label) => {
       const current = status({
         channel: "tunnel",
@@ -473,11 +475,9 @@ describe("approved OpenClaw ID account menu", () => {
         name: "member@example.test",
         detail: `${label} on studio`,
       });
-      expect(menu(current).labels).toEqual([]);
+      expect(menu(current).labels).toEqual(["Approve a new device", "Signed-in devices"]);
       expect(menu(current).text).toContain("Invited by Owner");
-      expect(menu(current).text).not.toMatch(
-        /People|\bAccess\b|Your devices|Regenerate|Remote access|Sign in/,
-      );
+      expect(menu(current).text).not.toMatch(/People|\bAccess\b|Regenerate|Remote access|Sign in/);
     },
   );
 
@@ -532,11 +532,12 @@ describe("approved OpenClaw ID account menu", () => {
       expect(menu(current).labels).toEqual([
         "Copy claw link",
         "Move to new keys",
-        "Your devices",
+        "Unlink from OpenClaw ID",
+        "Signed-in devices",
         "Sign out of OpenClaw ID",
       ]);
       expect(menu(current).text).toContain(`Remote access on${relayOnline ? "Online" : "Offline"}`);
-      expect(menu(current).text).not.toMatch(/People|\bAccess\b|Regenerate|Turn off remote|Unlink/);
+      expect(menu(current).text).not.toMatch(/People|\bAccess\b|Regenerate|Turn off remote/);
     },
   );
 
@@ -588,6 +589,17 @@ describe("approved OpenClaw ID account menu", () => {
     expect(keys.text).toContain("Remote access is off: a key file is missing");
     expect(keys.text).not.toContain("Remote access on");
     expect(keys.labels).toContain("Move to new keys");
+    // Unlinking signs with the Gateway key this computer cannot use.
+    expect(keys.labels).not.toContain("Unlink from OpenClaw ID");
+    // A refused endpoint key leaves the Gateway key usable, so Unlink stays.
+    const endpointRefused = menu(
+      status({
+        link: linked,
+        status: { state: "keys_refused", key: "endpoint", reason: "key_mismatch" },
+      }),
+    );
+    expect(endpointRefused.text).toContain("Remote access is off");
+    expect(endpointRefused.labels).toContain("Unlink from OpenClaw ID");
     const superseded = menu(status({ link: linked }), {
       state: "failed",
       code: "binding_superseded",
@@ -610,6 +622,7 @@ describe("approved OpenClaw ID account menu", () => {
     });
     expect(remote.text).not.toContain("Newer keys");
     expect(remote.labels).not.toContain("Move to new keys");
+    expect(remote.labels).not.toContain("Unlink from OpenClaw ID");
   });
 
   it("publishes new keys with a link code fetched from the signed-in account", async () => {
