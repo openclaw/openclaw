@@ -187,7 +187,7 @@ it("offers the Control UI beneath an unavailable approval with the shared status
   expectRedacted(page, "unavailable");
   const status = page.querySelector('[role="alert"]')!;
   const link = status.querySelector<HTMLAnchorElement>("a.btn.primary")!;
-  expect(link?.textContent).toBe("Open Control UI");
+  expect(link?.textContent).toBe("Open OpenClaw");
   expect(link.getAttribute("href")).toBe("/chat");
   expect(status.querySelector("p")!.compareDocumentPosition(link)).toBe(
     Node.DOCUMENT_POSITION_FOLLOWING,

@@ -520,7 +520,7 @@ suite.define(() => {
     await expectStandaloneApprovalPage(surface.page);
     await expectNoDecisionButtons(surface.page);
     const status = surface.page.locator('.approval-page [role="alert"]');
-    const link = status.getByRole("link", { name: "Open Control UI" });
+    const link = status.getByRole("link", { name: "Open OpenClaw" });
     expect(await link.getAttribute("href")).toBe("/chat");
     const heading = await layoutBox(status.locator("h1"));
     expect(heading.width).toBeGreaterThanOrEqual(MOBILE_VIEWPORT.width - 48);
