@@ -6,13 +6,20 @@ import { collectNestedErrorCandidates } from "./error-graph-internal.js";
 import { formatErrorMessage } from "./errors.js";
 
 /** Read only an explicitly public provider notice. Raw diagnostics remain private. */
-export function readProviderAuthoredErrorMessage(error: unknown): string | undefined {
+export function readProviderAuthoredErrorCopy(
+  error: unknown,
+): { userMessage: string; providerAuthoredUserMessage: true } | undefined {
   const fields = error instanceof Error ? asOptionalObjectRecord(error) : undefined;
   const message =
     fields?.providerAuthoredUserMessage === true
       ? normalizeOptionalString(fields.userMessage)
       : undefined;
-  return message ? redactSensitiveText(message, { mode: "tools" }) : undefined;
+  return message
+    ? {
+        userMessage: redactSensitiveText(message, { mode: "tools" }),
+        providerAuthoredUserMessage: true,
+      }
+    : undefined;
 }
 
 // Supplemental process output is display-only: message/cause/code feed retry and auth policy.
