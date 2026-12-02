@@ -184,7 +184,7 @@ describe("CLI execution cancellation", () => {
     async (protocol) => {
       // Reach the fixture's explicit abort even when policy workers start cold.
       vi.useFakeTimers({ toFake: ["Date"] });
-      const stop = createAgentRunDirectAbortError(true);
+      const stop = createAgentRunDirectAbortError("user-stop");
       context.backendResolved.parseJsonlEvent = (line) => {
         if (JSON.parse(line).type === "parser-failure") {
           controller.abort(stop);
@@ -214,7 +214,7 @@ describe("CLI execution cancellation", () => {
   );
 
   it("does not start approval after a node response races with cancellation", async () => {
-    const stop = createAgentRunDirectAbortError(true);
+    const stop = createAgentRunDirectAbortError("user-stop");
     const invokeNode = vi
       .spyOn(nodeRuntime, "invokeNodeClaudeCliRun")
       .mockImplementation(async () => {
@@ -290,7 +290,7 @@ describe("CLI execution cancellation", () => {
     const run = executePreparedCliRun(context);
     await vi.waitFor(() => expect(createChildAdapterMock).toHaveBeenCalledOnce());
 
-    const stop = createAgentRunDirectAbortError(true);
+    const stop = createAgentRunDirectAbortError("user-stop");
     controller.abort(stop);
     expect(cancel).toHaveBeenCalledWith("cli-run", "manual-cancel");
     expect(adapter.kill).not.toHaveBeenCalled();

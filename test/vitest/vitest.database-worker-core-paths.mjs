@@ -1,5 +1,6 @@
 // These consumers need the host-owned SQLite broker, which runs in forked processes.
 export const databaseWorkerCoreTestFiles = [
+  "src/agents/tools/web-search.clawrouter.test.ts",
   "src/gateway/talk/client-agent-runtime-dispatch.test.ts",
   "src/gateway/talk/client-agent-runtime.scope.test.ts",
   "src/gateway/talk/client-gateway-control.mailbox.test.ts",
@@ -24,6 +25,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/subagents/completion/subagent-child-status-history.test.ts",
   "src/agents/subagents/registry/subagent-registry-restart-collector.test.ts",
   "src/agents/clawrouter-failover.integration.test.ts",
+  "src/agents/clawrouter-hosted-search.integration.test.ts",
   "src/infra/backup-local-companion.test.ts",
   "src/commands/backup-verify-completeness.test.ts",
   "src/infra/approval-session-audience.sqlite.test.ts",
@@ -411,6 +413,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/session-event-automation-result.test.ts",
   "src/auto-reply/reply/session-event-config-readmission.test.ts",
   "src/auto-reply/reply/session-event-handoff.test.ts",
+  "src/auto-reply/reply/session-event-handoff.restart-requester.test.ts",
   "src/auto-reply/reply/session-event-permissions.test.ts",
   "src/auto-reply/reply/session-event-reply-expectation.test.ts",
   "src/auto-reply/reply/session-reset-prompt.test.ts",
@@ -991,6 +994,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/hooks/update.test.ts",
   "src/plugins/install.npm-spec.test.ts",
   "src/plugins/install-persistence.test.ts",
+  "src/plugins/management-reinstall.test.ts",
   "src/plugins/install-runtime-batch.test.ts",
   "src/plugins/management-service.install-compensation.test.ts",
   "src/plugins/management-service.test.ts",
@@ -1084,6 +1088,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/harness/acp-native-execution.process.test.ts",
   "src/agents/tools/message-tool.internal-source-reply.integration.test.ts",
   "src/agents/command/delivery.custody.integration.test.ts",
+  "test/discord-queued-batched-reply.integration.test.ts",
   "src/auto-reply/reply/route-reply.prepared.test.ts",
   "src/auto-reply/reply/route-reply.recovery-owner.test.ts",
   "src/auto-reply/reply/route-reply.ambiguous-final.test.ts",

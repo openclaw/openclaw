@@ -534,6 +534,7 @@ export async function buildAgentsApiToolSurface(
                     const mediaUrls = collectMessagingMediaUrlsFromRecord(args);
                     recordAgentHarnessMessagingDelivery({
                       facts: delivery,
+                      messageAction: tool.name === "message" ? args.action : undefined,
                       target: pending ? extractMessagingToolSendResult(pending, raw) : undefined,
                       text,
                       mediaUrls,

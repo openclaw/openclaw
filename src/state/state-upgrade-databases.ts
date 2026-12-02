@@ -24,6 +24,7 @@ import { readEngineAnchorIdentity } from "../infra/database-engine/physical-stor
 import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
+import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
@@ -78,6 +79,7 @@ import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
+import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
   readStateSchemaContentVersionRow,
@@ -276,6 +278,15 @@ export async function hasLegacyStateSources(
   env: NodeJS.ProcessEnv,
   targets: readonly DatabaseTarget[],
 ): Promise<boolean> {
+  using scanResources = new DisposableStack();
+  const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
+  if (state && getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
+    // Short-lived readers share schema admission only for this stopped-owner scan.
+    const admission = retainSqliteDatabaseAdmissionForPath(state.path);
+    if (admission) {
+      scanResources.defer(admission.release);
+    }
+  }
   const doctorSources = { stateDir, env, doctorOnlyStateMigrations: true };
   let hasLegacySource = await withArtifactPreservingStateReads(
     async () =>

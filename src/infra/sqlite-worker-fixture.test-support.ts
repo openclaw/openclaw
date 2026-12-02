@@ -73,7 +73,7 @@ export function holdCreatedFileCallback(pathname: string) {
         return open(...args);
       }
       const [file, flags, mode, callback] = args;
-      if (String(file) !== pathname || flags !== "wx") {
+      if (String(file) !== pathname || flags !== "wx+") {
         return open(file, flags, mode, callback);
       }
       return open(file, flags, mode, (error, fd) => {

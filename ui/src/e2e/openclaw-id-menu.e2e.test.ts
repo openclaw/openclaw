@@ -343,9 +343,7 @@ suite.define(() => {
                   .toBe(0);
                 if (await button.count()) {
                   // The menu owns arrow navigation; Enter activates the native button once.
-                  await menu
-                    .getByRole("menuitem", { name: "Connect a device", exact: true })
-                    .focus();
+                  await menu.getByRole("menuitem", { name: "Get the apps", exact: true }).focus();
                   await page.keyboard.press("ArrowUp");
                   const unlink = menu.getByRole("menuitem", {
                     name: "Unlink from OpenClaw ID",
@@ -415,7 +413,9 @@ suite.define(() => {
                 expect(await card.getAttribute("aria-label")).toBe("Copy claw link");
                 expect
                   .soft(
-                    await menu.getByRole("menuitem", { name: "Your devices", exact: true }).count(),
+                    await menu
+                      .getByRole("menuitem", { name: "Signed-in devices", exact: true })
+                      .count(),
                   )
                   .toBe(1);
                 await page.setViewportSize({ width, height: 900 });
