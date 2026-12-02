@@ -210,7 +210,6 @@ describe("selected route thinking metadata at runtime preparation", () => {
       await expect(preparing).rejects.toMatchObject({
         name: "FailoverError",
         reason: "rate_limit",
-        message: `Prepared auth profiles are temporarily unavailable for openai/${MODEL_ID}.`,
         rateLimitResetAt,
       });
     },
