@@ -85,33 +85,43 @@ suite.define(() => {
 
       const result = await page.evaluate(
         ({ destination, draftText }) =>
-          new Promise<{ placementPending: boolean; value: string } | null>((resolve) => {
+          new Promise<{ placements: number; value: string } | null>((resolve) => {
+            let rowCount = 0;
+            let placements = 0;
+            let inputQueued = false;
             const observer = new MutationObserver(() => {
               const pane = document.querySelector(".chat-pane-cache__pane--active");
               const transcript = pane?.querySelector<HTMLElement>(".chat-thread-inner--virtual");
               const composer = pane?.querySelector<HTMLTextAreaElement>(
                 ".agent-chat__input textarea",
               );
+              const mounted = transcript?.querySelectorAll(".chat-virtual-row").length ?? 0;
               if (
-                transcript?.style.visibility !== "hidden" ||
-                !transcript.textContent?.includes("Main message") ||
+                !mounted ||
+                mounted === rowCount ||
+                !transcript?.textContent?.includes("Main message") ||
                 !composer
               ) {
                 return;
               }
-              observer.disconnect();
-              // Queue input once the new transcript has mounted but hasn't settled.
+              rowCount = mounted;
+              if (inputQueued) {
+                placements++;
+                return;
+              }
+              inputQueued = true;
+              // Queue input as soon as the newly opened history starts mounting rows.
               const { port1, port2 } = new MessageChannel();
               port1.addEventListener(
                 "message",
                 () => {
+                  observer.disconnect();
                   clearTimeout(deadline);
                   port1.close();
                   port2.close();
-                  const placementPending = transcript.style.visibility === "hidden";
                   composer.focus();
                   document.execCommand("insertText", false, draftText);
-                  resolve({ placementPending, value: composer.value });
+                  resolve({ placements, value: composer.value });
                 },
                 { once: true },
               );
@@ -122,18 +132,16 @@ suite.define(() => {
               observer.disconnect();
               resolve(null);
             }, 5_000);
-            observer.observe(document, {
-              subtree: true,
-              childList: true,
-              attributes: true,
-              attributeFilter: ["style"],
-            });
+            observer.observe(document, { subtree: true, childList: true });
             history.pushState(null, "", destination);
             window.dispatchEvent(new PopStateEvent("popstate"));
           }),
         { destination: controlUiSessionUrl(suite.server.baseUrl, main), draftText: draft },
       );
-      expect(result).toEqual({ placementPending: true, value: draft });
+      expect(result).not.toBeNull();
+      expect(result?.value).toBe(draft);
+      // A single fast placement can finish before input; repeated row mounts must give it a turn.
+      expect(result!.placements).toBeLessThanOrEqual(4);
       await page.getByText("Main message 72", { exact: true }).waitFor();
       expect(
         await page
