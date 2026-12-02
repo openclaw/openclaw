@@ -66,7 +66,7 @@ function classifyResultOutcome(
   const details = readToolResultDetails(result);
   const abortFields = resolveAgentRunAbortLifecycleFields(signal);
   if (
-    details?.errorCode === "tool_outcome_unknown" ||
+    (details && readToolErrorField(details, "errorCode") === "tool_outcome_unknown") ||
     (diagnostic.type === "tool.execution.error" && diagnostic.terminalReason === "timed_out") ||
     (abortFields.aborted && abortFields.stopReason === "timeout")
   ) {
@@ -87,11 +87,11 @@ function classifyResultOutcome(
     if (
       status === "approval-pending" ||
       status === "running" ||
-      details?.reason === "outcome-unknown"
+      (details && readToolErrorField(details, "reason") === "outcome-unknown")
     ) {
       return "unknown";
     }
-    if (details?.failureKind === "auto-review-denied") {
+    if (details && readToolErrorField(details, "failureKind") === "auto-review-denied") {
       return "blocked";
     }
   }

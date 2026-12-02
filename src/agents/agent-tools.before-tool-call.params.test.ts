@@ -141,6 +141,7 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
   initializeGlobalHookRunner(audit.registry);
   const first = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
+  const details = Object.defineProperty({}, "errorCode", { get: expect.fail });
   const tool = wrapToolWithBeforeToolCallHook(
     {
       name: "read",
@@ -153,7 +154,7 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
           await first.promise;
           throw new Error("private-failure");
         }
-        return { content: [], details: {} };
+        return { content: [], details };
       },
     },
     { runId: "r", sessionId: "s" },
@@ -178,9 +179,7 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
 
 it("classifies timeouts, unknown outcomes, cancellations, and exec states accurately", async () => {
   using audit = collectToolAuditEvents();
-  const ret =
-    (details: Record<string, unknown>): AnyAgentTool["execute"] =>
-    async () => ({ content: [], details });
+  const ret = (details: Record<string, unknown>) => async () => ({ content: [], details });
   const fail =
     (err: Error, before?: () => void): AnyAgentTool["execute"] =>
     async () => {
