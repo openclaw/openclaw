@@ -414,7 +414,7 @@ jobs:
       - name: Build private QA runtime
         env:
           NODE_OPTIONS: --max-old-space-size=12288
-        run: pnpm build
+        run: pnpm build qaRuntime
 
       - name: Run live core runtime-pair lane
         id: run_lane
