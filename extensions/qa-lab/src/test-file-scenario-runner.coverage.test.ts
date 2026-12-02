@@ -1,12 +1,12 @@
-import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
 import {
-  createCommandFixture,
-  type CommandFixture,
-} from "../../../test/helpers/command-fixture.js";
+  runCommandWithTimeout,
+  withCommandProcessScope,
+} from "openclaw/plugin-sdk/process-runtime";
+import { createFixtureLifetime } from "openclaw/plugin-sdk/test-env";
+import { afterEach, describe, expect, it } from "vitest";
 import { createQaEvidenceInvocation } from "./evidence-invocation.js";
 import {
   getEffectiveQaEvidenceEntries,
@@ -255,15 +255,19 @@ describe("producer coverage claims", () => {
 
 describe.skipIf(process.platform === "win32")("onboarding assertion attribution", () => {
   it("fulfills only the passing boundary through producer, importer and persisted scorecard", (context) => {
-    const command = createCommandFixture(context, "tree");
-    context.onTestFinished(() => command.lifetime.cleanup());
-    return command.lifetime.run(() => checkAttribution(command));
+    const fixture = createFixtureLifetime();
+    context.onTestFinished(() => fixture.cleanup());
+    return fixture.run(() =>
+      withCommandProcessScope(
+        () => checkAttribution(fixture.createTempDir("qa-onboarding-attribution-")),
+        context.signal,
+      ),
+    );
   }, 60_000);
 
-  async function checkAttribution(command: CommandFixture) {
+  async function checkAttribution(tempRoot: string) {
     const evidenceMode = "full";
     const repoRoot = process.cwd();
-    const tempRoot = command.createTempDir("qa-onboarding-attribution-");
     const outputDir = path.join(tempRoot, "evidence");
     const binDir = path.join(tempRoot, "bin");
     await fs.mkdir(binDir);
@@ -327,13 +331,15 @@ describe.skipIf(process.platform === "win32")("onboarding assertion attribution"
       ...QA_TEST_RUNNER_DEFAULTS,
       evidenceMode,
       scenarios: [scenario],
-      runCommand: async ({ command: bin, args, cwd, env }) => {
-        const { error, status, signal, stdout, stderr } = await command.run(bin, args, {
+      runCommand: async ({ command, args, cwd, env, timeoutMs }) => {
+        const child = await runCommandWithTimeout([command, ...args], {
           cwd,
           env,
+          timeoutMs,
+          killProcessTree: true,
+          requireProcessTreeExtinction: true,
         });
-        assert.ifError(error);
-        return { exitCode: status ?? 1, signal, stdout, stderr };
+        return { ...child, exitCode: child.code ?? 1 };
       },
       env: { PATH: `${binDir}${path.delimiter}${process.env.PATH}` },
     });
