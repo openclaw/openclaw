@@ -554,8 +554,7 @@ struct RootSidebar: View {
                         parentID: node.id,
                         childCount: node.children.count,
                         isExpanded: !self.collapsedParents.contains(node.id),
-                        font: .system(size: 11, weight: .semibold),
-                        countFont: OpenClawType.caption2Medium)
+                        chevronFont: .system(size: 11, weight: .semibold))
                     {
                         withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
                             if !self.collapsedParents.insert(node.id).inserted {
@@ -563,19 +562,20 @@ struct RootSidebar: View {
                             }
                         }
                     }
+                    .font(OpenClawType.caption2Medium)
                 }
             }
             .padding(.leading, CGFloat(depth) * Self.familyIndent)
             .modifier(RootSidebarAnchoredRow(id: node.id, anchor: self.scrollAnchor))
         case let .showMore(parentID, depth, _):
             SessionFamilyShowMoreButton(
-                leading: CGFloat(depth) * Self.familyIndent + 10,
-                font: OpenClawType.captionMedium)
+                leading: CGFloat(depth) * Self.familyIndent + 10)
             {
                 withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
                     self.shownChildren[parentID] = SessionFamilyRows.nextLimit(after: self.shownChildren[parentID])
                 }
             }
+            .font(OpenClawType.captionMedium)
             .accessibilityIdentifier("RootTabs.Sidebar.ShowMore.\(parentID)")
         }
     }

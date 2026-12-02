@@ -80,18 +80,16 @@ struct SessionFamilyDisclosure: View {
     let parentID: String
     let childCount: Int
     let isExpanded: Bool
-    let font: Font
-    let countFont: Font
+    let chevronFont: Font
     let toggle: () -> Void
 
     var body: some View {
         Button(action: self.toggle) {
             HStack(spacing: 5) {
                 Text(verbatim: self.childCount.formatted())
-                    .font(self.countFont)
                     .monospacedDigit()
                 Image(systemName: "chevron.right")
-                    .font(self.font)
+                    .font(self.chevronFont)
                     .rotationEffect(.degrees(self.isExpanded ? 90 : 0))
             }
             .foregroundStyle(OpenClawSidebarPalette.muted)
@@ -111,13 +109,11 @@ struct SessionFamilyDisclosure: View {
 /// "Show more" under a parent's last visible child; each tap lists up to `SessionFamilyRows.pageSize` more.
 struct SessionFamilyShowMoreButton: View {
     let leading: CGFloat
-    let font: Font
     let action: () -> Void
 
     var body: some View {
         Button(action: self.action) {
             Text(verbatim: Self.title)
-                .font(self.font)
                 .foregroundStyle(OpenClawSidebarPalette.muted)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .padding(.leading, self.leading)
