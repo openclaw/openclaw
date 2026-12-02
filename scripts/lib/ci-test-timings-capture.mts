@@ -8,9 +8,9 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
+  type ReadStream,
 } from "node:fs";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import { z } from "zod";
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/u);
@@ -156,14 +156,28 @@ export function writeTimingCapture(file: string, value: unknown): void {
   }
 }
 
+async function* captureLines(input: ReadStream): AsyncGenerator<string> {
+  let pending = "";
+  for await (const chunk of input) {
+    const text = String(chunk);
+    let start = 0;
+    let end = text.indexOf("\n");
+    // JSON permits U+2028/U+2029 inside strings; only LF separates capture records.
+    while (end !== -1) {
+      yield pending + text.slice(start, end);
+      pending = "";
+      start = end + 1;
+      end = text.indexOf("\n", start);
+    }
+    pending += text.slice(start);
+  }
+  if (pending) {
+    yield pending;
+  }
+}
+
 export async function readTimingCapture(file: string): Promise<TimingCapture> {
   const input = createReadStream(file, { encoding: "utf8" });
-  const lines = createInterface({ input, crlfDelay: Infinity });
-  let readError: Error | undefined;
-  input.once("error", (error) => {
-    readError = error;
-    lines.close();
-  });
   let header: z.infer<typeof headerSchema> | undefined;
   let legacy: TimingCapture | undefined;
   let complete = false;
@@ -171,7 +185,7 @@ export async function readTimingCapture(file: string): Promise<TimingCapture> {
   const runs: CapturedTimingRun[] = [];
   let current: CapturedTimingRun | undefined;
   try {
-    for await (const line of lines) {
+    for await (const line of captureLines(input)) {
       if (!line.trim()) {
         continue;
       }
@@ -186,7 +200,6 @@ export async function readTimingCapture(file: string): Promise<TimingCapture> {
           throw error;
         }
         // An older collector can hand a v1 JSON capture to a freshly checked-out replay.
-        lines.close();
         input.destroy();
         return timingCaptureSchema.parse(JSON.parse(readFileSync(file, "utf8")));
       }
@@ -218,9 +231,6 @@ export async function readTimingCapture(file: string): Promise<TimingCapture> {
         complete = true;
       }
     }
-    if (readError) {
-      throw readError;
-    }
     if (legacy) {
       return legacy;
     }
@@ -229,7 +239,6 @@ export async function readTimingCapture(file: string): Promise<TimingCapture> {
     }
     return timingCaptureSchema.parse({ ...header, version: 1, complete: true, runs });
   } finally {
-    lines.close();
     input.destroy();
   }
 }
