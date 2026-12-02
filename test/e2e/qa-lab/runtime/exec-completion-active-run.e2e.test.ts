@@ -24,13 +24,20 @@ const PROMPT = "Please update the overdue-days report and tell me when it is ver
 const SCHEMA_FETCH =
   'sleep 1; for i in $(seq 60); do printf \'"cache_ttl_%s": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},\\n\' $i; done';
 // Production: the run kept verifying for about 2.5 minutes after the schema fetch exited.
-const VERIFY = "sleep 4; echo 'Saved report verified against all 333 candidate rows.'";
+const verify = (seconds: number) =>
+  `sleep ${seconds}; echo 'Saved report verified against all 333 candidate rows.'`;
 const REPORT = "Overdue-days report updated and verified: 9 customer rows changed.";
 // Production: the completion turn re-ran its checks and sent a reworded copy 32 s later.
 const RESENT_REPORT = "Overdue-days report updated and verified (rechecked): 9 rows changed.";
 const EXIT_NOTICE = "Exec completed";
 
-type Input = { type?: string; role?: string; content?: unknown; output?: unknown };
+type Input = {
+  type?: string;
+  role?: string;
+  content?: unknown;
+  output?: unknown;
+  call_id?: string;
+};
 type Recorded = { reply: "verify" | "report" | "resend" | "other"; sawExit: boolean };
 
 let sequence = 0;
@@ -43,13 +50,13 @@ function respond(item: Record<string, unknown>) {
     { type: "response.completed", response: { id, object: "response", status: "completed" } },
   ];
 }
-const execCall = (command: string, args: Record<string, unknown>) =>
+const execCall = (name: string, command: string, args: Record<string, unknown>) =>
   respond({
     type: "function_call",
     id: `fc_active_run_${++sequence}`,
     call_id: `call_active_run_${sequence}`,
-    name: "exec",
-    arguments: JSON.stringify({ command, timeoutSeconds: 60, ...args }),
+    name,
+    arguments: JSON.stringify({ command, timeoutSeconds: 120, ...args }),
   });
 const assistant = (text: string) =>
   respond({
@@ -67,7 +74,7 @@ const textOf = (item: Input) =>
       : JSON.stringify(item.content ?? "");
 
 /** Scripted from the production run's tool calls; the last turn repeats what that model did. */
-async function startReplayProvider() {
+async function startReplayProvider(verifySeconds: number) {
   const requests: Recorded[] = [];
   const server = createServer((request, response) => {
     void (async () => {
@@ -76,7 +83,12 @@ async function startReplayProvider() {
         response.end(JSON.stringify({ data: [{ id: "gpt-5.6-luna", object: "model" }] }));
         return;
       }
-      const body = JSON.parse(await readRequestText(request)) as { input?: Input[] };
+      const raw = await readRequestText(request);
+      const body = JSON.parse(raw) as { input?: Input[]; tools?: Array<{ name?: string }> };
+      // The Codex runtime exposes OpenClaw's host exec as gateway_exec, as in production.
+      const execTool = body.tools?.some((tool) => tool.name === "gateway_exec")
+        ? "gateway_exec"
+        : "exec";
       const input = body.input ?? [];
       const all = JSON.stringify(input);
       if (!all.includes(PROMPT)) {
@@ -84,7 +96,10 @@ async function startReplayProvider() {
         return;
       }
       const sawExit = all.includes(EXIT_NOTICE);
-      const outputs = input.filter((item) => item.type === "function_call_output");
+      const outputs = input.filter(
+        (item) =>
+          item.type === "function_call_output" && item.call_id?.startsWith("call_active_run_"),
+      );
       const answer = input.findIndex(
         (item) => item.role === "assistant" && textOf(item).includes(REPORT),
       );
@@ -100,10 +115,10 @@ async function startReplayProvider() {
         writeSse(response, assistant(RESENT_REPORT));
       } else if (outputs.length === 0) {
         reply = "other";
-        writeSse(response, execCall(SCHEMA_FETCH, { yieldMs: 250 }));
+        writeSse(response, execCall(execTool, SCHEMA_FETCH, { yieldMs: 250 }));
       } else if (outputs.length === 1) {
         reply = "verify";
-        writeSse(response, execCall(VERIFY, {}));
+        writeSse(response, execCall(execTool, verify(verifySeconds), { yieldMs: 110_000 }));
       } else {
         reply = "report";
         writeSse(response, assistant(REPORT));
@@ -127,11 +142,16 @@ afterEach(async () => {
   }
 });
 
-it(
-  "gives a command's exit to the run that started it instead of a second turn",
-  { timeout: 180_000 },
-  async () => {
-    const provider = await startReplayProvider();
+it.each([
+  { runtime: "embedded", verifySeconds: 4 },
+  { runtime: "codex", verifySeconds: 4 },
+  // Codex confirms a steer within 60 s; this run consumes the exit only after that deadline.
+  { runtime: "codex", verifySeconds: 65 },
+] as const)(
+  "gives a command's exit to the run that started it instead of a second turn ($runtime, $verifySeconds s run)",
+  { timeout: 300_000 },
+  async ({ runtime, verifySeconds }) => {
+    const provider = await startReplayProvider(verifySeconds);
     cleanups.push(() => provider.stop());
     const state = createQaBusState();
     const transport = createQaChannelTransport(state);
@@ -149,6 +169,7 @@ it(
       transport,
       transportBaseUrl: bus.baseUrl,
       controlUiEnabled: false,
+      ...(runtime === "codex" ? { forcedRuntime: "codex" as const } : {}),
       // Plain function tools; tools.exec.notifyOnExit keeps its default (on).
       mutateConfig: (config: OpenClawConfig) => {
         config.tools = { ...config.tools, codeMode: false, toolSearch: false };

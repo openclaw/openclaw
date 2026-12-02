@@ -471,8 +471,9 @@ async function settleOwedExecWake(
 /**
  * Steers the stored exit result into the run that started the command when that run is still
  * the chat's active turn (#196732): otherwise its queued wake would start a second turn after
- * the answer. Only a committed steer hides the stored row and retires the wake; a refused or
- * unconfirmed steer leaves the wake to deliver the result in its FIFO place.
+ * the answer. The run's consumption hides the stored row and retires the wake: a confirmed
+ * steer, or a steer the run consumes after its confirmation deadline (its transcript write). A
+ * refused or never-consumed steer leaves the wake to deliver the result in its FIFO place.
  */
 async function deliverExitToStartingRun(owed: Owed, runId: string, retireWake: () => void) {
   const { agentId, storePath, sessionKey } = owed.to;
@@ -484,6 +485,13 @@ async function deliverExitToStartingRun(owed: Owed, runId: string, retireWake: (
     return;
   }
   const sessionId = operation.sessionId;
+  let consumed: Promise<void> | undefined;
+  // The run's input now carries the result: hide the stored row, then drop the wake.
+  // A concurrent restage of the row can refuse one settlement; the second reads the new owner.
+  const settleConsumed = () =>
+    (consumed ??= withhold(owed, "failed", "interrupted")
+      .catch(() => withhold(owed, "failed", "interrupted"))
+      .then(retireWake));
   try {
     const steer = await steerSessionControllerOperation({
       operation,
@@ -514,15 +522,14 @@ async function deliverExitToStartingRun(owed: Owed, runId: string, retireWake: (
               : undefined;
           },
           errorContext: "exec completion steered into its starting run",
+          // A late consumption (after an unconfirmed steer) still settles here.
+          onMessagePersisted: () => settleConsumed(),
         }),
       },
     });
-    if (steer.status !== "accepted") {
-      return;
+    if (steer.status === "accepted") {
+      await settleConsumed();
     }
-    // The run's own input now carries the result: hide the stored row, then drop the wake.
-    await withhold(owed, "failed", "interrupted");
-    retireWake();
   } catch (error) {
     logWarn(
       `exec: completion ${owed.id} stays queued for its own turn (${sessionKind(sessionKey)} session; ${formatErrorMessage(error)}).`,
